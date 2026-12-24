@@ -1,146 +1,225 @@
 import asyncio
 import itertools
 import logging
+from collections.abc import Callable, Mapping
+from contextlib import AsyncExitStack
 from typing import Literal, LiteralString, Optional, cast
 
 import fastapi
+import prisma.enums
 import prisma.errors
 import prisma.models
 import prisma.types
+import pydantic
+from prisma.enums import GrantCapability
+from starlette.datastructures import Headers
 
 import backend.api.features.store.image_gen as store_image_gen
 import backend.api.features.store.media as store_media
 import backend.data.graph as graph_db
 import backend.data.integrations as integrations_db
+import backend.data.ownership as ownership
 from backend.api.features.library.exceptions import (
     FolderAlreadyExistsError,
     FolderValidationError,
+    LibraryAgentInAnotherOrganizationError,
 )
+from backend.api.features.orgs.db import is_active_member, resolve_member_tenancy
 from backend.api.features.store.store_listing_versions import (
     installable_store_version_where,
 )
+from backend.api.utils.validation_errors import bounded_validation_errors
+from backend.data.checked_calls import after_the_check
 from backend.data.db import get_database_schema, transaction
+from backend.data.db_accessors import credit_db
 from backend.data.execution import get_graph_execution
 from backend.data.expert_attribution import resolve_attributable_expert
+from backend.data.grants import grant_covers_version, resolve_graph_grants
 from backend.data.graph import GraphSettings
 from backend.data.includes import (
     AGENT_PRESET_INCLUDE,
     LIBRARY_FOLDER_INCLUDE,
+    MAX_NODE_INPUT_OUTPUT_FETCH,
     library_agent_include,
 )
+from backend.data.keyed_writes import answering_a_resend, created_once
 from backend.data.model import CredentialsMetaInput, GraphInput
+from backend.data.personal_scope import canonical_personal_scope, personal_org_ids
+from backend.data.scoped_writes import checked_writes, refuse_without_access
+from backend.data.tenancy import (
+    agent_graph_attachment_barrier,
+    agent_graph_view_barrier,
+    get_user_team_ids,
+    get_user_team_memberships,
+    live_resource_access_barrier,
+    organization_filter,
+    tenancy_for_new_row,
+    visibility_filter,
+    writable_organization_ids,
+)
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.integrations.webhooks.graph_lifecycle_hooks import (
     before_graph_activate,
+    clear_unowned_auto_credentials,
     on_graph_deactivate,
 )
+from backend.util.background import spawn_background_task
 from backend.util.clients import get_scheduler_client
-from backend.util.exceptions import InvalidInputError, MissingConfigError, NotFoundError
+from backend.util.exceptions import (
+    InvalidInputError,
+    MissingConfigError,
+    NotAuthorizedError,
+    NotFoundError,
+)
 from backend.util.json import SafeJson
+from backend.util.json import dumps as json_dumps
 from backend.util.models import Pagination
+from backend.util.product_analytics import track_listing_added_to_library
 from backend.util.settings import Config
+from backend.util.sql import escape_like
+from backend.util.text_limits import (
+    MAX_INSTRUCTIONS_LENGTH,
+    MAX_LONG_NAME_LENGTH,
+    MAX_NAME_LENGTH,
+)
+from backend.util.url_redaction import mask_credential
 
 from . import model as library_model
+from . import shared_entries
 from ._add_to_library import (
     add_graph_to_library,
+    library_scope_key,
     resolve_graph_model_for_library,
     resolve_store_version_for_library,
     restore_existing_library_agent,
 )
 from ._schedule_info import _fetch_schedule_info
 from .embeddings import schedule_library_agent_embedding
+from .shared_entries import SHARED_ENTRY_IN_FOLDER
 
 logger = logging.getLogger(__name__)
 config = Config()
 integration_creds_manager = IntegrationCredentialsManager()
 
+# What `create_preset` and `update_preset` will store. Bounded here rather than
+# on `LibraryAgentPresetCreatable`, because `LibraryAgentPreset` reads stored
+# rows through that model: a bound on it would make a row already over the
+# bound unreadable. The text bounds are the graph's own, because
+# `save_as_preset` and the legacy-trigger migration name a preset after its
+# graph, so anything a graph can carry has to be storable here. How MANY
+# inputs a preset holds is bounded by the read cap instead
+# (`check_preset_input_count`), so a stored preset always comes back whole.
+MAX_PRESET_INPUT_BYTES = 256 * 1024
+MAX_PRESETS_PER_PAGE = 100
+MAX_PRESET_NAME_LENGTH = MAX_LONG_NAME_LENGTH
+MAX_PRESET_DESCRIPTION_LENGTH = MAX_INSTRUCTIONS_LENGTH
 
-async def _fetch_execution_counts(user_id: str, graph_ids: list[str]) -> dict[str, int]:
-    """Fetch execution counts per graph in a single batched query."""
-    if not graph_ids:
+
+LibraryAgentScopeKey = tuple[str, int, str | None, str | None]
+
+
+def _library_agent_scope_key(
+    agent: prisma.models.LibraryAgent,
+) -> LibraryAgentScopeKey:
+    return (
+        agent.agentGraphId,
+        agent.agentGraphVersion,
+        agent.organizationId,
+        agent.teamId,
+    )
+
+
+def _sanitize_granted_library_agent(
+    agent: library_model.LibraryAgent,
+    source_graph: prisma.models.AgentGraph,
+    organization_id: str,
+    team_id: str | None,
+) -> library_model.LibraryAgent:
+    return agent.model_copy(
+        update={
+            "image_url": None,
+            "creator_name": "Unknown",
+            "creator_image_url": "",
+            "created_at": source_graph.createdAt,
+            "updated_at": source_graph.updatedAt or source_graph.createdAt,
+            "last_run_at": None,
+            "name": source_graph.name,
+            "description": source_graph.description,
+            "status": library_model.LibraryAgentStatus.COMPLETED,
+            "new_output": False,
+            "execution_count": 0,
+            "success_rate": None,
+            "avg_correctness_score": None,
+            "recent_executions": [],
+            "can_access_graph": False,
+            "is_favorite": False,
+            "folder_id": None,
+            "folder_name": None,
+            "organization_id": organization_id,
+            "team_id": team_id,
+            "is_hidden": False,
+            "is_scheduled": False,
+            "next_scheduled_run": None,
+            "settings": GraphSettings(),
+            "marketplace_listing": None,
+            "store_listing_version_id": None,
+        }
+    )
+
+
+async def _fetch_execution_counts(
+    user_id: str, agents: list[prisma.models.LibraryAgent]
+) -> dict[LibraryAgentScopeKey, int]:
+    """Fetch execution counts per exact graph version and tenant scope."""
+    scopes = {_library_agent_scope_key(agent) for agent in agents}
+    if not scopes:
         return {}
     rows = await prisma.models.AgentGraphExecution.prisma().group_by(
-        by=["agentGraphId"],
+        by=[
+            "agentGraphId",
+            "agentGraphVersion",
+            "organizationId",
+            "teamId",
+        ],
         where={
             "userId": user_id,
-            "agentGraphId": {"in": graph_ids},
             "isDeleted": False,
+            "OR": [
+                {
+                    "agentGraphId": graph_id,
+                    "agentGraphVersion": graph_version,
+                    "organizationId": organization_id,
+                    "teamId": team_id,
+                }
+                for graph_id, graph_version, organization_id, team_id in sorted(
+                    scopes,
+                    key=lambda scope: (
+                        scope[0],
+                        scope[1],
+                        scope[2] or "",
+                        scope[3] or "",
+                    ),
+                )
+            ],
         },
         count=True,
     )
     return {
-        row["agentGraphId"]: int((row.get("_count") or {}).get("_all") or 0)
+        (
+            row["agentGraphId"],
+            row["agentGraphVersion"],
+            row.get("organizationId"),
+            row.get("teamId"),
+        ): int((row.get("_count") or {}).get("_all") or 0)
         for row in rows
     }
-
-
-async def _fetch_matching_store_version_ids(
-    agents: list[prisma.models.LibraryAgent],
-) -> dict[tuple[str, int], str]:
-    """Map (graph_id, graph_version) → approved StoreListingVersion id.
-
-    Only approved, non-deleted versions are returned so the ids are always
-    valid install targets. Matching on the exact graph version keeps installs
-    version-stable: the id refers to the snapshot the library agent holds,
-    not the listing's current active version.
-    """
-    pairs = {(a.agentGraphId, a.agentGraphVersion) for a in agents}
-    if not pairs:
-        return {}
-    pair_filters = [
-        {"agentGraphId": graph_id, "agentGraphVersion": graph_version}
-        for graph_id, graph_version in sorted(pairs)
-    ]
-    try:
-        versions = await prisma.models.StoreListingVersion.prisma().find_many(
-            where={
-                "OR": pair_filters,
-                **installable_store_version_where(),
-            },
-            distinct=["agentGraphId", "agentGraphVersion"],
-            order=[
-                {"agentGraphId": "asc"},
-                {"agentGraphVersion": "asc"},
-                {"createdAt": "desc"},
-                {"id": "desc"},
-            ],
-        )
-    except Exception:
-        logger.warning(
-            "Failed to fetch store listing versions for library agents",
-            exc_info=True,
-        )
-        return {}
-    matches: dict[tuple[str, int], str] = {}
-    for version in versions:
-        pair = (version.agentGraphId, version.agentGraphVersion)
-        if pair in pairs and pair not in matches:
-            matches[pair] = version.id
-    return matches
-
-
-async def _fetch_marketplace_details(
-    graph_id: str,
-) -> tuple[prisma.models.StoreListing | None, prisma.models.Profile | None]:
-    store_listing = await prisma.models.StoreListing.prisma().find_first(
-        where={
-            "agentGraphId": graph_id,
-            "isDeleted": False,
-            "hasApprovedVersion": True,
-        },
-        include={"ActiveVersion": True},
-    )
-    profile = None
-    if store_listing and store_listing.ActiveVersion and store_listing.owningUserId:
-        profile = await prisma.models.Profile.prisma().find_first(
-            where={"userId": store_listing.owningUserId}
-        )
-    return store_listing, profile
 
 
 async def list_library_agents(
     user_id: str,
     search_term: Optional[str] = None,
+    published: Optional[bool] = None,
+    favorite: Optional[bool] = None,
     sort_by: library_model.LibraryAgentSort = library_model.LibraryAgentSort.UPDATED_AT,
     page: int = 1,
     page_size: int = 50,
@@ -150,6 +229,12 @@ async def list_library_agents(
     is_hidden: Optional[bool] = None,
     organization_id: Optional[str] = None,
     include_nodes: bool = False,
+    team_id_restriction: str | None = None,
+    folder_ids: list[str] | None = None,
+    exact_scope: bool = False,
+    library_agent_ids: list[str] | None = None,
+    graph_ids: list[str] | None = None,
+    exact_place: bool = False,
 ) -> library_model.LibraryAgentResponse:
     """
     Retrieves a paginated list of LibraryAgent records for a given user.
@@ -157,11 +242,16 @@ async def list_library_agents(
     Args:
         user_id: The ID of the user whose LibraryAgents we want to retrieve.
         search_term: Optional string to filter agents by name/description.
+        published: Allows filtering by marketplace publish status;
+            `True` -> only published agents, `False` -> only unpublished agents.
         sort_by: Sorting field (createdAt, updatedAt, isFavorite, isCreatedByUser).
         page: Current page (1-indexed).
         page_size: Number of items per page.
         folder_id: Filter by folder ID. If provided, only returns agents in this folder.
+        folder_ids: Only returns agents in one of these folders.
         include_root_only: If True, only returns agents without a folder (root-level).
+        library_agent_ids: Together with ``graph_ids``, restricts the listing to
+            agents matching either an id or a graph id, before pagination.
         include_executions: Whether to include execution data for status calculation.
             Defaults to False for performance (UI fetches status separately).
             Set to True when accurate status/metrics are needed (e.g., agent generator).
@@ -171,6 +261,16 @@ async def list_library_agents(
             listing itself — e.g. ``has_external_trigger`` / ``trigger_setup_info``,
             which are False/None without nodes (used by the copilot to recognise
             webhook-trigger agents without re-reading the full graph).
+        organization_id: List what the user can see in this organization
+            (``visibility_filter``); without it, only the user's own entries.
+        team_id_restriction: With ``organization_id``, only entries in this
+            team.
+        exact_scope: With ``organization_id``, only the user's own entries
+            tagged with exactly ``organization_id`` and ``team_id_restriction``
+            (``None`` being the organization's home), as Favorites lists them.
+        exact_place: With ``organization_id``, only entries in exactly
+            ``team_id_restriction`` (``None`` being the organization's home),
+            whoever owns them.
 
     Returns:
         A LibraryAgentResponse containing the list of agents and pagination details.
@@ -193,27 +293,48 @@ async def list_library_agents(
         raise InvalidInputError("Search term is too long")
 
     where_clause: prisma.types.LibraryAgentWhereInput = {
-        "userId": user_id,
         "isDeleted": False,
         "isArchived": False,
     }
-    # Library entries are personal bookmarks (per-user favorites/folders),
-    # so org context scopes rather than shares: the caller's own rows in
-    # the active org, plus untagged pre-backfill rows. Nested in AND so it
-    # can't collide with the search OR-clause below.
-    if organization_id is not None:
+    memberships: list[prisma.models.TeamMember] = []
+    if organization_id is None:
+        where_clause["userId"] = user_id
+    elif exact_scope:
+        where_clause["userId"] = user_id
+        where_clause["organizationId"] = organization_id
+        where_clause["teamId"] = team_id_restriction
+    else:
+        memberships = await get_user_team_memberships(user_id, organization_id)
         where_clause["AND"] = [
+            visibility_filter(
+                user_id,
+                organization_id,
+                [membership.teamId for membership in memberships],
+                team_id_restriction=team_id_restriction,
+            )
+        ]
+        if exact_place:
+            where_clause["AND"].append(
+                {"organizationId": organization_id, "teamId": team_id_restriction}
+            )
+    # An id allow-list (e.g. an expert's installed workflows) narrows what the
+    # user can see in the query, so page_size limits the allowed set.
+    if library_agent_ids is not None or graph_ids is not None:
+        where_clause["AND"] = [
+            *where_clause.get("AND", []),
             {
                 "OR": [
-                    {"organizationId": organization_id},
-                    {"organizationId": None},
+                    {"id": {"in": library_agent_ids or []}},
+                    {"agentGraphId": {"in": graph_ids or []}},
                 ]
-            }
+            },
         ]
 
     # Apply folder filter (skip when searching — search spans all folders)
     if folder_id is not None and not search_term:
         where_clause["folderId"] = folder_id
+    elif folder_ids is not None and not search_term:
+        where_clause["folderId"] = {"in": folder_ids}
     elif include_root_only and not search_term:
         where_clause["folderId"] = None
 
@@ -223,25 +344,39 @@ async def list_library_agents(
 
     # Build search filter if applicable
     if search_term:
+        pattern = escape_like(search_term)
         # Match both the snapshotted marketplace name/description (shown on the
         # card for downloaded agents) and the underlying graph's own values, so
         # searching the displayed title always finds the agent.
         where_clause["OR"] = [
-            {"name": {"contains": search_term, "mode": "insensitive"}},
-            {"description": {"contains": search_term, "mode": "insensitive"}},
+            {"name": {"contains": pattern, "mode": "insensitive"}},
+            {"description": {"contains": pattern, "mode": "insensitive"}},
             {
                 "AgentGraph": {
-                    "is": {"name": {"contains": search_term, "mode": "insensitive"}}
+                    "is": {"name": {"contains": pattern, "mode": "insensitive"}}
                 }
             },
             {
                 "AgentGraph": {
-                    "is": {
-                        "description": {"contains": search_term, "mode": "insensitive"}
-                    }
+                    "is": {"description": {"contains": pattern, "mode": "insensitive"}}
                 }
             },
         ]
+
+    # Filter by favorite status. A favorite is its owner's own flag, so only
+    # the user's own entries are filtered by it, never a colleague's that the
+    # organization can see.
+    if favorite is not None:
+        where_clause["isFavorite"] = favorite
+        where_clause["userId"] = user_id
+
+    # By graph, as a single read reports it: the entry follows every save of a
+    # listed graph, so its own version may never have been submitted.
+    if published is not None:
+        listed = await _listed_graph_ids(where_clause)
+        where_clause["agentGraphId"] = (
+            {"in": listed} if published else {"not_in": listed}
+        )
 
     order_by: (
         prisma.types.LibraryAgentOrderByInput
@@ -250,7 +385,8 @@ async def list_library_agents(
     ) = None
 
     if sort_by == library_model.LibraryAgentSort.CREATED_AT:
-        order_by = {"createdAt": "asc"}
+        # The id breaks ties, so paging by offset neither skips nor repeats.
+        order_by = [{"createdAt": "asc"}, {"id": "asc"}]
     elif sort_by == library_model.LibraryAgentSort.UPDATED_AT:
         order_by = {"updatedAt": "desc"}
     elif sort_by == library_model.LibraryAgentSort.LAST_RUN:
@@ -265,27 +401,44 @@ async def list_library_agents(
             ],
         )
 
-    library_agents = await prisma.models.LibraryAgent.prisma().find_many(
-        where=where_clause,
-        include=library_agent_include(
-            user_id,
-            include_nodes=include_nodes,
-            include_executions=include_executions,
-        ),
-        order=order_by,
-        skip=(page - 1) * page_size,
-        take=page_size,
+    async def page_with_page_reads() -> tuple[
+        list[prisma.models.LibraryAgent],
+        dict[LibraryAgentScopeKey, int],
+        dict[tuple[str, int], str],
+        dict[str, bool],
+    ]:
+        """The page, then its run counts, store versions and what the reader
+        may delete, beside the total and the schedules: those need only the
+        page."""
+        agents = await prisma.models.LibraryAgent.prisma().find_many(
+            where=where_clause,
+            include=library_agent_include(
+                user_id,
+                include_nodes=include_nodes,
+                include_executions=include_executions,
+            ),
+            order=order_by,
+            skip=(page - 1) * page_size,
+            take=page_size,
+        )
+        execution_counts, store_version_ids, deletable = await asyncio.gather(
+            _fetch_execution_counts(user_id, agents),
+            _fetch_matching_store_version_ids(agents),
+            shared_entries.deletable_entries(agents, user_id, memberships),
+        )
+        return agents, execution_counts, store_version_ids, deletable
+
+    (
+        (library_agents, execution_counts, store_version_ids, deletable),
+        agent_count,
+        schedule_info,
+    ) = await asyncio.gather(
+        page_with_page_reads(),
+        prisma.models.LibraryAgent.prisma().count(where=where_clause),
+        _fetch_schedule_info(user_id, exact_scope=True),
     )
-    agent_count = await prisma.models.LibraryAgent.prisma().count(where=where_clause)
 
     logger.debug(f"Retrieved {len(library_agents)} library agents for user #{user_id}")
-
-    graph_ids = [a.agentGraphId for a in library_agents if a.agentGraphId]
-    execution_counts, schedule_info, store_version_ids = await asyncio.gather(
-        _fetch_execution_counts(user_id, graph_ids),
-        _fetch_schedule_info(user_id),
-        _fetch_matching_store_version_ids(library_agents),
-    )
 
     # Only pass valid agents to the response
     valid_library_agents: list[library_model.LibraryAgent] = []
@@ -294,11 +447,14 @@ async def list_library_agents(
         try:
             library_agent = library_model.LibraryAgent.from_db(
                 agent,
-                execution_count_override=execution_counts.get(agent.agentGraphId),
+                execution_count_override=execution_counts.get(
+                    _library_agent_scope_key(agent)
+                ),
                 schedule_info=schedule_info,
                 store_listing_version_id=store_version_ids.get(
                     (agent.agentGraphId, agent.agentGraphVersion)
                 ),
+                can_delete=deletable.get(agent.id),
             )
             valid_library_agents.append(library_agent)
         except Exception as e:
@@ -318,18 +474,43 @@ async def list_library_agents(
     )
 
 
+async def _listed_graph_ids(where: prisma.types.LibraryAgentWhereInput) -> list[str]:
+    """The graphs among these library entries with a live, approved listing."""
+    entries = await prisma.models.LibraryAgent.prisma().find_many(
+        where=where, distinct=["agentGraphId"]
+    )
+    listings = await prisma.models.StoreListing.prisma().find_many(
+        where={
+            "agentGraphId": {"in": [entry.agentGraphId for entry in entries]},
+            "isDeleted": False,
+            "hasApprovedVersion": True,
+        }
+    )
+    return [listing.agentGraphId for listing in listings]
+
+
 async def list_favorite_library_agents(
     user_id: str,
+    search_term: Optional[str] = None,
     page: int = 1,
     page_size: int = 50,
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
 ) -> library_model.LibraryAgentResponse:
     """
     Retrieves a paginated list of favorite LibraryAgent records for a given user.
 
+    Searching uses the same matching as `list_library_agents`, so the Favorites
+    tab finds favorites that have not been paged in yet.
+
     Args:
         user_id: The ID of the user whose favorite LibraryAgents we want to retrieve.
+        search_term: Optional string to filter favorites by name/description.
         page: Current page (1-indexed).
         page_size: Number of items per page.
+        organization_id, team_id_restriction: Only the user's own favorites
+            tagged with exactly this organization and team (``None`` being the
+            organization's home).
 
     Returns:
         A LibraryAgentResponse containing the list of favorite agents and pagination details.
@@ -337,136 +518,166 @@ async def list_favorite_library_agents(
     Raises:
         DatabaseError: If there is an issue fetching from Prisma.
     """
-    logger.debug(
-        f"Fetching favorite library agents for user_id={user_id}, "
-        f"page={page}, page_size={page_size}"
+    return await list_library_agents(
+        user_id=user_id,
+        search_term=search_term,
+        favorite=True,
+        sort_by=library_model.LibraryAgentSort.UPDATED_AT,
+        page=page,
+        page_size=page_size,
+        organization_id=organization_id,
+        team_id_restriction=team_id_restriction,
+        exact_scope=True,
     )
 
-    if page < 1 or page_size < 1:
-        logger.warning(f"Invalid pagination: page={page}, page_size={page_size}")
-        raise InvalidInputError("Invalid pagination input")
 
-    where_clause: prisma.types.LibraryAgentWhereInput = {
-        "userId": user_id,
-        "isDeleted": False,
-        "isArchived": False,
-        "isFavorite": True,  # Only fetch favorites
-    }
+async def get_library_agent(
+    id: str,
+    user_id: str,
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
+    exact_scope: bool = False,
+) -> library_model.LibraryAgent:
+    candidate = await prisma.models.LibraryAgent.prisma().find_unique(where={"id": id})
+    if (
+        candidate is None
+        or candidate.isDeleted
+        or (organization_id is not None and candidate.organizationId != organization_id)
+        or (team_id_restriction is not None and candidate.teamId != team_id_restriction)
+        or (
+            exact_scope
+            and (candidate.organizationId, candidate.teamId)
+            != (organization_id, team_id_restriction)
+        )
+        or not await shared_entries.may_use_entry(
+            candidate, user_id, ownership.SharedAction.VIEW
+        )
+    ):
+        raise NotFoundError(f"Library agent #{id} not found")
 
-    # Sort favorites by updated date descending
-    order_by: prisma.types.LibraryAgentOrderByInput = {"updatedAt": "desc"}
-
-    library_agents = await prisma.models.LibraryAgent.prisma().find_many(
-        where=where_clause,
-        include=library_agent_include(
-            user_id, include_nodes=False, include_executions=False
-        ),
-        order=order_by,
-        skip=(page - 1) * page_size,
-        take=page_size,
-    )
-    agent_count = await prisma.models.LibraryAgent.prisma().count(where=where_clause)
-
-    logger.debug(
-        f"Retrieved {len(library_agents)} favorite library agents for user #{user_id}"
-    )
-
-    graph_ids = [a.agentGraphId for a in library_agents if a.agentGraphId]
-    execution_counts, schedule_info, store_version_ids = await asyncio.gather(
-        _fetch_execution_counts(user_id, graph_ids),
-        _fetch_schedule_info(user_id),
-        _fetch_matching_store_version_ids(library_agents),
-    )
-
-    # Only pass valid agents to the response
-    valid_library_agents: list[library_model.LibraryAgent] = []
-
-    for agent in library_agents:
-        try:
-            library_agent = library_model.LibraryAgent.from_db(
-                agent,
-                execution_count_override=execution_counts.get(agent.agentGraphId),
-                schedule_info=schedule_info,
-                store_listing_version_id=store_version_ids.get(
-                    (agent.agentGraphId, agent.agentGraphVersion)
-                ),
+    schedules: asyncio.Task[library_model.ScheduleInfo] | None = None
+    try:
+        async with live_resource_access_barrier(
+            user_id,
+            candidate.organizationId,
+            candidate.teamId,
+            "view",
+        ) as allowed:
+            if not allowed:
+                raise NotAuthorizedError("Resource scope is inactive")
+            # The schedules come from the scheduler, which can be slow: read
+            # them beside the entry, not under the workflow's lock, whose
+            # transaction holds a request slot while it is open. Started
+            # before the entry is read again under that lock, so the two
+            # overlap; an entry gone meanwhile costs one scheduler read.
+            schedules = asyncio.create_task(
+                _fetch_schedule_info(
+                    user_id, graph_id=candidate.agentGraphId, exact_scope=True
+                )
             )
-            valid_library_agents.append(library_agent)
-        except Exception as e:
-            # Skip this agent if there was an error
-            logger.error(f"Error parsing LibraryAgent #{agent.id} from DB item: {e}")
-            continue
-
-    # Return the response with only valid agents
-    return library_model.LibraryAgentResponse(
-        agents=valid_library_agents,
-        pagination=Pagination(
-            total_items=agent_count,
-            total_pages=(agent_count + page_size - 1) // page_size,
-            current_page=page,
-            page_size=page_size,
-        ),
-    )
+            async with agent_graph_view_barrier(
+                candidate.agentGraphId,
+                user_id,
+                candidate.organizationId,
+                candidate.teamId,
+            ):
+                with_schedules = await _get_checked_library_agent(candidate, user_id)
+        return with_schedules(await schedules)
+    except BaseException:
+        # Whichever step failed, a barrier's exit included, the scheduler's
+        # read isn't left running.
+        if schedules is not None:
+            schedules.cancel()
+        raise
 
 
-async def get_library_agent(id: str, user_id: str) -> library_model.LibraryAgent:
+async def _get_checked_library_agent(
+    candidate: prisma.models.LibraryAgent, user_id: str
+) -> Callable[[library_model.ScheduleInfo], library_model.LibraryAgent]:
     """
-    Get a specific agent from the user's library.
+    The library entry *candidate*, read in full, if it is still the entry
+    that was checked: the same owner, organization, team and workflow, and
+    not deleted. Its schedules aren't read here (`get_library_agent`).
 
     Args:
-        id: ID of the library agent to retrieve.
+        candidate: The entry as read before its checks.
         user_id: ID of the authenticated user.
 
     Returns:
-        The requested LibraryAgent.
+        What makes the LibraryAgent from what was read, given its schedules.
 
     Raises:
-        NotFoundError: If the specified agent or its graph relation does not exist.
+        NotFoundError: If the entry changed since, or its graph relation does
+            not exist.
         DatabaseError: If there's an error during retrieval.
     """
+    organization_id, team_id = candidate.organizationId, candidate.teamId
     library_agent = await prisma.models.LibraryAgent.prisma().find_first(
         where={
-            "id": id,
-            "userId": user_id,
+            "id": candidate.id,
+            **shared_entries.entry_owner_where(candidate),
+            # A person's entry is pinned to its user only; this pins its type
+            # too, as the shared ones' already is.
+            "ownerType": candidate.ownerType,
             "isDeleted": False,
+            "organizationId": organization_id,
+            "teamId": team_id,
+            "agentGraphId": candidate.agentGraphId,
         },
-        include=library_agent_include(user_id),
+        include=library_agent_include(
+            user_id,
+            execution_scope=(organization_id, team_id),
+        ),
     )
 
     if not library_agent:
-        raise NotFoundError(f"Library agent #{id} not found")
+        raise NotFoundError(f"Library agent #{candidate.id} not found")
 
     if not library_agent.AgentGraph:
-        raise NotFoundError(f"Agent graph for library agent #{id} not found")
+        raise NotFoundError(f"Agent graph for library agent #{candidate.id} not found")
 
-    (
-        marketplace_details,
-        schedule_info,
-        store_version_ids,
-        sub_graphs,
-    ) = await asyncio.gather(
-        _fetch_marketplace_details(library_agent.AgentGraph.id),
-        _fetch_schedule_info(user_id, graph_id=library_agent.AgentGraph.id),
+    store_listing, store_version_ids, sub_graphs, deletable = await asyncio.gather(
+        _fetch_store_listing(library_agent.AgentGraph.id),
         _fetch_matching_store_version_ids([library_agent]),
         graph_db.get_sub_graphs(library_agent.AgentGraph),
+        shared_entries.deletable_entries([library_agent], user_id),
     )
-    store_listing, profile = marketplace_details
 
-    return library_model.LibraryAgent.from_db(
-        library_agent,
-        sub_graphs=sub_graphs,
-        store_listing=store_listing,
-        profile=profile,
-        schedule_info=schedule_info,
-        store_listing_version_id=store_version_ids.get(
-            (library_agent.agentGraphId, library_agent.agentGraphVersion)
-        ),
+    def with_schedules(
+        schedule_info: library_model.ScheduleInfo,
+    ) -> library_model.LibraryAgent:
+        return library_model.LibraryAgent.from_db(
+            library_agent,
+            sub_graphs=sub_graphs,
+            store_listing=store_listing,
+            schedule_info=schedule_info,
+            store_listing_version_id=store_version_ids.get(
+                (library_agent.agentGraphId, library_agent.agentGraphVersion)
+            ),
+            can_delete=deletable.get(library_agent.id),
+        )
+
+    return with_schedules
+
+
+async def _fetch_store_listing(graph_id: str) -> prisma.models.StoreListing | None:
+    # Keyed on the graph, not its version: the owner's library agent follows
+    # every save, and a later version is still the listed agent.
+    return await prisma.models.StoreListing.prisma().find_first(
+        where={
+            "agentGraphId": graph_id,
+            "isDeleted": False,
+            "hasApprovedVersion": True,
+        },
+        include={"ActiveVersion": True, "CreatorProfile": True},
     )
 
 
 async def get_library_agent_by_store_version_id(
     store_listing_version_id: str,
     user_id: str,
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
 ) -> library_model.LibraryAgent | None:
     """
     Get the library agent metadata for a given store listing version ID and user ID.
@@ -487,32 +698,167 @@ async def get_library_agent_by_store_version_id(
         )
 
     # Check if user already has this agent
+    where: prisma.types.LibraryAgentWhereInput = {
+        "userId": user_id,
+        "agentGraphId": store_listing_version.agentGraphId,
+        "agentGraphVersion": store_listing_version.agentGraphVersion,
+        "isDeleted": False,
+    }
+    if organization_id is not None:
+        where["organizationId"] = organization_id
+        where["teamId"] = team_id_restriction
     agent = await prisma.models.LibraryAgent.prisma().find_first(
-        where={
-            "userId": user_id,
-            "agentGraphId": store_listing_version.agentGraphId,
-            "agentGraphVersion": store_listing_version.agentGraphVersion,
-            "isDeleted": False,
-        },
-        include=library_agent_include(user_id),
+        where=where,
+        include=library_agent_include(
+            user_id,
+            execution_scope=(organization_id, team_id_restriction),
+        ),
     )
     if not agent:
         return None
-    schedule_info = await _fetch_schedule_info(user_id, graph_id=agent.agentGraphId)
+    schedule_info = await _fetch_schedule_info(
+        user_id, graph_id=agent.agentGraphId, exact_scope=True
+    )
     return library_model.LibraryAgent.from_db(agent, schedule_info=schedule_info)
 
 
-async def get_library_agent_id_by_graph_id(user_id: str, graph_id: str) -> str | None:
+async def get_library_agent_scopes(
+    user_id: str, library_agent_ids: list[str]
+) -> dict[str, tuple[str | None, str | None]]:
+    """The organization and team of each of the user's live library agents
+    among these ids.
+
+    Deleted entries and ids that aren't the user's are left out.
+    """
+    if not library_agent_ids:
+        return {}
+    rows = await prisma.models.LibraryAgent.prisma().find_many(
+        where={"id": {"in": library_agent_ids}, "userId": user_id, "isDeleted": False}
+    )
+    return {row.id: (row.organizationId, row.teamId) for row in rows}
+
+
+async def get_library_agent_id_by_graph_id(
+    user_id: str,
+    graph_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+) -> str | None:
     """Id-only lookup for building deep links (e.g. the expert run post) —
     no relation includes, no schedule info, unlike the full getter below."""
     agent = await prisma.models.LibraryAgent.prisma().find_first(
-        where={"agentGraphId": graph_id, "userId": user_id, "isDeleted": False},
+        where={
+            "agentGraphId": graph_id,
+            # The user's own entry, or their team's or organization's one
+            # there: whoever runs in this scope sees both.
+            "OR": [{"userId": user_id}, {"userId": None}],
+            "organizationId": organization_id,
+            "teamId": team_id,
+            "isDeleted": False,
+        },
     )
     return agent.id if agent else None
 
 
+async def get_library_agent_scopes_by_any_id(
+    user_id: str, agent_ids: list[str]
+) -> dict[str, list[tuple[str | None, str | None]]]:
+    """The organization and team of every live library entry each id names,
+    as the entry's own id or as its graph's, of those the user may reach:
+    their own, and those a team or organization owns where they are an
+    active member. One read of the tags, after one of their memberships.
+
+    Ids that name none are left out.
+    """
+    if not agent_ids:
+        return {}
+    rows = await prisma.models.LibraryAgent.prisma().find_many(
+        where={
+            "isDeleted": False,
+            "OR": [{"id": {"in": agent_ids}}, {"agentGraphId": {"in": agent_ids}}],
+            "AND": [await _entries_reached_by(user_id)],
+        }
+    )
+    wanted = set(agent_ids)
+    scopes: dict[str, list[tuple[str | None, str | None]]] = {}
+    for row in rows:
+        for agent_id in wanted.intersection((row.id, row.agentGraphId)):
+            scopes.setdefault(agent_id, []).append((row.organizationId, row.teamId))
+    return scopes
+
+
+async def get_library_agent_id_in_tenant(
+    user_id: str,
+    graph_id: str,
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
+) -> str | None:
+    """Whether the user's library holds *graph_id*: an entry of their own, or
+    one a team or organization owns where they are an active member. By the
+    entry's id alone: no relation includes, no schedule info, unlike the full
+    getter.
+
+    An archived entry counts. With ``organization_id`` only an entry in that
+    organization does, as an External API call sees them;
+    with ``team_id_restriction`` too, only one in that team of it.
+    """
+    where: prisma.types.LibraryAgentWhereInput = {
+        "agentGraphId": graph_id,
+        "isDeleted": False,
+        "AND": [await _entries_reached_by(user_id)],
+    }
+    if organization_id is not None:
+        where["organizationId"] = organization_id
+        if team_id_restriction is not None:
+            where["teamId"] = team_id_restriction
+    agent = await prisma.models.LibraryAgent.prisma().find_first(where=where)
+    return agent.id if agent else None
+
+
+async def _entries_reached_by(user_id: str) -> prisma.types.LibraryAgentWhereInput:
+    """The library entries *user_id* may reach: their own, and those a team or
+    organization owns, which name no user, where they are an active member."""
+    organization_ids = await ownership.member_organization_ids(user_id)
+    return {
+        "OR": [
+            {"userId": user_id},
+            {"userId": None, "organizationId": {"in": organization_ids}},
+        ]
+    }
+
+
+async def resolve_unique_library_agent_scope(
+    user_id: str,
+    graph_id: str,
+    graph_version: int | None = None,
+) -> tuple[str, str | None] | None:
+    where: prisma.types.LibraryAgentWhereInput = {
+        "userId": user_id,
+        "agentGraphId": graph_id,
+        "isDeleted": False,
+        "isArchived": False,
+    }
+    if graph_version is not None:
+        where["agentGraphVersion"] = graph_version
+    agents = await prisma.models.LibraryAgent.prisma().find_many(where=where)
+    scopes = {
+        (agent.organizationId, agent.teamId)
+        for agent in agents
+        if agent.organizationId is not None
+    }
+    if len(scopes) != 1:
+        return None
+    return scopes.pop()
+
+
 async def get_library_agent_refs_by_graph_ids(
-    user_id: str, graph_ids: list[str]
+    user_id: str,
+    graph_ids: list[str],
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
+    personal_only: bool = False,
+    *,
+    include_deleted: bool = False,
 ) -> list[library_model.LibraryAgentRef]:
     """Resolve display name + id for the given graphs in one query.
 
@@ -520,27 +866,56 @@ async def get_library_agent_refs_by_graph_ids(
     callers (e.g. the morning briefing) that need to label a known handful
     of runs and would otherwise page through the whole library.
 
+    One newest ref is returned per exact graph and tenant scope. The same
+    marketplace graph can legitimately be installed into several teams.
     ``@@unique([userId, agentGraphId, agentGraphVersion])`` allows several
     rows per graph, so exactly one ref per graph is returned — the newest
     version — instead of whichever row the DB happened to return last.
+
+    With ``include_deleted`` a graph whose every library row was removed
+    still resolves to its last name, marked ``is_deleted``; a live row
+    always wins over a removed one.
     """
     if not graph_ids:
         return []
+    where: prisma.types.LibraryAgentWhereInput = {
+        "agentGraphId": {"in": graph_ids},
+    }
+    if organization_id is None:
+        where["userId"] = user_id
+        if personal_only:
+            where["organizationId"] = {"in": await personal_org_ids(user_id)}
+    else:
+        team_ids = await get_user_team_ids(user_id, organization_id)
+        where["AND"] = [
+            visibility_filter(
+                user_id,
+                organization_id,
+                team_ids,
+                team_id_restriction=team_id_restriction,
+            )
+        ]
+    if not include_deleted:
+        where["isDeleted"] = False
     agents = await prisma.models.LibraryAgent.prisma().find_many(
-        where={
-            "userId": user_id,
-            "agentGraphId": {"in": graph_ids},
-            "isDeleted": False,
-        },
-        order=[{"agentGraphVersion": "asc"}],
+        where=where,
+        order=[{"isDeleted": "desc"}, {"agentGraphVersion": "asc"}],
     )
-    newest_by_graph = {
-        agent.agentGraphId: library_model.LibraryAgentRef(
-            id=agent.id, graph_id=agent.agentGraphId, name=agent.name or ""
+    newest_by_scope = {
+        (agent.agentGraphId, agent.organizationId, agent.teamId): (
+            library_model.LibraryAgentRef(
+                id=agent.id,
+                graph_id=agent.agentGraphId,
+                name=agent.name or "",
+                image_url=agent.imageUrl,
+                is_deleted=agent.isDeleted,
+                organization_id=agent.organizationId,
+                team_id=agent.teamId,
+            )
         )
         for agent in agents
     }
-    return list(newest_by_graph.values())
+    return list(newest_by_scope.values())
 
 
 async def get_library_agent_by_graph_id(
@@ -548,12 +923,35 @@ async def get_library_agent_by_graph_id(
     graph_id: str,
     graph_version: Optional[int] = None,
     include_archived: bool = False,
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
+    include_granted: bool = False,
+    exact_scope: bool = False,
 ) -> library_model.LibraryAgent | None:
+    resolved_via_grant = False
+    granted_graph: prisma.models.AgentGraph | None = None
     filter: prisma.types.LibraryAgentWhereInput = {
         "agentGraphId": graph_id,
-        "userId": user_id,
         "isDeleted": False,
     }
+    if organization_id is None:
+        filter["userId"] = user_id
+        if exact_scope:
+            filter["organizationId"] = None
+            filter["teamId"] = None
+    elif exact_scope:
+        filter["organizationId"] = organization_id
+        filter["teamId"] = team_id_restriction
+    else:
+        team_ids = await get_user_team_ids(user_id, organization_id)
+        filter["AND"] = [
+            visibility_filter(
+                user_id,
+                organization_id,
+                team_ids,
+                team_id_restriction=team_id_restriction,
+            )
+        ]
     if not include_archived:
         filter["isArchived"] = False
     if graph_version is not None:
@@ -561,58 +959,166 @@ async def get_library_agent_by_graph_id(
 
     agent = await prisma.models.LibraryAgent.prisma().find_first(
         where=filter,
-        include=library_agent_include(user_id),
+        include=library_agent_include(user_id, include_executions=False),
+    )
+    if not agent and include_granted and organization_id is not None:
+        grants = await resolve_graph_grants(
+            user_id,
+            graph_id,
+            capability=GrantCapability.VIEW,
+            organization_id=organization_id,
+            team_id_restriction=team_id_restriction,
+        )
+        if graph_version is not None:
+            grants = [
+                grant for grant in grants if grant_covers_version(grant, graph_version)
+            ]
+
+        for grant in grants:
+            graph_filter: prisma.types.AgentGraphWhereInput = {
+                "id": graph_id,
+                "organizationId": grant.organizationId,
+            }
+            if grant.followLatest:
+                graph_filter["isActive"] = True
+            else:
+                graph_filter["version"] = grant.agentGraphVersion
+            candidate = await prisma.models.AgentGraph.prisma().find_first(
+                where=graph_filter,
+                order={"version": "desc"},
+            )
+            if candidate is not None and graph_version in (None, candidate.version):
+                granted_graph = candidate
+                break
+
+        if granted_graph is None:
+            return None
+
+        resolved_via_grant = True
+
+        granted_filter: prisma.types.LibraryAgentWhereInput = {
+            "agentGraphId": graph_id,
+            "agentGraphVersion": granted_graph.version,
+            "userId": granted_graph.userId,
+            "organizationId": granted_graph.organizationId,
+            "isDeleted": False,
+        }
+        if not include_archived:
+            granted_filter["isArchived"] = False
+        agent = await prisma.models.LibraryAgent.prisma().find_first(
+            where=granted_filter,
+            include=library_agent_include(user_id, include_executions=False),
+        )
+    if not agent:
+        return None
+
+    agent = await prisma.models.LibraryAgent.prisma().find_first(
+        where={
+            "id": agent.id,
+            "organizationId": agent.organizationId,
+            "teamId": agent.teamId,
+            "isDeleted": False,
+        },
+        include=library_agent_include(
+            user_id,
+            execution_scope=(agent.organizationId, agent.teamId),
+        ),
     )
     if not agent:
         return None
 
     assert agent.AgentGraph  # make type checker happy
     # Include sub-graphs so we can make a full credentials input schema
-    sub_graphs = await graph_db.get_sub_graphs(agent.AgentGraph)
-    schedule_info = await _fetch_schedule_info(user_id, graph_id=agent.agentGraphId)
-    return library_model.LibraryAgent.from_db(
+    sub_graphs, schedule_info = await asyncio.gather(
+        graph_db.get_sub_graphs(agent.AgentGraph),
+        _fetch_schedule_info(user_id, graph_id=agent.agentGraphId, exact_scope=True),
+    )
+    result = library_model.LibraryAgent.from_db(
         agent, sub_graphs=sub_graphs, schedule_info=schedule_info
     )
+    if resolved_via_grant:
+        assert organization_id is not None
+        assert granted_graph is not None
+        return _sanitize_granted_library_agent(
+            result,
+            granted_graph,
+            organization_id,
+            team_id_restriction,
+        )
+    return result
 
 
 async def add_generated_agent_image(
     graph: graph_db.GraphBaseMeta,
     user_id: str,
     library_agent_id: str,
+    organization_id: str | None,
+    team_id: str | None,
 ) -> Optional[prisma.models.LibraryAgent]:
     """
     Generates an image for the specified LibraryAgent and updates its record.
     """
-    graph_id = graph.id
 
-    # Use .jpeg here since we are generating JPEG images
-    filename = f"agent_{graph_id}.jpeg"
-    try:
-        if not (image_url := await store_media.check_media_exists(user_id, filename)):
-            # Generate agent image as JPEG
-            image = await store_image_gen.generate_agent_image(graph)
+    async def generate_and_attach() -> Optional[prisma.models.LibraryAgent]:
+        exact_scope = {
+            "id": library_agent_id,
+            # The user's entry, or the one their team or organization keeps
+            # for its workflow, which they just saved.
+            "OR": [{"userId": user_id}, {"userId": None}],
+            "organizationId": organization_id,
+            "teamId": team_id,
+            "agentGraphId": graph.id,
+            "agentGraphVersion": graph.version,
+            "isDeleted": False,
+        }
+        current = await prisma.models.LibraryAgent.prisma().find_first(
+            where=exact_scope
+        )
+        if current is None:
+            return None
+
+        # A thumbnail lives in the user's media like a submission's, so the
+        # existence check finds it and a re-add doesn't spend another
+        # generation from the user's daily allowance.
+        filename = f"agent_{graph.id}.jpeg"
+        image_url = await store_media.check_media_exists(user_id, filename)
+        if image_url is None:
+            image = await store_image_gen.generate_agent_image(graph, user_id)
 
             # Create UploadFile with the correct filename and content_type
-            image_file = fastapi.UploadFile(file=image, filename=filename)
+            image_file = fastapi.UploadFile(
+                file=image,
+                filename=filename,
+                headers=Headers({"content-type": "image/jpeg"}),
+            )
 
             image_url = await store_media.upload_media(
                 user_id=user_id, file=image_file, use_file_name=True
             )
+
+        updated = await prisma.models.LibraryAgent.prisma().update_many(
+            where=exact_scope,
+            data={"imageUrl": image_url},
+        )
+        if updated != 1:
+            return None
+        return await prisma.models.LibraryAgent.prisma().find_first(where=exact_scope)
+
+    try:
+        if not await credit_db().has_live_resource_access(
+            user_id, organization_id, team_id, "create"
+        ):
+            return None
+        return await generate_and_attach()
     except Exception as e:
         logger.warning(f"Error generating and uploading agent image: {e}")
         return None
-
-    return await prisma.models.LibraryAgent.prisma().update(
-        where={"id": library_agent_id},
-        data={"imageUrl": image_url},
-    )
 
 
 async def create_library_agent(
     graph: graph_db.GraphModel,
     user_id: str,
     hitl_safe_mode: bool = True,
-    sensitive_action_safe_mode: bool = False,
     create_library_agents_for_sub_graphs: bool = True,
     folder_id: str | None = None,
     is_hidden: bool = False,
@@ -626,7 +1132,7 @@ async def create_library_agent(
         agent: The agent/Graph to add to the library.
         user_id: The user to whom the agent will be added.
         hitl_safe_mode: Whether HITL blocks require manual review (default True).
-        sensitive_action_safe_mode: Whether sensitive action blocks require review.
+            It seeds a new entry only; an existing entry keeps its settings.
         create_library_agents_for_sub_graphs: If True, creates LibraryAgent records for sub-graphs as well.
 
     Returns:
@@ -637,117 +1143,178 @@ async def create_library_agent(
         NotFoundError: If the specified agent does not exist.
         DatabaseError: If there's an error during creation or if image generation fails.
     """
+    graph_entries = (
+        [graph, *graph.sub_graphs] if create_library_agents_for_sub_graphs else [graph]
+    )
+    async with AsyncExitStack() as stack:
+        for graph_id in sorted({entry.id for entry in graph_entries}):
+            await stack.enter_async_context(agent_graph_attachment_barrier(graph_id))
+        return await _create_library_agent_locked(
+            graph,
+            user_id,
+            hitl_safe_mode=hitl_safe_mode,
+            create_library_agents_for_sub_graphs=create_library_agents_for_sub_graphs,
+            folder_id=folder_id,
+            is_hidden=is_hidden,
+            organization_id=organization_id,
+            team_id=team_id,
+        )
+
+
+async def _create_library_agent_locked(
+    graph: graph_db.GraphModel,
+    user_id: str,
+    hitl_safe_mode: bool = True,
+    create_library_agents_for_sub_graphs: bool = True,
+    folder_id: str | None = None,
+    is_hidden: bool = False,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+) -> list[library_model.LibraryAgent]:
     logger.info(
         f"Creating library agent for graph #{graph.id} v{graph.version}; user:<redacted>"
     )
 
-    # Authorization: FK only checks existence, not ownership.
-    # Verify the folder belongs to this user to prevent cross-user nesting.
-    if folder_id:
-        await get_folder(folder_id, user_id)
-
     # Library entries are the ADDING user's bookmarks: their tenancy is the
     # adder's active org (not the graph publisher's org — tagging with the
     # publisher's org would hide a marketplace add from the user's own org
-    # context). Default to the user's personal org, matching the migration
-    # invariant for backfilled rows.
+    # context). A caller naming no org adds the workflow where it lives while
+    # the user works there, so a restored entry keeps its place, and anywhere
+    # else in their personal org (`tenancy_for_new_row`).
     if organization_id is None:
-        from backend.api.features.orgs.db import get_user_default_team
+        organization_id, team_id = await resolve_member_tenancy(
+            user_id, graph.organization_id, graph.team_id
+        )
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
+    _, team_id = await canonical_personal_scope(organization_id, team_id)
 
-        organization_id, team_id = await get_user_default_team(user_id)
+    if folder_id:
+        folder = await get_folder(
+            folder_id,
+            user_id,
+            organization_id=organization_id,
+            team_id_restriction=team_id,
+        )
+        if (folder.organization_id, folder.team_id) != (organization_id, team_id):
+            raise FolderValidationError(
+                "Agent and folder must have the same organization and team"
+            )
 
     graph_entries = (
         [graph, *graph.sub_graphs] if create_library_agents_for_sub_graphs else [graph]
     )
 
     async with transaction() as tx:
+        # A version its team or organization owns, here, gets their one entry
+        # (`shared_entries`); any other gets the user's own.
+        shared_owners = [
+            await shared_entries.shared_owner_here(
+                tx, graph_entry.id, graph_entry.version, organization_id, team_id
+            )
+            for graph_entry in graph_entries
+        ]
+        if any(shared_owners):
+            await ownership.require_shared_role(
+                user_id, organization_id, team_id, ownership.SharedAction.EDIT, tx
+            )
+            if folder_id:
+                raise FolderValidationError(SHARED_ENTRY_IN_FOLDER)
+        if graph.user_id == user_id:
+            # A version shared here was found so by `shared_owner_here`.
+            for graph_entry, shared_owner in zip(graph_entries, shared_owners):
+                if shared_owner is not None:
+                    continue
+                current = await prisma.models.AgentGraph.prisma(tx).find_first(
+                    where={
+                        "id": graph_entry.id,
+                        "version": graph_entry.version,
+                        "userId": user_id,
+                        "organizationId": organization_id,
+                        "teamId": team_id,
+                    }
+                )
+                if current is None:
+                    raise NotFoundError(
+                        f"Graph #{graph_entry.id} v{graph_entry.version} "
+                        "is no longer owned in this workspace"
+                    )
+        settings = GraphSettings(
+            human_in_the_loop_safe_mode=hitl_safe_mode,
+        ).model_dump()
+        include = library_agent_include(
+            user_id, include_nodes=False, include_executions=False
+        )
         library_agents = await asyncio.gather(
             *(
-                prisma.models.LibraryAgent.prisma(tx).upsert(
-                    where={
-                        "userId_agentGraphId_agentGraphVersion": {
-                            "userId": user_id,
-                            "agentGraphId": graph_entry.id,
-                            "agentGraphVersion": graph_entry.version,
-                        }
-                    },
-                    data={
-                        "create": prisma.types.LibraryAgentCreateInput(
-                            isCreatedByUser=(user_id == graph.user_id),
-                            isHidden=is_hidden,
-                            useGraphIsActiveVersion=True,
-                            User={"connect": {"id": user_id}},
-                            **(
-                                {"organizationId": organization_id}
-                                if organization_id
-                                else {}
-                            ),
-                            **(
-                                {"Team": {"connect": {"id": team_id}}}
-                                if team_id
-                                else {}
-                            ),
-                            AgentGraph={
-                                "connect": {
-                                    "graphVersionId": {
-                                        "id": graph_entry.id,
-                                        "version": graph_entry.version,
-                                    }
-                                }
-                            },
-                            settings=SafeJson(
-                                GraphSettings.from_graph(
-                                    graph_entry,
-                                    hitl_safe_mode=hitl_safe_mode,
-                                    sensitive_action_safe_mode=sensitive_action_safe_mode,
-                                ).model_dump()
-                            ),
-                            **(
-                                {"Folder": {"connect": {"id": folder_id}}}
-                                if folder_id and graph_entry is graph
-                                else {}
-                            ),
-                        ),
-                        "update": {
-                            "isDeleted": False,
-                            "isArchived": False,
-                            "isHidden": is_hidden,
-                            "useGraphIsActiveVersion": True,
-                            # Re-adding under a different active org re-tags the
-                            # row — and resets the team alongside it, since a
-                            # stale team from the previous org would point
-                            # across tenants. Untagged callers leave both as-is.
-                            **(
-                                {
-                                    "organizationId": organization_id,
-                                    "Team": (
-                                        {"connect": {"id": team_id}}
-                                        if team_id
-                                        else {"disconnect": True}
-                                    ),
-                                }
-                                if organization_id
-                                else {}
-                            ),
-                            "settings": SafeJson(
-                                GraphSettings.from_graph(
-                                    graph_entry,
-                                    hitl_safe_mode=hitl_safe_mode,
-                                    sensitive_action_safe_mode=sensitive_action_safe_mode,
-                                ).model_dump()
-                            ),
-                            **(
-                                {"Folder": {"connect": {"id": folder_id}}}
-                                if folder_id and graph_entry is graph
-                                else {}
-                            ),
+                (
+                    shared_entries.upsert_shared_entry(
+                        tx,
+                        graph_id=graph_entry.id,
+                        version=graph_entry.version,
+                        owner_type=shared_owner,
+                        organization_id=cast(str, organization_id),
+                        team_id=team_id,
+                        scope_key=library_scope_key(organization_id, team_id),
+                        is_hidden=is_hidden,
+                        settings=settings,
+                        include=include,
+                    )
+                    if shared_owner is not None
+                    else prisma.models.LibraryAgent.prisma(tx).upsert(
+                        where={
+                            "userId_agentGraphId_agentGraphVersion_scopeKey": {
+                                "userId": user_id,
+                                "agentGraphId": graph_entry.id,
+                                "agentGraphVersion": graph_entry.version,
+                                "scopeKey": library_scope_key(organization_id, team_id),
+                            }
                         },
-                    },
-                    include=library_agent_include(
-                        user_id, include_nodes=False, include_executions=False
-                    ),
+                        data={
+                            "create": prisma.types.LibraryAgentCreateInput(
+                                isCreatedByUser=(user_id == graph.user_id),
+                                isHidden=is_hidden,
+                                useGraphIsActiveVersion=True,
+                                scopeKey=library_scope_key(organization_id, team_id),
+                                User={"connect": {"id": user_id}},
+                                organizationId=organization_id,
+                                **(
+                                    {"Team": {"connect": {"id": team_id}}}
+                                    if team_id
+                                    else {}
+                                ),
+                                AgentGraph={
+                                    "connect": {
+                                        "graphVersionId": {
+                                            "id": graph_entry.id,
+                                            "version": graph_entry.version,
+                                        }
+                                    }
+                                },
+                                settings=SafeJson(settings),
+                                **(
+                                    {"Folder": {"connect": {"id": folder_id}}}
+                                    if folder_id and graph_entry is graph
+                                    else {}
+                                ),
+                            ),
+                            "update": {
+                                "isDeleted": False,
+                                "isArchived": False,
+                                "isHidden": is_hidden,
+                                "useGraphIsActiveVersion": True,
+                                **(
+                                    {"Folder": {"connect": {"id": folder_id}}}
+                                    if folder_id and graph_entry is graph
+                                    else {}
+                                ),
+                            },
+                        },
+                        include=include,
+                    )
                 )
-                for graph_entry in graph_entries
+                for graph_entry, shared_owner in zip(graph_entries, shared_owners)
             )
         )
 
@@ -755,10 +1322,25 @@ async def create_library_agent(
     # library-agent embedding so the create-time similarity gate can find
     # this agent next time the user describes a goal.
     for agent, graph in zip(library_agents, graph_entries):
-        asyncio.create_task(add_generated_agent_image(graph, user_id, agent.id))
-        schedule_library_agent_embedding(agent.id, user_id, graph)
+        spawn_background_task(
+            add_generated_agent_image(
+                graph,
+                user_id,
+                agent.id,
+                organization_id,
+                team_id,
+            ),
+            name=f"library-agent-image:{agent.id}",
+        )
+        schedule_library_agent_embedding(
+            agent.id,
+            user_id,
+            graph,
+            organization_id,
+            team_id,
+        )
 
-    schedule_info = await _fetch_schedule_info(user_id)
+    schedule_info = await _fetch_schedule_info(user_id, exact_scope=True)
     return [
         library_model.LibraryAgent.from_db(agent, schedule_info=schedule_info)
         for agent in library_agents
@@ -769,6 +1351,13 @@ async def update_agent_version_in_library(
     user_id: str,
     agent_graph_id: str,
     agent_graph_version: int,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    library_agent_id: str | None = None,
+    *,
+    organization_ids: Optional[frozenset[str | None]] = None,
+    version_tenancy: tuple[str, str | None] | None = None,
+    extra_fields: Optional[prisma.types.LibraryAgentUpdateManyMutationInput] = None,
 ) -> library_model.LibraryAgent:
     """
     Updates the agent version in the library for any agent owned by the user.
@@ -777,32 +1366,106 @@ async def update_agent_version_in_library(
         user_id: Owner of the LibraryAgent.
         agent_graph_id: The agent graph's ID to update.
         agent_graph_version: The new version of the agent graph.
+        organization_id: Exact organization scope of the entry to update.
+        team_id: Exact team scope of the entry to update; ``None`` means the
+            organization-home scope.
+        library_agent_id: The entry to move; without it, the user's first
+            entry for the graph in that scope.
+        organization_ids: Further confine the change to entries in these
+            organizations, so that a call acting in one organization moves only
+            its own entry and removes none of another's, and onto none of the
+            user's own versions outside them.
+        version_tenancy: The org and team a save of the entry's own workflow
+            put the new version in, which the entry takes in the same write
+            when it is elsewhere, as a workflow from before orgs is (an owned
+            entry's tenancy is its version's,
+            ``enforce_owned_library_agent_tenancy``). Never another user's
+            marketplace version's, whose org an entry mustn't take.
+        extra_fields: Other fields of the entry to write in the same
+            transaction, so a refused version leaves them as they were.
 
     Raises:
         DatabaseError: If there's an error with the update.
-        NotFoundError: If no library agent is found for this user and agent.
+        NotFoundError: If no library agent is found for this user and agent,
+            or the target version doesn't exist or is another user's that
+            isn't approved in the marketplace.
+        LibraryAgentInAnotherOrganizationError: If the target version is in
+            the user's library in an organization outside ``organization_ids``.
+        NotAuthorizedError: If the target version is one of the user's own,
+            outside ``organization_ids``.
     """
     logger.debug(
         f"Updating agent version in library for user #{user_id}, "
         f"agent #{agent_graph_id} v{agent_graph_version}"
     )
+    organization_id, team_id = await canonical_personal_scope(organization_id, team_id)
+    scope_key = library_scope_key(organization_id, team_id)
+    owner = await _version_entry_owner(
+        user_id, agent_graph_id, agent_graph_version, organization_id, team_id
+    )
+    entry: prisma.types.LibraryAgentWhereInput = {
+        **owner,
+        "agentGraphId": agent_graph_id,
+        "scopeKey": scope_key,
+    }
+    if library_agent_id is not None:
+        entry["id"] = library_agent_id
+    if organization_ids is not None:
+        entry["AND"] = [
+            cast(
+                prisma.types.LibraryAgentWhereInput,
+                organization_filter(organization_ids),
+            )
+        ]
     async with transaction() as tx:
-        library_agent = await prisma.models.LibraryAgent.prisma(tx).find_first_or_raise(
-            where={
-                "userId": user_id,
-                "agentGraphId": agent_graph_id,
-            },
+        await _assert_target_version(
+            tx, user_id, agent_graph_id, agent_graph_version, organization_ids
         )
+        library_agent = await prisma.models.LibraryAgent.prisma(tx).find_first_or_raise(
+            where=entry
+        )
+        tenancy = (library_agent.organizationId, library_agent.teamId)
+        moved: prisma.types.LibraryAgentUpdateInput = {}
+        if version_tenancy is not None and version_tenancy != tenancy:
+            moved = await _entry_moved_to(
+                library_agent,
+                organization_id=version_tenancy[0],
+                team_id=version_tenancy[1],
+                client=tx,
+            )
+            tenancy = version_tenancy
+            scope_key = library_scope_key(*version_tenancy)
 
-        # Delete any conflicting LibraryAgent for the target version
-        await prisma.models.LibraryAgent.prisma(tx).delete_many(
+        # An entry is unique per user, graph, version and scope, so one already
+        # on the target version in the scope it ends up in gives way; another
+        # organization's isn't this call's to remove.
+        conflicts = await prisma.models.LibraryAgent.prisma(tx).find_many(
             where={
-                "userId": user_id,
+                **owner,
                 "agentGraphId": agent_graph_id,
                 "agentGraphVersion": agent_graph_version,
+                "scopeKey": scope_key,
                 "id": {"not": library_agent.id},
             }
         )
+        if organization_ids is not None and any(
+            conflict.organizationId not in organization_ids for conflict in conflicts
+        ):
+            raise LibraryAgentInAnotherOrganizationError(
+                f"Version {agent_graph_version} of this agent is already in your "
+                "library in another organization"
+            )
+        if conflicts:
+            await _move_expert_workflows(tx, conflicts, library_agent.id)
+            await prisma.models.LibraryAgent.prisma(tx).delete_many(
+                where={"id": {"in": [conflict.id for conflict in conflicts]}}
+            )
+
+        if extra_fields:
+            await prisma.models.LibraryAgent.prisma(tx).update_many(
+                where={"id": library_agent.id, **owner},
+                data=extra_fields,
+            )
 
         lib = await prisma.models.LibraryAgent.prisma(tx).update(
             where={"id": library_agent.id},
@@ -815,8 +1478,9 @@ async def update_agent_version_in_library(
                         }
                     },
                 },
+                **moved,
             },
-            include={"AgentGraph": True},
+            include=library_agent_include(user_id, execution_scope=tenancy),
         )
 
     if lib is None:
@@ -824,8 +1488,54 @@ async def update_agent_version_in_library(
             f"Failed to update library agent for {agent_graph_id} v{agent_graph_version}"
         )
 
-    schedule_info = await _fetch_schedule_info(user_id, graph_id=agent_graph_id)
-    return library_model.LibraryAgent.from_db(lib, schedule_info=schedule_info)
+    sub_graphs = (
+        await graph_db.get_sub_graphs(lib.AgentGraph) if lib.AgentGraph else None
+    )
+    schedule_info = await _fetch_schedule_info(
+        user_id, graph_id=agent_graph_id, exact_scope=True
+    )
+    library_agent = library_model.LibraryAgent.from_db(
+        lib, sub_graphs=sub_graphs, schedule_info=schedule_info
+    )
+
+    # Re-embed so name/description/instructions changes are reflected in
+    # similarity search results before the next create-time gate runs.
+    assert lib.AgentGraph is not None  # for type checker
+    schedule_library_agent_embedding(
+        library_agent.id,
+        user_id,
+        lib.AgentGraph,
+        lib.organizationId,
+        lib.teamId,
+    )
+
+    return library_agent
+
+
+async def _version_entry_owner(
+    user_id: str,
+    graph_id: str,
+    version: int,
+    organization_id: str | None,
+    team_id: str | None,
+) -> prisma.types.LibraryAgentWhereInput:
+    """Whose entry for the graph here moving to *version* changes: the team's
+    or organization's own, when the version is theirs and lives here and the
+    user's role there allows editing it, or else the user's own.
+
+    Raises:
+        NotAuthorizedError: the version is a team's or organization's here,
+            and the user's role refuses editing it.
+    """
+    owner_type = await shared_entries.shared_owner_here(
+        None, graph_id, version, organization_id, team_id
+    )
+    if owner_type is None:
+        return {"userId": user_id}
+    await ownership.require_shared_role(
+        user_id, organization_id, team_id, ownership.SharedAction.EDIT
+    )
+    return {"userId": None, "ownerType": owner_type}
 
 
 async def create_graph_in_library(
@@ -833,116 +1543,727 @@ async def create_graph_in_library(
     user_id: str,
     folder_id: str | None = None,
     is_hidden: bool = False,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    new_graph_id: str | None = None,
 ) -> tuple[graph_db.GraphModel, library_model.LibraryAgent]:
-    """Create a new graph and add it to the user's library."""
-    graph.version = 1
-    graph_model = graph_db.make_graph_model(graph, user_id)
-    graph_model.reassign_ids(user_id=user_id, reassign_graph_id=True)
+    """Without ``organization_id`` the graph goes, with its library entry, to
+    the user's personal org and its default team (`tenancy_for_new_row`),
+    looked up once for both, so they can't land in two workspaces.
 
-    # Validate credentials (and clean stale optional ones) BEFORE
-    # persisting so a credential issue can't leave the graph and library
-    # agent half-saved. Raises GraphActivationError for the caller to map
-    # to a user-friendly response.
-    if graph_model.is_active:
-        graph_model = await before_graph_activate(graph_model, user_id=user_id)
+    The graph is built and its credentials checked, refreshing a token that
+    has expired, before its database writes and outside their barrier
+    (`checked_writes`): only those writes run under the scope's locks.
 
-    created_graph = await graph_db.create_graph(graph_model, user_id)
-
-    library_agents = await create_library_agent(
-        graph=created_graph,
-        user_id=user_id,
-        sensitive_action_safe_mode=True,
-        create_library_agents_for_sub_graphs=False,
-        folder_id=folder_id,
-        is_hidden=is_hidden,
+    *new_graph_id*, minted by the caller once per workflow, is the new
+    workflow's id: a resend of this call, made when its answer was lost,
+    finds version 1 of it, saved by the caller, and answers with it and its
+    library entry rather than saving a second workflow
+    (`_library_entry_of_made_graph`). That is looked up before the graph is
+    built, so a resend checks no credential and refreshes no token."""
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
     )
 
-    return created_graph, library_agents[0]
+    async def answer_with(
+        made: graph_db.GraphModel,
+    ) -> tuple[graph_db.GraphModel, library_model.LibraryAgent]:
+        """What a send that finds the workflow made answers: it, and its
+        library entry (`_library_entry_of_made_graph`)."""
+        return made, await _library_entry_of_made_graph(
+            made, user_id, folder_id, is_hidden, organization_id, team_id
+        )
+
+    if made := await _workflow_made(new_graph_id, user_id, organization_id, team_id):
+        async with checked_writes(user_id, organization_id, team_id, "create"):
+            return await answer_with(made)
+    await refuse_without_access(user_id, organization_id, team_id, "create")
+    graph_model = await _new_graph_model(graph, user_id, organization_id, new_graph_id)
+    async with checked_writes(user_id, organization_id, team_id, "create"):
+        try:
+            return await _create_graph_in_library_locked(
+                graph_model,
+                user_id,
+                folder_id,
+                is_hidden,
+                organization_id,
+                team_id,
+                # Its version 1's save key too: a send that missed the
+                # lookup and finds version 1 saved since numbers its own
+                # version 2, which the key then refuses.
+                save_key=new_graph_id,
+            )
+        except prisma.errors.UniqueViolationError:
+            # Another send of this workflow saved it first.
+            made = await _workflow_made(new_graph_id, user_id, organization_id, team_id)
+            if made is None:
+                raise
+            return await answer_with(made)
+
+
+async def _workflow_made(
+    graph_id: str | None,
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+) -> graph_db.GraphModel | None:
+    """Version 1 of *graph_id*, saved by *user_id* in the organization and
+    team: what a send of a create keyed by it made. None for no key."""
+    if graph_id is None:
+        return None
+    return await _version_saved(
+        graph_id, user_id, organization_id, team_id, {"version": 1}
+    )
+
+
+async def _library_entry_of_made_graph(
+    graph: graph_db.GraphModel,
+    user_id: str,
+    folder_id: str | None,
+    is_hidden: bool,
+    organization_id: str | None,
+    team_id: str | None,
+) -> library_model.LibraryAgent:
+    """The library entry of *graph*, version 1 of a workflow a send of this
+    create saved: the workflow's entry as it stands, which a later save may
+    have moved to its own version, and which a resend leaves there. Only
+    where that send stopped before adding the entry is one added, as it
+    would have been (`_library_entry_of_new_graph`)."""
+    stored_org, stored_team = await canonical_personal_scope(organization_id, team_id)
+    entry = await get_library_agent_by_graph_id(
+        user_id,
+        graph.id,
+        include_archived=True,
+        organization_id=stored_org,
+        team_id_restriction=stored_team,
+        exact_scope=True,
+    )
+    if entry is not None:
+        return entry
+    return await _library_entry_of_new_graph(
+        graph, user_id, folder_id, is_hidden, organization_id, team_id, keyed=True
+    )
+
+
+async def _new_graph_model(
+    graph: graph_db.Graph,
+    user_id: str,
+    organization_id: str | None,
+    new_graph_id: str | None = None,
+) -> graph_db.GraphModel:
+    """The new graph a create saves, version 1, with ids of its own, its own
+    id *new_graph_id* when given, and its credentials checked against the ones
+    the user has in *organization_id*, where it is saved.
+
+    A graph ID belonging to somebody else makes the new graph a copy of
+    theirs, such as one Otto saves from the JSON of their workflow: the
+    sub-graph nodes it inherited that name one of the user's own graphs are
+    blanked, and ones the user added are kept (see
+    `graph_db.clear_sub_graph_refs_owned_by`).
+
+    Raises:
+        GraphActivationError: a credential it needs is missing or unusable,
+            checked before anything is saved, so a credential issue can't
+            leave the graph and library agent half-saved.
+    """
+    if await graph_db.is_others_graph(graph.id, user_id):
+        await graph_db.clear_sub_graph_refs_owned_by(
+            graph, user_id, edited_from=graph.id
+        )
+    graph.version = 1
+    graph_model = graph_db.make_graph_model(graph, user_id)
+    graph_model.reassign_ids(
+        user_id=user_id, reassign_graph_id=True, new_graph_id=new_graph_id
+    )
+    return await _with_credentials_checked(graph_model, user_id, organization_id)
+
+
+async def _with_credentials_checked(
+    graph_model: graph_db.GraphModel, user_id: str, organization_id: str | None
+) -> graph_db.GraphModel:
+    """*graph_model* with its credentials validated, and stale optional ones
+    cleaned, as a save persists it: for an active graph, by the activation
+    hook, which can refresh a token with its provider."""
+    if graph_model.is_active:
+        return await before_graph_activate(
+            graph_model, user_id=user_id, organization_id=organization_id
+        )
+    await clear_unowned_auto_credentials(
+        graph_model, user_id, organization_id=organization_id
+    )
+    return graph_model
+
+
+async def _create_graph_in_library_locked(
+    graph_model: graph_db.GraphModel,
+    user_id: str,
+    folder_id: str | None = None,
+    is_hidden: bool = False,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    save_key: str | None = None,
+) -> tuple[graph_db.GraphModel, library_model.LibraryAgent]:
+    """Save *graph_model*, under *save_key* when given, and add it to the
+    user's library.
+
+    ``organization_id``/``team_id`` tag both the graph and its library entry,
+    which the user must be able to create resources in.
+    """
+    created_graph = await graph_db.create_graph(
+        graph_model,
+        user_id,
+        organization_id=organization_id,
+        team_id=team_id,
+        save_key=save_key,
+    )
+    return created_graph, await _library_entry_of_new_graph(
+        created_graph,
+        user_id,
+        folder_id,
+        is_hidden,
+        organization_id,
+        team_id,
+        keyed=save_key is not None,
+    )
+
+
+async def _library_entry_of_new_graph(
+    graph: graph_db.GraphModel,
+    user_id: str,
+    folder_id: str | None,
+    is_hidden: bool,
+    organization_id: str | None,
+    team_id: str | None,
+    *,
+    keyed: bool,
+) -> library_model.LibraryAgent:
+    """The library entry of a graph just saved, made or found as it is
+    (`create_library_agent` is an upsert).
+
+    The upsert reads, then inserts: another send of the same save, *keyed*,
+    can insert the entry between the two, which refuses this one's insert on
+    the entry's key. Asked again, the upsert finds that entry. An unkeyed
+    save has no other send, so a refusal is raised."""
+
+    async def entry() -> library_model.LibraryAgent:
+        library_agents = await create_library_agent(
+            graph=graph,
+            user_id=user_id,
+            create_library_agents_for_sub_graphs=False,
+            folder_id=folder_id,
+            is_hidden=is_hidden,
+            organization_id=organization_id,
+            team_id=team_id,
+        )
+        return library_agents[0]
+
+    try:
+        return await entry()
+    except prisma.errors.UniqueViolationError:
+        if not keyed:
+            raise
+        return await entry()
 
 
 async def update_graph_in_library(
     graph: graph_db.Graph,
     user_id: str,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    move_webhook_presets: bool = True,
+    save_key: str | None = None,
 ) -> tuple[graph_db.GraphModel, library_model.LibraryAgent]:
-    """Create a new version of an existing graph and update the library entry."""
-    existing_versions = await graph_db.get_graph_all_versions(graph.id, user_id)
-    current_active_version = (
-        next((v for v in existing_versions if v.is_active), None)
-        if existing_versions
+    """Create a new version of an existing graph and update the library entry.
+
+    ``organization_id``/``team_id`` select the exact library installation the
+    version is saved for and tag the new version; without them it joins the
+    org and team of the graph's newest version, if the user still belongs
+    there, and otherwise their personal org and its default team
+    (`_tenancy_of_graph`), where a graph in another workspace is refused.
+    A call acting in ``organization_id`` may only version a graph whose
+    versions are all the user's, within the organizations it may change
+    (``writable_organization_ids``), and moves only that installation and
+    the webhook presets in its scope.
+    ``move_webhook_presets`` False leaves the user's webhook presets on the
+    versions they run now.
+    A graph ID belonging to somebody else is saved as the caller's own copy.
+
+    The version is built and its credentials checked, refreshing a token that
+    has expired, before its database writes and outside their barrier
+    (`checked_writes`). The version it replaces gives up its webhooks after
+    them: in a checked call, once the call's check has let go; anywhere else,
+    at once (`after_the_check`). In a checked call, only the database writes
+    run under the scope's locks.
+
+    *save_key*, minted by the caller once per save, is stored on the version
+    saved (``AgentGraph.saveKey``, unique per graph): a resend of this call,
+    made when its answer was lost, finds that version and answers with it,
+    finishing the library entry and the version's activation where the first
+    send didn't get that far, rather than adding a second version. The
+    version's number can't be the key: a clash on it is also what someone
+    else's save looks like. A save of somebody else's graph, a copy, is a
+    new workflow, keyed by the same *save_key* as its id.
+    """
+    if await graph_db.is_others_graph(graph.id, user_id):
+        return await fork_graph_in_library(
+            graph,
+            user_id,
+            forked_from_version=graph.version,
+            organization_id=organization_id,
+            team_id=team_id,
+            new_graph_id=save_key,
+        )
+
+    if organization_id is None:
+        # A caller naming no org, such as a chat in the web app: the version
+        # stays where the graph lives, which the personal org may not be.
+        # Resolved before the checks below, so they check where it is saved.
+        organization_id, team_id = await _tenancy_of_graph(graph.id, user_id)
+
+    saved = await _version_saved_under(
+        graph.id, save_key, user_id, organization_id, team_id
+    )
+    if saved is not None:
+        graph_model = saved
+    else:
+        await refuse_without_access(user_id, organization_id, team_id, "create")
+        graph_model = graph_db.make_graph_model(graph, user_id)
+        graph_model.reassign_ids(user_id=user_id, reassign_graph_id=False)
+        graph_model = await _with_credentials_checked(
+            graph_model, user_id, organization_id
+        )
+
+    async def save(
+        found: graph_db.GraphModel | None,
+    ) -> tuple[graph_db.GraphModel, library_model.LibraryAgent]:
+        """Save the version, or finish *found*, the one a send of this save
+        stored (`_update_graph_in_library_locked`)."""
+        return await _update_graph_in_library_locked(
+            graph_model,
+            user_id,
+            organization_id,
+            team_id,
+            move_webhook_presets=move_webhook_presets,
+            save_key=save_key,
+            saved=found,
+            asked_active=graph.is_active,
+        )
+
+    async with checked_writes(user_id, organization_id, team_id, "create"):
+        async with agent_graph_attachment_barrier(graph.id):
+            try:
+                return await save(saved)
+            except prisma.errors.UniqueViolationError:
+                # Another send of this save stored the version first: this
+                # one finds it, and finishes what that one may not have.
+                saved = await _version_saved_under(
+                    graph.id, save_key, user_id, organization_id, team_id
+                )
+                if saved is None:
+                    raise
+                return await save(saved)
+
+
+async def _tenancy_of_graph(
+    graph_id: str, user_id: str
+) -> tuple[str | None, str | None]:
+    """The org and team of *graph_id*'s newest version, where a save naming
+    no org puts its version, while *user_id* is still an active member
+    there, or else their own default (`resolve_member_tenancy`). The user's
+    own versions are read first; a graph its team or organization owns has
+    none of theirs, so it is read by id. What the user may do there the save
+    checks. (None, None) for a new graph id, or a graph from before orgs."""
+    own = await graph_db.get_graph_all_versions(graph_id, user_id, limit=1)
+    if own:
+        return await resolve_member_tenancy(
+            user_id, own[0].organization_id, own[0].team_id
+        )
+    newest = await prisma.models.AgentGraph.prisma().find_first(
+        where={"id": graph_id}, order={"version": "desc"}
+    )
+    if newest is None:
+        return None, None
+    return await resolve_member_tenancy(user_id, newest.organizationId, newest.teamId)
+
+
+async def _version_saved_under(
+    graph_id: str,
+    save_key: str | None,
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+) -> graph_db.GraphModel | None:
+    """The version of *graph_id* that *user_id* saved under *save_key* in the
+    organization and team: what a send of a save keyed by it made. None for
+    no key."""
+    if save_key is None:
+        return None
+    return await _version_saved(
+        graph_id, user_id, organization_id, team_id, {"saveKey": save_key}
+    )
+
+
+async def _version_saved(
+    graph_id: str,
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+    which: prisma.types.AgentGraphWhereInput,
+) -> graph_db.GraphModel | None:
+    """The version of *graph_id* *which* names that *user_id* saved in the
+    organization and team, as the database stores them (a version is saved
+    only in its graph's scope); None when there is none. A save naming no org
+    is stored in the personal org (`create_graph`), so it is looked for there."""
+    if organization_id is None:
+        organization_id, team_id = await tenancy_for_new_row(user_id, None)
+    organization_id, team_id = await canonical_personal_scope(organization_id, team_id)
+    saved = await prisma.models.AgentGraph.prisma().find_first(
+        where={
+            "id": graph_id,
+            "createdByUserId": user_id,
+            "organizationId": organization_id,
+            "teamId": team_id,
+            **which,
+        }
+    )
+    if saved is None:
+        return None
+    return await graph_db.get_graph(
+        graph_id, saved.version, user_id=user_id, skip_access_check=True
+    )
+
+
+async def _update_graph_in_library_locked(
+    graph_model: graph_db.GraphModel,
+    user_id: str,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    move_webhook_presets: bool = True,
+    save_key: str | None = None,
+    saved: graph_db.GraphModel | None = None,
+    asked_active: bool = True,
+) -> tuple[graph_db.GraphModel, library_model.LibraryAgent]:
+    """Save *graph_model* as the graph's next version, under *save_key*, and
+    point the library entry at it. *saved*, the version already saved under
+    the key, is the one a send of this save made: it is pointed at, and
+    activated, as it would have been, and nothing more is saved. Unless the
+    workflow has moved on since: a later save added a newer version, or,
+    for a save *asked_active*, another version was made active, as a
+    rollback does. Then the entry and the active version stand, and the
+    answer is this save's version alone."""
+    organization_ids = (
+        await writable_organization_ids(user_id, organization_id)
+        if organization_id is not None
         else None
     )
-    graph.version = (
-        max(v.version for v in existing_versions) + 1 if existing_versions else 1
+    if organization_ids is not None:
+        await graph_db.assert_graph_within(graph_model.id, user_id, organization_ids)
+
+    existing_versions = await graph_db.get_graph_all_versions(
+        graph_model.id,
+        user_id,
+        organization_id=organization_id,
+        team_id=team_id,
     )
 
-    graph_model = graph_db.make_graph_model(graph, user_id)
-    graph_model.reassign_ids(user_id=user_id, reassign_graph_id=False)
-
-    # Validate BEFORE persisting so a credential issue can't leave the new
-    # version half-saved. Raises GraphActivationError for the caller.
-    if graph_model.is_active:
-        graph_model = await before_graph_activate(graph_model, user_id=user_id)
-
-    created_graph = await graph_db.create_graph(graph_model, user_id)
-
-    library_agent = await get_library_agent_by_graph_id(
-        user_id, created_graph.id, include_archived=True
+    target_library_agent = await get_library_agent_by_graph_id(
+        user_id,
+        graph_model.id,
+        include_archived=True,
+        organization_id=organization_id,
+        team_id_restriction=team_id,
+        exact_scope=True,
     )
-    if not library_agent:
-        raise NotFoundError(f"Library agent not found for graph {created_graph.id}")
+    if target_library_agent is None:
+        raise NotFoundError(f"Library agent not found for graph {graph_model.id}")
 
-    library_agent = await update_library_agent_version_and_settings(
-        user_id, created_graph
+    if saved is None:
+        _numbered(
+            graph_model,
+            max(v.version for v in existing_versions) + 1 if existing_versions else 1,
+        )
+        created_graph = await graph_db.create_graph(
+            graph_model,
+            user_id,
+            organization_id=organization_id,
+            team_id=team_id,
+            save_key=save_key,
+        )
+    elif any(v.version > saved.version for v in existing_versions):
+        # A resend that arrives after a later save: pointing the entry back
+        # at this version, or activating it, would undo that save.
+        return saved, target_library_agent
+    elif (
+        asked_active
+        and not saved.is_active
+        and any(v.is_active for v in existing_versions)
+    ):
+        # A resend that arrives after another version was made active, as a
+        # rollback does: the save asked for its version active, as it was
+        # until then, so pointing the entry back at it would undo the
+        # rollback.
+        return saved, target_library_agent
+    else:
+        created_graph = saved
+
+    library_agent = await update_agent_version_in_library(
+        user_id,
+        created_graph.id,
+        created_graph.version,
+        organization_id=organization_id,
+        team_id=team_id,
+        library_agent_id=target_library_agent.id,
+        organization_ids=organization_ids,
+        version_tenancy=(
+            (created_graph.organization_id, created_graph.team_id)
+            if created_graph.organization_id
+            else None
+        ),
     )
+    # The entry took the version's org and team with it above
+    # (`version_tenancy`), so this moves nothing now; it stays only while a
+    # stale save's guard lives here (`_move_entry_to_version_tenancy`).
+    library_agent = await _move_entry_to_version_tenancy(library_agent, created_graph)
 
     if created_graph.is_active:
+        # The active version other than this save's own. A resend whose first
+        # send saved the version, active, and stopped before activating it
+        # finds both active, and replaces the other one as that send would
+        # have; after a first send that finished, there is none.
+        replaced = next(
+            (
+                v
+                for v in existing_versions
+                if v.is_active and v.version != created_graph.version
+            ),
+            None,
+        )
         await graph_db.set_graph_active_version(
             graph_id=created_graph.id,
             version=created_graph.version,
             user_id=user_id,
+            organization_id=organization_id,
+            team_id=team_id,
         )
-        if current_active_version:
-            await on_graph_deactivate(current_active_version, user_id=user_id)
+        if replaced is not None:
+
+            async def deactivate_the_replaced_version() -> None:
+                await _deactivate_replaced_version(replaced, user_id)
+
+            await after_the_check(deactivate_the_replaced_version)
 
         # Migrate webhook-attached presets to the new version so that
         # existing webhook URLs continue to trigger the latest agent version.
-        # This path is only reached from the CoPilot/AutoPilot agent-update
+        # This path is only reached from the CoPilot/Otto agent-update
         # flow, which has no user-facing channel for skipped-preset warnings,
         # so the migration result is intentionally discarded here. Skipped
         # presets are surfaced on the interactive graph-activation endpoints
-        # (update_graph / set_graph_active_version) instead.
-        if created_graph.webhook_input_node:
+        # (update_graph / set_graph_active_version) instead. A moved preset
+        # keeps its org and team, which its webhook shares; its runs go where
+        # the user may run (resolve_member_tenancy in add_graph_execution).
+        if move_webhook_presets and created_graph.webhook_input_node:
             await migrate_webhook_presets_to_new_version(
                 user_id=user_id,
                 new_graph=created_graph,
+                organization_ids=organization_ids,
             )
 
     return created_graph, library_agent
 
 
-async def update_library_agent_version_and_settings(
-    user_id: str, agent_graph: graph_db.GraphModel
-) -> library_model.LibraryAgent:
-    """Update library agent to point to new graph version and sync settings."""
-    library = await update_agent_version_in_library(
-        user_id, agent_graph.id, agent_graph.version
-    )
-    updated_settings = GraphSettings.from_graph(
-        graph=agent_graph,
-        hitl_safe_mode=library.settings.human_in_the_loop_safe_mode,
-        sensitive_action_safe_mode=library.settings.sensitive_action_safe_mode,
-        builder_chat_session_id=library.settings.builder_chat_session_id,
-    )
-    if updated_settings != library.settings:
-        library = await update_library_agent(
-            library_agent_id=library.id,
-            user_id=user_id,
-            settings=updated_settings,
+def _numbered(graph_model: graph_db.GraphModel, version: int) -> None:
+    """Give *graph_model* and its own nodes *version*; its sub-graphs keep
+    their own. It stamps a version as `graph_db.make_graph_model` does when it
+    builds the model, so a change to one belongs in the other."""
+    graph_model.version = version
+    for node in graph_model.nodes:
+        node.graph_version = version
+
+
+async def _deactivate_replaced_version(
+    graph: graph_db.GraphModel, user_id: str
+) -> None:
+    """Deregister the webhooks of *graph*, a version a save has replaced: in
+    a checked call, once the call's check has let go; anywhere else, at once,
+    under the save's barriers (`after_the_check`). Only a legacy trigger node
+    has a webhook of its own (`on_node_deactivate`): it is detached and its
+    webhook pruned here. The save has been made, so a failure is logged, not
+    raised, and leaves the webhook registered with its provider."""
+    try:
+        await on_graph_deactivate(graph, user_id=user_id)
+    except Exception:
+        logger.exception(
+            f"Could not deactivate version {graph.version} of graph {graph.id} "
+            "after a newer one was saved"
         )
-    # Re-embed so name/description/instructions changes are reflected in
-    # similarity search results before the next create-time gate runs.
-    schedule_library_agent_embedding(library.id, user_id, agent_graph)
-    return library
+
+
+async def _move_entry_to_version_tenancy(
+    entry: library_model.LibraryAgent, version: graph_db.GraphModel
+) -> library_model.LibraryAgent:
+    """Give a library entry the org and team of the version it now runs.
+
+    Moving to another org also takes it out of a folder of the old one, whose
+    folder tree the new org doesn't show. Only while the entry still runs
+    *version*: a newer save that moved it on has tagged it for its own.
+    """
+    organization_id, team_id = version.organization_id, version.team_id
+    if not organization_id or (entry.organization_id, entry.team_id) == (
+        organization_id,
+        team_id,
+    ):
+        return entry
+    leaves_folder = await _leaves_folder(
+        entry.folder_id, entry.organization_id, organization_id
+    )
+    moved = await prisma.models.LibraryAgent.prisma().update_many(
+        where={"id": entry.id, "agentGraphVersion": version.version},
+        data={
+            "organizationId": organization_id,
+            "teamId": team_id,
+            **({"folderId": None} if leaves_folder else {}),
+        },
+    )
+    if not moved:
+        return entry
+    return entry.model_copy(
+        update={
+            "organization_id": organization_id,
+            "team_id": team_id,
+            **({"folder_id": None, "folder_name": None} if leaves_folder else {}),
+        }
+    )
+
+
+async def _entry_moved_to(
+    entry: prisma.models.LibraryAgent,
+    *,
+    organization_id: str,
+    team_id: str | None,
+    client: prisma.Prisma,
+) -> prisma.types.LibraryAgentUpdateInput:
+    """The columns that put *entry* in *organization_id* and *team_id*, out of
+    a folder of its old org, as `_move_entry_to_version_tenancy` moves it."""
+    moved: prisma.types.LibraryAgentUpdateInput = {
+        "organizationId": organization_id,
+        "Team": {"connect": {"id": team_id}} if team_id else {"disconnect": True},
+    }
+    if await _leaves_folder(
+        entry.folderId, entry.organizationId, organization_id, client=client
+    ):
+        moved["Folder"] = {"disconnect": True}
+    return moved
+
+
+async def _leaves_folder(
+    folder_id: str | None,
+    from_organization_id: str | None,
+    to_organization_id: str,
+    client: prisma.Prisma | None = None,
+) -> bool:
+    """Whether an entry in *folder_id* moving from one org to another leaves
+    its folder, which the new org's folder tree doesn't show."""
+    if not folder_id or from_organization_id == to_organization_id:
+        return False
+    folder = await prisma.models.LibraryFolder.prisma(client).find_unique(
+        where={"id": folder_id}
+    )
+    return folder is None or folder.organizationId != to_organization_id
+
+
+async def fork_graph_in_library(
+    graph: graph_db.Graph,
+    user_id: str,
+    forked_from_version: int,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    new_graph_id: str | None = None,
+) -> tuple[graph_db.GraphModel, library_model.LibraryAgent]:
+    """Save *graph* as a new graph in the user's library, forked from version
+    *forked_from_version* of the graph ID it carries, which belongs to
+    somebody else, under *new_graph_id* when given (`create_graph_in_library`).
+
+    Sub-graph nodes it inherited that name one of the user's own graphs are
+    blanked; ones the user added are kept (see `create_graph_in_library`).
+    """
+    logger.info(
+        f"Saving graph {graph.id} v{forked_from_version} as a fork for user {user_id}"
+    )
+    graph.forked_from_id = graph.id
+    graph.forked_from_version = forked_from_version
+    # Read in the organization the copy is saved in, where the caller sees it:
+    # a teammate's workflow in one of their teams there, or one from the
+    # marketplace in their library there. A read naming no org finds neither.
+    source = await graph_db.get_graph(
+        graph.id,
+        forked_from_version,
+        user_id,
+        include_subgraphs=True,
+        organization_id=organization_id,
+    )
+    # The caller sends the sub-graphs; only those of the copied version have a source.
+    copied = {(sub.id, sub.version) for sub in source.sub_graphs} if source else set()
+    graph_db.record_copy_sources(
+        sub for sub in graph.sub_graphs if (sub.id, sub.version) in copied
+    )
+    graph.name = graph_db.fork_name(graph.name)
+    return await create_graph_in_library(
+        graph,
+        user_id,
+        organization_id=organization_id,
+        team_id=team_id,
+        new_graph_id=new_graph_id,
+    )
+
+
+async def _assert_target_version(
+    tx: prisma.Prisma,
+    user_id: str,
+    graph_id: str,
+    version: int,
+    organization_ids: Optional[frozenset[str | None]],
+) -> None:
+    """Refuse a graph version the user may not point a library entry at.
+
+    Any of their own, within *organization_ids* when given: running the entry
+    runs that version, billed where the entry is. Of another user's, a
+    marketplace agent's, only one that adding it to the library would install
+    (the same predicate): a version in the library that was ever submitted can
+    be read, run and forked, so pointing at a pending or rejected one would
+    unlock it. A refused version of another user's answers as a missing one
+    does, so neither shows which versions exist.
+    """
+    not_found = NotFoundError(f"Graph #{graph_id} v{version} not found")
+    target = await prisma.models.AgentGraph.prisma(tx).find_unique(
+        where={"graphVersionId": {"id": graph_id, "version": version}}
+    )
+    if target is None:
+        raise not_found
+    if ownership.is_shared(target.ownerType):
+        # A team's or organization's version: one its members may edit.
+        await ownership.require_shared_role(
+            user_id,
+            target.organizationId,
+            target.teamId,
+            ownership.SharedAction.EDIT,
+            tx,
+        )
+    elif target.userId != user_id:
+        installable = await prisma.models.StoreListingVersion.prisma(tx).find_first(
+            where={
+                "agentGraphId": graph_id,
+                "agentGraphVersion": version,
+                **installable_store_version_where(),
+            }
+        )
+        if installable is None:
+            raise not_found
+        return
+    if organization_ids is not None and target.organizationId not in organization_ids:
+        raise NotAuthorizedError(
+            f"Version {version} of this agent is in another organization; "
+            "choose it with a credential for that organization"
+        )
 
 
 async def update_library_agent(
@@ -956,6 +2277,87 @@ async def update_library_agent(
     is_deleted: Optional[Literal[False]] = None,
     settings: Optional[GraphSettings] = None,
     folder_id: Optional[str] = None,
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
+    organization_ids: Optional[frozenset[str | None]] = None,
+) -> library_model.LibraryAgent:
+    candidate = await prisma.models.LibraryAgent.prisma().find_unique(
+        where={"id": library_agent_id}
+    )
+    if (
+        candidate is None
+        or candidate.isDeleted
+        or (organization_id is not None and candidate.organizationId != organization_id)
+        or (team_id_restriction is not None and candidate.teamId != team_id_restriction)
+        or not await shared_entries.may_use_entry(
+            candidate, user_id, ownership.SharedAction.EDIT
+        )
+    ):
+        raise NotFoundError(f"Library agent #{library_agent_id} not found")
+    if folder_id is not None and ownership.is_shared(candidate.ownerType):
+        raise FolderValidationError(SHARED_ENTRY_IN_FOLDER)
+
+    async with live_resource_access_barrier(
+        user_id,
+        candidate.organizationId,
+        candidate.teamId,
+        "create",
+    ) as allowed:
+        if not allowed:
+            raise NotAuthorizedError("Resource scope is inactive")
+        async with agent_graph_attachment_barrier(candidate.agentGraphId):
+            current = await prisma.models.LibraryAgent.prisma().find_unique(
+                where={"id": library_agent_id}
+            )
+            if (
+                current is None
+                or (current.userId, current.ownerType)
+                != (candidate.userId, candidate.ownerType)
+                or current.isDeleted
+                or current.organizationId != candidate.organizationId
+                or current.teamId != candidate.teamId
+                or current.agentGraphId != candidate.agentGraphId
+            ):
+                raise NotFoundError(f"Library agent #{library_agent_id} not found")
+            if (
+                is_favorite not in (None, current.isFavorite)
+                or is_archived not in (None, current.isArchived)
+                or is_hidden not in (None, current.isHidden)
+            ):
+                await shared_entries.require_may_show_or_hide(current, user_id)
+            return await _update_library_agent_locked(
+                library_agent_id=library_agent_id,
+                user_id=user_id,
+                auto_update_version=auto_update_version,
+                graph_version=graph_version,
+                is_favorite=is_favorite,
+                is_archived=is_archived,
+                is_hidden=is_hidden,
+                is_deleted=is_deleted,
+                settings=settings,
+                folder_id=folder_id,
+                organization_id=candidate.organizationId,
+                team_id_restriction=candidate.teamId,
+                organization_ids=organization_ids,
+                owner_where=shared_entries.entry_owner_where(candidate),
+            )
+
+
+async def _update_library_agent_locked(
+    library_agent_id: str,
+    user_id: str,
+    auto_update_version: Optional[bool] = None,
+    graph_version: Optional[int] = None,
+    is_favorite: Optional[bool] = None,
+    is_archived: Optional[bool] = None,
+    is_hidden: Optional[bool] = None,
+    is_deleted: Optional[Literal[False]] = None,
+    settings: Optional[GraphSettings] = None,
+    folder_id: Optional[str] = None,
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
+    organization_ids: Optional[frozenset[str | None]] = None,
+    owner_where: prisma.types.LibraryAgentWhereInput | None = None,
 ) -> library_model.LibraryAgent:
     """
     Updates the specified LibraryAgent record.
@@ -969,6 +2371,8 @@ async def update_library_agent(
         is_archived: Whether this agent is archived.
         settings: User-specific settings for this library agent.
         folder_id: Folder ID to move agent to (None to skip).
+        organization_ids: With ``graph_version``, the organizations whose
+            entries the change may touch; see ``update_agent_version_in_library``.
 
     Returns:
         The updated LibraryAgent.
@@ -998,7 +2402,12 @@ async def update_library_agent(
             )
         update_fields["isDeleted"] = is_deleted
     if settings is not None:
-        existing_agent = await get_library_agent(id=library_agent_id, user_id=user_id)
+        existing_agent = await get_library_agent(
+            id=library_agent_id,
+            user_id=user_id,
+            organization_id=organization_id,
+            team_id_restriction=team_id_restriction,
+        )
         current_settings_dict = (
             existing_agent.settings.model_dump() if existing_agent.settings else {}
         )
@@ -1008,32 +2417,64 @@ async def update_library_agent(
     if folder_id is not None:
         # Authorization: FK only checks existence, not ownership.
         # Verify the folder belongs to this user to prevent cross-user nesting.
-        await get_folder(folder_id, user_id)
+        folder = await get_folder(
+            folder_id,
+            user_id,
+            organization_id,
+            team_id_restriction,
+        )
+        agent = await get_library_agent(
+            library_agent_id,
+            user_id,
+            organization_id,
+            team_id_restriction,
+        )
+        if (folder.organization_id, folder.team_id) != (
+            agent.organization_id,
+            agent.team_id,
+        ):
+            raise FolderValidationError(
+                "Agent and folder must have the same organization and team"
+            )
         update_fields["folderId"] = folder_id
 
     # If graph_version is provided, update to that specific version
     if graph_version is not None:
-        # Apply any other field updates first so they aren't lost
-        if update_fields:
-            await prisma.models.LibraryAgent.prisma().update_many(
-                where={"id": library_agent_id, "userId": user_id},
-                data=update_fields,
-            )
         # Get the current agent to find its graph_id
-        agent = await get_library_agent(id=library_agent_id, user_id=user_id)
+        agent = await get_library_agent(
+            id=library_agent_id,
+            user_id=user_id,
+            organization_id=organization_id,
+            team_id_restriction=team_id_restriction,
+        )
         # Update to the specified version using existing function
         return await update_agent_version_in_library(
             user_id=user_id,
             agent_graph_id=agent.graph_id,
             agent_graph_version=graph_version,
+            organization_id=agent.organization_id,
+            team_id=agent.team_id,
+            library_agent_id=library_agent_id,
+            extra_fields=update_fields or None,
+            organization_ids=organization_ids,
         )
 
     # Otherwise, just update the simple fields
     if not update_fields:
         raise ValueError("No values were passed to update")
 
+    where: prisma.types.LibraryAgentWhereInput = {
+        "id": library_agent_id,
+        **(owner_where or {"userId": user_id}),
+    }
+    if organization_id is None:
+        # Every entry carries an organization: a caller naming none reaches
+        # the personal one's.
+        organization_id, team_id_restriction = await tenancy_for_new_row(user_id, None)
+    where["organizationId"] = organization_id
+    where["teamId"] = team_id_restriction
     n_updated = await prisma.models.LibraryAgent.prisma().update_many(
-        where={"id": library_agent_id, "userId": user_id},
+        where=where,
         data=update_fields,
     )
     if n_updated < 1:
@@ -1042,27 +2483,149 @@ async def update_library_agent(
     return await get_library_agent(
         id=library_agent_id,
         user_id=user_id,
+        organization_id=organization_id,
+        team_id_restriction=team_id_restriction,
     )
 
 
+async def _move_expert_workflows(
+    tx: prisma.Prisma,
+    conflicts: list[prisma.models.LibraryAgent],
+    library_agent_id: str,
+) -> None:
+    """Keep the workflow on every expert that has it through a library entry
+    that is giving way to *library_agent_id*.
+
+    An expert left with the workflow twice loses the spare row, unless that row
+    carries a schedule: its owner set that up, and removing the row from the
+    expert is what stops it. A workflow deleted from the library stays gone.
+    """
+    rows = prisma.models.ExpertWorkflow.prisma(tx)
+    await rows.delete_many(
+        where={"libraryAgentId": {"in": [c.id for c in conflicts if c.isDeleted]}}
+    )
+    moving = await rows.find_many(
+        where={"libraryAgentId": {"in": [c.id for c in conflicts]}}
+    )
+    if not moving:
+        return
+    await rows.update_many(
+        where={"id": {"in": [row.id for row in moving]}},
+        data={"libraryAgentId": library_agent_id},
+    )
+    by_expert: dict[str, list[prisma.models.ExpertWorkflow]] = {}
+    for row in await rows.find_many(
+        where={
+            "libraryAgentId": library_agent_id,
+            "expertId": {"in": [row.expertId for row in moving]},
+        },
+        order=[{"createdAt": "asc"}, {"id": "asc"}],
+    ):
+        by_expert.setdefault(row.expertId, []).append(row)
+    spare_ids: list[str] = []
+    for installed in by_expert.values():
+        kept = [row for row in installed if row.scheduleId or row.scheduleCron]
+        if not kept:
+            # The oldest, a marketplace install (which knows its listing) first.
+            kept = [min(installed, key=lambda row: row.storeListingVersionId is None)]
+        spare_ids += [row.id for row in installed if row not in kept]
+    if spare_ids:
+        await rows.delete_many(where={"id": {"in": spare_ids}})
+
+
 async def delete_library_agent(
-    library_agent_id: str, user_id: str, soft_delete: bool = True
+    library_agent_id: str,
+    user_id: str,
+    soft_delete: bool = True,
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
+) -> None:
+    library_agent = await prisma.models.LibraryAgent.prisma().find_unique(
+        where={"id": library_agent_id}
+    )
+    # Removing a team's or organization's entry removes their workflow from
+    # everyone's library there: it takes the role that deletes it.
+    if (
+        library_agent is None
+        or (
+            organization_id is not None
+            and library_agent.organizationId != organization_id
+        )
+        or (
+            team_id_restriction is not None
+            and library_agent.teamId != team_id_restriction
+        )
+        or not await shared_entries.may_use_entry(
+            library_agent, user_id, ownership.SharedAction.DELETE
+        )
+    ):
+        raise NotFoundError(f"Library agent #{library_agent_id} not found")
+
+    resource_org_id = library_agent.organizationId
+    resource_team_id = library_agent.teamId
+    async with live_resource_access_barrier(
+        user_id, resource_org_id, resource_team_id, "delete"
+    ) as allowed:
+        if not allowed:
+            raise NotAuthorizedError("Resource scope is inactive")
+        async with agent_graph_attachment_barrier(library_agent.agentGraphId):
+            await _delete_library_agent_locked(
+                library_agent_id,
+                user_id,
+                soft_delete,
+                resource_org_id,
+                resource_team_id,
+            )
+
+
+async def _delete_library_agent_locked(
+    library_agent_id: str,
+    user_id: str,
+    soft_delete: bool = True,
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
 ) -> None:
     # First get the agent to find the graph_id for cleanup
     library_agent = await prisma.models.LibraryAgent.prisma().find_unique(
         where={"id": library_agent_id}, include={"AgentGraph": True}
     )
 
-    if not library_agent or library_agent.userId != user_id:
+    if (
+        not library_agent
+        or (
+            organization_id is not None
+            and library_agent.organizationId != organization_id
+        )
+        or (
+            team_id_restriction is not None
+            and library_agent.teamId != team_id_restriction
+        )
+        or not await shared_entries.may_use_entry(
+            library_agent, user_id, ownership.SharedAction.DELETE
+        )
+    ):
         raise NotFoundError(f"Library agent #{library_agent_id} not found")
+    owner_where = shared_entries.entry_owner_where(library_agent)
 
     graph_id = library_agent.agentGraphId
 
     # Clean up everything that drives this agent BEFORE deleting it, so
     # nothing keeps firing against a half-deleted agent (schedules, webhooks,
     # and the trigger agents that exist solely to run it).
-    await _cleanup_schedules_for_graph(graph_id=graph_id, user_id=user_id)
-    await _cleanup_webhooks_for_graph(graph_id=graph_id, user_id=user_id)
+    resource_org_id = library_agent.organizationId
+    resource_team_id = library_agent.teamId
+    await _cleanup_schedules_for_graph(
+        graph_id=graph_id,
+        user_id=user_id,
+        organization_id=resource_org_id,
+        team_id=resource_team_id,
+    )
+    await _cleanup_webhooks_for_graph(
+        graph_id=graph_id,
+        user_id=user_id,
+        organization_id=resource_org_id,
+        team_id=resource_team_id,
+    )
     # A trigger agent is a hidden agent whose graph runs this (action) agent
     # via an AgentExecutorBlock; once the action agent is gone it has no
     # purpose and is never shown on its own, so it must be cleaned up too.
@@ -1070,26 +2633,52 @@ async def delete_library_agent(
     # also bounds the recursion at one level.
     if not library_agent.isHidden:
         await _cleanup_trigger_agents_for_graph(
-            action_graph_id=graph_id, user_id=user_id, soft_delete=soft_delete
+            action_graph_id=graph_id,
+            user_id=user_id,
+            soft_delete=soft_delete,
+            organization_id=resource_org_id,
+            team_id=resource_team_id,
         )
 
     # Delete the library agent after cleanup
     if soft_delete:
+        where: prisma.types.LibraryAgentWhereInput = {
+            "id": library_agent_id,
+            **owner_where,
+        }
+        if organization_id is not None:
+            where["organizationId"] = organization_id
+        if team_id_restriction is not None:
+            where["teamId"] = team_id_restriction
         deleted_count = await prisma.models.LibraryAgent.prisma().update_many(
-            where={"id": library_agent_id, "userId": user_id},
+            where=where,
             data={"isDeleted": True},
         )
     else:
-        deleted_count = await prisma.models.LibraryAgent.prisma().delete_many(
-            where={"id": library_agent_id, "userId": user_id}
-        )
+        where = {"id": library_agent_id, **owner_where}
+        if organization_id is not None:
+            where["organizationId"] = organization_id
+        if team_id_restriction is not None:
+            where["teamId"] = team_id_restriction
+        async with transaction() as tx:
+            # An expert's workflow would only lose its link (ON DELETE SET NULL).
+            await prisma.models.ExpertWorkflow.prisma(tx).delete_many(
+                where={"LibraryAgent": {"is": where}}
+            )
+            deleted_count = await prisma.models.LibraryAgent.prisma(tx).delete_many(
+                where=where
+            )
 
     if deleted_count < 1:
         raise NotFoundError(f"Library agent #{library_agent_id} not found")
 
 
 async def _cleanup_trigger_agents_for_graph(
-    action_graph_id: str, user_id: str, soft_delete: bool
+    action_graph_id: str,
+    user_id: str,
+    soft_delete: bool,
+    organization_id: str | None,
+    team_id: str | None,
 ) -> None:
     """Delete hidden trigger agents that exist only to drive the given action
     agent.
@@ -1101,7 +2690,13 @@ async def _cleanup_trigger_agents_for_graph(
     deleted action agent; keep any trigger that also drives a different agent.
     """
     triggers = await prisma.models.LibraryAgent.prisma().find_many(
-        where=_trigger_agent_where(user_id, action_graph_id),
+        where=_trigger_agent_where(
+            user_id,
+            action_graph_id,
+            organization_id,
+            team_id,
+            enforce_scope=True,
+        ),
     )
 
     for trigger in triggers:
@@ -1110,6 +2705,8 @@ async def _cleanup_trigger_agents_for_graph(
             trigger_graph_version=trigger.agentGraphVersion,
             action_graph_id=action_graph_id,
             user_id=user_id,
+            organization_id=organization_id,
+            team_id=team_id,
         ):
             logger.info(
                 "Keeping trigger agent %s — it drives agents other than %s",
@@ -1122,6 +2719,8 @@ async def _cleanup_trigger_agents_for_graph(
                 library_agent_id=trigger.id,
                 user_id=user_id,
                 soft_delete=soft_delete,
+                organization_id=organization_id,
+                team_id_restriction=team_id,
             )
             logger.info(
                 "Deleted trigger agent %s orphaned by action agent %s",
@@ -1138,6 +2737,8 @@ async def _trigger_targets_other_graph(
     trigger_graph_version: int,
     action_graph_id: str,
     user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
 ) -> bool:
     """Whether the trigger agent drives any action agent OTHER than the one
     being deleted — i.e. has an AgentExecutorBlock whose ``graph_id`` is set
@@ -1151,14 +2752,25 @@ async def _trigger_targets_other_graph(
             "agentBlockId": _AGENT_EXECUTOR_BLOCK_ID,
             # Defense-in-depth: scope to the owner. The caller already found
             # this trigger under the same user, so this is belt-and-braces.
-            "AgentGraph": {"is": {"userId": user_id}},
+            "AgentGraph": {
+                "is": {
+                    "userId": user_id,
+                    "organizationId": organization_id,
+                    "teamId": team_id,
+                }
+            },
         },
     )
-    targets = {dict(node.constantInput).get("graph_id") for node in executor_nodes}
+    targets = (dict(node.constantInput).get("graph_id") for node in executor_nodes)
     return any(target and target != action_graph_id for target in targets)
 
 
-async def _cleanup_schedules_for_graph(graph_id: str, user_id: str) -> None:
+async def _cleanup_schedules_for_graph(
+    graph_id: str,
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+) -> None:
     """
     Clean up all schedules for a specific graph and user.
 
@@ -1168,13 +2780,24 @@ async def _cleanup_schedules_for_graph(graph_id: str, user_id: str) -> None:
     """
     scheduler_client = get_scheduler_client()
     schedules = await scheduler_client.get_graph_execution_schedules(
-        graph_id=graph_id, user_id=user_id
+        graph_id=graph_id,
+        user_id=user_id,
+        organization_id=organization_id,
+        team_ids=[team_id] if team_id is not None else [],
     )
 
-    for schedule in schedules:
+    for schedule in (
+        schedule
+        for schedule in schedules
+        if (schedule.organization_id or None, schedule.team_id)
+        == (organization_id, team_id)
+    ):
         try:
             await scheduler_client.delete_schedule(
-                schedule_id=schedule.id, user_id=user_id
+                schedule_id=schedule.id,
+                user_id=user_id,
+                organization_id=organization_id,
+                team_ids=[team_id] if team_id is not None else [],
             )
             logger.info(f"Deleted schedule {schedule.id} for graph {graph_id}")
         except Exception:
@@ -1183,7 +2806,12 @@ async def _cleanup_schedules_for_graph(graph_id: str, user_id: str) -> None:
             )
 
 
-async def _cleanup_webhooks_for_graph(graph_id: str, user_id: str) -> None:
+async def _cleanup_webhooks_for_graph(
+    graph_id: str,
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+) -> None:
     """
     Clean up webhook connections for a specific graph and user.
     Unlinks webhooks from this graph and deletes them if no other triggers remain.
@@ -1194,28 +2822,94 @@ async def _cleanup_webhooks_for_graph(graph_id: str, user_id: str) -> None:
     """
     # Find all webhooks that trigger nodes in this graph
     webhooks = await integrations_db.find_webhooks_by_graph_id(
-        graph_id=graph_id, user_id=user_id
+        graph_id=graph_id,
+        user_id=user_id,
+        organization_id=organization_id,
+        team_id=team_id,
+        enforce_scope=True,
     )
 
     for webhook in webhooks:
         try:
             # Unlink webhook from this graph's nodes and presets
             await integrations_db.unlink_webhook_from_graph(
-                webhook_id=webhook.id, graph_id=graph_id, user_id=user_id
+                webhook_id=webhook.id,
+                graph_id=graph_id,
+                user_id=user_id,
+                organization_id=organization_id,
+                team_id=team_id,
+                enforce_scope=True,
             )
-            logger.info(f"Unlinked webhook {webhook.id} from graph {graph_id}")
+            logger.info(
+                f"Unlinked webhook {mask_credential(webhook.id)} from graph {graph_id}"
+            )
         except Exception:
             logger.exception(
-                f"Failed to unlink webhook {webhook.id} from graph {graph_id}"
+                f"Failed to unlink webhook {mask_credential(webhook.id)} from graph {graph_id}"
             )
 
 
-async def delete_library_agent_by_graph_id(graph_id: str, user_id: str) -> None:
-    """
-    Deletes a library agent for the given user
-    """
-    await prisma.models.LibraryAgent.prisma().delete_many(
-        where={"agentGraphId": graph_id, "userId": user_id}
+async def others_drive_graph(
+    graph_id: str,
+    user_id: str,
+    *,
+    organization_id: str,
+    team_id: str | None,
+) -> bool:
+    """Whether anyone but *user_id* has a live preset or a schedule on the
+    graph in this organization and team. Deleting a graph its team or
+    organization owns waits for them: their presets and schedules are still
+    theirs to stop."""
+    preset = await prisma.models.AgentPreset.prisma().find_first(
+        where={
+            "agentGraphId": graph_id,
+            "organizationId": organization_id,
+            "teamId": team_id,
+            "isDeleted": False,
+            "userId": {"not": user_id},
+        }
+    )
+    if preset is not None:
+        return True
+    schedules = await get_scheduler_client().get_graph_execution_schedules(
+        graph_id=graph_id,
+        organization_id=organization_id,
+        team_ids=[team_id] if team_id is not None else [],
+        include_paused=True,
+    )
+    return any(schedule.user_id != user_id for schedule in schedules)
+
+
+async def cleanup_graph_for_permanent_delete(
+    graph_id: str,
+    user_id: str,
+    *,
+    organization_id: str | None,
+    team_id: str | None,
+) -> None:
+    """Stop everything that drives the user's graph before it is permanently
+    deleted: the same schedule, webhook and trigger-agent cleanup that
+    `delete_library_agent` does for a library entry, in the graph's own
+    organization and team. The library entries and presets themselves are
+    removed with the graph by `graph_db.delete_graph_permanently`."""
+    await _cleanup_schedules_for_graph(
+        graph_id=graph_id,
+        user_id=user_id,
+        organization_id=organization_id,
+        team_id=team_id,
+    )
+    await _cleanup_webhooks_for_graph(
+        graph_id=graph_id,
+        user_id=user_id,
+        organization_id=organization_id,
+        team_id=team_id,
+    )
+    await _cleanup_trigger_agents_for_graph(
+        action_graph_id=graph_id,
+        user_id=user_id,
+        soft_delete=False,
+        organization_id=organization_id,
+        team_id=team_id,
     )
 
 
@@ -1262,22 +2956,58 @@ async def is_store_listing_version_available_for_install(
 async def add_store_agent_to_library(
     store_listing_version_id: str,
     user_id: str,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    *,
+    track_listing_added: bool = True,
 ) -> library_model.LibraryAgent:
-    """Adds a marketplace agent to the user’s library.
+    """Adds a marketplace agent to the user's library.
+
+    ``track_listing_added`` sends ``listing_added_to_library`` on a first-time
+    add. Pass ``False`` when the system installs the agent on the user's
+    behalf (an expert's preloads or workflows), which is not the user adding
+    a listing.
+
+    With ``organization_id`` the entry is added to (or restored in) exactly
+    that organization and ``team_id``; without it, the user's default team.
+    An entry the user has in another organization or team is a separate
+    installation and is left alone.
 
     See also: `add_store_agent_to_library_as_admin()` which uses
     `get_graph_as_admin` to bypass marketplace status checks for admin review.
     """
-    return await _add_store_agent_to_library(store_listing_version_id, user_id, tx=None)
+    return await _add_store_agent_to_library(
+        store_listing_version_id,
+        user_id,
+        tx=None,
+        organization_id=organization_id,
+        team_id=team_id,
+        track_listing_added=track_listing_added,
+    )
 
 
 async def add_store_agent_to_library_in_transaction(
     store_listing_version_id: str,
     user_id: str,
     tx: prisma.Prisma,
+    *,
+    organization_id: str,
+    team_id: str | None,
 ) -> library_model.LibraryAgent:
-    """Add a marketplace agent using the caller's transaction."""
-    return await _add_store_agent_to_library(store_listing_version_id, user_id, tx=tx)
+    """Add a marketplace agent using the caller's transaction.
+
+    Sends no ``listing_added_to_library``: the caller may still roll back, and
+    the upsert cannot tell a first-time add from a restore. The caller resolves
+    the tenancy (``tenancy_for_new_row``) before opening the transaction.
+    """
+    return await _add_store_agent_to_library(
+        store_listing_version_id,
+        user_id,
+        tx=tx,
+        track_listing_added=False,
+        organization_id=organization_id,
+        team_id=team_id,
+    )
 
 
 async def _add_store_agent_to_library(
@@ -1285,6 +3015,9 @@ async def _add_store_agent_to_library(
     user_id: str,
     *,
     tx: prisma.Prisma | None,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    track_listing_added: bool,
 ) -> library_model.LibraryAgent:
     logger.debug(
         "Adding agent from store listing version #%s to library for user #%s",
@@ -1297,15 +3030,33 @@ async def _add_store_agent_to_library(
     if tx is None:
         # The transactional path upserts instead, so an existing entry is
         # restored atomically with the caller's other writes.
-        existing = await restore_existing_library_agent(store_listing_version, user_id)
+        existing = await restore_existing_library_agent(
+            store_listing_version,
+            user_id,
+            organization_id=organization_id,
+            team_id=team_id,
+        )
         if existing is not None:
             return existing
     graph_model = await resolve_graph_model_for_library(
-        store_listing_version, user_id, admin=False
+        store_listing_version, user_id, admin=False, tx=tx
     )
-    return await add_graph_to_library(
-        graph_model, user_id, store_listing_version, tx=tx
+    library_agent = await add_graph_to_library(
+        graph_model,
+        user_id,
+        store_listing_version,
+        tx=tx,
+        organization_id=organization_id,
+        team_id=team_id,
     )
+    if track_listing_added:
+        track_listing_added_to_library(
+            user_id=user_id,
+            store_listing_version_id=store_listing_version.id,
+            graph_id=graph_model.id,
+            library_agent_id=library_agent.id,
+        )
+    return library_agent
 
 
 async def add_store_agent_to_library_as_admin(
@@ -1333,42 +3084,19 @@ async def add_store_agent_to_library_as_admin(
 ############ Folder DB Functions #############
 ##############################################
 
+FOLDER_LIMIT_HIT = "Library folder limit reached"
 
-async def _fetch_user_folders(
-    user_id: str,
-    extra_where: Optional[prisma.types.LibraryFolderWhereInput] = None,
-    include_relations: bool = True,
-) -> list[prisma.models.LibraryFolder]:
-    """
-    Shared helper to fetch folders for a user with consistent query params.
-
-    Args:
-        user_id: The ID of the user.
-        extra_where: Additional where-clause filters to merge in.
-        include_relations: Whether to include LibraryAgents and Children relations
-            (used to derive counts via len(); Prisma Python has no _count include).
-
-    Returns:
-        A list of raw Prisma LibraryFolder records.
-    """
-    where_clause: prisma.types.LibraryFolderWhereInput = {
-        "userId": user_id,
-        "isDeleted": False,
-    }
-    if extra_where:
-        where_clause.update(extra_where)
-
-    return await prisma.models.LibraryFolder.prisma().find_many(
-        where=where_clause,
-        order={"createdAt": "asc"},
-        include=LIBRARY_FOLDER_INCLUDE if include_relations else None,
-    )
+MAX_FOLDER_DEPTH = 32
+MAX_FOLDERS_PER_USER = 1_000
 
 
 async def list_folders(
     user_id: str,
     parent_id: Optional[str] = None,
     include_relations: bool = True,
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
+    reach: prisma.types.LibraryFolderWhereInput | None = None,
 ) -> list[library_model.LibraryFolder]:
     """
     Lists folders for a user, optionally filtered by parent.
@@ -1378,6 +3106,7 @@ async def list_folders(
         parent_id: If provided, only returns folders with this parent.
                    If None, returns root-level folders.
         include_relations: Whether to include agent and subfolder relations for counts.
+        reach: Only the folders this filter matches too (`_fetch_user_folders`).
 
     Returns:
         A list of LibraryFolder objects.
@@ -1388,6 +3117,9 @@ async def list_folders(
         user_id,
         extra_where={"parentId": parent_id},
         include_relations=include_relations,
+        organization_id=organization_id,
+        team_id_restriction=team_id_restriction,
+        reach=reach,
     )
 
     return [
@@ -1402,12 +3134,16 @@ async def list_folders(
 
 async def get_folder_tree(
     user_id: str,
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
+    reach: prisma.types.LibraryFolderWhereInput | None = None,
 ) -> list[library_model.LibraryFolderTree]:
     """
     Gets the full folder tree for a user.
 
     Args:
         user_id: The ID of the user.
+        reach: Only the folders this filter matches too (`_fetch_user_folders`).
 
     Returns:
         A list of LibraryFolderTree objects (root folders with nested children).
@@ -1415,7 +3151,12 @@ async def get_folder_tree(
     logger.debug(f"Getting folder tree for user #{user_id}")
 
     # Fetch all folders for the user
-    all_folders = await _fetch_user_folders(user_id)
+    all_folders = await _fetch_user_folders(
+        user_id,
+        organization_id=organization_id,
+        team_id_restriction=team_id_restriction,
+        reach=reach,
+    )
 
     # Build a map of folder ID to folder data
     folder_map: dict[str, library_model.LibraryFolderTree] = {
@@ -1430,11 +3171,20 @@ async def get_folder_tree(
         for folder in all_folders
     }
 
-    # Build the tree structure
+    # Build the tree structure; a folder stored deeper than MAX_FOLDER_DEPTH
+    # (from before the limit, or two racing moves) is listed at the top level.
+    depths = _folder_depths({f.id: f.parentId for f in all_folders})
     root_folders: list[library_model.LibraryFolderTree] = []
     for folder in all_folders:
         tree_folder = folder_map[folder.id]
-        if folder.parentId and folder.parentId in folder_map:
+        # A loop in stored parentage numbers one folder past the cap and the next
+        # from 1, so only a parent exactly one level up keeps the nesting bounded.
+        if (
+            folder.parentId
+            and folder.parentId in folder_map
+            and depths[folder.id] <= MAX_FOLDER_DEPTH
+            and depths[folder.parentId] == depths[folder.id] - 1
+        ):
             folder_map[folder.parentId].children.append(tree_folder)
         else:
             root_folders.append(tree_folder)
@@ -1442,9 +3192,57 @@ async def get_folder_tree(
     return root_folders
 
 
+async def _fetch_user_folders(
+    user_id: str,
+    extra_where: Optional[prisma.types.LibraryFolderWhereInput] = None,
+    include_relations: bool = True,
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
+    reach: prisma.types.LibraryFolderWhereInput | None = None,
+) -> list[prisma.models.LibraryFolder]:
+    """
+    Shared helper to fetch folders for a user with consistent query params.
+
+    Args:
+        user_id: The ID of the user.
+        extra_where: Additional where-clause filters to merge in.
+        include_relations: Whether to include LibraryAgents and Children relations
+            (used to derive counts via len(); Prisma Python has no _count include).
+        organization_id, team_id_restriction: With ``organization_id``, only
+            the folders in exactly this organization and team (``None`` being
+            the organization's home).
+        reach: Only the folders this filter matches too, such as the
+            organization an External API credential reaches. It is the
+            query's ``AND``, so it narrows the read and replaces none of the
+            other keys.
+
+    Returns:
+        A list of raw Prisma LibraryFolder records.
+    """
+    where_clause: prisma.types.LibraryFolderWhereInput = {
+        "userId": user_id,
+        "isDeleted": False,
+    }
+    if organization_id is not None:
+        where_clause["organizationId"] = organization_id
+        where_clause["teamId"] = team_id_restriction
+    if extra_where:
+        where_clause.update(extra_where)
+    if reach is not None:
+        where_clause["AND"] = [reach]
+
+    return await prisma.models.LibraryFolder.prisma().find_many(
+        where=where_clause,
+        order={"createdAt": "asc"},
+        include=LIBRARY_FOLDER_INCLUDE if include_relations else None,
+    )
+
+
 async def get_folder(
     folder_id: str,
     user_id: str,
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
 ) -> library_model.LibraryFolder:
     """
     Gets a single folder by ID.
@@ -1459,12 +3257,19 @@ async def get_folder(
     Raises:
         NotFoundError: If the folder doesn't exist or doesn't belong to the user.
     """
+    where: prisma.types.LibraryFolderWhereInput = {
+        "id": folder_id,
+        "userId": user_id,
+        "isDeleted": False,
+    }
+    if organization_id is None:
+        # Every folder carries an organization: a caller naming none reaches
+        # the personal one's, where folders from before organizations are.
+        organization_id, team_id_restriction = await tenancy_for_new_row(user_id, None)
+    where["organizationId"] = organization_id
+    where["teamId"] = team_id_restriction
     folder = await prisma.models.LibraryFolder.prisma().find_first(
-        where={
-            "id": folder_id,
-            "userId": user_id,
-            "isDeleted": False,
-        },
+        where=where,
         include=LIBRARY_FOLDER_INCLUDE,
     )
 
@@ -1478,41 +3283,16 @@ async def get_folder(
     )
 
 
-async def _is_descendant_of(
-    folder_id: str,
-    potential_ancestor_id: str,
-    user_id: str,
-) -> bool:
-    """
-    Check if folder_id is a descendant of (or equal to) potential_ancestor_id.
-
-    Fetches all user folders in a single query and walks the parent chain
-    in memory to avoid N database round-trips.
-
-    Args:
-        folder_id: The ID of the folder to check.
-        potential_ancestor_id: The ID of the potential ancestor.
-        user_id: The ID of the user.
-
-    Returns:
-        True if folder_id is a descendant of (or equal to) potential_ancestor_id.
-    """
-    all_folders = await prisma.models.LibraryFolder.prisma().find_many(
-        where={"userId": user_id, "isDeleted": False},
+async def get_folder_scope(
+    folder_id: str, user_id: str
+) -> tuple[str | None, str | None] | None:
+    """Where *user_id*'s live folder *folder_id* is, its organization and
+    team, for a caller to judge before it reads the folder in that scope
+    (`get_folder`); None for no such folder of theirs."""
+    folder = await prisma.models.LibraryFolder.prisma().find_first(
+        where={"id": folder_id, "userId": user_id, "isDeleted": False}
     )
-    parent_map = {f.id: f.parentId for f in all_folders}
-
-    visited: set[str] = set()
-    current_id: str | None = folder_id
-    while current_id:
-        if current_id == potential_ancestor_id:
-            return True
-        if current_id in visited:
-            break  # cycle detected
-        visited.add(current_id)
-        current_id = parent_map.get(current_id)
-
-    return False
+    return (folder.organizationId, folder.teamId) if folder else None
 
 
 async def create_folder(
@@ -1521,6 +3301,9 @@ async def create_folder(
     parent_id: Optional[str] = None,
     icon: Optional[str] = None,
     color: Optional[str] = None,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    folder_id: str | None = None,
 ) -> library_model.LibraryFolder:
     """
     Creates a new folder for the user.
@@ -1531,41 +3314,168 @@ async def create_folder(
         parent_id: Optional parent folder ID.
         icon: Optional icon identifier.
         color: Optional hex color code.
+        organization_id, team_id: Tenancy to tag the folder with; without
+            them the parent's org and team, where the user must still be an
+            active member, or with no parent the user's personal org and its
+            default team (`tenancy_for_new_row`). With them, a parent must be
+            in exactly that org and team.
+        folder_id: The new folder's id, minted by the caller once per folder:
+            a resend of this call, made when its answer was lost, finds the
+            folder its first send made and answers with it (`created_once`),
+            where its name would read as already taken.
 
     Returns:
         The created LibraryFolder.
 
     Raises:
         FolderAlreadyExistsError: If a folder with this name already exists.
-        NotFoundError: If the parent folder doesn't exist.
+        FolderValidationError: If the folder would be nested too deep, or the
+            user already has MAX_FOLDERS_PER_USER folders.
+        NotFoundError: If the parent folder doesn't exist, or is in another
+            org or team than the one given.
+        NotAuthorizedError: If no org is given and the user isn't an active
+            member of the parent's org or team.
     """
+    # Refused before any query, the tenancy's included.
+    _check_folder_write(
+        library_model.FolderCreateRequest,
+        name=name,
+        icon=icon,
+        color=color,
+        parent_id=parent_id,
+    )
+    if organization_id is None and parent_id:
+        # A caller naming no org nests where the parent is, so the folder
+        # shows under it in that org's folder tree.
+        organization_id, team_id = await _parent_tenancy(user_id, parent_id)
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
+
+    async def made() -> library_model.LibraryFolder | None:
+        # The scope as the database stores it: a personal organization named
+        # without a team is its default team.
+        stored_org, stored_team = await canonical_personal_scope(
+            organization_id, team_id
+        )
+        folder = await prisma.models.LibraryFolder.prisma().find_first(
+            where={
+                "id": folder_id,
+                "userId": user_id,
+                "name": name,
+                "isDeleted": False,
+                "organizationId": stored_org,
+                "teamId": stored_team,
+            }
+        )
+        return library_model.LibraryFolder.from_db(folder) if folder else None
+
+    async def make() -> library_model.LibraryFolder:
+        return await _create_folder(
+            user_id, name, parent_id, icon, color, organization_id, team_id, folder_id
+        )
+
+    try:
+        return await created_once(folder_id, made, make)
+    except prisma.errors.UniqueViolationError:
+        raise FolderAlreadyExistsError(
+            "A folder with this name already exists in this location"
+        )
+
+
+async def _create_folder(
+    user_id: str,
+    name: str,
+    parent_id: Optional[str],
+    icon: Optional[str],
+    color: Optional[str],
+    organization_id: str,
+    team_id: str | None,
+    folder_id: str | None,
+) -> library_model.LibraryFolder:
     logger.debug(f"Creating folder '{name}' for user #{user_id}")
 
     # Authorization: FK only checks existence, not ownership.
     # Verify the parent belongs to this user to prevent cross-user nesting.
     if parent_id:
-        await get_folder(parent_id, user_id)
+        parent = await get_folder(
+            parent_id,
+            user_id,
+            organization_id,
+            team_id,
+        )
+        if (parent.organization_id, parent.team_id) != (organization_id, team_id):
+            raise FolderValidationError(
+                "Parent folder must have the same organization and team"
+            )
+
+        depths = await _get_folder_depths(user_id)
+        if depths.get(parent_id, 0) >= MAX_FOLDER_DEPTH:
+            _log_limit_hit(
+                user_id, "folder_depth", depths.get(parent_id, 0) + 1, MAX_FOLDER_DEPTH
+            )
+            raise FolderValidationError(
+                f"Folders cannot be nested more than {MAX_FOLDER_DEPTH} levels deep"
+            )
+
+    live_folders = await prisma.models.LibraryFolder.prisma().count(
+        where={"userId": user_id, "isDeleted": False}
+    )
+    if live_folders >= MAX_FOLDERS_PER_USER:
+        _log_limit_hit(user_id, "folder_count", live_folders, MAX_FOLDERS_PER_USER)
+        raise FolderValidationError(
+            f"You can have at most {MAX_FOLDERS_PER_USER:,} folders. "
+            "Delete the ones you no longer need to make room."
+        )
 
     # Build data dict conditionally - don't include Parent key if no parent_id
     create_data: dict = {
         "name": name,
         "User": {"connect": {"id": user_id}},
+        "organizationId": organization_id,
     }
+    if folder_id is not None:
+        create_data["id"] = folder_id
     if icon is not None:
         create_data["icon"] = icon
     if color is not None:
         create_data["color"] = color
     if parent_id:
         create_data["Parent"] = {"connect": {"id": parent_id}}
+    if team_id is not None:
+        create_data["Team"] = {"connect": {"id": team_id}}
 
-    try:
-        folder = await prisma.models.LibraryFolder.prisma().create(data=create_data)
-    except prisma.errors.UniqueViolationError:
-        raise FolderAlreadyExistsError(
-            "A folder with this name already exists in this location"
+    # A unique violation, a name already taken here, is answered by the caller.
+    folder = await prisma.models.LibraryFolder.prisma().create(data=create_data)
+    return library_model.LibraryFolder.from_db(folder)
+
+
+async def _assert_can_act_in(
+    user_id: str, organization_id: str, team_id: str | None
+) -> None:
+    """Refuse unless the user is an active member of *organization_id*, and of
+    team *team_id* in it when one is given: the check a request naming them
+    gets. Every member's role there covers the library."""
+    if not await is_active_member(user_id, organization_id, team_id):
+        where = "team" if team_id else "organization"
+        raise NotAuthorizedError(
+            f"You're no longer a member of the {where} this folder is in"
         )
 
-    return library_model.LibraryFolder.from_db(folder)
+
+async def _parent_tenancy(
+    user_id: str, parent_id: str
+) -> tuple[str | None, str | None]:
+    """The org and team of *user_id*'s folder *parent_id*, which a folder
+    made in it by a caller naming no org joins, once the user is checked to
+    still work there (`_assert_can_act_in`)."""
+    scope = await get_folder_scope(parent_id, user_id)
+    if scope is None:
+        raise NotFoundError(f"Folder #{parent_id} not found")
+    organization_id, team_id = scope
+    if organization_id:
+        await _assert_can_act_in(user_id, organization_id, team_id)
+    return organization_id, team_id
 
 
 async def create_folder_with_unique_name(
@@ -1574,9 +3484,12 @@ async def create_folder_with_unique_name(
     parent_id: Optional[str] = None,
     icon: Optional[str] = None,
     color: Optional[str] = None,
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> library_model.LibraryFolder:
     """
-    Creates a folder, appending (2), (3), etc. if name exists.
+    Creates a folder, appending (2), (3), etc. if name exists, and shortening
+    the name so the suffix stays within the name limit.
 
     Args:
         user_id: The ID of the user.
@@ -1584,12 +3497,18 @@ async def create_folder_with_unique_name(
         parent_id: Optional parent folder ID.
         icon: Optional icon identifier.
         color: Optional hex color code.
+        organization_id, team_id: Tenancy to create the folder in; see
+            ``create_folder``.
 
     Returns:
         The created LibraryFolder.
     """
     for i in itertools.count():
-        name = base_name if i == 0 else f"{base_name} ({i + 1})"
+        if i == 0:
+            name = base_name
+        else:
+            suffix = f" ({i + 1})"
+            name = base_name[: MAX_NAME_LENGTH - len(suffix)] + suffix
         try:
             return await create_folder(
                 user_id=user_id,
@@ -1597,6 +3516,8 @@ async def create_folder_with_unique_name(
                 parent_id=parent_id,
                 icon=icon,
                 color=color,
+                organization_id=organization_id,
+                team_id=team_id,
             )
         except FolderAlreadyExistsError:
             continue
@@ -1610,6 +3531,8 @@ async def update_folder(
     name: Optional[str] = None,
     icon: Optional[str] = None,
     color: Optional[str] = None,
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
 ) -> library_model.LibraryFolder:
     """
     Updates a folder's properties.
@@ -1628,11 +3551,14 @@ async def update_folder(
         NotFoundError: If the folder doesn't exist.
         DatabaseError: If there's a database error.
     """
+    _check_folder_write(
+        library_model.FolderUpdateRequest, name=name, icon=icon, color=color
+    )
     logger.debug(f"Updating folder #{folder_id} for user #{user_id}")
 
     # Authorization: update uses where={"id": ...} without userId,
     # so we must verify ownership first.
-    await get_folder(folder_id, user_id)
+    await get_folder(folder_id, user_id, organization_id, team_id_restriction)
 
     update_data: prisma.types.LibraryFolderUpdateInput = {}
     if name is not None:
@@ -1643,26 +3569,33 @@ async def update_folder(
         update_data["color"] = color
 
     if not update_data:
-        return await get_folder(folder_id, user_id)
+        return await get_folder(
+            folder_id, user_id, organization_id, team_id_restriction
+        )
 
     try:
-        folder = await prisma.models.LibraryFolder.prisma().update(
-            where={"id": folder_id},
+        updated = await prisma.models.LibraryFolder.prisma().update_many(
+            where={
+                "id": folder_id,
+                "userId": user_id,
+                "organizationId": organization_id,
+                "teamId": team_id_restriction,
+                "isDeleted": False,
+            },
             data=update_data,
-            include=LIBRARY_FOLDER_INCLUDE,
         )
     except prisma.errors.UniqueViolationError:
         raise FolderAlreadyExistsError(
             "A folder with this name already exists in this location"
         )
 
-    if not folder:
+    if updated != 1:
         raise NotFoundError(f"Folder #{folder_id} not found")
-
-    return library_model.LibraryFolder.from_db(
-        folder,
-        agent_count=len(folder.LibraryAgents) if folder.LibraryAgents else 0,
-        subfolder_count=len(folder.Children) if folder.Children else 0,
+    return await get_folder(
+        folder_id,
+        user_id,
+        organization_id,
+        team_id_restriction,
     )
 
 
@@ -1670,6 +3603,8 @@ async def move_folder(
     folder_id: str,
     user_id: str,
     target_parent_id: Optional[str],
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
 ) -> library_model.LibraryFolder:
     """
     Moves a folder to a new parent.
@@ -1687,49 +3622,200 @@ async def move_folder(
         NotFoundError: If the folder doesn't exist.
         DatabaseError: If there's a database error.
     """
+    _check_folder_write(
+        library_model.FolderMoveRequest, target_parent_id=target_parent_id
+    )
     logger.debug(f"Moving folder #{folder_id} to parent #{target_parent_id}")
 
     # Authorization: update uses where={"id": ...} without userId,
     # so we must verify ownership first.
-    await get_folder(folder_id, user_id)
+    folder_to_move = await get_folder(
+        folder_id, user_id, organization_id, team_id_restriction
+    )
 
     # Authorization: FK only checks existence, not ownership.
     # Verify the target parent belongs to this user to prevent cross-user nesting.
     if target_parent_id:
-        await get_folder(target_parent_id, user_id)
+        target = await get_folder(
+            target_parent_id,
+            user_id,
+            organization_id,
+            team_id_restriction,
+        )
+        if (target.organization_id, target.team_id) != (
+            folder_to_move.organization_id,
+            folder_to_move.team_id,
+        ):
+            raise FolderValidationError(
+                "Folders must have the same organization and team"
+            )
 
     # Validate no circular reference
     if target_parent_id:
-        if await _is_descendant_of(target_parent_id, folder_id, user_id):
+        if await _is_descendant_of(
+            target_parent_id,
+            folder_id,
+            user_id,
+            organization_id,
+            team_id_restriction,
+        ):
             raise FolderValidationError("Cannot move folder into its own descendant")
 
+        # The deepest folder of the moved subtree must stay within the limit
+        depths = await _get_folder_depths(user_id)
+        subtree_height = await _subtree_height(folder_id, user_id)
+        if depths.get(target_parent_id, 0) + subtree_height > MAX_FOLDER_DEPTH:
+            _log_limit_hit(
+                user_id,
+                "folder_depth",
+                depths.get(target_parent_id, 0) + subtree_height,
+                MAX_FOLDER_DEPTH,
+            )
+            raise FolderValidationError(
+                f"Folders cannot be nested more than {MAX_FOLDER_DEPTH} levels deep"
+            )
+
     try:
-        folder = await prisma.models.LibraryFolder.prisma().update(
-            where={"id": folder_id},
+        updated = await prisma.models.LibraryFolder.prisma().update_many(
+            where={
+                "id": folder_id,
+                "userId": user_id,
+                "organizationId": organization_id,
+                "teamId": team_id_restriction,
+                "isDeleted": False,
+            },
             data={
                 "parentId": target_parent_id,
             },
-            include=LIBRARY_FOLDER_INCLUDE,
         )
     except prisma.errors.UniqueViolationError:
         raise FolderAlreadyExistsError(
             "A folder with this name already exists in this location"
         )
 
-    if not folder:
+    if updated != 1:
         raise NotFoundError(f"Folder #{folder_id} not found")
-
-    return library_model.LibraryFolder.from_db(
-        folder,
-        agent_count=len(folder.LibraryAgents) if folder.LibraryAgents else 0,
-        subfolder_count=len(folder.Children) if folder.Children else 0,
+    return await get_folder(
+        folder_id,
+        user_id,
+        organization_id,
+        team_id_restriction,
     )
+
+
+def _check_folder_write(
+    model: type[pydantic.BaseModel], **supplied: Optional[str]
+) -> None:
+    """Hold a folder write to its own request model's rules, whichever caller
+    makes it, so a field added to that model is checked here too."""
+    try:
+        model(**supplied)
+    except pydantic.ValidationError as e:
+        raise FolderValidationError(
+            "; ".join(
+                f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
+                for error in bounded_validation_errors(e)
+            )
+        ) from None
+
+
+def _log_limit_hit(user_id: str, limit: str, measured: int, cap: int) -> None:
+    """Report a folder cap the user just hit. ERROR is the only level the backend's
+    Sentry integration turns into an event, and the text is fixed so hits group."""
+    logger.error(
+        FOLDER_LIMIT_HIT,
+        extra={"user_id": user_id, "limit": limit, "measured": measured, "cap": cap},
+    )
+
+
+async def _get_folder_depths(user_id: str) -> dict[str, int]:
+    """Map each of the user's folders to its nesting depth (1 for a root folder)."""
+    all_folders = await prisma.models.LibraryFolder.prisma().find_many(
+        where={"userId": user_id, "isDeleted": False},
+    )
+    return _folder_depths({f.id: f.parentId for f in all_folders})
+
+
+def _folder_depths(parent_map: dict[str, str | None]) -> dict[str, int]:
+    """Depth of each folder in an ID -> parent ID map (a missing parent is the top).
+
+    Walks each parent chain once, in a loop.
+    """
+    depths: dict[str, int] = {}
+    for folder_id in parent_map:
+        # Walk up to the first ancestor of known depth, then number the path top down
+        path: list[str] = []
+        visited: set[str] = set()
+        current_id: str | None = folder_id
+        while (
+            current_id
+            and current_id in parent_map
+            and current_id not in depths
+            and current_id not in visited  # cycle guard
+        ):
+            visited.add(current_id)
+            path.append(current_id)
+            current_id = parent_map[current_id]
+
+        depth = depths.get(current_id, 0) if current_id else 0
+        for path_id in reversed(path):
+            depth += 1
+            depths[path_id] = depth
+
+    return depths
+
+
+async def _is_descendant_of(
+    folder_id: str,
+    potential_ancestor_id: str,
+    user_id: str,
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
+) -> bool:
+    """
+    Check if folder_id is a descendant of (or equal to) potential_ancestor_id.
+
+    Fetches all user folders in a single query and walks the parent chain
+    in memory to avoid N database round-trips.
+
+    Args:
+        folder_id: The ID of the folder to check.
+        potential_ancestor_id: The ID of the potential ancestor.
+        user_id: The ID of the user.
+
+    Returns:
+        True if folder_id is a descendant of (or equal to) potential_ancestor_id.
+    """
+    where: prisma.types.LibraryFolderWhereInput = {
+        "userId": user_id,
+        "isDeleted": False,
+    }
+    if organization_id is not None:
+        where["organizationId"] = organization_id
+    if team_id_restriction is not None:
+        where["teamId"] = team_id_restriction
+    all_folders = await prisma.models.LibraryFolder.prisma().find_many(where=where)
+    parent_map = {f.id: f.parentId for f in all_folders}
+
+    visited: set[str] = set()
+    current_id: str | None = folder_id
+    while current_id:
+        if current_id == potential_ancestor_id:
+            return True
+        if current_id in visited:
+            break  # cycle detected
+        visited.add(current_id)
+        current_id = parent_map.get(current_id)
+
+    return False
 
 
 async def delete_folder(
     folder_id: str,
     user_id: str,
     soft_delete: bool = True,
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
 ) -> None:
     """
     Deletes a folder and all its contents (cascade).
@@ -1739,17 +3825,32 @@ async def delete_folder(
         user_id: The ID of the user.
         soft_delete: If True, soft-deletes; otherwise hard-deletes.
 
+    A resend of this call (`answering_a_resend`), made by its client when the
+    answer was lost, finds the folder already deleted, by its first send, and
+    answers as that send did: deleted.
+
     Raises:
         NotFoundError: If the folder doesn't exist.
         DatabaseError: If there's a database error.
     """
     logger.debug(f"Deleting folder #{folder_id} for user #{user_id}")
+    if organization_id is None:
+        # Every folder carries an organization: a caller naming none reaches
+        # the personal one's.
+        organization_id, team_id_restriction = await tenancy_for_new_row(user_id, None)
 
     # Authorization: verify folder exists and belongs to user.
-    await get_folder(folder_id, user_id)
+    try:
+        await get_folder(folder_id, user_id, organization_id, team_id_restriction)
+    except NotFoundError:
+        if answering_a_resend():
+            return
+        raise
 
     # Collect all folder IDs (target + descendants) — single query, in-memory walk
-    descendant_ids = await _get_descendant_folder_ids(folder_id, user_id)
+    descendant_ids = await _get_descendant_folder_ids(
+        folder_id, user_id, organization_id, team_id_restriction
+    )
     all_folder_ids = [folder_id] + descendant_ids
 
     async with transaction() as tx:
@@ -1759,6 +3860,8 @@ async def delete_folder(
                 where={
                     "folderId": {"in": all_folder_ids},
                     "userId": user_id,
+                    "organizationId": organization_id,
+                    "teamId": team_id_restriction,
                 },
                 data={"folderId": None},
             )
@@ -1768,6 +3871,8 @@ async def delete_folder(
                 where={
                     "id": {"in": all_folder_ids},
                     "userId": user_id,
+                    "organizationId": organization_id,
+                    "teamId": team_id_restriction,
                 },
                 data={"isDeleted": True},
             )
@@ -1777,18 +3882,61 @@ async def delete_folder(
                 where={
                     "folderId": {"in": all_folder_ids},
                     "userId": user_id,
+                    "organizationId": organization_id,
+                    "teamId": team_id_restriction,
                 },
                 data={"folderId": None},
             )
 
             # Hard-delete folders (children first due to FK constraints)
             for fid in reversed(all_folder_ids):
-                await prisma.models.LibraryFolder.prisma(tx).delete(where={"id": fid})
+                await prisma.models.LibraryFolder.prisma(tx).delete_many(
+                    where={
+                        "id": fid,
+                        "userId": user_id,
+                        "organizationId": organization_id,
+                        "teamId": team_id_restriction,
+                    }
+                )
+
+
+async def _subtree_height(folder_id: str, user_id: str) -> int:
+    """How many levels the subtree rooted at ``folder_id`` occupies, itself included.
+
+    Walked level by level rather than read off ``_folder_depths``, which numbers a
+    loop's folders in walk order: inside one, a folder's own number can exceed its
+    descendants' and the difference then understates the subtree by any amount.
+    """
+    all_folders = await prisma.models.LibraryFolder.prisma().find_many(
+        where={"userId": user_id, "isDeleted": False},
+    )
+
+    children_map: dict[str, list[str]] = {}
+    for folder in all_folders:
+        if folder.parentId:
+            children_map.setdefault(folder.parentId, []).append(folder.id)
+
+    height = 0
+    level = [folder_id]
+    seen = {folder_id}
+    while level:
+        height += 1
+        level = [
+            child
+            for parent in level
+            for child in children_map.get(parent, [])
+            if child not in seen  # a loop stops at its own length
+        ]
+        seen.update(level)
+
+    return height
 
 
 async def _get_descendant_folder_ids(
     folder_id: str,
     user_id: str,
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
 ) -> list[str]:
     """
     Get all descendant folder IDs in a single query + in-memory walk,
@@ -1801,9 +3949,13 @@ async def _get_descendant_folder_ids(
     Returns:
         A list of descendant folder IDs.
     """
-    all_folders = await prisma.models.LibraryFolder.prisma().find_many(
-        where={"userId": user_id, "isDeleted": False},
-    )
+    where: prisma.types.LibraryFolderWhereInput = {
+        "userId": user_id,
+        "isDeleted": False,
+    }
+    where["organizationId"] = organization_id
+    where["teamId"] = team_id_restriction
+    all_folders = await prisma.models.LibraryFolder.prisma().find_many(where=where)
 
     # Build children map: parent_id -> [child_ids]
     children_map: dict[str, list[str]] = {}
@@ -1826,94 +3978,102 @@ async def _get_descendant_folder_ids(
     return result
 
 
-async def move_agent_to_folder(
-    library_agent_id: str,
-    folder_id: Optional[str],
-    user_id: str,
-) -> library_model.LibraryAgent:
-    """
-    Moves a library agent to a folder.
-
-    Args:
-        library_agent_id: The ID of the library agent.
-        folder_id: The target folder ID (None for root).
-        user_id: The ID of the user.
-
-    Returns:
-        The updated LibraryAgent.
-
-    Raises:
-        NotFoundError: If the agent or folder doesn't exist.
-        DatabaseError: If there's a database error.
-    """
-    logger.debug(f"Moving agent #{library_agent_id} to folder #{folder_id}")
-
-    # Authorization: verify agent belongs to user before updating.
-    # update() uses where={"id": ...} without userId, so check ownership first.
-    await get_library_agent(library_agent_id, user_id)
-
-    # Authorization: folderId is set directly, FK only checks existence
-    # not ownership, so verify the folder belongs to the user.
-    if folder_id:
-        await get_folder(folder_id, user_id)
-
-    await prisma.models.LibraryAgent.prisma().update(
-        where={"id": library_agent_id},
-        data={"folderId": folder_id},
-    )
-
-    return await get_library_agent(library_agent_id, user_id)
-
-
 async def bulk_move_agents_to_folder(
     agent_ids: list[str],
     folder_id: Optional[str],
     user_id: str,
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
 ) -> list[library_model.LibraryAgent]:
     """
     Moves multiple library agents to a folder.
 
     Args:
-        agent_ids: The IDs of the library agents.
+        agent_ids: The IDs of the library agents. Graph IDs are also accepted
+            and move every library entry of that graph.
         folder_id: The target folder ID (None for root).
         user_id: The ID of the user.
+        organization_id: If set, only entries of this organization are found.
 
     Returns:
-        The updated LibraryAgents.
+        The moved LibraryAgents.
 
     Raises:
-        NotFoundError: If any agent or the folder doesn't exist.
+        NotFoundError: If any agent or the folder doesn't exist. Nothing is
+            moved in that case.
         DatabaseError: If there's a database error.
     """
     logger.debug(f"Bulk moving {len(agent_ids)} agents to folder #{folder_id}")
 
     # Authorization: folderId is set directly, FK only checks existence
     # not ownership, so verify the folder belongs to the user.
-    if folder_id:
-        await get_folder(folder_id, user_id)
-
-    # Update all agents
-    await prisma.models.LibraryAgent.prisma().update_many(
-        where={
-            "id": {"in": agent_ids},
-            "userId": user_id,
-            "isDeleted": False,
-        },
-        data={"folderId": folder_id},
+    target_folder = (
+        await get_folder(folder_id, user_id, organization_id, team_id_restriction)
+        if folder_id
+        else None
     )
 
-    # Fetch and return updated agents
-    agents = await prisma.models.LibraryAgent.prisma().find_many(
-        where={
-            "id": {"in": agent_ids},
-            "userId": user_id,
-        },
-        include=library_agent_include(
-            user_id, include_nodes=False, include_executions=False
-        ),
-    )
+    if not agent_ids:
+        return []
 
-    schedule_info = await _fetch_schedule_info(user_id)
+    # Resolve every ID before writing, so an unknown one moves nothing.
+    # Archived agents can be moved; deleted ones can't.
+    where: prisma.types.LibraryAgentWhereInput = {
+        "userId": user_id,
+        "isDeleted": False,
+        "OR": [
+            {"id": {"in": agent_ids}},
+            {"agentGraphId": {"in": agent_ids}},
+        ],
+    }
+    # A graph ID can name the graph's entries in several organizations.
+    if organization_id is not None:
+        where["organizationId"] = organization_id
+        where["teamId"] = team_id_restriction
+    matches = await prisma.models.LibraryAgent.prisma().find_many(where=where)
+    found = {a.id for a in matches} | {a.agentGraphId for a in matches}
+    missing = [i for i in dict.fromkeys(agent_ids) if i not in found]
+    if missing:
+        raise NotFoundError(
+            f"Workflows not found in your library: {', '.join(missing)}"
+        )
+
+    if target_folder and any(
+        (agent.organizationId, agent.teamId)
+        != (target_folder.organization_id, target_folder.team_id)
+        for agent in matches
+    ):
+        raise FolderValidationError(
+            "Workflows and folder must have the same organization and team"
+        )
+    to_move = [a for a in matches if a.folderId != folder_id]
+    if not to_move:
+        return []
+
+    # Move and read back in one transaction with the same filter, so the
+    # returned list is exactly what this call moved. The organization is
+    # checked again because an entry can be re-tagged after the lookup.
+    scope: prisma.types.LibraryAgentWhereInput = {
+        "id": {"in": [a.id for a in to_move]},
+        "userId": user_id,
+        "isDeleted": False,
+    }
+    if organization_id is not None:
+        scope["organizationId"] = organization_id
+        scope["teamId"] = team_id_restriction
+    async with transaction() as tx:
+        await prisma.models.LibraryAgent.prisma(tx).update_many(
+            where=scope,
+            data={"folderId": folder_id},
+        )
+        agents = await prisma.models.LibraryAgent.prisma(tx).find_many(
+            where=scope,
+            include=library_agent_include(
+                user_id, include_nodes=False, include_executions=False
+            ),
+        )
+
+    schedule_info = await _fetch_schedule_info(user_id, exact_scope=True)
     return [
         library_model.LibraryAgent.from_db(agent, schedule_info=schedule_info)
         for agent in agents
@@ -1937,31 +4097,20 @@ def collect_tree_ids(
     return ids
 
 
-async def get_folder_agent_summaries(
-    user_id: str, folder_id: str
-) -> list[dict[str, str | None]]:
-    """Get a lightweight list of agents in a folder (id, name, description)."""
-    all_agents: list[library_model.LibraryAgent] = []
-    for page in itertools.count(1):
-        resp = await list_library_agents(
-            user_id=user_id, folder_id=folder_id, page=page
-        )
-        all_agents.extend(resp.agents)
-        if page >= resp.pagination.total_pages:
-            break
-    return [
-        {"id": a.id, "name": a.name, "description": a.description} for a in all_agents
-    ]
-
-
 async def get_root_agent_summaries(
     user_id: str,
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
 ) -> list[dict[str, str | None]]:
     """Get a lightweight list of root-level agents (folderId IS NULL)."""
     all_agents: list[library_model.LibraryAgent] = []
     for page in itertools.count(1):
         resp = await list_library_agents(
-            user_id=user_id, include_root_only=True, page=page
+            user_id=user_id,
+            include_root_only=True,
+            page=page,
+            organization_id=organization_id,
+            team_id_restriction=team_id_restriction,
         )
         all_agents.extend(resp.agents)
         if page >= resp.pagination.total_pages:
@@ -1971,14 +4120,56 @@ async def get_root_agent_summaries(
     ]
 
 
+_FOLDER_AGENTS_PAGE_SIZE = 250
+_FOLDER_AGENTS_MAX_PAGES = 8
+
+
 async def get_folder_agents_map(
-    user_id: str, folder_ids: list[str]
+    user_id: str,
+    folder_ids: list[str],
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
 ) -> dict[str, list[dict[str, str | None]]]:
-    """Get agent summaries for multiple folders concurrently."""
-    results = await asyncio.gather(
-        *(get_folder_agent_summaries(user_id, fid) for fid in folder_ids)
-    )
-    return dict(zip(folder_ids, results))
+    """Get a lightweight list of agents (id, name, description) per folder.
+
+    Pages through the agents in the requested folders once and groups them by
+    folder, so the number of queries follows the number of agents, not of
+    folders; it stops after ``_FOLDER_AGENTS_MAX_PAGES`` pages. Creation order
+    has an id tiebreak, so offset paging neither skips nor repeats.
+    """
+    agents_map: dict[str, list[dict[str, str | None]]] = {
+        folder_id: [] for folder_id in folder_ids
+    }
+    if not agents_map:
+        return agents_map
+    for page in range(1, _FOLDER_AGENTS_MAX_PAGES + 1):
+        resp = await list_library_agents(
+            user_id=user_id,
+            sort_by=library_model.LibraryAgentSort.CREATED_AT,
+            page=page,
+            page_size=_FOLDER_AGENTS_PAGE_SIZE,
+            organization_id=organization_id,
+            team_id_restriction=team_id_restriction,
+            folder_ids=list(agents_map),
+        )
+        for agent in resp.agents:
+            if agent.folder_id in agents_map:
+                agents_map[agent.folder_id].append(
+                    {
+                        "id": agent.id,
+                        "name": agent.name,
+                        "description": agent.description,
+                    }
+                )
+        if page >= resp.pagination.total_pages:
+            break
+    else:
+        logger.warning(
+            f"get_folder_agents_map for user {user_id} hit its "
+            f"{_FOLDER_AGENTS_MAX_PAGES}-page cap across {len(agents_map)} "
+            "folder(s); some folders' agents may be missing"
+        )
+    return agents_map
 
 
 ##############################################
@@ -1993,6 +4184,9 @@ async def list_presets(
     graph_id: Optional[str] = None,
     expert_id: str | None = None,
     filter_by_expert: bool = False,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    enforce_team_scope: bool = False,
 ) -> library_model.LibraryAgentPresetResponse:
     """
     Retrieves a paginated list of AgentPresets for the specified user.
@@ -2004,7 +4198,7 @@ async def list_presets(
         graph_id: Agent Graph ID to filter by.
         expert_id: Expert ID to match when expert filtering is enabled.
         filter_by_expert: Whether to filter by the exact expert scope. This allows
-            ``None`` to select AutoPilot presets instead of disabling the filter.
+            ``None`` to select Otto presets instead of disabling the filter.
 
     Returns:
         A LibraryAgentPresetResponse containing a list of presets and pagination info.
@@ -2021,23 +4215,34 @@ async def list_presets(
             "Invalid pagination input: page=%d, page_size=%d", page, page_size
         )
         raise InvalidInputError("Invalid pagination parameters")
+    # Capped here rather than per route, so every caller is covered.
+    if page_size > MAX_PRESETS_PER_PAGE:
+        raise InvalidInputError(
+            f"At most {MAX_PRESETS_PER_PAGE} presets per page, got {page_size}"
+        )
 
     query_filter: prisma.types.AgentPresetWhereInput = {
         "userId": user_id,
         "isDeleted": False,
     }
+    if organization_id is not None:
+        query_filter["organizationId"] = organization_id
+        if enforce_team_scope:
+            query_filter["teamId"] = team_id
     if graph_id:
         query_filter["agentGraphId"] = graph_id
     if filter_by_expert:
         query_filter["expertId"] = expert_id
 
-    presets_records = await prisma.models.AgentPreset.prisma().find_many(
-        where=query_filter,
-        skip=(page - 1) * page_size,
-        take=page_size,
-        include=AGENT_PRESET_INCLUDE,
+    presets_records, total_items = await asyncio.gather(
+        prisma.models.AgentPreset.prisma().find_many(
+            where=query_filter,
+            skip=(page - 1) * page_size,
+            take=page_size,
+            include=AGENT_PRESET_INCLUDE,
+        ),
+        prisma.models.AgentPreset.prisma().count(where=query_filter),
     )
-    total_items = await prisma.models.AgentPreset.prisma().count(where=query_filter)
     total_pages = (total_items + page_size - 1) // page_size
 
     presets = [
@@ -2056,7 +4261,11 @@ async def list_presets(
 
 
 async def get_preset(
-    user_id: str, preset_id: str
+    user_id: str,
+    preset_id: str,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    enforce_team_scope: bool = False,
 ) -> library_model.LibraryAgentPreset | None:
     """
     Retrieves a single AgentPreset by its ID for a given user.
@@ -2072,11 +4281,19 @@ async def get_preset(
         DatabaseError: If there's a database error during the fetch.
     """
     logger.debug(f"Fetching preset #{preset_id} for user #{user_id}")
-    preset = await prisma.models.AgentPreset.prisma().find_unique(
-        where={"id": preset_id},
+    where: prisma.types.AgentPresetWhereInput = {
+        "id": preset_id,
+        "userId": user_id,
+    }
+    if organization_id is not None:
+        where["organizationId"] = organization_id
+        if enforce_team_scope:
+            where["teamId"] = team_id
+    preset = await prisma.models.AgentPreset.prisma().find_first(
+        where=where,
         include=AGENT_PRESET_INCLUDE,
     )
-    if not preset or preset.userId != user_id or preset.isDeleted:
+    if not preset or preset.isDeleted:
         return None
     return library_model.LibraryAgentPreset.from_db(preset)
 
@@ -2105,9 +4322,80 @@ async def create_preset(
     *,
     webhook_id: str | None = None,
     expert_id: str | None = None,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    enforce_scope: bool = False,
+    preset_id: str | None = None,
+) -> library_model.LibraryAgentPreset:
+    """Create a preset (`_create_preset_locked`).
+
+    *preset_id*, minted by the caller once per preset, is the new preset's
+    id: a resend of this call, made when its answer was lost, finds the
+    preset its first send made and answers with it (`created_once`), looked
+    up inside the access barrier, as for a first send, and before the count
+    of presets, which the first one now adds to."""
+
+    async def made() -> library_model.LibraryAgentPreset | None:
+        return await preset_made(user_id, preset_id, preset.graph_id)
+
+    async def make() -> library_model.LibraryAgentPreset:
+        async with agent_graph_attachment_barrier(preset.graph_id):
+            return await _create_preset_locked(
+                user_id,
+                preset,
+                webhook_id=webhook_id,
+                expert_id=expert_id,
+                organization_id=organization_id,
+                team_id=team_id,
+                enforce_scope=enforce_scope,
+                preset_id=preset_id,
+            )
+
+    async with live_resource_access_barrier(
+        user_id, organization_id, team_id, "create"
+    ) as allowed:
+        if not allowed:
+            raise NotAuthorizedError("Resource scope is inactive")
+        return await created_once(preset_id, made, make)
+
+
+async def preset_made(
+    user_id: str, preset_id: str | None, graph_id: str
+) -> library_model.LibraryAgentPreset | None:
+    """The preset a send of a create keyed *preset_id* made: *user_id*'s, of
+    the workflow *graph_id*, and not deleted since; None for no key.
+
+    Unlike a folder's lookup, it names no scope: a preset's stored scope
+    needn't be the one its call names (an expert's preset is the expert's,
+    and one made without a scope takes its workflow's: `_create_preset_locked`),
+    and the id, minted for this one call, names it already."""
+    if preset_id is None:
+        return None
+    made = await prisma.models.AgentPreset.prisma().find_first(
+        where={
+            "id": preset_id,
+            "userId": user_id,
+            "agentGraphId": graph_id,
+            "isDeleted": False,
+        },
+        include=AGENT_PRESET_INCLUDE,
+    )
+    return library_model.LibraryAgentPreset.from_db(made) if made else None
+
+
+async def _create_preset_locked(
+    user_id: str,
+    preset: library_model.LibraryAgentPresetCreatable,
+    *,
+    webhook_id: str | None = None,
+    expert_id: str | None = None,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    enforce_scope: bool = False,
+    preset_id: str | None = None,
 ) -> library_model.LibraryAgentPreset:
     """
-    Creates a new AgentPreset for a user.
+    Creates a new AgentPreset for a user, under *preset_id* when given.
 
     Args:
         user_id: The ID of the user creating the preset.
@@ -2129,12 +4417,40 @@ async def create_preset(
     logger.debug(
         f"Creating preset ({repr(preset.name)}) for user #{user_id}",
     )
+    check_preset_text(preset.name, preset.description)
+    # Fast preflight; the count that actually gates the write is re-run
+    # locked, immediately before the insert, below.
+    await check_preset_count(user_id)
+    if expert_id:
+        expert_scope = await _resolve_private_expert_tenancy_or_not_found(
+            user_id,
+            expert_id,
+            f"Expert #{expert_id} not found",
+        )
+        if (
+            enforce_scope
+            and organization_id is not None
+            and expert_scope
+            != (
+                organization_id,
+                team_id,
+            )
+        ):
+            raise NotFoundError(f"Expert #{expert_id} not found")
+        organization_id, team_id = expert_scope
+        enforce_scope = True
+
     # A preset may only reference a graph the caller can access (own / store /
     # library); get_graph() enforces that and a foreign/unknown graph is None.
-    # The preset then inherits the graph's org/team (resource-follows-parent),
-    # resolved here so callers can't forget it.
+    # The preset then inherits the graph's org/team (resource-follows-parent)
+    # where the caller belongs to it, and their own otherwise, resolved here
+    # so callers can't forget it.
     graph = await graph_db.get_graph(
-        preset.graph_id, preset.graph_version, user_id=user_id
+        preset.graph_id,
+        preset.graph_version,
+        user_id=user_id,
+        organization_id=organization_id,
+        team_id=team_id,
     )
     if not graph:
         raise NotFoundError(
@@ -2142,29 +4458,54 @@ async def create_preset(
             "not found or not accessible"
         )
 
+    # Personal publisher and consumer graphs both carry a ``(None, None)``
+    # tenant tuple, so scope equality alone cannot prove that this is the
+    # caller's graph. Foreign (Marketplace/shared) graphs require an exact
+    # library wrapper in the requested preset scope.
+    if enforce_scope and (
+        graph.user_id != user_id
+        or (graph.organization_id, graph.team_id) != (organization_id, team_id)
+    ):
+        library_agent = await get_library_agent_by_graph_id(
+            user_id,
+            preset.graph_id,
+            preset.graph_version,
+            organization_id=organization_id,
+            team_id_restriction=team_id,
+            exact_scope=True,
+        )
+        if library_agent is None or (
+            library_agent.organization_id,
+            library_agent.team_id,
+        ) != (organization_id, team_id):
+            raise NotFoundError(
+                f"Graph #{preset.graph_id} v{preset.graph_version} "
+                "not found or not accessible"
+            )
+
     webhook = None
     # Refuse to attach a webhook the caller doesn't own
     if webhook_id:
         webhook = await integrations_db.get_webhook(webhook_id)
         if webhook.user_id != user_id:
-            raise NotFoundError(f"Webhook #{webhook_id} not found")
+            raise NotFoundError(f"Webhook #{mask_credential(webhook.id)} not found")
 
-    if expert_id:
-        organization_id, team_id = await _resolve_private_expert_tenancy_or_not_found(
-            user_id,
-            expert_id,
-            f"Expert #{expert_id} not found",
+    if not expert_id and not enforce_scope and organization_id is None:
+        organization_id, team_id = await resolve_member_tenancy(
+            user_id, graph.organization_id, graph.team_id
         )
-        if webhook is not None and (
-            webhook.organization_id,
-            webhook.team_id,
-        ) != (organization_id, team_id):
-            raise NotFoundError(f"Webhook #{webhook_id} not found")
-    else:
-        organization_id, team_id = graph.organization_id, graph.team_id
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
+
+    if webhook is not None and not await _webhook_in_scope(
+        webhook, user_id, organization_id, team_id
+    ):
+        raise NotFoundError(f"Webhook #{mask_credential(webhook.id)} not found")
 
     create_input = prisma.types.AgentPresetCreateInput(
         userId=user_id,
+        organizationId=organization_id,
         name=preset.name,
         description=preset.description,
         agentGraphId=preset.graph_id,
@@ -2172,27 +4513,24 @@ async def create_preset(
         isActive=preset.is_active,
         webhookId=webhook_id,
         InputPresets={
-            "create": [
-                prisma.types.AgentNodeExecutionInputOutputCreateWithoutRelationsInput(  # noqa
-                    name=name, data=SafeJson(data)
-                )
-                for name, data in {
-                    **preset.inputs,
-                    **preset.credentials,
-                }.items()
-            ]
+            "create": preset_input_rows({**preset.inputs, **preset.credentials}),
         },
     )
-    if organization_id:
-        create_input["organizationId"] = organization_id
+    if preset_id is not None:
+        create_input["id"] = preset_id
     if team_id:
         create_input["teamId"] = team_id
-    if expert_id:
-        # Re-resolve under a row lock so an archive or ownership change landing
-        # between the tenancy check above and this write can't be persisted.
-        # Experts are private and owner-only here, so a failed re-check is a
-        # not-found rather than a silently dropped attribution.
-        async with transaction() as tx:
+    # Locked so two concurrent creates can't both pass check_preset_count and
+    # both insert, landing the account over MAX_PRESETS_PER_USER.
+    async with transaction() as tx:
+        await _lock_preset_creation(tx, user_id)
+        await check_preset_count(user_id, tx=tx)
+        if expert_id:
+            # Re-resolve under a row lock so an archive or ownership change
+            # landing between the tenancy check above and this write can't be
+            # persisted. Experts are private and owner-only here, so a failed
+            # re-check is a not-found rather than a silently dropped
+            # attribution.
             attributed_expert_id = await resolve_attributable_expert(
                 tx,
                 user_id,
@@ -2202,12 +4540,7 @@ async def create_preset(
             if attributed_expert_id is None:
                 raise NotFoundError(f"Expert #{expert_id} not found")
             create_input["expertId"] = attributed_expert_id
-            new_preset = await prisma.models.AgentPreset.prisma(tx).create(
-                data=create_input,
-                include=AGENT_PRESET_INCLUDE,
-            )
-    else:
-        new_preset = await prisma.models.AgentPreset.prisma().create(
+        new_preset = await prisma.models.AgentPreset.prisma(tx).create(
             data=create_input,
             include=AGENT_PRESET_INCLUDE,
         )
@@ -2217,6 +4550,8 @@ async def create_preset(
 async def create_preset_from_graph_execution(
     user_id: str,
     create_request: library_model.LibraryAgentPresetCreatableFromGraphExecution,
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> library_model.LibraryAgentPreset:
     """
     Creates a new AgentPreset from an AgentGraphExecution.
@@ -2232,8 +4567,20 @@ async def create_preset_from_graph_execution(
         DatabaseError: If there's a database error in creating the preset.
     """
     graph_exec_id = create_request.graph_execution_id
-    graph_execution = await get_graph_execution(user_id, graph_exec_id)
+    graph_execution = await get_graph_execution(
+        user_id,
+        graph_exec_id,
+        organization_id=organization_id,
+        team_id_restriction=team_id,
+    )
     if not graph_execution:
+        raise NotFoundError(f"Graph execution #{graph_exec_id} not found")
+    if (
+        organization_id is not None
+        and graph_execution.organization_id != organization_id
+    ):
+        raise NotFoundError(f"Graph execution #{graph_exec_id} not found")
+    if team_id is not None and graph_execution.team_id != team_id:
         raise NotFoundError(f"Graph execution #{graph_exec_id} not found")
 
     # Sanity check: credential inputs must be available if required for this preset
@@ -2243,6 +4590,8 @@ async def create_preset_from_graph_execution(
             version=graph_execution.graph_version,
             user_id=graph_execution.user_id,
             include_subgraphs=True,
+            organization_id=graph_execution.organization_id,
+            team_id=graph_execution.team_id,
         )
         if not graph:
             raise NotFoundError(
@@ -2271,6 +4620,8 @@ async def create_preset_from_graph_execution(
         ),
         # A preset built from an expert-attributed run keeps the attribution.
         expert_id=graph_execution.expert_id,
+        organization_id=graph_execution.organization_id,
+        team_id=graph_execution.team_id,
     )
 
 
@@ -2282,6 +4633,9 @@ async def update_preset(
     name: Optional[str] = None,
     description: Optional[str] = None,
     is_active: Optional[bool] = None,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    enforce_team_scope: bool = False,
 ) -> library_model.LibraryAgentPreset:
     """
     Updates an existing AgentPreset for a user.
@@ -2302,12 +4656,19 @@ async def update_preset(
         DatabaseError: If there's a database error in updating the preset.
         NotFoundError: If attempting to update a non-existent preset.
     """
-    current = await get_preset(user_id, preset_id)  # assert ownership
+    current = await get_preset(
+        user_id,
+        preset_id,
+        organization_id,
+        team_id,
+        enforce_team_scope,
+    )
     if not current:
         raise NotFoundError(f"Preset #{preset_id} not found for user #{user_id}")
     logger.debug(
         f"Updating preset #{preset_id} ({repr(current.name)}) for user #{user_id}",
     )
+    check_preset_text(name, description)
 
     expert_tenancy: tuple[str, str | None] | None = None
     if current.expert_id:
@@ -2325,28 +4686,46 @@ async def update_preset(
             update_data["teamId"] = team_id
         if name:
             update_data["name"] = name
-        if description:
+        # "" empties the description; only None leaves it as it was.
+        if description is not None:
             update_data["description"] = description
         if is_active is not None:
             update_data["isActive"] = is_active
-        if inputs or credentials:
-            if not (inputs and credentials):
+        if inputs is not None or credentials is not None:
+            # Either may be empty: no credentials needed, or every input cleared.
+            if inputs is None or credentials is None:
                 raise ValueError(
                     "Preset inputs and credentials must be provided together"
                 )
+            # Locked so two concurrent replacements of the same preset can't
+            # both pass the count below, then each delete and insert without
+            # seeing the other's rows — leaving more than the cap.
+            await _lock_preset_row(tx, preset_id)
+            # A caller's view of InputPresets is capped at the read bound
+            # (AGENT_PRESET_INCLUDE), so a preset already PAST it can't be
+            # replaced from that view — delete_many below would drop whatever
+            # the read never surfaced. At the bound exactly, the read still
+            # returns every row, so this matches check_preset_input_count's
+            # own ">" rather than refusing the boundary it allows writing.
+            stored_row_count = await prisma.models.AgentNodeExecutionInputOutput.prisma(
+                tx
+            ).count(where={"agentPresetId": preset_id})
+            if stored_row_count > MAX_NODE_INPUT_OUTPUT_FETCH:
+                raise InvalidInputError(
+                    f"Preset #{preset_id} holds {stored_row_count} inputs and "
+                    "credentials, past what a read returns; its inputs can't "
+                    "be replaced through this endpoint"
+                )
             update_data["InputPresets"] = {
-                "create": [
-                    prisma.types.AgentNodeExecutionInputOutputCreateWithoutRelationsInput(  # noqa
-                        name=name, data=SafeJson(data)
-                    )
-                    for name, data in {
+                "create": preset_input_rows(
+                    {
                         **inputs,
                         **{
                             key: creds_meta.model_dump(exclude_none=True)
                             for key, creds_meta in credentials.items()
                         },
-                    }.items()
-                ],
+                    }
+                ),
             }
             # Existing InputPresets must be deleted, in a separate query
             await prisma.models.AgentNodeExecutionInputOutput.prisma(tx).delete_many(
@@ -2354,7 +4733,13 @@ async def update_preset(
             )
 
         updated = await prisma.models.AgentPreset.prisma(tx).update(
-            where={"id": preset_id},
+            where={
+                "id": preset_id,
+                "userId": user_id,
+                "organizationId": current.organization_id,
+                "teamId": current.team_id,
+                "isDeleted": False,
+            },
             data=update_data,
             include=AGENT_PRESET_INCLUDE,
         )
@@ -2363,15 +4748,177 @@ async def update_preset(
     return library_model.LibraryAgentPreset.from_db(updated)
 
 
+MAX_PRESETS_PER_USER = 1000
+
+
+# A caller with a side effect of its own calls these before it, so a value
+# this would refuse never reaches a webhook registration.
+def check_preset_text(name: Optional[str], description: Optional[str]) -> None:
+    for field_name, value, max_length in (
+        ("name", name, MAX_PRESET_NAME_LENGTH),
+        ("description", description, MAX_PRESET_DESCRIPTION_LENGTH),
+    ):
+        if len(value or "") > max_length:
+            raise InvalidInputError(
+                f"Preset {field_name} is too long: "
+                f"at most {max_length} characters are allowed"
+            )
+
+
+def preset_input_rows(
+    entries: Mapping[str, object],
+) -> list[prisma.types.AgentNodeExecutionInputOutputCreateWithoutRelationsInput]:
+    """One row per name, bounded here rather than at each caller."""
+    check_preset_inputs(entries)
+    return [
+        prisma.types.AgentNodeExecutionInputOutputCreateWithoutRelationsInput(
+            name=name, data=SafeJson(data)
+        )
+        for name, data in entries.items()
+    ]
+
+
+def check_preset_inputs(entries: Mapping[str, object]) -> None:
+    """Both bounds on what one preset's inputs may be: how many, and how big."""
+    check_preset_input_count(entries)
+    payload_bytes = len(json_dumps(entries).encode())
+    if payload_bytes > MAX_PRESET_INPUT_BYTES:
+        raise InvalidInputError(
+            f"A preset's inputs hold at most {MAX_PRESET_INPUT_BYTES} bytes, "
+            f"got {payload_bytes}"
+        )
+
+
+def check_preset_input_count(entries: Mapping[str, object]) -> None:
+    """Refuse a preset with more named inputs than one read brings back."""
+    if len(entries) > MAX_NODE_INPUT_OUTPUT_FETCH:
+        raise InvalidInputError(
+            f"A preset takes at most {MAX_NODE_INPUT_OUTPUT_FETCH} inputs and "
+            f"credentials together; got {len(entries)}"
+        )
+
+
+async def check_preset_count(user_id: str, tx: prisma.Prisma | None = None) -> None:
+    """Refuse a new preset once the user holds `MAX_PRESETS_PER_USER`.
+
+    Pass `tx` from inside `_lock_preset_creation`'s transaction so the count
+    and the insert it gates serialize per user.
+    """
+    held = await prisma.models.AgentPreset.prisma(tx).count(
+        where={"userId": user_id, "isDeleted": False}
+    )
+    if held >= MAX_PRESETS_PER_USER:
+        raise InvalidInputError(
+            f"An account holds at most {MAX_PRESETS_PER_USER} presets; "
+            "delete one to save another"
+        )
+
+
+async def _lock_preset_creation(tx: prisma.Prisma, user_id: str) -> None:
+    # execute_raw, not query_raw: pg_advisory_xact_lock returns void,
+    # which Prisma cannot deserialize as a result column.
+    await tx.execute_raw(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        f"preset-creation:{user_id}",
+    )
+
+
+async def _lock_preset_row(tx: prisma.Prisma, preset_id: str) -> None:
+    """Row lock on the AgentPreset, held through update_preset's count,
+    delete and insert so two concurrent input replacements serialize."""
+    schema = get_database_schema()
+    schema_prefix = f'"{schema}".' if schema != "public" else ""
+    await tx.query_raw(
+        cast(
+            LiteralString,
+            f'SELECT "id" FROM {schema_prefix}"AgentPreset" WHERE "id" = $1 FOR UPDATE',
+        ),
+        preset_id,
+    )
+
+
 async def set_preset_webhook(
-    user_id: str, preset_id: str, webhook_id: str | None
+    user_id: str,
+    preset_id: str,
+    webhook_id: str | None,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    enforce_team_scope: bool = False,
 ) -> library_model.LibraryAgentPreset:
-    current = await prisma.models.AgentPreset.prisma().find_unique(
-        where={"id": preset_id},
+    scoped, update_data = await _preset_webhook_change(
+        user_id, preset_id, webhook_id, organization_id, team_id, enforce_team_scope
+    )
+    updated = await prisma.models.AgentPreset.prisma().update(
+        where=_scoped_preset_row(user_id, preset_id, scoped),
+        data=update_data,
         include=AGENT_PRESET_INCLUDE,
     )
-    if not current or current.userId != user_id:
+    if not updated:
+        raise RuntimeError(f"AgentPreset #{preset_id} vanished while updating")
+    return library_model.LibraryAgentPreset.from_db(updated)
+
+
+async def replace_preset_webhook(
+    user_id: str,
+    preset_id: str,
+    webhook_id: str | None,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    enforce_team_scope: bool = False,
+) -> tuple[library_model.LibraryAgentPreset, str | None]:
+    """`set_preset_webhook`, and the webhook the preset was attached to just
+    before. That one is read and replaced under the preset's row lock, so of
+    two concurrent changes, each gets back the webhook it replaced: the
+    second, the first's."""
+    scoped, update_data = await _preset_webhook_change(
+        user_id, preset_id, webhook_id, organization_id, team_id, enforce_team_scope
+    )
+    async with transaction() as tx:
+        replaced = await _attached_webhook(tx, preset_id)
+        updated = await prisma.models.AgentPreset.prisma(tx).update(
+            where=_scoped_preset_row(user_id, preset_id, scoped),
+            data=update_data,
+            include=AGENT_PRESET_INCLUDE,
+        )
+    if not updated:
+        raise RuntimeError(f"AgentPreset #{preset_id} vanished while updating")
+    return library_model.LibraryAgentPreset.from_db(updated), replaced
+
+
+async def _attached_webhook(tx: prisma.Prisma, preset_id: str) -> str | None:
+    """The webhook the preset is attached to, read under its row lock, which
+    *tx* holds until it ends."""
+    await _lock_preset_row(tx, preset_id)
+    held = await prisma.models.AgentPreset.prisma(tx).find_unique(
+        where={"id": preset_id}
+    )
+    return held.webhookId if held else None
+
+
+async def _preset_webhook_change(
+    user_id: str,
+    preset_id: str,
+    webhook_id: str | None,
+    organization_id: str | None,
+    team_id: str | None,
+    enforce_team_scope: bool,
+) -> tuple[library_model.LibraryAgentPreset, prisma.types.AgentPresetUpdateInput]:
+    """The preset in the caller's scope, and the update that attaches
+    *webhook_id* to it (detaches its webhook for None), once the webhook is
+    the caller's own and in the preset's scope."""
+    scoped = await get_preset(
+        user_id,
+        preset_id,
+        organization_id,
+        team_id,
+        enforce_team_scope,
+    )
+    if scoped is None:
         raise NotFoundError(f"Preset #{preset_id} not found")
+    current = await prisma.models.AgentPreset.prisma().find_unique(
+        where={"id": preset_id}, include=AGENT_PRESET_INCLUDE
+    )
+    assert current is not None
 
     # Refuse to attach a webhook the caller doesn't own
     update_data: prisma.types.AgentPresetUpdateInput = (
@@ -2382,36 +4929,63 @@ async def set_preset_webhook(
     if webhook_id:
         webhook = await integrations_db.get_webhook(webhook_id)
         if webhook.user_id != user_id:
-            raise NotFoundError(f"Webhook #{webhook_id} not found")
+            raise NotFoundError(f"Webhook #{mask_credential(webhook.id)} not found")
         if current.expertId:
-            organization_id, team_id = (
-                await _resolve_private_expert_tenancy_or_not_found(
-                    user_id,
-                    current.expertId,
-                    f"Preset #{preset_id} not found",
-                )
-            )
-            if (webhook.organization_id, webhook.team_id) != (
+            (
                 organization_id,
                 team_id,
-            ):
-                raise NotFoundError(f"Webhook #{webhook_id} not found")
+            ) = await _resolve_private_expert_tenancy_or_not_found(
+                user_id,
+                current.expertId,
+                f"Preset #{preset_id} not found",
+            )
             update_data["organizationId"] = organization_id
-            update_data["teamId"] = team_id
+            update_data["Team"] = (
+                {"connect": {"id": team_id}} if team_id else {"disconnect": True}
+            )
+        else:
+            organization_id, team_id = scoped.organization_id, scoped.team_id
+        if not await _webhook_in_scope(webhook, user_id, organization_id, team_id):
+            raise NotFoundError(f"Webhook #{mask_credential(webhook.id)} not found")
+    return scoped, update_data
 
-    updated = await prisma.models.AgentPreset.prisma().update(
-        where={"id": preset_id},
-        data=update_data,
-        include=AGENT_PRESET_INCLUDE,
-    )
-    if not updated:
-        raise RuntimeError(f"AgentPreset #{preset_id} vanished while updating")
-    return library_model.LibraryAgentPreset.from_db(updated)
+
+async def _webhook_in_scope(
+    webhook: integrations_db.Webhook,
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+) -> bool:
+    """Whether a preset in *organization_id* and *team_id* may use *webhook*:
+    one of the same org and team, or one from before organizations, with no
+    org or team, which is its owner's in their personal org's default team,
+    where a preset naming no org goes too (`tenancy_for_new_row`)."""
+    scope = (webhook.organization_id, webhook.team_id)
+    if scope == (organization_id, team_id):
+        return True
+    return scope == (None, None) and (
+        organization_id,
+        team_id,
+    ) == await tenancy_for_new_row(user_id, None)
+
+
+def _scoped_preset_row(
+    user_id: str, preset_id: str, scoped: library_model.LibraryAgentPreset
+) -> prisma.types.AgentPresetWhereUniqueInput:
+    return {
+        "id": preset_id,
+        "userId": user_id,
+        "organizationId": scoped.organization_id,
+        "teamId": scoped.team_id,
+        "isDeleted": False,
+    }
 
 
 async def migrate_webhook_presets_to_new_version(
     user_id: str,
     new_graph: graph_db.GraphModel,
+    *,
+    organization_ids: Optional[frozenset[str | None]] = None,
 ) -> library_model.WebhookPresetMigrationResult:
     """
     Migrates webhook-attached presets for a graph to a newly activated version.
@@ -2445,6 +5019,9 @@ async def migrate_webhook_presets_to_new_version(
     Args:
         user_id: The owner of the presets.
         new_graph: The newly activated graph version to migrate presets to.
+        organization_ids: Further confine the migration to presets in
+            these organizations; presets always
+            stay in the new version's exact organization and team.
 
     Returns:
         The migration outcome: the number of presets migrated and the presets
@@ -2455,14 +5032,29 @@ async def migrate_webhook_presets_to_new_version(
         # New version has no webhook trigger to migrate presets onto.
         return library_model.WebhookPresetMigrationResult()
 
+    in_organizations = (
+        [
+            cast(
+                prisma.types.AgentPresetWhereInput,
+                organization_filter(organization_ids),
+            )
+        ]
+        if organization_ids is not None
+        else None
+    )
+    candidates_where: prisma.types.AgentPresetWhereInput = {
+        "userId": user_id,
+        "agentGraphId": new_graph.id,
+        "agentGraphVersion": {"lt": new_graph.version},
+        "webhookId": {"not": None},
+        "isDeleted": False,
+        "organizationId": new_graph.organization_id,
+        "teamId": new_graph.team_id,
+    }
+    if in_organizations:
+        candidates_where["AND"] = in_organizations
     candidates = await prisma.models.AgentPreset.prisma().find_many(
-        where={
-            "userId": user_id,
-            "agentGraphId": new_graph.id,
-            "agentGraphVersion": {"lt": new_graph.version},
-            "webhookId": {"not": None},
-            "isDeleted": False,
-        },
+        where=candidates_where
     )
     if not candidates:
         return library_model.WebhookPresetMigrationResult()
@@ -2470,29 +5062,34 @@ async def migrate_webhook_presets_to_new_version(
     # Resolve the trigger block of each pinned version once. A preset is
     # compatible only if its pinned version uses the same trigger block as the
     # new version — that's what guarantees the registered webhook still matches.
-    old_trigger_block_by_version: dict[int, str | None] = {}
+    old_trigger_by_version: dict[int, graph_db.NodeModel] = {}
     for version in {preset.agentGraphVersion for preset in candidates}:
-        old_graph = await graph_db.get_graph(new_graph.id, version, user_id=user_id)
-        old_trigger_node = old_graph.webhook_input_node if old_graph else None
-        old_trigger_block_by_version[version] = (
-            old_trigger_node.block_id if old_trigger_node else None
+        old_graph = await graph_db.get_graph(
+            new_graph.id,
+            version,
+            user_id=user_id,
+            organization_id=new_graph.organization_id,
+            team_id=new_graph.team_id,
         )
+        if old_graph and (old_trigger_node := old_graph.webhook_input_node):
+            old_trigger_by_version[version] = old_trigger_node
 
     compatible_ids = {
         preset.id
         for preset in candidates
-        if old_trigger_block_by_version.get(preset.agentGraphVersion)
-        == new_trigger_node.block_id
+        if (old_trigger := old_trigger_by_version.get(preset.agentGraphVersion))
+        and old_trigger.block_id == new_trigger_node.block_id
     }
 
     skipped_presets: list[library_model.SkippedWebhookPreset] = []
     for preset in candidates:
         if preset.id in compatible_ids:
             continue
+        old_trigger = old_trigger_by_version.get(preset.agentGraphVersion)
         logger.warning(
             f"Not migrating preset #{preset.id} for graph #{new_graph.id} to "
             f"v{new_graph.version}: its trigger block "
-            f"({old_trigger_block_by_version.get(preset.agentGraphVersion)}) "
+            f"({old_trigger.block_id if old_trigger else None}) "
             f"differs from the new trigger block ({new_trigger_node.block_id}). "
             f"Preset left pinned to v{preset.agentGraphVersion}; trigger needs "
             f"reconfiguration."
@@ -2510,32 +5107,88 @@ async def migrate_webhook_presets_to_new_version(
             skipped_presets=skipped_presets
         )
 
-    # Preserve candidate order for a deterministic query. Re-assert userId and
-    # the version guard so a concurrent activation that already bumped a preset
-    # past new_graph.version can't be downgraded between the find_many above
-    # and this update.
-    ids_to_migrate = [preset.id for preset in candidates if preset.id in compatible_ids]
-    count = await prisma.models.AgentPreset.prisma().update_many(
-        where={
-            "id": {"in": ids_to_migrate},
-            "userId": user_id,
-            "agentGraphVersion": {"lt": new_graph.version},
-            "isDeleted": False,
-        },
-        data={"agentGraphVersion": new_graph.version},
-    )
+    # Each preset stores its trigger config under the key of its own pinned
+    # version's trigger node, so the move is one bump and one re-key per old
+    # version, in candidate order for a deterministic query.
+    ids_by_old_version: dict[int, list[str]] = {}
+    for preset in candidates:
+        if preset.id in compatible_ids:
+            ids_by_old_version.setdefault(preset.agentGraphVersion, []).append(
+                preset.id
+            )
+
+    # reassign_ids() gives every node a new UUID when an agent is edited, so a
+    # preset's stored `_node_input_mask_{old_prefix}` key would no longer match
+    # the new version's trigger node at execution (the mask would be dropped and
+    # the trigger would silently stop firing). Re-key the mask to the new node's
+    # prefix, in the same transaction as the version bump: a preset pinned to the
+    # new version with the old key is no longer a retry candidate, so a partial
+    # write kills the trigger for good.
+    count = 0
+    async with transaction() as tx:
+        for version, preset_ids in ids_by_old_version.items():
+            # The bump demands the exact version the key was read at, so a preset
+            # another activation moved meanwhile keeps the key that move gave it.
+            version_where: prisma.types.AgentPresetWhereInput = {
+                "id": {"in": preset_ids},
+                "userId": user_id,
+                "agentGraphVersion": version,
+                "isDeleted": False,
+                "organizationId": new_graph.organization_id,
+                "teamId": new_graph.team_id,
+            }
+            if in_organizations:
+                version_where["AND"] = in_organizations
+            count += await prisma.models.AgentPreset.prisma(tx).update_many(
+                where=version_where,
+                data={"agentGraphVersion": new_graph.version},
+            )
+            # The old trigger node names the row, so no stored config is read; the
+            # version scope keeps a preset bumped past it mid-move from being re-keyed.
+            await prisma.models.AgentNodeExecutionInputOutput.prisma(tx).update_many(
+                where={
+                    "agentPresetId": {"in": preset_ids},
+                    "name": library_model.node_input_mask_key(
+                        old_trigger_by_version[version].id
+                    ),
+                    "AgentPreset": {
+                        "is": {
+                            "userId": user_id,
+                            "agentGraphVersion": new_graph.version,
+                            "organizationId": new_graph.organization_id,
+                            "teamId": new_graph.team_id,
+                        }
+                    },
+                },
+                data={"name": library_model.node_input_mask_key(new_trigger_node.id)},
+            )
+
+    if count < len(compatible_ids):
+        logger.warning(
+            f"{len(compatible_ids) - count} webhook preset(s) of graph "
+            f"#{new_graph.id} changed under this move and stay where they are "
+            f"(user #{user_id}); the next activation moves them on"
+        )
+
     if count > 0:
         logger.info(
             f"Migrated {count} webhook preset(s) for graph #{new_graph.id} "
             f"to version {new_graph.version} (user #{user_id})"
         )
+
     return library_model.WebhookPresetMigrationResult(
         migrated_count=count,
         skipped_presets=skipped_presets,
     )
 
 
-async def delete_preset(user_id: str, preset_id: str) -> None:
+async def delete_preset(
+    user_id: str,
+    preset_id: str,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    enforce_team_scope: bool = False,
+) -> None:
     """
     Soft-deletes a preset by marking it as isDeleted = True.
 
@@ -2547,14 +5200,35 @@ async def delete_preset(user_id: str, preset_id: str) -> None:
         DatabaseError: If there's a database error during deletion.
     """
     logger.debug(f"Setting preset #{preset_id} for user #{user_id} to deleted")
-    await prisma.models.AgentPreset.prisma().update_many(
-        where={"id": preset_id, "userId": user_id},
+    current = await get_preset(
+        user_id,
+        preset_id,
+        organization_id,
+        team_id,
+        enforce_team_scope,
+    )
+    if current is None:
+        raise NotFoundError(f"Preset #{preset_id} not found")
+    where: prisma.types.AgentPresetWhereInput = {
+        "id": preset_id,
+        "userId": user_id,
+        "organizationId": current.organization_id,
+        "teamId": current.team_id,
+        "isDeleted": False,
+    }
+    updated = await prisma.models.AgentPreset.prisma().update_many(
+        where=where,
         data={"isDeleted": True},
     )
+    if updated != 1:
+        raise NotFoundError(f"Preset #{preset_id} not found")
 
 
 async def fork_library_agent(
-    library_agent_id: str, user_id: str
+    library_agent_id: str,
+    user_id: str,
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> library_model.LibraryAgent:
     """
     Clones a library agent and its underyling graph and nodes (with new ids) for the given user.
@@ -2562,43 +5236,117 @@ async def fork_library_agent(
     Args:
         library_agent_id: The ID of the library agent to fork.
         user_id: The ID of the user who owns the library agent.
+        organization_id, team_id: Tenancy for the copy, the workflow and its
+            library entry alike; without them the user's personal org and
+            its default team (`tenancy_for_new_row`).
 
     Returns:
         The forked parent (if it has sub-graphs) LibraryAgent.
 
     Raises:
         DatabaseError: If there's an error during the forking process.
+        NotAuthorizedError: If the user may no longer create workflows where
+            the copy goes.
     """
     logger.debug(f"Forking library agent {library_agent_id} for user {user_id}")
 
-    # Fetch the original agent
-    original_agent = await get_library_agent(library_agent_id, user_id)
-
-    # Check if user owns the library agent
-    # TODO: once we have open/closed sourced agents this needs to be enabled ~kcze
-    # + update library/agents/[id]/page.tsx agent actions
-    # if not original_agent.can_access_graph:
-    #     raise DatabaseError(
-    #         f"User {user_id} cannot access library agent graph {library_agent_id}"
-    #     )
-
-    # Fork the underlying graph and nodes. We activate after the fork rather
-    # than before because the fork performs its own DB writes that we can't
-    # easily roll back here. If activation fails the user gets a clear
-    # GraphActivationError, but the forked graph row exists; callers should
-    # surface that as a 400 to the user.
-    new_graph = await graph_db.fork_graph(
-        original_agent.graph_id, original_agent.graph_version, user_id
+    candidate = await prisma.models.LibraryAgent.prisma().find_unique(
+        where={"id": library_agent_id}
     )
-    new_graph = await before_graph_activate(new_graph, user_id=user_id)
+    if candidate is None or candidate.isDeleted:
+        raise NotFoundError(f"Library agent #{library_agent_id} not found")
+    if organization_id != candidate.organizationId:
+        raise NotFoundError(f"Library agent #{library_agent_id} not found")
 
-    # Create a library agent for the new graph, preserving safe mode settings
+    # The copy is a write where the request acts: checked there for creating,
+    # and those locks held until it is written, so a membership change waits
+    # for it or stops it, whoever calls. First, as the web route's own check
+    # comes before the source's.
+    async with live_resource_access_barrier(
+        user_id, organization_id, team_id, "create"
+    ) as may_create:
+        if not may_create:
+            raise NotAuthorizedError("Resource scope is inactive")
+        async with live_resource_access_barrier(
+            user_id, candidate.organizationId, candidate.teamId, "view"
+        ) as allowed:
+            if not allowed:
+                raise NotFoundError(f"Library agent #{library_agent_id} not found")
+            async with agent_graph_attachment_barrier(candidate.agentGraphId):
+                return await _fork_checked_library_agent(
+                    library_agent_id, candidate, user_id, organization_id, team_id
+                )
+
+
+async def _fork_checked_library_agent(
+    library_agent_id: str,
+    candidate: prisma.models.LibraryAgent,
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+) -> library_model.LibraryAgent:
+    """`fork_library_agent`'s copy, under its checks and the source
+    workflow's lock: the entry read again, the workflow copied and activated,
+    and the copy's library entry made."""
+    current = await prisma.models.LibraryAgent.prisma().find_unique(
+        where={"id": library_agent_id},
+    )
+    if (
+        current is None
+        or current.isDeleted
+        or current.organizationId != candidate.organizationId
+        or current.teamId != candidate.teamId
+        or current.agentGraphId != candidate.agentGraphId
+        or current.agentGraphVersion != candidate.agentGraphVersion
+    ):
+        raise NotFoundError(f"Library agent #{library_agent_id} not found")
+
+    source_graph = await graph_db.get_graph(
+        current.agentGraphId,
+        current.agentGraphVersion,
+        user_id=user_id,
+        organization_id=current.organizationId,
+        team_id=current.teamId,
+        for_export=True,
+    )
+    if source_graph is None:
+        raise NotFoundError(f"Library agent #{library_agent_id} not found")
+
+    settings = library_model.parse_settings(current.settings)
+    # Resolved once, for the workflow and its library entry alike.
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
+
+    try:
+        new_graph = await graph_db.fork_graph(
+            current.agentGraphId,
+            current.agentGraphVersion,
+            user_id,
+            organization_id=organization_id,
+            team_id=team_id,
+            source_organization_id=current.organizationId,
+            source_team_id=current.teamId,
+        )
+    except ValueError as error:
+        if str(error) == (
+            f"Graph {current.agentGraphId} v{current.agentGraphVersion} not found"
+        ):
+            raise NotFoundError(
+                f"Library agent #{library_agent_id} not found"
+            ) from error
+        raise
+    new_graph = await before_graph_activate(
+        new_graph, user_id=user_id, organization_id=organization_id
+    )
+
     return (
         await create_library_agent(
             new_graph,
             user_id,
-            hitl_safe_mode=original_agent.settings.human_in_the_loop_safe_mode,
-            sensitive_action_safe_mode=original_agent.settings.sensitive_action_safe_mode,
+            hitl_safe_mode=settings.human_in_the_loop_safe_mode,
+            organization_id=organization_id,
+            team_id=team_id,
         )
     )[0]
 
@@ -2609,14 +5357,18 @@ _AGENT_EXECUTOR_BLOCK_ID = "e189baac-8c20-45a1-94a7-55177ea42565"
 
 
 def _trigger_agent_where(
-    user_id: str, parent_graph_id: str
+    user_id: str,
+    parent_graph_id: str,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    enforce_scope: bool = False,
 ) -> prisma.types.LibraryAgentWhereInput:
     """Where-clause selecting a parent's trigger agents: the user's active,
     hidden agents whose graph runs the parent via an AgentExecutorBlock
     referencing its ``graph_id``. Shared by ``list_trigger_agents`` and the
     delete cascade so the derived relationship is defined in one place and
     can't drift between them."""
-    return {
+    where: prisma.types.LibraryAgentWhereInput = {
         "userId": user_id,
         "isHidden": True,
         "isDeleted": False,
@@ -2638,6 +5390,10 @@ def _trigger_agent_where(
             }
         },
     }
+    if enforce_scope:
+        where["organizationId"] = organization_id
+        where["teamId"] = team_id
+    return where
 
 
 async def list_trigger_agents(
@@ -2645,6 +5401,9 @@ async def list_trigger_agents(
     library_agent_id: str,
     *,
     parent_graph_id: Optional[str] = None,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    enforce_scope: bool = False,
 ) -> list[library_model.LibraryAgent]:
     """List trigger agents for the given parent library agent.
 
@@ -2657,19 +5416,80 @@ async def list_trigger_agents(
     loaded — skips the redundant ``get_library_agent`` lookup.
     """
     if parent_graph_id is None:
-        parent = await get_library_agent(id=library_agent_id, user_id=user_id)
+        parent = await get_library_agent(
+            id=library_agent_id,
+            user_id=user_id,
+            organization_id=organization_id,
+            team_id_restriction=team_id,
+        )
+        if enforce_scope and (parent.organization_id, parent.team_id) != (
+            organization_id,
+            team_id,
+        ):
+            raise NotFoundError(f"Library agent #{library_agent_id} not found")
         parent_graph_id = parent.graph_id
 
     triggers, schedule_info = await asyncio.gather(
         prisma.models.LibraryAgent.prisma().find_many(
-            where=_trigger_agent_where(user_id, parent_graph_id),
+            where=_trigger_agent_where(
+                user_id,
+                parent_graph_id,
+                organization_id,
+                team_id,
+                enforce_scope,
+            ),
             include=library_agent_include(
                 user_id, include_nodes=False, include_executions=False
             ),
         ),
-        _fetch_schedule_info(user_id),
+        _fetch_schedule_info(user_id, exact_scope=True),
     )
     return [
         library_model.LibraryAgent.from_db(t, schedule_info=schedule_info)
         for t in triggers
     ]
+
+
+async def _fetch_matching_store_version_ids(
+    agents: list[prisma.models.LibraryAgent],
+) -> dict[tuple[str, int], str]:
+    """Map (graph_id, graph_version) → approved StoreListingVersion id.
+
+    Only approved, non-deleted versions are returned so the ids are always
+    valid install targets. Matching on the exact graph version keeps installs
+    version-stable: the id refers to the snapshot the library agent holds,
+    not the listing's current active version.
+    """
+    pairs = {(a.agentGraphId, a.agentGraphVersion) for a in agents}
+    if not pairs:
+        return {}
+    pair_filters = [
+        {"agentGraphId": graph_id, "agentGraphVersion": graph_version}
+        for graph_id, graph_version in sorted(pairs)
+    ]
+    try:
+        versions = await prisma.models.StoreListingVersion.prisma().find_many(
+            where={
+                "OR": pair_filters,
+                **installable_store_version_where(),
+            },
+            distinct=["agentGraphId", "agentGraphVersion"],
+            order=[
+                {"agentGraphId": "asc"},
+                {"agentGraphVersion": "asc"},
+                {"createdAt": "desc"},
+                {"id": "desc"},
+            ],
+        )
+    except Exception:
+        logger.warning(
+            "Failed to fetch store listing versions for library agents",
+            exc_info=True,
+        )
+        return {}
+    matches: dict[tuple[str, int], str] = {}
+    for version in versions:
+        pair = (version.agentGraphId, version.agentGraphVersion)
+        if pair in pairs and pair not in matches:
+            matches[pair] = version.id
+    return matches

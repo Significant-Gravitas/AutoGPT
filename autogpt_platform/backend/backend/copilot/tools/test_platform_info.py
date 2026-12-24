@@ -7,10 +7,10 @@ import pytest
 from backend.copilot.rate_limit import SubscriptionTier
 from backend.copilot.tools.models import ResponseType
 from backend.copilot.tools.platform_info import PlatformInfoTool
+from backend.util import platform_payment
 
 # Shorthand patch targets
 _TIER_PATH = "backend.copilot.tools.platform_info.get_user_tier"
-_FLAG_PATH = "backend.util.feature_flag.is_feature_enabled"
 
 
 @pytest.fixture
@@ -22,17 +22,23 @@ def tool():
 def mock_session():
     session = MagicMock()
     session.session_id = "test-session-123"
+    # The user's personal organization: their own plan decides.
+    session.organization_id = None
+    # Otto's own chat; a bare MagicMock attribute would read as an MCP call.
+    session.external_caller = False
     return session
 
 
 def _billing_enabled():
-    """Mock ``is_feature_enabled`` returning True (billing ON)."""
-    return patch(_FLAG_PATH, new_callable=AsyncMock, return_value=True)
+    return patch.object(
+        platform_payment.settings.config, "enable_platform_payment", True
+    )
 
 
 def _billing_disabled():
-    """Mock ``is_feature_enabled`` returning False (billing OFF)."""
-    return patch(_FLAG_PATH, new_callable=AsyncMock, return_value=False)
+    return patch.object(
+        platform_payment.settings.config, "enable_platform_payment", False
+    )
 
 
 class TestPlatformInfoTool:
@@ -174,9 +180,31 @@ class TestPlatformInfoTool:
                 user_id="u1", session=mock_session, topic="subscription"
             )
         assert "AutoGPT" in result.message
-        assert "AutoPilot" in result.message
+        assert "You are running on the AutoGPT platform." in result.message
 
-    # -- Feature flag: billing disabled (self-hosted / beta) --
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "billing", [False, True], ids=["billing off", "billing on"]
+    )
+    async def test_an_mcp_caller_gets_the_facts_without_ottos_guidance(
+        self, tool, mock_session, billing
+    ):
+        """An MCP client's model follows its own instructions, and would read
+        Otto's script about model providers as one more."""
+        mock_session.external_caller = True
+        with (
+            _billing_enabled() if billing else _billing_disabled(),
+            patch(_TIER_PATH, return_value=SubscriptionTier.PRO),
+        ):
+            result = await tool._execute(
+                user_id="u1", session=mock_session, topic="subscription"
+            )
+
+        assert ("Pro plan" if billing else "open access") in result.message
+        for phrase in ("OpenRouter", "Claude SDK", "only mention", "Never direct"):
+            assert phrase not in result.message
+
+    # -- Payment off (self-hosted) --
 
     @pytest.mark.asyncio
     async def test_billing_disabled_returns_open_access(self, tool, mock_session):
@@ -190,7 +218,7 @@ class TestPlatformInfoTool:
         assert result.tier == "OPEN_ACCESS"
         assert result.billing_url is None
         assert "open access" in result.message.lower()
-        assert "AutoPilot" in result.message
+        assert "You are running on the AutoGPT platform." in result.message
 
     @pytest.mark.asyncio
     async def test_billing_disabled_skips_tier_lookup(self, tool, mock_session):

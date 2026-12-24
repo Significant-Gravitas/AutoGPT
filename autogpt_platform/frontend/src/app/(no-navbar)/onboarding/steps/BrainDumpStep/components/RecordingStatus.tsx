@@ -12,7 +12,7 @@ interface Props {
   isOffline: boolean;
 }
 
-const OFFLINE_COPY = "You're offline — we'll send this when you're back.";
+const OFFLINE_COPY = "You're offline. We'll send this when you're back.";
 
 export function RecordingStatus({
   elapsedSeconds,
@@ -28,8 +28,10 @@ export function RecordingStatus({
       <div className="mt-2 h-6">
         <SwapFade swapKey={feedback ?? "idle"} className="flex justify-center">
           <Text
-            variant="small"
-            className="text-center !text-sm !font-medium !text-purple-400"
+            variant="body"
+            weight="medium"
+            tone="muted"
+            className="text-center"
           >
             {feedback ?? ""}
           </Text>
@@ -37,7 +39,7 @@ export function RecordingStatus({
       </div>
 
       {showSilenceNudge && (
-        <Text variant="small" className="max-w-sm text-center !text-zinc-500">
+        <Text variant="small" tone="muted" className="max-w-sm text-center">
           {SILENCE_NUDGE_COPY}
         </Text>
       )}
@@ -45,13 +47,9 @@ export function RecordingStatus({
       {/* A dropped connection is not a lost recording, and saying so is the
           whole point of writing every chunk to the device first. */}
       {isOffline && (
-        <div className="flex items-center gap-2 rounded-full bg-zinc-100 px-3 py-1">
-          <Icon
-            icon={CloudOffIcon}
-            size={14}
-            className="shrink-0 text-zinc-500"
-          />
-          <Text variant="small" className="!text-zinc-500">
+        <div className="flex items-center gap-2 rounded-md bg-surface-hover px-2.5 py-1 text-foreground-subtle">
+          <Icon icon={CloudOffIcon} size={14} className="shrink-0" />
+          <Text variant="small" tone="muted">
             {OFFLINE_COPY}
           </Text>
         </div>

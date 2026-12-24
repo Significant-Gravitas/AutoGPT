@@ -1,0 +1,104 @@
+{
+  "answer": {
+    "body": {
+      "detail": [
+        {
+          "loc": [
+            "body",
+            "message"
+          ],
+          "msg": "String should have at most 64000 characters",
+          "type": "string_too_long"
+        }
+      ],
+      "hint": "Ensure the request matches the API schema.",
+      "message": "Invalid data for POST /api/chat/sessions/<chat>/stream"
+    },
+    "headers": {
+      "cache-control": "no-store, no-cache, must-revalidate, private",
+      "content-type": "application/json",
+      "expires": "0",
+      "pragma": "no-cache",
+      "referrer-policy": "strict-origin-when-cross-origin",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "x-xss-protection": "1; mode=block"
+    },
+    "status": 422
+  },
+  "chat": {
+    "queued_follow_ups": {
+      "body": {
+        "count": 0,
+        "messages": []
+      },
+      "headers": {
+        "cache-control": "no-store, no-cache, must-revalidate, private",
+        "content-type": "application/json",
+        "expires": "0",
+        "pragma": "no-cache",
+        "referrer-policy": "strict-origin-when-cross-origin",
+        "x-content-type-options": "nosniff",
+        "x-frame-options": "DENY",
+        "x-xss-protection": "1; mode=block"
+      },
+      "status": 200
+    },
+    "session": {
+      "body": {
+        "active_stream": null,
+        "background_outcome": null,
+        "background_pending": false,
+        "chat_status": "idle",
+        "created_at": "<time>",
+        "expert_id": null,
+        "has_more_messages": false,
+        "id": "<chat>",
+        "is_multiplayer": false,
+        "messages": [],
+        "metadata": {
+          "autopilot_mode": null,
+          "builder_graph_id": null,
+          "delegated_by_expert_id": null,
+          "delegated_by_session_id": null,
+          "dream_pass_id": null,
+          "dry_run": false,
+          "execution_target": {
+            "kind": "cloud"
+          },
+          "handed_off_from_expert_id": null,
+          "kind": "normal",
+          "llm_auth_provider": "platform",
+          "llm_credential_id": null,
+          "llm_provider_session_ids": {},
+          "onboarding_interview_ending": null,
+          "onboarding_interview_first_task": null,
+          "onboarding_interview_stage": null,
+          "origin": "interactive",
+          "pending_question": null,
+          "purpose": null,
+          "source_platform": null
+        },
+        "oldest_sequence": null,
+        "organization_id": "<you's organization>",
+        "team_id": "<you's team>",
+        "total_completion_tokens": 0,
+        "total_prompt_tokens": 0,
+        "updated_at": "<time>",
+        "user_id": "<you>"
+      },
+      "headers": {
+        "cache-control": "no-store, no-cache, must-revalidate, private",
+        "content-type": "application/json",
+        "expires": "0",
+        "pragma": "no-cache",
+        "referrer-policy": "strict-origin-when-cross-origin",
+        "x-content-type-options": "nosniff",
+        "x-frame-options": "DENY",
+        "x-xss-protection": "1; mode=block"
+      },
+      "status": 200
+    }
+  },
+  "turns": []
+}

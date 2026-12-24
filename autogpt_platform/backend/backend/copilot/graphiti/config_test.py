@@ -1,10 +1,9 @@
-from unittest.mock import AsyncMock, patch
-
 import pytest
 
 from backend.copilot.config import ChatConfig
 
-from .config import GraphitiConfig, is_enabled_for_user
+from .config import GraphitiConfig
+from .models import DEFAULT_LLM_MODEL
 
 _ENV_VARS_TO_CLEAR = (
     "GRAPHITI_FALKORDB_HOST",
@@ -18,6 +17,10 @@ _ENV_VARS_TO_CLEAR = (
     "CHAT_USE_OPENROUTER",
     "CHAT_USE_CLAUDE_CODE_SUBSCRIPTION",
     "CHAT_BASE_URL",
+    "GRAPHITI_LLM_MODEL",
+    "GRAPHITI_RERANKER_MODEL",
+    "GRAPHITI_RERANKER_OPENROUTER_VARIANT",
+    "GRAPHITI_EMBEDDER_MODEL",
 )
 
 
@@ -25,6 +28,9 @@ _ENV_VARS_TO_CLEAR = (
 def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for var in _ENV_VARS_TO_CLEAR:
         monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("GRAPHITI_LLM_MODEL", DEFAULT_LLM_MODEL)
+    monkeypatch.setenv("GRAPHITI_RERANKER_MODEL", DEFAULT_LLM_MODEL)
+    monkeypatch.setenv("GRAPHITI_EMBEDDER_MODEL", "text-embedding-3-small")
 
 
 def _patch_chat_cfg(monkeypatch: pytest.MonkeyPatch, cfg: ChatConfig) -> None:
@@ -90,7 +96,7 @@ class TestResolveLlmApiKey:
     def test_cloud_key_still_wins_over_local_fallback(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """``CHAT_API_KEY`` (the AutoPilot-dedicated cloud key)
+        """``CHAT_API_KEY`` (the Otto-dedicated cloud key)
         beats the local fallback — covers the mixed-mode case where
         an operator switched the chat layer to local but left a
         cloud key around."""
@@ -123,6 +129,46 @@ class TestResolveLlmBaseUrl:
         )
         cfg = GraphitiConfig(llm_base_url="")
         assert cfg.resolve_llm_base_url() == "http://ollama.lan:11434/v1"
+
+
+class TestResolveRerankerModel:
+    """Through OpenRouter the reranker asks for the throughput-sorted
+    variant, which OpenAI's priority tier may serve; nowhere else does a
+    variant suffix mean anything."""
+
+    def test_openrouter_gets_the_nitro_variant_by_default(self) -> None:
+        cfg = GraphitiConfig(llm_base_url="")
+        assert cfg.resolve_reranker_model() == "gpt-6-luna:nitro"
+
+    def test_another_model_on_openrouter_gets_the_variant_too(self) -> None:
+        cfg = GraphitiConfig(llm_base_url="", reranker_model="openai/gpt-5.6-luna")
+        assert cfg.resolve_reranker_model() == "openai/gpt-5.6-luna:nitro"
+
+    def test_a_model_naming_its_own_variant_is_sent_as_named(self) -> None:
+        cfg = GraphitiConfig(
+            llm_base_url="", reranker_model="openai/gpt-5.6-luna:floor"
+        )
+        assert cfg.resolve_reranker_model() == "openai/gpt-5.6-luna:floor"
+
+    def test_an_empty_variant_sends_the_model_as_named(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("GRAPHITI_RERANKER_OPENROUTER_VARIANT", "")
+        cfg = GraphitiConfig(llm_base_url="")
+        assert cfg.resolve_reranker_model() == "gpt-6-luna"
+
+    def test_a_custom_endpoint_gets_the_model_as_named(self) -> None:
+        cfg = GraphitiConfig(llm_base_url="https://api.openai.com/v1")
+        assert cfg.resolve_reranker_model() == "gpt-6-luna"
+
+    def test_local_transport_gets_the_local_model_as_named(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _patch_chat_cfg(monkeypatch, _local_chat_cfg())
+        cfg = GraphitiConfig(llm_base_url="")
+        assert cfg.resolve_reranker_model() == (
+            "hf.co/ornith-ai/Ornith-1.5-9B-GGUF:Q4_K_M"
+        )
 
 
 class TestResolveEmbedderApiKey:
@@ -188,16 +234,23 @@ class TestApplyLocalGraphitiModels:
     ``GRAPHITI_*_MODEL`` env var per slot. Mirrors dev's
     ``_apply_local_aux_models`` pattern on the chat side."""
 
+    @pytest.mark.parametrize(
+        "model_override",
+        [None, "gpt-6-luna", "gpt-4.1-mini", "gpt-4o-mini"],
+    )
     def test_rewrites_cloud_defaults_under_local(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, model_override: str | None
     ) -> None:
         _patch_chat_cfg(monkeypatch, _local_chat_cfg())
+        if model_override is not None:
+            monkeypatch.setenv("GRAPHITI_LLM_MODEL", model_override)
+            monkeypatch.setenv("GRAPHITI_RERANKER_MODEL", model_override)
         cfg = GraphitiConfig()
-        # llm_model: gpt-4.1-mini → Qwen3.5-4B Unsloth GGUF
-        assert cfg.llm_model == "hf.co/unsloth/Qwen3.5-4B-GGUF:Q4_K_M"
+        # llm_model: gpt-6-luna → Ornith-1.5-9B GGUF
+        assert cfg.llm_model == "hf.co/ornith-ai/Ornith-1.5-9B-GGUF:Q4_K_M"
         # reranker reuses the same model (simpler prompts, avoids a
         # second Ollama pull).
-        assert cfg.reranker_model == "hf.co/unsloth/Qwen3.5-4B-GGUF:Q4_K_M"
+        assert cfg.reranker_model == "hf.co/ornith-ai/Ornith-1.5-9B-GGUF:Q4_K_M"
         # embedder: text-embedding-3-small → nomic-embed-text
         assert cfg.embedder_model == "nomic-embed-text"
 
@@ -209,16 +262,18 @@ class TestApplyLocalGraphitiModels:
         rewrites *literal* cloud defaults."""
         _patch_chat_cfg(monkeypatch, _local_chat_cfg())
         monkeypatch.setenv("GRAPHITI_LLM_MODEL", "qwen3:8b")
+        monkeypatch.setenv("GRAPHITI_RERANKER_MODEL", "custom-reranker:tag")
         monkeypatch.setenv("GRAPHITI_EMBEDDER_MODEL", "all-minilm")
         cfg = GraphitiConfig()
         assert cfg.llm_model == "qwen3:8b"
+        assert cfg.reranker_model == "custom-reranker:tag"
         assert cfg.embedder_model == "all-minilm"
 
     def test_cloud_defaults_preserved_under_cloud_transport(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """OpenRouter / direct-Anthropic transports leave the cloud
-        defaults alone — graphiti's ``gpt-4.1-mini`` stays put for
+        defaults alone — graphiti's ``gpt-6-luna`` stays put for
         anyone who isn't on a self-hosted backend."""
         _patch_chat_cfg(
             monkeypatch,
@@ -229,28 +284,133 @@ class TestApplyLocalGraphitiModels:
             ),
         )
         cfg = GraphitiConfig()
-        assert cfg.llm_model == "gpt-4.1-mini"
-        assert cfg.reranker_model == "gpt-4.1-nano"
+        assert cfg.llm_model == "gpt-6-luna"
+        assert cfg.reranker_model == "gpt-6-luna"
         assert cfg.embedder_model == "text-embedding-3-small"
 
+    @pytest.mark.parametrize("model", ["gpt-6.1-terra", "gpt-5.6-luna"])
+    def test_model_env_overrides_under_cloud_transport(
+        self, monkeypatch: pytest.MonkeyPatch, model: str
+    ) -> None:
+        _patch_chat_cfg(
+            monkeypatch,
+            ChatConfig(
+                use_openrouter=True,
+                api_key="or-key",
+                base_url="https://openrouter.ai/api/v1",
+            ),
+        )
+        monkeypatch.setenv("GRAPHITI_LLM_MODEL", model)
+        monkeypatch.setenv("GRAPHITI_RERANKER_MODEL", model)
+        cfg = GraphitiConfig()
+        assert cfg.llm_model == model
+        assert cfg.reranker_model == model
 
-class TestIsEnabledForUser:
-    @pytest.mark.asyncio
-    async def test_none_user_returns_false(self) -> None:
-        result = await is_enabled_for_user(None)
-        assert result is False
 
-    @pytest.mark.asyncio
-    async def test_empty_user_returns_false(self) -> None:
-        result = await is_enabled_for_user("")
-        assert result is False
+class TestRetiredGraphitiModels:
+    """OpenAI shuts the GPT-4o and GPT-4.1 models down on 2027-01-14, so a
+    ``GRAPHITI_*_MODEL`` setting that still names one runs the default."""
 
-    @pytest.mark.asyncio
-    async def test_delegates_to_feature_flag(self) -> None:
-        with patch(
-            "backend.util.feature_flag.is_feature_enabled",
-            new_callable=AsyncMock,
-            return_value=True,
-        ):
-            result = await is_enabled_for_user("some-user-id")
-        assert result is True
+    @pytest.mark.parametrize(
+        "model",
+        [
+            "gpt-4.1-mini",
+            "gpt-4.1-mini-2025-04-14",
+            "gpt-4.1-nano",
+            "openai/gpt-4o-mini",
+            "gpt-4o",
+            "gpt-4o-2024-05-13",
+        ],
+    )
+    def test_a_retired_model_runs_the_default_under_cloud_transport(
+        self, monkeypatch: pytest.MonkeyPatch, model: str
+    ) -> None:
+        _patch_chat_cfg(
+            monkeypatch,
+            ChatConfig(
+                use_openrouter=True,
+                api_key="or-key",
+                base_url="https://openrouter.ai/api/v1",
+            ),
+        )
+        monkeypatch.setenv("GRAPHITI_LLM_MODEL", model)
+        monkeypatch.setenv("GRAPHITI_RERANKER_MODEL", model)
+        cfg = GraphitiConfig()
+        assert cfg.llm_model == "gpt-6-luna"
+        assert cfg.reranker_model == "gpt-6-luna"
+
+    @staticmethod
+    def _cloud(monkeypatch: pytest.MonkeyPatch) -> None:
+        _patch_chat_cfg(
+            monkeypatch,
+            ChatConfig(
+                use_local=False,
+                use_openrouter=True,
+                api_key="or-key",
+                base_url="https://openrouter.ai/api/v1",
+            ),
+        )
+
+    def test_a_retired_reranker_keeps_its_openrouter_variant(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        self._cloud(monkeypatch)
+        monkeypatch.setenv("GRAPHITI_RERANKER_MODEL", "openai/gpt-4o:floor")
+        with caplog.at_level("WARNING"):
+            cfg = GraphitiConfig(llm_base_url="")
+        assert cfg.reranker_model == "gpt-6-luna"
+        assert cfg.resolve_reranker_model() == "gpt-6-luna:floor"
+        assert "with the variant floor on OpenRouter calls" in caplog.text
+
+    @pytest.mark.parametrize("setting", ["nitro", ""])
+    def test_a_retired_reranker_variant_wins_over_the_variant_setting(
+        self, monkeypatch: pytest.MonkeyPatch, setting: str
+    ) -> None:
+        """As before retirement: a variant in the model name wins."""
+        self._cloud(monkeypatch)
+        monkeypatch.setenv("GRAPHITI_RERANKER_MODEL", "gpt-4.1-mini:floor")
+        monkeypatch.setenv("GRAPHITI_RERANKER_OPENROUTER_VARIANT", setting)
+        cfg = GraphitiConfig(llm_base_url="")
+        assert cfg.resolve_reranker_model() == "gpt-6-luna:floor"
+
+    @pytest.mark.parametrize("variant", ["extended", "free"])
+    def test_a_retired_reranker_drops_a_variant_of_its_own_model(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        variant: str,
+    ) -> None:
+        self._cloud(monkeypatch)
+        monkeypatch.setenv("GRAPHITI_RERANKER_MODEL", f"openai/gpt-4o:{variant}")
+        with caplog.at_level("WARNING"):
+            cfg = GraphitiConfig(llm_base_url="")
+        assert cfg.resolve_reranker_model() == "gpt-6-luna:nitro"
+        assert f"running gpt-6-luna without the variant {variant}" in caplog.text
+
+    def test_a_retired_reranker_variant_is_not_sent_to_a_custom_endpoint(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._cloud(monkeypatch)
+        monkeypatch.setenv("GRAPHITI_RERANKER_MODEL", "gpt-4.1-mini:floor")
+        cfg = GraphitiConfig(llm_base_url="https://api.openai.com/v1")
+        assert cfg.resolve_reranker_model() == "gpt-6-luna"
+
+    def test_a_retired_reranker_with_a_variant_runs_local_under_local(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _patch_chat_cfg(monkeypatch, _local_chat_cfg())
+        monkeypatch.setenv("GRAPHITI_RERANKER_MODEL", "openai/gpt-4o:floor")
+        cfg = GraphitiConfig(llm_base_url="")
+        assert cfg.resolve_reranker_model() == (
+            "hf.co/ornith-ai/Ornith-1.5-9B-GGUF:Q4_K_M"
+        )
+
+    def test_a_retired_extraction_model_logs_its_dropped_variant(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        self._cloud(monkeypatch)
+        monkeypatch.setenv("GRAPHITI_LLM_MODEL", "openai/gpt-4o-mini:floor")
+        with caplog.at_level("WARNING"):
+            cfg = GraphitiConfig()
+        assert cfg.llm_model == "gpt-6-luna"
+        assert "running gpt-6-luna without the variant floor" in caplog.text

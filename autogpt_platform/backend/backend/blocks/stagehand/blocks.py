@@ -4,6 +4,7 @@ from enum import Enum
 from stagehand import AsyncStagehand
 from stagehand.types.session_act_params import Options as ActOptions
 
+from backend.blocks._base import DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
 from backend.blocks.llm import (
     MODEL_METADATA,
     AICredentials,
@@ -12,10 +13,12 @@ from backend.blocks.llm import (
     ModelMetadata,
 )
 from backend.blocks.stagehand._config import stagehand as stagehand_provider
+from backend.data.block import BlockInput
 from backend.sdk import (
     APIKeyCredentials,
     Block,
     BlockCategory,
+    BlockEffect,
     BlockOutput,
     BlockSchemaInput,
     BlockSchemaOutput,
@@ -32,12 +35,17 @@ class StagehandRecommendedLLMModel(str, Enum):
     ``blocks/llm.py``) containing only the models recommended by Stagehand.
     """
 
+    @classmethod
+    def _missing_(cls, value: object) -> "StagehandRecommendedLLMModel | None":
+        """A node saved on a model this list no longer offers runs on its
+        replacement (``_RETIRED_MODELS``)."""
+        return _replacement_for(value)
+
     # OpenAI
-    GPT41 = "gpt-4.1-2025-04-14"
-    GPT41_MINI = "gpt-4.1-mini-2025-04-14"
+    GPT6_1_TERRA = "gpt-6.1-terra"
+    GPT6_LUNA = "gpt-6-luna"
 
     # Anthropic
-    CLAUDE_4_5_SONNET = "claude-sonnet-4-5-20250929"  # Keep for backwards compat
     CLAUDE_4_6_SONNET = "claude-sonnet-4-6"
 
     @property
@@ -77,8 +85,42 @@ class StagehandRecommendedLLMModel(str, Enum):
         return MODEL_METADATA[LLMModel(self.value)].max_output_tokens
 
 
+# Models this block offered that their provider has retired or shuts down,
+# and what a node saved on one runs on. Anthropic retired Claude Sonnet 4.5
+# on 2026-11-30; Sonnet 4.6, this block's default, costs the same. OpenAI
+# shuts GPT-4.1 and GPT-4.1 mini down on 2027-01-14; each moves to the
+# nearest GPT-6 tier, which costs less, and keeps the node's OpenAI key.
+_RETIRED_MODELS: dict[str, StagehandRecommendedLLMModel] = {
+    LLMModel.CLAUDE_4_5_SONNET.value: StagehandRecommendedLLMModel.CLAUDE_4_6_SONNET,
+    LLMModel.GPT41.value: StagehandRecommendedLLMModel.GPT6_1_TERRA,
+    LLMModel.GPT41_MINI.value: StagehandRecommendedLLMModel.GPT6_LUNA,
+}
+
+
+def _replacement_for(value: object) -> StagehandRecommendedLLMModel | None:
+    """The current model a saved retired value runs as; None for any other."""
+    return _RETIRED_MODELS.get(value) if isinstance(value, str) else None
+
+
+class _StagehandInput(BlockSchemaInput):
+    @classmethod
+    def validate_data(
+        cls,
+        data: BlockInput,
+        exclude_fields: set[str] | None = None,
+    ) -> str | None:
+        """Check a node saved on a retired model as its replacement: the JSON
+        schema lists only the current models, so it would refuse the saved
+        value before the ``model`` field resolves it. Works on a copy, so the
+        caller's data keeps the saved value."""
+        replacement = _replacement_for(data.get("model"))
+        if replacement is not None:
+            data = {**data, "model": replacement.value}
+        return super().validate_data(data, exclude_fields=exclude_fields)
+
+
 class StagehandObserveBlock(Block):
-    class Input(BlockSchemaInput):
+    class Input(_StagehandInput):
         # Browserbase credentials (Stagehand provider) or raw API key
         stagehand_credentials: CredentialsMetaInput = (
             stagehand_provider.credentials_field(
@@ -95,7 +137,9 @@ class StagehandObserveBlock(Block):
             default=StagehandRecommendedLLMModel.CLAUDE_4_6_SONNET,
             advanced=False,
         )
-        model_credentials: AICredentials = AICredentialsField()
+        model_credentials: AICredentials = AICredentialsField(
+            allow_credential_free=False
+        )
         url: str = SchemaField(
             description="URL to navigate to.",
         )
@@ -123,6 +167,7 @@ class StagehandObserveBlock(Block):
             categories={BlockCategory.AI, BlockCategory.DEVELOPER_TOOLS},
             input_schema=StagehandObserveBlock.Input,
             output_schema=StagehandObserveBlock.Output,
+            effect=BlockEffect.READ,
         )
 
     async def run(
@@ -161,7 +206,9 @@ class StagehandObserveBlock(Block):
 
 
 class StagehandActBlock(Block):
-    class Input(BlockSchemaInput):
+    direct_run_timeout_seconds = DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
+
+    class Input(_StagehandInput):
         # Browserbase credentials (Stagehand provider) or raw API key
         stagehand_credentials: CredentialsMetaInput = (
             stagehand_provider.credentials_field(
@@ -178,7 +225,9 @@ class StagehandActBlock(Block):
             default=StagehandRecommendedLLMModel.CLAUDE_4_6_SONNET,
             advanced=False,
         )
-        model_credentials: AICredentials = AICredentialsField()
+        model_credentials: AICredentials = AICredentialsField(
+            allow_credential_free=False
+        )
         url: str = SchemaField(
             description="URL to navigate to.",
         )
@@ -214,6 +263,7 @@ class StagehandActBlock(Block):
             categories={BlockCategory.AI, BlockCategory.DEVELOPER_TOOLS},
             input_schema=StagehandActBlock.Input,
             output_schema=StagehandActBlock.Output,
+            effect=BlockEffect.EXTERNAL,
         )
 
     async def run(
@@ -257,7 +307,7 @@ class StagehandActBlock(Block):
 
 
 class StagehandExtractBlock(Block):
-    class Input(BlockSchemaInput):
+    class Input(_StagehandInput):
         # Browserbase credentials (Stagehand provider) or raw API key
         stagehand_credentials: CredentialsMetaInput = (
             stagehand_provider.credentials_field(
@@ -274,7 +324,9 @@ class StagehandExtractBlock(Block):
             default=StagehandRecommendedLLMModel.CLAUDE_4_6_SONNET,
             advanced=False,
         )
-        model_credentials: AICredentials = AICredentialsField()
+        model_credentials: AICredentials = AICredentialsField(
+            allow_credential_free=False
+        )
         url: str = SchemaField(
             description="URL to navigate to.",
         )
@@ -297,6 +349,7 @@ class StagehandExtractBlock(Block):
             categories={BlockCategory.AI, BlockCategory.DEVELOPER_TOOLS},
             input_schema=StagehandExtractBlock.Input,
             output_schema=StagehandExtractBlock.Output,
+            effect=BlockEffect.READ,
         )
 
     async def run(

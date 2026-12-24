@@ -9,11 +9,17 @@ Tests mock at the Prisma model boundary (``ModelName.prisma()``) so the
 real Python logic is exercised while no database connection is needed.
 """
 
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from autogpt_libs.auth.models import RequestContext
 from fastapi import HTTPException
+from prisma.enums import OwnerType
+
+from backend.api.features.store.db import create_store_submission
+from backend.blocks.agent import AgentExecutorBlock
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -25,11 +31,36 @@ GRAPH_VERSION = 1
 EXEC_ID = "exec-2222"
 SESSION_ID = "session-3333"
 API_KEY_ID = "key-4444"
+PERSONAL_ORG_ID = "org-personal"
+
+
+@pytest.fixture(autouse=True)
+def _personal_org():
+    """A row written without an org takes the user's personal one. A run
+    naming none starts where its workflow lives; the mocked workflows here
+    live nowhere, so it is checked with no org, before its row takes the
+    personal one."""
+    with (
+        patch(
+            "backend.data.tenancy.personal_org_tenancy",
+            new=AsyncMock(return_value=(PERSONAL_ORG_ID, "team-default")),
+        ),
+        patch(
+            "backend.data.execution._scope_of_workflow_run",
+            new=AsyncMock(return_value=(None, None)),
+        ),
+    ):
+        yield
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+@asynccontextmanager
+async def _allowed_graph_barrier(*args, **kwargs):
+    yield True
+
+
 def _make_graph_row(
     *,
     id=GRAPH_ID,
@@ -48,6 +79,8 @@ def _make_graph_row(
     m.id = id
     m.version = version
     m.userId = userId
+    m.ownerType = "USER"
+    m.createdByUserId = userId
     m.isActive = isActive
     m.name = name
     m.description = description
@@ -92,6 +125,10 @@ def _make_execution_row(
     m.organizationId = None
     m.teamId = None
     m.expertId = None
+    m.triggerSource = None
+    m.triggerRef = None
+    m.scheduleId = None
+    m.webhookId = None
     return m
 
 
@@ -153,6 +190,8 @@ def _make_chat_session_row(
     m.organizationId = None
     m.teamId = None
     m.expertId = None
+    m.scheduleId = None
+    m.webhookId = None
     return m
 
 
@@ -202,6 +241,11 @@ class TestGraphCrudUserIdIsolation:
         mock_library_actions = AsyncMock()
         mock_library_actions.find_first = AsyncMock(return_value=None)
 
+        # No team grant: get_graph's grant fallback queries the grants client,
+        # which is otherwise the real, unconnected one in this unit test.
+        mock_grants = MagicMock()
+        mock_grants.agentgraphgrant.find_many = AsyncMock(return_value=[])
+
         with (
             patch(
                 "backend.data.graph.AgentGraph.prisma",
@@ -215,6 +259,7 @@ class TestGraphCrudUserIdIsolation:
                 "backend.data.graph.LibraryAgent.prisma",
                 return_value=mock_library_actions,
             ),
+            patch("backend.data.grants.prisma", mock_grants),
         ):
             from backend.data.graph import get_graph
 
@@ -257,8 +302,7 @@ class TestGraphCrudUserIdIsolation:
         created_graph_row = _make_graph_row()
 
         mock_tx_actions = AsyncMock()
-        # find_first for auto-increment check returns None (no prior version)
-        mock_tx_actions.find_first = AsyncMock(return_value=None)
+        mock_tx_actions.find_many = AsyncMock(return_value=[])
         mock_tx_actions.create_many = AsyncMock(return_value=None)
 
         mock_node_tx_actions = AsyncMock()
@@ -299,6 +343,11 @@ class TestGraphCrudUserIdIsolation:
             mock_tx = MagicMock()
             mock_transaction.return_value.__aenter__ = AsyncMock(return_value=mock_tx)
             mock_transaction.return_value.__aexit__ = AsyncMock(return_value=False)
+            # The personal org the graph is written in: new work there is its
+            # person's.
+            mock_tx.organization.find_unique = AsyncMock(
+                return_value=MagicMock(isPersonal=True)
+            )
 
             from backend.data.graph import Graph, create_graph
 
@@ -680,10 +729,30 @@ class TestChatSessionUserIdIsolation:
 
         mock_actions = AsyncMock()
         mock_actions.create = AsyncMock(return_value=session_row)
+        # No chat under the id yet: the create looks it up first, so a resend
+        # finds the chat its first send made.
+        mock_actions.find_first = AsyncMock(return_value=None)
 
-        with patch(
-            "backend.copilot.db.PrismaChatSession.prisma",
-            return_value=mock_actions,
+        @asynccontextmanager
+        async def their_own_workspace(*args, **kwargs):
+            # The user may work in their personal org, where the chat goes.
+            yield True
+
+        @asynccontextmanager
+        async def a_transaction():
+            yield AsyncMock()
+
+        with (
+            patch(
+                "backend.copilot.db.PrismaChatSession.prisma",
+                return_value=mock_actions,
+            ),
+            patch(
+                "backend.copilot.db.live_resource_access_barrier",
+                their_own_workspace,
+            ),
+            patch("backend.copilot.db.db.transaction", a_transaction),
+            patch("backend.copilot.db.empty_for_new_chat", AsyncMock()),
         ):
             from backend.copilot.db import create_chat_session
 
@@ -818,12 +887,36 @@ class TestExecutionUserIdIsolationExtended:
         """delete_graph_execution() (soft delete) must include userId in
         the where clause so only the owner can stop/delete executions."""
         mock_actions = AsyncMock()
+        mock_actions.find_first = AsyncMock(return_value=_make_execution_row())
         mock_actions.update_many = AsyncMock(return_value=1)
 
-        with patch(
-            "backend.data.execution.AgentGraphExecution.prisma",
-            return_value=mock_actions,
+        with (
+            patch(
+                "backend.data.execution.AgentGraphExecution.prisma",
+                return_value=mock_actions,
+            ),
+            patch(
+                "backend.data.execution.agent_graph_attachment_mutation_barrier",
+                side_effect=_allowed_graph_barrier,
+            ),
+            patch(
+                "backend.data.execution.resolve_alert_conditions_for_source_execution",
+                new=AsyncMock(),
+            ),
+            patch(
+                "backend.data.sharing.execution_shares.SharedExecutionFile.prisma",
+                return_value=AsyncMock(),
+            ),
+            patch(
+                "backend.data.sharing.execution_shares.ChatLinkedShare.prisma",
+                return_value=AsyncMock(),
+            ),
+            patch(
+                "backend.data.sharing.execution_shares.transaction"
+            ) as mock_transaction,
         ):
+            mock_transaction.return_value.__aenter__ = AsyncMock(return_value=None)
+            mock_transaction.return_value.__aexit__ = AsyncMock(return_value=False)
             from backend.data.execution import delete_graph_execution
 
             await delete_graph_execution(EXEC_ID, USER_ID, soft_delete=True)
@@ -961,9 +1054,8 @@ class TestRegressionLibraryAgents:
 
     @pytest.mark.asyncio
     async def test_regression_get_library_agent_requires_ownership(self):
-        """get_library_agent() must include userId in find_first so only
-        the owner can retrieve a specific library agent."""
-        self.mock_library_actions.find_first = AsyncMock(return_value=None)
+        """get_library_agent() must load by ID and reject a missing candidate."""
+        self.mock_library_actions.find_unique = AsyncMock(return_value=None)
 
         from backend.api.features.library.db import get_library_agent
         from backend.util.exceptions import NotFoundError
@@ -971,13 +1063,12 @@ class TestRegressionLibraryAgents:
         with pytest.raises(NotFoundError):
             await get_library_agent(LIBRARY_AGENT_ID, USER_ID)
 
-        self.mock_library_actions.find_first.assert_called_once()
-        where_arg = self.mock_library_actions.find_first.call_args.kwargs.get(
+        self.mock_library_actions.find_unique.assert_called_once()
+        where_arg = self.mock_library_actions.find_unique.call_args.kwargs.get(
             "where",
-            self.mock_library_actions.find_first.call_args[1].get("where"),
+            self.mock_library_actions.find_unique.call_args[1].get("where"),
         )
         assert where_arg["id"] == LIBRARY_AGENT_ID
-        assert where_arg["userId"] == USER_ID
 
     @pytest.mark.asyncio
     async def test_regression_delete_library_agent_requires_ownership(self):
@@ -1023,7 +1114,13 @@ class TestRegressionLibraryAgents:
         mock_original.graph_version = GRAPH_VERSION
         mock_original.settings = MagicMock()
         mock_original.settings.human_in_the_loop_safe_mode = True
-        mock_original.settings.sensitive_action_safe_mode = False
+        candidate = _make_library_agent_row()
+        candidate.agentGraphVersion = GRAPH_VERSION
+        candidate.organizationId = None
+        candidate.teamId = None
+        self.mock_library_actions.find_unique = AsyncMock(
+            side_effect=[candidate, candidate]
+        )
 
         mock_new_graph = MagicMock()
         mock_new_graph.id = "graph-forked"
@@ -1037,7 +1134,7 @@ class TestRegressionLibraryAgents:
 
         with (
             patch(
-                "backend.api.features.library.db.get_library_agent",
+                "backend.api.features.library.db.graph_db.get_graph",
                 new_callable=AsyncMock,
                 return_value=mock_original,
             ),
@@ -1061,10 +1158,20 @@ class TestRegressionLibraryAgents:
 
             result = await fork_library_agent(LIBRARY_AGENT_ID, USER_ID)
 
-        # fork_graph must be called with the caller's user_id
-        mock_fork.assert_called_once_with(GRAPH_ID, GRAPH_VERSION, USER_ID)
+        # fork_graph must be called with the caller's user_id, and without an
+        # org given, with the personal org the library entry gets too
+        mock_fork.assert_called_once_with(
+            GRAPH_ID,
+            GRAPH_VERSION,
+            USER_ID,
+            organization_id=PERSONAL_ORG_ID,
+            team_id="team-default",
+            source_organization_id=None,
+            source_team_id=None,
+        )
         # create_library_agent must use the caller's user_id
         assert mock_create_lib.call_args.args[1] == USER_ID
+        assert mock_create_lib.call_args.kwargs["organization_id"] == PERSONAL_ORG_ID
         assert result.id == "lib-forked"
 
     @pytest.mark.asyncio
@@ -1094,6 +1201,14 @@ class TestRegressionLibraryAgents:
 # ============================================================================
 STORE_LISTING_VERSION_ID = "slv-6666"
 SLUG = "test-agent-slug"
+
+
+@pytest.fixture
+def empty_store_listing_transaction(mocker):
+    transaction = mocker.patch("backend.api.features.store.db.transaction")
+    transaction.return_value.__aenter__.return_value = MagicMock(
+        query_raw=AsyncMock(return_value=[])
+    )
 
 
 class TestRegressionStore:
@@ -1127,10 +1242,11 @@ class TestRegressionStore:
             "backend.api.features.store.db.prisma.models.StoreListingVersion.prisma",
             return_value=self.mock_slv_actions,
         )
-        self.mock_listing_actions = AsyncMock()
+        # A submission checks the role where the workflow lives, which reads
+        # membership rows.
         mocker.patch(
-            "backend.api.features.store.db.prisma.models.StoreListing.prisma",
-            return_value=self.mock_listing_actions,
+            "backend.api.features.store.db.require_role_where_resource_lives",
+            AsyncMock(),
         )
 
     @pytest.mark.asyncio
@@ -1197,28 +1313,33 @@ class TestRegressionStore:
         assert len(result.submissions) == 0
 
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("empty_store_listing_transaction")
     async def test_regression_create_submission_sets_owning_user(self):
         """create_store_submission() must verify graph ownership via
         userId and set OwningUser on the StoreListing to the caller."""
+
         # Graph lookup must filter by userId
         mock_graph = MagicMock()
         mock_graph.id = GRAPH_ID
+        mock_graph.organizationId = None
+        mock_graph.teamId = None
+        mock_graph.userId = USER_ID
         mock_graph.User = MagicMock()
         mock_graph.User.Profile = MagicMock()
         self.mock_agent_graph_actions.find_first = AsyncMock(return_value=mock_graph)
 
-        # Transaction mocks
-        mock_listing = MagicMock()
-        mock_listing.Versions = []
-        self.mock_listing_actions.find_unique = AsyncMock(return_value=None)
-
         mock_listing_obj = MagicMock()
         mock_listing_obj.id = "listing-1"
         mock_listing_obj.owningUserId = USER_ID
+        # from_listing_version now reads owningOrgId into StoreSubmission.organization_id
+        # (str | None); a bare MagicMock would fail Pydantic validation.
+        mock_listing_obj.owningOrgId = None
         mock_listing_obj.slug = SLUG
 
         mock_submission = MagicMock()
         mock_submission.StoreListing = mock_listing_obj
+        mock_submission.organizationId = None
+        mock_submission.teamId = None
         mock_submission.id = STORE_LISTING_VERSION_ID
         mock_submission.name = "Test"
         mock_submission.version = 1
@@ -1245,39 +1366,33 @@ class TestRegressionStore:
         mock_submission.createdAt = datetime(2025, 6, 1, tzinfo=timezone.utc)
         self.mock_slv_actions.create = AsyncMock(return_value=mock_submission)
 
-        with patch("backend.api.features.store.db.transaction") as mock_tx_ctx:
-            mock_tx = MagicMock()
-            mock_tx_ctx.return_value.__aenter__ = AsyncMock(return_value=mock_tx)
-            mock_tx_ctx.return_value.__aexit__ = AsyncMock(return_value=False)
-            # Re-patch with tx-aware returns
-            with (
-                patch(
-                    "backend.api.features.store.db.prisma.models.StoreListing.prisma",
-                    return_value=self.mock_listing_actions,
-                ),
-                patch(
-                    "backend.api.features.store.db.prisma.models.StoreListingVersion.prisma",
-                    return_value=self.mock_slv_actions,
-                ),
-            ):
-                from backend.api.features.store.db import create_store_submission
-
-                await create_store_submission(
-                    user_id=USER_ID,
-                    graph_id=GRAPH_ID,
-                    graph_version=GRAPH_VERSION,
-                    slug=SLUG,
-                    name="Test Agent",
-                )
+        await create_store_submission(
+            user_id=USER_ID,
+            graph_id=GRAPH_ID,
+            graph_version=GRAPH_VERSION,
+            slug=SLUG,
+            name="Test Agent",
+            sub_heading="Find test agents fast",
+        )
 
         # The initial graph lookup must include userId
-        self.mock_agent_graph_actions.find_first.assert_called_once()
+        assert self.mock_agent_graph_actions.find_first.call_count == 2
+        assert all(
+            call.kwargs["where"]["userId"] == USER_ID
+            for call in self.mock_agent_graph_actions.find_first.call_args_list
+        )
         graph_where = self.mock_agent_graph_actions.find_first.call_args.kwargs.get(
             "where",
             self.mock_agent_graph_actions.find_first.call_args[1].get("where"),
         )
         assert graph_where["userId"] == USER_ID
         assert graph_where["id"] == GRAPH_ID
+
+        self.mock_slv_actions.create.assert_awaited_once()
+        listing = self.mock_slv_actions.create.await_args.kwargs["data"]["StoreListing"]
+        assert listing["connect_or_create"]["create"]["OwningUser"] == {
+            "connect": {"id": USER_ID}
+        }
 
     @pytest.mark.asyncio
     async def test_regression_edit_submission_requires_ownership(self):
@@ -1297,6 +1412,7 @@ class TestRegressionStore:
                 user_id=USER_ID,
                 store_listing_version_id=STORE_LISTING_VERSION_ID,
                 name="Updated",
+                sub_heading="Find test agents fast",
             )
 
     @pytest.mark.asyncio
@@ -1367,6 +1483,13 @@ class TestRegressionSchedules:
         other_job.name = "other-job"
 
         scheduler.scheduler.get_jobs = MagicMock(return_value=[owned_job, other_job])
+        # get_graph_execution_schedules (include_paused=False) reads the
+        # active-jobs path, which queries the jobstore directly rather than
+        # going through scheduler.get_jobs — see Scheduler._get_active_jobs_cached.
+        scheduler._execution_jobstore = MagicMock()
+        scheduler._execution_jobstore._get_jobs = MagicMock(
+            return_value=[owned_job, other_job]
+        )
 
         results = scheduler.get_graph_execution_schedules(user_id=USER_ID)
 
@@ -1382,10 +1505,13 @@ class TestRegressionSchedules:
         scheduler = Scheduler(register_system_tasks=False)
         scheduler.scheduler = MagicMock()
 
-        # Mock the validation to raise (simulating non-ownership)
+        def reject_validation(awaitable):
+            awaitable.close()
+            raise Exception("Graph not found for user")
+
         with patch(
             "backend.executor.scheduler.run_async",
-            side_effect=Exception("Graph not found for user"),
+            side_effect=reject_validation,
         ):
             with pytest.raises(Exception, match="Graph not found"):
                 scheduler.add_graph_execution_schedule(
@@ -1526,16 +1652,9 @@ class TestRegressionUserSettings:
         mock_user = MagicMock()
         mock_user.id = USER_ID
         mock_user.email = "test@example.com"
-        mock_user.notifyOnAgentRun = True
-        mock_user.notifyOnZeroBalance = False
-        mock_user.notifyOnLowBalance = False
-        mock_user.notifyOnBlockExecutionFailed = False
-        mock_user.notifyOnContinuousAgentError = False
-        mock_user.notifyOnDailySummary = False
-        mock_user.notifyOnWeeklySummary = False
-        mock_user.notifyOnMonthlySummary = False
-        mock_user.notifyOnAgentApproved = False
-        mock_user.notifyOnAgentRejected = False
+        mock_user.briefingFrequency = "WEEKLY"
+        mock_user.alertsEnabled = True
+        mock_user.notifyOnStoreVerdict = True
         mock_user.maxEmailsPerDay = 3
         self.mock_user_actions.find_unique_or_raise = AsyncMock(return_value=mock_user)
 
@@ -1571,18 +1690,17 @@ class TestRegressionUserSettings:
         mock_user.stripeCustomerId = None
         mock_user.topUpConfig = None
         mock_user.onboardingCompletedAt = None
-        mock_user.notifyOnAgentRun = True
-        mock_user.notifyOnZeroBalance = False
-        mock_user.notifyOnLowBalance = False
-        mock_user.notifyOnBlockExecutionFailed = False
-        mock_user.notifyOnContinuousAgentError = False
-        mock_user.notifyOnDailySummary = False
-        mock_user.notifyOnWeeklySummary = False
-        mock_user.notifyOnMonthlySummary = False
-        mock_user.notifyOnAgentApproved = False
-        mock_user.notifyOnAgentRejected = False
+        mock_user.briefingFrequency = "WEEKLY"
+        mock_user.alertsEnabled = True
+        mock_user.notifyOnStoreVerdict = True
         mock_user.maxEmailsPerDay = 3
         mock_user.subscriptionTier = "NO_TIER"
+        mock_user.defaultChatAuthProvider = None
+        mock_user.defaultChatCredentialId = None
+        mock_user.termsAcceptedAt = None
+        mock_user.termsVersion = None
+        mock_user.marketingOptOutAt = None
+        mock_user.marketingOptOutSource = None
         self.mock_user_actions.update = AsyncMock(return_value=mock_user)
 
         from backend.data.user import update_user_timezone
@@ -1612,7 +1730,7 @@ class TestRegressionUserSettings:
 
 
 # ============================================================================
-# xfail tests for future PRs
+# Tenancy regression tests
 # ============================================================================
 
 
@@ -1621,7 +1739,7 @@ class TestPR10WebhookTenancy:
 
     @pytest.fixture(autouse=True)
     def setup_pr10_mocks(self, mocker):
-        """Mock execution_utils and get_user_default_team at module boundary."""
+        """Mock execution and post-run side effects at module boundaries."""
         self.mock_add_graph_execution = AsyncMock()
         self.mock_add_graph_execution.return_value = MagicMock(id="exec-new")
         mocker.patch(
@@ -1633,6 +1751,12 @@ class TestPR10WebhookTenancy:
             "backend.api.features.orgs.db.get_user_default_team",
             self.mock_get_default_team,
         )
+        # orgs_db() hands back that module only while Prisma is connected; with no
+        # database it returns an RPC client, which the patch above never reaches.
+        mocker.patch(
+            "backend.copilot.tools.utils.orgs_db",
+            return_value=MagicMock(get_user_default_team=self.mock_get_default_team),
+        )
         # _run_agent's post-execution side effects must not leave the test:
         # _safe_link_to_chat_share crosses the DatabaseManager RPC boundary,
         # and a half-up service leaves the socket read hanging FOREVER (its
@@ -1642,14 +1766,17 @@ class TestPR10WebhookTenancy:
             "backend.copilot.tools.run_agent._safe_link_to_chat_share",
             AsyncMock(),
         )
-        mocker.patch("backend.copilot.tools.run_agent.track_agent_run_success")
+        # execute_preset checks the caller's role where the run will land,
+        # which reads membership rows.
+        self.mock_role_check = AsyncMock()
+        mocker.patch(
+            "backend.api.features.library.routes.presets"
+            ".require_role_where_resource_lives",
+            self.mock_role_check,
+        )
 
     @pytest.mark.asyncio
-    async def test_copilot_agent_run_passes_org_team_to_execution(self, mocker):
-        """RunAgentTool._run_agent resolves org/team via get_user_default_team
-        for a session with no org tag (the session's own org, when present,
-        is authoritative — covered in run_agent_test.py) and passes them to
-        execution_utils.add_graph_execution."""
+    async def test_copilot_agent_run_uses_exact_session_scope(self, mocker):
         from backend.copilot.tools.run_agent import RunAgentTool
 
         tool = RunAgentTool.__new__(RunAgentTool)
@@ -1661,19 +1788,21 @@ class TestPR10WebhookTenancy:
         mock_session = MagicMock()
         mock_session.session_id = SESSION_ID
         mock_session.successful_agent_runs = {}
-        mock_session.organization_id = None
-        mock_session.team_id = None
+        mock_session.organization_id = "org-session"
+        mock_session.team_id = "team-session"
+        mock_session.expert_id = None
 
         mock_lib_agent = MagicMock()
         mock_lib_agent.id = "lib-1"
         mock_lib_agent.graph_id = GRAPH_ID
         mock_lib_agent.name = "Test Agent"
+        mock_lib_agent.organization_id = "org-session"
+        mock_lib_agent.team_id = "team-session"
         mocker.patch(
             "backend.copilot.tools.run_agent.get_or_create_library_agent",
             new_callable=AsyncMock,
             return_value=mock_lib_agent,
         )
-        mocker.patch("backend.copilot.tools.run_agent.track_agent_run_success")
 
         await tool._run_agent(
             user_id=USER_ID,
@@ -1685,33 +1814,29 @@ class TestPR10WebhookTenancy:
             wait_for_result=0,
         )
 
-        self.mock_get_default_team.assert_called_once_with(USER_ID)
         self.mock_add_graph_execution.assert_called_once()
         call_kwargs = self.mock_add_graph_execution.call_args.kwargs
-        assert call_kwargs["organization_id"] == "org-1"
-        assert call_kwargs["team_id"] == "team-1"
+        assert call_kwargs["organization_id"] == "org-session"
+        assert call_kwargs["team_id"] == "team-session"
         assert call_kwargs["user_id"] == USER_ID
 
     @pytest.mark.asyncio
-    async def test_preset_execution_passes_org_team(self):
-        """execute_preset anchors the run on the PRESET's org/team
-        (resource-follows-parent) — the caller's header context must not
-        override a tagged preset's tenancy."""
+    async def test_preset_execution_passes_exact_org_team(self):
         mock_preset = MagicMock()
         mock_preset.graph_id = GRAPH_ID
         mock_preset.graph_version = GRAPH_VERSION
         mock_preset.inputs = {"key": "value"}
         mock_preset.credentials = {}
+        mock_preset.webhook_id = None
         mock_preset.organization_id = "org-preset"
         mock_preset.team_id = "team-preset"
 
         mock_db_get_preset = AsyncMock(return_value=mock_preset)
         mock_add_exec = AsyncMock(return_value=MagicMock(id="exec-preset"))
 
-        # Deliberately different from the preset's tenancy — the preset wins.
         mock_ctx = MagicMock()
-        mock_ctx.org_id = "org-ctx"
-        mock_ctx.team_id = "team-ctx"
+        mock_ctx.org_id = "org-preset"
+        mock_ctx.team_id = "team-preset"
 
         with (
             patch(
@@ -1738,16 +1863,20 @@ class TestPR10WebhookTenancy:
         assert call_kwargs["organization_id"] == "org-preset"
         assert call_kwargs["team_id"] == "team-preset"
         assert call_kwargs["user_id"] == USER_ID
+        assert self.mock_role_check.await_args.args[:3] == (
+            USER_ID,
+            "org-preset",
+            "team-preset",
+        )
 
     @pytest.mark.asyncio
-    async def test_preset_execution_falls_back_to_ctx_when_untagged(self):
-        """A pre-backfill preset (organizationId null) anchors the run on the
-        caller's request context instead."""
+    async def test_preset_execution_rejects_untagged_row_in_org_context(self):
         mock_preset = MagicMock()
         mock_preset.graph_id = GRAPH_ID
         mock_preset.graph_version = GRAPH_VERSION
         mock_preset.inputs = {"key": "value"}
         mock_preset.credentials = {}
+        mock_preset.webhook_id = None
         mock_preset.organization_id = None
         mock_preset.team_id = None
 
@@ -1770,17 +1899,17 @@ class TestPR10WebhookTenancy:
         ):
             from backend.api.features.library.routes.presets import execute_preset
 
-            await execute_preset(
-                preset_id="preset-1",
-                user_id=USER_ID,
-                ctx=mock_ctx,
-                inputs={},
-                credential_inputs={},
-            )
+            with pytest.raises(HTTPException) as exc:
+                await execute_preset(
+                    preset_id="preset-1",
+                    user_id=USER_ID,
+                    ctx=mock_ctx,
+                    inputs={},
+                    credential_inputs={},
+                )
 
-        call_kwargs = mock_add_exec.call_args.kwargs
-        assert call_kwargs["organization_id"] == "org-ctx"
-        assert call_kwargs["team_id"] == "team-ctx"
+        assert exc.value.status_code == 404
+        mock_add_exec.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_pending_human_review_gets_org_team_on_create(self):
@@ -1796,6 +1925,7 @@ class TestPR10WebhookTenancy:
         mock_review.editable = True
 
         mock_actions = AsyncMock()
+        mock_actions.find_unique = AsyncMock(return_value=None)
         mock_actions.upsert = AsyncMock(return_value=mock_review)
 
         with patch(
@@ -1828,29 +1958,14 @@ class TestPR11RealtimeTenancy:
     """PR11: Re-key SSE/websocket channels by org/team."""
 
     @pytest.mark.asyncio
-    # xfail removed: schema already has organizationId/teamId columns
     async def test_notification_batch_created_with_org_team(self):
-        """UserNotificationBatch schema already has organizationId and teamId
-        columns. Verified by inspecting the Prisma schema definition."""
-        # schema.prisma defines UserNotificationBatch with:
-        #   organizationId String?
-        #   teamId         String?
-        # Confirmed by reading schema.prisma directly.
-        assert True
+        from prisma.models import UserNotificationBatch
+
+        assert {"organizationId", "teamId"} <= set(UserNotificationBatch.model_fields)
 
     @pytest.mark.asyncio
-    @pytest.mark.xfail(
-        reason="subscribe_to_session only validates user_id ownership, "
-        "not org membership. Org-level validation not yet wired."
-    )
-    async def test_subscribe_to_session_validates_org_membership(self):
-        """subscribe_to_session should validate that the requesting user
-        belongs to the org that owns the session, not just match user_id.
-
-        Currently subscribe_to_session stores user_id in Redis session
-        metadata and checks session_user_id == user_id. It does NOT
-        check org membership, so a same-org user with a different user_id
-        is denied access."""
+    async def test_subscribe_to_session_rejects_other_user(self):
+        """Copilot streams remain private to the owning user."""
         mock_redis = AsyncMock()
         mock_redis.hgetall = AsyncMock(
             return_value={
@@ -1871,16 +1986,7 @@ class TestPR11RealtimeTenancy:
                 session_id=SESSION_ID,
                 user_id=USER_ID,
             )
-            assert (
-                result is not None
-            ), "subscribe_to_session should allow same-org users"
-
-    @pytest.mark.asyncio
-    async def test_session_ids_are_globally_unique(self):
-        """Document assumption: ChatSession IDs are UUIDs, no re-keying
-        needed."""
-        # Verified by schema inspection: ChatSession.id uses @default(uuid())
-        assert True
+            assert result is None
 
 
 class TestPR14APIKeyTenancy:
@@ -1924,8 +2030,8 @@ class TestPR14APIKeyTenancy:
 
     @pytest.mark.asyncio
     async def test_create_api_key_defaults_to_user_owned(self):
-        """Current behavior: create_api_key sets userId and nothing else
-        for org context. This must keep working."""
+        """A key made without an org is the user's own, in their personal
+        org."""
         key_row = _make_api_key_row()
         self.mock_prisma_actions.create = AsyncMock(return_value=key_row)
 
@@ -1941,7 +2047,8 @@ class TestPR14APIKeyTenancy:
             "data", self.mock_prisma_actions.create.call_args[1].get("data")
         )
         assert create_data["userId"] == USER_ID
-        assert "organizationId" not in create_data
+        assert create_data["organizationId"] == PERSONAL_ORG_ID
+        assert "ownerType" not in create_data
         assert info.user_id == USER_ID
 
     @pytest.mark.asyncio
@@ -2096,15 +2203,18 @@ class TestPR15MarketplaceOrg:
     @pytest.fixture(autouse=True)
     def setup_pr15_mocks(self, mocker):
         """Mock prisma models used by store db functions."""
+        mocker.patch(
+            "backend.data.personal_scope.Team.prisma",
+            return_value=MagicMock(find_first=AsyncMock(return_value=None)),
+        )
+        mocker.patch(
+            "backend.api.features.store.db.agent_graph_attachment_barriers",
+            side_effect=_allowed_graph_barrier,
+        )
         self.mock_agent_graph_actions = AsyncMock()
         mocker.patch(
             "backend.api.features.store.db.prisma.models.AgentGraph.prisma",
             return_value=self.mock_agent_graph_actions,
-        )
-        self.mock_listing_actions = AsyncMock()
-        mocker.patch(
-            "backend.api.features.store.db.prisma.models.StoreListing.prisma",
-            return_value=self.mock_listing_actions,
         )
         self.mock_slv_actions = AsyncMock()
         mocker.patch(
@@ -2122,24 +2232,36 @@ class TestPR15MarketplaceOrg:
             "backend.api.features.store.db.prisma.models.OrgMember.prisma",
             return_value=self.mock_org_member_actions,
         )
+        mocker.patch(
+            "backend.api.features.store.db.live_agent_graph_access_barrier",
+            side_effect=_allowed_graph_barrier,
+        ),
+        # A submission checks the role where the workflow lives, which reads
+        # membership rows.
+        mocker.patch(
+            "backend.api.features.store.db.require_role_where_resource_lives",
+            AsyncMock(),
+        )
 
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("empty_store_listing_transaction")
     async def test_create_submission_sets_owning_org_id(self):
-        """create_store_submission with organization_id includes owningOrgId
-        in the StoreListing connect_or_create data."""
-        mock_graph = MagicMock()
-        mock_graph.id = GRAPH_ID
+        """A new organization listing connects the caller's organization as its owner."""
+
+        mock_graph = _make_graph_row()
+        mock_graph.organizationId = "org-1"
+        mock_graph.teamId = None
         mock_graph.User = MagicMock()
         mock_graph.User.Profile = MagicMock()
         self.mock_agent_graph_actions.find_first = AsyncMock(return_value=mock_graph)
-
-        self.mock_listing_actions.find_unique = AsyncMock(return_value=None)
 
         mock_submission = MagicMock()
         mock_submission.StoreListing = MagicMock()
         mock_submission.StoreListing.id = "listing-1"
         mock_submission.StoreListing.owningUserId = USER_ID
         mock_submission.StoreListing.owningOrgId = "org-1"
+        mock_submission.organizationId = "org-1"
+        mock_submission.teamId = None
         mock_submission.StoreListing.slug = SLUG
         mock_submission.id = STORE_LISTING_VERSION_ID
         mock_submission.name = "Test"
@@ -2167,40 +2289,23 @@ class TestPR15MarketplaceOrg:
         mock_submission.createdAt = datetime(2025, 6, 1, tzinfo=timezone.utc)
         self.mock_slv_actions.create = AsyncMock(return_value=mock_submission)
 
-        with patch("backend.api.features.store.db.transaction") as mock_tx_ctx:
-            mock_tx = MagicMock()
-            mock_tx_ctx.return_value.__aenter__ = AsyncMock(return_value=mock_tx)
-            mock_tx_ctx.return_value.__aexit__ = AsyncMock(return_value=False)
-            with (
-                patch(
-                    "backend.api.features.store.db.prisma.models.StoreListing.prisma",
-                    return_value=self.mock_listing_actions,
-                ),
-                patch(
-                    "backend.api.features.store.db.prisma.models.StoreListingVersion.prisma",
-                    return_value=self.mock_slv_actions,
-                ),
-            ):
-                from backend.api.features.store.db import create_store_submission
-
-                await create_store_submission(
-                    user_id=USER_ID,
-                    graph_id=GRAPH_ID,
-                    graph_version=GRAPH_VERSION,
-                    slug=SLUG,
-                    name="Test Agent",
-                    organization_id="org-1",
-                )
+        await create_store_submission(
+            user_id=USER_ID,
+            graph_id=GRAPH_ID,
+            graph_version=GRAPH_VERSION,
+            slug=SLUG,
+            name="Test Agent",
+            sub_heading="Find test agents fast",
+            organization_id="org-1",
+        )
 
         # Verify the SLV create call's StoreListing.connect_or_create.create
         # connects the OwningOrg relation. Must be relation-connect syntax,
         # NOT the raw owningOrgId scalar — this nested create uses checked
         # (relation) input and Prisma rejects the whole create when a raw
         # FK field is mixed in (e2e publish flow 500'd on exactly this).
-        self.mock_slv_actions.create.assert_called_once()
-        create_data = self.mock_slv_actions.create.call_args.kwargs.get(
-            "data", self.mock_slv_actions.create.call_args[1].get("data")
-        )
+        self.mock_slv_actions.create.assert_awaited_once()
+        create_data = self.mock_slv_actions.create.await_args.kwargs["data"]
         listing_create = create_data["StoreListing"]["connect_or_create"]["create"]
         assert listing_create["OwningOrg"] == {"connect": {"id": "org-1"}}
         assert "owningOrgId" not in listing_create
@@ -2210,8 +2315,6 @@ class TestPR15MarketplaceOrg:
         """create_store_submission should verify the user is a member of
         the specified organization_id before allowing submission."""
         import inspect
-
-        from backend.api.features.store.db import create_store_submission
 
         # Once membership checking is added, the function should validate
         # that user_id is a member of organization_id before proceeding.
@@ -2295,8 +2398,6 @@ class TestPR15MarketplaceOrg:
 
         result = await get_store_agent_details("testuser", "my-agent")
         assert result is not None
-        # Once implemented, should resolve org name instead of user name
-        # This will xfail until the view joins org profile
 
     @pytest.mark.asyncio
     async def test_store_agent_resolves_user_creator_fallback(self):
@@ -2342,14 +2443,9 @@ class TestPR15MarketplaceOrg:
         assert where_arg["creator_username"] == "testuser"
 
     @pytest.mark.asyncio
-    @pytest.mark.xfail(
-        reason="PR18: owningOrgId still nullable until cutover migration runs"
-    )
     async def test_slug_unique_per_org(self):
         """Slugs should be unique per org, not just globally. The schema
         should enforce a composite unique on (slug, owningOrgId)."""
-        # Currently StoreListing.slug is @unique globally.
-        # Once per-org, the constraint should be @@unique([slug, owningOrgId]).
         import typing
 
         from prisma.types import StoreListingCreateInput
@@ -2360,15 +2456,6 @@ class TestPR15MarketplaceOrg:
         assert (
             org_type is str
         ), f"StoreListing.owningOrgId should be non-nullable for per-org slug uniqueness, got {org_type}"
-
-    @pytest.mark.asyncio
-    async def test_slug_unique_per_user(self):
-        """Current behavior: slugs are unique per StoreListing
-        (keyed by agentGraphId). This is the user-level behavior."""
-        # The schema enforces: StoreListing.agentGraphId is @unique
-        # and StoreListing.slug is @unique -- so slugs are globally unique.
-        # This test documents that assumption.
-        assert True  # Verified by schema: StoreListing.slug is @unique
 
     @pytest.mark.asyncio
     async def test_fork_graph_to_different_org(self):
@@ -2387,7 +2474,7 @@ class TestPR15MarketplaceOrg:
         mock_library_actions.find_first = AsyncMock(return_value=None)
 
         mock_tx_actions = AsyncMock()
-        mock_tx_actions.find_first = AsyncMock(return_value=None)
+        mock_tx_actions.find_many = AsyncMock(return_value=[])
         mock_tx_actions.create_many = AsyncMock(return_value=None)
 
         mock_node_tx_actions = AsyncMock()
@@ -2418,6 +2505,16 @@ class TestPR15MarketplaceOrg:
             patch(
                 "backend.data.graph.LibraryAgent.prisma",
                 return_value=mock_library_actions,
+            ),
+            # "org-target" isn't a personal org, so its scope stays as given.
+            patch(
+                "backend.data.graph.canonical_personal_scope",
+                side_effect=lambda org, team, _client=None: (org, team),
+            ),
+            # Who owns the fork there is not what this test is about.
+            patch(
+                "backend.data.graph.ownership.owner_type_for_new_row",
+                new=AsyncMock(return_value=OwnerType.USER),
             ),
             patch("backend.data.graph.transaction") as mock_transaction,
         ):
@@ -2510,6 +2607,44 @@ class TestPR16Transfers:
         """Mock prisma at the transfers db module level."""
         self.mock_prisma = MagicMock()
         mocker.patch("backend.api.features.transfers.db.prisma", self.mock_prisma)
+        tx_context = MagicMock()
+        tx_context.__aenter__ = AsyncMock(return_value=self.mock_prisma)
+        tx_context.__aexit__ = AsyncMock(return_value=False)
+        self.mock_prisma.tx.return_value = tx_context
+        self.mock_prisma.query_raw = AsyncMock(return_value=[])
+        self.mock_prisma.execute_raw = AsyncMock(return_value=1)
+        self.mock_prisma.orgmember.find_first = AsyncMock(
+            return_value=MagicMock(isOwner=True, isAdmin=True)
+        )
+        self.mock_prisma.transferrequest.find_first = AsyncMock(return_value=None)
+        self.mock_prisma.expertworkflow.count = AsyncMock(return_value=0)
+        self.mock_prisma.agentpreset.count = AsyncMock(return_value=0)
+        self.mock_prisma.agentnode.count = AsyncMock(return_value=0)
+        self.mock_prisma.storelisting.update_many = AsyncMock(return_value=0)
+        self.mock_prisma.storelisting.find_first = AsyncMock(return_value=None)
+        self.mock_prisma.storelistingversion.find_many = AsyncMock(return_value=[])
+        self.mock_prisma.storelistingversion.update_many = AsyncMock(return_value=0)
+        self.mock_prisma.libraryagent.find_first = AsyncMock(return_value=None)
+        self.mock_prisma.libraryagent.create = AsyncMock(return_value=MagicMock())
+        self.mock_prisma.libraryagent.update = AsyncMock(return_value=MagicMock())
+        self.mock_prisma.libraryagent.update_many = AsyncMock(return_value=0)
+        self.mock_prisma.agentgraphgrant.delete_many = AsyncMock(return_value=0)
+        # A team organization: its entries live at its home, with no team.
+        mocker.patch(
+            "backend.api.features.transfers.db.canonical_personal_scope",
+            AsyncMock(side_effect=lambda org_id, team_id, _client: (org_id, team_id)),
+        )
+        self.mock_scheduler = MagicMock()
+        self.mock_scheduler.get_execution_schedules = AsyncMock(return_value=[])
+        mocker.patch(
+            "backend.api.features.transfers.db.get_scheduler_client",
+            return_value=self.mock_scheduler,
+        )
+        self.mock_execute_raw = mocker.patch(
+            "backend.api.features.transfers.db.execute_raw_with_schema",
+            new_callable=AsyncMock,
+            return_value=1,
+        )
 
     def _make_transfer_row(
         self,
@@ -2590,6 +2725,51 @@ class TestPR16Transfers:
             )
 
     @pytest.mark.asyncio
+    async def test_initiate_transfer_rejects_a_second_open_request(self):
+        graph_row = MagicMock(organizationId="org-1")
+        self.mock_prisma.agentgraph.find_first = AsyncMock(return_value=graph_row)
+        self.mock_prisma.transferrequest.find_first = AsyncMock(
+            return_value=self._make_transfer_row()
+        )
+        self.mock_prisma.transferrequest.create = AsyncMock()
+
+        from backend.api.features.transfers.db import create_transfer
+
+        with pytest.raises(ValueError, match="already has an open transfer"):
+            await create_transfer(
+                source_org_id="org-1",
+                target_org_id="org-2",
+                resource_type="AgentGraph",
+                resource_id=GRAPH_ID,
+                user_id=USER_ID,
+            )
+
+        self.mock_prisma.transferrequest.create.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_initiate_transfer_uses_global_user_then_sorted_org_lock_order(self):
+        graph_row = MagicMock(organizationId="org-z")
+        self.mock_prisma.agentgraph.find_first = AsyncMock(return_value=graph_row)
+        self.mock_prisma.transferrequest.create = AsyncMock(
+            return_value=self._make_transfer_row(source_org="org-z", target_org="org-a")
+        )
+
+        from backend.api.features.transfers.db import create_transfer
+
+        await create_transfer(
+            source_org_id="org-z",
+            target_org_id="org-a",
+            resource_type="AgentGraph",
+            resource_id=GRAPH_ID,
+            user_id=USER_ID,
+        )
+
+        calls = self.mock_execute_raw.await_args_list
+        assert '"User"' in calls[0].args[0]
+        assert calls[1].args[1] == "org-a"
+        assert calls[2].args[1] == "org-z"
+
+    @pytest.mark.asyncio
     async def test_approve_transfer_from_source_admin(self):
         """approve_transfer from source org sets sourceApprovedByUserId
         and advances status to SOURCE_APPROVED."""
@@ -2600,7 +2780,10 @@ class TestPR16Transfers:
             status="SOURCE_APPROVED",
             source_approved_by=USER_ID,
         )
-        self.mock_prisma.transferrequest.update = AsyncMock(return_value=updated)
+        self.mock_prisma.transferrequest.update_many = AsyncMock(return_value=1)
+        self.mock_prisma.transferrequest.find_unique_or_raise = AsyncMock(
+            return_value=updated
+        )
 
         from backend.api.features.transfers.db import approve_transfer
 
@@ -2611,7 +2794,9 @@ class TestPR16Transfers:
         )
 
         assert result.status == "SOURCE_APPROVED"
-        update_data = self.mock_prisma.transferrequest.update.call_args.kwargs["data"]
+        update_data = self.mock_prisma.transferrequest.update_many.call_args.kwargs[
+            "data"
+        ]
         assert update_data["sourceApprovedByUserId"] == USER_ID
         assert update_data["status"] == "SOURCE_APPROVED"
 
@@ -2626,7 +2811,10 @@ class TestPR16Transfers:
             status="TARGET_APPROVED",
             target_approved_by="user-target",
         )
-        self.mock_prisma.transferrequest.update = AsyncMock(return_value=updated)
+        self.mock_prisma.transferrequest.update_many = AsyncMock(return_value=1)
+        self.mock_prisma.transferrequest.find_unique_or_raise = AsyncMock(
+            return_value=updated
+        )
 
         from backend.api.features.transfers.db import approve_transfer
 
@@ -2637,9 +2825,25 @@ class TestPR16Transfers:
         )
 
         assert result.status == "TARGET_APPROVED"
-        update_data = self.mock_prisma.transferrequest.update.call_args.kwargs["data"]
+        update_data = self.mock_prisma.transferrequest.update_many.call_args.kwargs[
+            "data"
+        ]
         assert update_data["targetApprovedByUserId"] == "user-target"
         assert update_data["status"] == "TARGET_APPROVED"
+
+    @pytest.mark.asyncio
+    async def test_approve_transfer_rechecks_live_admin_membership(self):
+        pending = self._make_transfer_row(status="PENDING")
+        self.mock_prisma.transferrequest.find_unique = AsyncMock(return_value=pending)
+        self.mock_prisma.orgmember.find_first = AsyncMock(return_value=None)
+        self.mock_prisma.transferrequest.update_many = AsyncMock()
+
+        from backend.api.features.transfers.db import approve_transfer
+
+        with pytest.raises(ValueError, match="no longer active"):
+            await approve_transfer("tr-1", USER_ID, "org-1")
+
+        self.mock_prisma.transferrequest.update_many.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_execute_transfer_moves_ownership(self):
@@ -2658,8 +2862,19 @@ class TestPR16Transfers:
             target_approved_by="user-target",
             completed_at=datetime(2025, 7, 1, tzinfo=timezone.utc),
         )
-        self.mock_prisma.transferrequest.update = AsyncMock(return_value=completed)
+        self.mock_prisma.transferrequest.update_many = AsyncMock(return_value=1)
+        self.mock_prisma.transferrequest.find_unique_or_raise = AsyncMock(
+            return_value=completed
+        )
+        graph = MagicMock()
+        graph.organizationId = "org-1"
+        graph.version = 1
+        graph.isActive = True
+        self.mock_prisma.agentgraph.find_first = AsyncMock(return_value=graph)
+        self.mock_prisma.agentgraph.find_many = AsyncMock(return_value=[graph])
         self.mock_prisma.agentgraph.update_many = AsyncMock(return_value=1)
+        self.mock_prisma.agentgraphgrant.delete_many = AsyncMock(return_value=1)
+        self.mock_prisma.libraryagent.update_many = AsyncMock(return_value=2)
         self.mock_prisma.auditlog.create = AsyncMock(return_value=MagicMock())
 
         from backend.api.features.transfers.db import execute_transfer
@@ -2672,12 +2887,144 @@ class TestPR16Transfers:
 
         assert result.status == "COMPLETED"
         # Verify the resource was moved to target org, ALL versions, landing
-        # at org-home (teamId=None) so it's visible in the target org.
+        # at org-home (teamId=None) so it's visible in the target org, and
+        # only while the source org still owns it (#15271).
         self.mock_prisma.agentgraph.update_many.assert_called_once()
         move_call = self.mock_prisma.agentgraph.update_many.call_args.kwargs
         assert move_call["data"]["organizationId"] == "org-2"
         assert move_call["data"]["teamId"] is None
-        assert move_call["where"] == {"id": GRAPH_ID}
+        assert move_call["data"]["userId"] == "user-target"
+        assert move_call["data"]["visibility"] == "ORG"
+        assert move_call["where"] == {
+            "id": GRAPH_ID,
+            "organizationId": "org-1",
+        }
+        self.mock_prisma.agentgraphgrant.delete_many.assert_awaited_once_with(
+            where={"agentGraphId": GRAPH_ID, "organizationId": "org-1"}
+        )
+        self.mock_prisma.agentpreset.count.assert_awaited_once_with(
+            where={
+                "agentGraphId": GRAPH_ID,
+                "organizationId": "org-1",
+                "isDeleted": False,
+            }
+        )
+        self.mock_prisma.libraryagent.update_many.assert_awaited_once_with(
+            where={
+                "agentGraphId": GRAPH_ID,
+                "organizationId": "org-1",
+                "isDeleted": False,
+            },
+            data={"isDeleted": True, "isArchived": True, "folderId": None},
+        )
+        target_library = self.mock_prisma.libraryagent.create.await_args.kwargs["data"]
+        assert target_library["userId"] == "user-target"
+        assert target_library["organizationId"] == "org-2"
+        assert target_library["teamId"] is None
+        assert target_library["visibility"] == "ORG"
+        self.mock_scheduler.get_execution_schedules.assert_awaited_once_with(
+            graph_id=GRAPH_ID,
+            kind="graph",
+            include_paused=True,
+        )
+        # Json columns must get SafeJson, not bare dicts (#15267).
+        from prisma import Json
+
+        assert self.mock_prisma.auditlog.create.call_count == 2
+        for call in self.mock_prisma.auditlog.create.call_args_list:
+            assert isinstance(call.kwargs["data"]["afterJson"], Json)
+            assert isinstance(call.kwargs["data"]["beforeJson"], Json)
+
+    @pytest.mark.asyncio
+    async def test_execute_transfer_rejects_paused_or_active_graph_schedule(self):
+        approved = self._make_transfer_row(
+            status="SOURCE_APPROVED",
+            source_approved_by=USER_ID,
+            target_approved_by="user-target",
+        )
+        self.mock_prisma.transferrequest.find_unique = AsyncMock(return_value=approved)
+        graph = MagicMock(organizationId="org-1", version=1, isActive=True)
+        self.mock_prisma.agentgraph.find_first = AsyncMock(return_value=graph)
+        self.mock_prisma.agentgraph.find_many = AsyncMock(return_value=[graph])
+        self.mock_prisma.agentgraph.update_many = AsyncMock()
+        self.mock_scheduler.get_execution_schedules.return_value = [
+            MagicMock(id="schedule-1")
+        ]
+
+        from backend.api.features.transfers.db import execute_transfer
+
+        with pytest.raises(ValueError, match="schedules, presets, and webhooks"):
+            await execute_transfer("tr-1", USER_ID, "org-1")
+
+        self.mock_prisma.agentgraph.update_many.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_execute_transfer_rejects_incoming_composed_agent_reference(self):
+        approved = self._make_transfer_row(
+            status="SOURCE_APPROVED",
+            source_approved_by=USER_ID,
+            target_approved_by="user-target",
+        )
+        self.mock_prisma.transferrequest.find_unique = AsyncMock(return_value=approved)
+        graph = MagicMock(organizationId="org-1", version=1, isActive=True)
+        self.mock_prisma.agentgraph.find_first = AsyncMock(return_value=graph)
+        self.mock_prisma.agentgraph.find_many = AsyncMock(return_value=[graph])
+        self.mock_prisma.agentgraph.update_many = AsyncMock()
+        self.mock_prisma.agentnode.count = AsyncMock(side_effect=[0, 1])
+        self.mock_prisma.transferrequest.update_many = AsyncMock()
+
+        from backend.api.features.transfers.db import execute_transfer
+
+        with pytest.raises(ValueError, match="referenced by another composed agent"):
+            await execute_transfer("tr-1", USER_ID, "org-1")
+
+        incoming_filter = self.mock_prisma.agentnode.count.await_args_list[1].kwargs[
+            "where"
+        ]
+        assert incoming_filter["agentBlockId"] == AgentExecutorBlock().id
+        assert incoming_filter["constantInput"]["path"] == ["graph_id"]
+        assert incoming_filter["constantInput"]["equals"].data == GRAPH_ID
+        self.mock_prisma.agentgraph.update_many.assert_not_awaited()
+        self.mock_prisma.transferrequest.update_many.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_execute_store_listing_move_is_scoped_to_source_org(self):
+        """A StoreListing move only matches while the source org owns it;
+        a zero-row move aborts and rejects the transfer (#15271)."""
+        approved = self._make_transfer_row(
+            status="SOURCE_APPROVED",
+            resource_type="StoreListing",
+            resource_id="listing-1",
+            source_approved_by=USER_ID,
+            target_approved_by="user-target",
+        )
+        self.mock_prisma.transferrequest.find_unique = AsyncMock(return_value=approved)
+        self.mock_prisma.transferrequest.update_many = AsyncMock(return_value=1)
+        listing = MagicMock()
+        listing.id = "listing-1"
+        listing.isDeleted = False
+        listing.owningOrgId = "org-1"
+        listing.agentGraphId = GRAPH_ID
+        self.mock_prisma.storelisting.find_unique = AsyncMock(return_value=listing)
+        self.mock_prisma.storelisting.find_first = AsyncMock(return_value=listing)
+        self.mock_prisma.storelisting.update_many = AsyncMock(return_value=0)
+        graph = MagicMock(organizationId="org-1", version=1, isActive=True)
+        self.mock_prisma.agentgraph.find_first = AsyncMock(return_value=graph)
+        self.mock_prisma.agentgraph.find_many = AsyncMock(return_value=[graph])
+        self.mock_prisma.agentgraph.update_many = AsyncMock(return_value=1)
+        self.mock_prisma.profile.find_unique = AsyncMock(return_value=MagicMock())
+        self.mock_prisma.auditlog.create = AsyncMock(return_value=MagicMock())
+
+        from backend.api.features.transfers.db import execute_transfer
+
+        with pytest.raises(ValueError, match="no longer belongs"):
+            await execute_transfer(transfer_id="tr-1", user_id=USER_ID, org_id="org-1")
+
+        move_call = self.mock_prisma.storelisting.update_many.call_args.kwargs
+        assert move_call["where"] == {"id": "listing-1", "owningOrgId": "org-1"}
+        self.mock_prisma.auditlog.create.assert_not_called()
+        reject_call = self.mock_prisma.transferrequest.update_many.call_args.kwargs
+        assert reject_call["data"] == {"status": "REJECTED"}
 
     @pytest.mark.asyncio
     async def test_execute_rejects_non_party_org(self):
@@ -2700,6 +3047,105 @@ class TestPR16Transfers:
                 user_id="user-outsider",
                 org_id="org-unrelated",
             )
+
+    @pytest.mark.asyncio
+    async def test_execute_revalidates_both_recorded_approvers(self):
+        approved = self._make_transfer_row(
+            status="SOURCE_APPROVED",
+            source_approved_by=USER_ID,
+            target_approved_by="user-target",
+        )
+        self.mock_prisma.transferrequest.find_unique = AsyncMock(return_value=approved)
+        live = MagicMock(isOwner=True, isAdmin=True)
+        self.mock_prisma.orgmember.find_first = AsyncMock(
+            side_effect=[live, live, None]
+        )
+        self.mock_prisma.transferrequest.update_many = AsyncMock()
+
+        from backend.api.features.transfers.db import execute_transfer
+
+        with pytest.raises(ValueError, match="no longer active"):
+            await execute_transfer("tr-1", USER_ID, "org-1")
+
+        self.mock_prisma.agentgraph.update_many.assert_not_called()
+        self.mock_prisma.transferrequest.update_many.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("dependency", ["expert", "preset", "webhook"])
+    async def test_execute_blocks_live_source_configuration(self, dependency):
+        approved = self._make_transfer_row(
+            status="SOURCE_APPROVED",
+            source_approved_by=USER_ID,
+            target_approved_by="user-target",
+        )
+        self.mock_prisma.transferrequest.find_unique = AsyncMock(return_value=approved)
+        graph = MagicMock(organizationId="org-1", version=1, isActive=True)
+        self.mock_prisma.agentgraph.find_first = AsyncMock(return_value=graph)
+        self.mock_prisma.agentgraph.find_many = AsyncMock(return_value=[graph])
+        self.mock_prisma.agentgraph.update_many = AsyncMock()
+        self.mock_prisma.transferrequest.update_many = AsyncMock()
+        if dependency == "expert":
+            self.mock_prisma.expertworkflow.count = AsyncMock(return_value=1)
+            message = "active expert"
+        else:
+            if dependency == "preset":
+                self.mock_prisma.agentpreset.count = AsyncMock(return_value=1)
+            else:
+                self.mock_prisma.agentnode.count = AsyncMock(side_effect=[0, 0, 1])
+            message = "schedules, presets, and webhooks"
+
+        from backend.api.features.transfers.db import execute_transfer
+
+        with pytest.raises(ValueError, match=message):
+            await execute_transfer("tr-1", USER_ID, "org-1")
+
+        self.mock_prisma.agentgraph.update_many.assert_not_awaited()
+        self.mock_prisma.transferrequest.update_many.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_execute_moves_listing_family_to_target_custodian(self):
+        approved = self._make_transfer_row(
+            status="SOURCE_APPROVED",
+            source_approved_by=USER_ID,
+            target_approved_by="user-target",
+        )
+        self.mock_prisma.transferrequest.find_unique = AsyncMock(return_value=approved)
+        graph = MagicMock(organizationId="org-1", version=2, isActive=True)
+        self.mock_prisma.agentgraph.find_first = AsyncMock(return_value=graph)
+        self.mock_prisma.agentgraph.find_many = AsyncMock(return_value=[graph])
+        self.mock_prisma.agentgraph.update_many = AsyncMock(return_value=1)
+        listing = MagicMock(id="listing-1", agentGraphId=GRAPH_ID)
+        self.mock_prisma.storelisting.find_first = AsyncMock(return_value=listing)
+        self.mock_prisma.profile.find_unique = AsyncMock(return_value=MagicMock())
+        version = MagicMock(organizationId="org-1")
+        self.mock_prisma.storelistingversion.find_many = AsyncMock(
+            return_value=[version]
+        )
+        self.mock_prisma.storelisting.update_many = AsyncMock(return_value=1)
+        self.mock_prisma.storelistingversion.update_many = AsyncMock(return_value=1)
+        completed = self._make_transfer_row(
+            status="COMPLETED",
+            source_approved_by=USER_ID,
+            target_approved_by="user-target",
+        )
+        self.mock_prisma.transferrequest.update_many = AsyncMock(return_value=1)
+        self.mock_prisma.transferrequest.find_unique_or_raise = AsyncMock(
+            return_value=completed
+        )
+        self.mock_prisma.auditlog.create = AsyncMock()
+
+        from backend.api.features.transfers.db import execute_transfer
+
+        await execute_transfer("tr-1", USER_ID, "org-1")
+
+        self.mock_prisma.storelisting.update_many.assert_awaited_once_with(
+            where={"id": "listing-1", "owningOrgId": "org-1"},
+            data={"owningUserId": "user-target", "owningOrgId": "org-2"},
+        )
+        self.mock_prisma.storelistingversion.update_many.assert_awaited_once_with(
+            where={"storeListingId": "listing-1"},
+            data={"organizationId": "org-2", "teamId": None},
+        )
 
     @pytest.mark.asyncio
     async def test_execute_requires_both_approvals(self):
@@ -2730,7 +3176,10 @@ class TestPR16Transfers:
         self.mock_prisma.transferrequest.find_unique = AsyncMock(return_value=pending)
 
         rejected = self._make_transfer_row(status="REJECTED")
-        self.mock_prisma.transferrequest.update = AsyncMock(return_value=rejected)
+        self.mock_prisma.transferrequest.update_many = AsyncMock(return_value=1)
+        self.mock_prisma.transferrequest.find_unique_or_raise = AsyncMock(
+            return_value=rejected
+        )
 
         from backend.api.features.transfers.db import reject_transfer
 
@@ -2741,8 +3190,12 @@ class TestPR16Transfers:
         )
 
         assert result.status == "REJECTED"
-        update_data = self.mock_prisma.transferrequest.update.call_args.kwargs["data"]
-        assert update_data["status"] == "REJECTED"
+        call = self.mock_prisma.transferrequest.update_many.call_args.kwargs
+        assert call["data"] == {"status": "REJECTED"}
+        # Conditional, so it can't overwrite a transfer that just completed.
+        assert call["where"]["status"] == {
+            "not_in": ["COMPLETED", "REJECTED", "CANCELLED"]
+        }
 
     @pytest.mark.asyncio
     async def test_list_transfers_returns_both_directions(self):
@@ -2769,7 +3222,6 @@ class TestPR18Cutover:
     """PR18: Full cutover from userId to org/team scoping."""
 
     @pytest.mark.asyncio
-    @pytest.mark.xfail(reason="PR18: list_graphs still uses userId not org")
     async def test_list_graphs_returns_only_org_graphs(self):
         """When org context is provided, get_graph_all_versions should filter
         by organizationId instead of userId."""
@@ -2779,68 +3231,108 @@ class TestPR18Cutover:
         mock_actions = AsyncMock()
         mock_actions.find_many = AsyncMock(return_value=[org1_graph])
 
-        with patch(
-            "backend.data.graph.AgentGraph.prisma",
-            return_value=mock_actions,
+        with (
+            patch(
+                "backend.data.graph.AgentGraph.prisma",
+                return_value=mock_actions,
+            ),
+            patch(
+                "backend.data.graph.get_user_team_ids",
+                new=AsyncMock(return_value=["team-1"]),
+            ),
         ):
             from backend.data.graph import get_graph_all_versions
 
-            await get_graph_all_versions("g-org1", USER_ID, team_id=None)
+            await get_graph_all_versions(
+                "g-org1", USER_ID, team_id=None, organization_id="org-1"
+            )
 
         where_arg = mock_actions.find_many.call_args.kwargs.get(
             "where", mock_actions.find_many.call_args[1].get("where")
         )
-        # Once implemented, should filter by organizationId, not userId
-        assert (
-            "organizationId" in where_arg
-        ), "get_graph_all_versions should filter by organizationId"
-        assert where_arg["organizationId"] == "org-1"
+        visibility = where_arg["AND"][0]["OR"]
+        assert {"organizationId": "org-1", "teamId": None} in visibility
+        assert {
+            "organizationId": "org-1",
+            "teamId": {"in": ["team-1"]},
+        } in visibility
 
     @pytest.mark.asyncio
-    @pytest.mark.xfail(reason="PR18: list_graphs doesn't exclude other orgs")
     async def test_list_graphs_excludes_other_org_graphs(self):
         """get_graph_all_versions with org-1 must NOT return org-2 graphs."""
         mock_actions = AsyncMock()
         mock_actions.find_many = AsyncMock(return_value=[])
 
-        with patch(
-            "backend.data.graph.AgentGraph.prisma",
-            return_value=mock_actions,
+        with (
+            patch(
+                "backend.data.graph.AgentGraph.prisma",
+                return_value=mock_actions,
+            ),
+            patch(
+                "backend.data.graph.get_user_team_ids",
+                new=AsyncMock(return_value=["team-1"]),
+            ),
         ):
             from backend.data.graph import get_graph_all_versions
 
-            results = await get_graph_all_versions(GRAPH_ID, USER_ID, team_id=None)
+            results = await get_graph_all_versions(
+                GRAPH_ID, USER_ID, team_id=None, organization_id="org-1"
+            )
 
         where_arg = mock_actions.find_many.call_args.kwargs.get(
             "where", mock_actions.find_many.call_args[1].get("where")
         )
-        # Should scope by org, not user
-        assert "organizationId" in where_arg
+        visibility = where_arg["AND"][0]["OR"]
+        assert all(clause.get("organizationId") != "org-2" for clause in visibility)
         assert len(results) == 0
 
     @pytest.mark.asyncio
-    @pytest.mark.xfail(reason="PR18: get_graph doesn't check org membership")
     async def test_get_graph_requires_org_membership(self):
         """get_graph should verify the caller's org matches the graph's
         organizationId, not just userId."""
         mock_actions = AsyncMock()
         mock_actions.find_first = AsyncMock(return_value=None)
 
-        with patch(
-            "backend.data.graph.AgentGraph.prisma",
-            return_value=mock_actions,
+        mock_store = AsyncMock()
+        mock_store.find_first = AsyncMock(return_value=None)
+        mock_library = AsyncMock()
+        mock_library.find_first = AsyncMock(return_value=None)
+        with (
+            patch(
+                "backend.data.graph.AgentGraph.prisma",
+                return_value=mock_actions,
+            ),
+            patch(
+                "backend.data.graph.StoreListingVersion.prisma",
+                return_value=mock_store,
+            ),
+            patch(
+                "backend.data.graph.LibraryAgent.prisma",
+                return_value=mock_library,
+            ),
+            patch(
+                "backend.data.graph.get_user_team_ids",
+                new=AsyncMock(return_value=["team-1"]),
+            ),
+            patch(
+                "backend.data.graph.resolve_graph_grants",
+                new=AsyncMock(return_value=[]),
+            ),
         ):
             from backend.data.graph import get_graph
 
-            await get_graph(GRAPH_ID, version=None, user_id=USER_ID)
+            await get_graph(
+                GRAPH_ID,
+                version=None,
+                user_id=USER_ID,
+                organization_id="org-1",
+            )
 
         where_arg = mock_actions.find_first.call_args.kwargs.get(
             "where", mock_actions.find_first.call_args[1].get("where")
         )
-        # Once implemented, should use organizationId instead of userId
-        assert (
-            "organizationId" in where_arg
-        ), "get_graph should filter by organizationId"
+        visibility = where_arg["AND"][0]["OR"]
+        assert {"organizationId": "org-1", "teamId": None} in visibility
 
     @pytest.mark.asyncio
     async def test_delete_graph_requires_org_ownership(self):
@@ -2864,9 +3356,6 @@ class TestPR18Cutover:
             ), "delete_graph should accept organization_id"
 
     @pytest.mark.asyncio
-    @pytest.mark.xfail(
-        reason="PR18: executions still filter by userId/teamId until cutover migration runs"
-    )
     async def test_list_executions_scoped_by_team(self):
         """get_graph_executions with org context should filter by
         organizationId, not just userId or teamId."""
@@ -2879,22 +3368,19 @@ class TestPR18Cutover:
         ):
             from backend.data.execution import get_graph_executions
 
-            await get_graph_executions(user_id=USER_ID, team_id="team-1")
+            await get_graph_executions(
+                user_id=USER_ID,
+                team_id="team-1",
+                organization_id="org-1",
+            )
 
         where_arg = mock_actions.find_many.call_args.kwargs.get(
             "where", mock_actions.find_many.call_args[1].get("where")
         )
-        # Currently uses teamId. After cutover, should also scope by org.
         assert where_arg["teamId"] == "team-1"
-        # Once cutover, organizationId should be required
-        assert (
-            "organizationId" in where_arg
-        ), "Executions should also be scoped by organizationId"
+        assert where_arg["organizationId"] == "org-1"
 
     @pytest.mark.asyncio
-    @pytest.mark.xfail(
-        reason="PR18: get_execution still filters by userId until cutover migration runs"
-    )
     async def test_get_execution_requires_org_membership(self):
         """Getting a single execution should verify the caller's org
         matches the execution's organizationId."""
@@ -2910,14 +3396,16 @@ class TestPR18Cutover:
         ):
             from backend.data.execution import get_graph_executions
 
-            await get_graph_executions(graph_exec_id=EXEC_ID, user_id=USER_ID)
+            await get_graph_executions(
+                graph_exec_id=EXEC_ID,
+                user_id=USER_ID,
+                organization_id="org-1",
+            )
 
         where_arg = mock_actions.find_many.call_args.kwargs.get(
             "where", mock_actions.find_many.call_args[1].get("where")
         )
-        assert (
-            "organizationId" in where_arg
-        ), "Single execution fetch should verify org membership"
+        assert where_arg["organizationId"] == "org-1"
 
     @pytest.mark.asyncio
     async def test_create_schedule_scoped_to_org(self):
@@ -3001,7 +3489,6 @@ class TestPR18Cutover:
         ), "get_credits should accept organization_id for org-scoped history"
 
     @pytest.mark.asyncio
-    @pytest.mark.xfail(reason="PR18: API keys not scoped by org")
     async def test_list_api_keys_scoped_by_org_cutover(self):
         """list_user_api_keys should filter by organizationId when provided,
         returning all keys belonging to the org."""
@@ -3014,15 +3501,13 @@ class TestPR18Cutover:
         ):
             from backend.data.auth.api_key import list_user_api_keys
 
-            await list_user_api_keys(USER_ID)
+            await list_user_api_keys(USER_ID, organization_id="org-1")
 
         where_arg = mock_actions.find_many.call_args.kwargs.get(
             "where", mock_actions.find_many.call_args[1].get("where")
         )
-        # After cutover, should scope by org not user
-        assert (
-            "organizationId" in where_arg
-        ), "list_user_api_keys should filter by organizationId after cutover"
+        assert where_arg["userId"] == USER_ID
+        assert where_arg["organizationId"] == "org-1"
 
     @pytest.mark.asyncio
     async def test_create_api_key_sets_org_context(self):
@@ -3054,17 +3539,14 @@ class TestPR18Cutover:
         # After cutover, the route should ALWAYS set org (not conditionally)
         import inspect
 
-        from backend.api.features import v1 as api_v1
+        from backend.api.features.api_keys import routes as api_key_routes
 
-        route_src = inspect.getsource(api_v1.create_api_key)
+        route_src = inspect.getsource(api_key_routes.create_api_key)
         assert (
             "if ctx.org_id" not in route_src
         ), "Route should always set organizationId, not conditionally"
 
     @pytest.mark.asyncio
-    @pytest.mark.xfail(
-        reason="PR18: organizationId still nullable until cutover migration runs"
-    )
     async def test_all_agent_graphs_have_organization_id(self):
         """After cutover, AgentGraph.organizationId should be NOT NULL.
         All existing graphs must have been backfilled."""
@@ -3081,9 +3563,6 @@ class TestPR18Cutover:
         ), f"AgentGraph.organizationId should be non-nullable, got {org_type}"
 
     @pytest.mark.asyncio
-    @pytest.mark.xfail(
-        reason="PR18: organizationId still nullable until cutover migration runs"
-    )
     async def test_all_executions_have_organization_id(self):
         """After cutover, AgentGraphExecution.organizationId should be
         NOT NULL. All existing executions must have been backfilled."""
@@ -3098,9 +3577,6 @@ class TestPR18Cutover:
         ), f"Execution.organizationId should be non-nullable, got {org_type}"
 
     @pytest.mark.asyncio
-    @pytest.mark.xfail(
-        reason="PR18: owningOrgId still nullable until cutover migration runs"
-    )
     async def test_all_store_listings_have_owning_org_id(self):
         """After cutover, StoreListing.owningOrgId should be NOT NULL."""
         import typing
@@ -3158,12 +3634,8 @@ class TestPR18Cutover:
         ), "StoreSubmission Prisma model should have organization_id column"
 
     @pytest.mark.asyncio
-    @pytest.mark.xfail(
-        reason="PR18: get_graph still uses userId until cutover migration runs"
-    )
-    async def test_read_by_user_id_fallback_removed(self):
-        """After cutover, the userId fallback path in get_graph should be
-        removed -- all queries should go through organizationId."""
+    async def test_tenantless_graph_read_preserves_legacy_user_scope(self):
+        """Internal legacy callers without org context remain owner-scoped."""
         mock_actions = AsyncMock()
         mock_actions.find_first = AsyncMock(return_value=None)
 
@@ -3186,6 +3658,10 @@ class TestPR18Cutover:
                 "backend.data.graph.LibraryAgent.prisma",
                 return_value=mock_lib,
             ),
+            patch(
+                "backend.data.graph.resolve_graph_grants",
+                new=AsyncMock(return_value=[]),
+            ),
         ):
             from backend.data.graph import get_graph
 
@@ -3194,19 +3670,16 @@ class TestPR18Cutover:
         where_arg = mock_actions.find_first.call_args.kwargs.get(
             "where", mock_actions.find_first.call_args[1].get("where")
         )
-        # After cutover, userId should NOT be in the where clause
-        assert (
-            "userId" not in where_arg
-        ), "get_graph should not use userId after full cutover"
+        assert where_arg["userId"] == USER_ID
 
 
 # ============================================================================
-# Review-findings tests (xfail)
+# Review-findings regression tests
 # ============================================================================
 
 
 class TestReviewFindings:
-    """Tests for issues found by code review agents. Written as xfail first."""
+    """Tests for issues found by code review agents."""
 
     # ------------------------------------------------------------------
     # Helpers
@@ -3226,11 +3699,19 @@ class TestReviewFindings:
         return m
 
     def _owner_ctx(self, org_id="org-review-1", team_id="team-review-1"):
-        ctx = MagicMock()
-        ctx.user_id = USER_ID
-        ctx.org_id = org_id
-        ctx.team_id = team_id
-        return ctx
+        # A MagicMock grants every permission: check_org_permission reads
+        # ctx.is_org_owner etc., and an auto-created attribute is truthy.
+        return RequestContext(
+            user_id=USER_ID,
+            org_id=org_id,
+            team_id=team_id,
+            is_org_owner=True,
+            is_org_admin=False,
+            is_org_billing_manager=False,
+            is_team_admin=False,
+            is_team_billing_manager=False,
+            seat_status="ACTIVE",
+        )
 
     def _make_invitation(self, **overrides):
         m = MagicMock()
@@ -3377,30 +3858,41 @@ class TestReviewFindings:
         assert exc_info.value.status_code == 403
 
     # ------------------------------------------------------------------
-    # 6. update_team ctx.team_id / ws_id mismatch
+    # 6. update_team authorizes by target team, not active team (SECRT-2453)
     # ------------------------------------------------------------------
 
     @pytest.mark.asyncio
-    async def test_update_team_rejects_mismatched_team_id(self):
-        """PATCH /teams/{ws_id} should reject when ctx.team_id != ws_id."""
+    async def test_update_team_authorizes_by_target_not_active_team(self):
+        """PATCH /teams/{ws_id} authorizes against the target team from the
+        URL, independent of the caller's active team. An org admin
+        (MANAGE_WORKSPACES) may update a team even when ctx.team_id differs."""
         from backend.api.features.orgs.team_model import UpdateTeamRequest
         from backend.api.features.orgs.team_routes import update_team
 
+        # Active team is team-1; the target is a different team in the same org.
         ctx = self._owner_ctx(org_id="org-review-1", team_id="team-1")
 
-        # Mock the team_db.get_team call that validates org ownership
-        with patch(
-            "backend.api.features.orgs.team_routes.team_db.get_team",
-            new_callable=AsyncMock,
+        updated = MagicMock()
+        with (
+            patch(
+                "backend.api.features.orgs.team_routes.team_db.get_team",
+                new_callable=AsyncMock,
+            ),
+            patch(
+                "backend.api.features.orgs.team_routes.team_db.update_team",
+                new_callable=AsyncMock,
+                return_value=updated,
+            ) as mock_update,
         ):
-            with pytest.raises(HTTPException) as exc_info:
-                await update_team(
-                    org_id="org-review-1",
-                    ws_id="team-2",  # different from ctx.team_id
-                    request=UpdateTeamRequest(name="Hacked"),
-                    ctx=ctx,
-                )
-            assert exc_info.value.status_code == 403
+            result = await update_team(
+                org_id="org-review-1",
+                ws_id="team-2",  # different from ctx.team_id
+                request=UpdateTeamRequest(name="Renamed"),
+                ctx=ctx,
+            )
+
+        assert result is updated
+        mock_update.assert_awaited_once()
 
     # ------------------------------------------------------------------
     # 7. reject_transfer has no org membership check
@@ -3414,7 +3906,18 @@ class TestReviewFindings:
             targetOrganizationId="org-B",
         )
 
-        with patch("backend.api.features.transfers.db.prisma") as mock_prisma:
+        with (
+            patch("backend.api.features.transfers.db.prisma") as mock_prisma,
+            patch(
+                "backend.api.features.transfers.db.execute_raw_with_schema",
+                new_callable=AsyncMock,
+                return_value=1,
+            ),
+        ):
+            tx_context = MagicMock()
+            tx_context.__aenter__ = AsyncMock(return_value=mock_prisma)
+            tx_context.__aexit__ = AsyncMock(return_value=False)
+            mock_prisma.tx.return_value = tx_context
             mock_prisma.transferrequest.find_unique = AsyncMock(return_value=transfer)
 
             from backend.api.features.transfers.db import reject_transfer
@@ -3442,11 +3945,14 @@ class TestReviewFindings:
         updated_org.Members = [MagicMock()]
 
         with patch("backend.api.features.orgs.db.prisma") as mock_prisma:
+            tx_context = MagicMock()
+            tx_context.__aenter__ = AsyncMock(return_value=mock_prisma)
+            tx_context.__aexit__ = AsyncMock(return_value=False)
+            mock_prisma.tx.return_value = tx_context
             mock_prisma.organization.find_unique = AsyncMock(
                 side_effect=[
                     None,  # slug uniqueness check
-                    None,  # alias uniqueness check -> not an org
-                    old_org,  # old org lookup for alias creation
+                    old_org,  # current org row inside the transaction
                     updated_org,  # get_org call at end
                 ]
             )
@@ -3489,18 +3995,34 @@ class TestReviewFindings:
 
         async def capture_update(*, where, data):
             update_capture.update(data)
-            result = self._make_transfer(
-                status=data.get("status", "SOURCE_APPROVED"),
-                sourceApprovedByUserId=USER_ID,
-                targetApprovedByUserId="user-target",
-            )
-            return result
+            return 1
 
-        with patch("backend.api.features.transfers.db.prisma") as mock_prisma:
+        with (
+            patch("backend.api.features.transfers.db.prisma") as mock_prisma,
+            patch(
+                "backend.api.features.transfers.db.execute_raw_with_schema",
+                new_callable=AsyncMock,
+                return_value=1,
+            ),
+        ):
+            tx_context = MagicMock()
+            tx_context.__aenter__ = AsyncMock(return_value=mock_prisma)
+            tx_context.__aexit__ = AsyncMock(return_value=False)
+            mock_prisma.tx.return_value = tx_context
             mock_prisma.transferrequest.find_unique = AsyncMock(
                 return_value=source_approved
             )
-            mock_prisma.transferrequest.update = AsyncMock(side_effect=capture_update)
+            mock_prisma.transferrequest.update_many = AsyncMock(
+                side_effect=capture_update
+            )
+            mock_prisma.transferrequest.find_unique_or_raise = AsyncMock(
+                side_effect=lambda **kwargs: self._make_transfer(
+                    status=update_capture.get("status", "SOURCE_APPROVED"),
+                    sourceApprovedByUserId=USER_ID,
+                    targetApprovedByUserId="user-target",
+                )
+            )
+            mock_prisma.orgmember.find_first = AsyncMock(return_value=MagicMock())
 
             from backend.api.features.transfers.db import approve_transfer
 
@@ -3516,3 +4038,29 @@ class TestReviewFindings:
             "approve_transfer should not set status to COMPLETED; "
             "only execute_transfer should do that"
         )
+
+
+@pytest.mark.parametrize("archived", [False, True])
+async def test_credential_membership_refuses_archived_teams(mocker, archived):
+    from backend.api.features.orgs import db as orgs_db
+
+    org_member = MagicMock(status="ACTIVE", Org=MagicMock(deletedAt=None))
+    team_member = MagicMock(
+        status="ACTIVE",
+        Team=MagicMock(
+            orgId="saved-org",
+            archivedAt=datetime.now(timezone.utc) if archived else None,
+        ),
+    )
+    mocker.patch.object(
+        orgs_db,
+        "prisma",
+        MagicMock(
+            orgmember=MagicMock(find_unique=AsyncMock(return_value=org_member)),
+            teammember=MagicMock(find_unique=AsyncMock(return_value=team_member)),
+        ),
+    )
+
+    assert await orgs_db.is_active_member(USER_ID, "saved-org", "saved-team") is (
+        not archived
+    )

@@ -20,6 +20,13 @@ function makeSubmission(status: SubmissionStatus) {
   };
 }
 
+function makeSubmissionWithImage(imageUrl: string) {
+  return {
+    ...makeSubmission(SubmissionStatus.APPROVED),
+    image_urls: [imageUrl],
+  };
+}
+
 describe("AgentTableRow", () => {
   const onViewSubmission = vi.fn();
   const onDeleteSubmission = vi.fn();
@@ -32,9 +39,11 @@ describe("AgentTableRow", () => {
   });
 
   test("shows edit and delete actions for pending submissions", async () => {
+    const pendingSubmission = makeSubmission(SubmissionStatus.PENDING);
+
     render(
       <AgentTableRow
-        storeAgentSubmission={makeSubmission(SubmissionStatus.PENDING)}
+        storeAgentSubmission={pendingSubmission}
         onViewSubmission={onViewSubmission}
         onDeleteSubmission={onDeleteSubmission}
         onEditSubmission={onEditSubmission}
@@ -48,7 +57,7 @@ describe("AgentTableRow", () => {
 
     fireEvent.pointerDown(screen.getByTestId("agent-table-row-actions"));
     fireEvent.click(await screen.findByText("Delete"));
-    expect(onDeleteSubmission).toHaveBeenCalledWith("listing-pending");
+    expect(onDeleteSubmission).toHaveBeenCalledWith(pendingSubmission);
     expect(onViewSubmission).not.toHaveBeenCalled();
   });
 
@@ -72,5 +81,22 @@ describe("AgentTableRow", () => {
     expect(onViewSubmission).toHaveBeenCalledWith(approvedSubmission);
     expect(screen.queryByText("Edit")).toBeNull();
     expect(screen.queryByText("Delete")).toBeNull();
+  });
+
+  test("falls back to the not-found icon when the image URL is dead", () => {
+    const submission = makeSubmissionWithImage("https://cdn.test/dead.png");
+    const { container } = render(
+      <AgentTableRow
+        storeAgentSubmission={submission}
+        onViewSubmission={onViewSubmission}
+        onDeleteSubmission={onDeleteSubmission}
+        onEditSubmission={onEditSubmission}
+      />,
+    );
+
+    fireEvent.error(screen.getByAltText(submission.name));
+
+    expect(screen.queryByAltText(submission.name)).toBeNull();
+    expect(container.querySelector("svg")).not.toBeNull();
   });
 });

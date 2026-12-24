@@ -5,9 +5,12 @@ and correct data mapping. Uses mocks for Prisma DB calls since the
 test infrastructure does not provide a live database connection.
 """
 
+import logging
+import re
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from prisma.errors import DataError, UniqueViolationError
 
 from backend.data.org_migration import (
     _release_migration_lock,
@@ -15,6 +18,7 @@ from backend.data.org_migration import (
     _resolve_unique_slug,
     _sanitize_slug,
     assign_resources_to_teams,
+    assign_store_listing_versions,
     create_orgs_for_existing_users,
     migrate_credit_transactions,
     migrate_org_balances,
@@ -94,6 +98,17 @@ class TestSanitizeSlug:
     def test_whitespace_only(self):
         assert _sanitize_slug("   ") == "user"
 
+    @pytest.mark.parametrize(
+        "raw, expected",
+        [
+            ("a" * 300, "a" * 100),
+            # The cut lands on a hyphen, which must not end the slug.
+            ("a" * 99 + "-bcd", "a" * 99),
+        ],
+    )
+    def test_caps_length_like_a_requested_slug(self, raw, expected):
+        assert _sanitize_slug(raw) == expected
+
 
 # ---------------------------------------------------------------------------
 # _resolve_unique_slug
@@ -144,6 +159,20 @@ class TestResolveUniqueSlug:
 
         result = await _resolve_unique_slug("x")
         assert result == "x-3"
+
+    @pytest.mark.asyncio
+    async def test_every_numbered_slug_taken_still_resolves(self, mock_prisma):
+        taken = {"x", *(f"x-{i}" for i in range(1, 21))}
+
+        async def alias_find(where):
+            return MagicMock() if where["aliasSlug"] in taken else None
+
+        mock_prisma.organizationalias.find_unique = AsyncMock(side_effect=alias_find)
+
+        result = await _resolve_unique_slug("x")
+
+        assert re.fullmatch(r"x-[0-9a-f]{8}", result)
+        assert mock_prisma.organizationalias.find_unique.await_count < 50
 
 
 # ---------------------------------------------------------------------------
@@ -618,19 +647,66 @@ class TestBackfillHardening:
         assert mock_prisma.organization.create.await_count == 2
 
     @pytest.mark.asyncio
-    async def test_persistent_failure_raises_loud(self, mock_prisma):
-        """If creation keeps violating and the user still owns no org, fail loud
-        rather than silently leaving the account without an organization."""
-        from prisma.errors import UniqueViolationError
-
-        mock_prisma.query_raw = AsyncMock(return_value=[_backfill_row("user-stuck")])
-        mock_prisma.orgmember.find_first = AsyncMock(return_value=None)
-        mock_prisma.organization.create = AsyncMock(
-            side_effect=UniqueViolationError({})
+    @pytest.mark.parametrize("error", [UniqueViolationError, DataError])
+    async def test_a_user_whose_org_cannot_be_created_is_logged_and_skipped(
+        self, mock_prisma, caplog, error
+    ):
+        """An account whose org cannot be created costs that account its org
+        until next time, not every later account theirs."""
+        mock_prisma.query_raw = AsyncMock(
+            return_value=[_backfill_row(f"user-{i}") for i in (1, 2, 3)]
         )
 
-        with pytest.raises(RuntimeError, match="after retries"):
+        async def create(data):
+            if data["bootstrapUserId"] == "user-2":
+                raise error({})
+            return MagicMock(id=f"org-{data['bootstrapUserId']}")
+
+        mock_prisma.organization.create = AsyncMock(side_effect=create)
+
+        with caplog.at_level(logging.ERROR, logger="backend.data.org_migration"):
+            created = await create_orgs_for_existing_users()
+
+        assert created == 2
+        assert [r.levelno for r in caplog.records if "user-2" in r.getMessage()] == [
+            logging.ERROR
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_database_that_stops_answering_ends_the_loop(self, mock_prisma):
+        mock_prisma.query_raw = AsyncMock(
+            return_value=[_backfill_row(f"user-{i}") for i in (1, 2, 3)]
+        )
+        mock_prisma.orgmember.find_first = AsyncMock(
+            side_effect=[None, ConnectionError("database gone")]
+        )
+
+        with pytest.raises(ConnectionError):
             await create_orgs_for_existing_users()
+
+        assert mock_prisma.organization.create.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_a_run_of_creation_failures_ends_the_loop_too(self, mock_prisma):
+        """A connectivity failure can surface on the creation call instead of
+        the re-check above — a run of them must end the loop the same way,
+        not get logged-and-skipped for every one of many remaining users."""
+        from backend.data.org_migration import _CONSECUTIVE_CREATE_FAILURE_LIMIT
+
+        mock_prisma.query_raw = AsyncMock(
+            return_value=[_backfill_row(f"user-{i}") for i in range(10)]
+        )
+        mock_prisma.organization.create = AsyncMock(
+            side_effect=ConnectionError("database gone")
+        )
+
+        with pytest.raises(ConnectionError):
+            await create_orgs_for_existing_users()
+
+        assert (
+            mock_prisma.organization.create.await_count
+            == _CONSECUTIVE_CREATE_FAILURE_LIMIT
+        )
 
     @pytest.mark.asyncio
     async def test_find_owned_personal_org_is_ordered_oldest_first(self, mock_prisma):
@@ -653,13 +729,16 @@ class _FakeTx:
     def __init__(self):
         self.organization = MagicMock()
         self.organization.create = AsyncMock(return_value=MagicMock(id="org-new"))
+        self.organization.update_many = AsyncMock(return_value=1)
         self.orgmember = MagicMock(create=AsyncMock())
         self.team = MagicMock()
         self.team.create = AsyncMock(return_value=MagicMock(id="ws-new"))
         self.teammember = MagicMock(create=AsyncMock())
         self.organizationprofile = MagicMock(create=AsyncMock())
         self.organizationseatassignment = MagicMock(create=AsyncMock())
-        self.orgbalance = MagicMock(create=AsyncMock())
+        self.orgbalance = MagicMock(
+            create=AsyncMock(), update_many=AsyncMock(return_value=1)
+        )
 
 
 @pytest.fixture
@@ -726,6 +805,76 @@ class TestCreatePersonalOrg:
 
         assert fake_tx.organization.create.call_args[1]["data"]["slug"] == "taken-1"
 
+    @pytest.mark.asyncio
+    async def test_a_conversion_flips_the_old_org_in_the_new_orgs_transaction(
+        self, mock_prisma, fake_tx
+    ):
+        from backend.data.org_migration import create_personal_org
+
+        await create_personal_org(
+            "user-9", "alice-personal-1", "Alice", replaces_org_id="org-old"
+        )
+
+        # Before the create: the old org holds the one-personal-per-user slot.
+        assert [c[0] for c in fake_tx.organization.method_calls] == [
+            "update_many",
+            "create",
+        ]
+        fake_tx.organization.update_many.assert_awaited_once_with(
+            where={"id": "org-old", "isPersonal": True, "deletedAt": None},
+            data={"isPersonal": False},
+        )
+        mock_prisma.organization.update.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_conversion_whose_slug_fails_writes_nothing(
+        self, mock_prisma, fake_tx, mocker
+    ):
+        from backend.data.org_migration import create_personal_org
+
+        mocker.patch(
+            "backend.data.org_migration._resolve_unique_slug",
+            new=AsyncMock(side_effect=RuntimeError("no free slug")),
+        )
+
+        with pytest.raises(RuntimeError, match="no free slug"):
+            await create_personal_org(
+                "user-9", "alice-personal-1", "Alice", replaces_org_id="org-old"
+            )
+
+        fake_tx.organization.update_many.assert_not_called()
+        mock_prisma.organization.update.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_an_org_converted_meanwhile_is_not_converted_again(
+        self, mock_prisma, fake_tx
+    ):
+        from backend.data.org_migration import create_personal_org
+
+        fake_tx.organization.update_many.return_value = 0
+
+        with pytest.raises(ValueError, match="already a team org"):
+            await create_personal_org(
+                "user-9", "alice-personal-1", "Alice", replaces_org_id="org-old"
+            )
+
+        fake_tx.organization.create.assert_not_called()
+        fake_tx.orgbalance.update_many.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_converted_org_starts_with_a_zero_balance(
+        self, mock_prisma, fake_tx
+    ):
+        from backend.data.org_migration import create_personal_org
+
+        await create_personal_org(
+            "user-9", "alice-personal-1", "Alice", replaces_org_id="org-old"
+        )
+
+        fake_tx.orgbalance.update_many.assert_awaited_once_with(
+            where={"orgId": "org-old"}, data={"balance": 0}
+        )
+
 
 # ---------------------------------------------------------------------------
 # _derive_personal_org_identity
@@ -790,7 +939,7 @@ class TestEnsurePersonalOrg:
             org_migration, "create_personal_org", new_callable=AsyncMock
         )
 
-        await org_migration.ensure_personal_org("user-new")
+        assert await org_migration.ensure_personal_org("user-new") is True
 
         create.assert_awaited_once()
         assert create.await_args.args[0] == "user-new"
@@ -807,7 +956,7 @@ class TestEnsurePersonalOrg:
             org_migration, "create_personal_org", new_callable=AsyncMock
         )
 
-        await org_migration.ensure_personal_org("user-has-org")
+        assert await org_migration.ensure_personal_org("user-has-org") is False
 
         create.assert_not_called()
 
@@ -835,7 +984,8 @@ class TestEnsurePersonalOrg:
             side_effect=UniqueViolationError({}),
         )
 
-        await org_migration.ensure_personal_org("user-racer")
+        # Only the winner reports the creation (it drives the sign-up signal).
+        assert await org_migration.ensure_personal_org("user-racer") is False
 
         # Only one create attempt — the loser did not retry into a 2nd org.
         create.assert_awaited_once()
@@ -860,7 +1010,7 @@ class TestEnsurePersonalOrg:
             side_effect=[UniqueViolationError({}), None],
         )
 
-        await org_migration.ensure_personal_org("user-dup")
+        assert await org_migration.ensure_personal_org("user-dup") is True
 
         assert create.await_count == 2
 
@@ -935,14 +1085,16 @@ class TestAssignResources:
 
         result = await assign_resources_to_teams()
 
-        # 9 tables with workspace + 3 tables org-only = 12 entries
+        # 10 tables with workspace + 2 tables org-only = 12 entries. Listing
+        # versions are a later step of their own (after listings).
         assert len(result) == 12
         assert result["AgentGraph"] == 10
         assert result["ChatSession"] == 10
+        assert result["Expert"] == 10
         assert result["UserNotificationBatch"] == 10
         assert result["BuilderSearchHistory"] == 10
         assert result["PendingHumanReview"] == 10
-        assert result["StoreListingVersion"] == 10
+        assert "StoreListingVersion" not in result
 
     @pytest.mark.asyncio
     async def test_zero_updates_still_returns(self, mock_prisma, mocker):
@@ -986,6 +1138,32 @@ class TestAssignResources:
         assert 'UPDATE "ChatSession"' not in single_sql
 
     @pytest.mark.asyncio
+    async def test_api_keys_act_in_the_default_team_they_are_moved_to(
+        self, mock_prisma, mocker
+    ):
+        """A key acts in its restriction, so it gets the team it is filed in."""
+        single = mocker.patch(
+            "backend.data.org_migration._assign_team_tenancy",
+            new_callable=AsyncMock,
+            return_value=0,
+        )
+        mocker.patch(
+            "backend.data.org_migration._assign_team_tenancy_batched",
+            new_callable=AsyncMock,
+            return_value=0,
+        )
+
+        await assign_resources_to_teams()
+
+        [api_key_sql] = [
+            call.args[0]
+            for call in single.await_args_list
+            if 'UPDATE "APIKey"' in call.args[0]
+        ]
+        assert '"teamId" = w."id"' in api_key_sql
+        assert '"teamIdRestriction" = w."id"' in api_key_sql
+
+    @pytest.mark.asyncio
     async def test_renews_after_each_assignment_statement(self, mock_prisma):
         mock_prisma.execute_raw = AsyncMock(return_value=0)
         renew_lock = AsyncMock()
@@ -995,6 +1173,47 @@ class TestAssignResources:
         assert len(result) == 12
         assert mock_prisma.execute_raw.await_count == 12
         assert renew_lock.await_count == 12
+
+    @pytest.mark.asyncio
+    async def test_expert_backfill_uses_owner_and_skips_templates(
+        self, mock_prisma, mocker
+    ):
+        single = mocker.patch(
+            "backend.data.org_migration._assign_team_tenancy",
+            new_callable=AsyncMock,
+            return_value=0,
+        )
+        mocker.patch(
+            "backend.data.org_migration._assign_team_tenancy_batched",
+            new_callable=AsyncMock,
+            return_value=0,
+        )
+
+        await assign_resources_to_teams()
+
+        expert_sql = next(
+            call.args[0]
+            for call in single.await_args_list
+            if 'UPDATE "Expert"' in call.args[0]
+        )
+        assert 't."ownerUserId" = om."userId"' in expert_sql
+        assert 't."isTemplate" = false' in expert_sql
+
+    @pytest.mark.asyncio
+    async def test_listing_version_backfill_uses_graph_scope(self, mock_prisma):
+        mock_prisma.execute_raw = AsyncMock(return_value=0)
+
+        await assign_store_listing_versions()
+
+        version_sql = next(
+            call.args[0]
+            for call in mock_prisma.execute_raw.await_args_list
+            if 'UPDATE "StoreListingVersion"' in call.args[0]
+        )
+        assert '"organizationId" = o."id"' in version_sql
+        assert '"teamId" = graph."teamId"' in version_sql
+        assert 'o."id" = graph."organizationId"' in version_sql
+        assert 'listing."owningOrgId" = graph."organizationId"' in version_sql
 
 
 class TestBatchedTenancy:
@@ -1080,6 +1299,35 @@ class TestMigrateStoreListings:
         result = await migrate_store_listings()
         assert result == 3
 
+    @pytest.mark.asyncio
+    async def test_names_why_listings_are_left_without_an_org(
+        self, mock_prisma, caplog
+    ):
+        mock_prisma.query_raw = AsyncMock(
+            return_value=[{"total": 3, "noPersonalOrg": 1, "sample": ["l1", "l2"]}]
+        )
+
+        with caplog.at_level(logging.WARNING, logger="backend.data.org_migration"):
+            await migrate_store_listings()
+
+        assert (
+            "3 store listings still have no org: 1 whose owner has no personal org, "
+            "2 whose workflow is not in the owner's personal org. First ids: l1, l2"
+        ) in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_says_nothing_when_every_listing_has_an_org(
+        self, mock_prisma, caplog
+    ):
+        mock_prisma.query_raw = AsyncMock(
+            return_value=[{"total": 0, "noPersonalOrg": 0, "sample": None}]
+        )
+
+        with caplog.at_level(logging.WARNING, logger="backend.data.org_migration"):
+            await migrate_store_listings()
+
+        assert "still have no org" not in caplog.text
+
 
 # ---------------------------------------------------------------------------
 # run_migration (orchestrator)
@@ -1128,6 +1376,10 @@ class TestRunMigration:
             new_callable=lambda: lambda: _track(calls, "store_listings", 0),
         )
         mocker.patch(
+            "backend.data.org_migration.assign_store_listing_versions",
+            new_callable=lambda: lambda **_kw: _track(calls, "listing_versions", 0),
+        )
+        mocker.patch(
             "backend.data.org_migration.create_store_listing_aliases",
             new_callable=lambda: lambda: _track(calls, "aliases", 0),
         )
@@ -1141,13 +1393,16 @@ class TestRunMigration:
         redis.set.assert_awaited_once_with(
             "org-migration-bootstrap-lock", "lock-token", nx=True, ex=300
         )
-        assert redis.execute_command.await_count == 9
+        assert redis.execute_command.await_count == 10
+        # A listing needs its workflow in its org first, and a listing version
+        # needs its listing there.
         assert calls == [
             "create_orgs",
             "balances",
             "credits",
             "assign_resources",
             "store_listings",
+            "listing_versions",
             "aliases",
             "credentials",
         ]
@@ -1292,6 +1547,7 @@ class TestSoftDeletedOrgsExcludedFromMigrationSQL:
     @pytest.mark.asyncio
     async def test_tenancy_assignment_sql_excludes_soft_deleted_orgs(self, mock_prisma):
         await assign_resources_to_teams()
+        await assign_store_listing_versions()
 
         for call in mock_prisma.execute_raw.call_args_list:
             sql = call[0][0]

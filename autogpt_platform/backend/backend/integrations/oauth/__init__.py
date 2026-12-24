@@ -5,28 +5,34 @@ from pydantic import BaseModel
 from backend.integrations.oauth.todoist import TodoistOAuthHandler
 from backend.integrations.providers import provider_key
 
+from .codex import CodexDeviceAuthHandler
 from .device_base import BaseDeviceAuthHandler
 from .discord import DiscordOAuthHandler
 from .github import GitHubOAuthHandler
 from .google import GoogleOAuthHandler
+from .hubspot import HubSpotOAuthHandler
+from .microsoft import MicrosoftDeviceAuthHandler, MicrosoftOAuthHandler
+from .microsoft_365_copilot import Microsoft365CopilotDeviceAuthHandler
 from .notion import NotionOAuthHandler
 from .reddit import RedditOAuthHandler
+from .rmfg import RMFGDeviceAuthHandler
 from .stripe_link import StripeLinkDeviceAuthHandler
 from .twitter import TwitterOAuthHandler
 
 if TYPE_CHECKING:
     from .base import BaseOAuthHandler
 
-# --8<-- [start:HANDLERS_BY_NAMEExample]
 # Build handlers dict with string keys for compatibility with SDK auto-registration
 _ORIGINAL_HANDLERS = [
     DiscordOAuthHandler,
     GitHubOAuthHandler,
     GoogleOAuthHandler,
+    HubSpotOAuthHandler,
     NotionOAuthHandler,
     RedditOAuthHandler,
     TwitterOAuthHandler,
     TodoistOAuthHandler,
+    MicrosoftOAuthHandler,
 ]
 
 # Start with original handlers
@@ -226,12 +232,15 @@ class SDKAwareCredentialsDict(dict):
 
 HANDLERS_BY_NAME: dict[str, type["BaseOAuthHandler"]] = SDKAwareHandlersDict()
 CREDENTIALS_BY_PROVIDER: dict[str, SDKAwareCredentials] = SDKAwareCredentialsDict()
-# --8<-- [end:HANDLERS_BY_NAMEExample]
 
 # ------------------------------------------------------------------ #
 # Device Code Grant handlers (RFC 8628)
 # ------------------------------------------------------------------ #
 _ORIGINAL_DEVICE_HANDLERS: list[type[BaseDeviceAuthHandler]] = [
+    CodexDeviceAuthHandler,
+    Microsoft365CopilotDeviceAuthHandler,
+    MicrosoftDeviceAuthHandler,
+    RMFGDeviceAuthHandler,
     StripeLinkDeviceAuthHandler,
 ]
 

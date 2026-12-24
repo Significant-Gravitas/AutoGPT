@@ -1,13 +1,20 @@
 """Folder management tools for the copilot."""
 
+import uuid
 from typing import Any
+
+from prisma.enums import APIKeyPermission
 
 from backend.api.features.library import model as library_model
 from backend.api.features.library.db import collect_tree_ids
+from backend.api.features.library.exceptions import FolderValidationError
 from backend.copilot.model import ChatSession
 from backend.data.db_accessors import library_db
+from backend.data.tenancy import ResourceAccess
+from backend.util.exceptions import NotFoundError
 
 from .base import BaseTool
+from .external_scope import error_detail
 from .models import (
     AgentsMovedToFolderResponse,
     ErrorResponse,
@@ -58,6 +65,36 @@ def _tree_to_info(
     )
 
 
+def _flat_folders(tree: list[FolderTreeInfo]) -> list[FolderInfo]:
+    """Every folder in a tree on its own, parents first, each with its
+    `parent_id`; their workflows stay in the tree, so a listing doesn't carry
+    them twice."""
+    flat: list[FolderInfo] = []
+    for node in tree:
+        flat.append(FolderInfo(**node.model_dump(exclude={"children", "agents"})))
+        flat.extend(_flat_folders(node.children))
+    return flat
+
+
+def _folder_not_found(error: NotFoundError, session_id: str | None) -> ErrorResponse:
+    """A folder the call named that doesn't exist, named in the reply. The
+    generic failure below would hide it behind "an internal error" for an MCP
+    caller, and an unknown id is an error in every tool."""
+    return ErrorResponse(
+        message=str(error), error="folder_not_found", session_id=session_id
+    )
+
+
+async def _folder_miss(folder_id: str, user_id: str) -> NotFoundError | None:
+    """The `NotFoundError` `get_folder` raises when the user has no such
+    folder, or None when the folder is there."""
+    try:
+        await library_db().get_folder(folder_id, user_id)
+    except NotFoundError as miss:
+        return miss
+    return None
+
+
 def _to_agent_summaries(
     raw: list[dict[str, str | None]],
 ) -> list[FolderAgentSummary]:
@@ -82,9 +119,15 @@ def _to_agent_summaries_map(
 class CreateFolderTool(BaseTool):
     """Tool for creating a library folder."""
 
+    echoes_caller_paths = True  # a folder's name, as the caller chose it
+
     @property
     def name(self) -> str:
         return "create_folder"
+
+    @property
+    def allow_external_use(self):
+        return True, [APIKeyPermission.WRITE_LIBRARY]
 
     @property
     def description(self) -> str:
@@ -93,6 +136,10 @@ class CreateFolderTool(BaseTool):
     @property
     def requires_auth(self) -> bool:
         return True
+
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "create"
 
     @property
     def parameters(self) -> dict[str, Any]:
@@ -106,10 +153,13 @@ class CreateFolderTool(BaseTool):
                 "parent_id": {
                     "type": "string",
                     "description": "Parent folder ID (omit for root).",
+                    "title": "Inside folder",
+                    "entity": "library_folder",
                 },
                 "icon": {
                     "type": "string",
                     "description": "Icon identifier.",
+                    "entity": None,
                 },
                 "color": {
                     "type": "string",
@@ -148,10 +198,24 @@ class CreateFolderTool(BaseTool):
                 parent_id=parent_id,
                 icon=icon,
                 color=color,
+                organization_id=session.organization_id,
+                team_id=session.team_id,
+                # Minted once, so a resend after a lost answer finds the
+                # folder this call made.
+                folder_id=str(uuid.uuid4()),
             )
-        except Exception as e:
+        except FolderValidationError as e:
+            # Written for the user: the cap, the depth limit or a name clash.
             return ErrorResponse(
                 message=f"Failed to create folder: {e}",
+                error="create_folder_failed",
+                session_id=session_id,
+            )
+        except NotFoundError as e:
+            return _folder_not_found(e, session_id)
+        except Exception as e:
+            return ErrorResponse(
+                message=f"Failed to create folder: {error_detail(e, session)}",
                 error="create_folder_failed",
                 session_id=session_id,
             )
@@ -171,6 +235,10 @@ class ListFoldersTool(BaseTool):
         return "list_folders"
 
     @property
+    def allow_external_use(self):
+        return True, [APIKeyPermission.READ_LIBRARY]
+
+    @property
     def description(self) -> str:
         return (
             "List library folders. Omit parent_id for full tree. "
@@ -181,6 +249,10 @@ class ListFoldersTool(BaseTool):
     @property
     def requires_auth(self) -> bool:
         return True
+
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "view"
 
     @property
     def parameters(self) -> dict[str, Any]:
@@ -212,13 +284,23 @@ class ListFoldersTool(BaseTool):
         session_id = session.session_id if session else None
 
         try:
-            if parent_id:
+            if parent_id is not None:
+                # Raises NotFoundError: listing a folder that isn't there
+                # would otherwise read as an empty one. An empty id names
+                # none either; only leaving it out lists the whole tree.
+                await library_db().get_folder(parent_id, user_id)
                 folders = await library_db().list_folders(
-                    user_id=user_id, parent_id=parent_id
+                    user_id=user_id,
+                    parent_id=parent_id,
+                    organization_id=session.organization_id,
+                    team_id_restriction=session.team_id,
                 )
                 raw_map = (
                     await library_db().get_folder_agents_map(
-                        user_id, [f.id for f in folders]
+                        user_id,
+                        [f.id for f in folders],
+                        session.organization_id,
+                        session.team_id,
                     )
                     if include_agents
                     else None
@@ -234,26 +316,41 @@ class ListFoldersTool(BaseTool):
                     session_id=session_id,
                 )
             else:
-                tree = await library_db().get_folder_tree(user_id=user_id)
+                tree = await library_db().get_folder_tree(
+                    user_id=user_id,
+                    organization_id=session.organization_id,
+                    team_id_restriction=session.team_id,
+                )
                 all_ids = collect_tree_ids(tree)
                 agents_map = None
                 root_agents = None
                 if include_agents:
-                    raw_map = await library_db().get_folder_agents_map(user_id, all_ids)
+                    raw_map = await library_db().get_folder_agents_map(
+                        user_id,
+                        all_ids,
+                        session.organization_id,
+                        session.team_id,
+                    )
                     agents_map = _to_agent_summaries_map(raw_map)
                     root_agents = _to_agent_summaries(
-                        await library_db().get_root_agent_summaries(user_id)
+                        await library_db().get_root_agent_summaries(
+                            user_id, session.organization_id, session.team_id
+                        )
                     )
+                tree_info = [_tree_to_info(t, agents_map) for t in tree]
                 return FolderListResponse(
                     message=f"Found {len(all_ids)} folder(s) in your library.",
-                    tree=[_tree_to_info(t, agents_map) for t in tree],
+                    folders=_flat_folders(tree_info),
+                    tree=tree_info,
                     root_agents=root_agents,
                     count=len(all_ids),
                     session_id=session_id,
                 )
+        except NotFoundError as e:
+            return _folder_not_found(e, session_id)
         except Exception as e:
             return ErrorResponse(
-                message=f"Failed to list folders: {e}",
+                message=f"Failed to list folders: {error_detail(e, session)}",
                 error="list_folders_failed",
                 session_id=session_id,
             )
@@ -262,9 +359,15 @@ class ListFoldersTool(BaseTool):
 class UpdateFolderTool(BaseTool):
     """Tool for updating a folder's properties."""
 
+    echoes_caller_paths = True  # a folder's name, as the caller chose it
+
     @property
     def name(self) -> str:
         return "update_folder"
+
+    @property
+    def allow_external_use(self):
+        return True, [APIKeyPermission.WRITE_LIBRARY]
 
     @property
     def description(self) -> str:
@@ -275,6 +378,10 @@ class UpdateFolderTool(BaseTool):
         return True
 
     @property
+    def resource_access(self) -> ResourceAccess:
+        return "create"
+
+    @property
     def parameters(self) -> dict[str, Any]:
         return {
             "type": "object",
@@ -282,6 +389,7 @@ class UpdateFolderTool(BaseTool):
                 "folder_id": {
                     "type": "string",
                     "description": "ID of the folder to update.",
+                    "entity": "library_folder",
                 },
                 "name": {
                     "type": "string",
@@ -290,6 +398,7 @@ class UpdateFolderTool(BaseTool):
                 "icon": {
                     "type": "string",
                     "description": "New icon identifier.",
+                    "entity": None,
                 },
                 "color": {
                     "type": "string",
@@ -328,10 +437,20 @@ class UpdateFolderTool(BaseTool):
                 name=name,
                 icon=icon,
                 color=color,
+                organization_id=session.organization_id,
+                team_id_restriction=session.team_id,
             )
-        except Exception as e:
+        except FolderValidationError as e:
             return ErrorResponse(
                 message=f"Failed to update folder: {e}",
+                error="update_folder_failed",
+                session_id=session_id,
+            )
+        except NotFoundError as e:
+            return _folder_not_found(e, session_id)
+        except Exception as e:
+            return ErrorResponse(
+                message=f"Failed to update folder: {error_detail(e, session)}",
                 error="update_folder_failed",
                 session_id=session_id,
             )
@@ -346,9 +465,15 @@ class UpdateFolderTool(BaseTool):
 class MoveFolderTool(BaseTool):
     """Tool for moving a folder to a new parent."""
 
+    echoes_caller_paths = True  # a folder's name, as the caller chose it
+
     @property
     def name(self) -> str:
         return "move_folder"
+
+    @property
+    def allow_external_use(self):
+        return True, [APIKeyPermission.WRITE_LIBRARY]
 
     @property
     def description(self) -> str:
@@ -359,6 +484,10 @@ class MoveFolderTool(BaseTool):
         return True
 
     @property
+    def resource_access(self) -> ResourceAccess:
+        return "create"
+
+    @property
     def parameters(self) -> dict[str, Any]:
         return {
             "type": "object",
@@ -366,10 +495,13 @@ class MoveFolderTool(BaseTool):
                 "folder_id": {
                     "type": "string",
                     "description": "Folder ID.",
+                    "entity": "library_folder",
                 },
                 "target_parent_id": {
                     "type": ["string", "null"],
                     "description": "New parent folder ID (null for root).",
+                    "title": "Into folder",
+                    "entity": "library_folder",
                 },
             },
             "required": ["folder_id"],
@@ -400,10 +532,20 @@ class MoveFolderTool(BaseTool):
                 folder_id=folder_id,
                 user_id=user_id,
                 target_parent_id=target_parent_id,
+                organization_id=session.organization_id,
+                team_id_restriction=session.team_id,
             )
-        except Exception as e:
+        except FolderValidationError as e:
             return ErrorResponse(
                 message=f"Failed to move folder: {e}",
+                error="move_folder_failed",
+                session_id=session_id,
+            )
+        except NotFoundError as e:
+            return _folder_not_found(e, session_id)
+        except Exception as e:
+            return ErrorResponse(
+                message=f"Failed to move folder: {error_detail(e, session)}",
                 error="move_folder_failed",
                 session_id=session_id,
             )
@@ -420,9 +562,15 @@ class MoveFolderTool(BaseTool):
 class DeleteFolderTool(BaseTool):
     """Tool for deleting a folder."""
 
+    echoes_caller_paths = True  # a folder's name, as the caller chose it
+
     @property
     def name(self) -> str:
         return "delete_folder"
+
+    @property
+    def allow_external_use(self):
+        return True, [APIKeyPermission.WRITE_LIBRARY]
 
     @property
     def description(self) -> str:
@@ -433,6 +581,10 @@ class DeleteFolderTool(BaseTool):
         return True
 
     @property
+    def resource_access(self) -> ResourceAccess:
+        return "delete"
+
+    @property
     def parameters(self) -> dict[str, Any]:
         return {
             "type": "object",
@@ -440,6 +592,7 @@ class DeleteFolderTool(BaseTool):
                 "folder_id": {
                     "type": "string",
                     "description": "ID of the folder to delete.",
+                    "entity": "library_folder",
                 },
             },
             "required": ["folder_id"],
@@ -469,16 +622,20 @@ class DeleteFolderTool(BaseTool):
                 folder_id=folder_id,
                 user_id=user_id,
                 soft_delete=True,
+                organization_id=session.organization_id,
+                team_id_restriction=session.team_id,
             )
+        except NotFoundError as e:
+            return _folder_not_found(e, session_id)
         except Exception as e:
             return ErrorResponse(
-                message=f"Failed to delete folder: {e}",
+                message=f"Failed to delete folder: {error_detail(e, session)}",
                 error="delete_folder_failed",
                 session_id=session_id,
             )
 
         return FolderDeletedResponse(
-            message="Folder deleted. Any agents inside were moved to root level.",
+            message="Folder deleted. Any workflows inside were moved to root level.",
             folder_id=folder_id,
             session_id=session_id,
         )
@@ -487,9 +644,15 @@ class DeleteFolderTool(BaseTool):
 class MoveAgentsToFolderTool(BaseTool):
     """Tool for moving agents into a folder."""
 
+    echoes_caller_paths = True  # a folder's name, as the caller chose it
+
     @property
     def name(self) -> str:
         return "move_agents_to_folder"
+
+    @property
+    def allow_external_use(self):
+        return True, [APIKeyPermission.WRITE_LIBRARY]
 
     @property
     def description(self) -> str:
@@ -500,6 +663,10 @@ class MoveAgentsToFolderTool(BaseTool):
         return True
 
     @property
+    def resource_access(self) -> ResourceAccess:
+        return "create"
+
+    @property
     def parameters(self) -> dict[str, Any]:
         return {
             "type": "object",
@@ -507,11 +674,13 @@ class MoveAgentsToFolderTool(BaseTool):
                 "agent_ids": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Library agent IDs to move.",
+                    "description": "Library agent IDs to move (or graph IDs).",
+                    "entity": "library_agent",
                 },
                 "folder_id": {
                     "type": ["string", "null"],
                     "description": "Target folder ID (null for root).",
+                    "entity": "library_folder",
                 },
             },
             "required": ["agent_ids"],
@@ -533,7 +702,7 @@ class MoveAgentsToFolderTool(BaseTool):
 
         if not agent_ids:
             return ErrorResponse(
-                message="Please provide at least one agent ID.",
+                message="Please provide at least one workflow ID.",
                 error="missing_agent_ids",
                 session_id=session_id,
             )
@@ -543,22 +712,41 @@ class MoveAgentsToFolderTool(BaseTool):
                 agent_ids=agent_ids,
                 folder_id=folder_id,
                 user_id=user_id,
+                organization_id=session.organization_id,
+                team_id_restriction=session.team_id,
+            )
+        except NotFoundError as e:
+            # The move refuses a missing folder and missing workflows alike, so
+            # a folder that isn't there is named as the other folder tools name
+            # it; read only after a refusal, so a move that works costs nothing.
+            if folder_id and (miss := await _folder_miss(folder_id, user_id)):
+                return _folder_not_found(miss, session_id)
+            return ErrorResponse(
+                message=f"Nothing was moved. {e}",
+                error="not_found",
+                session_id=session_id,
             )
         except Exception as e:
             return ErrorResponse(
-                message=f"Failed to move agents: {e}",
+                message=f"Failed to move workflows: {error_detail(e, session)}",
                 error="move_agents_failed",
+                session_id=session_id,
+            )
+
+        # Unknown IDs raise above, so nothing moved means all are already there.
+        if not moved:
+            place = "in that folder" if folder_id else "at root level"
+            return ErrorResponse(
+                message=f"No workflows were moved: they're already {place}.",
+                error="no_agents_moved",
                 session_id=session_id,
             )
 
         moved_ids = [a.id for a in moved]
         agent_names = [a.name for a in moved]
         dest = "the folder" if folder_id else "root level"
-        names_str = (
-            ", ".join(agent_names) if agent_names else f"{len(agent_ids)} agent(s)"
-        )
         return AgentsMovedToFolderResponse(
-            message=f"Moved {names_str} to {dest}.",
+            message=f"Moved {', '.join(agent_names)} to {dest}.",
             agent_ids=moved_ids,
             agent_names=agent_names,
             folder_id=folder_id,

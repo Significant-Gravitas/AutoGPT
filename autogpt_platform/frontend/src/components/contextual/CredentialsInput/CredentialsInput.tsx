@@ -8,7 +8,6 @@ import {
 } from "@/lib/autogpt-server-api/types";
 import { cn } from "@/lib/utils";
 import { toDisplayName } from "@/providers/agent-credentials/helper";
-import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { useState } from "react";
 import { APIKeyCredentialsModal } from "./components/APIKeyCredentialsModal/APIKeyCredentialsModal";
 import { ConnectCredentialDialog } from "./components/ConnectCredentialDialog/ConnectCredentialDialog";
@@ -19,7 +18,12 @@ import { DeviceAuthCredentialsModal } from "./components/DeviceAuthCredentialsMo
 import { HostScopedCredentialsModal } from "./components/HotScopedCredentialsModal/HotScopedCredentialsModal";
 import { OAuthFlowWaitingModal } from "./components/OAuthWaitingModal/OAuthWaitingModal";
 import { PasswordCredentialsModal } from "./components/PasswordCredentialsModal/PasswordCredentialsModal";
-import { getRemovedCredentialMessage, isSystemCredential } from "./helpers";
+import { getOAuthServerRule } from "@/components/contextual/OAuthServerField/helpers";
+import {
+  getRefusedPlatformKeyMessage,
+  getRemovedCredentialMessage,
+  isSystemCredential,
+} from "./helpers";
 import {
   CredentialsInputState,
   useCredentialsInput,
@@ -37,9 +41,15 @@ type Props = {
   selectedCredentials?: CredentialsMetaInput;
   siblingInputs?: Record<string, any>;
   onSelectCredentials: (newValue?: CredentialsMetaInput) => void;
+  /** Called instead of onSelectCredentials for a change the input makes by
+   *  itself, as when it lets go of a key it can't offer or picks its only key. */
+  onAutoSelectCredentials?: (newValue?: CredentialsMetaInput) => void;
   onLoaded?: (loaded: boolean) => void;
   readOnly?: boolean;
   isOptional?: boolean;
+  /** Whether an empty field, or one that lets go of a key the block refuses,
+   *  picks the only saved key itself. */
+  autoSelect?: boolean;
   showTitle?: boolean;
   variant?: "default" | "node";
 };
@@ -49,10 +59,12 @@ export function CredentialsInput({
   className,
   selectedCredentials: selectedCredential,
   onSelectCredentials: onSelectCredential,
+  onAutoSelectCredentials: onAutoSelectCredential,
   siblingInputs,
   onLoaded,
   readOnly = false,
   isOptional = false,
+  autoSelect = true,
   showTitle = true,
   variant = "default",
 }: Props) {
@@ -60,16 +72,14 @@ export function CredentialsInput({
     schema,
     selectedCredential,
     onSelectCredential,
+    onAutoSelectCredential,
     siblingInputs,
     onLoaded,
     readOnly,
     isOptional,
+    autoSelect,
   });
   const [isConnectDialogOpen, setConnectDialogOpen] = useState(false);
-  // The unified connect dialog ships with the new tool UI; off keeps the
-  // legacy per-type action flow everywhere.
-  const usesConnectDialog =
-    useGetFlag(Flag.NEW_TOOL_UI) && variant === "default";
 
   if (!isLoaded(hookData)) {
     return null;
@@ -89,6 +99,7 @@ export function CredentialsInput({
     systemCredentials,
     oAuthError,
     removedCredentialTitle,
+    hasRefusedPlatformKey,
     isAPICredentialsModalOpen,
     isUserPasswordCredentialsModalOpen,
     isHostScopedCredentialsModalOpen,
@@ -113,7 +124,15 @@ export function CredentialsInput({
     setCredentialToDelete,
     isDeletingCredential,
     handleCredentialChange,
+    handleClearCredential,
   } = hookData;
+
+  // The builder node keeps its per-type action flow; everywhere else goes
+  // through the unified connect dialog, as does a provider that asks for its
+  // account's server before signing in (Zendesk), since the dialog has the
+  // field for it.
+  const usesConnectDialog =
+    variant === "default" || Boolean(getOAuthServerRule(provider));
 
   const displayName = toDisplayName(provider);
   const selectedCredentialIsSystem =
@@ -132,9 +151,10 @@ export function CredentialsInput({
         provider={provider}
         displayName={displayName}
         credentials={allCredentials}
+        allProviderCredentials={hookData.allProviderCredentials}
         selectedCredential={selectedCredential}
         onSelectCredential={handleCredentialSelect}
-        onClearCredential={() => handleCredentialChange(undefined)}
+        onClearCredential={handleClearCredential}
         onAddCredential={
           usesConnectDialog
             ? () => setConnectDialogOpen(true)
@@ -146,6 +166,7 @@ export function CredentialsInput({
         showTitle={showTitle}
         readOnly={readOnly}
         variant={variant}
+        listsSingleKey={!autoSelect}
       />
 
       {!readOnly && (
@@ -155,6 +176,7 @@ export function CredentialsInput({
               schema={schema}
               provider={provider}
               displayName={displayName}
+              siblingInputs={siblingInputs}
               open={isConnectDialogOpen}
               onClose={() => setConnectDialogOpen(false)}
             />
@@ -240,7 +262,7 @@ export function CredentialsInput({
           {removedCredentialTitle && (
             <Alert variant="warning" aria-live="polite" className="mt-2">
               <AlertDescription>
-                <Text variant="body" unmask={false}>
+                <Text variant="body">
                   {getRemovedCredentialMessage(
                     removedCredentialTitle,
                     selectedCredential,
@@ -251,8 +273,22 @@ export function CredentialsInput({
             </Alert>
           )}
 
+          {hasRefusedPlatformKey && (
+            <Alert variant="warning" aria-live="polite" className="mt-2">
+              <AlertDescription>
+                <Text variant="body">
+                  {getRefusedPlatformKeyMessage(
+                    selectedCredential,
+                    displayName,
+                    userCredentials.length > 0,
+                  )}
+                </Text>
+              </AlertDescription>
+            </Alert>
+          )}
+
           {oAuthError && (
-            <Text variant="body" className="mt-2 text-red-500">
+            <Text variant="body" tone="error" className="mt-2">
               Error: {oAuthError}
             </Text>
           )}

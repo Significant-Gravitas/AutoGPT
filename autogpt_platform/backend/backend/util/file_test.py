@@ -8,13 +8,25 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from backend.data.execution import ExecutionContext
+from backend.data.workspace_scope import WorkspaceAccessDeniedError, WorkspaceScope
+from backend.util import file as file_module
 from backend.util.file import (
+    decode_data_uri,
+    get_exec_file_path,
+    get_mime_type,
     is_media_file_ref,
     parse_data_uri,
     resolve_media_content,
     store_media_file,
 )
 from backend.util.type import MediaFileType
+
+
+@pytest.fixture
+def exec_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The exec_file folder, under ``tmp_path``."""
+    monkeypatch.setattr(file_module, "TEMP_DIR", tmp_path.resolve())
+    return tmp_path.resolve() / "exec_file"
 
 
 def make_test_context(
@@ -32,19 +44,16 @@ class TestFileCloudIntegration:
     """Test cases for cloud storage integration in file utilities."""
 
     @pytest.mark.asyncio
-    async def test_store_media_file_cloud_path(self):
+    async def test_store_media_file_cloud_path(self, exec_files: Path):
         """Test storing a file from cloud storage path."""
         graph_exec_id = "test-exec-123"
         cloud_path = "gcs://test-bucket/uploads/456/source.txt"
         cloud_content = b"cloud file content"
 
-        with patch(
-            "backend.util.file.get_cloud_storage_handler"
-        ) as mock_handler_getter, patch(
-            "backend.util.file.scan_content_safe"
-        ) as mock_scan, patch(
-            "backend.util.file.Path"
-        ) as mock_path_class:
+        with (
+            patch("backend.util.file.get_cloud_storage_handler") as mock_handler_getter,
+            patch("backend.util.file.scan_content_safe") as mock_scan,
+        ):
 
             # Mock cloud storage handler
             mock_handler = MagicMock()
@@ -58,33 +67,6 @@ class TestFileCloudIntegration:
 
             # Mock virus scanner
             mock_scan.return_value = None
-
-            # Mock file system operations
-            mock_base_path = MagicMock()
-            mock_target_path = MagicMock()
-            mock_resolved_path = MagicMock()
-
-            mock_path_class.return_value = mock_base_path
-            mock_base_path.mkdir = MagicMock()
-            mock_base_path.__truediv__ = MagicMock(return_value=mock_target_path)
-            mock_target_path.resolve.return_value = mock_resolved_path
-            mock_resolved_path.is_relative_to.return_value = True
-            mock_resolved_path.write_bytes = MagicMock()
-            mock_resolved_path.relative_to.return_value = Path("source.txt")
-
-            # Configure the main Path mock to handle filename extraction
-            # When Path(path_part) is called, it should return a mock with .name = "source.txt"
-            mock_path_for_filename = MagicMock()
-            mock_path_for_filename.name = "source.txt"
-
-            # The Path constructor should return different mocks for different calls
-            def path_constructor(*args, **kwargs):
-                if len(args) == 1 and "source.txt" in str(args[0]):
-                    return mock_path_for_filename
-                else:
-                    return mock_base_path
-
-            mock_path_class.side_effect = path_constructor
 
             result = await store_media_file(
                 file=MediaFileType(cloud_path),
@@ -102,11 +84,11 @@ class TestFileCloudIntegration:
             # Verify virus scan
             mock_scan.assert_called_once_with(cloud_content, filename="source.txt")
 
-            # Verify file operations
-            mock_resolved_path.write_bytes.assert_called_once_with(cloud_content)
-
-            # Result should be the relative path
-            assert str(result) == "source.txt"
+        # The result is a path in the run's folder, to a copy under the file's name
+        stored = Path(get_exec_file_path(graph_exec_id, result))
+        assert stored.is_relative_to(exec_files / graph_exec_id)
+        assert stored.name == "source.txt"
+        assert stored.read_bytes() == cloud_content
 
     @pytest.mark.asyncio
     async def test_store_media_file_cloud_path_return_content(self):
@@ -115,17 +97,13 @@ class TestFileCloudIntegration:
         cloud_path = "gcs://test-bucket/uploads/456/image.png"
         cloud_content = b"\\x89PNG\\r\\n\\x1a\\n\\x00\\x00\\x00\\rIHDR"  # PNG header
 
-        with patch(
-            "backend.util.file.get_cloud_storage_handler"
-        ) as mock_handler_getter, patch(
-            "backend.util.file.scan_content_safe"
-        ) as mock_scan, patch(
-            "backend.util.file.get_mime_type"
-        ) as mock_mime, patch(
-            "backend.util.file.base64.b64encode"
-        ) as mock_b64, patch(
-            "backend.util.file.Path"
-        ) as mock_path_class:
+        with (
+            patch("backend.util.file.get_cloud_storage_handler") as mock_handler_getter,
+            patch("backend.util.file.scan_content_safe") as mock_scan,
+            patch("backend.util.file.get_mime_type") as mock_mime,
+            patch("backend.util.file.base64.b64encode") as mock_b64,
+            patch("backend.util.file.Path") as mock_path_class,
+        ):
 
             # Mock cloud storage handler
             mock_handler = MagicMock()
@@ -169,22 +147,15 @@ class TestFileCloudIntegration:
             assert str(result).startswith("data:image/png;base64,")
 
     @pytest.mark.asyncio
-    async def test_store_media_file_non_cloud_path(self):
+    async def test_store_media_file_non_cloud_path(self, exec_files: Path):
         """Test that non-cloud paths are handled normally."""
         graph_exec_id = "test-exec-123"
         data_uri = "data:text/plain;base64,SGVsbG8gd29ybGQ="
 
-        with patch(
-            "backend.util.file.get_cloud_storage_handler"
-        ) as mock_handler_getter, patch(
-            "backend.util.file.scan_content_safe"
-        ) as mock_scan, patch(
-            "backend.util.file.base64.b64decode"
-        ) as mock_b64decode, patch(
-            "backend.util.file.uuid.uuid4"
-        ) as mock_uuid, patch(
-            "backend.util.file.Path"
-        ) as mock_path_class:
+        with (
+            patch("backend.util.file.get_cloud_storage_handler") as mock_handler_getter,
+            patch("backend.util.file.scan_content_safe") as mock_scan,
+        ):
 
             # Mock cloud storage handler
             mock_handler = MagicMock()
@@ -196,23 +167,8 @@ class TestFileCloudIntegration:
 
             # Mock other operations
             mock_scan.return_value = None
-            mock_b64decode.return_value = b"Hello world"
-            mock_uuid.return_value = "test-uuid-789"
 
-            # Mock file system operations
-            mock_base_path = MagicMock()
-            mock_target_path = MagicMock()
-            mock_resolved_path = MagicMock()
-
-            mock_path_class.return_value = mock_base_path
-            mock_base_path.mkdir = MagicMock()
-            mock_base_path.__truediv__ = MagicMock(return_value=mock_target_path)
-            mock_target_path.resolve.return_value = mock_resolved_path
-            mock_resolved_path.is_relative_to.return_value = True
-            mock_resolved_path.write_bytes = MagicMock()
-            mock_resolved_path.relative_to.return_value = Path("test-uuid-789.txt")
-
-            await store_media_file(
+            result = await store_media_file(
                 file=MediaFileType(data_uri),
                 execution_context=make_test_context(graph_exec_id=graph_exec_id),
                 return_format="for_local_processing",
@@ -222,9 +178,11 @@ class TestFileCloudIntegration:
             mock_handler.is_cloud_path.assert_called_once_with(data_uri)
             mock_handler.retrieve_file.assert_not_called()
 
-            # Verify normal data URI processing occurred
-            mock_b64decode.assert_called_once()
-            mock_resolved_path.write_bytes.assert_called_once_with(b"Hello world")
+        # Verify normal data URI processing occurred
+        stored = Path(get_exec_file_path(graph_exec_id, result))
+        assert stored.is_relative_to(exec_files / graph_exec_id)
+        assert stored.suffix == ".txt"
+        assert stored.read_bytes() == b"Hello world"
 
     @pytest.mark.asyncio
     async def test_store_media_file_cloud_retrieval_error(self):
@@ -260,13 +218,11 @@ class TestFileCloudIntegration:
         local_file = "test_video.mp4"
         file_content = b"fake video content"
 
-        with patch(
-            "backend.util.file.get_cloud_storage_handler"
-        ) as mock_handler_getter, patch(
-            "backend.util.file.scan_content_safe"
-        ) as mock_scan, patch(
-            "backend.util.file.Path"
-        ) as mock_path_class:
+        with (
+            patch("backend.util.file.get_cloud_storage_handler") as mock_handler_getter,
+            patch("backend.util.file.scan_content_safe") as mock_scan,
+            patch("backend.util.file.Path") as mock_path_class,
+        ):
 
             # Mock cloud storage handler - not a cloud path
             mock_handler = MagicMock()
@@ -312,13 +268,11 @@ class TestFileCloudIntegration:
         local_file = "infected.exe"
         file_content = b"malicious content"
 
-        with patch(
-            "backend.util.file.get_cloud_storage_handler"
-        ) as mock_handler_getter, patch(
-            "backend.util.file.scan_content_safe"
-        ) as mock_scan, patch(
-            "backend.util.file.Path"
-        ) as mock_path_class:
+        with (
+            patch("backend.util.file.get_cloud_storage_handler") as mock_handler_getter,
+            patch("backend.util.file.scan_content_safe") as mock_scan,
+            patch("backend.util.file.Path") as mock_path_class,
+        ):
 
             # Mock cloud storage handler - not a cloud path
             mock_handler = MagicMock()
@@ -424,6 +378,77 @@ class TestParseDataUri:
         assert result[1] == ""
 
 
+class TestDecodeDataUri:
+    def test_plain_percent_encoded_and_default_mime(self):
+        assert decode_data_uri("data:,Hello%20World%21") == (
+            "text/plain",
+            b"Hello World!",
+        )
+        assert decode_data_uri("data:text/csv,a%2Cb%0A1%2C2") == (
+            "text/csv",
+            b"a,b\n1,2",
+        )
+
+    def test_base64_with_parameters_and_missing_mime(self):
+        assert decode_data_uri("data:text/plain;charset=utf-8;base64,SGVsbG8=") == (
+            "text/plain",
+            b"Hello",
+        )
+        assert decode_data_uri("data:;base64,SGVsbG8=") == ("text/plain", b"Hello")
+
+    def test_invalid_returns_none(self):
+        assert decode_data_uri("https://example.com") is None
+        assert decode_data_uri("data:text/plain") is None
+
+    @pytest.mark.parametrize(
+        "text", ["data:\n  names: a,b", "data: one, two", "data: a/b, c", "data:x;y,z"]
+    )
+    def test_other_text_that_starts_with_data_is_not_a_uri(self, text: str):
+        assert decode_data_uri(text) is None
+        assert get_mime_type(text) == "application/octet-stream"
+
+    @pytest.mark.parametrize(
+        "uri, mime_type",
+        [
+            ("data:Image/PNG;base64,AA==", "image/png"),
+            ("data:text/csv,a", "text/csv"),
+            ("data:,a", "text/plain"),
+        ],
+    )
+    def test_the_media_type_is_read_without_the_data(self, uri: str, mime_type: str):
+        assert get_mime_type(uri) == mime_type
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "uri, stored, extension",
+        [
+            ("data:text/csv,a%2Cb", b"a,b", ".csv"),
+            ("data:text/plain;charset=utf-8;base64,SGVsbG8=", b"Hello", ".txt"),
+            ("data:;base64,SGVsbG8=", b"Hello", ".txt"),
+        ],
+    )
+    async def test_each_form_is_scanned_and_stored(
+        self, exec_files: Path, uri: str, stored: bytes, extension: str
+    ):
+        handler = MagicMock(is_cloud_path=MagicMock(return_value=False))
+        with (
+            patch(
+                "backend.util.file.get_cloud_storage_handler",
+                AsyncMock(return_value=handler),
+            ),
+            patch("backend.util.file.scan_content_safe", AsyncMock()) as scan,
+        ):
+            result = await store_media_file(
+                MediaFileType(uri),
+                ExecutionContext(user_id="user-1", graph_exec_id="exec-1"),
+                return_format="for_local_processing",
+            )
+
+        assert scan.await_args.args == (stored,)
+        path = Path(get_exec_file_path("exec-1", result))
+        assert (path.suffix, path.read_bytes()) == (extension, stored)
+
+
 # ---------------------------------------------------------------------------
 # resolve_media_content
 # ---------------------------------------------------------------------------
@@ -507,4 +532,140 @@ class TestResolveMediaContent:
             MediaFileType("https://example.com/image.png"),
             ctx,
             return_format="for_local_processing",
+        )
+
+
+# ---------------------------------------------------------------------------
+# store_media_file: expert-attributed runs
+# ---------------------------------------------------------------------------
+
+
+class TestStoreMediaFileExpertScope:
+    """Blocks an expert runs from its chat resolve ``workspace://`` refs inside
+    the expert's own conversations only; session-less and owner runs keep the
+    full workspace."""
+
+    @pytest.mark.asyncio
+    async def test_expert_run_confines_workspace_refs_to_the_expert(self):
+        ctx = ExecutionContext(
+            user_id="user-1",
+            graph_exec_id="exec-1",
+            workspace_id="ws-1",
+            session_id="sess-1",
+            expert_id="expert-a",
+        )
+        scope = WorkspaceScope(expert_id="expert-a", session_ids=["older"])
+        db = MagicMock()
+        db.resolve_expert_workspace_scope = AsyncMock(return_value=scope)
+        manager = MagicMock()
+        manager.read_file_by_id = AsyncMock(
+            side_effect=WorkspaceAccessDeniedError("denied")
+        )
+        with (
+            patch(
+                "backend.util.file.get_cloud_storage_handler",
+                new=AsyncMock(return_value=MagicMock()),
+            ),
+            patch("backend.data.db_accessors.workspace_db", return_value=db),
+            patch(
+                "backend.util.workspace.WorkspaceManager", return_value=manager
+            ) as manager_cls,
+            pytest.raises(WorkspaceAccessDeniedError),
+        ):
+            await store_media_file(
+                MediaFileType("workspace://foreign-file"),
+                ctx,
+                return_format="for_local_processing",
+            )
+
+        db.resolve_expert_workspace_scope.assert_awaited_once_with("user-1", "expert-a")
+        manager_cls.assert_called_once_with(
+            "user-1",
+            "ws-1",
+            "sess-1",
+            organization_id=None,
+            team_id=None,
+            execution_id=None,
+            access="execute",
+            scope=scope.with_session("sess-1"),
+        )
+
+    @pytest.mark.asyncio
+    async def test_expert_run_without_a_session_keeps_the_full_workspace(self):
+        """Scheduled, webhook and preset runs of an expert's workflow have no
+        chat session and write at the workspace root, so they stay unscoped."""
+        ctx = ExecutionContext(
+            user_id="user-1",
+            graph_exec_id="exec-1",
+            workspace_id="ws-1",
+            expert_id="expert-a",
+        )
+        manager = MagicMock()
+        manager.read_file_by_id = AsyncMock(side_effect=RuntimeError("stop"))
+        with (
+            patch(
+                "backend.util.file.get_cloud_storage_handler",
+                new=AsyncMock(return_value=MagicMock()),
+            ),
+            patch("backend.data.db_accessors.workspace_db") as workspace_db,
+            patch(
+                "backend.util.workspace.WorkspaceManager", return_value=manager
+            ) as manager_cls,
+            pytest.raises(RuntimeError, match="stop"),
+        ):
+            await store_media_file(
+                MediaFileType("workspace://any-file"),
+                ctx,
+                return_format="for_local_processing",
+            )
+
+        workspace_db.assert_not_called()
+        manager_cls.assert_called_once_with(
+            "user-1",
+            "ws-1",
+            None,
+            organization_id=None,
+            team_id=None,
+            execution_id="exec-1",
+            access="execute",
+            scope=None,
+        )
+
+    @pytest.mark.asyncio
+    async def test_owner_run_keeps_the_full_workspace(self):
+        ctx = ExecutionContext(
+            user_id="user-1",
+            graph_exec_id="exec-1",
+            workspace_id="ws-1",
+            session_id="sess-1",
+        )
+        manager = MagicMock()
+        manager.read_file_by_id = AsyncMock(side_effect=RuntimeError("stop"))
+        with (
+            patch(
+                "backend.util.file.get_cloud_storage_handler",
+                new=AsyncMock(return_value=MagicMock()),
+            ),
+            patch("backend.data.db_accessors.workspace_db") as workspace_db,
+            patch(
+                "backend.util.workspace.WorkspaceManager", return_value=manager
+            ) as manager_cls,
+            pytest.raises(RuntimeError, match="stop"),
+        ):
+            await store_media_file(
+                MediaFileType("workspace://any-file"),
+                ctx,
+                return_format="for_local_processing",
+            )
+
+        workspace_db.assert_not_called()
+        manager_cls.assert_called_once_with(
+            "user-1",
+            "ws-1",
+            "sess-1",
+            organization_id=None,
+            team_id=None,
+            execution_id=None,
+            access="execute",
+            scope=None,
         )

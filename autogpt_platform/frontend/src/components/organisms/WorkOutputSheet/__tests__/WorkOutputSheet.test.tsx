@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from "@/tests/integrations/test-utils";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkOutputSheet } from "../WorkOutputSheet";
 
 const { detailsResult } = vi.hoisted(() => ({
@@ -13,6 +13,7 @@ const { detailsResult } = vi.hoisted(() => ({
 }));
 
 vi.mock("@/app/api/__generated__/endpoints/graphs/graphs", () => ({
+  getGetV1GetExecutionDetailsQueryKey: vi.fn(() => ["execution-details"]),
   useGetV1GetExecutionDetails: () => detailsResult.current,
 }));
 
@@ -37,7 +38,23 @@ beforeEach(() => {
   detailsResult.current = { data: null, isLoading: false, isError: false };
 });
 
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
 describe("WorkOutputSheet", () => {
+  it("describes itself to screen readers", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    render(<WorkOutputSheet {...baseProps} outputType="unknown" />);
+
+    expect(
+      screen.getByRole("dialog", { description: "This run's output." }),
+    ).toBeDefined();
+    expect(warn).not.toHaveBeenCalledWith(
+      expect.stringContaining("Missing `Description`"),
+    );
+  });
+
   it("renders a table with a CSV export for table output", () => {
     setOutputs({ result: [[{ metric: "signups", value: 12 }]] });
     render(<WorkOutputSheet {...baseProps} outputType="table" />);
@@ -132,5 +149,34 @@ describe("WorkOutputSheet", () => {
 
     const link = screen.getByRole("link", { name: "Open run details" });
     expect(link.getAttribute("href")).toBe(baseProps.runLink);
+  });
+
+  describe("session replay privacy", () => {
+    const EMAIL = "Quarterly numbers: revenue is down 12%";
+
+    function expectHiddenFromReplay(element: HTMLElement) {
+      expect(element.closest(".ph-no-capture")).not.toBeNull();
+    }
+
+    it("keeps a doc output out of session replays", () => {
+      setOutputs({ result: [EMAIL] });
+      render(<WorkOutputSheet {...baseProps} outputType="doc" />);
+
+      expectHiddenFromReplay(screen.getByText(EMAIL));
+    });
+
+    it("keeps a table output out of session replays", () => {
+      setOutputs({ result: [[{ subject: EMAIL }]] });
+      render(<WorkOutputSheet {...baseProps} outputType="table" />);
+
+      expectHiddenFromReplay(screen.getByText(EMAIL));
+    });
+
+    it("keeps an image output out of session replays", () => {
+      setOutputs({ result: ["https://cdn.example.com/inbox.png"] });
+      render(<WorkOutputSheet {...baseProps} outputType="image" />);
+
+      expectHiddenFromReplay(screen.getByAltText("Weekly Report"));
+    });
   });
 });

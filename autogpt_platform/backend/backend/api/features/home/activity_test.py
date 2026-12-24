@@ -1,5 +1,6 @@
 from datetime import date, datetime, timedelta, timezone
 
+from backend.api.features.experts.models import Expert, ExpertWorkflowRef
 from backend.data.execution import ExecutionStatus, GraphExecutionMeta
 from backend.data.execution_cost_summary import UserDailyCost, UserExecutionCostSummary
 from backend.executor.scheduler import CopilotTurnJobInfo, GraphExecutionJobInfo
@@ -8,7 +9,43 @@ from .activity import compose_active_tasks, compose_upcoming_tasks, compose_week
 from .helpers import AgentRef
 
 NOW = datetime(2026, 8, 10, 9, 0, tzinfo=timezone.utc)
-TRIAGE = {"graph": AgentRef(name="Inbox triage", library_agent_id="library-agent")}
+TRIAGE = {
+    "graph": AgentRef(
+        name="Inbox triage",
+        library_agent_id="library-agent",
+        image_url="https://example.com/triage.png",
+    )
+}
+
+
+def _expert(expert_id: str) -> Expert:
+    return Expert(
+        id=expert_id,
+        name=f"Expert {expert_id}",
+        avatar_url=None,
+        role="Assistant",
+        tagline=None,
+        bio=None,
+        skills=[],
+        identity="",
+        voice_preferences="",
+        boundaries="",
+        protected_soul_rules=[],
+        is_template=False,
+        source_template_id=None,
+        is_archived=False,
+        workflows=[
+            ExpertWorkflowRef(
+                id=f"workflow-{expert_id}",
+                store_listing_version_id=None,
+                library_agent_id=None,
+                graph_id="graph",
+                name="Inbox triage",
+                description=None,
+                schedule_id=None,
+            )
+        ],
+    )
 
 
 def _execution(
@@ -19,6 +56,8 @@ def _execution(
     activity_status: str | None = None,
     error: str | None = None,
     expert_id: str | None = None,
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> GraphExecutionMeta:
     return GraphExecutionMeta(
         id=exec_id,
@@ -33,6 +72,8 @@ def _execution(
         started_at=ended_at - timedelta(minutes=1),
         ended_at=ended_at,
         expert_id=expert_id,
+        organization_id=organization_id,
+        team_id=team_id,
         stats=GraphExecutionMeta.Stats(activity_status=activity_status, error=error),
     )
 
@@ -101,8 +142,33 @@ def test_active_tasks_map_status_and_cap_the_list() -> None:
     assert tasks[0].title == "Inbox triage"
     assert tasks[0].expert is None
     assert tasks[0].link == (
-        "/library/agents/library-agent?activeTab=runs&activeItem=running"
+        "/library/agents/library-agent?organizationId=__personal__"
+        "&teamId=__org_home__&activeTab=runs&activeItem=running"
     )
+
+
+def test_active_task_shows_the_workflow_picture() -> None:
+    tasks = compose_active_tasks(
+        [_execution(exec_id="run", status=ExecutionStatus.RUNNING, ended_at=NOW)],
+        {},
+        TRIAGE,
+    )
+
+    assert tasks[0].image_url == "https://example.com/triage.png"
+
+
+def test_active_task_names_the_expert_that_owns_the_workflow() -> None:
+    expert = _expert("alice")
+
+    tasks = compose_active_tasks(
+        [_execution(exec_id="run", status=ExecutionStatus.RUNNING, ended_at=NOW)],
+        {},
+        TRIAGE,
+        {"graph": expert},
+    )
+
+    assert tasks[0].expert is not None
+    assert tasks[0].expert.id == "alice"
 
 
 def test_active_task_falls_back_when_the_graph_is_unknown() -> None:
@@ -112,8 +178,50 @@ def test_active_task_falls_back_when_the_graph_is_unknown() -> None:
         {},
     )
 
-    assert tasks[0].title == "Agent task"
+    assert tasks[0].title == "Workflow task"
     assert tasks[0].link is None
+
+
+def test_active_tasks_resolve_same_graph_by_exact_tenant() -> None:
+    executions = [
+        _execution(
+            exec_id="run-a",
+            status=ExecutionStatus.RUNNING,
+            ended_at=NOW,
+            organization_id="org-1",
+            team_id="team-a",
+        ),
+        _execution(
+            exec_id="run-b",
+            status=ExecutionStatus.RUNNING,
+            ended_at=NOW,
+            organization_id="org-1",
+            team_id="team-b",
+        ),
+    ]
+    scoped_agents = {
+        ("graph", "org-1", "team-a"): AgentRef(
+            name="Team A agent", library_agent_id="library-a"
+        ),
+        ("graph", "org-1", "team-b"): AgentRef(
+            name="Team B agent", library_agent_id="library-b"
+        ),
+    }
+
+    tasks = compose_active_tasks(executions, {}, scoped_agents)
+
+    assert [(task.title, task.link) for task in tasks] == [
+        (
+            "Team A agent",
+            "/library/agents/library-a?organizationId=org-1&teamId=team-a"
+            "&activeTab=runs&activeItem=run-a",
+        ),
+        (
+            "Team B agent",
+            "/library/agents/library-b?organizationId=org-1&teamId=team-b"
+            "&activeTab=runs&activeItem=run-b",
+        ),
+    ]
 
 
 def _graph_job(job_id: str, next_run: str) -> GraphExecutionJobInfo:
@@ -158,6 +266,14 @@ def test_upcoming_tasks_sort_by_next_run_and_cap_the_list() -> None:
     assert [task.kind for task in tasks] == ["agent", "agent", "followup", "agent"]
     assert tasks[0].title == "Inbox triage"
     assert tasks[2].title == "Follow up on the invoice"
+
+
+def test_upcoming_tasks_show_the_workflow_picture() -> None:
+    tasks = compose_upcoming_tasks(
+        [_graph_job("early", "2026-08-10T09:00:00Z")], {}, TRIAGE
+    )
+
+    assert tasks[0].image_url == "https://example.com/triage.png"
 
 
 def test_upcoming_tasks_skip_unparseable_next_run_times() -> None:

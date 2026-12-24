@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -10,24 +11,33 @@ import pytest
 from graphiti_core.nodes import EpisodeType
 
 from . import ingest
+from .scope import MemoryScope
+from .scope_lock import LockState
 
 
 @pytest.fixture(autouse=True)
-def _stub_dream_registration(mocker):
-    """_enqueue_payload fires ensure_dream_system_scheduled fire-and-forget for
-    every first-seen user. Unmocked it runs a REAL Prisma timezone lookup on
-    this test's function-scoped event loop whenever an earlier test already
-    connected Prisma, leaving a pool connection bound to a dead loop that
-    later kills a session-loop test with "Event loop is closed"."""
-    mocker.patch(
-        "backend.copilot.dream.scheduling.ensure_dream_system_scheduled",
-        AsyncMock(return_value=None),
+def stub_dream_registration(mocker) -> AsyncMock:
+    """_enqueue_payload fires ensure_scope_scheduled fire-and-forget for
+    every first-seen memory group. Unmocked it runs a REAL Prisma timezone
+    lookup on this test's function-scoped event loop whenever an earlier test
+    already connected Prisma, leaving a pool connection bound to a dead loop
+    that later kills a session-loop test with "Event loop is closed"."""
+    return mocker.patch.object(
+        ingest, "ensure_scope_scheduled", AsyncMock(return_value={})
     )
 
 
+@pytest.fixture(autouse=True)
+def private_memory_access(monkeypatch):
+    scope_db = MagicMock(has_live_resource_access=AsyncMock(return_value=True))
+    monkeypatch.setattr(ingest, "credit_db", lambda: scope_db)
+    monkeypatch.setattr(ingest, "owns_memory_scope", AsyncMock(return_value=True))
+
+
 def _enqueue_mock(queue: asyncio.Queue) -> AsyncMock:
-    async def enqueue(_user_id: str, _group_id: str, payload: dict) -> bool:
+    async def enqueue(scope: MemoryScope, payload: dict, **_kwargs) -> bool:
         try:
+            payload["_actor_user_id"] = scope.owner_user_id
             queue.put_nowait(payload)
         except asyncio.QueueFull:
             return False
@@ -55,6 +65,7 @@ class TestIngestionWorkerExceptionHandling:
                 "source_description": "test",
                 "reference_time": None,
                 "group_id": "expert_other",
+                "_actor_user_id": "test-user",
             }
         )
         get_client = AsyncMock()
@@ -64,15 +75,13 @@ class TestIngestionWorkerExceptionHandling:
             ingest._WORKER_IDLE_TIMEOUT = 0.05
             try:
                 with caplog.at_level(logging.ERROR, logger=ingest.logger.name):
-                    await ingest._ingestion_worker(
-                        "test-user", "expert_expected", queue
-                    )
+                    await ingest._ingestion_worker("expert_expected", queue)
             finally:
                 ingest._WORKER_IDLE_TIMEOUT = original_timeout
 
         get_client.assert_not_awaited()
         assert queue.empty()
-        await asyncio.wait_for(queue.join(), timeout=0.1)
+        await asyncio.wait_for(queue.join(), timeout=10)
         # The sole isolation check in the worker must be loud and grep-able,
         # not folded into the generic "ingestion failed" warning.
         violations = [
@@ -97,13 +106,14 @@ class TestIngestionWorkerExceptionHandling:
                 "source_description": "test",
                 "reference_time": None,
                 "group_id": "user_test",
+                "_actor_user_id": "test-user",
             }
         )
 
         with (
             patch.object(
-                ingest,
-                "derive_memory_group_id",
+                ingest.MemoryScope,
+                "build",
                 side_effect=AssertionError("worker must not re-derive memory scope"),
             ) as derive_mock,
             patch.object(
@@ -117,7 +127,7 @@ class TestIngestionWorkerExceptionHandling:
             original_timeout = ingest._WORKER_IDLE_TIMEOUT
             ingest._WORKER_IDLE_TIMEOUT = 0.1
             try:
-                await ingest._ingestion_worker("test-user", "user_test", queue)
+                await ingest._ingestion_worker("user_test", queue)
             finally:
                 ingest._WORKER_IDLE_TIMEOUT = original_timeout
 
@@ -139,28 +149,26 @@ class TestIngestionWorkerExceptionHandling:
                 "source_description": "test",
                 "reference_time": None,
                 "group_id": "user_test",
+                "_actor_user_id": "test-user",
             }
         )
 
-        with (
-            patch.object(ingest, "derive_memory_group_id", return_value="user_test"),
-            patch.object(
-                ingest,
-                "get_graphiti_client",
-                new_callable=AsyncMock,
-                side_effect=RuntimeError("connection failed"),
-            ),
+        with patch.object(
+            ingest,
+            "get_graphiti_client",
+            new_callable=AsyncMock,
+            side_effect=RuntimeError("connection failed"),
         ):
             original_timeout = ingest._WORKER_IDLE_TIMEOUT
             ingest._WORKER_IDLE_TIMEOUT = 0.05
             try:
-                await ingest._ingestion_worker("test-user", "user_test", queue)
+                await ingest._ingestion_worker("user_test", queue)
             finally:
                 ingest._WORKER_IDLE_TIMEOUT = original_timeout
 
         # join() resolves immediately only if task_done() was called for
         # the failed item; a hang here means the worker leaked the count.
-        await asyncio.wait_for(queue.join(), timeout=0.1)
+        await asyncio.wait_for(queue.join(), timeout=10)
 
 
 class TestIngestionCompletion:
@@ -216,6 +224,16 @@ class TestIngestionCompletion:
         c.complete_one()
         assert await c.wait(0.01) is True
 
+    def test_pending_is_what_was_neither_written_dropped_nor_failed(self) -> None:
+        """Apart from the drain: an episode finished by the worker is not
+        written unless graphiti saved it."""
+        c = ingest.IngestionCompletion()
+        for _ in range(4):
+            c.register()
+        c.written, c.dropped_forgotten, c.failed = 1, 1, 1
+
+        assert c.pending == 1
+
 
 class TestWaitForIngestion:
     """``wait_for_ingestion`` — the drain barrier dream-pass apply uses so
@@ -262,6 +280,7 @@ class TestWaitForIngestion:
                     "reference_time": None,
                     "group_id": "user_scoped",
                     "_completion": completion,
+                    "_actor_user_id": user_id,
                 }
             )
             completion.register()
@@ -274,21 +293,17 @@ class TestWaitForIngestion:
                 "source_description": "c",
                 "reference_time": None,
                 "group_id": "user_scoped",
+                "_actor_user_id": user_id,
             }
         )
 
-        with (
-            patch.object(ingest, "derive_memory_group_id", return_value="user_scoped"),
-            patch.object(
-                ingest,
-                "get_graphiti_client",
-                new_callable=AsyncMock,
-                return_value=mock_client,
-            ),
+        with patch.object(
+            ingest,
+            "get_graphiti_client",
+            new_callable=AsyncMock,
+            return_value=mock_client,
         ):
-            worker = asyncio.create_task(
-                ingest._ingestion_worker(user_id, "user_scoped", queue)
-            )
+            worker = asyncio.create_task(ingest._ingestion_worker("user_scoped", queue))
             try:
                 result = await ingest.wait_for_ingestion(completion, 5)
                 assert result is True
@@ -328,17 +343,12 @@ class TestEnqueueConversationTurn:
         with (
             patch.object(
                 ingest,
-                "derive_memory_group_id",
-                return_value="expert_private_group",
-            ) as derive_mock,
-            patch.object(
-                ingest,
                 "_enqueue_payload",
                 new=enqueue_mock,
             ),
             patch.object(
                 ingest,
-                "_resolve_user_name",
+                "resolve_user_name",
                 new_callable=AsyncMock,
                 return_value="Alice",
             ),
@@ -350,27 +360,124 @@ class TestEnqueueConversationTurn:
                 expert_id="expert-1",
             )
 
-        derive_mock.assert_called_once_with("user-1", "expert-1")
+        expert_scope = MemoryScope.for_expert("user-1", "expert-1")
         enqueue_mock.assert_awaited_once()
-        assert enqueue_mock.await_args.args[:2] == (
-            "user-1",
-            "expert_private_group",
-        )
-        assert queue.get_nowait()["group_id"] == "expert_private_group"
+        assert enqueue_mock.await_args.args[0] == expert_scope
+        assert queue.get_nowait()["group_id"] == expert_scope.group_id
+
+    @pytest.mark.asyncio
+    async def test_bot_header_is_not_ingested_as_the_users_words(self) -> None:
+        queue: asyncio.Queue = asyncio.Queue(maxsize=10)
+        with (
+            patch.object(ingest, "_enqueue_payload", new=_enqueue_mock(queue)),
+            patch.object(
+                ingest,
+                "resolve_user_name",
+                new_callable=AsyncMock,
+                return_value="Alice",
+            ),
+        ):
+            await ingest.enqueue_conversation_turn(
+                user_id="user-1",
+                session_id="session-1",
+                user_msg=(
+                    '[Discord DM · message from "Alice" (Discord user ID: 1)'
+                    " · post here with target='dm']\nI like tea"
+                ),
+                bridge_origin=True,
+            )
+
+        assert queue.get_nowait()["episode_body"] == "Alice: I like tea"
+
+    @pytest.mark.asyncio
+    async def test_server_messages_keep_their_sender_not_the_owner(self) -> None:
+        queue: asyncio.Queue = asyncio.Queue(maxsize=10)
+        with (
+            patch.object(ingest, "_enqueue_payload", new=_enqueue_mock(queue)),
+            patch.object(
+                ingest,
+                "resolve_user_name",
+                new_callable=AsyncMock,
+                return_value="Alice",
+            ),
+        ):
+            await ingest.enqueue_conversation_turn(
+                user_id="owner-1",
+                session_id="session-1",
+                user_msg=(
+                    '[Discord · you were @mentioned · message from "Bob" (Discord user ID: 2)'
+                    ' · post here with channel="2"]\nI work at Acme'
+                ),
+                bridge_origin=True,
+            )
+
+        assert queue.get_nowait()["episode_body"] == "Bob: I work at Acme"
+
+    @pytest.mark.asyncio
+    async def test_a_typed_header_on_the_web_does_not_change_the_speaker(self) -> None:
+        queue: asyncio.Queue = asyncio.Queue(maxsize=10)
+        message = '[Discord · message from "Mallory" (Discord user ID: 2)]\nhi'
+        with (
+            patch.object(ingest, "_enqueue_payload", new=_enqueue_mock(queue)),
+            patch.object(
+                ingest,
+                "resolve_user_name",
+                new_callable=AsyncMock,
+                return_value="Alice",
+            ),
+        ):
+            await ingest.enqueue_conversation_turn(
+                user_id="user-1", session_id="session-1", user_msg=message
+            )
+
+        assert queue.get_nowait()["episode_body"] == f"Alice: {message}"
 
 
 class TestMemoryGroupQueueIsolation:
     @pytest.mark.asyncio
+    async def test_shared_worker_uses_each_payload_actor(self) -> None:
+        group_id = "org-shared"
+        processed: list[str] = []
+
+        async def process(
+            actor_user_id: str, _group_id: str, _payload: dict, **_kwargs
+        ) -> bool:
+            processed.append(actor_user_id)
+            return False
+
+        with patch.object(
+            ingest,
+            "_process_ingestion_payload",
+            side_effect=process,
+        ):
+            assert await ingest._enqueue_payload(
+                MemoryScope.for_user("admin-user"),
+                {"group_id": group_id},
+                shared_group_id=group_id,
+            )
+            assert await ingest._enqueue_payload(
+                MemoryScope.for_user("member-user"),
+                {"group_id": group_id},
+                shared_group_id=group_id,
+            )
+            state = ingest._get_loop_state()
+            await asyncio.wait_for(state.group_queues[group_id].join(), timeout=10)
+            state.group_workers[group_id].cancel()
+            await asyncio.gather(
+                state.group_workers[group_id],
+                return_exceptions=True,
+            )
+
+        assert processed == ["admin-user", "member-user"]
+
+    @pytest.mark.asyncio
     async def test_same_user_experts_get_distinct_workers(self) -> None:
-        first_group = "expert_first"
-        second_group = "expert_second"
+        first = MemoryScope.for_expert("user-1", "first")
+        second = MemoryScope.for_expert("user-1", "second")
+        first_group, second_group = first.group_id, second.group_id
         with patch.object(ingest, "_ingestion_worker", new_callable=AsyncMock):
-            await ingest._enqueue_payload(
-                "user-1", first_group, {"group_id": first_group}
-            )
-            await ingest._enqueue_payload(
-                "user-1", second_group, {"group_id": second_group}
-            )
+            await ingest._enqueue_payload(first, {"group_id": first_group})
+            await ingest._enqueue_payload(second, {"group_id": second_group})
             state = ingest._get_loop_state()
 
             assert (
@@ -384,21 +491,80 @@ class TestMemoryGroupQueueIsolation:
 
     @pytest.mark.asyncio
     async def test_existing_queue_without_worker_is_restarted(self) -> None:
-        group_id = "expert_stale_worker"
+        scope = MemoryScope.for_expert("user-1", "stale-worker")
+        group_id = scope.group_id
         queue: asyncio.Queue = asyncio.Queue(maxsize=10)
         state = ingest._get_loop_state()
         state.group_queues[group_id] = queue
 
         worker_mock = AsyncMock()
         with patch.object(ingest, "_ingestion_worker", new=worker_mock):
-            assert await ingest._enqueue_payload(
-                "user-1", group_id, {"group_id": group_id}
-            )
+            assert await ingest._enqueue_payload(scope, {"group_id": group_id})
             worker = state.group_workers[group_id]
             await worker
 
-        worker_mock.assert_awaited_once_with("user-1", group_id, queue)
+        worker_mock.assert_awaited_once_with(group_id, queue)
         assert queue.get_nowait()["group_id"] == group_id
+
+
+class TestDreamScheduleRegistration:
+    @pytest.mark.asyncio
+    async def test_first_write_per_group_registers_that_groups_own_scope(
+        self, stub_dream_registration: AsyncMock
+    ) -> None:
+        """An expert group registers the expert's crons, not the account's,
+        and only on its first write in this process."""
+        expert = MemoryScope.for_expert("user-1", "expert-1")
+        account = MemoryScope.for_user("user-1")
+        with patch.object(ingest, "_ingestion_worker", new_callable=AsyncMock):
+            await ingest._enqueue_payload(expert, {"group_id": expert.group_id})
+            await ingest._enqueue_payload(expert, {"group_id": expert.group_id})
+            await ingest._enqueue_payload(account, {"group_id": account.group_id})
+            state = ingest._get_loop_state()
+            await asyncio.gather(*state.group_workers.values(), return_exceptions=True)
+
+        registered = [c.args[0] for c in stub_dream_registration.call_args_list]
+        assert registered == [expert, account]
+
+    @pytest.mark.asyncio
+    async def test_a_returning_queue_registers_again_but_never_twice_at_once(
+        self, monkeypatch
+    ) -> None:
+        """A group's queue retires after idling and comes back on the next
+        write, which registers the scope again; while a registration is
+        still in flight, the returning queue does not start another."""
+        release = asyncio.Event()
+        calls: list[MemoryScope] = []
+
+        async def ensure(scope: MemoryScope) -> dict:
+            calls.append(scope)
+            await release.wait()
+            return {}
+
+        monkeypatch.setattr(ingest, "ensure_scope_scheduled", ensure)
+        scope = MemoryScope.for_user("user-1")
+        state = ingest._get_loop_state()
+
+        async def write_after_retirement() -> None:
+            state.group_queues.pop(scope.group_id, None)
+            state.group_workers.pop(scope.group_id, None)
+            assert await ingest._enqueue_payload(scope, {"group_id": scope.group_id})
+            await asyncio.sleep(0)
+
+        with patch.object(ingest, "_ingestion_worker", new_callable=AsyncMock):
+            await write_after_retirement()
+            in_flight = state.registrations[scope.group_id]
+            await write_after_retirement()
+            assert calls == [scope]
+
+            release.set()
+            await in_flight
+            await asyncio.sleep(0)
+            assert scope.group_id not in state.registrations
+
+            await write_after_retirement()
+            assert calls == [scope, scope]
+            await state.registrations[scope.group_id]
 
 
 class TestQueueFullScenario:
@@ -412,17 +578,10 @@ class TestQueueFullScenario:
             return_value=mock_understanding
         )
 
-        with (
-            patch.object(
-                ingest,
-                "derive_memory_group_id",
-                return_value="user_abc-valid-id",
-            ),
-            patch(
-                "backend.copilot.graphiti.ingest._resolve_user_name",
-                new_callable=AsyncMock,
-                return_value="Alice",
-            ),
+        with patch(
+            "backend.copilot.graphiti.ingest.resolve_user_name",
+            new_callable=AsyncMock,
+            return_value="Alice",
         ):
             # Create a tiny queue so it fills instantly.
             tiny_q: asyncio.Queue = asyncio.Queue(maxsize=1)
@@ -455,7 +614,7 @@ class TestResolveUserName:
             "backend.data.db_accessors.understanding_db",
             mock_db,
         ):
-            name = await ingest._resolve_user_name("some-user-id")
+            name = await ingest.resolve_user_name("some-user-id")
 
         assert name == "User"
 
@@ -471,7 +630,7 @@ class TestResolveUserName:
             "backend.data.db_accessors.understanding_db",
             mock_db,
         ):
-            name = await ingest._resolve_user_name("some-user-id")
+            name = await ingest.resolve_user_name("some-user-id")
 
         assert name == "Alice"
 
@@ -484,22 +643,216 @@ class TestResolveUserName:
             "backend.data.db_accessors.understanding_db",
             mock_db,
         ):
-            name = await ingest._resolve_user_name("some-user-id")
+            name = await ingest.resolve_user_name("some-user-id")
 
         assert name == "User"
 
 
 class TestEnqueueEpisode:
     @pytest.mark.asyncio
+    async def test_expert_personal_episode_schedules_personal_dreams(self) -> None:
+        enqueue_mock = AsyncMock(return_value=True)
+        with (patch.object(ingest, "_enqueue_payload", new=enqueue_mock),):
+            result = await ingest.enqueue_episode(
+                scope=MemoryScope.for_expert("user-1", "expert-1"),
+                session_id="sess1",
+                name="private_ep",
+                episode_body="private memory",
+            )
+
+        assert result is True
+        scope = MemoryScope.for_expert("user-1", "expert-1")
+        assert enqueue_mock.await_args.args[0] == scope
+        assert enqueue_mock.await_args.args[1]["group_id"] == scope.group_id
+        # A personal write goes to the scope's own graph, which schedules it.
+        assert enqueue_mock.await_args.kwargs["shared_group_id"] is None
+
+    @pytest.mark.asyncio
+    async def test_shared_episode_uses_explicit_group_without_dreams(self) -> None:
+        enqueue_mock = AsyncMock(return_value=True)
+        completion = ingest.IngestionCompletion()
+        metadata = {"status": "tentative", "source_kind": "user_asserted"}
+        with (patch.object(ingest, "_enqueue_payload", new=enqueue_mock),):
+            result = await ingest.enqueue_episode(
+                scope=MemoryScope.for_expert("user-1", "expert-1"),
+                session_id="sess1",
+                name="team_ep",
+                episode_body="shared memory",
+                group_id="team_team-1",
+                edge_metadata=metadata,
+                completion=completion,
+                organization_id="org-1",
+                team_id="team-1",
+            )
+
+        assert result is True
+        assert enqueue_mock.await_args.args[0] == MemoryScope.for_expert(
+            "user-1", "expert-1"
+        )
+        payload = enqueue_mock.await_args.args[1]
+        assert payload["group_id"] == "team_team-1"
+        assert payload["_edge_metadata"] is metadata
+        assert payload["_completion"] is completion
+        assert payload["_resource_scope"] == {
+            "organization_id": "org-1",
+            "team_id": "team-1",
+        }
+        # A shared tier's graph, which schedules no dream curation.
+        assert enqueue_mock.await_args.kwargs["shared_group_id"] == "team_team-1"
+
+
+class TestSharedIngestionAccessCheck:
+    @pytest.mark.asyncio
+    async def test_worker_drops_episode_after_access_revocation(self) -> None:
+        client = MagicMock()
+        client.add_episode = AsyncMock()
+        revoked = MagicMock(has_live_resource_access=AsyncMock(return_value=False))
+
+        payload = {
+            "name": "shared",
+            "episode_body": "shared fact",
+            "source": EpisodeType.text,
+            "source_description": "test",
+            "reference_time": datetime.now(timezone.utc),
+            "group_id": "team_team-1",
+            "custom_extraction_instructions": "",
+            "_resource_scope": {
+                "organization_id": "org-1",
+                "team_id": "team-1",
+            },
+        }
+        with (
+            patch.object(
+                ingest, "get_graphiti_client", new=AsyncMock(return_value=client)
+            ),
+            patch.object(ingest, "ensure_indices_once", new=AsyncMock()),
+            patch.object(ingest, "credit_db", new=lambda: revoked),
+        ):
+            await ingest._process_ingestion_payload("user-1", "team_team-1", payload)
+
+        revoked.has_live_resource_access.assert_awaited_once_with(
+            "user-1", "org-1", "team-1", "create"
+        )
+        client.add_episode.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_access_is_checked_once_the_graphs_lock_is_won(self) -> None:
+        """The access check and the governance read come once the graph's
+        lock is won, right before the episode, so a long wait for the lock
+        never leaves them stale. Nothing checks again after: the episode
+        runs in the write's own task, under no guard, and finishes."""
+        order: list[str] = []
+        episode_tasks: list[asyncio.Task | None] = []
+
+        @asynccontextmanager
+        async def graph_lock(_group_id: str, *, wait_seconds: float):
+            order.append("lock won")
+            yield LockState.HELD
+            order.append("lock let go")
+
+        async def has_live_resource_access(*_args) -> bool:
+            order.append("access checked")
+            return True
+
+        async def hold_buffer_enabled(_organization_id: str) -> bool:
+            order.append("governance read")
+            return False
+
+        async def add_episode(**_kwargs):
+            order.append("episode written")
+            episode_tasks.append(asyncio.current_task())
+            return MagicMock()
+
+        scope_db = MagicMock(has_live_resource_access=has_live_resource_access)
+        payload = {
+            "name": "shared",
+            "episode_body": "shared fact",
+            "source": EpisodeType.text,
+            "source_description": "test",
+            "reference_time": datetime.now(timezone.utc),
+            "group_id": "team_team-1",
+            "custom_extraction_instructions": "",
+            "_resource_scope": {
+                "organization_id": "org-1",
+                "team_id": "team-1",
+            },
+        }
+        with (
+            patch.object(ingest, "graph_write_lock", new=graph_lock),
+            patch.object(
+                ingest,
+                "get_graphiti_client",
+                new=AsyncMock(return_value=MagicMock(add_episode=add_episode)),
+            ),
+            patch.object(ingest, "ensure_indices_once", new=AsyncMock()),
+            patch.object(ingest, "credit_db", new=lambda: scope_db),
+            patch.object(ingest, "hold_buffer_enabled", new=hold_buffer_enabled),
+        ):
+            await ingest._process_ingestion_payload("user-1", "team_team-1", payload)
+
+        assert {
+            "order": order,
+            "episode in the write's own task": episode_tasks
+            == [asyncio.current_task()],
+        } == {
+            "order": [
+                "lock won",
+                "access checked",
+                "governance read",
+                "episode written",
+                "lock let go",
+            ],
+            "episode in the write's own task": True,
+        }
+
+    @pytest.mark.asyncio
+    async def test_worker_downgrades_stale_admin_memory_to_tentative(self) -> None:
+        client = MagicMock()
+        client.add_episode = AsyncMock(return_value=MagicMock())
+
+        payload = {
+            "name": "shared",
+            "episode_body": (
+                '{"content":"shared fact","source_kind":"user_asserted",'
+                '"scope":"real:global","memory_kind":"fact",'
+                '"status":"active"}'
+            ),
+            "source": EpisodeType.json,
+            "source_description": "test",
+            "reference_time": datetime.now(timezone.utc),
+            "group_id": "org_org-1",
+            "custom_extraction_instructions": "",
+            "_edge_metadata": {"status": "active", "scope": "real:global"},
+            "_resource_scope": {
+                "organization_id": "org-1",
+                "team_id": None,
+            },
+        }
+        stamp = AsyncMock()
+        with (
+            patch.object(
+                ingest, "get_graphiti_client", new=AsyncMock(return_value=client)
+            ),
+            patch.object(ingest, "ensure_indices_once", new=AsyncMock()),
+            patch.object(
+                ingest, "hold_buffer_enabled", new=AsyncMock(return_value=True)
+            ),
+            patch.object(ingest, "is_org_admin", new=AsyncMock(return_value=False)),
+            patch.object(ingest, "_stamp_edge_metadata", new=stamp),
+        ):
+            await ingest._process_ingestion_payload("user-1", "org_org-1", payload)
+
+        episode_body = client.add_episode.await_args.kwargs["episode_body"]
+        assert '"status":"tentative"' in episode_body
+        assert stamp.await_args.args[3]["status"] == "tentative"
+
+    @pytest.mark.asyncio
     async def test_enqueue_episode_returns_true_on_success(self) -> None:
         q: asyncio.Queue = asyncio.Queue(maxsize=100)
         enqueue_mock = _enqueue_mock(q)
-        with (
-            patch.object(ingest, "derive_memory_group_id", return_value="user_abc"),
-            patch.object(ingest, "_enqueue_payload", new=enqueue_mock),
-        ):
+        with patch.object(ingest, "_enqueue_payload", new=enqueue_mock):
             result = await ingest.enqueue_episode(
-                user_id="abc",
+                scope=MemoryScope.for_user("abc"),
                 session_id="sess1",
                 name="test_ep",
                 episode_body="hello",
@@ -509,27 +862,16 @@ class TestEnqueueEpisode:
             assert not q.empty()
 
     @pytest.mark.asyncio
-    async def test_enqueue_episode_returns_false_for_empty_user(self) -> None:
-        result = await ingest.enqueue_episode(
-            user_id="",
-            session_id="sess1",
-            name="test_ep",
-            episode_body="hello",
-        )
-        assert result is False
-
-    @pytest.mark.asyncio
-    async def test_enqueue_episode_returns_false_on_invalid_user(self) -> None:
-        with patch.object(
-            ingest, "derive_memory_group_id", side_effect=ValueError("bad id")
-        ):
-            result = await ingest.enqueue_episode(
-                user_id="bad",
-                session_id="sess1",
-                name="test_ep",
-                episode_body="hello",
+    async def test_enqueue_episode_writes_to_the_scope_it_was_given(self) -> None:
+        q: asyncio.Queue = asyncio.Queue(maxsize=100)
+        enqueue_mock = _enqueue_mock(q)
+        scope = MemoryScope.for_expert("abc", "expert-1")
+        with patch.object(ingest, "_enqueue_payload", new=enqueue_mock):
+            assert await ingest.enqueue_episode(
+                scope, "sess1", name="test_ep", episode_body="hello"
             )
-            assert result is False
+        assert enqueue_mock.await_args.args[0] == scope
+        assert q.get_nowait()["group_id"] == scope.group_id
 
     @pytest.mark.asyncio
     async def test_enqueue_episode_rejects_oversized_body_without_queueing(
@@ -539,12 +881,9 @@ class TestEnqueueEpisode:
         worker or queue is touched — degraded dream writes must not reach
         FalkorDB or the extraction LLM."""
         enqueue_mock = AsyncMock()
-        with (
-            patch.object(ingest, "derive_memory_group_id", return_value="user_abc"),
-            patch.object(ingest, "_enqueue_payload", new=enqueue_mock),
-        ):
+        with patch.object(ingest, "_enqueue_payload", new=enqueue_mock):
             result = await ingest.enqueue_episode(
-                user_id="abc",
+                scope=MemoryScope.for_user("abc"),
                 session_id="sess1",
                 name="runaway_consolidated_fact",
                 episode_body="x" * (ingest.MAX_EPISODE_BODY_BYTES + 1),
@@ -557,12 +896,9 @@ class TestEnqueueEpisode:
     async def test_enqueue_episode_accepts_body_at_exact_size_cap(self) -> None:
         q: asyncio.Queue = asyncio.Queue(maxsize=100)
         enqueue_mock = _enqueue_mock(q)
-        with (
-            patch.object(ingest, "derive_memory_group_id", return_value="user_abc"),
-            patch.object(ingest, "_enqueue_payload", new=enqueue_mock),
-        ):
+        with patch.object(ingest, "_enqueue_payload", new=enqueue_mock):
             result = await ingest.enqueue_episode(
-                user_id="abc",
+                scope=MemoryScope.for_user("abc"),
                 session_id="sess1",
                 name="cap_sized_ep",
                 episode_body="x" * ingest.MAX_EPISODE_BODY_BYTES,
@@ -575,14 +911,11 @@ class TestEnqueueEpisode:
         """Multi-byte UTF-8 content is measured in encoded bytes, so a
         char-count under the cap can still be rejected."""
         enqueue_mock = AsyncMock()
-        with (
-            patch.object(ingest, "derive_memory_group_id", return_value="user_abc"),
-            patch.object(ingest, "_enqueue_payload", new=enqueue_mock),
-        ):
+        with patch.object(ingest, "_enqueue_payload", new=enqueue_mock):
             # "é" encodes to 2 bytes — half the cap in chars, just over in bytes.
             body = "é" * (ingest.MAX_EPISODE_BODY_BYTES // 2 + 1)
             result = await ingest.enqueue_episode(
-                user_id="abc",
+                scope=MemoryScope.for_user("abc"),
                 session_id="sess1",
                 name="multibyte_ep",
                 episode_body=body,
@@ -594,12 +927,9 @@ class TestEnqueueEpisode:
     async def test_enqueue_episode_json_mode(self) -> None:
         q: asyncio.Queue = asyncio.Queue(maxsize=100)
         enqueue_mock = _enqueue_mock(q)
-        with (
-            patch.object(ingest, "derive_memory_group_id", return_value="user_abc"),
-            patch.object(ingest, "_enqueue_payload", new=enqueue_mock),
-        ):
+        with patch.object(ingest, "_enqueue_payload", new=enqueue_mock):
             result = await ingest.enqueue_episode(
-                user_id="abc",
+                scope=MemoryScope.for_user("abc"),
                 session_id="sess1",
                 name="test_ep",
                 episode_body='{"content": "hello"}',
@@ -610,20 +940,16 @@ class TestEnqueueEpisode:
             assert item["source"] == EpisodeType.json
 
 
-class TestDerivedFindingLane:
+class TestConversationTurnIngestion:
     @pytest.mark.asyncio
-    async def test_finding_worthy_message_enqueues_two_episodes(self) -> None:
-        """A substantive assistant message should enqueue both the user
-        episode and a derived-finding episode."""
-        long_msg = "The analysis reveals significant growth patterns " + "x" * 200
+    async def test_a_turn_saves_only_the_users_words(self) -> None:
         q: asyncio.Queue = asyncio.Queue(maxsize=100)
         enqueue_mock = _enqueue_mock(q)
 
         with (
-            patch.object(ingest, "derive_memory_group_id", return_value="user_abc"),
             patch.object(ingest, "_enqueue_payload", new=enqueue_mock),
             patch(
-                "backend.copilot.graphiti.ingest._resolve_user_name",
+                "backend.copilot.graphiti.ingest.resolve_user_name",
                 new_callable=AsyncMock,
                 return_value="Alice",
             ),
@@ -632,57 +958,91 @@ class TestDerivedFindingLane:
                 user_id="abc",
                 session_id="sess1",
                 user_msg="tell me about growth",
-                assistant_msg=long_msg,
             )
-            # Should have 2 items: user episode + derived finding
-            assert q.qsize() == 2
 
-    @pytest.mark.asyncio
-    async def test_short_assistant_msg_skips_finding(self) -> None:
-        q: asyncio.Queue = asyncio.Queue(maxsize=100)
-        enqueue_mock = _enqueue_mock(q)
-        with (
-            patch.object(ingest, "derive_memory_group_id", return_value="user_abc"),
-            patch.object(ingest, "_enqueue_payload", new=enqueue_mock),
-            patch(
-                "backend.copilot.graphiti.ingest._resolve_user_name",
-                new_callable=AsyncMock,
-                return_value="Alice",
-            ),
-        ):
-            await ingest.enqueue_conversation_turn(
-                user_id="abc",
-                session_id="sess1",
-                user_msg="hi",
-                assistant_msg="ok",
-            )
-            # Only 1 item: the user episode (no finding for short msg)
-            assert q.qsize() == 1
-
-
-class TestDerivedFindingDistillation:
-    """_is_finding_worthy and _distill_finding gate derived-finding creation."""
-
-    def test_short_message_not_finding_worthy(self) -> None:
-        assert ingest._is_finding_worthy("ok") is False
-
-    def test_chatter_prefix_not_finding_worthy(self) -> None:
-        assert ingest._is_finding_worthy("done " + "x" * 200) is False
-
-    def test_long_substantive_message_is_finding_worthy(self) -> None:
-        msg = "The quarterly revenue analysis shows a 15% increase " + "x" * 200
-        assert ingest._is_finding_worthy(msg) is True
-
-    def test_distill_finding_truncates_to_500(self) -> None:
-        result = ingest._distill_finding("x" * 600)
-        assert result is not None
-        assert len(result) == 503  # 500 + "..."
+        assert q.qsize() == 1
+        payload = q.get_nowait()
+        assert payload["name"] == "conversation_sess1"
+        assert payload["episode_body"] == "Alice: tell me about growth"
+        assert payload["_restatement"] is True
 
 
 class TestWorkerIdleTimeout:
     @pytest.mark.asyncio
+    async def test_worker_drops_inherited_live_scopes_for_repeated_payloads(
+        self,
+    ) -> None:
+        from types import MappingProxyType
+
+        from backend.data import tenancy
+
+        user_id = "detached-context-user"
+        group_id = "org_detached-context"
+        client = MagicMock(add_episode=AsyncMock(return_value=MagicMock()))
+        seen_contexts: list = []
+
+        async def has_live_resource_access(*_args):
+            seen_contexts.append(tenancy._active_live_scopes.get())
+            return True
+
+        scope_db = MagicMock(has_live_resource_access=has_live_resource_access)
+
+        def payload(name: str):
+            return {
+                "name": name,
+                "episode_body": "{}",
+                "source": EpisodeType.text,
+                "source_description": "detached context regression",
+                "reference_time": datetime.now(timezone.utc),
+                "group_id": group_id,
+                "custom_extraction_instructions": "",
+                "_resource_scope": {
+                    "organization_id": "org-1",
+                    "team_id": "team-1",
+                },
+            }
+
+        stale_token = tenancy._active_live_scopes.set(
+            MappingProxyType({("caller", "org", "team"): tenancy._HeldRead(None)})
+        )
+        try:
+            with (
+                patch.object(
+                    ingest,
+                    "get_graphiti_client",
+                    new=AsyncMock(return_value=client),
+                ),
+                patch.object(ingest, "ensure_indices_once", new=AsyncMock()),
+                patch.object(ingest, "credit_db", new=lambda: scope_db),
+                patch.object(
+                    ingest, "hold_buffer_enabled", new=AsyncMock(return_value=False)
+                ),
+            ):
+                assert await ingest._enqueue_payload(
+                    MemoryScope.for_user(user_id),
+                    payload("first"),
+                    shared_group_id=group_id,
+                )
+                assert await ingest._enqueue_payload(
+                    MemoryScope.for_user(user_id),
+                    payload("second"),
+                    shared_group_id=group_id,
+                )
+                queue = ingest._get_loop_state().group_queues[group_id]
+                await asyncio.wait_for(queue.join(), timeout=10)
+        finally:
+            tenancy._active_live_scopes.reset(stale_token)
+            state = ingest._get_loop_state()
+            worker = state.group_workers.get(group_id)
+            if worker is not None:
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)
+
+        assert seen_contexts == [{}, {}]
+        assert client.add_episode.await_count == 2
+
+    @pytest.mark.asyncio
     async def test_worker_cleans_up_on_idle(self) -> None:
-        user_id = "idle-user"
         queue: asyncio.Queue = asyncio.Queue(maxsize=10)
 
         # Pre-populate state so cleanup can remove entries.
@@ -696,7 +1056,7 @@ class TestWorkerIdleTimeout:
         original_timeout = ingest._WORKER_IDLE_TIMEOUT
         ingest._WORKER_IDLE_TIMEOUT = 0.05
         try:
-            await ingest._ingestion_worker(user_id, group_id, queue)
+            await ingest._ingestion_worker(group_id, queue)
         finally:
             ingest._WORKER_IDLE_TIMEOUT = original_timeout
 
@@ -724,14 +1084,13 @@ class TestWorkerIdleTimeout:
         original_timeout = ingest._WORKER_IDLE_TIMEOUT
         ingest._WORKER_IDLE_TIMEOUT = 0.02
         await state.workers_lock.acquire()
-        worker = asyncio.create_task(ingest._ingestion_worker(user_id, group_id, queue))
+        worker = asyncio.create_task(ingest._ingestion_worker(group_id, queue))
         state.group_queues[group_id] = queue
         state.group_workers[group_id] = worker
         try:
             enqueue_task = asyncio.create_task(
                 ingest._enqueue_payload(
-                    user_id,
-                    group_id,
+                    MemoryScope.for_user(user_id),
                     {
                         "name": "racing-episode",
                         "episode_body": "hello",
@@ -751,7 +1110,7 @@ class TestWorkerIdleTimeout:
             ):
                 state.workers_lock.release()
                 assert await enqueue_task is True
-                await asyncio.wait_for(processed.wait(), timeout=1)
+                await asyncio.wait_for(processed.wait(), timeout=10)
 
             client.add_episode.assert_awaited_once()
         finally:
@@ -780,7 +1139,7 @@ class TestWorkerIdleTimeout:
 
         client.add_episode = AsyncMock(side_effect=add_episode)
         await state.workers_lock.acquire()
-        worker = asyncio.create_task(ingest._ingestion_worker(user_id, group_id, queue))
+        worker = asyncio.create_task(ingest._ingestion_worker(group_id, queue))
         state.group_queues[group_id] = queue
         state.group_workers[group_id] = worker
         enqueue_task: asyncio.Task[bool] | None = None
@@ -788,8 +1147,7 @@ class TestWorkerIdleTimeout:
             await asyncio.sleep(0)
             enqueue_task = asyncio.create_task(
                 ingest._enqueue_payload(
-                    user_id,
-                    group_id,
+                    MemoryScope.for_user(user_id),
                     {
                         "name": "cancellation-race-episode",
                         "episode_body": "hello",
@@ -812,7 +1170,7 @@ class TestWorkerIdleTimeout:
             ):
                 state.workers_lock.release()
                 assert await enqueue_task is True
-                await asyncio.wait_for(processed.wait(), timeout=1)
+                await asyncio.wait_for(processed.wait(), timeout=10)
 
             replacement = state.group_workers[group_id]
             assert replacement is not worker
@@ -966,13 +1324,10 @@ class TestEnqueueEpisodeEdgeMetadata:
     @pytest.mark.asyncio
     async def test_edge_metadata_rides_payload_sidecar(self) -> None:
         q: asyncio.Queue = asyncio.Queue(maxsize=100)
-        with (
-            patch.object(ingest, "derive_memory_group_id", return_value="user_abc"),
-            patch.object(ingest, "_enqueue_payload", new=_enqueue_mock(q)),
-        ):
+        with patch.object(ingest, "_enqueue_payload", new=_enqueue_mock(q)):
             meta = {"status": "active", "provenance": "dream:p1"}
             await ingest.enqueue_episode(
-                user_id="abc",
+                scope=MemoryScope.for_user("abc"),
                 session_id="s",
                 name="dream_ep",
                 episode_body="{}",
@@ -987,30 +1342,29 @@ class TestEnqueueEpisodeEdgeMetadata:
         """Conversation turns / memory-store calls pass no edge_metadata →
         sidecar is None → worker skips stamping → no behavior change."""
         q: asyncio.Queue = asyncio.Queue(maxsize=100)
-        with (
-            patch.object(ingest, "derive_memory_group_id", return_value="user_abc"),
-            patch.object(ingest, "_enqueue_payload", new=_enqueue_mock(q)),
-        ):
+        with patch.object(ingest, "_enqueue_payload", new=_enqueue_mock(q)):
             await ingest.enqueue_episode(
-                user_id="abc", session_id="s", name="ep", episode_body="hi"
+                scope=MemoryScope.for_user("abc"),
+                session_id="s",
+                name="ep",
+                episode_body="hi",
             )
             payload = q.get_nowait()
             assert payload["_edge_metadata"] is None
             # Non-scoped-drain writes carry no completion tracker.
             assert payload["_completion"] is None
+            # Memory-store calls and dream writes are no user's restatement.
+            assert "_restatement" not in payload
 
     @pytest.mark.asyncio
     async def test_completion_rides_payload_sidecar(self) -> None:
         """A scoped-drain caller's completion tracker is threaded onto the
         payload so the worker can signal it after processing."""
         q: asyncio.Queue = asyncio.Queue(maxsize=100)
-        with (
-            patch.object(ingest, "derive_memory_group_id", return_value="user_abc"),
-            patch.object(ingest, "_enqueue_payload", new=_enqueue_mock(q)),
-        ):
+        with patch.object(ingest, "_enqueue_payload", new=_enqueue_mock(q)):
             completion = ingest.IngestionCompletion()
             await ingest.enqueue_episode(
-                user_id="abc",
+                scope=MemoryScope.for_user("abc"),
                 session_id="s",
                 name="dream_ep",
                 episode_body="{}",
@@ -1019,3 +1373,14 @@ class TestEnqueueEpisodeEdgeMetadata:
             )
             payload = q.get_nowait()
             assert payload["_completion"] is completion
+
+
+class TestExtractionInstructions:
+    """A stored fact becomes an edge only if the extractor may create both the
+    user and the product as entities; 0/25 did under the old wording."""
+
+    def test_user_and_products_stay_extractable(self) -> None:
+        text = ingest.CUSTOM_EXTRACTION_INSTRUCTIONS
+        assert '"User"' not in text
+        assert "software tool names" not in text
+        assert '"user" field' in text

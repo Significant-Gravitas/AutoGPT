@@ -1,7 +1,8 @@
 import { useCallback, useState, useEffect } from "react";
 import { usePatchV1UpdateGraphSettings } from "@/app/api/__generated__/endpoints/graphs/graphs";
 import {
-  getGetV2GetLibraryAgentQueryOptions,
+  getGetV2GetLibraryAgentByGraphIdQueryKey,
+  getGetV2GetLibraryAgentQueryKey,
   useGetV2GetLibraryAgentByGraphId,
 } from "@/app/api/__generated__/endpoints/library/library";
 import { useToast } from "@/components/molecules/Toast/use-toast";
@@ -10,6 +11,10 @@ import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { okData } from "@/app/api/helpers";
 import { useQueryClient } from "@tanstack/react-query";
 import { Graph } from "@/lib/autogpt-server-api/types";
+import {
+  getTeamScopedQueryKey,
+  getTenantRequestInit,
+} from "@/components/contextual/TeamPicker/helpers";
 
 function getGraphId(graph: GraphModel | LibraryAgent | Graph): string {
   if ("graph_id" in graph) return graph.graph_id || "";
@@ -23,19 +28,17 @@ function hasHITLBlocks(graph: GraphModel | LibraryAgent | Graph): boolean {
   return false;
 }
 
-function hasSensitiveActionBlocks(
-  graph: GraphModel | LibraryAgent | Graph,
-): boolean {
-  if ("has_sensitive_action" in graph) {
-    return !!graph.has_sensitive_action;
-  }
-  return false;
-}
-
 function isLibraryAgent(
   graph: GraphModel | LibraryAgent | Graph,
 ): graph is LibraryAgent {
   return "graph_id" in graph && "settings" in graph;
+}
+
+function getTenantScope(graph: GraphModel | LibraryAgent | Graph) {
+  return {
+    organizationId: graph.organization_id ?? null,
+    teamId: graph.team_id ?? null,
+  };
 }
 
 export function useAgentSafeMode(graph: GraphModel | LibraryAgent | Graph) {
@@ -45,11 +48,12 @@ export function useAgentSafeMode(graph: GraphModel | LibraryAgent | Graph) {
   const graphId = getGraphId(graph);
   const isAgent = isLibraryAgent(graph);
   const showHITLToggle = hasHITLBlocks(graph);
-  const showSensitiveActionToggle = hasSensitiveActionBlocks(graph);
-  const shouldShowToggle = showHITLToggle || showSensitiveActionToggle;
+  const shouldShowToggle = showHITLToggle;
+  const scope = getTenantScope(graph);
+  const request = getTenantRequestInit(scope.organizationId, scope.teamId);
 
   const { mutateAsync: updateGraphSettings, isPending } =
-    usePatchV1UpdateGraphSettings();
+    usePatchV1UpdateGraphSettings({ request });
 
   const { data: libraryAgent, isLoading } = useGetV2GetLibraryAgentByGraphId(
     graphId,
@@ -57,23 +61,24 @@ export function useAgentSafeMode(graph: GraphModel | LibraryAgent | Graph) {
     {
       query: {
         enabled: !isAgent && shouldShowToggle,
+        queryKey: getTeamScopedQueryKey(
+          getGetV2GetLibraryAgentByGraphIdQueryKey(graphId, {}),
+          scope.organizationId,
+          scope.teamId,
+        ),
         select: okData,
       },
+      request,
     },
   );
 
   const [localHITLSafeMode, setLocalHITLSafeMode] = useState<boolean>(true);
-  const [localSensitiveActionSafeMode, setLocalSensitiveActionSafeMode] =
-    useState<boolean>(false);
   const [isLocalStateLoaded, setIsLocalStateLoaded] = useState<boolean>(false);
 
   useEffect(() => {
     if (!isAgent && libraryAgent) {
       setLocalHITLSafeMode(
         libraryAgent.settings?.human_in_the_loop_safe_mode ?? true,
-      );
-      setLocalSensitiveActionSafeMode(
-        libraryAgent.settings?.sensitive_action_safe_mode ?? false,
       );
       setIsLocalStateLoaded(true);
     }
@@ -82,10 +87,6 @@ export function useAgentSafeMode(graph: GraphModel | LibraryAgent | Graph) {
   const currentHITLSafeMode = isAgent
     ? (graph.settings?.human_in_the_loop_safe_mode ?? true)
     : localHITLSafeMode;
-
-  const currentSensitiveActionSafeMode = isAgent
-    ? (graph.settings?.sensitive_action_safe_mode ?? false)
-    : localSensitiveActionSafeMode;
 
   const isHITLStateUndetermined = isAgent
     ? false
@@ -106,8 +107,11 @@ export function useAgentSafeMode(graph: GraphModel | LibraryAgent | Graph) {
 
       if (isAgent) {
         queryClient.invalidateQueries({
-          queryKey: getGetV2GetLibraryAgentQueryOptions(graph.id.toString())
-            .queryKey,
+          queryKey: getTeamScopedQueryKey(
+            getGetV2GetLibraryAgentQueryKey(graph.id.toString()),
+            scope.organizationId,
+            scope.teamId,
+          ),
         });
       }
 
@@ -134,51 +138,8 @@ export function useAgentSafeMode(graph: GraphModel | LibraryAgent | Graph) {
     updateGraphSettings,
     queryClient,
     toast,
-  ]);
-
-  const handleSensitiveActionToggle = useCallback(async () => {
-    const newSafeMode = !currentSensitiveActionSafeMode;
-
-    try {
-      await updateGraphSettings({
-        graphId,
-        data: { sensitive_action_safe_mode: newSafeMode },
-      });
-
-      if (!isAgent) {
-        setLocalSensitiveActionSafeMode(newSafeMode);
-      }
-
-      if (isAgent) {
-        queryClient.invalidateQueries({
-          queryKey: getGetV2GetLibraryAgentQueryOptions(graph.id.toString())
-            .queryKey,
-        });
-      }
-
-      queryClient.invalidateQueries({
-        queryKey: ["v1", "graphs", graphId, "executions"],
-      });
-      queryClient.invalidateQueries({ queryKey: ["v2", "executions"] });
-
-      toast({
-        title: `Sensitive action safe mode ${newSafeMode ? "enabled" : "disabled"}`,
-        description: newSafeMode
-          ? "Sensitive action blocks will require manual review"
-          : "Sensitive action blocks will proceed automatically",
-        duration: 2000,
-      });
-    } catch (error) {
-      handleToggleError(error, isAgent, toast);
-    }
-  }, [
-    currentSensitiveActionSafeMode,
-    graphId,
-    isAgent,
-    graph.id,
-    updateGraphSettings,
-    queryClient,
-    toast,
+    scope.organizationId,
+    scope.teamId,
   ]);
 
   return {
@@ -187,11 +148,6 @@ export function useAgentSafeMode(graph: GraphModel | LibraryAgent | Graph) {
     showHITLToggle,
     isHITLStateUndetermined,
     handleHITLToggle,
-
-    // Sensitive action safe mode
-    currentSensitiveActionSafeMode,
-    showSensitiveActionToggle,
-    handleSensitiveActionToggle,
 
     // General
     isPending,
@@ -218,7 +174,7 @@ function handleToggleError(
     toast({
       title: "Safe mode not available",
       description:
-        "To configure safe mode, please save this graph to your library first.",
+        "To configure safe mode, please save this workflow to your library first.",
       variant: "destructive",
     });
   } else {

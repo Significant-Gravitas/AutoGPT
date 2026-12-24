@@ -4,23 +4,34 @@ import { usePendingReviewsForExecution } from "@/hooks/usePendingReviews";
 import { Button } from "@/components/atoms/Button/Button";
 import { cn } from "@/lib/utils";
 import { Text } from "@/components/atoms/Text/Text";
-import { useGetV1GetExecutionDetails } from "@/app/api/__generated__/endpoints/graphs/graphs";
+import {
+  getGetV1GetExecutionDetailsQueryKey,
+  useGetV1GetExecutionDetails,
+} from "@/app/api/__generated__/endpoints/graphs/graphs";
 import { AgentExecutionStatus } from "@/app/api/__generated__/models/agentExecutionStatus";
 import { okData } from "@/app/api/helpers";
 import { useGraphStore } from "@/app/(platform)/build/stores/graphStore";
 import { useShallow } from "zustand/react/shallow";
 import { Cancel01Icon, Clock01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import {
+  getTeamScopedQueryKey,
+  getTenantRequestInit,
+} from "@/components/contextual/TeamPicker/helpers";
 
 interface FloatingReviewsPanelProps {
   executionId?: string;
   graphId?: string;
+  organizationId: string | null;
+  teamId: string | null;
   className?: string;
 }
 
 export function FloatingReviewsPanel({
   executionId,
   graphId,
+  organizationId,
+  teamId,
   className,
 }: FloatingReviewsPanelProps) {
   const [isOpen, setIsOpen] = useState(false);
@@ -31,6 +42,11 @@ export function FloatingReviewsPanel({
     {
       query: {
         enabled: !!(graphId && executionId),
+        queryKey: getTeamScopedQueryKey(
+          getGetV1GetExecutionDetailsQueryKey(graphId || "", executionId || ""),
+          organizationId,
+          teamId,
+        ),
         select: okData,
         // Poll while execution is in progress to detect status changes
         refetchInterval: (q) => {
@@ -56,6 +72,7 @@ export function FloatingReviewsPanel({
         },
         refetchIntervalInBackground: true,
       },
+      request: getTenantRequestInit(organizationId, teamId),
     },
   );
 
@@ -71,6 +88,8 @@ export function FloatingReviewsPanel({
 
   const { pendingReviews, isLoading, refetch } = usePendingReviewsForExecution(
     executionId || "",
+    organizationId,
+    teamId,
     {
       enabled: !!executionId,
       // Poll every 2 seconds when in REVIEW status to catch new reviews
@@ -115,7 +134,10 @@ export function FloatingReviewsPanel({
   }
 
   return (
-    <div className={cn("fixed bottom-20 right-4 z-50", className)}>
+    <div
+      data-slot="floating-reviews-panel"
+      className={cn("fixed right-4 bottom-20 z-overlay", className)}
+    >
       {!isOpen && pendingReviews.length > 0 && (
         <Button
           onClick={() => setIsOpen(true)}
@@ -129,20 +151,29 @@ export function FloatingReviewsPanel({
       )}
 
       {isOpen && (
-        <div className="relative flex max-h-[80vh] max-w-2xl flex-col overflow-hidden rounded-lg shadow-2xl">
+        <div
+          data-slot="floating-reviews-panel-dialog"
+          className="relative flex max-h-[80vh] max-w-2xl flex-col overflow-hidden rounded-lg shadow-2xl"
+        >
           <Button
             onClick={() => setIsOpen(false)}
             variant="icon"
             size="icon"
-            className="absolute right-4 top-4 z-10"
+            className="absolute top-4 right-4 z-raised"
           >
             <Icon icon={Cancel01Icon} size={16} />
           </Button>
 
-          <div className="flex-1 overflow-y-auto">
+          <div
+            data-slot="floating-reviews-panel-body"
+            className="flex-1 overflow-y-auto"
+          >
             {isLoading ? (
-              <div className="py-8 text-center">
-                <Text variant="body" className="text-muted-foreground">
+              <div
+                data-slot="floating-reviews-panel-loading"
+                className="py-8 text-center"
+              >
+                <Text variant="body" tone="muted">
                   Loading reviews...
                 </Text>
               </div>

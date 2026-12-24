@@ -10,19 +10,24 @@ copilot worker reuses the exact route logic.
 import logging
 from typing import Any
 
+from prisma.enums import APIKeyPermission
 from pydantic import BaseModel
 
-from backend.api.features.library.model import LibraryAgentPreset
+from backend.api.features.library.model import (
+    LibraryAgentPreset,
+    stored_trigger_mask_key,
+)
 from backend.copilot.model import ChatSession
 from backend.data.db_accessors import library_db, triggers_db
+from backend.data.tenancy import ResourceAccess
 from backend.util.exceptions import (
-    InvalidInputError,
     MissingConfigError,
     NotFoundError,
     WebhookRegistrationError,
 )
 
 from .base import BaseTool
+from .external_scope import graph_in_reach, graph_not_found
 from .models import ErrorResponse, ResponseType, ToolResponseBase
 
 logger = logging.getLogger(__name__)
@@ -32,14 +37,24 @@ _MAX_PAGE_SIZE = 100
 
 
 def _is_in_session_scope(preset: LibraryAgentPreset, session: ChatSession) -> bool:
-    return preset.expert_id == session.expert_id
+    return (
+        preset.expert_id == session.expert_id
+        and preset.organization_id == session.organization_id
+        and preset.team_id == session.team_id
+    )
 
 
 async def _get_scoped_preset(
     user_id: str, preset_id: str, session: ChatSession
 ) -> LibraryAgentPreset | None:
     try:
-        preset = await library_db().get_preset(user_id=user_id, preset_id=preset_id)
+        preset = await library_db().get_preset(
+            user_id=user_id,
+            preset_id=preset_id,
+            organization_id=session.organization_id,
+            team_id=session.team_id,
+            enforce_team_scope=True,
+        )
     except NotFoundError:
         return None
     if preset is None or not _is_in_session_scope(preset, session):
@@ -61,6 +76,9 @@ async def _list_scoped_presets(
         graph_id=graph_id,
         expert_id=session.expert_id,
         filter_by_expert=True,
+        organization_id=session.organization_id,
+        team_id=session.team_id,
+        enforce_team_scope=True,
     )
     scoped = [
         preset for preset in response.presets if _is_in_session_scope(preset, session)
@@ -124,11 +142,19 @@ class ListPresetsTool(BaseTool):
         return "list_presets"
 
     @property
+    def resource_access(self) -> ResourceAccess:
+        return "view"
+
+    @property
+    def allow_external_use(self):
+        return True, [APIKeyPermission.READ_LIBRARY]
+
+    @property
     def description(self) -> str:
         return (
             "List the user's presets (saved run configurations and webhook "
             "triggers). Optionally filter by library_agent_id or graph_id. Use "
-            "before update_preset/delete_preset to find a preset_id."
+            "before tool:update_preset / tool:delete_preset to find a preset_id."
         )
 
     @property
@@ -201,15 +227,27 @@ class ListPresetsTool(BaseTool):
         if library_agent_id:
             try:
                 lib_agent = await ldb.get_library_agent(
-                    id=library_agent_id, user_id=user_id
+                    id=library_agent_id,
+                    user_id=user_id,
+                    organization_id=session.organization_id,
+                    team_id_restriction=session.team_id,
                 )
+                if (lib_agent.organization_id, lib_agent.team_id) != (
+                    session.organization_id,
+                    session.team_id,
+                ):
+                    raise NotFoundError("not found")
             except NotFoundError as e:
                 return ErrorResponse(
-                    message=f"Library agent not found: {e}",
+                    message=f"Library workflow not found: {e}",
                     error="library_agent_not_found",
                     session_id=session_id,
                 )
             graph_id = lib_agent.graph_id
+        elif graph_id is not None and not await graph_in_reach(
+            user_id, graph_id, session
+        ):
+            return graph_not_found(graph_id, "preset", session)
 
         page_presets, total_count = await _list_scoped_presets(
             user_id, graph_id, session, page, page_size
@@ -238,8 +276,7 @@ class ListPresetsTool(BaseTool):
             )
         elif start > 0 or start + len(presets) < total_count:
             message = (
-                f"Showing presets {start + 1}-{start + len(presets)} "
-                f"of {total_count}."
+                f"Showing presets {start + 1}-{start + len(presets)} of {total_count}."
             )
         else:
             message = f"Found {total_count} preset(s)."
@@ -261,13 +298,31 @@ class UpdatePresetTool(BaseTool):
         return "update_preset"
 
     @property
+    def resource_access(self) -> ResourceAccess:
+        return "create"
+
+    @property
+    def allow_external_use(self):
+        return True, [APIKeyPermission.WRITE_LIBRARY]
+
+    def external_permissions(self, args: dict[str, Any]) -> list[APIKeyPermission]:
+        # An active trigger starts runs, so turning one on, or giving one new
+        # inputs or trigger config (re-registering its webhook), is a run. The
+        # graph isn't known here, so either counts unless it turns the preset off.
+        is_active = args.get("is_active")
+        reconfigures = args.get("inputs") or args.get("trigger_config")
+        if is_active is True or (reconfigures and is_active is not False):
+            return [APIKeyPermission.RUN_AGENT]
+        return []
+
+    @property
     def description(self) -> str:
         return (
             "Update a preset by preset_id: rename, change description, pause or "
-            "resume it (is_active=false/true), or reconfigure its inputs. For a "
-            "webhook trigger, 'inputs' is the trigger block's config (e.g. repo, "
-            "events) and changing it re-registers the webhook with the preset's "
-            "existing credentials. Find preset_id via list_presets."
+            "resume it (is_active=false/true), or change its inputs. 'inputs' are "
+            "the agent's graph inputs; a webhook trigger's config is "
+            "'trigger_config', and changing that re-registers the webhook. Find "
+            "preset_id via tool:list_presets."
         )
 
     @property
@@ -282,6 +337,7 @@ class UpdatePresetTool(BaseTool):
                 "preset_id": {
                     "type": "string",
                     "description": "ID of the preset to update.",
+                    "entity": "preset",
                 },
                 "name": {"type": "string", "description": "New name."},
                 "description": {
@@ -291,14 +347,21 @@ class UpdatePresetTool(BaseTool):
                 "is_active": {
                     "type": "boolean",
                     "description": "Set false to pause the trigger, true to resume.",
+                    "title": "Active",
                 },
                 "inputs": {
                     "type": "object",
                     "description": (
-                        "Inputs to change, merged over the preset's current "
-                        "inputs. For a webhook trigger these are the trigger "
-                        "block's config (e.g. repo, events); changing them "
-                        "re-registers the webhook."
+                        "Graph inputs to change, merged over the current ones. "
+                        "Not the trigger config."
+                    ),
+                    "additionalProperties": True,
+                },
+                "trigger_config": {
+                    "type": "object",
+                    "description": (
+                        "Trigger config fields to change (e.g. repo, events), "
+                        "merged over the current config."
                     ),
                     "additionalProperties": True,
                 },
@@ -339,10 +402,40 @@ class UpdatePresetTool(BaseTool):
         merged_inputs = None
         credentials = None
         new_inputs = kwargs.get("inputs")
-        if new_inputs:
-            # Reconfigure: merge over current inputs and reuse the stored
-            # credentials so the webhook can be re-registered.
-            merged_inputs = {**current.inputs, **new_inputs}
+        new_trigger_config = kwargs.get("trigger_config")
+        if new_inputs or new_trigger_config:
+            # A triggered preset nests its trigger config under a per-node mask
+            # key, beside the graph's own inputs. Merging graph inputs into that
+            # mask pollutes the config and leaves the graph input unchanged.
+            mask_key = stored_trigger_mask_key(current.inputs)
+            if new_inputs and current.webhook_id and not mask_key:
+                # Without a mask the backend reads every stored input as trigger
+                # config, so a graph input saved now would land inside it.
+                return ErrorResponse(
+                    message=(
+                        "This trigger was saved in an older format. Save its "
+                        "trigger settings first, then set its inputs."
+                    ),
+                    error="preset_update_failed",
+                    session_id=session_id,
+                )
+            if new_trigger_config and not (mask_key or current.webhook_id):
+                return ErrorResponse(
+                    message="This preset has no webhook trigger to configure.",
+                    error="preset_update_failed",
+                    session_id=session_id,
+                )
+            merged_inputs = {**current.inputs, **(new_inputs or {})}
+            if mask_key:
+                merged_inputs[mask_key] = {
+                    **(current.inputs.get(mask_key) or {}),
+                    **(new_trigger_config or {}),
+                }
+            elif new_trigger_config:
+                # A flat preset the boot backfill has not converted: its inputs
+                # are all trigger config, and update_triggered_preset nests them.
+                merged_inputs.update(new_trigger_config)
+            # Reuse the stored credentials so the webhook can be re-registered.
             credentials = current.credentials
 
         try:
@@ -352,8 +445,13 @@ class UpdatePresetTool(BaseTool):
                 inputs=merged_inputs,
                 credentials=credentials,
                 name=kwargs.get("name"),
-                description=kwargs.get("description"),
+                # Models often fill optional fields with "", so an empty
+                # description here means "not given", never "clear it".
+                description=kwargs.get("description") or None,
                 is_active=kwargs.get("is_active"),
+                organization_id=session.organization_id,
+                team_id=session.team_id,
+                enforce_team_scope=True,
             )
         except NotFoundError:
             return ErrorResponse(
@@ -361,7 +459,7 @@ class UpdatePresetTool(BaseTool):
                 error="preset_not_found",
                 session_id=session_id,
             )
-        except (InvalidInputError, MissingConfigError, WebhookRegistrationError) as e:
+        except (MissingConfigError, ValueError, WebhookRegistrationError) as e:
             return ErrorResponse(
                 message=str(e),
                 error="preset_update_failed",
@@ -386,15 +484,23 @@ class DeletePresetTool(BaseTool):
         return "delete_preset"
 
     @property
+    def allow_external_use(self):
+        return True, [APIKeyPermission.WRITE_LIBRARY]
+
+    @property
     def description(self) -> str:
         return (
             "Delete a preset by preset_id. If it's a webhook trigger, its webhook "
-            "is deregistered and cleaned up. Find preset_id via list_presets."
+            "is deregistered and cleaned up. Find preset_id via tool:list_presets."
         )
 
     @property
     def requires_auth(self) -> bool:
         return True
+
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "delete"
 
     @property
     def parameters(self) -> dict[str, Any]:
@@ -404,6 +510,7 @@ class DeletePresetTool(BaseTool):
                 "preset_id": {
                     "type": "string",
                     "description": "ID of the preset to delete.",
+                    "entity": "preset",
                 },
             },
             "required": ["preset_id"],
@@ -441,7 +548,11 @@ class DeletePresetTool(BaseTool):
             )
 
         await triggers_db().delete_preset_with_webhook_cleanup(
-            user_id=user_id, preset_id=preset_id
+            user_id=user_id,
+            preset_id=preset_id,
+            organization_id=session.organization_id,
+            team_id=session.team_id,
+            enforce_team_scope=True,
         )
 
         return PresetDeletedResponse(

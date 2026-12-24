@@ -3,9 +3,11 @@ import { describe, expect, test } from "vitest";
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 
 import {
+  formatProviderList,
   filterProviders,
   formatMaskedValue,
   formatProviderName,
+  getWebhooksLeftNotice,
   groupCredentialsByProvider,
   type CredentialView,
   type ProviderGroupView,
@@ -36,6 +38,8 @@ function makeView(overrides: Partial<CredentialView> = {}): CredentialView {
     username: null,
     host: null,
     isManaged: false,
+    isSignIn: false,
+    blocksNote: null,
     ...overrides,
   };
 }
@@ -45,9 +49,10 @@ describe("formatProviderName", () => {
     expect(formatProviderName("github")).toBe("GitHub");
     expect(formatProviderName("d_id")).toBe("D-ID");
     expect(formatProviderName("twitter")).toBe("X");
-    // "MCP" is an acronym — without an override the title-caser would
-    // emit the awkward "Mcp" we shipped before; keep the override.
-    expect(formatProviderName("mcp")).toBe("MCP");
+    expect(formatProviderName("aiml_api")).toBe("AI/ML API");
+    expect(formatProviderName("anysearch")).toBe("AnySearch");
+    expect(formatProviderName("quickbooks")).toBe("QuickBooks");
+    expect(formatProviderName("sam_gov")).toBe("SAM.gov");
   });
 
   test("title-cases unknown snake_case slugs", () => {
@@ -55,11 +60,45 @@ describe("formatProviderName", () => {
     expect(formatProviderName("hello-world")).toBe("Hello World");
   });
 
+  // scripts/integration-logos.test.ts checks every MCP catalog entry.
+  test("names an MCP catalog server without its mcp_ prefix", () => {
+    expect(formatProviderName("mcp_amplitude")).toBe("Amplitude");
+    expect(formatProviderName("mcp_apollo_io")).toBe("Apollo.io");
+    expect(formatProviderName("mcp_hubspot")).toBe("HubSpot");
+    expect(formatProviderName("mcp")).toBe("Mcp");
+    expect(formatProviderName("mcp_")).toBe("Mcp");
+  });
+
+  test("keeps the brand's own spelling for MCP servers whose names don't title-case", () => {
+    expect(formatProviderName("mcp_cal_com")).toBe("Cal.com");
+    expect(formatProviderName("mcp_godaddy")).toBe("GoDaddy");
+    expect(formatProviderName("mcp_highlevel")).toBe("HighLevel");
+    expect(formatProviderName("mcp_recruit_crm")).toBe("Recruit CRM");
+    expect(formatProviderName("mcp_stack")).toBe("STACK IQ");
+    expect(formatProviderName("mcp_tiktok_ads")).toBe("TikTok for Business");
+    expect(formatProviderName("mcp_wisk")).toBe("WISK");
+    expect(formatProviderName("mcp_meta_ads")).toBe("Meta Ads");
+    expect(formatProviderName("mcp_planning_center")).toBe("Planning Center");
+  });
+
+  test("reads no name off Object.prototype", () => {
+    expect(formatProviderName("constructor")).toBe("Constructor");
+    expect(formatProviderName("mcp_constructor")).toBe("Constructor");
+  });
+
   test("returns empty string for non-string input — guards against provider.split TypeError", () => {
     expect(formatProviderName(undefined)).toBe("");
     expect(formatProviderName(null)).toBe("");
     expect(formatProviderName(42)).toBe("");
     expect(formatProviderName("")).toBe("");
+  });
+});
+
+describe("formatProviderList", () => {
+  test("names each service once, even when a skill lists its block and its MCP server", () => {
+    expect(formatProviderList(["linear", "mcp_linear", "mcp_amplitude"])).toBe(
+      "Linear and Amplitude",
+    );
   });
 });
 
@@ -131,8 +170,37 @@ describe("groupCredentialsByProvider", () => {
     expect(groups[0].credentials[0].title).toBe("GitHub");
   });
 
+  test("files a credential under the service the backend names", () => {
+    const groups = groupCredentialsByProvider([
+      makeCred({
+        id: "key",
+        provider: "linear",
+        title: "Linear key",
+        service: "linear",
+        service_icon: "linear",
+      }),
+      makeCred({
+        id: "server",
+        provider: "mcp",
+        type: "oauth2",
+        title: "MCP: mcp.linear.app",
+        service: "linear",
+        service_name: "Linear",
+        service_icon: "linear",
+      }),
+    ]);
+
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({
+      id: "linear",
+      name: "Linear",
+      logoUrl: "/integrations/linear.png",
+    });
+    expect(groups[0].credentials.map((c) => c.id)).toEqual(["key", "server"]);
+  });
+
   test("strips redundant '<ProviderName>: ' prefix from per-credential titles", () => {
-    // The row already lives under the provider group, so a title like
+    // The row already lives under the service group, so a title like
     // ``"MCP: <hostname>"`` or ``"GitHub: octocat"`` duplicates the
     // group label.  Strip generically using the formatted provider name.
     const groups = groupCredentialsByProvider([
@@ -140,6 +208,9 @@ describe("groupCredentialsByProvider", () => {
         id: "1",
         provider: "mcp",
         title: "MCP: mcp.sentry.dev",
+        service: "sentry",
+        service_name: "Sentry",
+        service_icon: "sentry",
       }),
       makeCred({
         id: "2",
@@ -152,9 +223,10 @@ describe("groupCredentialsByProvider", () => {
         title: "Personal",
       }),
     ]);
-    const mcp = groups.find((g) => g.id === "mcp");
+    const sentry = groups.find((g) => g.id === "sentry");
     const github = groups.find((g) => g.id === "github");
-    expect(mcp?.credentials[0].title).toBe("mcp.sentry.dev");
+    expect(sentry?.name).toBe("Sentry");
+    expect(sentry?.credentials[0].title).toBe("mcp.sentry.dev");
     expect(github?.credentials.find((c) => c.id === "2")?.title).toBe(
       "octocat",
     );
@@ -221,5 +293,16 @@ describe("filterProviders", () => {
 
   test("returns empty list when nothing matches", () => {
     expect(filterProviders(providers, "no-such-thing")).toEqual([]);
+  });
+});
+
+describe("getWebhooksLeftNotice", () => {
+  test("names one provider, or each of several once", () => {
+    expect(getWebhooksLeftNotice(["github", "github"])).toBe(
+      "We couldn't remove the webhook at GitHub, so it may still be listed there; it no longer starts anything.",
+    );
+    expect(getWebhooksLeftNotice(["github", "airtable"])).toBe(
+      "We couldn't remove the webhooks at GitHub and Airtable, so they may still be listed there; they no longer start anything.",
+    );
   });
 });

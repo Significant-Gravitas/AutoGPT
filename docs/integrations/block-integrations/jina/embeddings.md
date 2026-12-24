@@ -1,7 +1,16 @@
+---
+description: Generate text embeddings with Jina AI.
+layout:
+  description:
+    visible: false
+---
+
 # Jina Embeddings
 <!-- MANUAL: file_description -->
 Blocks for generating text embeddings using Jina AI.
 <!-- END MANUAL -->
+
+[Jina AI on AutoGPT](https://agpt.co/integrations/jina/)
 
 ## Jina Embedding
 

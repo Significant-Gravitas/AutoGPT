@@ -6,21 +6,26 @@ import {
   TabsLineList,
   TabsLineTrigger,
 } from "@/components/molecules/TabsLine/TabsLine";
-import { useState } from "react";
 import { useLibraryUploadAgentDialog } from "../LibraryUploadAgentDialog/useLibraryUploadAgentDialog";
 import AgentUploadTab from "./components/AgentUploadTab/AgentUploadTab";
 import ExternalWorkflowTab from "./components/ExternalWorkflowTab/ExternalWorkflowTab";
 import { useExternalWorkflowTab } from "./components/ExternalWorkflowTab/useExternalWorkflowTab";
+import { useBreakpoint } from "@/lib/hooks/useBreakpoint";
 import { Upload03Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 
-export default function LibraryImportDialog() {
-  const [isOpen, setIsOpen] = useState(false);
+interface Props {
+  isOpen: boolean;
+  onOpenChange: (open: boolean) => void;
+}
 
+export default function LibraryImportDialog({ isOpen, onOpenChange }: Props) {
   const importWorkflow = useExternalWorkflowTab();
+  const breakpoint = useBreakpoint();
+  const isPhone = breakpoint === "base" || breakpoint === "sm";
 
   function handleClose() {
-    setIsOpen(false);
+    onOpenChange(false);
     importWorkflow.setFileValue("");
     importWorkflow.setUrlValue("");
   }
@@ -33,14 +38,14 @@ export default function LibraryImportDialog() {
       styling={{ maxWidth: "32rem" }}
       controlled={{
         isOpen,
-        set: setIsOpen,
+        set: onOpenChange,
       }}
       onClose={handleClose}
     >
       <Dialog.Trigger>
         <Button
           data-testid="import-button"
-          variant="primary"
+          variant={isPhone ? "secondary" : "primary"}
           className="h-[2.78rem] w-full md:w-[10rem]"
           size="small"
         >
@@ -51,7 +56,7 @@ export default function LibraryImportDialog() {
       <Dialog.Content>
         <TabsLine defaultValue="agent">
           <TabsLineList>
-            <TabsLineTrigger value="agent">AutoGPT agent</TabsLineTrigger>
+            <TabsLineTrigger value="agent">AutoGPT workflow</TabsLineTrigger>
             <TabsLineTrigger value="platform">Another platform</TabsLineTrigger>
           </TabsLineList>
 

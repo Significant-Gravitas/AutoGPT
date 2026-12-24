@@ -1,6 +1,7 @@
-import { expect, Locator, Page } from "@playwright/test";
+import { expect, Locator, Page, Response } from "@playwright/test";
 import { getSeededTestUser } from "../credentials/accounts";
 import { getSelectors } from "../utils/selectors";
+import { hidesWithin, waitForFirst } from "../utils/waits";
 import { BasePage } from "./base.page";
 
 export interface Agent {
@@ -64,13 +65,6 @@ export class LibraryPage extends BasePage {
     await assertRunOutputValue(this.page, outputName, expectedValue, timeout);
   }
 
-  async assertFirstRunOutputValue(
-    expectedValue: RegExp | string,
-    timeout = 15000,
-  ): Promise<void> {
-    await assertRunOutputContainsText(this.page, expectedValue, timeout);
-  }
-
   async clickExportAgent(): Promise<void> {
     await clickExportAgent(this.page);
   }
@@ -90,10 +84,20 @@ export class LibraryPage extends BasePage {
 
   async searchAgents(searchTerm: string): Promise<void> {
     console.log(`searching for agents with term: ${searchTerm}`);
-    const { getRole } = getSelectors(this.page);
-    const searchInput = getRole("textbox", "Search agents");
+    const { getId, getRole } = getSelectors(this.page);
+    const searchInput = getRole("textbox", "Search workflows");
+    // Cards render only after hydration; text typed before it never reaches onChange.
+    await expect(getId("library-agent-card").first()).toBeVisible({
+      timeout: 15000,
+    });
+    // The search applies after a debounce; until then the unfiltered list is clickable.
+    const searchApplied = this.page.waitForResponse(
+      (response) => isAgentListResponseFor(response, searchTerm),
+      { timeout: 15000 },
+    );
     await searchInput.fill(searchTerm);
     await expect(searchInput).toHaveValue(searchTerm);
+    await searchApplied;
   }
 
   async clearSearch(): Promise<void> {
@@ -101,7 +105,7 @@ export class LibraryPage extends BasePage {
     // Look for the clear button (X icon)
     const clearButton = this.page.locator(".lucide.lucide-x");
     const searchInput = this.page.getByRole("textbox", {
-      name: "Search agents",
+      name: "Search workflows",
     });
     if (await clearButton.isVisible()) {
       await clearButton.click();
@@ -136,17 +140,19 @@ export class LibraryPage extends BasePage {
 
   async openUploadDialog(): Promise<void> {
     console.log(`opening upload dialog`);
-    // Open the unified Import dialog first
-    await this.page.getByRole("button", { name: "Import" }).click();
+    // Open the unified Import dialog first. A click that lands before the
+    // page hydrates does nothing, so click again until the dialog shows.
+    const importButton = this.page.getByRole("button", { name: "Import" });
+    const dialog = this.page.getByRole("dialog", { name: "Import" });
+    await expect(async () => {
+      if (!(await dialog.isVisible())) {
+        await importButton.click({ timeout: 2_000 });
+      }
+      await expect(dialog).toBeVisible({ timeout: 2_000 });
+    }).toPass({ timeout: 20_000 });
 
-    // Wait for dialog to appear
-    await this.page.getByRole("dialog", { name: "Import" }).waitFor({
-      state: "visible",
-      timeout: 5_000,
-    });
-
-    // Click the "AutoGPT agent" tab
-    await this.page.getByRole("tab", { name: "AutoGPT agent" }).click();
+    // Click the "AutoGPT workflow" tab
+    await this.page.getByRole("tab", { name: "AutoGPT workflow" }).click();
   }
 
   async closeUploadDialog(): Promise<void> {
@@ -175,12 +181,12 @@ export class LibraryPage extends BasePage {
 
     // Fill agent name
     await this.page
-      .getByRole("textbox", { name: "Agent name" })
+      .getByRole("textbox", { name: "Workflow name" })
       .fill(agentName);
 
     // Fill description
     await this.page
-      .getByRole("textbox", { name: "Agent description" })
+      .getByRole("textbox", { name: "Workflow description" })
       .fill(description);
   }
 
@@ -206,34 +212,8 @@ export class LibraryPage extends BasePage {
     const agentCards = await getId("library-agent-card").all();
 
     for (const card of agentCards) {
-      const name = await getId("library-agent-card-name", card).textContent();
-      const seeRunsLink = getId("library-agent-card-see-runs-link", card);
-      const openInBuilderLink = getId(
-        "library-agent-card-open-in-builder-link",
-        card,
-      );
-
-      const seeRunsUrl = await seeRunsLink.getAttribute("href");
-
-      // Check if the "Open in builder" link exists before getting its href
-      const openInBuilderLinkCount = await openInBuilderLink.count();
-      const openInBuilderUrl =
-        openInBuilderLinkCount > 0
-          ? await openInBuilderLink.getAttribute("href")
-          : null;
-
-      if (name && seeRunsUrl) {
-        const idMatch = seeRunsUrl.match(/\/library\/agents\/([^\/]+)/);
-        const id = idMatch ? idMatch[1] : "";
-
-        agents.push({
-          id,
-          name: name.trim(),
-          description: "", // Description is not currently rendered in the card
-          seeRunsUrl,
-          openInBuilderUrl: openInBuilderUrl || "",
-        });
-      }
+      const agent = await readAgentCard(card);
+      if (agent.name && agent.id) agents.push(agent);
     }
 
     console.log(`found ${agents.length} agents`);
@@ -266,7 +246,7 @@ export class LibraryPage extends BasePage {
       .getByTestId("library-agent-card")
       .filter({ hasText: agent.name });
 
-    // The "Edit agent" link is inside the three-dot dropdown menu.
+    // The "Edit workflow" link is inside the three-dot dropdown menu.
     // Open the menu first, then click the builder link.
     const menuTrigger = agentCard.getByRole("button", {
       name: "More actions",
@@ -305,7 +285,7 @@ export class LibraryPage extends BasePage {
     console.log(`getting search input value`);
     try {
       const searchInput = this.page.getByRole("textbox", {
-        name: "Search agents",
+        name: "Search workflows",
       });
       return await searchInput.inputValue();
     } catch {
@@ -444,6 +424,35 @@ export class LibraryPage extends BasePage {
   }
 }
 
+// "See tasks" and the menu's "Edit agent" are a button and a closed menu, so
+// the card has no hrefs to read; it carries its library agent id instead.
+// The builder link needs the graph id, which only the import flow knows.
+async function readAgentCard(
+  card: Locator,
+  openInBuilderUrl = "",
+): Promise<Agent> {
+  const id = (await card.getAttribute("data-agent-id")) ?? "";
+  const name = await card.getByTestId("library-agent-card-name").textContent();
+  return {
+    id,
+    name: name?.trim() ?? "",
+    description: "",
+    seeRunsUrl: id ? `/library/agents/${id}` : "",
+    openInBuilderUrl,
+  };
+}
+
+function isAgentListResponseFor(
+  response: Response,
+  searchTerm: string,
+): boolean {
+  const url = new URL(response.url());
+  return (
+    url.pathname.endsWith("/api/library/agents") &&
+    url.searchParams.get("search_term") === searchTerm
+  );
+}
+
 // Locator functions
 export function getLibraryTab(page: Page): Locator {
   return page.locator('a[href="/library"]');
@@ -490,7 +499,9 @@ export async function clickRunButton(page: Page): Promise<void> {
   const setupTaskButton = page.getByRole("button", {
     name: /Setup your task/i,
   });
-  const newTaskButton = page.getByRole("button", { name: /^New agent task$/i });
+  const newTaskButton = page.getByRole("button", {
+    name: /^New workflow task$/i,
+  });
   const rerunTaskButton = page.getByRole("button", { name: /Rerun task/i });
   const runNowButton = page.getByRole("button", { name: /Run now/i });
   const actionButtons = [
@@ -501,8 +512,9 @@ export async function clickRunButton(page: Page): Promise<void> {
   ];
 
   await page.waitForLoadState("domcontentloaded");
-  await page.waitForLoadState("networkidle").catch(() => undefined);
 
+  // The page is ready once one of these task buttons shows; they render
+  // after the agent's data has loaded.
   const timeoutAt = Date.now() + 20000;
 
   while (Date.now() < timeoutAt) {
@@ -617,7 +629,25 @@ async function waitForRunDialog(page: Page): Promise<Locator> {
   return runDialog;
 }
 
-async function dismissRunSafetyPopup(page: Page): Promise<void> {
+// The page of a run other than the one open before Start Task: a run already
+// selected when the dialog opened must not pass for the run it starts.
+function isOnNewRunDetail(page: Page, previousRunID: string | null): boolean {
+  const currentUrl = new URL(page.url());
+  const runID = currentUrl.searchParams.get("activeItem");
+  return (
+    currentUrl.searchParams.get("activeTab") === "runs" &&
+    Boolean(runID) &&
+    runID !== previousRunID
+  );
+}
+
+// Start Task holds the run behind this popup the first time a workflow with
+// safety checks on runs; otherwise the run starts and its page opens. Wait
+// for whichever comes first.
+async function dismissRunSafetyPopup(
+  page: Page,
+  previousRunID: string | null,
+): Promise<void> {
   const safetyPopup = page
     .locator("[data-dialog-content]")
     .filter({
@@ -625,9 +655,17 @@ async function dismissRunSafetyPopup(page: Page): Promise<void> {
     })
     .last();
 
-  if (!(await safetyPopup.isVisible({ timeout: 2000 }).catch(() => false))) {
-    return;
-  }
+  const first = await waitForFirst(
+    {
+      run: () => isOnNewRunDetail(page, previousRunID),
+      popup: () => safetyPopup.isVisible(),
+    },
+    {
+      timeout: 15000,
+      message: "Start Task should open the run or the safety popup",
+    },
+  );
+  if (first === "run") return;
 
   await safetyPopup.getByRole("button", { name: /^Got it$/i }).click();
   await expect(safetyPopup).toBeHidden({ timeout: 10000 });
@@ -643,24 +681,16 @@ async function clickStartOrSimulateTask(
   // exactly the regression these tests exist to catch.
   await expect(startBtn).toBeVisible({ timeout: 10000 });
   await expect(startBtn).toBeEnabled({ timeout: 10000 });
+  const previousRunID = new URL(page.url()).searchParams.get("activeItem");
   await startBtn.click();
-  await dismissRunSafetyPopup(page);
+  await dismissRunSafetyPopup(page, previousRunID);
 
   await expect
-    .poll(
-      () => {
-        const currentUrl = new URL(page.url());
-        return (
-          currentUrl.searchParams.get("activeTab") === "runs" &&
-          currentUrl.searchParams.get("activeItem") !== null
-        );
-      },
-      {
-        timeout: 15000,
-        message:
-          "Start Task click did not navigate to a run detail (?activeTab=runs&activeItem=...)",
-      },
-    )
+    .poll(() => isOnNewRunDetail(page, previousRunID), {
+      timeout: 15000,
+      message:
+        "Start Task click did not open a new run's page (?activeTab=runs&activeItem=<a new id>)",
+    })
     .toBe(true);
 }
 
@@ -740,35 +770,43 @@ export async function waitForAgentPageLoad(
   // Transient "Something went wrong — All connection attempts failed" error
   // boundary appears when the library agent page loads before the backend
   // has indexed a newly-cloned agent (race between marketplace "Add to
-  // Library" and backend availability). Click "Try Again" and re-settle.
-  const errorHeading = page.getByText("Something went wrong", {
-    exact: false,
-  });
-  let errorResolved = false;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    if (!(await errorHeading.isVisible({ timeout: 300 }).catch(() => false))) {
-      errorResolved = true;
-      break;
+  // Library" and backend availability). It shows once the page's fetch
+  // fails, so wait for it or the workflow, and retry it up to 3 times. The
+  // error wins a tie: the sidebar's New workflow task button stays up beside
+  // a failed page's error card.
+  const errorHeading = page
+    .getByText("Something went wrong", { exact: false })
+    .first();
+  for (let retries = 0; ; retries += 1) {
+    const shown = await waitForFirst(
+      {
+        error: () => errorHeading.isVisible(),
+        workflow: async () =>
+          (await getVisibleAgentDetailSurface(page)) !== "pending",
+      },
+      {
+        timeout: 30000,
+        message: "the Library agent page should show the workflow or an error",
+      },
+    );
+    if (shown === "workflow") break;
+    if (retries === 3) {
+      throw new Error(
+        "Library agent page remained on the connection-failure screen after 3 retries",
+      );
     }
+    // The error card draws its Try Again button along with its heading.
     const tryAgain = page.getByRole("button", { name: "Try Again" });
-    if (await tryAgain.isVisible({ timeout: 500 }).catch(() => false)) {
+    if (await tryAgain.isVisible().catch(() => false)) {
       await tryAgain.click();
     } else {
       await page.reload();
     }
     await page.waitForLoadState("domcontentloaded");
-  }
-
-  if (!errorResolved) {
-    errorResolved = !(await errorHeading
-      .isVisible({ timeout: 300 })
-      .catch(() => false));
-  }
-
-  if (!errorResolved) {
-    throw new Error(
-      "Library agent page remained on the connection-failure screen after 3 retries",
-    );
+    // The card keeps its heading up while Try Again's request is in flight,
+    // so the next check would count that same retry again. Let it settle
+    // first: the card gone, or still up after 10 s (it failed again).
+    await hidesWithin(errorHeading, 10000);
   }
 
   await waitForAgentDetailShell(page, agentName);
@@ -804,7 +842,7 @@ async function getVisibleAgentDetailSurface(page: Page): Promise<string> {
   const visibleSurfaces: Array<[string, Locator]> = [
     [
       "about-agent",
-      page.getByText("About this agent", { exact: true }).first(),
+      page.getByText("About this workflow", { exact: true }).first(),
     ],
     [
       "setup-task",
@@ -812,7 +850,7 @@ async function getVisibleAgentDetailSurface(page: Page): Promise<string> {
     ],
     [
       "new-task",
-      page.getByRole("button", { name: /^New agent task$/i }).first(),
+      page.getByRole("button", { name: /^New workflow task$/i }).first(),
     ],
     ["scheduled-tab", page.getByRole("tab", { name: /^Scheduled$/i }).first()],
   ];
@@ -861,19 +899,23 @@ export async function isLoaded(page: Page): Promise<boolean> {
 }
 
 const SUCCESS_RUN_STATUS = "completed";
-const FAILURE_RUN_STATUSES = new Set(["failed", "terminated", "incomplete"]);
+// A run whose step failed still ends COMPLETED; its badge says so.
+const FAILURE_RUN_STATUSES = new Set([
+  "failed",
+  "terminated",
+  "incomplete",
+  "completed with errors",
+]);
 const RUN_ERROR_RECOVERY_GRACE_PERIOD_MS = 1500;
 const RUN_ERROR_RECOVERY_ATTEMPTS = 2;
 
 /**
  * Assert that a completed run actually produced output.
  *
- * The Library run-detail Output panel renders "No output from this run." when
- * the run object has no `outputs` field. There's a brief window after the run
- * reaches "completed" status where the run object is loaded without outputs,
- * then outputs arrive and the panel re-renders. We poll for up to `timeout`
- * ms waiting for the "No output" placeholder to GO AWAY before concluding
- * the run genuinely produced nothing.
+ * Waits for the Output panel to render the run's outputs (their "Copy all
+ * text outputs" action). The "No output from this run." placeholder being
+ * absent proves nothing on its own: it is also absent while the panel is
+ * still loading or another tab is open.
  *
  * This catches the "agent runs but produces nothing" failure mode
  * (disconnected edges, broken graph, runtime crash before any output node
@@ -889,11 +931,13 @@ export async function assertRunProducedOutput(
   // page reload. Reloading to "rule out stale cache" would mask a real
   // user-visible regression where the frontend only shows output after a
   // manual refresh.
-  const noOutput = page.getByText("No output from this run.", { exact: true });
-  await expect(noOutput, {
-    message:
-      'run completed but produced no output ("No output from this run." still shown) — broken graph, missing output node, or stale React Query cache',
-  }).toBeHidden({ timeout });
+  await expect(
+    page.getByRole("button", { name: "Copy all text outputs" }),
+    "run completed but shows no output — broken graph, missing output node, or stale React Query cache",
+  ).toBeVisible({ timeout });
+  await expect(
+    page.getByText("No output from this run.", { exact: true }),
+  ).toBeHidden();
 }
 
 function escapeRegex(text: string): string {
@@ -945,45 +989,6 @@ export async function assertRunOutputValue(
   ).toHaveText(expectedValue, { timeout });
 }
 
-export async function assertFirstRunOutputValue(
-  page: Page,
-  expectedValue: RegExp | string,
-  timeout = 15000,
-): Promise<void> {
-  await assertRunOutputContainsText(page, expectedValue, timeout);
-}
-
-export async function assertRunOutputContainsText(
-  page: Page,
-  expectedValue: RegExp | string,
-  timeout = 15000,
-): Promise<void> {
-  await openRunOutputTab(page);
-
-  const outputCard = page
-    .locator("div")
-    .filter({
-      has: page.getByRole("button", { name: "Copy all text outputs" }),
-    })
-    .first();
-  await expect(outputCard, "run output card should be visible").toBeVisible({
-    timeout,
-  });
-
-  if (expectedValue instanceof RegExp) {
-    await expect(
-      outputCard.getByText(expectedValue).first(),
-      `run output should contain text matching ${expectedValue.toString()}`,
-    ).toBeVisible({ timeout });
-    return;
-  }
-
-  await expect(
-    outputCard.getByText(expectedValue, { exact: true }).first(),
-    `run output should contain "${expectedValue}"`,
-  ).toBeVisible({ timeout });
-}
-
 export async function waitForRunToComplete(
   page: Page,
   timeout = 45000,
@@ -1029,35 +1034,16 @@ export function getActiveItemId(page: Page): string | null {
   return new URL(page.url()).searchParams.get("activeItem");
 }
 
-export async function dismissFeedbackDialog(page: Page): Promise<void> {
-  const feedbackDialog = page.getByRole("dialog", {
-    name: "We'd love your feedback",
-  });
-  // Dialog is genuinely optional — it only appears on some run completions.
-  // Give it a realistic window to animate in; 500ms races the dialog
-  // transition and causes later clicks to land on it instead of the button
-  // behind it.
-  if (!(await feedbackDialog.isVisible({ timeout: 3000 }).catch(() => false))) {
-    return;
-  }
-
-  const cancelButton = feedbackDialog.getByRole("button", { name: "Cancel" });
-  if (await cancelButton.isVisible()) {
-    await cancelButton.click();
-    await expect(feedbackDialog).toBeHidden({ timeout: 15000 });
-    return;
-  }
-
-  await feedbackDialog.getByRole("button", { name: "Close" }).click();
-  await expect(feedbackDialog).toBeHidden({ timeout: 15000 });
-}
-
 export async function importAgentFromFile(
   page: Page,
   filePath: string,
   agentName: string,
   description: string = "PR E2E library coverage",
-): Promise<{ libraryPage: LibraryPage; importedAgent: Agent }> {
+): Promise<{
+  libraryPage: LibraryPage;
+  importedAgent: Agent;
+  graphID: string;
+}> {
   const libraryPage = new LibraryPage(page);
   const importDialog = page.getByRole("dialog", { name: "Import" });
 
@@ -1080,26 +1066,25 @@ export async function importAgentFromFile(
     .then(() => true)
     .catch(() => false);
   if (sawUploadingState) {
-    await expect
-      .poll(
-        async () => {
-          if (/\/build/.test(page.url())) {
-            return "build";
-          }
-          if (!(await uploadingButton.isVisible().catch(() => false))) {
-            return "gone";
-          }
-          return (await uploadingButton.isDisabled().catch(() => false))
-            ? "disabled"
-            : "enabled";
-        },
-        {
-          timeout: 5000,
-          message:
-            'upload button should either stay disabled while "Uploading..." is visible or disappear because navigation already started',
-        },
-      )
-      .not.toBe("enabled");
+    // The import loads /build as soon as the graph is saved, often in the
+    // middle of this read, so a failed read is retried rather than taken as
+    // a disabled button. Only a page that has left for /build, or a button
+    // that is gone, has nothing left to check.
+    const visibleUploadingButton = uploadingButton
+      .filter({ visible: true })
+      .first();
+    let uploadingState:
+      | Awaited<ReturnType<typeof readUploadingState>>
+      | undefined;
+    await expect(async () => {
+      uploadingState = await readUploadingState(page, visibleUploadingButton);
+    }, 'the "Uploading..." button should be readable').toPass({
+      timeout: 30000,
+    });
+    expect(
+      uploadingState,
+      'upload button should be disabled while "Uploading..." is visible',
+    ).not.toBe("enabled");
   }
 
   // Upload → backend creates the graph → router pushes /build?flowID=...
@@ -1114,7 +1099,7 @@ export async function importAgentFromFile(
         }
 
         const uploadFailed = await page
-          .getByText("Error Uploading agent")
+          .getByText("Error Uploading workflow")
           .isVisible()
           .catch(() => false);
         if (uploadFailed) {
@@ -1130,7 +1115,10 @@ export async function importAgentFromFile(
       },
     )
     .toBe("build");
-  await expect(page).toHaveURL(/\/build/, { timeout: 15000 });
+  await expect(page).toHaveURL(/\/build\?.*flowID=/, { timeout: 15000 });
+  const builderURL = new URL(page.url());
+  const graphID = builderURL.searchParams.get("flowID") ?? "";
+  const openInBuilderUrl = `${builderURL.pathname}${builderURL.search}`;
 
   // Import should produce a real graph, not an empty canvas. Lazy-import
   // BuildPage locally to avoid a circular dependency between the two
@@ -1146,7 +1134,6 @@ export async function importAgentFromFile(
 
   await page.goto("/library");
   await libraryPage.searchAgents(agentName);
-  await libraryPage.waitForAgentsToLoad();
 
   // Look up the specific imported card directly rather than calling
   // getAgents() in a loop. getAgents() iterates every visible card and
@@ -1163,35 +1150,24 @@ export async function importAgentFromFile(
     `imported agent card "${agentName}" must appear in the library search results`,
   ).toBeVisible({ timeout: 15000 });
 
-  const seeRunsLink = getId("library-agent-card-see-runs-link", importedCard);
-  const seeRunsUrl = (await seeRunsLink.getAttribute("href")) ?? "";
-  const openInBuilderLink = getId(
-    "library-agent-card-open-in-builder-link",
-    importedCard,
-  );
-  const openInBuilderUrl =
-    (await openInBuilderLink.count()) > 0
-      ? ((await openInBuilderLink.getAttribute("href")) ?? "")
-      : "";
-
-  const idMatch = seeRunsUrl.match(/\/library\/agents\/([^/]+)/);
-  const importedAgent: Agent = {
-    id: idMatch ? idMatch[1] : "",
-    name:
-      (
-        await getId("library-agent-card-name", importedCard).textContent()
-      )?.trim() ?? agentName,
-    description: "",
-    seeRunsUrl,
-    openInBuilderUrl,
-  };
-
+  const importedAgent = await readAgentCard(importedCard, openInBuilderUrl);
   expect(
     importedAgent.name,
     "imported agent name should contain the requested name",
   ).toContain(agentName);
+  expect(
+    importedAgent.id,
+    "imported agent card should carry its library agent id",
+  ).not.toBe("");
 
-  return { libraryPage, importedAgent };
+  return { libraryPage, importedAgent, graphID };
+}
+
+async function readUploadingState(page: Page, button: Locator) {
+  if (/\/build/.test(page.url()) || (await button.count()) === 0) {
+    return "gone";
+  }
+  return (await button.isEnabled({ timeout: 1000 })) ? "enabled" : "disabled";
 }
 
 export async function openSavedAgentInLibrary(
@@ -1203,7 +1179,6 @@ export async function openSavedAgentInLibrary(
   await page.goto("/library");
   await libraryPage.waitForAgentsToLoad();
   await libraryPage.searchAgents(agentName);
-  await libraryPage.waitForAgentsToLoad();
   await navigateToAgentByName(page, agentName);
   await waitForAgentPageLoad(page, agentName);
 }
@@ -1215,7 +1190,11 @@ async function waitForExportActionSurface(
     .poll(
       async () => {
         if (
-          await getFirstVisibleLocator(page, "button", "Export agent to file")
+          await getFirstVisibleLocator(
+            page,
+            "button",
+            "Export workflow to file",
+          )
         ) {
           return "direct";
         }
@@ -1230,7 +1209,7 @@ async function waitForExportActionSurface(
     )
     .not.toBe("pending");
 
-  if (await getFirstVisibleLocator(page, "button", "Export agent to file")) {
+  if (await getFirstVisibleLocator(page, "button", "Export workflow to file")) {
     return "direct";
   }
 
@@ -1262,7 +1241,7 @@ export async function clickExportAgent(page: Page): Promise<void> {
     const directExportButton = await getFirstVisibleLocator(
       page,
       "button",
-      "Export agent to file",
+      "Export workflow to file",
     );
     if (!directExportButton) {
       throw new Error(
@@ -1289,7 +1268,7 @@ export async function clickExportAgent(page: Page): Promise<void> {
     const exportMenuItem = await getFirstVisibleLocator(
       page,
       "menuitem",
-      "Export agent to file",
+      "Export workflow to file",
     );
     if (exportMenuItem) {
       await exportMenuItem.click({ timeout: 15000 });
@@ -1310,6 +1289,7 @@ export async function clickExportAgent(page: Page): Promise<void> {
 // elsewhere on the page (filter chips, tooltips, etc.).
 const RUN_STATUS_WORDS = [
   "completed",
+  "completed with errors",
   "failed",
   "terminated",
   "incomplete",
@@ -1320,14 +1300,15 @@ const RUN_STATUS_WORDS = [
 
 export async function getRunStatus(page: Page): Promise<string> {
   // 1. Detect React error boundary first — fast loud failure if the page
-  //    crashed mid-run, instead of polling until timeout.
+  //    crashed mid-run, instead of polling until timeout. This reads the
+  //    page as it is now; callers that wait for a status poll it.
   const errorBoundary = page.getByText(
     /Something went wrong|We had the following error|Application error/i,
   );
   if (
     await errorBoundary
       .first()
-      .isVisible({ timeout: 200 })
+      .isVisible()
       .catch(() => false)
   ) {
     return "error";

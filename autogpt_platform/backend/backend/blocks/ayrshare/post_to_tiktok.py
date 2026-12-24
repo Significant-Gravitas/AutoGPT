@@ -5,6 +5,7 @@ from backend.sdk import (
     APIKeyCredentials,
     Block,
     BlockCategory,
+    BlockEffect,
     BlockOutput,
     BlockSchemaOutput,
     BlockType,
@@ -114,6 +115,7 @@ class PostToTikTokBlock(Block):
             block_type=BlockType.AYRSHARE,
             input_schema=PostToTikTokBlock.Input,
             output_schema=PostToTikTokBlock.Output,
+            effect=BlockEffect.EXTERNAL,
         )
 
     async def run(

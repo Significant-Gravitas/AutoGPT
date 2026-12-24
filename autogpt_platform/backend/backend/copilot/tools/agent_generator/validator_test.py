@@ -1,10 +1,19 @@
 """Unit tests for AgentValidator."""
 
+import time
+
+import pytest
+
+from backend.blocks.ayrshare.post_to_x import PostToXBlock
+from backend.blocks.data_manipulation import CreateListBlock
+from backend.blocks.io import AgentInputBlock, AgentOutputBlock
+
 from .helpers import (
     AGENT_EXECUTOR_BLOCK_ID,
     AGENT_INPUT_BLOCK_ID,
     AGENT_OUTPUT_BLOCK_ID,
     MCP_TOOL_BLOCK_ID,
+    TOOL_ORCHESTRATOR_BLOCK_ID,
     generate_uuid,
 )
 from .validator import AgentValidator
@@ -107,6 +116,19 @@ class TestValidateBlockExistence:
 
         assert v.validate_block_existence(agent, []) is False
         assert "missing a 'block_id'" in v.errors[0]
+
+    def test_switched_off_block_fails_and_names_its_replacement(self):
+        # The generator's block list holds switched-off blocks too, but saving
+        # refuses them, so it must hear which block to use instead.
+        x_block_id = PostToXBlock().id
+        v = AgentValidator()
+        node = _make_node(node_id="n1", block_id=x_block_id)
+        agent = _make_agent(nodes=[node])
+
+        assert v.validate_block_existence(agent, [_make_block(x_block_id)]) is False
+        assert len(v.errors) == 1
+        assert "switched off" in v.errors[0]
+        assert '"Twitter Post Tweet"' in v.errors[0]
 
 
 # ============================================================================
@@ -334,6 +356,29 @@ class TestValidatePromptDoubleCurlyBracesSpaces:
         assert v.validate_prompt_double_curly_braces_spaces(agent) is False
         assert any("spaces" in e for e in v.errors)
 
+    def test_spaces_in_braces_after_stray_braces_fails(self):
+        v = AgentValidator()
+        node = _make_node(input_default={"prompt": "{{{ {{user name}} and {{ok}}"})
+        agent = _make_agent(nodes=[node])
+
+        assert v.validate_prompt_double_curly_braces_spaces(agent) is False
+        assert len(v.errors) == 1
+        assert "'{{user name}}' should be '{{user_name}}'" in v.errors[0]
+
+    @pytest.mark.parametrize(
+        "prompt",
+        ["{" * 50_000, "{{a" * 20_000],
+        ids=["open_braces", "unclosed_placeholders"],
+    )
+    def test_unclosed_braces_are_checked_quickly(self, prompt: str):
+        v = AgentValidator()
+        node = _make_node(input_default={"prompt": prompt})
+        agent = _make_agent(nodes=[node])
+
+        started = time.thread_time()
+        assert v.validate_prompt_double_curly_braces_spaces(agent) is True
+        assert time.thread_time() - started < 2
+
 
 # ============================================================================
 # validate_agent_executor_block_schemas
@@ -490,6 +535,32 @@ class TestValidateAgentExecutorBlocks:
 
         assert v.validate_agent_executor_blocks(agent, library_agents) is False
         assert any("missing required sub-agent input" in e for e in v.errors)
+
+    def test_required_list_input_linked_per_item_passes(self):
+        v = AgentValidator()
+        lib_id = generate_uuid()
+        node = _make_node(
+            node_id="n1",
+            block_id=AGENT_EXECUTOR_BLOCK_ID,
+            input_default={"graph_id": lib_id, "inputs": {}},
+        )
+        link = _make_link(
+            source_id="src", source_name="out", sink_id="n1", sink_name="items_$_0"
+        )
+        agent = _make_agent(nodes=[node], links=[link])
+        items = {"type": "array", "items": {"type": "string"}}
+        library_agents = [
+            {
+                "graph_id": lib_id,
+                "graph_version": 1,
+                "name": "Sub",
+                "input_schema": {"required": ["items"], "properties": {"items": items}},
+                "output_schema": {},
+            }
+        ]
+
+        assert v.validate_agent_executor_blocks(agent, library_agents) is True
+        assert v.errors == []
 
 
 # ============================================================================
@@ -738,6 +809,90 @@ class TestValidate:
         assert error_message is not None
         assert "AgentInputBlock" in error_message
         assert "AgentOutputBlock" in error_message
+
+    @pytest.mark.parametrize("links", [[{}] * 5_000, []])
+    def test_errors_are_bounded(self, links):
+        """Many errors, each repeating a long name, give a bounded message."""
+        v = AgentValidator()
+        node = _make_node(
+            node_id="n" * 10_000,
+            block_id="b1",
+            input_default={str(i): 0 for i in range(5_000)},
+        )
+
+        is_valid, error_message = v.validate(
+            _make_agent(nodes=[node], links=links), [_make_block(block_id="b1")]
+        )
+
+        assert is_valid is False
+        assert len(v.errors) == AgentValidator.MAX_ERRORS + 1
+        assert all(
+            len(error) <= AgentValidator.MAX_ERROR_LENGTH + 3 for error in v.errors
+        )
+        assert "the rest are not listed" in v.errors[-1]
+        assert error_message is not None
+        assert len(error_message) < 500_000
+
+    def test_a_link_with_no_sink_is_reported_not_raised(self):
+        """An absent endpoint is hashable, so the indexes take it and the check
+        for it reports the link; only a non-string one is refused at the gate."""
+        v = AgentValidator()
+
+        is_valid, error_message = v.validate(
+            _make_agent(
+                nodes=[_make_node(node_id="n1", block_id="b1")],
+                links=[{"id": "l1", "source_id": "n1", "source_name": "out"}],
+            ),
+            [_make_block(block_id="b1")],
+        )
+
+        assert is_valid is False
+        assert error_message is not None
+        assert "missing a 'sink_id' field" in error_message
+
+    def test_a_capped_run_counts_the_errors_without_its_summary_line(self):
+        """The cap appends a summary line to the list, which is not an error:
+        a count including it reports MAX_ERRORS + 1 as exact."""
+        v = AgentValidator()
+        node = _make_node(
+            node_id="n" * 10_000,
+            block_id="b1",
+            input_default={str(i): 0 for i in range(5_000)},
+        )
+
+        is_valid, _ = v.validate(
+            _make_agent(nodes=[node], links=[]), [_make_block(block_id="b1")]
+        )
+
+        assert is_valid is False
+        assert v.truncated is True
+        assert len(v.errors) == AgentValidator.MAX_ERRORS + 1
+        assert v.listed_error_count == AgentValidator.MAX_ERRORS
+
+    def test_a_run_under_the_cap_counts_every_listed_error(self):
+        v = AgentValidator()
+
+        is_valid, _ = v.validate(_make_agent(), [])
+
+        assert is_valid is False
+        assert v.truncated is False
+        assert v.listed_error_count == len(v.errors)
+
+    def test_a_second_validate_clears_the_cap_of_the_first(self):
+        """``truncated`` is per run, like ``errors``."""
+        v = AgentValidator()
+        node = _make_node(
+            node_id="n" * 10_000,
+            block_id="b1",
+            input_default={str(i): 0 for i in range(5_000)},
+        )
+        v.validate(_make_agent(nodes=[node], links=[]), [_make_block(block_id="b1")])
+        assert v.truncated is True
+
+        v.validate(_make_agent(), [])
+
+        assert v.truncated is False
+        assert v.listed_error_count == len(v.errors)
 
 
 class TestValidateSinkInputExistence:
@@ -1060,6 +1215,42 @@ class TestMCPToolDynamicSinks:
         node = self._mcp_node(limit=10)
         agent = _make_agent(nodes=[node])
         assert v.validate_sink_input_existence(agent, [self._mcp_block()]) is True
+
+    def test_many_links_into_one_node_merge_its_tool_arguments_once(self):
+        merges = 0
+
+        class CountingArguments(dict):
+            def __iter__(self):
+                nonlocal merges
+                merges += 1
+                return super().__iter__()
+
+            def keys(self):
+                nonlocal merges
+                merges += 1
+                return super().keys()
+
+        link_count = 200
+        node = self._mcp_node()
+        node["input_default"]["tool_input_schema"]["properties"] = CountingArguments(
+            {f"argument_{i}": {"type": "string"} for i in range(link_count)}
+        )
+        links = [
+            _make_link(
+                source_id="src",
+                source_name="out",
+                sink_id="mcp-1",
+                sink_name=f"argument_{i}",
+            )
+            for i in range(link_count)
+        ]
+        agent = _make_agent(nodes=[node], links=links)
+
+        assert (
+            AgentValidator().validate_sink_input_existence(agent, [self._mcp_block()])
+            is True
+        )
+        assert merges < link_count
 
 
 class TestNestedChainsThroughUntypedFields:
@@ -1430,3 +1621,330 @@ class TestDeepDeclaredChains:
         v = AgentValidator()
         agent, blocks = self._agent_and_blocks("a_#_b_#_c_#_anything")
         assert v.validate_source_output_existence(agent, blocks) is True
+
+
+class TestListIndexLinks:
+    """Links into and out of a list item (``_$_``), which the executor resolves,
+    checked against the real blocks' schemas."""
+
+    def _blocks(self) -> list[dict]:
+        return [
+            block().get_info().model_dump()
+            for block in (AgentInputBlock, CreateListBlock, AgentOutputBlock)
+        ]
+
+    def _agent(
+        self,
+        sink_name: str = "values_$_1",
+        source_name: str = "list_$_0",
+        list_defaults: dict | None = None,
+    ) -> dict:
+        nodes = [
+            _make_node(
+                node_id="in-a",
+                block_id=AGENT_INPUT_BLOCK_ID,
+                input_default={"name": "first"},
+            ),
+            _make_node(
+                node_id="in-b",
+                block_id=AGENT_INPUT_BLOCK_ID,
+                input_default={"name": "second"},
+            ),
+            _make_node(
+                node_id="list",
+                block_id=CreateListBlock().id,
+                input_default=list_defaults,
+            ),
+            _make_node(
+                node_id="out",
+                block_id=AGENT_OUTPUT_BLOCK_ID,
+                input_default={"name": "first_item"},
+            ),
+        ]
+        links = [
+            _make_link(
+                source_id="in-a",
+                source_name="result",
+                sink_id="list",
+                sink_name="values_$_0",
+            ),
+            _make_link(
+                source_id="in-b",
+                source_name="result",
+                sink_id="list",
+                sink_name=sink_name,
+            ),
+            _make_link(
+                source_id="list",
+                source_name=source_name,
+                sink_id="out",
+                sink_name="value",
+            ),
+        ]
+        return _make_agent(nodes=nodes, links=links)
+
+    def test_list_items_linked_in_and_out_pass(self):
+        agent = self._agent(list_defaults={"values_$_2": "third"})
+        is_valid, error = AgentValidator().validate(agent, self._blocks())
+        assert error is None
+        assert is_valid is True
+
+    def test_only_input_pins_spend_the_list_padding_budget(self):
+        path = "_$_0_#_items_$_10000"
+        blocks = self._blocks()
+        source = self._agent(source_name="list" + path)
+        is_valid, error = AgentValidator().validate(source, blocks)
+        assert is_valid, error
+
+        pin = "values" + path
+        for agent in (self._agent(sink_name=pin), self._agent(list_defaults={pin: 1})):
+            is_valid, error = AgentValidator().validate(agent, blocks)
+            assert not is_valid
+            assert error is not None and "dynamic list padding exceeds" in error
+
+    @pytest.mark.parametrize(
+        "sink_name, expected",
+        [
+            ("nonexistent_$_0", "Parent property 'nonexistent' does not exist"),
+            ("max_size_$_0", "Parent 'max_size' has type 'integer' and is not a list"),
+            ("values_$_10001", "list index out of range (0..10000)"),
+            # Graph save's check runs past an untyped level, where the walk stops.
+            ("values_$_0_#_key_$_first", "index must be an integer"),
+            ("values_$_first", "index must be an integer"),
+            # The executor refuses a path past its depth cap, so it is reported.
+            ("values" + "_$_0" * 33, "dynamic pin path deeper than 32 levels"),
+        ],
+    )
+    def test_invalid_list_item_sink_fails(self, sink_name: str, expected: str):
+        agent = self._agent(sink_name=sink_name)
+        is_valid, error = AgentValidator().validate(agent, self._blocks())
+        assert is_valid is False
+        assert error is not None and expected in error
+
+    @pytest.mark.parametrize(
+        "source_name, expected",
+        [
+            ("nonexistent_$_0", "Parent property 'nonexistent' does not exist"),
+            ("error_$_0", "Parent 'error' has type 'string' and is not a list"),
+        ],
+    )
+    def test_invalid_list_item_source_fails(self, source_name: str, expected: str):
+        agent = self._agent(source_name=source_name)
+        is_valid, error = AgentValidator().validate(agent, self._blocks())
+        assert is_valid is False
+        assert error is not None and expected in error
+
+    @pytest.mark.parametrize(
+        "source_name, valid",
+        [("rows_$_0_#_name", True), ("rows_$_0_#_missing", False)],
+    )
+    def test_declared_fields_of_a_list_item_stay_verified(
+        self, source_name: str, valid: bool
+    ):
+        v = AgentValidator()
+        rows = {
+            "type": "array",
+            "items": {"type": "object", "properties": {"name": {"type": "string"}}},
+        }
+        blocks = [
+            _make_block(block_id="src", output_schema={"properties": {"rows": rows}}),
+            _make_block(block_id="sink", input_schema={"properties": {"input": {}}}),
+        ]
+        nodes = [
+            _make_node(node_id="n1", block_id="src"),
+            _make_node(node_id="n2", block_id="sink"),
+        ]
+        link = _make_link(
+            source_id="n1", source_name=source_name, sink_id="n2", sink_name="input"
+        )
+        agent = _make_agent(nodes=nodes, links=[link])
+        assert v.validate_source_output_existence(agent, blocks) is valid
+
+    @pytest.mark.parametrize(
+        "sink_name, valid",
+        [
+            ("config_#_name", True),
+            ("config_@_name", False),
+            ("anything_@_name", True),
+            ("anything_@__secret", False),
+            ("anything_#_key_@__secret", False),
+        ],
+    )
+    def test_an_attribute_written_into_an_object_field_fails(
+        self, sink_name: str, valid: bool
+    ):
+        """The executor writes ``_@_`` onto a bare object, which replaces the
+        field's dict; an untyped field is left to the run."""
+        v = AgentValidator()
+        config = {"type": "object", "properties": {"name": {"type": "string"}}}
+        block = _make_block(
+            block_id="b1",
+            input_schema={"properties": {"config": config, "anything": {}}},
+        )
+        node = _make_node(node_id="n1", block_id="b1")
+        link = _make_link(
+            source_id="src", source_name="out", sink_id="n1", sink_name=sink_name
+        )
+        agent = _make_agent(nodes=[node], links=[link])
+
+        assert v.validate_sink_input_existence(agent, [block]) is valid
+
+    def test_an_optional_untyped_field_takes_a_list_item_link(self):
+        """Pydantic writes Optional[Any] as anyOf [{}, null]; its {} branch is untyped."""
+        v = AgentValidator()
+        optional_any = {"anyOf": [{}, {"type": "null"}]}
+        block = _make_block(
+            block_id="b1", input_schema={"properties": {"anything": optional_any}}
+        )
+        node = _make_node(node_id="n1", block_id="b1")
+        link = _make_link(
+            source_id="src", source_name="out", sink_id="n1", sink_name="anything_$_0"
+        )
+        agent = _make_agent(nodes=[node], links=[link])
+
+        assert v.validate_sink_input_existence(agent, [block]) is True
+
+    @pytest.mark.parametrize(
+        "source_name, valid", [("config_#_name", True), ("config_@_name", False)]
+    )
+    def test_an_attribute_read_from_an_object_output_fails(
+        self, source_name: str, valid: bool
+    ):
+        """An output reaches its links as a dict (``to_dict``), where ``_@_``
+        reads None and the link is dropped."""
+        v = AgentValidator()
+        config = {"type": "object", "properties": {"name": {"type": "string"}}}
+        blocks = [
+            _make_block(
+                block_id="src", output_schema={"properties": {"config": config}}
+            ),
+            _make_block(block_id="sink", input_schema={"properties": {"input": {}}}),
+        ]
+        nodes = [
+            _make_node(node_id="n1", block_id="src"),
+            _make_node(node_id="n2", block_id="sink"),
+        ]
+        link = _make_link(
+            source_id="n1", source_name=source_name, sink_id="n2", sink_name="input"
+        )
+        agent = _make_agent(nodes=nodes, links=[link])
+
+        assert v.validate_source_output_existence(agent, blocks) is valid
+
+
+# ============================================================================
+# validate_orchestrator_blocks
+# ============================================================================
+
+
+class TestValidateOrchestratorBlocks:
+    def _orchestrator(self, node_id: str) -> dict:
+        return _make_node(
+            node_id=node_id,
+            block_id=TOOL_ORCHESTRATOR_BLOCK_ID,
+            input_default={"agent_mode_max_iterations": 10},
+        )
+
+    def test_orchestrator_with_a_downstream_tool_passes(self):
+        v = AgentValidator()
+        agent = _make_agent(
+            nodes=[self._orchestrator("orc"), _make_node(node_id="tool")],
+            links=[_make_link(source_id="orc", source_name="tools", sink_id="tool")],
+        )
+
+        assert v.validate_orchestrator_blocks(agent) is True
+        assert v.errors == []
+
+    @pytest.mark.parametrize(
+        "links",
+        [
+            pytest.param([], id="no-links"),
+            pytest.param(
+                [_make_link(source_id="orc", source_name="output", sink_id="tool")],
+                id="not-from-tools",
+            ),
+            pytest.param(
+                [_make_link(source_id="orc", source_name="tools", sink_id="out")],
+                id="only-to-an-output-block",
+            ),
+            pytest.param(
+                [_make_link(source_id="other", source_name="tools", sink_id="tool")],
+                id="another-nodes-tools",
+            ),
+        ],
+    )
+    def test_orchestrator_without_a_downstream_tool_fails(self, links):
+        v = AgentValidator()
+        agent = _make_agent(
+            nodes=[
+                self._orchestrator("orc"),
+                _make_node(node_id="tool"),
+                _make_node(node_id="other"),
+                _make_node(node_id="out", block_id=AGENT_OUTPUT_BLOCK_ID),
+            ],
+            links=links,
+        )
+
+        assert v.validate_orchestrator_blocks(agent) is False
+        assert len(v.errors) == 1
+        assert "no downstream tool blocks connected" in v.errors[0]
+
+
+# ============================================================================
+# Large graphs
+# ============================================================================
+
+
+_SUB_AGENT = {
+    "graph_id": "sub-agent",
+    "graph_version": 1,
+    "name": "Sub-agent",
+    "input_schema": {"properties": {"query": {}}},
+}
+
+
+class TestLargeGraphs:
+    """The validator's work grows with the graph, not with nodes x links."""
+
+    @pytest.mark.parametrize(
+        "block_id, check",
+        [
+            pytest.param(
+                "block-1",
+                lambda v, agent: v.validate_required_inputs(agent, [_make_block()]),
+                id="validate_required_inputs",
+            ),
+            pytest.param(
+                AGENT_EXECUTOR_BLOCK_ID,
+                lambda v, agent: v.validate_agent_executor_blocks(agent, [_SUB_AGENT]),
+                id="validate_agent_executor_blocks",
+            ),
+            pytest.param(
+                TOOL_ORCHESTRATOR_BLOCK_ID,
+                lambda v, agent: v.validate_orchestrator_blocks(agent),
+                id="validate_orchestrator_blocks",
+            ),
+        ],
+    )
+    def test_check_scans_no_links_per_node(self, block_id, check):
+        nodes = [
+            {
+                "id": f"n{i}",
+                "block_id": block_id,
+                "input_default": {"graph_id": "sub-agent"},
+            }
+            for i in range(30_000)
+        ]
+        # Each node passes, so the check walks all of them: a node that failed
+        # would count toward the error cap, which ends the run early.
+        links = [
+            {"source_id": f"n{i}", "source_name": "tools", "sink_id": "missing"}
+            for i in range(30_000)
+        ]
+        agent = _make_agent(nodes=nodes, links=links)
+
+        started = time.thread_time()
+        assert check(AgentValidator(), agent) is True
+
+        # One pass over the links takes well under a second of CPU time.
+        assert time.thread_time() - started < 10.0

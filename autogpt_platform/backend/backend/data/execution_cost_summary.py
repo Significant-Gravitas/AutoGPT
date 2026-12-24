@@ -11,6 +11,8 @@ from .db import query_raw_with_schema
 
 class UserAgentCostRollup(BaseModel):
     graph_id: str
+    organization_id: str | None = None
+    team_id: str | None = None
     cost_cents: int
     run_count: int
 
@@ -24,6 +26,8 @@ class UserExpertCostRollup(BaseModel):
 class UserTopRun(BaseModel):
     execution_id: str
     graph_id: str
+    organization_id: str | None = None
+    team_id: str | None = None
     cost_cents: int
     started_at: datetime
     status: AgentExecutionStatus
@@ -55,7 +59,7 @@ class UserExecutionCostSummary(BaseModel):
     duration_run_count: int = 0
     by_agent: list[UserAgentCostRollup]
     # Only runs carrying an expert stamp; unattributed runs (plain library
-    # runs, Autopilot sessions) have no row here, so this does not sum to
+    # runs, Otto sessions) have no row here, so this does not sum to
     # `total_cents`.
     by_expert: list[UserExpertCostRollup] = []
     top_runs: list[UserTopRun]
@@ -71,7 +75,11 @@ _BASE_WHERE = (
     ' AND "createdAt" >= $2::timestamp'
     ' AND "createdAt" <= $3::timestamp'
     " AND COALESCE((stats->>'is_dry_run')::boolean, false) = false"
+    ' AND "organizationId" IS NOT DISTINCT FROM $4'
+    ' AND ($5::text IS NULL OR "teamId" = $5)'
 )
+
+CostQueryParams = tuple[str, datetime, datetime, str | None, str | None]
 
 
 async def get_user_cost_summary(
@@ -81,6 +89,8 @@ async def get_user_cost_summary(
     until: datetime | None = None,
     top_runs_limit: int = 10,
     include_by_expert: bool = False,
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
 ) -> UserExecutionCostSummary:
     """Aggregate per-user execution costs from AgentGraphExecution.stats JSON.
 
@@ -95,6 +105,11 @@ async def get_user_cost_summary(
     `include_by_expert` is opt-in because the expert rollup is its own query
     over the same rows: callers that never render per-expert spend would
     otherwise pay for a scan they throw away.
+
+    `organization_id` is an exact match: only that organization's runs
+    count, never another organization's, so a run is never counted in two
+    organizations' spend. Every run has an organization, so without one
+    nothing counts. `team_id_restriction` narrows the runs to one team.
     """
     # Hard cap top_runs_limit here too, not just at the FastAPI layer, since
     # this function is callable directly and an unbounded LIMIT would scan
@@ -107,7 +122,13 @@ async def get_user_cost_summary(
     if until is None:
         until = now
 
-    params = (user_id, since, until)
+    params: CostQueryParams = (
+        user_id,
+        since,
+        until,
+        organization_id,
+        team_id_restriction,
+    )
     totals, by_agent, by_expert, top_runs, daily = await asyncio.gather(
         _fetch_totals(params),
         _fetch_by_agent(params),
@@ -132,7 +153,7 @@ async def get_user_cost_summary(
     )
 
 
-async def _fetch_totals(params: tuple[str, datetime, datetime]) -> dict:
+async def _fetch_totals(params: CostQueryParams) -> dict:
     rows = await query_raw_with_schema(
         "SELECT"
         "  COALESCE(SUM((stats->>'cost')::numeric), 0)::bigint AS total_cents,"
@@ -160,16 +181,18 @@ async def _fetch_totals(params: tuple[str, datetime, datetime]) -> dict:
 
 
 async def _fetch_by_agent(
-    params: tuple[str, datetime, datetime],
+    params: CostQueryParams,
 ) -> list[UserAgentCostRollup]:
     rows = await query_raw_with_schema(
         "SELECT"
         '  "agentGraphId" AS graph_id,'
+        '  "organizationId" AS organization_id,'
+        '  "teamId" AS team_id,'
         "  COALESCE(SUM((stats->>'cost')::numeric), 0)::bigint AS cost_cents,"
         "  COUNT(*)::bigint AS run_count"
         ' FROM {schema_prefix}"AgentGraphExecution"'
         f" WHERE {_BASE_WHERE}"
-        '  GROUP BY "agentGraphId"'
+        '  GROUP BY "agentGraphId", "organizationId", "teamId"'
         "  ORDER BY cost_cents DESC"
         f"  LIMIT {_MAX_BY_AGENT_ROWS}",
         *params,
@@ -177,6 +200,8 @@ async def _fetch_by_agent(
     return [
         UserAgentCostRollup(
             graph_id=r["graph_id"],
+            organization_id=r.get("organization_id"),
+            team_id=r.get("team_id"),
             cost_cents=int(r.get("cost_cents") or 0),
             run_count=int(r.get("run_count") or 0),
         )
@@ -189,7 +214,7 @@ async def _no_expert_rollup() -> list[UserExpertCostRollup]:
 
 
 async def _fetch_by_expert(
-    params: tuple[str, datetime, datetime],
+    params: CostQueryParams,
 ) -> list[UserExpertCostRollup]:
     """Every expert with spend in the window — deliberately uncapped.
 
@@ -224,13 +249,13 @@ async def _fetch_by_expert(
     ]
 
 
-async def _fetch_top_runs(
-    params: tuple[str, datetime, datetime], limit: int
-) -> list[UserTopRun]:
+async def _fetch_top_runs(params: CostQueryParams, limit: int) -> list[UserTopRun]:
     rows = await query_raw_with_schema(
         "SELECT"
         "  id AS execution_id,"
         '  "agentGraphId" AS graph_id,'
+        '  "organizationId" AS organization_id,'
+        '  "teamId" AS team_id,'
         "  COALESCE((stats->>'cost')::numeric, 0)::bigint AS cost_cents,"
         '  COALESCE("startedAt", "createdAt") AS started_at,'
         '  "executionStatus" AS status,'
@@ -240,7 +265,7 @@ async def _fetch_top_runs(
         f" WHERE {_BASE_WHERE}"
         "  AND COALESCE((stats->>'cost')::numeric, 0) > 0"
         '  ORDER BY cost_cents DESC, "createdAt" DESC'
-        "  LIMIT $4",
+        "  LIMIT $6",
         *params,
         limit,
     )
@@ -248,6 +273,8 @@ async def _fetch_top_runs(
         UserTopRun(
             execution_id=r["execution_id"],
             graph_id=r["graph_id"],
+            organization_id=r.get("organization_id"),
+            team_id=r.get("team_id"),
             cost_cents=int(r.get("cost_cents") or 0),
             started_at=r["started_at"],
             status=AgentExecutionStatus(r["status"]),
@@ -259,7 +286,7 @@ async def _fetch_top_runs(
 
 
 async def _fetch_daily(
-    params: tuple[str, datetime, datetime],
+    params: CostQueryParams,
 ) -> list[UserDailyCost]:
     rows = await query_raw_with_schema(
         "SELECT"

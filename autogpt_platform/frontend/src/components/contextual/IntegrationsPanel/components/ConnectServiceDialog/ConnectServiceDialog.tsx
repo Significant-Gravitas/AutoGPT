@@ -7,6 +7,7 @@ import {
   useReducedMotion,
 } from "framer-motion";
 
+import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 
@@ -14,16 +15,28 @@ import { ListLoading, ListView } from "./components/ListView";
 import { DetailView } from "./components/DetailView/DetailView";
 import { useConnectServiceDialog } from "./useConnectServiceDialog";
 import { useMeasuredHeight } from "./useMeasuredHeight";
+import { duration, ease } from "@/components/styles/motion";
 
 interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  title?: React.ReactNode;
+  description?: string;
+  onConnected?: (credential: CredentialsMetaResponse) => void;
+  initialProviderId?: string | null;
+  /** Opens with the service search already filled in. */
+  initialQuery?: string;
+  preferMcp?: boolean;
 }
 
-const TRANSITION = { duration: 0.15, ease: [0, 0, 0.2, 1] as const };
+const DEFAULT_TITLE = "Connect a service";
+const DEFAULT_DESCRIPTION =
+  "Choose a service to connect your account or view its setup instructions.";
+
+const TRANSITION = { duration: duration.fast, ease: ease.out };
 const HEIGHT_TRANSITION = {
-  duration: 0.2,
-  ease: [0, 0, 0.2, 1] as const,
+  duration: duration.base,
+  ease: ease.out,
 };
 
 const stepVariants = {
@@ -38,11 +51,21 @@ const reducedVariants = {
   exit: { opacity: 0 },
 };
 
-export function ConnectServiceDialog({ open, onOpenChange }: Props) {
+export function ConnectServiceDialog({
+  open,
+  onOpenChange,
+  title = DEFAULT_TITLE,
+  description = DEFAULT_DESCRIPTION,
+  onConnected,
+  initialProviderId,
+  initialQuery,
+  preferMcp,
+}: Props) {
   const {
     query,
     setQuery,
     providers,
+    popular,
     isLoading,
     isError,
     error,
@@ -53,7 +76,13 @@ export function ConnectServiceDialog({ open, onOpenChange }: Props) {
     handleSelect,
     handleBack,
     handleSuccess,
-  } = useConnectServiceDialog({ open, onOpenChange });
+  } = useConnectServiceDialog({
+    open,
+    onOpenChange,
+    onConnected,
+    initialProviderId,
+    initialQuery,
+  });
 
   const reduceMotion = useReducedMotion();
   const variants = reduceMotion ? reducedVariants : stepVariants;
@@ -61,7 +90,7 @@ export function ConnectServiceDialog({ open, onOpenChange }: Props) {
 
   return (
     <Dialog
-      title="Connect a service"
+      title={title}
       styling={{ maxWidth: "40rem" }}
       controlled={{
         isOpen: open,
@@ -103,7 +132,9 @@ export function ConnectServiceDialog({ open, onOpenChange }: Props) {
                         query={query}
                         setQuery={setQuery}
                         providers={providers}
+                        popular={popular}
                         onSelect={handleSelect}
+                        description={description}
                       />
                     )}
                   </motion.div>
@@ -120,6 +151,7 @@ export function ConnectServiceDialog({ open, onOpenChange }: Props) {
                       provider={selectedProvider!}
                       onBack={handleBack}
                       onSuccess={handleSuccess}
+                      preferMcp={preferMcp}
                     />
                   </motion.div>
                 )}

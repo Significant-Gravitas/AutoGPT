@@ -19,6 +19,7 @@ from backend.integrations.codex.login import (
     CodexLoginTransport,
     CodexSharedLoginState,
     RedisCodexLoginStateStore,
+    _active_key,
 )
 from backend.integrations.codex.models import (
     CodexAccountSnapshot,
@@ -26,6 +27,7 @@ from backend.integrations.codex.models import (
     CodexLoginCompletion,
     CodexRateLimitsSnapshot,
 )
+from backend.util.testing import DroppedCancel, cancel_left_running
 
 
 class FakeSession:
@@ -285,6 +287,7 @@ async def test_completion_persists_before_cross_replica_callback():
     state_store = MemoryStateStore()
     credentials = _credentials()
     manager = MagicMock()
+    manager.scoped.return_value = manager
     manager.locked_provider_credentials = MagicMock(
         side_effect=lambda *_args: _provider_locks()
     )
@@ -321,6 +324,7 @@ async def test_cross_replica_cancel_prevents_origin_from_persisting():
     session = FakeSession()
     state_store = MemoryStateStore()
     manager = MagicMock()
+    manager.scoped.return_value = manager
     manager.locked_provider_credentials = MagicMock(
         side_effect=lambda *_args: _provider_locks()
     )
@@ -423,6 +427,7 @@ async def test_cancel_during_provider_lock_wait_prevents_stale_persistence():
     provider_lock_entered = asyncio.Event()
     release_provider_lock = asyncio.Event()
     manager = MagicMock()
+    manager.scoped.return_value = manager
 
     @asynccontextmanager
     async def blocked_provider_locks() -> AsyncIterator[None]:
@@ -471,6 +476,7 @@ async def test_cancel_during_credential_upsert_finishes_state_commit():
     upsert_started = asyncio.Event()
     allow_upsert = asyncio.Event()
     manager = MagicMock()
+    manager.scoped.return_value = manager
     manager.locked_provider_credentials = MagicMock(
         side_effect=lambda *_args: _provider_locks()
     )
@@ -509,6 +515,7 @@ async def test_expired_owner_cannot_persist_after_a_new_login_claims_slot():
     session = FakeSession()
     state_store = MemoryStateStore()
     manager = MagicMock()
+    manager.scoped.return_value = manager
     manager.locked_provider_credentials = MagicMock(
         side_effect=lambda *_args: _provider_locks()
     )
@@ -558,6 +565,90 @@ async def test_redis_state_never_contains_device_code_or_verification_url():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("loop", ["owner lease", "pending watch"])
+async def test_a_sign_in_loop_ends_when_a_refresh_drops_the_cancel(loop: str):
+    """`start` and `_wait_for_login` stop these loops, and wait for them,
+    while the sign-in can still be pending, before the owner's slot is
+    released. A refresh that drops that cancel, as redis-py's can on Python
+    3.11, mustn't keep the loop, and so the slot, alive."""
+    user_id, login_id = "user-123", "login-123"
+    state_store = MemoryStateStore()
+    assert await state_store.claim(
+        CodexSharedLoginState(user_id=user_id, status="pending"), login_id
+    )
+    refresh = DroppedCancel()
+    state_store.refresh_active = refresh.call
+    coordinator = CodexLoginCoordinator(
+        transport_factory=MagicMock(),
+        state_store=state_store,
+        credentials_manager=MagicMock(),
+        state_poll_interval_seconds=0.001,
+    )
+    watch = asyncio.create_task(
+        coordinator._keep_owner_lease_alive(user_id, login_id)
+        if loop == "owner lease"
+        else coordinator._wait_until_not_pending(user_id, login_id, asyncio.Event())
+    )
+    try:
+        await asyncio.wait_for(refresh.in_flight.wait(), 10)
+        watch.cancel()
+        done, _ = await asyncio.wait([watch], timeout=10)
+    finally:
+        await cancel_left_running(watch)
+
+    assert watch in done
+    assert refresh.dropped
+
+
+@pytest.mark.asyncio
+async def test_a_sign_in_frees_its_slot_when_its_watch_drops_the_cancel():
+    """Once the device sign-in completes, `_wait_for_login` stops its watch on
+    the pending state, waits for it, and then releases the owner's slot. A
+    refresh that drops that cancel, as redis-py's can on Python 3.11, mustn't
+    keep the watch going, and so the slot held: it is released once, after
+    the drop."""
+    user_id, login_id = "user-123", "login-123"
+    state_store = MemoryStateStore()
+    assert await state_store.claim(
+        CodexSharedLoginState(user_id=user_id, status="pending"), login_id
+    )
+    refresh = DroppedCancel()
+    state_store.refresh_active = refresh.call
+    release_active = state_store.release_active
+    released_after_the_drop: list[bool] = []
+
+    async def release(*args: str) -> None:
+        released_after_the_drop.append(refresh.dropped)
+        await release_active(*args)
+
+    releasing = AsyncMock(side_effect=release)
+    state_store.release_active = releasing
+    session = FakeSession()
+    coordinator = CodexLoginCoordinator(
+        transport_factory=MagicMock(),
+        state_store=state_store,
+        credentials_manager=MagicMock(),
+        state_poll_interval_seconds=0.001,
+    )
+    with patch.object(coordinator, "_persist_completed_login", new=AsyncMock()):
+        signing_in = asyncio.create_task(
+            coordinator._wait_for_login(user_id, login_id, session, asyncio.Event())
+        )
+        try:
+            await asyncio.wait_for(refresh.in_flight.wait(), 10)
+            session.result.set_result(_completion())
+            done, _ = await asyncio.wait([signing_in], timeout=10)
+        finally:
+            await cancel_left_running(signing_in)
+
+    assert signing_in in done
+    signing_in.result()
+    releasing.assert_awaited_once_with(user_id, login_id)
+    assert released_after_the_drop == [True]
+    assert await state_store.get_active(user_id) is None
+
+
+@pytest.mark.asyncio
 async def test_stale_login_cannot_release_or_refresh_replacement_owner():
     user_id = "user-123"
     redis = FakeRedis()
@@ -585,6 +676,7 @@ async def test_runtime_error_message_cannot_leak_into_state_or_logs(caplog):
     session = FakeSession()
     state_store = MemoryStateStore()
     manager = MagicMock()
+    manager.scoped.return_value = manager
     coordinator = CodexLoginCoordinator(
         transport_factory=lambda: _transport(session),
         state_store=state_store,
@@ -652,7 +744,7 @@ def _credentials() -> OAuth2Credentials:
         access_token=SecretStr("access-secret"),
         refresh_token=SecretStr("refresh-secret"),
         scopes=[],
-        refresh_strategy="provider_runtime",
+        refresh_strategy="oauth_handler",
         provider_state=SecretStr("provider-secret"),
         provider_state_version=1,
     )
@@ -695,3 +787,17 @@ def _jwt(payload: dict[str, object]) -> str:
 def _base64url(payload: dict[str, object]) -> str:
     encoded = json.dumps(payload, separators=(",", ":")).encode()
     return base64.urlsafe_b64encode(encoded).decode().rstrip("=")
+
+
+@pytest.mark.asyncio
+async def test_get_active_returns_str_even_when_redis_hands_back_bytes():
+    redis = FakeRedis()
+    redis.values[_active_key("user-123")] = b"login-123"
+    store = RedisCodexLoginStateStore(ttl_seconds=1200, owner_lease_seconds=30)
+    with patch(
+        "backend.integrations.codex.login.get_redis_async",
+        new=AsyncMock(return_value=redis),
+    ):
+        assert await store.get_active("user-123") == "login-123"
+        redis.values[_active_key("user-123")] = None
+        assert await store.get_active("user-123") is None

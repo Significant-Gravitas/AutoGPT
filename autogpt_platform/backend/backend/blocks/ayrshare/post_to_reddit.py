@@ -3,6 +3,7 @@ from backend.sdk import (
     APIKeyCredentials,
     Block,
     BlockCategory,
+    BlockEffect,
     BlockOutput,
     BlockSchemaOutput,
     BlockType,
@@ -36,6 +37,7 @@ class PostToRedditBlock(Block):
             block_type=BlockType.AYRSHARE,
             input_schema=PostToRedditBlock.Input,
             output_schema=PostToRedditBlock.Output,
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     async def run(

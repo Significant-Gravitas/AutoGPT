@@ -1,10 +1,11 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { downloadFilesAsZip } from "./helpers";
 import type { WorkspaceFileItem } from "@/app/api/__generated__/models/workspaceFileItem";
 import {
   fileItemToArtifactRef,
   formatFileSize,
   formatFileTimestamp,
+  isInternalToolOutput,
   isUploadedFile,
 } from "./helpers";
 
@@ -43,7 +44,144 @@ describe("FilesTab helpers", () => {
   });
 });
 
+describe("isInternalToolOutput", () => {
+  function generated(name: string, path?: string): WorkspaceFileItem {
+    return {
+      ...baseItem,
+      name,
+      path: path ?? `/sessions/s1/${name}`,
+      mime_type: "application/json",
+      metadata: {},
+      origin: "generated",
+    };
+  }
+
+  function toolOutput(name: string): WorkspaceFileItem {
+    return generated(name, `/sessions/s1/tool-outputs/${name}`);
+  }
+
+  test("recognizes explicit tool-output provenance after a file is renamed or moved", () => {
+    expect(
+      isInternalToolOutput({
+        ...generated("renamed.json"),
+        metadata: { purpose: "tool-output" },
+      }),
+    ).toBe(true);
+  });
+
+  test("respects explicit deliverable provenance even in a legacy scratch directory", () => {
+    expect(
+      isInternalToolOutput({
+        ...toolOutput("report.json"),
+        metadata: { purpose: "deliverable" },
+      }),
+    ).toBe(false);
+  });
+
+  test("matches whatever is parked in the session tool-output dir", () => {
+    expect(isInternalToolOutput(toolOutput("toolu_01ABCdef.json"))).toBe(true);
+    expect(isInternalToolOutput(toolOutput("mcp_a1b2-c3d4.json"))).toBe(true);
+    // The ids the platform actually mints: `_execute_tool_sync` synthesizes
+    // `sdk-<uuid>` for every SDK-transport call, and the baseline transport
+    // passes the provider's id straight through. Neither is `toolu_`/`mcp_`.
+    expect(isInternalToolOutput(toolOutput("sdk-a1b2c3d4e5f6.json"))).toBe(
+      true,
+    );
+    expect(isInternalToolOutput(toolOutput("call_9xYzAbC.json"))).toBe(true);
+    expect(isInternalToolOutput(toolOutput("tc-123.json"))).toBe(true);
+    expect(
+      isInternalToolOutput(
+        generated(
+          "toolu_01ABCdef.json",
+          "/sessions/s1/tool-results/toolu_01ABCdef.json",
+        ),
+      ),
+    ).toBe(true);
+  });
+
+  test("leaves user-facing files alone", () => {
+    expect(isInternalToolOutput(generated("report.json"))).toBe(false);
+    expect(isInternalToolOutput(generated("result.csv"))).toBe(false);
+    expect(
+      isInternalToolOutput(
+        generated("notes.json", "/sessions/s1/my-tool-results-archive.json"),
+      ),
+    ).toBe(false);
+  });
+
+  // The directory is the entire rule, so the session root is what bounds it:
+  // an SDK-looking name outside that folder is a plausible deliverable, and a
+  // `tool-outputs/` folder deeper in the tree is the user's own.
+  test("bounds the match to a tool-output dir at the session root", () => {
+    expect(isInternalToolOutput(generated("mcp_config.json"))).toBe(false);
+    expect(isInternalToolOutput(generated("toolu_01ABCdef.json"))).toBe(false);
+    expect(
+      isInternalToolOutput(
+        generated(
+          "data.json",
+          "/sessions/s1/my-pipeline/tool-outputs/data.json",
+        ),
+      ),
+    ).toBe(false);
+    expect(
+      isInternalToolOutput(
+        generated(
+          "toolu_mine.json",
+          "/sessions/s1/my-pipeline/tool-outputs/toolu_mine.json",
+        ),
+      ),
+    ).toBe(false);
+    expect(
+      isInternalToolOutput(
+        generated("deep.json", "/sessions/s1/tool-outputs/nested/deep.json"),
+      ),
+    ).toBe(false);
+  });
+
+  test("never hides files the user uploaded themselves", () => {
+    expect(
+      isInternalToolOutput({
+        ...baseItem,
+        name: "toolu_01ABCdef.json",
+        path: "/sessions/s1/tool-outputs/toolu_01ABCdef.json",
+      }),
+    ).toBe(false);
+  });
+});
+
 describe("downloadFilesAsZip", () => {
+  test("saves available files and reports unavailable files by name", async () => {
+    const saved: string[] = [];
+    const fetchImpl = async (url: string) =>
+      url.includes("unavailable")
+        ? new Response(null, { status: 404 })
+        : new Response(new Blob(["first file"]));
+
+    await expect(
+      downloadFilesAsZip(
+        [
+          { id: "available", name: "first.txt" },
+          { id: "unavailable", name: "second.txt" },
+        ],
+        { fetchImpl, save: (_, filename) => saved.push(filename) },
+      ),
+    ).resolves.toEqual(["second.txt"]);
+    expect(saved).toEqual(["workspace-files.zip"]);
+  });
+
+  test("does not save an archive if every file fails", async () => {
+    const save = vi.fn();
+    await expect(
+      downloadFilesAsZip([{ id: "missing", name: "missing.txt" }], {
+        fetchImpl: async () => {
+          throw new Error("Network failure");
+        },
+        save,
+      }),
+    ).rejects.toThrow("No files could be downloaded.");
+    expect(save).not.toHaveBeenCalled();
+  });
+
   test("fetches each file and produces a zip blob via the sink", async () => {
     const fetched: string[] = [];
     const fetchImpl = async (url: string) => {

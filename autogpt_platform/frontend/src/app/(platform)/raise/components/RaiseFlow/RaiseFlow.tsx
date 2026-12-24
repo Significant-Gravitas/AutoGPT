@@ -8,7 +8,7 @@ import {
   ArrowRight02Icon,
   RefreshIcon,
 } from "@hugeicons/core-free-icons";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import {
   BEAT_KEYS,
   questionId,
@@ -27,13 +27,18 @@ import { RestartConfirmDialog } from "./components/RestartConfirmDialog";
 const STEP_ANIMATION =
   "duration-500 animate-in fade-in slide-in-from-bottom-2 fill-mode-both motion-reduce:animate-none";
 
-export function RaiseFlow() {
-  const flow = useRaisePage();
+interface Props {
+  userId: string;
+}
+
+export function RaiseFlow({ userId }: Props) {
+  const flow = useRaisePage(userId);
   const {
     hasStarted,
     items,
     name,
-    role,
+    category,
+    jobTitle,
     color,
     avatarUrl,
     about,
@@ -47,13 +52,12 @@ export function RaiseFlow() {
   } = flow;
   const { scrollRef, canScrollUp, canScrollDown } = useConversationScroll();
   const [isRestartOpen, setIsRestartOpen] = useState(false);
-  const initialMessageIds = useRef<Set<string> | null>(null);
-  if (initialMessageIds.current === null) {
-    initialMessageIds.current = new Set(
-      items.filter((item) => item.kind === "message").map((item) => item.id),
-    );
-  }
-  const seenMessageIds = initialMessageIds.current;
+  const [seenMessageIds] = useState(
+    () =>
+      new Set(
+        items.filter((item) => item.kind === "message").map((item) => item.id),
+      ),
+  );
 
   function renderItem(item: RaiseFlowItem) {
     if (item.kind === "startButton") {
@@ -62,11 +66,11 @@ export function RaiseFlow() {
           <Button
             variant="secondary"
             size="small"
-            className="-ml-3 rounded-full"
+            className="-ml-3"
             onClick={startRaising}
             disabled={hasStarted}
           >
-            {hasStarted ? "Setting up expert now" : "Start raising"}
+            {hasStarted ? "Setting up expert now" : "Create Expert"}
             {hasStarted ? null : <Icon icon={ArrowRight02Icon} size={14} />}
           </Button>
         </div>
@@ -91,7 +95,7 @@ export function RaiseFlow() {
   }
 
   return (
-    <main className="min-h-screen bg-background lg:h-screen lg:overflow-hidden">
+    <main className="min-h-screen bg-canvas lg:h-screen lg:overflow-hidden">
       <div className="grid w-full items-stretch lg:h-full lg:grid-cols-2">
         <div className="relative order-2 lg:order-1 lg:h-screen">
           <div
@@ -99,8 +103,8 @@ export function RaiseFlow() {
             role="log"
             aria-live="polite"
             aria-relevant="additions text"
-            aria-label="Raise expert conversation"
-            className="flex flex-col gap-4 px-4 pb-16 pt-6 scrollbar-none sm:px-6 lg:h-full lg:overflow-y-auto lg:px-8"
+            aria-label="Expert creation conversation"
+            className="scrollbar-none flex flex-col gap-4 px-4 pt-6 pb-16 sm:px-6 lg:h-full lg:overflow-y-auto lg:px-8"
           >
             {items.map(renderItem)}
           </div>
@@ -108,37 +112,40 @@ export function RaiseFlow() {
           <ScrollFade edge="bottom" isVisible={canScrollDown} />
         </div>
 
-        <div className="relative order-1 m-2 overflow-hidden rounded-[2.5rem] bg-muted/40 lg:order-2">
+        <div className="relative order-1 m-2 overflow-hidden rounded-5xl bg-surface-hover/40 lg:order-2">
           <DitheredWaves
             className="absolute inset-0"
             colors={ditherColorsFor(color)}
           />
-          <div className="absolute left-4 top-4 z-10 flex gap-2 sm:left-6 sm:top-6">
+          <div className="absolute top-4 left-4 z-raised flex gap-2 sm:top-6 sm:left-6">
             <Button
               variant="icon"
-              size="small"
+              size="icon-sm"
+              shape="pill"
               aria-label="Back"
-              className="bg-white p-2 hover:bg-zinc-100"
+              className="size-9"
               onClick={goBack}
               disabled={!canGoBack}
             >
-              <Icon icon={ArrowLeft02Icon} size={16} />
+              <Icon icon={ArrowLeft02Icon} size={16} tone="emphasis" />
             </Button>
             <Button
               variant="icon"
-              size="small"
+              size="icon-sm"
+              shape="pill"
               aria-label="Start over"
-              className="bg-white p-2 hover:bg-zinc-100"
+              className="size-9"
               onClick={() => setIsRestartOpen(true)}
             >
-              <Icon icon={RefreshIcon} size={16} />
+              <Icon icon={RefreshIcon} size={16} tone="emphasis" />
             </Button>
           </div>
 
           <div className="relative flex h-full items-center justify-center p-4 sm:p-6">
             <SoulPreviewPanel
               name={name}
-              role={role}
+              category={category}
+              jobTitle={jobTitle}
               avatarUrl={avatarUrl || null}
               color={color}
               about={about}
@@ -182,8 +189,8 @@ function ScrollFade({
       className={cn(
         "pointer-events-none absolute inset-x-0 h-16 transition-opacity duration-200",
         edge === "top"
-          ? "top-0 bg-gradient-to-b from-background to-transparent"
-          : "bottom-0 bg-gradient-to-t from-background to-transparent",
+          ? "top-0 bg-gradient-to-b from-canvas to-transparent"
+          : "bottom-0 bg-gradient-to-t from-canvas to-transparent",
         isVisible ? "opacity-100" : "opacity-0",
       )}
     />

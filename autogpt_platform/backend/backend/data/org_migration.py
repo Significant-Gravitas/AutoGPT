@@ -21,10 +21,12 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, LiteralString
 from uuid import uuid4
 
+from prisma import Prisma
 from prisma.errors import UniqueViolationError
 from prisma.models import Organization
 
 from backend.data.db import prisma, transaction
+from backend.data.team_names import PERSONAL_DEFAULT_TEAM_NAME
 from backend.util.json import SafeJson
 
 if TYPE_CHECKING:
@@ -54,35 +56,47 @@ _RenewLock = Callable[[], Awaitable[None]]
 # spam Redis. If the lock has been lost the renewal raises and the loop aborts.
 _LOCK_RENEW_EVERY = 50
 
+# Caps the derived base at CreateOrgRequest.slug's limit; a collision suffix and
+# conversion's "-personal-1" can take the final slug to 120 characters.
+_MAX_SLUG_LENGTH = 100
+
+# Numbered suffixes keep a common slug readable.
+_NUMBERED_SLUG_ATTEMPTS = 20
+
+# A handful of per-account failures in a row (bad data, not the database) is
+# tolerated; this many consecutive ones reads as the database itself being
+# down, where retrying every remaining user is a doomed, logged call each —
+# raise and let the next start retry the whole backfill instead.
+_CONSECUTIVE_CREATE_FAILURE_LIMIT = 3
+
 
 def _sanitize_slug(raw: str) -> str:
     """Convert a string to a URL-safe slug: lowercase, alphanumeric + hyphens."""
     slug = re.sub(r"[^a-z0-9-]", "-", raw.lower().strip())
     slug = re.sub(r"-+", "-", slug).strip("-")
+    slug = slug[:_MAX_SLUG_LENGTH].rstrip("-")
     return slug or "user"
 
 
-async def _resolve_unique_slug(desired: str) -> str:
-    """Return *desired* if no Organization uses it yet, else append a numeric suffix."""
-    existing = await prisma.organization.find_unique(where={"slug": desired})
-    if existing is None:
-        # Also check aliases
-        alias = await prisma.organizationalias.find_unique(where={"aliasSlug": desired})
-        if alias is None:
-            return desired
-
-    # Collision — find the next available numeric suffix
-    for i in range(1, 10_000):
-        candidate = f"{desired}-{i}"
-        org = await prisma.organization.find_unique(where={"slug": candidate})
-        alias = await prisma.organizationalias.find_unique(
-            where={"aliasSlug": candidate}
-        )
+async def _resolve_unique_slug(desired: str, client: Prisma | None = None) -> str:
+    """Return *desired* if no Organization or alias uses it yet, else a suffixed
+    one. Inside a transaction, give it the transaction's *client*."""
+    db = client or prisma
+    candidates = [
+        desired,
+        *(f"{desired}-{i}" for i in range(1, _NUMBERED_SLUG_ATTEMPTS + 1)),
+        # For the 22nd account on a common base, such as the email name "info".
+        f"{desired}-{uuid4().hex[:8]}",
+    ]
+    for candidate in candidates:
+        org = await db.organization.find_unique(where={"slug": candidate})
+        alias = await db.organizationalias.find_unique(where={"aliasSlug": candidate})
         if org is None and alias is None:
             return candidate
 
     raise RuntimeError(
-        f"Could not resolve a unique slug for '{desired}' after 10000 attempts"
+        f"Could not resolve a unique slug for '{desired}' "
+        f"after {len(candidates)} attempts"
     )
 
 
@@ -95,6 +109,9 @@ async def create_personal_org(
     user_id: str,
     slug_base: str,
     display_name: str,
+    replaces_org_id: str | None = None,
+    check_first: Callable[[Prisma], Awaitable[None]] | None = None,
+    on_converted: Callable[[Prisma], Awaitable[object]] | None = None,
 ) -> Organization:
     """Create a personal Organization for *user_id* with all baseline records.
 
@@ -106,19 +123,45 @@ async def create_personal_org(
     (``create_orgs_for_existing_users``) creates.
 
     Wrapping everything in one transaction is what makes the sign-up race safe:
-    two concurrent first-requests for the same user resolve to the same
-    deterministic slug and collide on ``Organization.slug``'s unique
-    constraint. Because Postgres blocks the loser's insert until the winner
+    two concurrent first-requests for the same user collide on the
+    ``Organization_one_personal_per_user`` index (and usually on
+    ``Organization.slug`` too, unless the slug came from a random suffix).
+    Because Postgres blocks the loser's insert until the winner
     commits, by the time the loser sees ``UniqueViolationError`` the winner's
     org *and* member (same tx) are already visible.
+
+    *check_first* runs as the transaction's first statement, so a refusal
+    leaves nothing written.
+
+    *replaces_org_id* is the user's personal org being converted: it becomes a
+    team org with a zero balance in this same transaction. *on_converted* then
+    runs in it too, for the writes that go with the conversion.
 
     Raises:
         UniqueViolationError: if the resolved slug was taken concurrently. The
             caller decides whether that means "already bootstrapped" or "retry".
+        ValueError: if *replaces_org_id* is no longer a personal org.
     """
     slug = await _resolve_unique_slug(slug_base)
 
     async with transaction() as tx:
+        if check_first is not None:
+            await check_first(tx)
+        if replaces_org_id is not None:
+            # First: the old org holds the user's one-personal-org index slot.
+            flipped = await tx.organization.update_many(
+                where={"id": replaces_org_id, "isPersonal": True, "deletedAt": None},
+                data={"isPersonal": False},
+            )
+            if flipped != 1:
+                raise ValueError("Organization is already a team org")
+            # The team org starts at zero; the owner keeps their own wallet.
+            await tx.orgbalance.update_many(
+                where={"orgId": replaces_org_id}, data={"balance": 0}
+            )
+            if on_converted is not None:
+                await on_converted(tx)
+
         org = await tx.organization.create(
             data={
                 "name": display_name,
@@ -141,7 +184,7 @@ async def create_personal_org(
 
         workspace = await tx.team.create(
             data={
-                "name": "Default",
+                "name": PERSONAL_DEFAULT_TEAM_NAME,
                 "orgId": org.id,
                 "isDefault": True,
                 "joinPolicy": "OPEN",
@@ -259,14 +302,48 @@ async def _find_owned_personal_org(user_id: str):
     )
 
 
-async def ensure_personal_org(user_id: str) -> None:
+async def personal_org_tenancy(user_id: str) -> tuple[str, str | None]:
+    """*user_id*'s personal org and its default team, bootstrapping the org first
+    if the user has none. The default team is the one the database sends a
+    personal org's rows to (`personal_default_team_id`): its oldest live team
+    marked default.
+
+    Raises:
+        RuntimeError: the personal org could not be created.
+    """
+    member = await _find_owned_personal_org(user_id)
+    if member is None:
+        await ensure_personal_org(user_id)
+        member = await _find_owned_personal_org(user_id)
+    if member is None:
+        raise RuntimeError(f"User {user_id} has no personal organization")
+    team = await prisma.team.find_first(
+        where={"orgId": member.orgId, "isDefault": True, "archivedAt": None},
+        order=[{"createdAt": "asc"}, {"id": "asc"}],
+    )
+    return member.orgId, team.id if team else None
+
+
+async def has_personal_org(user_id: str) -> bool:
+    """Whether *user_id* owns its personal org yet.
+
+    A new account gets it from its first request (``ensure_personal_org``), and
+    nothing org-scoped can be stored before then.
+    """
+    return await _find_owned_personal_org(user_id) is not None
+
+
+async def ensure_personal_org(user_id: str) -> bool:
     """Ensure *user_id* owns a personal Organization; create one if missing.
 
     Idempotent and race-safe. If the user already owns a personal org this is a
     no-op. Otherwise it bootstraps one via ``create_personal_org``.
 
+    Returns ``True`` only when this call created the org, so exactly one of any
+    number of concurrent callers sees ``True`` for a given user.
+
     On ``UniqueViolationError`` there are two possibilities, distinguished by a
-    re-check (same pattern as ``data.user._ensure_user_profile``): a concurrent
+    re-check (same pattern as ``data.profile.ensure_profile``): a concurrent
     first-request already bootstrapped this user (done), or the resolved slug
     collided with a *different* user's org (loop and retry — ``_resolve_unique_slug``
     now sees the taken slug and picks a fresh suffix).
@@ -276,20 +353,20 @@ async def ensure_personal_org(user_id: str) -> None:
     propagates and fails the request loudly rather than bricking the account.
     """
     if await _find_owned_personal_org(user_id) is not None:
-        return
+        return False
 
     slug_base, display_name = await _derive_personal_org_identity(user_id)
 
     for _ in range(3):
         try:
             await create_personal_org(user_id, slug_base, display_name)
-            return
+            return True
         except UniqueViolationError:
             existing = await _find_owned_personal_org(user_id)
             if existing is not None:
                 # A concurrent request bootstrapped this user first.
                 logger.debug("Personal org for user %s created concurrently", user_id)
-                return
+                return False
             # A legacy orphan holding this user's index slot blocks every
             # retry — clear it so the next attempt can succeed. Otherwise
             # the slug collided with a *different* user; retry either way.
@@ -321,6 +398,11 @@ async def create_orgs_for_existing_users(
     If the lock has been lost ``renew_lock`` raises, aborting the loop
     immediately so the next pod's fresh run is the sole writer.
 
+    A single account's creation failure is logged and skipped so it does not
+    cost every account after it; ``_CONSECUTIVE_CREATE_FAILURE_LIMIT`` of them
+    in a row is read as the database itself being unavailable and re-raised,
+    so the loop does not grind a doomed call through every remaining user.
+
     Returns the number of orgs created.
     """
     # Find users who are NOT yet an owner of any personal org
@@ -350,6 +432,7 @@ async def create_orgs_for_existing_users(
     )
 
     created = 0
+    consecutive_failures = 0
     for processed, row in enumerate(users_without_org, start=1):
         user_id: str = row["id"]
 
@@ -362,10 +445,24 @@ async def create_orgs_for_existing_users(
         # Re-check against the live table — the snapshot above can be stale by
         # the time we reach this user, so skip anyone bootstrapped since.
         if await _find_owned_personal_org(user_id) is not None:
+            consecutive_failures = 0
             continue
 
-        if await _get_or_create_backfill_org(row):
-            created += 1
+        # One account's failure must not hold back everyone after it; the
+        # account gets its org on its next request, or on the next start.
+        try:
+            if await _get_or_create_backfill_org(row):
+                created += 1
+            consecutive_failures = 0
+        except Exception:
+            logger.error(
+                f"Org migration: could not bootstrap a personal org for user "
+                f"{user_id}; skipping",
+                exc_info=True,
+            )
+            consecutive_failures += 1
+            if consecutive_failures >= _CONSECUTIVE_CREATE_FAILURE_LIMIT:
+                raise
 
     logger.info(f"Org migration: created {created} personal orgs")
     return created
@@ -377,8 +474,8 @@ async def _get_or_create_backfill_org(row: dict) -> bool:
     Mirrors ``ensure_personal_org``'s race handling: on ``UniqueViolationError``
     re-check whether the user now owns a personal org — a concurrent writer won
     (skip, return False) — versus a slug clash with a *different* user (retry
-    with a fresh suffix). Raises if creation keeps failing, so a genuinely
-    stuck user fails loud rather than silently missing an org.
+    with a fresh suffix). Raises if creation keeps failing, so the caller can
+    report the stuck user.
     """
     user_id: str = row["id"]
     for _ in range(3):
@@ -467,7 +564,7 @@ async def _create_backfill_org(row: dict) -> None:
         # Create default Team
         workspace = await tx.team.create(
             data={
-                "name": "Default",
+                "name": PERSONAL_DEFAULT_TEAM_NAME,
                 "Org": {"connect": {"id": org.id}},
                 "isDefault": True,
                 "joinPolicy": "OPEN",
@@ -712,6 +809,19 @@ async def assign_resources_to_teams(
         renew_lock=renew_lock,
     )
 
+    results["Expert"] = await _assign_team_tenancy(
+        """
+        UPDATE "Expert" t
+        SET "organizationId" = o."id", "teamId" = w."id"
+        FROM "OrgMember" om
+        JOIN "Organization" o ON o."id" = om."orgId" AND o."isPersonal" = true AND o."deletedAt" IS NULL
+        JOIN "Team" w ON w."orgId" = o."id" AND w."isDefault" = true
+        WHERE t."ownerUserId" = om."userId" AND om."isOwner" = true
+          AND t."isTemplate" = false AND t."organizationId" IS NULL
+        """,
+        renew_lock=renew_lock,
+    )
+
     results["LibraryAgent"] = await _assign_team_tenancy(
         """
         UPDATE "LibraryAgent" t
@@ -748,10 +858,11 @@ async def assign_resources_to_teams(
         renew_lock=renew_lock,
     )
 
+    # A key acts in its restriction, so it is restricted to the team it moves to.
     results["APIKey"] = await _assign_team_tenancy(
         """
         UPDATE "APIKey" t
-        SET "organizationId" = o."id", "teamId" = w."id"
+        SET "organizationId" = o."id", "teamId" = w."id", "teamIdRestriction" = w."id"
         FROM "OrgMember" om
         JOIN "Organization" o ON o."id" = om."orgId" AND o."isPersonal" = true AND o."deletedAt" IS NULL
         JOIN "Team" w ON w."orgId" = o."id" AND w."isDefault" = true
@@ -796,19 +907,6 @@ async def assign_resources_to_teams(
         renew_lock=renew_lock,
     )
 
-    results["StoreListingVersion"] = await _assign_org_tenancy(
-        """
-        UPDATE "StoreListingVersion" slv
-        SET "organizationId" = o."id"
-        FROM "StoreListingVersion" v
-        JOIN "StoreListing" sl ON sl."id" = v."storeListingId"
-        JOIN "OrgMember" om ON om."userId" = sl."owningUserId" AND om."isOwner" = true
-        JOIN "Organization" o ON o."id" = om."orgId" AND o."isPersonal" = true AND o."deletedAt" IS NULL
-        WHERE slv."id" = v."id" AND slv."organizationId" IS NULL
-        """,
-        renew_lock=renew_lock,
-    )
-
     for table_name, count in results.items():
         if count > 0:
             logger.info(f"Org migration: assigned {count} {table_name} rows")
@@ -818,6 +916,11 @@ async def assign_resources_to_teams(
 
 async def migrate_store_listings() -> int:
     """Set owningOrgId on StoreListings that lack it.
+
+    Runs after ``assign_resources_to_teams``: the database refuses a listing
+    whose workflow is not already in the listing's organization. A listing
+    whose workflow sits in another organization keeps no organization and is
+    counted, so one such row cannot stop the rest of the bootstrap.
 
     Returns the number of listings migrated.
     """
@@ -830,11 +933,77 @@ async def migrate_store_listings() -> int:
         WHERE sl."owningUserId" = om."userId"
           AND om."isOwner" = true
           AND sl."owningOrgId" IS NULL
+          AND EXISTS (
+              SELECT 1 FROM "AgentGraph" graph
+              WHERE graph."id" = sl."agentGraphId"
+                AND graph."organizationId" = o."id"
+          )
         """
     )
     if result > 0:
         logger.info(f"Org migration: assigned {result} store listings to orgs")
+    await _warn_about_listings_left_without_an_org()
     return result
+
+
+async def _warn_about_listings_left_without_an_org() -> None:
+    """Name why listings are still without an org, with a few of their ids,
+    so whoever reads the start-up log can find and fix them."""
+    rows = await prisma.query_raw(
+        """
+        SELECT count(*)::int AS "total",
+               count(*) FILTER (WHERE personal."id" IS NULL)::int AS "noPersonalOrg",
+               (array_agg(sl."id" ORDER BY sl."id"))[1:5] AS "sample"
+        FROM "StoreListing" sl
+        LEFT JOIN LATERAL (
+            SELECT o."id"
+            FROM "OrgMember" om
+            JOIN "Organization" o ON o."id" = om."orgId" AND o."isPersonal" = true AND o."deletedAt" IS NULL
+            WHERE om."userId" = sl."owningUserId" AND om."isOwner" = true
+            LIMIT 1
+        ) personal ON true
+        WHERE sl."owningOrgId" IS NULL
+        """
+    )
+    if not rows or not rows[0]["total"]:
+        return
+    total, no_personal_org = rows[0]["total"], rows[0]["noPersonalOrg"]
+    logger.warning(
+        f"Org migration: {total} store listings still have no org: "
+        f"{no_personal_org} whose owner has no personal org, "
+        f"{total - no_personal_org} whose workflow is not in the owner's personal org. "
+        f"First ids: {', '.join(rows[0]['sample'] or [])}"
+    )
+
+
+async def assign_store_listing_versions(
+    renew_lock: _RenewLock | None = None,
+) -> int:
+    """Give each listing version its workflow's org and team.
+
+    Runs after ``migrate_store_listings``: a version takes an org only when
+    its listing is already in its workflow's org.
+    """
+    updated = await _assign_org_tenancy(
+        """
+        UPDATE "StoreListingVersion" slv
+        SET "organizationId" = o."id", "teamId" = graph."teamId"
+        FROM "AgentGraph" graph
+        JOIN "Organization" o ON o."id" = graph."organizationId" AND o."deletedAt" IS NULL,
+             "StoreListing" listing
+        WHERE graph."id" = slv."agentGraphId"
+          AND graph."version" = slv."agentGraphVersion"
+          AND listing."id" = slv."storeListingId"
+          AND listing."owningOrgId" = graph."organizationId"
+          AND graph."organizationId" IS NOT NULL
+          AND graph."teamId" IS NOT NULL
+          AND (slv."organizationId" IS NULL OR slv."teamId" IS NULL)
+        """,
+        renew_lock=renew_lock,
+    )
+    if updated > 0:
+        logger.info(f"Org migration: assigned {updated} StoreListingVersion rows")
+    return updated
 
 
 async def create_store_listing_aliases() -> int:
@@ -1047,9 +1216,15 @@ async def run_migration() -> None:
         await renew_lock()
         await migrate_credit_transactions()
         await renew_lock()
+        # Workflows, then listings, then listing versions: the database
+        # refuses a listing whose workflow is not yet in its org.
         resource_counts = await assign_resources_to_teams(renew_lock=renew_lock)
         await renew_lock()
         await migrate_store_listings()
+        await renew_lock()
+        resource_counts["StoreListingVersion"] = await assign_store_listing_versions(
+            renew_lock=renew_lock
+        )
         await renew_lock()
         await create_store_listing_aliases()
         await renew_lock()

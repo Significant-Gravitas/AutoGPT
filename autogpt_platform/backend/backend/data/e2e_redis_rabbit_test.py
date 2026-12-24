@@ -31,18 +31,11 @@ from backend.executor.utils import (
     GRAPH_EXECUTION_QUEUE_NAME,
     create_execution_queue_config,
 )
+from backend.util.testing import is_tcp_port_reachable
 
 
 def _has_live_cluster() -> bool:
-    try:
-        c = redis_client.connect()
-    except Exception:  # noqa: BLE001 — any connect failure → skip
-        return False
-    try:
-        c.close()
-    except Exception:
-        pass
-    return True
+    return is_tcp_port_reachable(redis_client.HOST, redis_client.PORT)
 
 
 def _has_live_rabbit() -> bool:
@@ -291,7 +284,7 @@ async def test_copilot_cancel_signal_via_sharded_pubsub() -> None:
     received: list[str] = []
     try:
         await pubsub.execute_command("SSUBSCRIBE", channel)
-        # Prime the channels map so listen() doesn't early-exit (see _Subscription).
+        # Prime the channels map so listen() doesn't early-exit.
         pubsub.channels[channel] = None  # type: ignore[index]
 
         async def _pump() -> None:
@@ -366,17 +359,23 @@ async def test_notification_fan_out_per_user_channel() -> None:
         await redis_client.disconnect_async()
 
 
-# ---------- Scenario 7: idle WS connection 60s ----------
+# ---------- Scenario 7: idle WS connection past a health check ----------
 
 
 @pytest.mark.asyncio
 @cluster_only
-async def test_idle_subscriber_60s_then_receives_publish() -> None:
+async def test_idle_subscriber_then_receives_publish(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """An SSUBSCRIBE that sits idle past one health-check interval must
-    still deliver a subsequent SPUBLISH (uses HEALTH_CHECK_INTERVAL+5s)."""
+    still deliver a subsequent SPUBLISH. The interval is shortened to 1 s
+    for this fresh client so the idle window stays short; the default is
+    pinned by ``redis_client_test.test_health_check_interval_is_30s_default``."""
+    monkeypatch.setattr(redis_client, "HEALTH_CHECK_INTERVAL", 1)
     redis_client._async_clients.clear()
     channel = "{idle-e2e}/exec/" + uuid4().hex[:8]
     client = await redis_client.connect_sharded_pubsub_async(channel)
+    assert client.connection_pool.connection_kwargs["health_check_interval"] == 1
     pubsub = client.pubsub()
     try:
         await pubsub.execute_command("SSUBSCRIBE", channel)
@@ -385,7 +384,7 @@ async def test_idle_subscriber_60s_then_receives_publish() -> None:
         async for _msg in pubsub.listen():
             break
 
-        idle_seconds = redis_client.HEALTH_CHECK_INTERVAL + 5
+        idle_seconds = redis_client.HEALTH_CHECK_INTERVAL + 2
         await asyncio.sleep(idle_seconds)
 
         cluster = await redis_client.get_redis_async()
@@ -415,6 +414,7 @@ async def test_graph_execution_queue_publish_and_consume() -> None:
     → consume → payload round-trips intact. Uses a unique routing key so
     the live executor consumer (if any) doesn't race for the message."""
     from backend.data.rabbitmq import Exchange, ExchangeType, Queue, RabbitMQConfig
+    from backend.util.settings import Config
 
     test_queue_name = f"e2e_test_{uuid4().hex[:8]}_v2"
     test_routing_key = f"e2e.test.{uuid4().hex[:8]}"
@@ -433,7 +433,11 @@ async def test_graph_execution_queue_publish_and_consume() -> None:
         routing_key=test_routing_key,
         arguments={"x-queue-type": "quorum"},
     )
-    cfg = RabbitMQConfig(vhost="/", exchanges=[test_exchange], queues=[test_queue])
+    cfg = RabbitMQConfig(
+        vhost=Config().rabbitmq_vhost,
+        exchanges=[test_exchange],
+        queues=[test_queue],
+    )
 
     publisher = AsyncRabbitMQ(cfg)
     await publisher.connect()

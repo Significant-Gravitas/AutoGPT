@@ -7,12 +7,14 @@ import orjson
 from backend.blocks._base import (
     Block,
     BlockCategory,
+    BlockEffect,
     BlockOutput,
     BlockSchemaInput,
     BlockSchemaOutput,
 )
 from backend.data.model import SchemaField
 from backend.util.json import dumps, loads
+from backend.util.type import check_json_value_count
 
 
 class JSONEncoderBlock(Block):
@@ -42,6 +44,7 @@ class JSONEncoderBlock(Block):
             test_output=[
                 ("json_str", '{"name":"AutoGPT","active":true}'),
             ],
+            effect=BlockEffect.NONE,
         )
 
     async def run(self, input_data: Input, **kwargs) -> BlockOutput:
@@ -79,9 +82,11 @@ class JSONDecoderBlock(Block):
             test_output=[
                 ("data", {"name": "AutoGPT", "active": True}),
             ],
+            effect=BlockEffect.NONE,
         )
 
     async def run(self, input_data: Input, **kwargs) -> BlockOutput:
+        check_json_value_count(input_data.json_str)
         try:
             parsed_data = loads(input_data.json_str)
             yield "data", parsed_data

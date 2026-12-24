@@ -6,6 +6,7 @@ from backend.sdk import (
     APIKeyCredentials,
     Block,
     BlockCategory,
+    BlockEffect,
     BlockOutput,
     BlockSchemaInput,
     BlockSchemaOutput,
@@ -119,6 +120,7 @@ class AllQuietCreateIncidentBlock(Block):
                 ("on_call_users", []),
             ],
             test_mock={"create_incident": lambda *args, **kwargs: TEST_INCIDENT},
+            effect=BlockEffect.EXTERNAL,
         )
 
     @staticmethod
@@ -220,6 +222,7 @@ class AllQuietUpdateIncidentBlock(Block):
                 ("severity", IncidentSeverity.CRITICAL),
             ],
             test_mock={"update_incident": lambda *args, **kwargs: TEST_INCIDENT},
+            effect=BlockEffect.EXTERNAL,
         )
 
     @staticmethod

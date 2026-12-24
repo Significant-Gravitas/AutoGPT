@@ -1,3 +1,4 @@
+import { toastIfPlanRequired } from "@/components/contextual/PaywallToast/helpers";
 import { useEffect, useCallback, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -10,12 +11,15 @@ import {
   PublishAgentInfoInitialData,
   publishAgentSchemaFactory,
 } from "./helpers";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 
 export interface Props {
   onBack: () => void;
   onSuccess: (submissionData: any) => void;
   selectedAgentId: string | null;
   selectedAgentVersion: number | null;
+  selectedAgentOrganizationId?: string | null;
+  selectedAgentTeamId?: string | null;
   initialData?: PublishAgentInfoInitialData;
   isMarketplaceUpdate?: boolean;
 }
@@ -25,6 +29,8 @@ export function useAgentInfoStep({
   onSuccess,
   selectedAgentId,
   selectedAgentVersion,
+  selectedAgentOrganizationId = null,
+  selectedAgentTeamId = null,
   initialData,
   isMarketplaceUpdate = false,
 }: Props) {
@@ -70,7 +76,7 @@ export function useAgentInfoStep({
         slug: initialData.slug.toLocaleLowerCase().trim(),
         youtubeLink: initialData.youtubeLink,
         category: initialData.category,
-        description: isMarketplaceUpdate ? "" : initialData.description,
+        description: initialData.description,
         recommendedScheduleCron: initialData.recommendedScheduleCron || "",
         instructions: initialData.instructions || "",
         agentOutputDemo: initialData.agentOutputDemo || "",
@@ -108,45 +114,52 @@ export function useAgentInfoStep({
     // Validate that an agent is selected before submission
     if (!selectedAgentId || !selectedAgentVersion) {
       toast({
-        title: "Agent Selection Required",
-        description: "Please select an agent before submitting to the store.",
+        title: "Workflow Selection Required",
+        description: "Please select a workflow before submitting to the store.",
         variant: "destructive",
       });
       return;
     }
 
-    const categories = data.category ? [data.category] : [];
-    const filteredCategories = categories.filter(Boolean);
+    const filteredCategories = [data.category].filter(Boolean);
 
     setIsSubmitting(true);
 
     try {
       const response = okData(
-        await postV2CreateStoreSubmission({
-          slug: (data.slug || "").replace(/\s+/g, "-"),
-          graph_id: selectedAgentId,
-          graph_version: selectedAgentVersion,
-          name: data.title || "",
-          sub_heading: data.subheader || "",
-          description: data.description,
-          instructions: data.instructions || undefined,
-          categories: filteredCategories,
-          image_urls: images,
-          video_url: data.youtubeLink || undefined,
-          agent_output_demo_url: data.agentOutputDemo || undefined,
-          recommended_schedule_cron: data.recommendedScheduleCron || undefined,
-          changes_summary: data.changesSummary || undefined,
-        }),
+        await postV2CreateStoreSubmission(
+          {
+            slug: (data.slug || "").replace(/\s+/g, "-"),
+            graph_id: selectedAgentId,
+            graph_version: selectedAgentVersion,
+            name: data.title || "",
+            sub_heading: data.subheader || "",
+            description: data.description,
+            instructions: data.instructions || undefined,
+            categories: filteredCategories,
+            image_urls: images,
+            video_url: data.youtubeLink || undefined,
+            agent_output_demo_url: data.agentOutputDemo || undefined,
+            recommended_schedule_cron:
+              data.recommendedScheduleCron || undefined,
+            changes_summary: data.changesSummary || undefined,
+          },
+          getTenantRequestInit(
+            selectedAgentOrganizationId,
+            selectedAgentTeamId,
+          ),
+        ),
       );
 
       onSuccess(response);
     } catch (error) {
+      if (toastIfPlanRequired(error, "Publishing needs an active plan")) return;
       Sentry.captureException(error);
       toast({
-        title: "Submit Agent Error",
+        title: "Submit Workflow Error",
         description:
           (error instanceof Error ? error.message : undefined) ||
-          "An error occurred while submitting the agent. Please try again.",
+          "An error occurred while submitting the workflow. Please try again.",
         duration: 3000,
         variant: "destructive",
       });

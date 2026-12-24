@@ -5,10 +5,20 @@ import {
   FileEmpty02Icon,
   Image01Icon,
   Pdf01Icon,
+  Presentation01Icon,
   TableIcon,
   Video01Icon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
+import { fetchArtifactResource } from "@/app/(platform)/copilot/components/ArtifactPanel/artifactRequest";
+import { getBuilderHref, getCopilotHref } from "@/services/org-team/builder";
+import {
+  getGetWorkspaceStorageUsageQueryKey,
+  getListWorkspaceFoldersQueryKey,
+} from "@/app/api/__generated__/endpoints/workspace/workspace";
+import type { WorkspaceFileItem } from "@/app/api/__generated__/models/workspaceFileItem";
+import type { QueryClient } from "@tanstack/react-query";
+import { ARTIFACTS_LIST_QUERY_KEY } from "../../useArtifactsPage";
 
 export type FileOrigin =
   | { kind: "session"; sessionId: string; href: string }
@@ -16,17 +26,78 @@ export type FileOrigin =
 
 const SESSION_PATH_RE = /^\/sessions\/([^/]+)\//;
 
-export function deriveFileOrigin(filePath: string | undefined): FileOrigin {
+export function deriveFileOrigin(
+  filePath: string | undefined,
+  organizationId: string | null = null,
+  teamId: string | null = null,
+): FileOrigin {
   const match = (filePath ?? "").match(SESSION_PATH_RE);
   if (match) {
     const sessionId = match[1];
     return {
       kind: "session",
       sessionId,
-      href: `/copilot?sessionId=${encodeURIComponent(sessionId)}`,
+      href: getCopilotHref(sessionId, organizationId, teamId),
     };
   }
-  return { kind: "builder", href: "/build" };
+  return {
+    kind: "builder",
+    href: getBuilderHref({ organizationId, teamId }),
+  };
+}
+
+export interface FileSourceInfo {
+  /** Where the file came from, for files no expert badge already names. */
+  label: string | null;
+  /** The chat the file was made in; null when there is none to open. */
+  chat: { title: string; href: string } | null;
+}
+
+export const UNTITLED_CHAT_LABEL = "Untitled chat";
+const UNAVAILABLE_CHAT_LABEL = "Chat unavailable";
+
+/**
+ * Says which chat, or which part of the product, a file came from, so rows
+ * with the same name can be told apart. Files made in an expert's chat are
+ * named by the expert badge, so they only get the chat here.
+ */
+export function getFileSource(
+  file: Pick<
+    WorkspaceFileItem,
+    | "path"
+    | "origin"
+    | "expert_id"
+    | "session_id"
+    | "session_title"
+    | "organization_id"
+    | "team_id"
+  >,
+): FileSourceInfo {
+  if (file.session_id) {
+    return {
+      label: file.expert_id ? null : "Otto",
+      chat: {
+        title: file.session_title?.trim() || UNTITLED_CHAT_LABEL,
+        href: getCopilotHref(
+          file.session_id,
+          file.organization_id ?? null,
+          file.team_id ?? null,
+        ),
+      },
+    };
+  }
+  // The API leaves out a chat the viewer can't open here, whether it was
+  // deleted or belongs to someone else, so the label claims neither.
+  if (deriveFileOrigin(file.path).kind === "session") {
+    return {
+      label: file.expert_id ? null : UNAVAILABLE_CHAT_LABEL,
+      chat: null,
+    };
+  }
+  return {
+    label: file.origin === "uploaded" ? "Upload" : "Builder",
+    chat: null,
+  };
 }
 
 export function getFileDownloadUrl(fileId: string): string {
@@ -39,8 +110,18 @@ export function getFileDownloadUrl(fileId: string): string {
 export async function downloadFileBlob(
   fileId: string,
   fileName: string,
+  organizationId: string | null,
+  teamId: string | null,
 ): Promise<void> {
-  const res = await fetch(getFileDownloadUrl(fileId));
+  const res = await fetchArtifactResource({
+    id: fileId,
+    title: fileName,
+    mimeType: null,
+    sourceUrl: getFileDownloadUrl(fileId),
+    origin: "agent",
+    organizationId,
+    teamId,
+  });
   if (!res.ok) throw new Error(`Download failed: ${res.status}`);
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);
@@ -52,6 +133,22 @@ export async function downloadFileBlob(
   a.remove();
   // Defer revocation so browsers (Firefox/Edge) have time to start the download.
   setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+export function fetchWorkspaceFileResource(
+  file: WorkspaceFileItem,
+  sourceUrl: string,
+): Promise<Response> {
+  return fetchArtifactResource({
+    id: file.id,
+    title: file.name,
+    mimeType: file.mime_type ?? null,
+    sourceUrl,
+    origin: file.origin === "uploaded" ? "user-upload" : "agent",
+    sizeBytes: file.size_bytes,
+    organizationId: file.organization_id ?? null,
+    teamId: file.team_id ?? null,
+  });
 }
 
 export function getFilePreviewUrl(
@@ -154,12 +251,44 @@ export function isCodeFile(fileName: string | undefined): boolean {
   return ext ? CODE_EXTENSIONS.has(ext[1]) : false;
 }
 
+type OfficeDocKind = "presentation" | "document" | "spreadsheet";
+
+// Extension first: an office file stored with a wrong MIME (e.g. text/plain)
+// must still read as an office document.
+function getOfficeDocKind(
+  mimeType: string,
+  fileName: string,
+): OfficeDocKind | null {
+  if (/\.pptx?$/.test(fileName)) return "presentation";
+  if (/\.docx?$/.test(fileName)) return "document";
+  if (/\.xlsx?$/.test(fileName)) return "spreadsheet";
+  if (mimeType.includes("presentationml") || mimeType.includes("powerpoint"))
+    return "presentation";
+  if (mimeType.includes("wordprocessingml") || mimeType.includes("msword"))
+    return "document";
+  return null;
+}
+
+const OFFICE_LABEL: Record<OfficeDocKind, string> = {
+  presentation: "Presentation",
+  document: "Document",
+  spreadsheet: "Spreadsheet",
+};
+
+const OFFICE_ICON: Record<OfficeDocKind, IconSvgElement> = {
+  presentation: Presentation01Icon,
+  document: File02Icon,
+  spreadsheet: TableIcon,
+};
+
 export function getFileTypeLabel(
   mimeType: string | undefined,
   fileName?: string,
 ): string {
   if (isCodeFile(fileName)) return "Code";
   const mt = (mimeType ?? "").toLowerCase();
+  const officeKind = getOfficeDocKind(mt, (fileName ?? "").toLowerCase());
+  if (officeKind) return OFFICE_LABEL[officeKind];
   if (mt.startsWith("image/")) return "Image";
   if (mt.startsWith("video/")) return "Video";
   if (mt.startsWith("audio/")) return "Audio";
@@ -179,6 +308,8 @@ export function getFileTypeIcon(
 ): IconSvgElement {
   if (isCodeFile(fileName)) return CodeIcon;
   const mt = (mimeType ?? "").toLowerCase();
+  const officeKind = getOfficeDocKind(mt, (fileName ?? "").toLowerCase());
+  if (officeKind) return OFFICE_ICON[officeKind];
   if (mt.startsWith("image/")) return Image01Icon;
   if (mt.startsWith("video/")) return Video01Icon;
   if (mt.includes("pdf")) return Pdf01Icon;
@@ -291,4 +422,152 @@ export function getPreviewKind(
     return "text";
   }
   return "none";
+}
+
+export function formatDayLabel(input: string | Date): string {
+  const date = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(date.getTime())) return "—";
+
+  const now = new Date();
+  const startOfToday = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+  ).getTime();
+  const startOfDay = new Date(
+    date.getFullYear(),
+    date.getMonth(),
+    date.getDate(),
+  ).getTime();
+  const dayDiff = Math.round((startOfToday - startOfDay) / 86_400_000);
+  if (dayDiff === 0) return "Today";
+  if (dayDiff === 1) return "Yesterday";
+
+  return date.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: date.getFullYear() === now.getFullYear() ? undefined : "numeric",
+  });
+}
+
+export function formatFullDate(input: string | Date): string {
+  const date = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleString(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+}
+
+// image / pdf / office all get a WebP thumbnail from the preview endpoint.
+export function hasImageThumbnail(kind: PreviewKind): boolean {
+  return kind === "image" || kind === "pdf" || kind === "office";
+}
+
+export function getEmptyMessage(opts: {
+  hasSearchTerm: boolean;
+  isInFolder: boolean;
+  /** Child folders are listed above the empty files area. */
+  hasFolders: boolean;
+  hasExpertFilter?: boolean;
+  expertName?: string | null;
+}): string {
+  if (opts.hasSearchTerm) return "No files match your search";
+  if (opts.hasExpertFilter) {
+    // "yet" is only true of a workspace with nowhere else to look; anywhere
+    // with folders or inside one, the files may simply be elsewhere.
+    if (!opts.isInFolder && !opts.hasFolders)
+      return "No files from this expert yet";
+    return `No files from ${opts.expertName ?? "this expert"} here`;
+  }
+  if (opts.isInFolder)
+    return opts.hasFolders
+      ? "No files directly in this folder"
+      : "This folder is empty";
+  if (opts.hasFolders) return "No files at the root yet";
+  return "No files yet";
+}
+
+export interface EmptyStateContent {
+  title: string;
+  description: string;
+  showUpload: boolean;
+  uploadFolderId: string | null;
+  chatHref: string | null;
+  chatLabel: string;
+}
+
+export function getEmptyState(opts: {
+  hasSearchTerm: boolean;
+  isInFolder: boolean;
+  hasFolders: boolean;
+  folderId: string | null;
+  expert: { id: string; name: string | null } | null;
+}): EmptyStateContent {
+  const title = getEmptyMessage({
+    hasSearchTerm: opts.hasSearchTerm,
+    isInFolder: opts.isInFolder,
+    hasFolders: opts.hasFolders,
+    hasExpertFilter: opts.expert !== null,
+    expertName: opts.expert?.name,
+  });
+  const base: EmptyStateContent = {
+    title,
+    description: "",
+    showUpload: false,
+    uploadFolderId: opts.folderId,
+    chatHref: null,
+    chatLabel: "Start a task",
+  };
+  if (opts.hasSearchTerm) {
+    return {
+      ...base,
+      description: "Try another name, or clear the search to see everything.",
+    };
+  }
+  if (opts.expert) {
+    const name = opts.expert.name;
+    return {
+      ...base,
+      description: `Files ${name ?? "this expert"} creates while working on a task will show up here.`,
+      chatHref: name
+        ? `/copilot?expertId=${encodeURIComponent(opts.expert.id)}`
+        : null,
+      chatLabel: name ? `Chat with ${name}` : base.chatLabel,
+    };
+  }
+  if (opts.isInFolder) {
+    return {
+      ...base,
+      description: "Upload a file here, or drag one in from the list.",
+      showUpload: true,
+    };
+  }
+  if (opts.hasFolders) {
+    return {
+      ...base,
+      description: "Your files live inside the folders above.",
+    };
+  }
+  return {
+    ...base,
+    description:
+      "Files your team generates and files you upload will show up here.",
+    showUpload: true,
+    chatHref: "/copilot",
+  };
+}
+
+/**
+ * Refetches everything a file deletion touches: the listing, the folder rows
+ * (which show file counts) and the storage footer.
+ */
+export function invalidateWorkspaceFileQueries(queryClient: QueryClient) {
+  queryClient.invalidateQueries({ queryKey: ARTIFACTS_LIST_QUERY_KEY });
+  queryClient.invalidateQueries({
+    queryKey: getListWorkspaceFoldersQueryKey(),
+  });
+  queryClient.invalidateQueries({
+    queryKey: getGetWorkspaceStorageUsageQueryKey(),
+  });
 }

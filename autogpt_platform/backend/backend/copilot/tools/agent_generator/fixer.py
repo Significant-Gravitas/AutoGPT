@@ -2,9 +2,10 @@
 
 import logging
 import re
-from typing import Any
+from typing import Any, Literal
 
 from backend.data.dynamic_fields import DICT_SPLIT
+from backend.data.llm_registry.llm_models import is_switched_off, llm_model_named
 
 from .helpers import (
     AGENT_EXECUTOR_BLOCK_ID,
@@ -16,8 +17,20 @@ from .helpers import (
     get_defined_property_type,
     is_uuid,
 )
+from .switched_off_models import (
+    SwitchedOffMove,
+    block_replacement,
+    canonical,
+    kept_model,
+    live_default,
+    models_by_node,
+    offered_fallback,
+)
 
 logger = logging.getLogger(__name__)
+
+# Why fix_ai_model_parameter rewrote a node's model.
+_ModelFix = Literal["respelled", "switched_off", "unsupported"]
 
 # Block IDs used by the fixer
 _FIX_VALUE2_EMPTY_STRING_BLOCK_IDS = ["715696a0-e1da-45c8-b209-c2fa9c3b0be6"]
@@ -34,9 +47,9 @@ _GMAIL_SEND_BLOCK_ID = "6c27abc2-e51d-499e-a85f-5a0041ba94f0"
 _TEXT_REPLACE_BLOCK_ID = "7e7c87ab-3469-4bcc-9abe-67705091b713"
 
 # Default OrchestratorBlock model/mode — kept in sync with ChatConfig.model.
-# ChatConfig uses the OpenRouter format ("anthropic/claude-opus-4.6");
+# ChatConfig uses the OpenRouter format ("anthropic/claude-opus-5-6");
 # OrchestratorBlock uses the native Anthropic model name.
-ORCHESTRATOR_DEFAULT_MODEL = "claude-opus-4-6"
+ORCHESTRATOR_DEFAULT_MODEL = "claude-opus-5-6"
 ORCHESTRATOR_DEFAULT_EXECUTION_MODE = "extended_thinking"
 
 # Defaults applied to OrchestratorBlock nodes by the fixer.
@@ -57,10 +70,28 @@ class AgentFixer:
     """
     A comprehensive fixer for AutoGPT agents that applies various fixes to ensure
     agents are valid and functional.
+
+    Indexes a graph by node and link ids, so it takes a graph that
+    ``resolve_agent_json_or_error`` has passed: an unhashable id raises here.
     """
+
+    # Fix descriptions listed, and the length of each, as in AgentValidator.
+    # Every fix is still applied.
+    MAX_FIXES_LOGGED = 200
+    MAX_FIX_LOG_LENGTH = 2000
 
     def __init__(self):
         self.fixes_applied: list[str] = []
+        self._fixes_omitted = 0
+        # Fixes applied, listed or not, and not the length of fixes_applied,
+        # which the cap's own summary line is appended to.
+        self.fixes_count = 0
+        # Each AI node the last fix moved off a switched-off model, for the
+        # note that tells Otto the model the workflow uses now.
+        self.retired_models_replaced: list[SwitchedOffMove] = []
+        # Each node's saved model as apply_all_fixes last read it, which the
+        # pipeline's retry of the model fix runs with.
+        self.saved_models: dict[str, Any] = {}
 
     @staticmethod
     def _build_node_lookup(
@@ -70,7 +101,17 @@ class AgentFixer:
         return {node.get("id", ""): node for node in agent.get("nodes", [])}
 
     def add_fix_log(self, fix_description: str) -> None:
-        """Add a fix description to the applied fixes list."""
+        """Add a fix description to the applied fixes list.
+
+        Past ``MAX_FIXES_LOGGED`` the fix is only counted; ``apply_all_fixes``
+        reports how many were left out.
+        """
+        self.fixes_count += 1
+        if len(self.fixes_applied) >= self.MAX_FIXES_LOGGED:
+            self._fixes_omitted += 1
+            return
+        if len(fix_description) > self.MAX_FIX_LOG_LENGTH:
+            fix_description = fix_description[: self.MAX_FIX_LOG_LENGTH] + "..."
         self.fixes_applied.append(fix_description)
 
     def fix_agent_ids(self, agent: AgentDict) -> AgentDict:
@@ -136,6 +177,23 @@ class AgentFixer:
         if not condition_node_ids:
             return agent
 
+        node_lookup = {node.get("id", ""): node for node in nodes}
+
+        def is_storevalue_output(link: dict[str, Any]) -> bool:
+            source_node = node_lookup.get(link.get("source_id", ""))
+            return bool(
+                source_node
+                and source_node.get("block_id") == _STORE_VALUE_BLOCK_ID
+                and link.get("source_name") == "output"
+            )
+
+        # ConditionBlocks whose value2 already comes from a StoreValueBlock.output
+        conditions_with_storevalue = {
+            link.get("sink_id")
+            for link in links
+            if link.get("sink_name") == "value2" and is_storevalue_output(link)
+        }
+
         new_links = []
         nodes_to_add = []
         store_node_counter = 0  # Counter to ensure unique positions
@@ -149,45 +207,14 @@ class AgentFixer:
                 condition_node_id = link.get("sink_id")
 
                 # If the upstream source is already a StoreValueBlock.output, keep as-is
-                source_node = next(
-                    (n for n in nodes if n.get("id") == link.get("source_id")),
-                    None,
-                )
-                if (
-                    source_node
-                    and source_node.get("block_id") == _STORE_VALUE_BLOCK_ID
-                    and link.get("source_name") == "output"
-                ):
+                if is_storevalue_output(link):
                     new_links.append(link)
                     continue
 
                 # Check if there's already a StoreValueBlock connected to this
                 # condition's value2. This prevents duplicates when the fix runs
                 # multiple times.
-                existing_storevalue_for_condition = False
-                for existing_link in links:
-                    if (
-                        existing_link.get("sink_id") == condition_node_id
-                        and existing_link.get("sink_name") == "value2"
-                    ):
-                        existing_source_node = next(
-                            (
-                                n
-                                for n in nodes
-                                if n.get("id") == existing_link.get("source_id")
-                            ),
-                            None,
-                        )
-                        if (
-                            existing_source_node
-                            and existing_source_node.get("block_id")
-                            == _STORE_VALUE_BLOCK_ID
-                            and existing_link.get("source_name") == "output"
-                        ):
-                            existing_storevalue_for_condition = True
-                            break
-
-                if existing_storevalue_for_condition:
+                if condition_node_id in conditions_with_storevalue:
                     self.add_fix_log(
                         f"Skipped adding StoreValueBlock for ConditionBlock "
                         f"{condition_node_id} - already has one connected"
@@ -289,6 +316,14 @@ class AgentFixer:
                         node_prompt_values[sink_id] = []
                     node_prompt_values[sink_id].append(value_name)
 
+        # Nodes whose output is linked to a CodeExecutionBlock
+        node_lookup = {node.get("id", ""): node for node in nodes}
+        linked_to_code_execution: set[str] = set()
+        for link in links:
+            sink_node = node_lookup.get(link.get("sink_id", ""))
+            if sink_node and sink_node.get("block_id") == _CODE_EXECUTION_BLOCK_ID:
+                linked_to_code_execution.add(link.get("source_id"))
+
         # Process nodes that have prompt or format fields
         for node in nodes:
             node_id = node.get("id")
@@ -300,23 +335,8 @@ class AgentFixer:
             if not has_prompt_or_format:
                 continue
 
-            # Check if this block's output is linked to a CodeExecutionBlock
-            is_linked_to_code_execution = False
-            for link in links:
-                if link.get("source_id") == node_id:
-                    sink_node = next(
-                        (n for n in nodes if n.get("id") == link.get("sink_id")),
-                        None,
-                    )
-                    if (
-                        sink_node
-                        and sink_node.get("block_id") == _CODE_EXECUTION_BLOCK_ID
-                    ):
-                        is_linked_to_code_execution = True
-                        break
-
             # Skip fixing if this block's output goes to a CodeExecutionBlock
-            if is_linked_to_code_execution:
+            if node_id in linked_to_code_execution:
                 continue
 
             # Fix single curly braces to double curly braces
@@ -340,9 +360,9 @@ class AgentFixer:
                             f"{original_text} -> {fixed_text}"
                         )
 
-            # Check if this node has prompt_values linked to it
+            # Check if this node has prompt_values linked to it, once per id
             if node_id in node_prompt_values:
-                prompt_values = node_prompt_values[node_id]
+                prompt_values = node_prompt_values.pop(node_id)
 
                 # Determine which field to add missing values to
                 target_field = "prompt" if "prompt" in input_data else "format"
@@ -351,12 +371,13 @@ class AgentFixer:
                     input_data[target_field], str
                 ):
                     current_text = input_data[target_field]
-                    missing_values = []
-
-                    for value_name in prompt_values:
-                        pattern = r"\{\{" + re.escape(value_name) + r"\}\}"
-                        if not re.search(pattern, current_text):
-                            missing_values.append(value_name)
+                    # Read once, not searched again per linked value.
+                    placeholders = set(re.findall(r"\{\{([^{}]*)\}\}", current_text))
+                    missing_values = [
+                        value_name
+                        for value_name in prompt_values
+                        if value_name not in placeholders
+                    ]
 
                     # Add missing values to the text
                     if missing_values:
@@ -403,9 +424,30 @@ class AgentFixer:
         new_links: list[dict[str, Any]] = []
         original_addtolist_node_ids: set[str] = set()
 
+        # The nodes a CreateListBlock feeds, the links into each "list" input,
+        # and the "list" inputs already fed by another AddToList block.
+        fed_by_createlist: set[str] = set()
+        links_to_list_inputs: dict[str, list[dict[str, Any]]] = {}
+        has_prerequisite: set[str] = set()
+        for link in links:
+            source_node = node_lookup.get(link.get("source_id", ""))
+            sink_id = link.get("sink_id")
+            if source_node and source_node.get("block_id") == _CREATE_LIST_BLOCK_ID:
+                fed_by_createlist.add(sink_id)
+            if link.get("sink_name") == "list":
+                links_to_list_inputs.setdefault(sink_id, []).append(link)
+                if (
+                    link.get("source_name") == "updated_list"
+                    and source_node
+                    and source_node.get("block_id") == _ADDTOLIST_BLOCK_ID
+                    and source_node.get("id") != sink_id
+                ):
+                    has_prerequisite.add(sink_id)
+        has_list_input_link = set(links_to_list_inputs)
+
         # First pass: identify CreateListBlock nodes and links to remove
         createlist_nodes_to_remove: set[str] = set()
-        links_to_remove: list[dict[str, Any]] = []
+        links_to_remove: set[int] = set()  # by identity: links aren't hashable
 
         for link in links:
             source_node = node_lookup.get(link.get("source_id", ""))
@@ -419,7 +461,7 @@ class AgentFixer:
                 and sink_node.get("block_id") == _ADDTOLIST_BLOCK_ID
             ):
                 createlist_nodes_to_remove.add(source_node.get("id"))
-                links_to_remove.append(link)
+                links_to_remove.add(id(link))
                 self.add_fix_log(
                     f"Identified CreateListBlock {source_node.get('id')} linked "
                     f"to AddToList block {sink_node.get('id')} for removal"
@@ -433,22 +475,10 @@ class AgentFixer:
                 and sink_node.get("block_id") == _ADDTOLIST_BLOCK_ID
             ):
                 storevalue_id = source_node.get("id")
-                has_createlist_before = False
-                for prev_link in links:
-                    if prev_link.get("sink_id") == storevalue_id:
-                        prev_source_node = node_lookup.get(
-                            prev_link.get("source_id", "")
-                        )
-                        if (
-                            prev_source_node
-                            and prev_source_node.get("block_id")
-                            == _CREATE_LIST_BLOCK_ID
-                        ):
-                            has_createlist_before = True
-                            break
+                has_createlist_before = storevalue_id in fed_by_createlist
 
                 if has_createlist_before:
-                    links_to_remove.append(link)
+                    links_to_remove.add(id(link))
                     self.add_fix_log(
                         f"Identified StoreValueBlock {storevalue_id} (with "
                         f"CreateListBlock before it) linked to AddToList block "
@@ -475,35 +505,14 @@ class AgentFixer:
                     original_node_position_y = 0
 
                 # Check if there's already a prerequisite AddToList block
-                has_prerequisite_block = False
-                for link in links:
-                    if (
-                        link.get("sink_id") == original_node_id
-                        and link.get("sink_name") == "list"
-                        and link.get("source_name") == "updated_list"
-                    ):
-                        source_node = next(
-                            (n for n in nodes if n.get("id") == link.get("source_id")),
-                            None,
-                        )
-                        if (
-                            source_node
-                            and source_node.get("block_id") == _ADDTOLIST_BLOCK_ID
-                            and source_node.get("id") != original_node_id
-                        ):
-                            has_prerequisite_block = True
-                            break
+                has_prerequisite_block = original_node_id in has_prerequisite
 
                 # Check if this node is already a prerequisite block
                 is_prerequisite_block = (
                     node.get("input_default", {}).get("list") == []
                     and node.get("input_default", {}).get("entry") is None
                     and node.get("input_default", {}).get("entries") == []
-                    and not any(
-                        link.get("sink_id") == original_node_id
-                        and link.get("sink_name") == "list"
-                        for link in links
-                    )
+                    and original_node_id not in has_list_input_link
                 )
 
                 if is_prerequisite_block:
@@ -520,19 +529,16 @@ class AgentFixer:
                     )
                 else:
                     # Before adding prerequisite block, remove all links to
-                    # the "list" input (except self-referencing)
-                    links_to_list_input = []
-                    for link in links:
-                        if (
-                            link.get("sink_id") == original_node_id
-                            and link.get("sink_name") == "list"
-                            and link.get("source_id") != original_node_id
-                        ):
-                            links_to_list_input.append(link)
+                    # the "list" input (except self-referencing), once per id.
+                    links_to_list_input = [
+                        link
+                        for link in links_to_list_inputs.pop(original_node_id, [])
+                        if link.get("source_id") != original_node_id
+                    ]
 
                     for link in links_to_list_input:
-                        if link not in links_to_remove:
-                            links_to_remove.append(link)
+                        if id(link) not in links_to_remove:
+                            links_to_remove.add(id(link))
                             self.add_fix_log(
                                 f"Removed link from "
                                 f"{link.get('source_id')}:"
@@ -583,10 +589,22 @@ class AgentFixer:
             new_nodes.append(node)
 
         # Add all existing links except those marked for removal
-        new_links.extend([link for link in links if link not in links_to_remove])
+        new_links.extend([link for link in links if id(link) not in links_to_remove])
 
         # Check for original AddToList blocks and ensure they have
-        # self-referencing links
+        # self-referencing links. The links changed, so index the new ones.
+        has_list_input_link = set()
+        has_self_reference_link = set()
+        for link in new_links:
+            sink_id = link.get("sink_id")
+            if link.get("sink_name") == "list":
+                has_list_input_link.add(sink_id)
+                if (
+                    link.get("source_name") == "updated_list"
+                    and link.get("source_id") == sink_id
+                ):
+                    has_self_reference_link.add(sink_id)
+
         for node in new_nodes:
             if (
                 node.get("block_id") == _ADDTOLIST_BLOCK_ID
@@ -598,11 +616,7 @@ class AgentFixer:
                     node.get("input_default", {}).get("list") == []
                     and node.get("input_default", {}).get("entry") is None
                     and node.get("input_default", {}).get("entries") == []
-                    and not any(
-                        link.get("sink_id") == node_id
-                        and link.get("sink_name") == "list"
-                        for link in new_links
-                    )
+                    and node_id not in has_list_input_link
                 )
 
                 if is_prerequisite_block:
@@ -612,13 +626,7 @@ class AgentFixer:
                     )
                     continue
 
-                has_self_reference = any(
-                    link.get("source_id") == node_id
-                    and link.get("sink_id") == node_id
-                    and link.get("source_name") == "updated_list"
-                    and link.get("sink_name") == "list"
-                    for link in new_links
-                )
+                has_self_reference = node_id in has_self_reference_link
 
                 if not has_self_reference:
                     self_reference_link = {
@@ -629,6 +637,8 @@ class AgentFixer:
                         "sink_name": "list",
                     }
                     new_links.append(self_reference_link)
+                    has_list_input_link.add(node_id)
+                    has_self_reference_link.add(node_id)
                     self.add_fix_log(
                         f"Added self-referencing link for original "
                         f"AddToList block {node_id}"
@@ -664,7 +674,7 @@ class AgentFixer:
         # First pass: identify CreateDictionaryBlock nodes linked to
         # AddToDictionary blocks
         create_dict_nodes_to_remove: set[str] = set()
-        links_to_remove: list[dict[str, Any]] = []
+        links_to_remove: set[int] = set()  # by identity: links aren't hashable
 
         for link in links:
             source_node = node_lookup.get(link.get("source_id", ""))
@@ -677,7 +687,7 @@ class AgentFixer:
                 and sink_node.get("block_id") == _ADDTODICTIONARY_BLOCK_ID
             ):
                 create_dict_nodes_to_remove.add(source_node.get("id"))
-                links_to_remove.append(link)
+                links_to_remove.add(id(link))
                 self.add_fix_log(
                     f"Identified CreateDictionaryBlock "
                     f"{source_node.get('id')} linked to AddToDictionary "
@@ -692,7 +702,7 @@ class AgentFixer:
             new_nodes.append(node)
 
         # Remove the links that were marked for removal
-        new_links = [link for link in links if link not in links_to_remove]
+        new_links = [link for link in links if id(link) not in links_to_remove]
 
         # Update the agent with new nodes and links
         agent["nodes"] = new_nodes
@@ -797,27 +807,29 @@ class AgentFixer:
 
         nodes = agent.get("nodes", [])
         links = agent.get("links", [])
-        links_to_remove: list[dict[str, Any]] = []
+        links_to_remove: set[int] = set()  # by identity: links aren't hashable
+
+        # The links into each node's sample_size field
+        sample_size_links: dict[str, list[dict[str, Any]]] = {}
+        for link in links:
+            if link.get("sink_name") == "sample_size":
+                sample_size_links.setdefault(link.get("sink_id"), []).append(link)
 
         for node in nodes:
             if node.get("block_id") == _DATA_SAMPLING_BLOCK_ID:
                 node_id = node.get("id")
                 input_default = node.get("input_default", {})
 
-                # Check if there's a link to the sample_size field
+                # Check if there's a link to the sample_size field, once per id
                 has_sample_size_link = False
-                for link in links:
-                    if (
-                        link.get("sink_id") == node_id
-                        and link.get("sink_name") == "sample_size"
-                    ):
-                        has_sample_size_link = True
-                        links_to_remove.append(link)
-                        self.add_fix_log(
-                            f"Removed link {link.get('id')} to "
-                            f"DataSamplingBlock {node_id} sample_size "
-                            f"field (will set default to 1)"
-                        )
+                for link in sample_size_links.pop(node_id, []):
+                    has_sample_size_link = True
+                    links_to_remove.add(id(link))
+                    self.add_fix_log(
+                        f"Removed link {link.get('id')} to "
+                        f"DataSamplingBlock {node_id} sample_size "
+                        f"field (will set default to 1)"
+                    )
 
                 # Set sample_size to 1 as default
                 old_value = input_default.get("sample_size", None)
@@ -836,7 +848,7 @@ class AgentFixer:
 
         # Remove the links that were marked for removal
         if links_to_remove:
-            agent["links"] = [link for link in links if link not in links_to_remove]
+            agent["links"] = [link for link in links if id(link) not in links_to_remove]
 
         return agent
 
@@ -844,7 +856,8 @@ class AgentFixer:
         self,
         agent: AgentDict,
         blocks: list[dict[str, Any]],
-        default_model: str = "gpt-4o",
+        default_model: str = "gpt-6-luna",
+        saved_models: dict[str, Any] | None = None,
     ) -> AgentDict:
         """
         Add or fix the model parameter on AI blocks.
@@ -856,17 +869,38 @@ class AgentFixer:
 
         Blocks that define their own ``enum`` constraint on the ``model`` field
         in their inputSchema (e.g. PerplexityBlock) are validated against that
-        enum instead of the generic allowed set.
+        enum instead of the generic allowed set. A ``model`` field that is
+        neither an enum nor an LLM model field (``llm_model``) is free text
+        naming a model of the block's own service, such as Jina's embedding
+        models: it keeps what was written, and a node that names none gets the
+        block's default. Another spelling the enum takes of a model the block
+        offers (a provider prefix, say) is written as the block lists it.
+
+        A model the catalog has switched off is unsupported too, though the
+        enum still lists it so stored workflows keep validating. It is
+        replaced with its catalog fallback when the block offers that, and
+        with the default otherwise. An edit keeps the model *saved_models*
+        shows its node had, switched off or not, when it names that model in
+        any spelling the enum takes, written as the block lists it.
 
         Args:
             agent: The agent dictionary to fix
             blocks: List of available blocks with their schemas
-            default_model: The fallback model to use (default "gpt-4o")
+            default_model: The fallback model to use (default "gpt-6-luna")
+            saved_models: Each node's model, by node id, in the stored
+                version an edit starts from; None for new work
 
         Returns:
             The fixed agent dictionary
         """
-        generic_allowed_models = {"gpt-4o", "claude-opus-4-6"}
+        saved_models = saved_models or {}
+        generic_allowed_models = {
+            "gpt-6-luna",
+            "claude-opus-4-6",
+            "claude-opus-5",
+            "claude-opus-5-5",
+            "claude-opus-5-6",
+        }
 
         # Create a mapping of block_id to block for quick lookup
         block_map = {block.get("id"): block for block in blocks}
@@ -909,25 +943,83 @@ class AgentFixer:
 
                 if block_model_enum:
                     allowed_models = set(block_model_enum)
-                    fallback_model = model_schema.get("default", block_model_enum[0])
-                else:
+                    fallback_model = live_default(
+                        model_schema.get("default", block_model_enum[0]),
+                        block_model_enum,
+                    )
+                elif model_schema.get("llm_model"):
+                    # Every LLM model field the platform ships has an enum of
+                    # its own. This serves a field marked llm_model without one.
                     allowed_models = generic_allowed_models
-                    fallback_model = default_model
+                    fallback_model = live_default(
+                        default_model, sorted(generic_allowed_models)
+                    )
+                else:
+                    # A free-form model field names a model of the block's own
+                    # service (a Jina embedding model, say), which no LLM list
+                    # knows: keep what the generator wrote, and give a node
+                    # that names none (no text, or blank text) the default.
+                    block_default = model_schema.get("default")
+                    names_one = isinstance(current_model, str) and bool(
+                        current_model.strip()
+                    )
+                    if not names_one and isinstance(block_default, str):
+                        # Blank text is logged as no model, not as one.
+                        self._log_model_fix(
+                            node_id,
+                            block,
+                            None if isinstance(current_model, str) else current_model,
+                            block_default,
+                            "unsupported",
+                        )
+                        input_default["model"] = block_default
+                        node["input_default"] = input_default
+                        fixed_count += 1
+                    continue
 
-                if current_model not in allowed_models:
-                    block_name = block.get("name", "Unknown AI Block")
-                    if current_model is None:
-                        self.add_fix_log(
-                            f"Added model parameter '{fallback_model}' to AI "
-                            f"block node {node_id} ({block_name})"
-                        )
-                    else:
-                        self.add_fix_log(
-                            f"Replaced unsupported model '{current_model}' "
-                            f"with '{fallback_model}' on AI block node "
-                            f"{node_id} ({block_name})"
-                        )
-                    input_default["model"] = fallback_model
+                kept = kept_model(
+                    current_model, saved_models.get(node_id), allowed_models
+                )
+                fix: _ModelFix
+                if kept is not None:
+                    new_model, fix = kept, "respelled"
+                # A block with a model list of its own runs a retired value it
+                # no longer lists on the replacement it names, which keeps the
+                # node's provider key: never on the default, which may not.
+                elif (
+                    moved := block_replacement(block_id, current_model, allowed_models)
+                ) is not None:
+                    new_model, fix = moved, "switched_off"
+                # Switched off means the catalog's is_enabled=False only. The
+                # block details Otto reads (run_block._offered_models_only)
+                # also hide models that aren't generally available yet; the
+                # fixer keeps such a model when Otto writes it, since it's
+                # switched on.
+                elif is_switched_off(current_model):
+                    new_model = (
+                        offered_fallback(current_model, allowed_models)
+                        or fallback_model
+                    )
+                    fix = "switched_off"
+                elif (
+                    isinstance(current_model, str)
+                    and current_model not in allowed_models
+                    and (named := llm_model_named(current_model)) is not None
+                    and named.value in allowed_models
+                ):
+                    # Another spelling the enum takes (a provider prefix, say)
+                    # of a model the block offers: written as the block lists it.
+                    new_model, fix = named.value, "respelled"
+                elif (
+                    not isinstance(current_model, str)
+                    or current_model not in allowed_models
+                ):
+                    new_model, fix = fallback_model, "unsupported"
+                else:
+                    continue
+                if new_model != current_model:
+                    self._log_model_fix(node_id, block, current_model, new_model, fix)
+                    input_default["model"] = new_model
                     node["input_default"] = input_default
                     fixed_count += 1
 
@@ -935,6 +1027,43 @@ class AgentFixer:
             logger.debug(f"Fixed model parameter on {fixed_count} AI block nodes")
 
         return agent
+
+    def _log_model_fix(
+        self,
+        node_id: str | None,
+        block: dict[str, Any],
+        old_model: Any,
+        new_model: str,
+        fix: _ModelFix,
+    ) -> None:
+        block_name = block.get("name", "Unknown AI Block")
+        if old_model is None:
+            self.add_fix_log(
+                f"Added model parameter '{new_model}' to AI "
+                f"block node {node_id} ({block_name})"
+            )
+        elif fix == "respelled":
+            self.add_fix_log(
+                f"Wrote model '{new_model}' as the block lists it on AI block "
+                f"node {node_id} ({block_name})"
+            )
+        elif fix == "switched_off":
+            # The enum takes any text before a "/" as a provider prefix, so
+            # only the catalog's spelling reaches Otto.
+            old = canonical(old_model)
+            self.add_fix_log(
+                f"Replaced switched-off model '{old}' with '{new_model}' "
+                f"on AI block node {node_id} ({block_name})"
+            )
+            self.retired_models_replaced.append(
+                SwitchedOffMove(block=block_name, old=old, new=new_model)
+            )
+        else:
+            self.add_fix_log(
+                f"Replaced unsupported model '{old_model}' "
+                f"with '{new_model}' on AI block node "
+                f"{node_id} ({block_name})"
+            )
 
     def fix_data_type_mismatch(
         self, agent: AgentDict, blocks: list[dict[str, Any]]
@@ -1196,19 +1325,14 @@ class AgentFixer:
         """
         nodes = agent.get("nodes", [])
         links = agent.get("links", [])
+        node_lookup = {node.get("id", ""): node for node in nodes}
 
         # Find AddToList blocks that are connected to GmailSendBlock
         addtolist_nodes_linked_to_gmail: set[str] = set()
 
         for link in links:
-            source_node = next(
-                (node for node in nodes if node.get("id") == link.get("source_id")),
-                None,
-            )
-            sink_node = next(
-                (node for node in nodes if node.get("id") == link.get("sink_id")),
-                None,
-            )
+            source_node = node_lookup.get(link.get("source_id", ""))
+            sink_node = node_lookup.get(link.get("sink_id", ""))
 
             if (
                 source_node
@@ -1224,7 +1348,7 @@ class AgentFixer:
 
         # Remove self-referencing links from identified AddToList blocks
         if addtolist_nodes_linked_to_gmail:
-            links_to_remove = []
+            links_to_remove: set[int] = set()  # by identity: links aren't hashable
 
             for link in links:
                 if (
@@ -1234,7 +1358,7 @@ class AgentFixer:
                     and link.get("source_name") == "updated_list"
                     and link.get("sink_name") == "list"
                 ):
-                    links_to_remove.append(link)
+                    links_to_remove.add(id(link))
                     self.add_fix_log(
                         f"Removed self-referencing link {link.get('id')} "
                         f"from AddToList block {link.get('source_id')} "
@@ -1242,7 +1366,9 @@ class AgentFixer:
                     )
 
             if links_to_remove:
-                agent["links"] = [link for link in links if link not in links_to_remove]
+                agent["links"] = [
+                    link for link in links if id(link) not in links_to_remove
+                ]
 
         return agent
 
@@ -1338,6 +1464,13 @@ class AgentFixer:
             f"fix_agent_executor_blocks: library_agent_lookup keys = "
             f"{list(library_agent_lookup.keys())}"
         )
+
+        # Linked inputs per node id and sub-agent, found once even when nodes
+        # share both.
+        links_by_sink: dict[str, list[dict[str, Any]]] = {}
+        for link in links:
+            links_by_sink.setdefault(link.get("sink_id"), []).append(link)
+        linked_inputs: dict[tuple[str | None, str], set[str]] = {}
 
         for node in nodes:
             if node.get("block_id") != AGENT_EXECUTOR_BLOCK_ID:
@@ -1472,9 +1605,11 @@ class AgentFixer:
 
             # Get all linked inputs to this node
             sub_agent_properties = sub_agent_input_schema.get("properties", {})
-            linked_sub_agent_inputs: set[str] = set()
-            for link in links:
-                if link.get("sink_id") == node_id:
+            linked_sub_agent_inputs = linked_inputs.get((node_id, graph_id))
+            if linked_sub_agent_inputs is None:
+                linked_sub_agent_inputs = set()
+                linked_inputs[(node_id, graph_id)] = linked_sub_agent_inputs
+                for link in links_by_sink.get(node_id, []):
                     sink_name = link.get("sink_name", "")
                     # Fix: Convert "inputs_#_<field>" to direct property
                     # name "<field>"
@@ -1548,7 +1683,7 @@ class AgentFixer:
             node_lookup = self._build_node_lookup(agent)
 
         links = agent.get("links", [])
-        links_to_remove: list[str] = []
+        links_to_remove: set[str] = set()
 
         for link in links:
             sink_name = link.get("sink_name", "")
@@ -1568,7 +1703,7 @@ class AgentFixer:
                             f"Array indices (like '{child}') are not "
                             f"valid with _#_ notation"
                         )
-                        links_to_remove.append(link.get("id", ""))
+                        links_to_remove.add(link.get("id", ""))
                     continue
 
                 # Check if parent property exists and child is valid
@@ -1590,7 +1725,7 @@ class AgentFixer:
                                 f"array type, _#_ notation not "
                                 f"applicable"
                             )
-                            links_to_remove.append(link.get("id", ""))
+                            links_to_remove.add(link.get("id", ""))
 
         # Remove invalid links
         if links_to_remove:
@@ -1665,7 +1800,7 @@ class AgentFixer:
         3. ``retry`` defaults to ``3``
         4. ``multiple_tool_calls`` defaults to ``False``
         5. ``execution_mode`` defaults to ``"extended_thinking"``
-        6. ``model`` defaults to ``"claude-opus-4-6"``
+        6. ``model`` defaults to ``"claude-opus-5-6"``
 
         Args:
             agent: The agent dictionary to fix
@@ -1733,6 +1868,8 @@ class AgentFixer:
         agent: AgentDict,
         blocks: list[dict[str, Any]] | None = None,
         library_agents: list[dict[str, Any]] | None = None,
+        saved_agent: AgentDict | None = None,
+        keep_switched_off_models: bool = False,
     ) -> AgentDict:
         """
         Apply all available fixes to the agent.
@@ -1742,11 +1879,25 @@ class AgentFixer:
             blocks: List of available blocks with their schemas (optional)
             library_agents: List of library agents for AgentExecutorBlock
                             validation
+            saved_agent: The stored version an edit starts from: a node
+                keeps a switched-off model it already has there. None for
+                new work, which never gets one.
+            keep_switched_off_models: Every node keeps its model, a
+                switched-off one too, for a caller that can't tell new work
+                from saved; the save that follows decides.
 
         Returns:
             The fixed agent dictionary
         """
         self.fixes_applied = []
+        self._fixes_omitted = 0
+        self.fixes_count = 0
+        self.retired_models_replaced = []
+        # Read once before any fix runs, for the pipeline to run the model fix
+        # with if a fix before it raises, and again just before the model fix.
+        self.saved_models = models_by_node(
+            agent, agent if keep_switched_off_models else saved_agent
+        )
 
         # Apply fixes in order
         agent = self.fix_agent_ids(agent)
@@ -1765,9 +1916,9 @@ class AgentFixer:
         agent = self.fix_getcurrentdate_offset(agent)
 
         # Apply OrchestratorBlock defaults BEFORE fix_ai_model_parameter so that
-        # the orchestrator-specific model (claude-opus-4-6) is set first and
+        # the orchestrator-specific model (claude-opus-5-6) is set first and
         # fix_ai_model_parameter sees it as a valid allowed model instead of
-        # overwriting it with the generic default (gpt-4o).
+        # overwriting it with the generic default (gpt-6-luna).
         agent = self.fix_orchestrator_blocks(agent)
 
         # Apply fixes that require blocks information
@@ -1775,7 +1926,17 @@ class AgentFixer:
             agent = self.fix_invalid_nested_sink_links(
                 agent, blocks, node_lookup=node_lookup
             )
-            agent = self.fix_ai_model_parameter(agent, blocks)
+            # The stored version is the fixer's own output, so a node's other
+            # inputs are compared once the fixes that rewrite them have run
+            # (single braces in a prompt, an orchestrator's defaults). No fix
+            # before this one changes a model but the orchestrator's missing
+            # one, which isn't switched off.
+            self.saved_models = models_by_node(
+                agent, agent if keep_switched_off_models else saved_agent
+            )
+            agent = self.fix_ai_model_parameter(
+                agent, blocks, saved_models=self.saved_models
+            )
             agent = self.fix_link_static_properties(
                 agent, blocks, node_lookup=node_lookup
             )
@@ -1791,7 +1952,12 @@ class AgentFixer:
         if library_agents:
             agent = self.fix_agent_executor_blocks(agent, library_agents)
 
-        logger.debug(f"Applied {len(self.fixes_applied)} fixes to agent")
+        if self._fixes_omitted:
+            self.fixes_applied.append(
+                f"... and {self._fixes_omitted} more fix(es) not listed."
+            )
+
+        logger.debug("Applied %s fixes to agent", self.fixes_count)
         for fix in self.fixes_applied:
             logger.debug(f"  - {fix}")
 
@@ -1800,7 +1966,3 @@ class AgentFixer:
     def get_fixes_applied(self) -> list[str]:
         """Get a list of all fixes that were applied."""
         return self.fixes_applied.copy()
-
-    def clear_fixes_log(self) -> None:
-        """Clear the list of applied fixes."""
-        self.fixes_applied = []

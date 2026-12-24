@@ -21,6 +21,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/molecules/DropdownMenu/DropdownMenu";
 import { useToast } from "@/components/molecules/Toast/use-toast";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -28,6 +30,11 @@ import { useState } from "react";
 import { MoveToFolderDialog } from "../../MoveToFolderDialog/MoveToFolderDialog";
 import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { isInAPersonsLibrary } from "../helpers";
+import { ShareAgentDialog } from "../../ShareAgentDialog/ShareAgentDialog";
+import { canShareWithATeam } from "../../ShareAgentDialog/helpers";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
+import { getBuilderHref } from "@/services/org-team/builder";
 
 interface AgentCardMenuProps {
   agent: LibraryAgent;
@@ -39,12 +46,26 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
   const router = useRouter();
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const [showMoveDialog, setShowMoveDialog] = useState(false);
+  const [showShareDialog, setShowShareDialog] = useState(false);
   const [isDeletingAgent, setIsDeletingAgent] = useState(false);
   const [isDuplicatingAgent, setIsDuplicatingAgent] = useState(false);
   const [isRemovingFromFolder, setIsRemovingFromFolder] = useState(false);
 
-  const { mutateAsync: deleteAgent } = useDeleteV2DeleteLibraryAgent();
-  const { mutateAsync: forkAgent } = usePostV2ForkLibraryAgent();
+  // Sharing targets a team, so it only shows in a team organization.
+  // Ownership/admin rights are enforced by the backend (surfaced as a toast).
+  const canShare = useOrgTeamStore(canShareWithATeam);
+  const showOrgSettings = useGetFlag(Flag.SHOW_ORG_SETTINGS);
+
+  const tenantRequest = getTenantRequestInit(
+    agent.organization_id ?? null,
+    agent.team_id ?? null,
+  );
+  const { mutateAsync: deleteAgent } = useDeleteV2DeleteLibraryAgent({
+    request: tenantRequest,
+  });
+  const { mutateAsync: forkAgent } = usePostV2ForkLibraryAgent({
+    request: tenantRequest,
+  });
   const { mutateAsync: bulkMoveAgents } = usePostV2BulkMoveAgents({
     mutation: {
       onSuccess: () => {
@@ -56,6 +77,7 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
         });
       },
     },
+    request: tenantRequest,
   });
 
   async function handleDuplicateAgent() {
@@ -72,13 +94,13 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
         });
 
         toast({
-          title: "Agent duplicated",
+          title: "Workflow duplicated",
           description: `${result.data.name} has been created.`,
         });
       }
     } catch (error: unknown) {
       toast({
-        title: "Failed to duplicate agent",
+        title: "Failed to duplicate workflow",
         description:
           error instanceof Error
             ? error.message
@@ -105,7 +127,7 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
 
       toast({
         title: "Removed from folder",
-        description: "Agent has been moved back to your library.",
+        description: "Workflow has been moved back to your library.",
       });
     } catch (error: unknown) {
       toast({
@@ -133,12 +155,12 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
         queryKey: getGetV2ListLibraryAgentsQueryKey(),
       });
 
-      toast({ title: "Agent deleted" });
+      toast({ title: "Workflow deleted" });
       setShowDeleteDialog(false);
       router.push("/library");
     } catch (error: unknown) {
       toast({
-        title: "Failed to delete agent",
+        title: "Failed to delete workflow",
         description:
           error instanceof Error
             ? error.message
@@ -155,14 +177,11 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <button
-            className="absolute right-2 top-1 rounded p-1.5 transition-opacity hover:bg-neutral-100"
+            className="absolute top-1 right-2 rounded p-1.5 text-foreground-secondary transition-opacity hover:bg-surface-hover"
             onClick={(e) => e.stopPropagation()}
             aria-label="More actions"
           >
-            <Icon
-              icon={MoreHorizontalIcon}
-              className="h-5 w-5 text-neutral-600"
-            />
+            <Icon icon={MoreHorizontalIcon} className="h-5 w-5" />
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
@@ -170,13 +189,18 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
             <>
               <DropdownMenuItem asChild>
                 <Link
-                  href={`/build?flowID=${agent.graph_id}&flowVersion=${agent.graph_version}`}
+                  href={getBuilderHref({
+                    graphId: agent.graph_id,
+
+                    organizationId: agent.organization_id ?? null,
+                    teamId: agent.team_id ?? null,
+                  })}
                   target="_blank"
                   className="flex items-center gap-2"
                   data-testid="library-agent-card-open-in-builder-link"
                   onClick={(e) => e.stopPropagation()}
                 >
-                  Edit agent
+                  Edit workflow
                 </Link>
               </DropdownMenuItem>
               <DropdownMenuSeparator />
@@ -188,20 +212,36 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
               handleDuplicateAgent();
             }}
             disabled={isDuplicatingAgent}
-            className="flex items-center gap-2"
           >
-            Duplicate agent
+            Duplicate workflow
           </DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem
-            onClick={(e) => {
-              e.stopPropagation();
-              setShowMoveDialog(true);
-            }}
-            className="flex items-center gap-2"
-          >
-            Move to folder
-          </DropdownMenuItem>
+          {showOrgSettings && canShare && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowShareDialog(true);
+                }}
+                data-testid="library-agent-card-share"
+              >
+                Share with a team
+              </DropdownMenuItem>
+            </>
+          )}
+          {isInAPersonsLibrary(agent) && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowMoveDialog(true);
+                }}
+              >
+                Move to folder
+              </DropdownMenuItem>
+            </>
+          )}
           {agent.folder_id && (
             <>
               <DropdownMenuSeparator />
@@ -211,22 +251,25 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
                   handleRemoveFromFolder();
                 }}
                 disabled={isRemovingFromFolder}
-                className="flex items-center gap-2"
               >
                 Remove from folder
               </DropdownMenuItem>
             </>
           )}
-          <DropdownMenuSeparator />
-          <DropdownMenuItem
-            onClick={(e) => {
-              e.stopPropagation();
-              setShowDeleteDialog(true);
-            }}
-            className="flex items-center gap-2 text-red-600 focus:bg-red-50 focus:text-red-600"
-          >
-            Delete agent
-          </DropdownMenuItem>
+          {agent.can_delete !== false && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowDeleteDialog(true);
+                }}
+                tone="error-strong"
+              >
+                Delete workflow
+              </DropdownMenuItem>
+            </>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
 
@@ -236,13 +279,13 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
           set: setShowDeleteDialog,
         }}
         styling={{ maxWidth: "32rem" }}
-        title="Delete agent"
+        title="Delete workflow"
       >
         <Dialog.Content>
           <div>
             <Text variant="large">
-              Are you sure you want to delete this agent? This action cannot be
-              undone.
+              Are you sure you want to delete this workflow? This action cannot
+              be undone.
             </Text>
             <Dialog.Footer>
               <Button
@@ -257,7 +300,7 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
                 onClick={handleDeleteAgent}
                 loading={isDeletingAgent}
               >
-                Delete Agent
+                Delete Workflow
               </Button>
             </Dialog.Footer>
           </div>
@@ -268,9 +311,19 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
         agentId={agent.id}
         agentName={agent.name}
         currentFolderId={agent.folder_id}
+        organizationId={agent.organization_id ?? null}
+        teamId={agent.team_id ?? null}
         isOpen={showMoveDialog}
         setIsOpen={setShowMoveDialog}
       />
+
+      {canShare && (
+        <ShareAgentDialog
+          agent={agent}
+          isOpen={showShareDialog}
+          setIsOpen={setShowShareDialog}
+        />
+      )}
     </>
   );
 }

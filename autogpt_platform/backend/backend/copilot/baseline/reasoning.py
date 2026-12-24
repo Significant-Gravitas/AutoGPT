@@ -25,9 +25,9 @@ This module keeps the wire-level concerns in one place:
 from __future__ import annotations
 
 import logging
-import time
 import uuid
-from typing import Any
+from time import monotonic
+from typing import Any, Literal
 
 from openai.types.chat.chat_completion_chunk import ChoiceDelta
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -293,6 +293,32 @@ def anthropic_thinking_extra_body(
     }
 
 
+# Models whose thinking a turn can switch off outright: Haiku 5 thinks
+# adaptively unless told not to, and accepts "off" at its default effort.
+# Other 5-family models refuse an explicit off switch (Sonnet 5.5 takes a
+# different shape, Opus 5.5 none at all), so they keep their default.
+_THINKING_OFF_PREFIXES: tuple[str, ...] = ("claude-haiku-5",)
+
+
+def thinking_off_extra_body(
+    model: str, provider: Literal["local", "openrouter", "anthropic"]
+) -> dict[str, Any]:
+    """The ``extra_body`` fragment that turns thinking off for *model*.
+
+    Empty where there is nothing to switch off, or no switch the model
+    accepts: a local backend, a model that only thinks when asked, or a
+    model with no off switch. OpenRouter takes its own ``reasoning``
+    wrapper; Anthropic's endpoint takes the native ``thinking`` field.
+    """
+    if provider == "local":
+        return {}
+    if not strip_anthropic_vendor_prefix(model).startswith(_THINKING_OFF_PREFIXES):
+        return {}
+    if provider == "openrouter":
+        return {"reasoning": {"enabled": False}}
+    return {"thinking": {"type": "disabled"}}
+
+
 class BaselineReasoningEmitter:
     """Owns the reasoning block lifecycle for one streaming round.
 
@@ -317,12 +343,6 @@ class BaselineReasoningEmitter:
     fresh ``ChatMessage(role="reasoning")`` is appended and mutated
     in-place as further deltas arrive; :meth:`close` drops the reference
     but leaves the appended row intact.
-
-    ``render_in_ui=False`` suppresses only the live wire events
-    (``StreamReasoning*``); the ``role='reasoning'`` persistence row is
-    still appended so ``convertChatSessionToUiMessages.ts`` can hydrate
-    the reasoning bubble on reload.  The state machine advances
-    identically either way.
     """
 
     def __init__(
@@ -331,7 +351,6 @@ class BaselineReasoningEmitter:
         *,
         coalesce_min_chars: int = _COALESCE_MIN_CHARS,
         coalesce_max_interval_ms: float = _COALESCE_MAX_INTERVAL_MS,
-        render_in_ui: bool = True,
     ) -> None:
         self._block_id: str = str(uuid.uuid4())
         self._open: bool = False
@@ -343,7 +362,6 @@ class BaselineReasoningEmitter:
         self._coalesce_max_interval_ms = coalesce_max_interval_ms
         self._pending_delta: str = ""
         self._last_flush_monotonic: float = 0.0
-        self._render_in_ui = render_in_ui
 
     @property
     def is_open(self) -> bool:
@@ -373,11 +391,10 @@ class BaselineReasoningEmitter:
         # Sample the monotonic clock exactly once per chunk — at ~4,700
         # chunks per turn, folding the two calls into one cuts ~4,700
         # syscalls off the hot path without changing semantics.
-        now = time.monotonic()
+        now = monotonic()
         if not self._open:
-            if self._render_in_ui:
-                events.append(StreamReasoningStart(id=self._block_id))
-                events.append(StreamReasoningDelta(id=self._block_id, delta=text))
+            events.append(StreamReasoningStart(id=self._block_id))
+            events.append(StreamReasoningDelta(id=self._block_id, delta=text))
             self._open = True
             self._last_flush_monotonic = now
             if self._session_messages is not None:
@@ -390,10 +407,9 @@ class BaselineReasoningEmitter:
 
         self._pending_delta += text
         if self._should_flush_pending(now):
-            if self._render_in_ui:
-                events.append(
-                    StreamReasoningDelta(id=self._block_id, delta=self._pending_delta)
-                )
+            events.append(
+                StreamReasoningDelta(id=self._block_id, delta=self._pending_delta)
+            )
             self._pending_delta = ""
             self._last_flush_monotonic = now
         return events
@@ -426,12 +442,11 @@ class BaselineReasoningEmitter:
         if not self._open:
             return []
         events: list[StreamBaseResponse] = []
-        if self._render_in_ui:
-            if self._pending_delta:
-                events.append(
-                    StreamReasoningDelta(id=self._block_id, delta=self._pending_delta)
-                )
-            events.append(StreamReasoningEnd(id=self._block_id))
+        if self._pending_delta:
+            events.append(
+                StreamReasoningDelta(id=self._block_id, delta=self._pending_delta)
+            )
+        events.append(StreamReasoningEnd(id=self._block_id))
         self._pending_delta = ""
         self._open = False
         self._block_id = str(uuid.uuid4())

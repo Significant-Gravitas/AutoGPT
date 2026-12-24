@@ -7,12 +7,14 @@ import {
   createCopilotTransport,
   type MutableValue,
 } from "./copilotStreamTransport";
-import type { CopilotLlmModel, CopilotMode } from "./store";
+import { countAnswerTowardStarToast } from "./helpers/githubStarToast";
+import type { CopilotLlmModel } from "./store";
+import type { CopilotTenantScope } from "./helpers";
 
 interface CopilotChatRuntime {
   chat: Chat<UIMessage>;
-  copilotModeRef: MutableValue<CopilotMode | undefined>;
   copilotModelRef: MutableValue<CopilotLlmModel | undefined>;
+  tenantScopeRef: MutableValue<CopilotTenantScope | undefined>;
   onFinish?: (args: {
     isDisconnect?: boolean;
     isAbort?: boolean;
@@ -73,10 +75,10 @@ export function getOrCreateCopilotChatRuntime(sessionId: string) {
   const existing = copilotChatRuntimes.get(sessionId);
   if (existing) return existing;
 
-  const copilotModeRef: MutableValue<CopilotMode | undefined> = {
+  const copilotModelRef: MutableValue<CopilotLlmModel | undefined> = {
     current: undefined,
   };
-  const copilotModelRef: MutableValue<CopilotLlmModel | undefined> = {
+  const tenantScopeRef: MutableValue<CopilotTenantScope | undefined> = {
     current: undefined,
   };
   const callbacks: Pick<CopilotChatRuntime, "onFinish" | "onError" | "onData"> =
@@ -85,13 +87,14 @@ export function getOrCreateCopilotChatRuntime(sessionId: string) {
     id: sessionId,
     transport: createCopilotTransport({
       sessionId,
-      copilotModeRef,
       copilotModelRef,
+      tenantScopeRef,
     }),
     onFinish: (args) => {
       if (args.isDisconnect) {
         markChatRuntimeDisconnected(sessionId);
       }
+      countAnswerTowardStarToast(args);
       return callbacks.onFinish?.(args);
     },
     onError: (error) => {
@@ -106,8 +109,8 @@ export function getOrCreateCopilotChatRuntime(sessionId: string) {
   });
   const runtime = {
     chat,
-    copilotModeRef,
     copilotModelRef,
+    tenantScopeRef,
     get onData() {
       return callbacks.onData;
     },
@@ -132,12 +135,64 @@ export function getOrCreateCopilotChatRuntime(sessionId: string) {
   return runtime;
 }
 
+type CopilotChatRuntimeCallbacks = Required<
+  Pick<CopilotChatRuntime, "onFinish" | "onError" | "onData">
+>;
+
+export function setCopilotChatRuntimeModel(
+  runtime: CopilotChatRuntime,
+  model: CopilotLlmModel | undefined,
+) {
+  runtime.copilotModelRef.current = model;
+}
+
+export function setCopilotChatRuntimeTenantScope(
+  runtime: CopilotChatRuntime,
+  scope: CopilotTenantScope | undefined,
+) {
+  runtime.tenantScopeRef.current = scope;
+}
+
+export function attachCopilotChatRuntimeCallbacks(
+  runtime: CopilotChatRuntime,
+  callbacks: CopilotChatRuntimeCallbacks,
+) {
+  runtime.onFinish = callbacks.onFinish;
+  runtime.onError = callbacks.onError;
+  runtime.onData = callbacks.onData;
+}
+
+/** Leaves callbacks a newer mount attached in the meantime in place. */
+export function detachCopilotChatRuntimeCallbacks(
+  runtime: CopilotChatRuntime,
+  callbacks: CopilotChatRuntimeCallbacks,
+) {
+  if (runtime.onFinish === callbacks.onFinish) {
+    runtime.onFinish = undefined;
+  }
+  if (runtime.onData === callbacks.onData) {
+    runtime.onData = undefined;
+  }
+  if (runtime.onError === callbacks.onError) {
+    runtime.onError = undefined;
+  }
+}
+
 export function markCopilotChatRuntimeHealthy(sessionId: string) {
   useCopilotChatRuntimeStore.getState().clearNeedsReload(sessionId);
 }
 
 export function shouldReloadCopilotChatRuntime(sessionId: string) {
   return !!useCopilotChatRuntimeStore.getState().sessionNeedsReload[sessionId];
+}
+
+/** The session's runtime, rebuilt first if a dropped stream flagged it. One
+ *  call with a result, so a memo around it caches the reset with it. */
+export function takeCopilotChatRuntime(sessionId: string) {
+  if (shouldReloadCopilotChatRuntime(sessionId)) {
+    resetCopilotChatRuntime(sessionId);
+  }
+  return getOrCreateCopilotChatRuntime(sessionId);
 }
 
 export function resetCopilotChatRuntime(sessionId: string) {

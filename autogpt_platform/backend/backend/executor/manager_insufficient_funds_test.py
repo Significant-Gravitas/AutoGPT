@@ -1,9 +1,8 @@
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from prisma.enums import NotificationType
+from prisma.enums import AlertCause
 
-from backend.data.notifications import ZeroBalanceData
 from backend.executor import billing
 from backend.executor.billing import (
     INSUFFICIENT_FUNDS_NOTIFIED_PREFIX,
@@ -19,10 +18,46 @@ async def async_iter(items):
         yield item
 
 
+@pytest.mark.asyncio
+async def test_async_insufficient_funds_notification_preserves_execution_scope():
+    error = InsufficientBalanceError(
+        message="Insufficient balance",
+        user_id="user-1",
+        balance=1,
+        amount=-2,
+    )
+    db_client = MagicMock()
+
+    with (
+        patch("backend.executor.billing.get_db_client", return_value=db_client),
+        patch(
+            "backend.executor.billing.asyncio.to_thread", new_callable=AsyncMock
+        ) as to_thread,
+    ):
+        await billing.try_send_insufficient_funds_notif(
+            "user-1",
+            "graph-1",
+            error,
+            MagicMock(),
+            organization_id="org-1",
+            team_id="team-1",
+            source_graph_execution_id="exec-1",
+        )
+
+    to_thread.assert_awaited_once_with(
+        billing.handle_insufficient_funds_notif,
+        db_client,
+        "user-1",
+        "graph-1",
+        error,
+        organization_id="org-1",
+        team_id="team-1",
+        source_graph_execution_id="exec-1",
+    )
+
+
 @pytest.mark.asyncio(loop_scope="session")
-async def test_handle_insufficient_funds_sends_discord_alert_first_time(
-    server: SpinTestServer,
-):
+async def test_handle_insufficient_funds_sends_discord_alert_first_time():
     """Test that the first insufficient funds notification sends a Discord alert."""
 
     user_id = "test-user-123"
@@ -34,16 +69,13 @@ async def test_handle_insufficient_funds_sends_discord_alert_first_time(
         amount=-714,  # Attempting to spend $7.14
     )
 
-    with patch(
-        "backend.executor.billing.queue_notification"
-    ) as mock_queue_notif, patch(
-        "backend.executor.billing.get_notification_manager_client"
-    ) as mock_get_client, patch(
-        "backend.executor.billing.settings"
-    ) as mock_settings, patch(
-        "backend.executor.billing.redis"
-    ) as mock_redis_module:
-
+    with (
+        patch(
+            "backend.executor.billing.get_notification_manager_client"
+        ) as mock_get_client,
+        patch("backend.executor.billing.settings") as mock_settings,
+        patch("backend.executor.billing.redis") as mock_redis_module,
+    ):
         # Setup mocks
         mock_client = MagicMock()
         mock_get_client.return_value = mock_client
@@ -58,6 +90,8 @@ async def test_handle_insufficient_funds_sends_discord_alert_first_time(
         mock_db_client = MagicMock()
         mock_graph_metadata = MagicMock()
         mock_graph_metadata.name = "Test Agent"
+        mock_graph_metadata.organization_id = "org-1"
+        mock_graph_metadata.team_id = "team-1"
         mock_db_client.get_graph_metadata.return_value = mock_graph_metadata
         mock_db_client.get_user_email_by_id.return_value = "test@example.com"
 
@@ -67,18 +101,24 @@ async def test_handle_insufficient_funds_sends_discord_alert_first_time(
             user_id=user_id,
             graph_id=graph_id,
             e=error,
+            organization_id="org-1",
+            team_id="team-1",
+            source_graph_execution_id="exec-1",
         )
 
-        # Verify notification was queued
-        mock_queue_notif.assert_called_once()
-        notification_call = mock_queue_notif.call_args[0][0]
-        assert notification_call.type == NotificationType.ZERO_BALANCE
-        assert notification_call.user_id == user_id
-        assert isinstance(notification_call.data, ZeroBalanceData)
-        assert notification_call.data.current_balance == 72
+        # Billing raises an alert condition; the alert engine decides whether
+        # it becomes an email, a coalesced line, or a Briefing attention card.
+        mock_db_client.raise_alert_condition.assert_called_once()
+        raised = mock_db_client.raise_alert_condition.call_args.kwargs
+        assert raised["cause"] == AlertCause.ZERO_BALANCE
+        assert raised["user_id"] == user_id
+        assert raised["cause_key"] == "zero_balance:org-1:team-1:exec-1"
+        assert raised["data"]["agent"] == "Test Agent"
 
         # Verify Redis was checked with correct key pattern
-        expected_key = f"{INSUFFICIENT_FUNDS_NOTIFIED_PREFIX}:{user_id}:{graph_id}"
+        expected_key = (
+            f"{INSUFFICIENT_FUNDS_NOTIFIED_PREFIX}:{user_id}:org-1:team-1:{graph_id}"
+        )
         mock_redis_client.set.assert_called_once()
         call_args = mock_redis_client.set.call_args
         assert call_args[0][0] == expected_key
@@ -88,7 +128,10 @@ async def test_handle_insufficient_funds_sends_discord_alert_first_time(
         mock_client.discord_system_alert.assert_called_once()
         discord_message = mock_client.discord_system_alert.call_args[0][0]
         assert "Insufficient Funds Alert" in discord_message
-        assert "test@example.com" in discord_message
+        assert "test@example.com" not in discord_message
+        assert f"`{user_id}`" in discord_message
+        assert f"https://test.com/admin/spending?search={user_id}" in discord_message
+        mock_db_client.get_user_email_by_id.assert_not_called()
         assert "Test Agent" in discord_message
 
 
@@ -107,16 +150,13 @@ async def test_handle_insufficient_funds_skips_duplicate_notifications(
         amount=-714,
     )
 
-    with patch(
-        "backend.executor.billing.queue_notification"
-    ) as mock_queue_notif, patch(
-        "backend.executor.billing.get_notification_manager_client"
-    ) as mock_get_client, patch(
-        "backend.executor.billing.settings"
-    ) as mock_settings, patch(
-        "backend.executor.billing.redis"
-    ) as mock_redis_module:
-
+    with (
+        patch(
+            "backend.executor.billing.get_notification_manager_client"
+        ) as mock_get_client,
+        patch("backend.executor.billing.settings") as mock_settings,
+        patch("backend.executor.billing.redis") as mock_redis_module,
+    ):
         # Setup mocks
         mock_client = MagicMock()
         mock_get_client.return_value = mock_client
@@ -139,8 +179,8 @@ async def test_handle_insufficient_funds_skips_duplicate_notifications(
             e=error,
         )
 
-        # Verify email notification was NOT queued (deduplication worked)
-        mock_queue_notif.assert_not_called()
+        # Verify no alert condition was raised (deduplication worked)
+        mock_db_client.raise_alert_condition.assert_not_called()
 
         # Verify Discord alert was NOT sent (deduplication worked)
         mock_client.discord_system_alert.assert_not_called()
@@ -163,14 +203,13 @@ async def test_handle_insufficient_funds_different_agents_get_separate_alerts(
         amount=-714,
     )
 
-    with patch("backend.executor.billing.queue_notification"), patch(
-        "backend.executor.billing.get_notification_manager_client"
-    ) as mock_get_client, patch(
-        "backend.executor.billing.settings"
-    ) as mock_settings, patch(
-        "backend.executor.billing.redis"
-    ) as mock_redis_module:
-
+    with (
+        patch(
+            "backend.executor.billing.get_notification_manager_client"
+        ) as mock_get_client,
+        patch("backend.executor.billing.settings") as mock_settings,
+        patch("backend.executor.billing.redis") as mock_redis_module,
+    ):
         mock_client = MagicMock()
         mock_get_client.return_value = mock_client
         mock_settings.config.frontend_base_url = "https://test.com"
@@ -184,7 +223,6 @@ async def test_handle_insufficient_funds_different_agents_get_separate_alerts(
         mock_graph_metadata = MagicMock()
         mock_graph_metadata.name = "Test Agent"
         mock_db_client.get_graph_metadata.return_value = mock_graph_metadata
-        mock_db_client.get_user_email_by_id.return_value = "test@example.com"
 
         # First agent notification
         billing.handle_insufficient_funds_notif(
@@ -210,11 +248,11 @@ async def test_handle_insufficient_funds_different_agents_get_separate_alerts(
         calls = mock_redis_client.set.call_args_list
         assert (
             calls[0][0][0]
-            == f"{INSUFFICIENT_FUNDS_NOTIFIED_PREFIX}:{user_id}:{graph_id_1}"
+            == f"{INSUFFICIENT_FUNDS_NOTIFIED_PREFIX}:{user_id}:_:_:{graph_id_1}"
         )
         assert (
             calls[1][0][0]
-            == f"{INSUFFICIENT_FUNDS_NOTIFIED_PREFIX}:{user_id}:{graph_id_2}"
+            == f"{INSUFFICIENT_FUNDS_NOTIFIED_PREFIX}:{user_id}:_:_:{graph_id_2}"
         )
 
 
@@ -225,7 +263,6 @@ async def test_clear_insufficient_funds_notifications(server: SpinTestServer):
     user_id = "test-user-123"
 
     with patch("backend.executor.billing.redis") as mock_redis_module:
-
         mock_redis_client = MagicMock()
         # get_redis_async is an async function, so we need AsyncMock for it
         mock_redis_module.get_redis_async = AsyncMock(return_value=mock_redis_client)
@@ -265,7 +302,6 @@ async def test_clear_insufficient_funds_notifications_no_keys(server: SpinTestSe
     user_id = "test-user-no-notifications"
 
     with patch("backend.executor.billing.redis") as mock_redis_module:
-
         mock_redis_client = MagicMock()
         # get_redis_async is an async function, so we need AsyncMock for it
         mock_redis_module.get_redis_async = AsyncMock(return_value=mock_redis_client)
@@ -292,7 +328,6 @@ async def test_clear_insufficient_funds_notifications_handles_redis_error(
     user_id = "test-user-redis-error"
 
     with patch("backend.executor.billing.redis") as mock_redis_module:
-
         # Mock get_redis_async to raise an error
         mock_redis_module.get_redis_async = AsyncMock(
             side_effect=Exception("Redis connection failed")
@@ -320,16 +355,13 @@ async def test_handle_insufficient_funds_continues_on_redis_error(
         amount=-714,
     )
 
-    with patch(
-        "backend.executor.billing.queue_notification"
-    ) as mock_queue_notif, patch(
-        "backend.executor.billing.get_notification_manager_client"
-    ) as mock_get_client, patch(
-        "backend.executor.billing.settings"
-    ) as mock_settings, patch(
-        "backend.executor.billing.redis"
-    ) as mock_redis_module:
-
+    with (
+        patch(
+            "backend.executor.billing.get_notification_manager_client"
+        ) as mock_get_client,
+        patch("backend.executor.billing.settings") as mock_settings,
+        patch("backend.executor.billing.redis") as mock_redis_module,
+    ):
         mock_client = MagicMock()
         mock_get_client.return_value = mock_client
         mock_settings.config.frontend_base_url = "https://test.com"
@@ -343,7 +375,6 @@ async def test_handle_insufficient_funds_continues_on_redis_error(
         mock_graph_metadata = MagicMock()
         mock_graph_metadata.name = "Test Agent"
         mock_db_client.get_graph_metadata.return_value = mock_graph_metadata
-        mock_db_client.get_user_email_by_id.return_value = "test@example.com"
 
         # Test the insufficient funds handler
         billing.handle_insufficient_funds_notif(
@@ -353,8 +384,8 @@ async def test_handle_insufficient_funds_continues_on_redis_error(
             e=error,
         )
 
-        # Verify email notification was still queued despite Redis error
-        mock_queue_notif.assert_called_once()
+        # Verify the alert condition was still raised despite the Redis error
+        mock_db_client.raise_alert_condition.assert_called_once()
 
         # Verify Discord alert was still sent despite Redis error
         mock_client.discord_system_alert.assert_called_once()
@@ -369,10 +400,10 @@ async def test_add_transaction_clears_notifications_on_grant(server: SpinTestSer
 
     user_id = "test-user-grant-clear"
 
-    with patch("backend.data.credit.query_raw_with_schema") as mock_query, patch(
-        "backend.executor.billing.redis"
-    ) as mock_redis_module:
-
+    with (
+        patch("backend.data.credit.query_raw_with_schema") as mock_query,
+        patch("backend.executor.billing.redis") as mock_redis_module,
+    ):
         # Mock the query to return a successful transaction
         mock_query.return_value = [{"balance": 1000, "transactionKey": "test-tx-key"}]
 
@@ -411,10 +442,10 @@ async def test_add_transaction_clears_notifications_on_top_up(server: SpinTestSe
 
     user_id = "test-user-topup-clear"
 
-    with patch("backend.data.credit.query_raw_with_schema") as mock_query, patch(
-        "backend.executor.billing.redis"
-    ) as mock_redis_module:
-
+    with (
+        patch("backend.data.credit.query_raw_with_schema") as mock_query,
+        patch("backend.executor.billing.redis") as mock_redis_module,
+    ):
         # Mock the query to return a successful transaction
         mock_query.return_value = [{"balance": 2000, "transactionKey": "test-tx-key-2"}]
 
@@ -449,10 +480,10 @@ async def test_add_transaction_skips_clearing_for_inactive_transaction(
 
     user_id = "test-user-inactive"
 
-    with patch("backend.data.credit.query_raw_with_schema") as mock_query, patch(
-        "backend.executor.billing.redis"
-    ) as mock_redis_module:
-
+    with (
+        patch("backend.data.credit.query_raw_with_schema") as mock_query,
+        patch("backend.executor.billing.redis") as mock_redis_module,
+    ):
         # Mock the query to return a successful transaction
         mock_query.return_value = [{"balance": 500, "transactionKey": "test-tx-key-3"}]
 
@@ -485,10 +516,10 @@ async def test_add_transaction_skips_clearing_for_usage_transaction(
 
     user_id = "test-user-usage"
 
-    with patch("backend.data.credit.query_raw_with_schema") as mock_query, patch(
-        "backend.executor.billing.redis"
-    ) as mock_redis_module:
-
+    with (
+        patch("backend.data.credit.query_raw_with_schema") as mock_query,
+        patch("backend.executor.billing.redis") as mock_redis_module,
+    ):
         # Mock the query to return a successful transaction
         mock_query.return_value = [{"balance": 400, "transactionKey": "test-tx-key-4"}]
 
@@ -519,10 +550,11 @@ async def test_enable_transaction_clears_notifications(server: SpinTestServer):
 
     user_id = "test-user-enable"
 
-    with patch("backend.data.credit.CreditTransaction") as mock_credit_tx, patch(
-        "backend.data.credit.query_raw_with_schema"
-    ) as mock_query, patch("backend.executor.billing.redis") as mock_redis_module:
-
+    with (
+        patch("backend.data.credit.CreditTransaction") as mock_credit_tx,
+        patch("backend.data.credit.query_raw_with_schema") as mock_query,
+        patch("backend.executor.billing.redis") as mock_redis_module,
+    ):
         # Mock finding the pending transaction
         mock_transaction = MagicMock()
         mock_transaction.amount = 1000

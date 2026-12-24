@@ -1,3 +1,4 @@
+import { toastIfPlanRequired } from "@/components/contextual/PaywallToast/helpers";
 import * as Sentry from "@sentry/nextjs";
 import {
   getGetV2ListMySubmissionsQueryKey,
@@ -6,17 +7,22 @@ import {
 import { StoreSubmission } from "@/app/api/__generated__/models/storeSubmission";
 import { StoreSubmissionEditRequest } from "@/app/api/__generated__/models/storeSubmissionEditRequest";
 import { useToast } from "@/components/molecules/Toast/use-toast";
+import { useStoreCategories } from "@/hooks/useStoreCategories";
 import { validateYouTubeUrl } from "@/lib/utils";
+import { SUB_HEADING_MAX } from "../../PublishAgentModal/components/AgentInfoStep/helpers";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQueryClient } from "@tanstack/react-query";
 import React from "react";
 import { useForm } from "react-hook-form";
 import z from "zod";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 
 interface useEditAgentFormProps {
   submission: StoreSubmissionEditRequest & {
     store_listing_version_id: string | undefined;
     graph_id: string;
+    organization_id: string | null;
+    team_id: string | null;
   };
   onSuccess: (submission: StoreSubmission) => void;
   onClose: () => void;
@@ -34,8 +40,12 @@ export const useEditAgentForm = ({
       .max(100, "Title must be less than 100 characters"),
     subheader: z
       .string()
-      .min(1, "Subheader is required")
-      .max(200, "Subheader must be less than 200 characters"),
+      .trim()
+      .min(1, "Tagline is required")
+      .max(
+        SUB_HEADING_MAX,
+        `Tagline must be ${SUB_HEADING_MAX} characters or less`,
+      ),
     youtubeLink: z
       .string()
       .refine(validateYouTubeUrl, "Please enter a valid YouTube URL"),
@@ -60,10 +70,21 @@ export const useEditAgentForm = ({
   );
   const [isSubmitting, setIsSubmitting] = React.useState(false);
 
-  const { mutateAsync: editSubmission } = usePutV2EditStoreSubmission();
+  const { mutateAsync: editSubmission } = usePutV2EditStoreSubmission({
+    request: getTenantRequestInit(
+      submission.organization_id,
+      submission.team_id,
+    ),
+  });
 
   const queryClient = useQueryClient();
   const { toast } = useToast();
+
+  const {
+    categories,
+    isUnavailable: categoriesUnavailable,
+    placeholder: categoryPlaceholder,
+  } = useStoreCategories();
 
   const form = useForm<EditAgentFormData>({
     resolver: zodResolver(editAgentSchema),
@@ -78,18 +99,10 @@ export const useEditAgentForm = ({
     },
   });
 
-  const categoryOptions = [
-    { value: "productivity", label: "Productivity" },
-    { value: "writing", label: "Writing & Content" },
-    { value: "development", label: "Development" },
-    { value: "data", label: "Data & Analytics" },
-    { value: "marketing", label: "Marketing & SEO" },
-    { value: "research", label: "Research & Learning" },
-    { value: "creative", label: "Creative & Design" },
-    { value: "business", label: "Business & Finance" },
-    { value: "personal", label: "Personal Assistant" },
-    { value: "other", label: "Other" },
-  ];
+  const categoryOptions = categories.map((category) => ({
+    value: category.value,
+    label: category.label,
+  }));
 
   const handleImagesChange = React.useCallback((newImages: string[]) => {
     setImages(newImages);
@@ -105,8 +118,7 @@ export const useEditAgentForm = ({
       return;
     }
 
-    const categories = data.category ? [data.category] : [];
-    const filteredCategories = categories.filter(Boolean);
+    const filteredCategories = [data.category].filter(Boolean);
     setIsSubmitting(true);
 
     try {
@@ -127,8 +139,9 @@ export const useEditAgentForm = ({
       // Extract the StoreSubmission from the response
       if (response.status === 200 && response.data) {
         toast({
-          title: "Agent Updated",
-          description: "Your agent submission has been updated successfully.",
+          title: "Workflow Updated",
+          description:
+            "Your workflow submission has been updated successfully.",
           duration: 3000,
           variant: "default",
         });
@@ -144,11 +157,12 @@ export const useEditAgentForm = ({
         throw new Error("Failed to update submission");
       }
     } catch (error) {
+      if (toastIfPlanRequired(error, "Publishing needs an active plan")) return;
       Sentry.captureException(error);
       toast({
-        title: "Edit Agent Error",
+        title: "Edit Workflow Error",
         description:
-          "An error occurred while editing the agent. Please try again.",
+          "An error occurred while editing the workflow. Please try again.",
         duration: 3000,
         variant: "destructive",
       });
@@ -164,5 +178,7 @@ export const useEditAgentForm = ({
     handleFormSubmit,
     handleImagesChange,
     categoryOptions,
+    categoriesUnavailable,
+    categoryPlaceholder,
   };
 };

@@ -3,6 +3,7 @@ from backend.sdk import (
     APIKeyCredentials,
     Block,
     BlockCategory,
+    BlockEffect,
     BlockOutput,
     BlockSchemaOutput,
     BlockType,
@@ -111,6 +112,7 @@ class PostToGMBBlock(Block):
             block_type=BlockType.AYRSHARE,
             input_schema=PostToGMBBlock.Input,
             output_schema=PostToGMBBlock.Output,
+            effect=BlockEffect.EXTERNAL,
         )
 
     async def run(

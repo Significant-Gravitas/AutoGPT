@@ -1,8 +1,10 @@
+import { getFieldDomId } from "../../field-accessibility";
 import { useNodeStore } from "@/app/(platform)/build/stores/nodeStore";
 import { Switch } from "@/components/atoms/Switch/Switch";
 import { CredentialsInput } from "@/components/contextual/CredentialsInput/CredentialsInput";
 import {
   BlockIOCredentialsSubSchema,
+  BlockUIType,
   CredentialsMetaInput,
 } from "@/lib/autogpt-server-api";
 import { Text } from "@/components/atoms/Text/Text";
@@ -11,7 +13,12 @@ import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { CredentialFieldTitle } from "./components/CredentialFieldTitle";
 import { useCredentialAvailability } from "./useCredentialAvailability";
-import { credentialNotApplicable } from "./helpers";
+import {
+  credentialNotApplicable,
+  credentialRequiredForSelection,
+  getCredentialProviderFromSchema,
+  getDiscriminatorValue,
+} from "./helpers";
 
 export const CredentialsField = (props: FieldProps) => {
   const { formData, onChange, schema, registry, fieldPathId, required } = props;
@@ -70,17 +77,16 @@ export const CredentialsField = (props: FieldProps) => {
     [formData?.id, formData?.provider, formData?.title, formData?.type],
   );
 
-  // Combines the schema's `required` array with the node-level toggle, which
-  // is why it is not named for the schema alone: in the builder canvas the
-  // toggle can relax a required field to optional. It must never mark a
-  // schema-optional field required — blocks declaring an optional credential
-  // (default=None) would otherwise render an unfillable star.
+  const credentialSchema = schema as BlockIOCredentialsSubSchema;
+  const selectionRequired =
+    required ||
+    credentialRequiredForSelection(hardcodedValues, credentialSchema);
   const effectiveRequired = nodeId
-    ? !credentialsOptional && required
-    : required;
+    ? !credentialsOptional && selectionRequired
+    : selectionRequired;
 
   // Nothing to ask for: the selected discriminator value maps to no provider
-  // (AutoPilot's `platform` transport), so the row is not merely unavailable —
+  // (Otto's `platform` transport), so the row is not merely unavailable —
   // it does not apply at all.
   const notApplicable =
     !required &&
@@ -96,6 +102,11 @@ export const CredentialsField = (props: FieldProps) => {
     selectedCredentials?.provider,
   );
   const isUnavailable = availability === "unavailable";
+  const unsupportedSelection =
+    !notApplicable &&
+    getDiscriminatorValue(hardcodedValues, credentialSchema) !== undefined &&
+    !!credentialSchema.discriminator_mapping &&
+    !getCredentialProviderFromSchema(hardcodedValues, credentialSchema);
 
   // CredentialsInput renders nothing when the provider is missing from the
   // providers map, which used to leave a bare title with no control under it.
@@ -109,7 +120,7 @@ export const CredentialsField = (props: FieldProps) => {
     return null;
   }
 
-  if (isUnavailable && !required) {
+  if (isUnavailable && !selectionRequired) {
     return null;
   }
 
@@ -121,7 +132,14 @@ export const CredentialsField = (props: FieldProps) => {
   // Ties the explanation to the control for assistive tech: dropping the
   // required marker also removes the only programmatic cue that a visible
   // field cannot be filled.
-  const unavailableNoteId = `${fieldPathId?.$id ?? "credentials"}-unavailable`;
+  const unavailableNoteId = getFieldDomId(
+    `${fieldPathId?.$id ?? "credentials"}-unavailable`,
+    formContext,
+  );
+  const optionalToggleId = getFieldDomId(
+    `credentials-optional-${nodeId}`,
+    formContext,
+  );
 
   return (
     <div
@@ -136,11 +154,17 @@ export const CredentialsField = (props: FieldProps) => {
         required={isRequired}
         selectedProvider={selectedCredentials?.provider}
       />
+      {unsupportedSelection && (
+        <Text variant="small" role="alert">
+          This selection is no longer supported. Choose another model or
+          transport.
+        </Text>
+      )}
       {availability === "unavailable" && (
         <Text
           id={unavailableNoteId}
           variant="small"
-          className="text-zinc-500"
+          tone="muted"
           aria-live="polite"
         >
           Not available on your account.
@@ -158,21 +182,23 @@ export const CredentialsField = (props: FieldProps) => {
         variant="node"
       />
 
-      {/* Optional credentials toggle - only show in builder canvas, not run dialogs */}
+      {/* Optional credentials toggle - only show in builder canvas, not run
+          dialogs. An MCP Tool step is never skipped: it runs without one. */}
       {nodeId &&
         !formContext?.readOnly &&
-        formContext?.showOptionalToggle !== false && (
+        formContext?.showOptionalToggle !== false &&
+        formContext?.uiType !== BlockUIType.MCP_TOOL && (
           <div className="mt-1 flex items-center gap-2">
             <Switch
-              id={`credentials-optional-${nodeId}`}
+              id={optionalToggleId}
               checked={credentialsOptional}
               onCheckedChange={(checked) =>
                 setCredentialsOptional(nodeId, checked)
               }
             />
             <label
-              htmlFor={`credentials-optional-${nodeId}`}
-              className="cursor-pointer text-xs text-gray-500"
+              htmlFor={optionalToggleId}
+              className="cursor-pointer text-caption text-foreground-tertiary"
             >
               Optional - skip block if not configured
             </label>

@@ -41,28 +41,15 @@ def _make_session(
 
 
 @pytest.mark.asyncio
-async def test_fetch_graphiti_context_returns_disabled_when_flag_off():
-    """When LD flag is off, return (False, "") without fetching warm context."""
-    session = _make_session("user-1")
-    with patch(
-        "backend.copilot.sdk.service.is_enabled_for_user",
-        new=AsyncMock(return_value=False),
-    ):
-        enabled, ctx = await _fetch_graphiti_context("user-1", session, "hello")
-    assert enabled is False
-    assert ctx == ""
-
-
-@pytest.mark.asyncio
 async def test_fetch_graphiti_context_skips_warm_for_anonymous_users():
     """Anonymous turns (no user_id) skip warm context even when enabled."""
     session = _make_session("user-1")
     with patch(
-        "backend.copilot.sdk.service.is_enabled_for_user",
-        new=AsyncMock(return_value=True),
-    ):
+        "backend.copilot.sdk.service.fetch_warm_context", new=AsyncMock()
+    ) as fetch:
         enabled, ctx = await _fetch_graphiti_context(None, session, "hello")
-    assert enabled is True
+    fetch.assert_not_awaited()
+    assert enabled is False
     assert ctx == ""
 
 
@@ -70,11 +57,7 @@ async def test_fetch_graphiti_context_skips_warm_for_anonymous_users():
 async def test_fetch_graphiti_context_skips_warm_on_followup_turns():
     """Sessions with prior history skip warm context — it's a turn-1 only feature."""
     session = _make_session("user-1", n_messages=3)
-    with patch(
-        "backend.copilot.sdk.service.is_enabled_for_user",
-        new=AsyncMock(return_value=True),
-    ):
-        enabled, ctx = await _fetch_graphiti_context("user-1", session, "follow-up")
+    enabled, ctx = await _fetch_graphiti_context("user-1", session, "follow-up")
     assert enabled is True
     assert ctx == ""
 
@@ -86,10 +69,6 @@ async def test_fetch_graphiti_context_loads_warm_context_on_first_turn():
     fetch_mock = AsyncMock(return_value="<warm_facts>important fact</warm_facts>")
     with (
         patch(
-            "backend.copilot.sdk.service.is_enabled_for_user",
-            new=AsyncMock(return_value=True),
-        ),
-        patch(
             "backend.copilot.sdk.service.fetch_warm_context",
             new=fetch_mock,
         ),
@@ -97,7 +76,13 @@ async def test_fetch_graphiti_context_loads_warm_context_on_first_turn():
         enabled, ctx = await _fetch_graphiti_context("user-1", session, "first prompt")
     assert enabled is True
     assert ctx == "<warm_facts>important fact</warm_facts>"
-    fetch_mock.assert_awaited_once_with("user-1", "first prompt", expert_id=None)
+    fetch_mock.assert_awaited_once_with(
+        "user-1",
+        "first prompt",
+        expert_id=None,
+        organization_id=None,
+        team_id=None,
+    )
 
 
 @pytest.mark.asyncio
@@ -105,10 +90,6 @@ async def test_fetch_graphiti_context_uses_expert_session_scope():
     session = _make_session("user-1", expert_id="expert-1")
     fetch_mock = AsyncMock(return_value="expert context")
     with (
-        patch(
-            "backend.copilot.sdk.service.is_enabled_for_user",
-            new=AsyncMock(return_value=True),
-        ),
         patch(
             "backend.copilot.sdk.service.fetch_warm_context",
             new=fetch_mock,
@@ -118,7 +99,13 @@ async def test_fetch_graphiti_context_uses_expert_session_scope():
 
     assert enabled is True
     assert ctx == "expert context"
-    fetch_mock.assert_awaited_once_with("user-1", "first prompt", expert_id="expert-1")
+    fetch_mock.assert_awaited_once_with(
+        "user-1",
+        "first prompt",
+        expert_id="expert-1",
+        organization_id=None,
+        team_id=None,
+    )
 
 
 @pytest.mark.asyncio
@@ -135,15 +122,15 @@ async def test_enqueue_graphiti_turn_uses_expert_session_scope():
             session,
             "session-1",
             "private prompt",
-            "private response",
         )
 
     enqueue_mock.assert_awaited_once_with(
         "user-1",
         "session-1",
         "private prompt",
-        assistant_msg="private response",
         expert_id="expert-1",
+        organization_id=None,
+        bridge_origin=False,
     )
 
 
@@ -195,10 +182,6 @@ async def test_fetch_graphiti_context_handles_empty_warm_context():
     session = _make_session("user-1")
     with (
         patch(
-            "backend.copilot.sdk.service.is_enabled_for_user",
-            new=AsyncMock(return_value=True),
-        ),
-        patch(
             "backend.copilot.sdk.service.fetch_warm_context",
             new=AsyncMock(return_value=None),
         ),
@@ -216,10 +199,6 @@ async def test_fetch_graphiti_context_handles_none_message():
     fetch_mock = AsyncMock(return_value="ctx")
     with (
         patch(
-            "backend.copilot.sdk.service.is_enabled_for_user",
-            new=AsyncMock(return_value=True),
-        ),
-        patch(
             "backend.copilot.sdk.service.fetch_warm_context",
             new=fetch_mock,
         ),
@@ -227,7 +206,15 @@ async def test_fetch_graphiti_context_handles_none_message():
         enabled, ctx = await _fetch_graphiti_context("user-1", session, None)
     assert enabled is True
     assert ctx == "ctx"
-    fetch_mock.assert_awaited_once_with("user-1", "", expert_id=None)
+    # The session's org/team tenancy is threaded into warm context so it can
+    # fan out to the org + session-team tiers (both None for this session).
+    fetch_mock.assert_awaited_once_with(
+        "user-1",
+        "",
+        expert_id=None,
+        organization_id=None,
+        team_id=None,
+    )
 
 
 # ---------------------------------------------------------------------------

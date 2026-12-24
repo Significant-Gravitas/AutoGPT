@@ -1,4 +1,5 @@
-import { renderHook, waitFor } from "@testing-library/react";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -21,6 +22,7 @@ vi.mock("@/app/api/__generated__/endpoints/integrations/integrations", () => ({
   getGetV1ListCredentialsQueryKey: vi.fn(() => ["credentials"]),
 }));
 
+const personalRequest = { headers: { "X-Org-Id": "", "X-Team-Id": "" } };
 const toastMock = vi.fn();
 vi.mock("@/components/molecules/Toast/use-toast", () => ({
   toast: (args: unknown) => toastMock(args),
@@ -407,5 +409,368 @@ describe("useOAuthConnect — popup window lifecycle", () => {
       },
     });
     await first;
+  });
+});
+
+describe("useOAuthConnect — login request shape", () => {
+  afterEach(() => vi.clearAllMocks());
+
+  async function connectWith(args: {
+    scopes?: string[];
+    credentialID?: string;
+  }) {
+    await setupSuccessfulPopup();
+    await mockInitiateOk();
+    const { postV1ExchangeOauthCodeForTokens } = await import(
+      "@/app/api/__generated__/endpoints/integrations/integrations"
+    );
+    vi.mocked(postV1ExchangeOauthCodeForTokens).mockResolvedValue({
+      status: 200,
+      data: { id: "cred-1" },
+    } as never);
+
+    const { result } = renderHook(() =>
+      useOAuthConnect({ provider: "github", onSuccess: vi.fn(), ...args }),
+    );
+    await result.current.connect();
+
+    const { getV1InitiateOauthFlow } = await import(
+      "@/app/api/__generated__/endpoints/integrations/integrations"
+    );
+    return vi.mocked(getV1InitiateOauthFlow).mock.calls[0];
+  }
+
+  it("sends no query at all for a provider-level connect", async () => {
+    // The four existing callers pass no scopes; they must be unaffected.
+    expect(await connectWith({})).toEqual([
+      "github",
+      undefined,
+      personalRequest,
+    ]);
+  });
+
+  it("omits the query for an empty scope list", async () => {
+    expect(await connectWith({ scopes: [] })).toEqual([
+      "github",
+      undefined,
+      personalRequest,
+    ]);
+  });
+
+  it("joins scopes with commas, as the endpoint parses them", async () => {
+    expect(await connectWith({ scopes: ["repo", "read:org"] })).toEqual([
+      "github",
+      { scopes: "repo,read:org" },
+      personalRequest,
+    ]);
+  });
+
+  it("carries the upgrade target alongside the scopes", async () => {
+    expect(
+      await connectWith({ scopes: ["repo"], credentialID: "cred-old" }),
+    ).toEqual([
+      "github",
+      { scopes: "repo", credential_id: "cred-old" },
+      personalRequest,
+    ]);
+  });
+
+  it("does not retry a 404 that is not about the upgrade target", async () => {
+    await setupSuccessfulPopup();
+    const { getV1InitiateOauthFlow } = await import(
+      "@/app/api/__generated__/endpoints/integrations/integrations"
+    );
+    vi.mocked(getV1InitiateOauthFlow).mockRejectedValue(
+      makeApiError(404, { detail: "Provider 'foo' does not support OAuth" }),
+    );
+
+    const { result } = renderHook(() =>
+      useOAuthConnect({
+        provider: "foo",
+        onSuccess: vi.fn(),
+        scopes: ["repo"],
+        credentialID: "cred-1",
+      }),
+    );
+    await result.current.connect();
+
+    // That 404 is raised before the endpoint reads the upgrade target, so
+    // re-sending without it fails identically.
+    expect(vi.mocked(getV1InitiateOauthFlow)).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries without the upgrade target when the backend 404s it", async () => {
+    await setupSuccessfulPopup();
+    const { getV1InitiateOauthFlow, postV1ExchangeOauthCodeForTokens } =
+      await import(
+        "@/app/api/__generated__/endpoints/integrations/integrations"
+      );
+    vi.mocked(getV1InitiateOauthFlow)
+      .mockRejectedValueOnce(
+        makeApiError(404, { detail: "Credential to upgrade not found" }),
+      )
+      .mockResolvedValueOnce({
+        status: 200,
+        data: {
+          login_url: "https://github.com/login/oauth",
+          state_token: "state-token",
+        },
+      } as never);
+    vi.mocked(postV1ExchangeOauthCodeForTokens).mockResolvedValue({
+      status: 200,
+      data: { id: "cred-1" },
+    } as never);
+
+    const { result } = renderHook(() =>
+      useOAuthConnect({
+        provider: "github",
+        onSuccess: vi.fn(),
+        scopes: ["repo"],
+        credentialID: "deleted-in-another-tab",
+      }),
+    );
+    await result.current.connect();
+
+    // A stale id must degrade to a fresh grant, not a dead Connect button.
+    expect(vi.mocked(getV1InitiateOauthFlow).mock.calls).toEqual([
+      [
+        "github",
+        { scopes: "repo", credential_id: "deleted-in-another-tab" },
+        personalRequest,
+      ],
+      ["github", { scopes: "repo" }, personalRequest],
+    ]);
+  });
+});
+
+describe("useOAuthConnect — the organization a flow started in", () => {
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it.each([false, true])(
+    "snapshots org for stale-ID retry and exchange (explicit=%s)",
+    async (explicit) => {
+      vi.resetAllMocks();
+      useOrgTeamStore.setState({
+        activeOrgID: explicit ? "org-b" : "org-a",
+        activeTeamID: null,
+      });
+      const headers = new Headers({ "x-org-id": "org-a", "x-team-id": "" });
+      const { getV1InitiateOauthFlow, postV1ExchangeOauthCodeForTokens } =
+        await import(
+          "@/app/api/__generated__/endpoints/integrations/integrations"
+        );
+      await setupSuccessfulPopup();
+      vi.mocked(getV1InitiateOauthFlow)
+        .mockImplementationOnce(async () => {
+          useOrgTeamStore.setState({ activeOrgID: "org-c" });
+          headers.set("x-org-id", "org-c");
+          throw makeApiError(404, {
+            detail: "Credential to upgrade not found",
+          });
+        })
+        .mockResolvedValueOnce({
+          status: 200,
+          data: {
+            login_url: "https://example.test/oauth",
+            state_token: "state-token",
+          },
+          headers: new Headers(),
+        });
+      vi.mocked(postV1ExchangeOauthCodeForTokens).mockResolvedValue({
+        status: 200,
+        data: {
+          id: "cred-a",
+          provider: "github",
+          type: "oauth2",
+          title: null,
+          scopes: [],
+          username: null,
+        },
+        headers: new Headers(),
+      });
+      const { result } = renderHook(() =>
+        useOAuthConnect({
+          provider: "github",
+          credentialID: "stale",
+          onSuccess: vi.fn(),
+          ...(explicit ? { request: { headers } } : {}),
+        }),
+      );
+      await result.current.connect();
+      expect(vi.mocked(getV1InitiateOauthFlow).mock.calls).toHaveLength(2);
+      expect(
+        vi.mocked(postV1ExchangeOauthCodeForTokens).mock.calls,
+      ).toHaveLength(1);
+      for (const call of [
+        ...vi.mocked(getV1InitiateOauthFlow).mock.calls,
+        ...vi.mocked(postV1ExchangeOauthCodeForTokens).mock.calls,
+      ]) {
+        expect(call[2]?.headers).toEqual({
+          "X-Org-Id": "org-a",
+          "X-Team-Id": "",
+        });
+      }
+      useOrgTeamStore.setState({ activeOrgID: null });
+    },
+  );
+});
+
+describe("useOAuthConnect — a provider that signs in on each account's server", () => {
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  async function initiate() {
+    const { getV1InitiateOauthFlow } = await import(
+      "@/app/api/__generated__/endpoints/integrations/integrations"
+    );
+    return vi.mocked(getV1InitiateOauthFlow);
+  }
+
+  async function exchangeOk() {
+    const { postV1ExchangeOauthCodeForTokens } = await import(
+      "@/app/api/__generated__/endpoints/integrations/integrations"
+    );
+    vi.mocked(postV1ExchangeOauthCodeForTokens).mockResolvedValue({
+      status: 200,
+      data: { id: "cred-1" },
+    } as never);
+  }
+
+  it("asks for the address before opening any window", async () => {
+    await mockInitiateOk();
+    const { preOpenOAuthPopup } = await import("@/lib/oauth-popup");
+    const { result } = renderHook(() =>
+      useOAuthConnect({ provider: "zendesk", onSuccess: vi.fn() }),
+    );
+
+    await act(() => result.current.connect());
+
+    expect(await initiate()).not.toHaveBeenCalled();
+    expect(preOpenOAuthPopup).not.toHaveBeenCalled();
+    expect(result.current.server.error).toContain(
+      "Enter your Zendesk account's address",
+    );
+  });
+
+  it("signs in on the account whose page was pasted", async () => {
+    await setupSuccessfulPopup();
+    await mockInitiateOk();
+    await exchangeOk();
+    const { result } = renderHook(() =>
+      useOAuthConnect({ provider: "zendesk", onSuccess: vi.fn() }),
+    );
+
+    act(() =>
+      result.current.server.setValue(
+        "https://Acme.zendesk.com/agent/tickets/7",
+      ),
+    );
+    await act(() => result.current.connect());
+
+    expect(await initiate()).toHaveBeenCalledWith(
+      "zendesk",
+      { server: "acme.zendesk.com" },
+      personalRequest,
+    );
+  });
+
+  it("upgrades a connection on its own server without asking", async () => {
+    await setupSuccessfulPopup();
+    await mockInitiateOk();
+    await exchangeOk();
+    const { result } = renderHook(() =>
+      useOAuthConnect({
+        provider: "zendesk",
+        onSuccess: vi.fn(),
+        credentialID: "cred-1",
+      }),
+    );
+
+    await act(() => result.current.connect());
+
+    expect(await initiate()).toHaveBeenCalledWith(
+      "zendesk",
+      { credential_id: "cred-1" },
+      personalRequest,
+    );
+  });
+
+  it("sends no server for a provider that signs everyone in at one place", async () => {
+    await setupSuccessfulPopup();
+    await mockInitiateOk();
+    await exchangeOk();
+    const { result } = renderHook(() =>
+      useOAuthConnect({ provider: "github", onSuccess: vi.fn() }),
+    );
+
+    await act(() => result.current.connect());
+
+    expect(result.current.server.isRequired).toBe(false);
+    expect(await initiate()).toHaveBeenCalledWith(
+      "github",
+      undefined,
+      personalRequest,
+    );
+  });
+
+  it("sends no typed address with an upgrade, which has its own", async () => {
+    await setupSuccessfulPopup();
+    await mockInitiateOk();
+    await exchangeOk();
+    const { result } = renderHook(() =>
+      useOAuthConnect({ provider: "zendesk", onSuccess: vi.fn() }),
+    );
+
+    act(() => result.current.server.setValue("other.zendesk.com"));
+    await act(() => result.current.connectWith({ credentialID: "cred-1" }));
+
+    expect(await initiate()).toHaveBeenCalledWith(
+      "zendesk",
+      { credential_id: "cred-1" },
+      personalRequest,
+    );
+  });
+
+  it("asks for the address when the connection to upgrade is gone", async () => {
+    await setupSuccessfulPopup();
+    await mockInitiateOk();
+    await exchangeOk();
+    const initiateMock = await initiate();
+    initiateMock.mockRejectedValueOnce(
+      makeApiError(404, { detail: "Credential to upgrade not found" }),
+    );
+    const { result } = renderHook(() =>
+      useOAuthConnect({
+        provider: "zendesk",
+        onSuccess: vi.fn(),
+        credentialID: "cred-gone",
+      }),
+    );
+
+    await act(() => result.current.connect());
+
+    // No blind retry: a new connection needs the account's address.
+    expect(initiateMock.mock.calls).toEqual([
+      ["zendesk", { credential_id: "cred-gone" }, personalRequest],
+    ]);
+    expect(result.current.server.isRequired).toBe(true);
+    expect(result.current.server.error).toContain(
+      "Enter your Zendesk account's address",
+    );
+    expect(toastMock).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Connection not found" }),
+    );
+
+    act(() => result.current.server.setValue("acme"));
+    await act(() => result.current.connect());
+
+    expect(initiateMock).toHaveBeenLastCalledWith(
+      "zendesk",
+      { server: "acme.zendesk.com" },
+      personalRequest,
+    );
   });
 });

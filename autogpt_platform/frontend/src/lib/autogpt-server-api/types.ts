@@ -197,13 +197,28 @@ export type CredentialsType =
   | "host_scoped"
   | "device_code";
 
+/**
+ * Every credential type the platform can store, as a runtime list.
+ *
+ * Built from a total `Record<CredentialsType, true>` so that extending
+ * `CredentialsType` without updating this list fails the build. Use it
+ * wherever a list of credential types acts as a filter: an omission there
+ * silently removes a connection method rather than mis-ordering it.
+ */
+export const CREDENTIALS_TYPES: readonly CredentialsType[] = Object.keys({
+  api_key: true,
+  oauth2: true,
+  user_password: true,
+  host_scoped: true,
+  device_code: true,
+} satisfies Record<CredentialsType, true>) as CredentialsType[];
+
 export type Credentials =
   | APIKeyCredentials
   | OAuth2Credentials
   | UserPasswordCredentials
   | HostScopedCredentials;
 
-// --8<-- [start:BlockIOCredentialsSubSchema]
 // Provider names are now dynamic and fetched from the API
 // This allows for SDK-registered providers without hardcoding
 export type CredentialsProviderName = string;
@@ -212,7 +227,6 @@ export type CredentialsProviderName = string;
 // populated dynamically from the API. This is a placeholder that will be
 // replaced with actual values from the /api/integrations/providers endpoint
 export const PROVIDER_NAMES = {} as Record<string, string>;
-// --8<-- [end:BlockIOCredentialsSubSchema]
 
 export type BlockIOCredentialsSubSchema = BlockIOObjectSubSchema & {
   /* Mirror of backend/data/model.py:CredentialsFieldSchemaExtra */
@@ -223,6 +237,9 @@ export type BlockIOCredentialsSubSchema = BlockIOObjectSubSchema & {
   discriminator_mapping?: Record<string, CredentialsProviderName>;
   discriminator_type_mapping?: Record<string, CredentialsType[]>;
   discriminator_values?: any[];
+  credential_free_discriminator_values?: unknown[];
+  /* Set by the backend on blocks that can't run on the platform's shared keys */
+  refuses_platform_credentials?: boolean;
   secret?: boolean;
 };
 
@@ -319,6 +336,8 @@ export type GraphExecutionMeta = {
     | "REVIEW";
   started_at: Date | null;
   ended_at: Date | null;
+  organization_id?: string | null;
+  team_id?: string | null;
   stats: {
     error: string | null;
     cost: number;
@@ -353,6 +372,8 @@ export type GraphMeta = {
   version: number;
   is_active: boolean;
   created_at: Date;
+  organization_id?: string | null;
+  team_id?: string | null;
   name: string;
   description: string;
   instructions?: string | null;
@@ -502,13 +523,7 @@ export type NodeExecutionResult = {
 };
 
 /* Structured validation error types for graph execution */
-export type GraphValidationErrorResponse = {
-  detail: {
-    type: "validation_error";
-    message: string;
-    node_errors: Record<string, Record<string, string>>;
-  };
-};
+export type { GraphValidationErrorResponse } from "@/lib/api-error";
 
 /* *** LIBRARY *** */
 
@@ -622,6 +637,7 @@ export type CredentialsMetaResponse = {
   scopes?: Array<string>;
   username?: string;
   host?: string;
+  mcp_auth_scheme?: "basic" | "bearer" | null;
   is_system?: boolean;
   is_managed?: boolean;
 };
@@ -630,6 +646,7 @@ export type CredentialsMetaResponse = {
 export type CredentialsDeleteResponse = {
   deleted: true;
   revoked: boolean | null;
+  webhooks_left?: boolean;
 };
 
 /* Mirror of backend/api/features/integrations/router.py:CredentialsDeletionNeedsConfirmationResponse */
@@ -680,6 +697,7 @@ export type UserPasswordCredentials = BaseCredentials & {
   title: string;
   username: string;
   password: string;
+  scope?: string;
 };
 
 /* Mirror of backend/backend/data/model.py:HostScopedCredentials */
@@ -692,28 +710,32 @@ export type HostScopedCredentials = BaseCredentials & {
 
 // Mirror of backend/backend/data/notifications.py:NotificationType
 export type NotificationType =
-  | "AGENT_RUN"
-  | "ZERO_BALANCE"
-  | "LOW_BALANCE"
-  | "BLOCK_EXECUTION_FAILED"
-  | "CONTINUOUS_AGENT_ERROR"
-  | "DAILY_SUMMARY"
-  | "WEEKLY_SUMMARY"
-  | "MONTHLY_SUMMARY"
-  | "AGENT_APPROVED"
-  | "AGENT_REJECTED";
+  | "BRIEFING"
+  | "ALERT"
+  | "VERDICT"
+  | "OPS"
+  | "SUBSCRIPTION_WELCOME"
+  | "PAYMENT_FAILED"
+  | "PAYMENT_FINAL_NOTICE"
+  | "SUBSCRIPTION_CANCELLED"
+  | "SUBSCRIPTION_RESUMED"
+  | "SUBSCRIPTION_ENDED";
 
-// Mirror of backend/backend/data/notifications.py:NotificationPreference
+export type BriefingFrequency = "DAILY" | "WEEKLY" | "MONTHLY" | "OFF";
+
+// Mirror of backend/backend/data/notifications.py:NotificationPreferenceDTO.
+// A volume knob rather than a checkbox list: billing and account messages are
+// service mail and are not represented here.
 export type NotificationPreferenceDTO = {
   email: string;
-  preferences: { [key in NotificationType]: boolean };
+  briefing_frequency: BriefingFrequency;
+  alerts_enabled: boolean;
+  store_verdicts_enabled: boolean;
   daily_limit: number;
 };
 
 export type NotificationPreference = NotificationPreferenceDTO & {
   user_id: UserID;
-  emails_sent_today: number;
-  last_reset_date: Date;
 };
 
 /* Mirror of backend/data/integrations.py:Webhook */
@@ -756,18 +778,6 @@ export enum SpecialBlockID {
   TOOL_ORCHESTRATOR = "3b191d9f-356f-482d-8238-ba04b6d18381",
   OUTPUT = "363ae599-353e-4804-937e-b2ee3cef3da4",
 }
-
-export type AnalyticsMetrics = {
-  metric_name: string;
-  metric_value: number;
-  data_string: string;
-};
-
-export type AnalyticsDetails = {
-  type: string;
-  data: Record<string, any>;
-  index: string;
-};
 
 export type Pagination = {
   total_items: number;
@@ -899,12 +909,21 @@ export type OnboardingStep =
   // No longer used but tracked
   | "BUILDER_OPEN"
   | "BUILDER_RUN_AGENT"
-  // Copilot home first-run: capability-cards modal completed or skipped
+  // Copilot home first-run: capability-cards modal completed or skipped.
+  // Replaced by FIRST_RUN_TOUR.
   | "CAPABILITY_CARDS"
+  // The guided first run over the real sidebar, finished or skipped
+  | "FIRST_RUN_TOUR"
+  // One-time contextual tips: a second chat, a cost, an expert proposal
+  | "CHATS_TIP"
+  | "COST_TIP"
+  | "EXPERT_TIP"
   // First-visit intro card for a tab, dismissed however the user chose
   | "AGENTS_TAB_INTRO"
   | "MARKETPLACE_TAB_INTRO"
-  | "BUILD_TAB_INTRO";
+  | "BUILD_TAB_INTRO"
+  // Agents-to-workflows migration notice, dismissed or followed to Otto
+  | "WORKFLOWS_MOVED";
 
 export interface UserOnboarding {
   // Plain string[] so legacy step names from existing rows pass through.
@@ -1033,7 +1052,7 @@ function _handleSingleTypeSchema(subSchema: BlockIOSubSchema): DataType {
   if (subSchema.type === "object") {
     if (
       ("additionalProperties" in subSchema && subSchema.additionalProperties) ||
-      !("properties" in subSchema)
+      !("properties" in subSchema && subSchema.properties)
     ) {
       return DataType.KEY_VALUE; // if additionalProperties / no properties => key-value
     }
@@ -1050,6 +1069,20 @@ function _handleSingleTypeSchema(subSchema: BlockIOSubSchema): DataType {
 }
 
 export function determineDataType(schema: BlockIOSubSchema): DataType {
+  return resolveDataType(schema).type;
+}
+
+/**
+ * The data type a value's schema calls for, and the schema that holds what its
+ * control needs: the non-null member of an optional field's `anyOf`, or the
+ * schema an `allOf` wraps. A select's options and a multi-select's keys live
+ * there, not on the wrapper, so read them from here (BUILDER-93V). A table is
+ * the exception: its columns are on the field itself.
+ */
+export function resolveDataType(schema: BlockIOSubSchema): {
+  type: DataType;
+  schema: BlockIOSubSchema;
+} {
   if ("allOf" in schema) {
     // If this happens, that is because Pydantic wraps $refs in an allOf if the
     // $ref has sibling schema properties (which isn't technically allowed),
@@ -1063,19 +1096,19 @@ export function determineDataType(schema: BlockIOSubSchema): DataType {
 
   // Credentials override
   if ("credentials_provider" in schema) {
-    return DataType.CREDENTIALS;
+    return { type: DataType.CREDENTIALS, schema };
   }
 
   if (
     "google_drive_picker_config" in schema ||
     ("format" in schema && schema.format === "google-drive-picker")
   ) {
-    return DataType.GOOGLE_DRIVE_PICKER;
+    return { type: DataType.GOOGLE_DRIVE_PICKER, schema };
   }
 
   // enum == SELECT
   if ("enum" in schema) {
-    return DataType.SELECT;
+    return { type: DataType.SELECT, schema };
   }
 
   // Handle anyOf => optional types (string|null, number|null, etc.)
@@ -1090,56 +1123,45 @@ export function determineDataType(schema: BlockIOSubSchema): DataType {
       const strSchema = schema.anyOf.find(
         (s) => s.type === "string",
       ) as BlockIOStringSubSchema;
-      return _handleStringSchema(strSchema);
+      return { type: _handleStringSchema(strSchema), schema: strSchema };
     }
 
-    // (number|integer) & null
-    if (
-      (types.includes("number") || types.includes("integer")) &&
-      types.includes("null")
-    ) {
-      // Just reuse our single-type logic for whichever is not null
-      const numSchema = schema.anyOf.find(
-        (s) => s.type === "number" || s.type === "integer",
-      );
-      if (numSchema) {
-        return _handleSingleTypeSchema(numSchema);
-      }
-      return DataType.NUMBER; // fallback
+    // (number|integer) & null: reuse the single-type logic for the number
+    const numSchema = schema.anyOf.find(
+      (s) => s.type === "number" || s.type === "integer",
+    );
+    if (numSchema && types.includes("null")) {
+      return { type: _handleSingleTypeSchema(numSchema), schema: numSchema };
     }
 
     // (array | null)
-    if (types.includes("array") && types.includes("null")) {
-      // Check for table format on the parent schema (where anyOf is)
+    const arrSchema = schema.anyOf.find((s) => s.type === "array");
+    if (arrSchema && types.includes("null")) {
+      // AgentTableInputBlock writes the table format and its columns (`items`)
+      // on the field itself, beside an anyOf member that has neither.
       if ("format" in schema && schema.format === "table") {
-        return DataType.TABLE;
+        return { type: DataType.TABLE, schema };
       }
-
-      const arrSchema = schema.anyOf.find((s) => s.type === "array");
-      if (arrSchema) return _handleSingleTypeSchema(arrSchema);
-      return DataType.ARRAY;
+      return { type: _handleSingleTypeSchema(arrSchema), schema: arrSchema };
     }
 
     // (object | null)
-    if (types.includes("object") && types.includes("null")) {
-      const objSchema = schema.anyOf.find(
-        (s) => s.type === "object",
-      ) as BlockIOObjectSubSchema;
-      if (objSchema) return _handleSingleTypeSchema(objSchema);
-      return DataType.OBJECT;
+    const objSchema = schema.anyOf.find((s) => s.type === "object");
+    if (objSchema && types.includes("null")) {
+      return { type: _handleSingleTypeSchema(objSchema), schema: objSchema };
     }
   }
 
   // oneOf + discriminator => user picks which variant => SELECT
   if ("oneOf" in schema && "discriminator" in schema && schema.discriminator) {
-    return DataType.SELECT;
+    return { type: DataType.SELECT, schema };
   }
 
   // Direct type
   if ("type" in schema) {
-    return _handleSingleTypeSchema(schema);
+    return { type: _handleSingleTypeSchema(schema), schema };
   }
 
   // Fallback
-  return DataType.SHORT_TEXT;
+  return { type: DataType.SHORT_TEXT, schema };
 }

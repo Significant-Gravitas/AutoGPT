@@ -3,15 +3,19 @@
 import asyncio
 import logging
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 import sentry_sdk
+from prisma import Prisma
 from prisma.errors import UniqueViolationError
 from prisma.models import ChatMessage as PrismaChatMessage
 from prisma.models import ChatSession as PrismaChatSession
 from prisma.types import (
     ChatMessageCreateInput,
+    ChatMessageCreateWithoutRelationsInput,
+    ChatMessageUpdateInput,
     ChatMessageWhereInput,
     ChatSessionCreateInput,
     ChatSessionUpdateInput,
@@ -22,17 +26,38 @@ from pydantic import BaseModel
 
 from backend.data import db
 from backend.data.expert_attribution import resolve_attributable_expert
-from backend.util.exceptions import ExpertNotFoundError
-from backend.util.json import SafeJson, sanitize_string
+from backend.data.keyed_writes import answering_a_resend, created_once
+from backend.data.personal_scope import canonical_personal_scope
+from backend.data.tenancy import live_resource_access_barrier, tenancy_for_new_row
+from backend.util.exceptions import (
+    ExpertNotFoundError,
+    NotAuthorizedError,
+    NotFoundError,
+)
+from backend.util.json import SafeJson, dumps, sanitize_string
+from backend.util.sql import escape_like
 
+from .duplicate_message_id import is_duplicate_chat_message_id_error
+from .limit_report import cut_to_limit
 from .model import (
+    CHAT_STATUS_IDLE,
+    CHAT_STATUS_QUEUED,
+    CHAT_STATUS_RUNNING,
+    INTERVIEW_STAGES,
+    ONBOARDING_INTERVIEW_KIND,
+    PENDING_QUESTION_MAX_LENGTH,
     ChatMessage,
+    ChatSessionGroup,
     ChatSessionInfo,
     ChatSessionMetadata,
+    ChatSessionSaveFields,
     _get_session_lock,
     cache_chat_session,
 )
 from .model import get_chat_session as get_chat_session_cached
+from .model import invalidate_session_cache
+from .pending_messages import empty_for_new_chat
+from .transports import resolve_default_chat_route
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +90,67 @@ MAX_LOADED_CHAT_MESSAGES = 1000
 # successful_agent_runs, usage, metadata) plus ``messages``.  Going through the
 # paginated path means tool-pair boundary expansion and the visibility
 # guarantee already apply, and the cap-hit signal lives in ``has_more``.
+
+
+async def get_chat_session_expert_ids(
+    user_id: str, session_ids: list[str]
+) -> dict[str, str | None]:
+    """Map each of *user_id*'s sessions in *session_ids* to the expert it is
+    scoped to (``None`` for a personal Otto session). Sessions that do
+    not belong to the user are left out."""
+    if not session_ids:
+        return {}
+    rows = await PrismaChatSession.prisma().find_many(
+        where={"id": {"in": session_ids}, "userId": user_id}
+    )
+    return {row.id: row.expertId for row in rows}
+
+
+class ChatSessionSource(BaseModel):
+    """Where a chat session came from: its expert (if any), whether the chat
+    page would open it, and then its title."""
+
+    expert_id: str | None = None
+    opens: bool = False
+    title: str | None = None
+
+
+async def get_chat_session_sources(
+    user_id: str,
+    session_ids: list[str],
+    *,
+    organization_id: str,
+    team_id: str | None,
+    with_team_ids: list[str] | None = None,
+) -> dict[str, ChatSessionSource]:
+    """Map each session in *session_ids* that *user_id* can see in
+    *organization_id* and *team_id* to its expert, and say whether the chat
+    page would open it there, with its title only if so. *with_team_ids* adds
+    the user's chats in those teams, for files listed across them.
+
+    Visibility is the chat page's own (``_own_org_scope``), so a session left
+    out is one that page would not open: deleted, someone else's, or one of
+    the user's chats in another organization or team. An archived chat (an
+    expert reset archives that expert's chats) keeps its expert but does not
+    open: the chat page refuses it."""
+    if not session_ids:
+        return {}
+    where: ChatSessionWhereInput = {"id": {"in": session_ids}, "userId": user_id}
+    if with_team_ids and team_id is None:
+        where["organizationId"] = organization_id
+        where["OR"] = [{"teamId": None}, {"teamId": {"in": with_team_ids}}]
+    elif org_scope := _own_org_scope(organization_id, team_id):
+        where["AND"] = org_scope
+    rows = await PrismaChatSession.prisma().find_many(where=where)
+    opening = {row.id for row in rows if row.archivedAt is None}
+    return {
+        row.id: ChatSessionSource(
+            expert_id=row.expertId,
+            opens=row.id in opening,
+            title=row.title if row.id in opening else None,
+        )
+        for row in rows
+    }
 
 
 async def get_chat_session_metadata(session_id: str) -> ChatSessionInfo | None:
@@ -101,33 +187,26 @@ async def chat_message_has_assistant_reply(
     return assistant_reply is not None
 
 
-def _own_org_scope(organization_id: str | None) -> list[ChatSessionWhereInput]:
-    """AND-clause scoping a user's own sessions to the active org.
+async def get_chat_messages_by_ids(
+    session_id: str, message_ids: list[str]
+) -> list[ChatMessage]:
+    if not message_ids:
+        return []
+    rows = await PrismaChatMessage.prisma().find_many(
+        where={"sessionId": session_id, "id": {"in": message_ids}},
+        order={"sequence": "asc"},
+    )
+    return [ChatMessage.from_db(row) for row in rows]
 
-    Includes untagged pre-backfill rows (``organizationId`` null) so sessions
-    created before the org migration stay visible and loadable in the user's
-    personal-org context. Mirrors library visibility
-    (``api/features/library/db.py``); exact ``organizationId`` equality would
-    silently hide them. Always paired with a ``userId`` filter, so it only
-    ever widens to the caller's own rows.
 
-    Expert-scoped sessions (``expertId`` set) are exempt from org scoping:
-    they are pinned to the owner's personal organization by design (see
-    ``copilot/model.py::create_chat_session``), so filtering them by the
-    caller's *active* org would make them invisible and undeletable whenever
-    a shared org is active — while streaming into them still works.
-    """
+def _own_org_scope(
+    organization_id: str | None,
+    team_id: str | None = None,
+) -> list[ChatSessionWhereInput]:
+    """AND-clause scoping a user's own sessions to the active context."""
     if organization_id is None:
         return []
-    return [
-        {
-            "OR": [
-                {"organizationId": organization_id},
-                {"organizationId": None},
-                {"expertId": {"not": None}},
-            ]
-        }
-    ]
+    return [{"organizationId": organization_id}, {"teamId": team_id}]
 
 
 async def get_chat_messages_paginated(
@@ -136,8 +215,10 @@ async def get_chat_messages_paginated(
     before_sequence: int | None = None,
     user_id: str | None = None,
     organization_id: str | None = None,
+    team_id: str | None = None,
     *,
     after_sequence: int | None = None,
+    message_sequences: list[int] | None = None,
 ) -> PaginatedMessages | None:
     """Get a window of messages for a session in ascending sequence order.
 
@@ -160,11 +241,14 @@ async def get_chat_messages_paginated(
     ``has_more`` is ``True`` iff the underlying query found more rows than
     ``limit`` (i.e. the cap engaged); irrelevant for range fetches but
     harmlessly populated.
+
+    ``message_sequences`` selects exact message numbers within any bounds;
+    tool-pair and visibility expansion are disabled for this selection.
     """
     session_where: ChatSessionWhereInput = {"id": session_id}
     if user_id is not None:
         session_where["userId"] = user_id
-    if org_scope := _own_org_scope(organization_id):
+    if org_scope := _own_org_scope(organization_id, team_id):
         session_where["AND"] = org_scope
 
     msg_filter: dict = {}
@@ -172,6 +256,8 @@ async def get_chat_messages_paginated(
         msg_filter["lt"] = before_sequence
     if after_sequence is not None:
         msg_filter["gte"] = after_sequence
+    if message_sequences is not None:
+        msg_filter["in"] = message_sequences
 
     msg_include: FindManyChatMessageArgsFromChatSession = {
         "order_by": {"sequence": "desc"},
@@ -197,7 +283,7 @@ async def get_chat_messages_paginated(
     # Range fetches (after_sequence set) ask for an exact window — never expand
     # outside it. Cursor / tail loads get the boundary + visibility fixes so
     # the UI render and LLM-context build are well-formed.
-    is_range_fetch = after_sequence is not None
+    is_range_fetch = after_sequence is not None or message_sequences is not None
     if not is_range_fetch:
         if results and results[0].role == "tool":
             results, has_more = await _expand_tool_boundary(
@@ -317,11 +403,82 @@ async def create_chat_session(
     team_id: str | None = None,
     metadata: ChatSessionMetadata | None = None,
     expert_id: str | None = None,
+    title: str | None = None,
 ) -> ChatSessionInfo:
-    """Create a chat session, atomically validating expert attribution."""
-    requested_expert_id = expert_id
-    if requested_expert_id:
-        async with db.transaction() as tx:
+    """Create a chat session, atomically validating expert attribution.
+
+    *session_id*, minted by the caller once per chat, is the row's id: a
+    resend of this call, made when its answer was lost, finds the chat its
+    first send made and answers with it (`created_once`), where it would
+    otherwise be refused on the id. Only the chat this call makes is its own:
+    in the scope it names, as the database stores it (a personal organization
+    named without a team is its default team), for its expert, and with the
+    metadata and title it writes. A chat under the id that differs in any of
+    them was made by another create, which this one is refused against on the
+    id (`UniqueViolationError`), as before. Without an org the chat is the
+    user's personal org's, in its default team (`tenancy_for_new_row`)."""
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
+
+    async def made() -> ChatSessionInfo | None:
+        # By id first: a first send, nearly every create, finds nothing and
+        # reads no scope. Only a chat found under the id is compared.
+        chat = await PrismaChatSession.prisma().find_first(
+            where={"id": session_id, "userId": user_id}
+        )
+        if chat is None:
+            return None
+        stored_org, stored_team = await canonical_personal_scope(
+            organization_id or None, team_id or None
+        )
+        if (chat.organizationId, chat.teamId, chat.expertId) != (
+            stored_org,
+            stored_team,
+            expert_id or None,
+        ) or (title and chat.title != title):
+            return None
+        found = ChatSessionInfo.from_db(chat)
+        asked = ChatSessionMetadata.model_validate(_stored_metadata(metadata).data)
+        return found if found.metadata == asked else None
+
+    async def make() -> ChatSessionInfo:
+        async with live_resource_access_barrier(
+            user_id, organization_id, team_id, "execute"
+        ) as allowed:
+            if not allowed:
+                raise NotAuthorizedError("Chat execution access was revoked")
+            return await _create_chat_session_locked(
+                session_id,
+                user_id,
+                organization_id=organization_id,
+                team_id=team_id,
+                metadata=metadata,
+                expert_id=expert_id,
+                title=title,
+            )
+
+    # The lookup comes before the access barrier on purpose, on a first
+    # send as on a resend: a chat already under the id with everything this
+    # create writes is its answer, as the routes that open an existing chat
+    # answer it. It writes nothing, and what is done in the chat afterwards
+    # is checked where it is done.
+    return await created_once(session_id, made, make)
+
+
+async def _create_chat_session_locked(
+    session_id: str,
+    user_id: str,
+    *,
+    organization_id: str,
+    team_id: str | None = None,
+    metadata: ChatSessionMetadata | None = None,
+    expert_id: str | None = None,
+    title: str | None = None,
+) -> ChatSessionInfo:
+    async with db.transaction() as tx:
+        if expert_id:
+            requested_expert_id = expert_id
             expert_id = await resolve_attributable_expert(
                 tx,
                 user_id,
@@ -332,31 +489,23 @@ async def create_chat_session(
                 # Fail closed: the expert vanished (archived/deleted/shared)
                 # between the caller's tenancy pre-check and this locked
                 # re-check. Creating an unattributed session would silently
-                # land the chat in AutoPilot memory scope — the opposite of
+                # land the chat in Otto memory scope — the opposite of
                 # what the caller asked for.
                 raise ExpertNotFoundError(requested_expert_id)
-            prisma_session = await PrismaChatSession.prisma(tx).create(
-                data=_chat_session_create_input(
-                    session_id=session_id,
-                    user_id=user_id,
-                    organization_id=organization_id,
-                    team_id=team_id,
-                    metadata=metadata,
-                    expert_id=expert_id,
-                )
+        prisma_session = await PrismaChatSession.prisma(tx).create(
+            data=_chat_session_create_input(
+                session_id=session_id,
+                user_id=user_id,
+                organization_id=organization_id,
+                team_id=team_id,
+                metadata=metadata,
+                expert_id=expert_id or None,
+                title=title,
             )
-        return ChatSessionInfo.from_db(prisma_session)
-
-    prisma_session = await PrismaChatSession.prisma().create(
-        data=_chat_session_create_input(
-            session_id=session_id,
-            user_id=user_id,
-            organization_id=organization_id,
-            team_id=team_id,
-            metadata=metadata,
-            expert_id=None,
         )
-    )
+        # After the insert, which fails while another chat has the id, and before
+        # the commit, from when on the new chat can be opened.
+        await empty_for_new_chat(session_id)
     return ChatSessionInfo.from_db(prisma_session)
 
 
@@ -364,10 +513,11 @@ def _chat_session_create_input(
     *,
     session_id: str,
     user_id: str,
-    organization_id: str | None,
+    organization_id: str,
     team_id: str | None,
     metadata: ChatSessionMetadata | None,
     expert_id: str | None,
+    title: str | None = None,
 ) -> ChatSessionCreateInput:
     data = ChatSessionCreateInput(
         id=session_id,
@@ -375,13 +525,35 @@ def _chat_session_create_input(
         credentials=SafeJson({}),
         successfulAgentRuns=SafeJson({}),
         successfulAgentSchedules=SafeJson({}),
-        # Tenancy dual-write fields
-        **({"organizationId": organization_id} if organization_id else {}),
+        organizationId=organization_id,
         **({"teamId": team_id} if team_id else {}),
         **({"expertId": expert_id} if expert_id else {}),
-        metadata=SafeJson((metadata or ChatSessionMetadata()).model_dump()),
+        **({"title": title} if title else {}),
+        metadata=_stored_metadata(metadata),
     )
     return data
+
+
+def _stored_metadata(metadata: ChatSessionMetadata | None) -> SafeJson:
+    """The metadata column as a create writes it."""
+    return SafeJson(_persisted_metadata(metadata).model_dump())
+
+
+def _persisted_metadata(metadata: ChatSessionMetadata | None) -> ChatSessionMetadata:
+    """Stamp a concrete origin on every row written here.
+
+    ``origin=None`` means "persisted before the field existed", and readers
+    treat it as legacy — so a row created now must never claim it, or a real
+    pre-deploy session stops being distinguishable from a fresh one. An unset
+    origin resolves to ``automation``: the only caller that reaches here
+    without metadata is the expert kickoff thread, which a run opens. A thread
+    the user is meant to type into must pass ``origin="interactive"`` itself
+    rather than inherit this default — see ``append_plain_session_message``.
+    """
+    resolved = metadata or ChatSessionMetadata()
+    if resolved.origin is None:
+        return resolved.model_copy(update={"origin": "automation"})
+    return resolved
 
 
 async def update_chat_session(
@@ -403,17 +575,15 @@ async def update_chat_session(
     of the session.
     """
     data: ChatSessionUpdateInput = {"updatedAt": datetime.now(UTC)}
-
-    if credentials is not None:
-        data["credentials"] = SafeJson(credentials)
-    if successful_agent_runs is not None:
-        data["successfulAgentRuns"] = SafeJson(successful_agent_runs)
-    if successful_agent_schedules is not None:
-        data["successfulAgentSchedules"] = SafeJson(successful_agent_schedules)
-    if total_prompt_tokens is not None:
-        data["totalPromptTokens"] = total_prompt_tokens
-    if total_completion_tokens is not None:
-        data["totalCompletionTokens"] = total_completion_tokens
+    data.update(
+        _save_fields_input(
+            credentials=credentials,
+            successful_agent_runs=successful_agent_runs,
+            successful_agent_schedules=successful_agent_schedules,
+            total_prompt_tokens=total_prompt_tokens,
+            total_completion_tokens=total_completion_tokens,
+        )
+    )
     if title is not None:
         data["title"] = title
     if update_tenancy:
@@ -428,6 +598,29 @@ async def update_chat_session(
         data=data,
     )
     return ChatSessionInfo.from_db(session) if session else None
+
+
+def _save_fields_input(
+    *,
+    credentials: dict[str, Any] | None = None,
+    successful_agent_runs: dict[str, Any] | None = None,
+    successful_agent_schedules: dict[str, Any] | None = None,
+    total_prompt_tokens: int | None = None,
+    total_completion_tokens: int | None = None,
+) -> ChatSessionUpdateInput:
+    """The columns of the fields a save rewrites; ``None`` leaves one as is."""
+    data: ChatSessionUpdateInput = {}
+    if credentials is not None:
+        data["credentials"] = SafeJson(credentials)
+    if successful_agent_runs is not None:
+        data["successfulAgentRuns"] = SafeJson(successful_agent_runs)
+    if successful_agent_schedules is not None:
+        data["successfulAgentSchedules"] = SafeJson(successful_agent_schedules)
+    if total_prompt_tokens is not None:
+        data["totalPromptTokens"] = total_prompt_tokens
+    if total_completion_tokens is not None:
+        data["totalCompletionTokens"] = total_completion_tokens
+    return data
 
 
 async def update_chat_session_title(
@@ -447,7 +640,12 @@ async def update_chat_session_title(
             guard so auto-generated titles never overwrite a user-set title.
 
     Returns True if a row was updated, False otherwise (session not found,
-    wrong user, or — when only_if_empty — title was already set).
+    wrong user, or — when only_if_empty — title was already set). With
+    only_if_empty, a title already set to this one is True too: a resend of
+    this call, made by its client when the answer was lost, finds the title
+    its first send set. That holds for any send, not only a resend
+    (`answering_a_resend`): the chat has the title this call asked for, so
+    its caller caching it caches what is stored.
     """
     where: ChatSessionWhereInput = {"id": session_id, "userId": user_id}
     if only_if_empty:
@@ -456,7 +654,12 @@ async def update_chat_session_title(
         where=where,
         data={"title": title, "updatedAt": datetime.now(UTC)},
     )
-    return result > 0
+    if result > 0 or not only_if_empty:
+        return result > 0
+    titled = await PrismaChatSession.prisma().find_first(
+        where={"id": session_id, "userId": user_id}
+    )
+    return titled is not None and titled.title == title
 
 
 async def update_chat_session_pinned(
@@ -482,6 +685,126 @@ async def update_chat_session_pinned(
     return result > 0
 
 
+async def update_chat_session_llm_route(
+    session_id: str,
+    user_id: str,
+    llm_auth_provider: str,
+    llm_credential_id: str | None,
+) -> bool:
+    """Point an existing session at a different connection, from now on.
+
+    Atomically merges only the two route keys into stored metadata: everything
+    else in there -- including a pending question written concurrently --
+    belongs to other features and must survive a connection change.
+
+    Always filters by (session_id, user_id) so callers cannot re-route another
+    user's chat even knowing the id. Past turns keep the stamps they were
+    written with; this only decides where the next one runs.
+
+    Returns True if a row was updated, False otherwise (not found, wrong user).
+    """
+    result = await db.execute_raw_with_schema(
+        'UPDATE {schema_prefix}"ChatSession" SET "metadata" = '
+        "COALESCE(\"metadata\", '{{}}'::jsonb) || "
+        "jsonb_build_object("
+        "'llm_auth_provider', $3::text, "
+        "'llm_credential_id', $4::text"
+        '), "updatedAt" = NOW() '
+        'WHERE "id" = $1 AND "userId" = $2',
+        session_id,
+        user_id,
+        llm_auth_provider,
+        llm_credential_id,
+    )
+    return result > 0
+
+
+async def update_chat_session_autopilot_mode(
+    session_id: str, user_id: str, mode: str
+) -> bool:
+    """Merge only the mode key into stored metadata, scoped to the owner."""
+    result = await db.execute_raw_with_schema(
+        'UPDATE {schema_prefix}"ChatSession" SET "metadata" = '
+        "COALESCE(\"metadata\", '{{}}'::jsonb) || "
+        "jsonb_build_object('autopilot_mode', $3::text), "
+        '"updatedAt" = NOW() '
+        'WHERE "id" = $1 AND "userId" = $2',
+        session_id,
+        user_id,
+        mode,
+    )
+    return result > 0
+
+
+# The stored stage's place in ``INTERVIEW_STAGES``: 0 for none yet, and past
+# the end for a value this code does not know, which it then never moves. Built
+# from our own constants, never from input.
+_INTERVIEW_STAGE_RANK_SQL = (
+    "(CASE WHEN \"metadata\"->>'onboarding_interview_stage' IS NULL THEN 0 "
+    + " ".join(
+        f"WHEN \"metadata\"->>'onboarding_interview_stage' = '{stage}' THEN {rank}"
+        for rank, stage in enumerate(INTERVIEW_STAGES, start=1)
+    )
+    + f" ELSE {len(INTERVIEW_STAGES) + 1} END)"
+)
+
+
+async def update_chat_session_interview_stage(
+    session_id: str, user_id: str, stage: str, first_task: str | None = None
+) -> bool:
+    """Move an onboarding interview's stage forward to *stage*, never back.
+
+    One statement, scoped to the owner and to sessions of the interview kind,
+    so it is atomic: True only for the call that moved the stage. Merges only
+    the stage key into stored metadata, and *first_task*'s key with it when
+    one is given, so a task is stored only by the move that made it.
+    """
+    if stage not in INTERVIEW_STAGES:
+        raise ValueError(f"Unknown onboarding interview stage: {stage}")
+    result = await db.execute_raw_with_schema(
+        'UPDATE {schema_prefix}"ChatSession" SET "metadata" = '
+        "COALESCE(\"metadata\", '{{}}'::jsonb) || jsonb_strip_nulls("
+        "jsonb_build_object('onboarding_interview_stage', $3::text, "
+        "'onboarding_interview_first_task', $6::text)), "
+        '"updatedAt" = NOW() '
+        'WHERE "id" = $1 AND "userId" = $2 '
+        "AND \"metadata\"->>'kind' = $4 AND " + _INTERVIEW_STAGE_RANK_SQL + " < $5",
+        session_id,
+        user_id,
+        stage,
+        ONBOARDING_INTERVIEW_KIND,
+        INTERVIEW_STAGES.index(stage) + 1,
+        first_task,
+    )
+    return result > 0
+
+
+async def update_chat_session_interview_ending(
+    session_id: str, user_id: str, ending: str
+) -> bool:
+    """Stamp an onboarding interview's ending arm onto it, once.
+
+    One statement, scoped to the owner and to sessions of the interview kind,
+    that writes only while no arm is stamped: the arm a session carries is
+    the first one read for it. Merges only the arm's key into stored
+    metadata. True only for the call that stamped it.
+    """
+    result = await db.execute_raw_with_schema(
+        'UPDATE {schema_prefix}"ChatSession" SET "metadata" = '
+        "COALESCE(\"metadata\", '{{}}'::jsonb) || "
+        "jsonb_build_object('onboarding_interview_ending', $3::text), "
+        '"updatedAt" = NOW() '
+        'WHERE "id" = $1 AND "userId" = $2 '
+        "AND \"metadata\"->>'kind' = $4 "
+        "AND \"metadata\"->>'onboarding_interview_ending' IS NULL",
+        session_id,
+        user_id,
+        ending,
+        ONBOARDING_INTERVIEW_KIND,
+    )
+    return result > 0
+
+
 async def add_chat_message(
     session_id: str,
     role: str,
@@ -495,6 +818,7 @@ async def add_chat_message(
     *,
     message_id: str | None = None,
     metadata: dict[str, Any] | None = None,
+    author_user_id: str | None = None,
 ) -> ChatMessage:
     """Add a message to a chat session.
 
@@ -503,6 +827,21 @@ async def add_chat_message(
     Prisma generates one.  ``metadata`` is a generic per-row JSONB bag
     used by the queue path to stash dispatcher payload on the user
     row that triggered a queued turn.
+
+    A ``message_id`` already saved raises ``UniqueViolationError``, which the
+    queue reads as a second submit of the same message, except on a resend of
+    this call (`answering_a_resend`): its client sent it again when the
+    answer was lost, and the row there at that id, session and sequence is
+    the one the first send saved, which is the answer.
+
+    A second submit whose first attempt could not connect arrives as a
+    resend too. At the place in the chat where the first submit saved the
+    message, it is answered with that row instead of being refused, and its
+    caller goes on as if it had saved it; the message is still saved once.
+    The queue saves two submits of one chat at different places while it
+    holds the chat's lock (``turn_queue.enqueue_turn``), so it drops the
+    second then. A browser's two clicks never meet this: the chat route
+    saves with its own database client, where every call is a first send.
     """
     # Build ChatMessageCreateInput with only non-None values
     # (Prisma TypedDict rejects optional fields set to None)
@@ -533,37 +872,40 @@ async def add_chat_message(
         data["functionCall"] = SafeJson(function_call)
     if metadata is not None:
         data["metadata"] = SafeJson(metadata)
+    if author_user_id is not None:
+        data["Author"] = {"connect": {"id": author_user_id}}
 
     # Run message create and session timestamp update in parallel for lower latency
-    _, message = await asyncio.gather(
-        PrismaChatSession.prisma().update(
-            where={"id": session_id},
-            data={"updatedAt": datetime.now(UTC)},
-        ),
-        PrismaChatMessage.prisma().create(data=data),
-    )
+    try:
+        _, message = await asyncio.gather(
+            PrismaChatSession.prisma().update(
+                where={"id": session_id},
+                data={"updatedAt": datetime.now(UTC)},
+            ),
+            PrismaChatMessage.prisma().create(data=data),
+        )
+    except UniqueViolationError:
+        if message_id is None or not answering_a_resend():
+            raise
+        saved = await PrismaChatMessage.prisma().find_first(
+            where={
+                "id": message_id,
+                "sessionId": session_id,
+                "sequence": sequence,
+                "role": role,
+            }
+        )
+        if saved is None:
+            raise
+        return ChatMessage.from_db(saved)
     return ChatMessage.from_db(message)
-
-
-_CHAT_MESSAGE_PKEY_CONSTRAINT = "ChatMessage_pkey"
-
-
-def is_duplicate_chat_message_id_error(exc: BaseException) -> bool:
-    """True iff *exc* is a ``UniqueViolationError`` on the ``ChatMessage``
-    primary key — i.e. the caller supplied a duplicate ``id``.
-
-    Used by ``append_and_save_message`` to distinguish the dedup signal
-    from the unrelated ``(sessionId, sequence)`` collision that the
-    streaming-callback race retries silently."""
-    return isinstance(
-        exc, UniqueViolationError
-    ) and _CHAT_MESSAGE_PKEY_CONSTRAINT in str(exc)
 
 
 async def add_chat_messages_batch(
     session_id: str,
     messages: list[dict[str, Any]],
     start_sequence: int,
+    session_fields: ChatSessionSaveFields | None = None,
 ) -> int:
     """Add multiple messages to a chat session in a batch.
 
@@ -572,6 +914,17 @@ async def add_chat_messages_batch(
     streaming loop and long-running callback race), queries the latest
     sequence and retries with the correct offset. This avoids unnecessary
     upserts and DB queries in the common case (no collision).
+
+    ``session_fields`` are written by the session update inside the rows'
+    transaction, so they land with the rows or not at all (and not without
+    rows: the call returns early when there are none).
+
+    A resend of this call (`answering_a_resend`), made by its client when the
+    answer was lost, finds the rows its first send saved: every message
+    carries an id (`_save_session_to_db` mints one for each), so a collision
+    with all of them saved in this session, in this order, is that first
+    send's, and answers with the sequence they start at. On a first send, a
+    message id already saved raises, as a second submit of the same message.
 
     Returns:
         The actual ``start_sequence`` used for the (successful) insert.
@@ -636,28 +989,59 @@ async def add_chat_messages_batch(
                     if msg.get("routing_source") is not None:
                         data["routingSource"] = msg["routing_source"]
 
+                    if msg.get("llm_auth_provider") is not None:
+                        data["llmAuthProvider"] = msg["llm_auth_provider"]
+                    if msg.get("llm_credential_id") is not None:
+                        data["llmCredentialId"] = msg["llm_credential_id"]
+                    if msg.get("trace_id") is not None:
+                        data["traceId"] = msg["trace_id"]
+
+                    # Per-row bag. The single-message path already persisted
+                    # this; the batch path silently dropped it, so anything
+                    # written here by a turn never survived the insert.
+                    if msg.get("metadata") is not None:
+                        data["metadata"] = SafeJson(msg["metadata"])
+                    if msg.get("author_user_id") is not None:
+                        data["authorUserId"] = msg["author_user_id"]
+
                     messages_data.append(data)
 
-                # Run create_many and session update in parallel within transaction
-                # Both use the same timestamp for consistency
-                await asyncio.gather(
-                    PrismaChatMessage.prisma(tx).create_many(data=messages_data),
-                    PrismaChatSession.prisma(tx).update(
-                        where={"id": session_id},
-                        data={"updatedAt": now},
-                    ),
+                session_data: ChatSessionUpdateInput = {"updatedAt": now}
+                if session_fields is not None:
+                    session_data.update(
+                        _save_fields_input(**session_fields.model_dump())
+                    )
+
+                # In turn, never gathered: a failed insert aborts the
+                # transaction, and an update in flight would then raise in
+                # place of the insert's error. The session's row first, then
+                # the rows, with the same timestamp: in this order two saves
+                # of one chat at once queue at the session's row; run
+                # together, one could hold the row the other waits for while
+                # waiting for that one's rows, and the database would end one
+                # as a deadlock.
+                await PrismaChatSession.prisma(tx).update(
+                    where={"id": session_id},
+                    data=session_data,
                 )
+                await PrismaChatMessage.prisma(tx).create_many(data=messages_data)
 
             # Return the offset actually used so callers can back-fill
             # in-memory sequences (matters after a retry).
             return start_sequence
 
         except UniqueViolationError as e:
+            # A resend finds the rows its first send saved, whichever of the
+            # two constraints below its insert hit first.
+            if answering_a_resend():
+                saved_at = await _start_of_saved_batch(session_id, messages)
+                if saved_at is not None:
+                    return saved_at
             # Two distinct unique constraints on ``ChatMessage`` can fire here:
-            #   - ``ChatMessage_pkey`` (the row ``id``): caller supplied a
-            #     duplicate PK — this is the idempotency signal, propagate
-            #     so the route layer can short-circuit.
-            #   - ``ChatMessage_sessionId_sequence_key``: the streaming loop
+            #   - the row ``id``: caller supplied a duplicate PK — this is
+            #     the idempotency signal, propagate so the route layer can
+            #     short-circuit.
+            #   - ``(sessionId, sequence)``: the streaming loop
             #     and a long-running callback raced on ``sequence`` — retry
             #     with a freshly queried offset (existing behaviour).
             if is_duplicate_chat_message_id_error(e):
@@ -678,6 +1062,37 @@ async def add_chat_messages_batch(
 
     # Should never reach here due to raise in exception handler
     raise RuntimeError(f"Failed to insert messages after {max_retries} attempts")
+
+
+async def _start_of_saved_batch(
+    session_id: str, messages: list[dict[str, Any]]
+) -> int | None:
+    """The sequence *messages* start at, when each carries an id and all are
+    saved in the session under those ids, one after another in this order,
+    as one send of this batch saves them; otherwise None.
+
+    The ids alone tell the batch, not its sequence, roles or content: its
+    first send may have saved it at a later start than the call's
+    ``start_sequence``, after a sequence collision. That holds because the
+    ids are minted for each save
+    (`backend.copilot.model._save_session_to_db`), so rows under them were
+    saved by a send of this save. A caller that reused ids across saves
+    would have a later save answered as this one's resend."""
+    ids = [msg.get("id") for msg in messages]
+    if not ids or not all(isinstance(message_id, str) for message_id in ids):
+        return None
+    saved = {
+        row.id: row.sequence
+        for row in await PrismaChatMessage.prisma().find_many(
+            where={"sessionId": session_id, "id": {"in": ids}}
+        )
+    }
+    if len(saved) != len(ids):
+        return None
+    start = saved[ids[0]]
+    if any(saved[message_id] != start + i for i, message_id in enumerate(ids)):
+        return None
+    return start
 
 
 # WHERE fragment shared by the user-facing session list and its count so
@@ -708,22 +1123,43 @@ def exclude_dream_sessions_sql(column: str = "metadata") -> str:
 
 _EXCLUDE_DREAM_SESSIONS_SQL = exclude_dream_sessions_sql()
 
+# A reset expert's chats are archived: kept, but out of every list.
+EXCLUDE_ARCHIVED_SESSIONS_SQL = '"archivedAt" IS NULL'
+
+
+# The onboarding interview is the sign-up conversation, not a chat the person
+# returns to, so the list and its count, Home's waiting questions and search
+# leave it out the same NULL-safe way, and it stays fetchable by id. Built
+# from our own constant, never from input.
+def exclude_onboarding_interview_sql(column: str = "metadata") -> str:
+    return f"({column}->>'kind' IS DISTINCT FROM '{ONBOARDING_INTERVIEW_KIND}')"
+
+
+_EXCLUDE_ONBOARDING_INTERVIEW_SQL = exclude_onboarding_interview_sql()
+
 
 async def get_user_chat_sessions(
     user_id: str,
     limit: int = 50,
     offset: int = 0,
     organization_id: str | None = None,
+    team_id: str | None = None,
+    team_ids: list[str] | None = None,
     title_contains: str | None = None,
     expert_id: str | None = None,
     autopilot_only: bool = False,
+    experts_only: bool = False,
     pinned_first: bool = True,
+    pinned: bool | None = None,
+    experts_elsewhere: dict[str, str | None] | None = None,
 ) -> list[ChatSessionInfo]:
     """Get chat sessions for a user, ordered by most recent.
 
     Dream-pass sessions (``metadata.kind == "dream"``) are hidden from
     this LIST path — they are pipeline artifacts, not user chats, until
-    the UI grows a dedicated surface for them (P6). Fetch-by-id paths
+    the UI grows a dedicated surface for them (P6). So is the onboarding
+    interview (``ONBOARDING_INTERVIEW_KIND``), which belongs to sign-up.
+    Fetch-by-id paths
     (:func:`get_chat_session_metadata`, :func:`get_chat_messages_paginated`)
     intentionally still return them.
 
@@ -732,121 +1168,528 @@ async def get_user_chat_sessions(
     without waiting on async embedding.
 
     ``expert_id`` restricts the listing to sessions scoped to that expert.
-    ``autopilot_only`` restricts it to sessions whose ``expertId`` is NULL.
-    The explicit flag is necessary because ``expert_id=None`` retains the
-    existing meaning of "all expert scopes" for user-facing session lists.
+    ``autopilot_only`` restricts it to sessions whose ``expertId`` is NULL,
+    ``experts_only`` to those whose ``expertId`` is set. The explicit flags
+    are necessary because ``expert_id=None`` retains the existing meaning of
+    "all expert scopes" for user-facing session lists.
 
     ``pinned_first=False`` provides strict recency ordering for internal
     adoption flows; the user-facing sidebar keeps pinned sessions first.
+
+    ``pinned`` keeps only pinned (``True``) or only unpinned (``False``)
+    sessions; ``None`` keeps both.
+
+    ``experts_elsewhere``, expert id to team id or None, adds to those of
+    ``team_id`` the user's own private sessions with these experts, each in its
+    expert's team, or in no team with its expert.
     """
+    where, params = _visible_sessions_where(
+        user_id,
+        organization_id,
+        team_id=team_id,
+        team_ids=team_ids,
+        title_contains=title_contains,
+        expert_id=expert_id,
+        autopilot_only=autopilot_only,
+        experts_only=experts_only,
+        pinned=pinned,
+        experts_elsewhere=experts_elsewhere,
+    )
+    params.extend((limit, offset))
+    # "id" breaks ties: without a total order, LIMIT/OFFSET paging can skip or
+    # repeat a row when two sessions share an updatedAt.
+    ordering = (
+        f'{_PINNED_FOR_VIEWER_SQL} DESC, "updatedAt" DESC, "id" DESC'
+        if pinned_first
+        else '"updatedAt" DESC, "id" DESC'
+    )
+    query = (
+        'SELECT * FROM {schema_prefix}"ChatSession" WHERE '
+        + where
+        + f" ORDER BY {ordering} "
+        + f"LIMIT ${len(params) - 1} OFFSET ${len(params)}"
+    )
+    sessions = await db.query_raw_with_schema(query, *params, model=PrismaChatSession)
+    return [_as_seen_by(ChatSessionInfo.from_db(s), user_id) for s in sessions]
+
+
+async def get_builder_session_id(
+    user_id: str,
+    graph_id: str,
+    organization_id: str,
+    team_id: str | None,
+) -> str | None:
+    """The newest chat *user_id* started in the builder of *graph_id*, placed
+    in *organization_id* and *team_id* (None: the org's home), or None.
+
+    A team's or organization's library entry is shared, so it can't point at
+    each person's builder chat; their own chats are searched instead.
+    """
+    rows = await db.query_raw_with_schema(
+        'SELECT "id" FROM {schema_prefix}"ChatSession" '
+        'WHERE "userId" = $1 AND "metadata"->>\'builder_graph_id\' = $2 '
+        'AND "organizationId" = $3 AND "teamId" IS NOT DISTINCT FROM $4 '
+        f"AND {EXCLUDE_ARCHIVED_SESSIONS_SQL} "
+        'ORDER BY "createdAt" DESC, "id" DESC LIMIT 1',
+        user_id,
+        graph_id,
+        organization_id,
+        team_id,
+    )
+    return rows[0]["id"] if rows else None
+
+
+async def get_user_session_count(
+    user_id: str,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    team_ids: list[str] | None = None,
+    expert_id: str | None = None,
+    autopilot_only: bool = False,
+    pinned: bool | None = None,
+) -> int:
+    """Get the total number of chat sessions for a user.
+
+    Applies the same dream-session and onboarding-interview exclusions, org
+    scoping, and expert filter as :func:`get_user_chat_sessions` so
+    pagination totals always match the visible list.
+    """
+    where, params = _visible_sessions_where(
+        user_id,
+        organization_id,
+        team_id=team_id,
+        team_ids=team_ids,
+        expert_id=expert_id,
+        autopilot_only=autopilot_only,
+        pinned=pinned,
+    )
+    rows = await db.query_raw_with_schema(
+        'SELECT COUNT(*)::int AS "count" FROM {schema_prefix}"ChatSession" WHERE '
+        + where,
+        *params,
+    )
+    return rows[0]["count"] if rows else 0
+
+
+async def get_user_chat_session_groups(
+    user_id: str,
+    min_per_group: int,
+    fill_to: int,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    team_ids: list[str] | None = None,
+    pinned: bool | None = None,
+) -> list[ChatSessionGroup]:
+    """The user's sessions grouped by expert, Otto's own (``expert_id`` None)
+    included, the most recently active group first, each with its real total.
+
+    Every group gets its ``min_per_group`` newest sessions. The newest of the
+    rest then fill the read up to ``fill_to`` sessions in all, so the groups
+    in use show more. With many groups the minimums alone can pass
+    ``fill_to``.
+
+    Same visibility rules as :func:`get_user_chat_sessions`, so a group's
+    total matches what paging through it with ``expert_id`` (or
+    ``autopilot_only``) returns.
+    """
+    where, params = _visible_sessions_where(
+        user_id, organization_id, team_id=team_id, team_ids=team_ids, pinned=pinned
+    )
+    totals, rows = await asyncio.gather(
+        db.query_raw_with_schema(
+            'SELECT "expertId", COUNT(*)::int AS "total" '
+            'FROM {schema_prefix}"ChatSession" WHERE ' + where + ' GROUP BY "expertId"',
+            *params,
+        ),
+        # Ranks the user's sessions on narrow columns only, then reads the few
+        # kept by primary key. Measured on a 10,000-session account: ranking
+        # whole rows costs a third more, and joining the ids back (`IN` or
+        # `JOIN`) has Postgres scan the whole table, about five times more.
+        db.query_raw_with_schema(
+            "SELECT "
+            + _SESSION_INFO_COLUMNS
+            + ' FROM {schema_prefix}"ChatSession" WHERE "id" = ANY(ARRAY('
+            'SELECT "id" FROM (SELECT "id", '
+            'ROW_NUMBER() OVER (PARTITION BY "expertId" '
+            'ORDER BY "updatedAt" DESC, "id" DESC) AS "groupRank", '
+            'ROW_NUMBER() OVER (ORDER BY "updatedAt" DESC, "id" DESC) '
+            'AS "overallRank" FROM {schema_prefix}"ChatSession" WHERE '
+            + where
+            + f') AS "ranked" WHERE "groupRank" <= ${len(params) + 1}'
+            + f' OR "overallRank" <= ${len(params) + 2}))',
+            *params,
+            min_per_group,
+            fill_to,
+            model=PrismaChatSession,
+        ),
+    )
+    return _group_newest_sessions(
+        {row["expertId"]: row["total"] for row in totals},
+        [_as_seen_by(ChatSessionInfo.from_db(row), user_id) for row in rows],
+        min_per_group,
+        fill_to,
+    )
+
+
+def _visible_sessions_where(
+    user_id: str,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    team_ids: list[str] | None = None,
+    *,
+    title_contains: str | None = None,
+    expert_id: str | None = None,
+    autopilot_only: bool = False,
+    experts_only: bool = False,
+    pinned: bool | None = None,
+    experts_elsewhere: dict[str, str | None] | None = None,
+) -> tuple[str, list[Any]]:
+    """The WHERE clause, and its parameters, for the sessions a user sees in
+    lists. The session list, its count and the grouped read all build theirs
+    here, so their rows and totals can't drift apart."""
     if expert_id == "":
         raise ValueError("expert_id must be non-empty")
-    if expert_id is not None and autopilot_only:
-        raise ValueError("expert_id and autopilot_only are mutually exclusive")
+    if sum((expert_id is not None, autopilot_only, experts_only)) > 1:
+        raise ValueError(
+            "expert_id, autopilot_only and experts_only are mutually exclusive"
+        )
 
     params: list[Any] = [user_id]
-    conditions = ['"userId" = $1', _EXCLUDE_DREAM_SESSIONS_SQL]
+    conditions = [
+        _OWN_OR_JOINED_SQL,
+        _EXCLUDE_DREAM_SESSIONS_SQL,
+        _EXCLUDE_ONBOARDING_INTERVIEW_SQL,
+        EXCLUDE_ARCHIVED_SESSIONS_SQL,
+    ]
+    if team_id is not None and team_ids is not None:
+        raise ValueError("team_id and team_ids are mutually exclusive")
     if organization_id is not None:
         params.append(organization_id)
-        # Same carve-out as _own_org_scope: the owner's expert sessions are
-        # personal-org resources and stay visible under any active org.
-        conditions.append(
-            f'("organizationId" = ${len(params)} OR "organizationId" IS NULL'
-            ' OR "expertId" IS NOT NULL)'
-        )
+        conditions.append(f'"organizationId" = ${len(params)}')
+        if team_ids is not None:
+            if team_ids:
+                params.append(team_ids)
+                conditions.append(
+                    f'("teamId" IS NULL OR "teamId" = ANY(${len(params)}::text[]))'
+                )
+            else:
+                conditions.append('"teamId" IS NULL')
+        else:
+            if team_id is None:
+                in_team = '"teamId" IS NULL'
+            else:
+                params.append(team_id)
+                in_team = f'"teamId" = ${len(params)}'
+            if experts_elsewhere:
+                # A missing team as "": NULL is IN nothing.
+                teams = [team or "" for team in experts_elsewhere.values()]
+                params.extend((list(experts_elsewhere), teams))
+                in_team = (
+                    f'({in_team} OR ("userId" = $1 AND NOT "isMultiplayer" '
+                    'AND ("expertId", COALESCE("teamId", \'\')) IN (SELECT * FROM '
+                    f"unnest(${len(params) - 1}::text[], ${len(params)}::text[]))))"
+                )
+            conditions.append(in_team)
     if title_contains:
-        params.append(f"%{_escape_like(title_contains)}%")
+        params.append(f"%{escape_like(title_contains)}%")
         conditions.append(f'"title" ILIKE ${len(params)}')
     if expert_id is not None:
         params.append(expert_id)
         conditions.append(f'"expertId" = ${len(params)}')
     elif autopilot_only:
         conditions.append('"expertId" IS NULL')
-    params.extend((limit, offset))
-    ordering = (
-        '"isPinned" DESC, "updatedAt" DESC' if pinned_first else '"updatedAt" DESC'
-    )
-    query = (
-        'SELECT * FROM {schema_prefix}"ChatSession" WHERE '
-        + " AND ".join(conditions)
-        + f" ORDER BY {ordering} "
-        + f"LIMIT ${len(params) - 1} OFFSET ${len(params)}"
-    )
-    sessions = await db.query_raw_with_schema(query, *params, model=PrismaChatSession)
-    return [ChatSessionInfo.from_db(s) for s in sessions]
-
-
-async def get_user_session_count(
-    user_id: str,
-    organization_id: str | None = None,
-    expert_id: str | None = None,
-    autopilot_only: bool = False,
-) -> int:
-    """Get the total number of chat sessions for a user.
-
-    Applies the same dream-session exclusion, org scoping, and expert
-    filter as :func:`get_user_chat_sessions` so pagination totals always
-    match the visible list.
-    """
-    if expert_id == "":
-        raise ValueError("expert_id must be non-empty")
-    if expert_id is not None and autopilot_only:
-        raise ValueError("expert_id and autopilot_only are mutually exclusive")
-
-    params: list[Any] = [user_id]
-    conditions = ['"userId" = $1', _EXCLUDE_DREAM_SESSIONS_SQL]
-    if organization_id is not None:
-        params.append(organization_id)
-        # Keep in lockstep with get_user_chat_sessions so pagination totals
-        # always match the visible list (expert sessions included).
+    elif experts_only:
+        conditions.append('"expertId" IS NOT NULL')
+    if pinned is not None:
         conditions.append(
-            f'("organizationId" = ${len(params)} OR "organizationId" IS NULL'
-            ' OR "expertId" IS NOT NULL)'
+            _PINNED_FOR_VIEWER_SQL if pinned else f"NOT {_PINNED_FOR_VIEWER_SQL}"
         )
-    if expert_id is not None:
-        params.append(expert_id)
-        conditions.append(f'"expertId" = ${len(params)}')
-    elif autopilot_only:
-        conditions.append('"expertId" IS NULL')
-    rows = await db.query_raw_with_schema(
-        'SELECT COUNT(*)::int AS "count" FROM {schema_prefix}"ChatSession" WHERE '
-        + " AND ".join(conditions),
-        *params,
+    return " AND ".join(conditions), params
+
+
+# The chats a person lists ($1 is their id): the ones they created, and the
+# multiplayer chats they are in now. ARRAY(...) runs once, so both sides stay
+# index lookups (userId, then the primary key) instead of a per-row check.
+_OWN_OR_JOINED_SQL = (
+    '("userId" = $1 OR "id" = ANY(ARRAY('
+    'SELECT "sessionId" FROM {schema_prefix}"ChatSessionParticipant" '
+    'WHERE "userId" = $1 AND "leftAt" IS NULL)))'
+)
+# A pin is its creator's: in someone else's list the chat is not pinned.
+_PINNED_FOR_VIEWER_SQL = '("isPinned" AND "userId" = $1)'
+
+
+def _as_seen_by(session: ChatSessionInfo, user_id: str) -> ChatSessionInfo:
+    """*session* as *user_id* lists it: only its creator sees their pin."""
+    if session.user_id != user_id and session.is_pinned:
+        return session.model_copy(update={"is_pinned": False})
+    return session
+
+
+def _group_newest_sessions(
+    totals: dict[str | None, int],
+    sessions: list[ChatSessionInfo],
+    min_per_group: int,
+    fill_to: int,
+) -> list[ChatSessionGroup]:
+    """Builds one group per expert in ``totals``, newest session first, the
+    group with the newest session first. The totals and the rows are two
+    reads, so a group whose sessions were all deleted between them is
+    dropped, and a session whose group appeared in between waits for the
+    next read."""
+    newest_first = sorted(
+        sessions, key=lambda s: (s.updated_at, s.session_id), reverse=True
     )
-    return rows[0]["count"] if rows else 0
+    kept = _within_budget(newest_first, min_per_group, fill_to)
+    groups = [
+        ChatSessionGroup(
+            expert_id=expert_id,
+            total=total,
+            sessions=[
+                s
+                for s in newest_first
+                if s.expert_id == expert_id and s.session_id in kept
+            ],
+        )
+        for expert_id, total in totals.items()
+    ]
+    return sorted(
+        (group for group in groups if group.sessions),
+        key=lambda g: (g.sessions[0].updated_at, g.sessions[0].session_id),
+        reverse=True,
+    )
 
 
-async def user_has_any_session(user_id: str) -> bool:
-    """Whether the user has at least one visible chat session.
+def _within_budget(
+    newest_first: list[ChatSessionInfo], min_per_group: int, fill_to: int
+) -> set[str]:
+    """Ids of the sessions the grouped read keeps: each group's
+    ``min_per_group`` newest, then the newest of the rest until ``fill_to``
+    sessions are kept in all."""
+    per_group: dict[str | None, int] = {}
+    guaranteed: list[str] = []
+    rest: list[str] = []
+    for session in newest_first:
+        taken = per_group.get(session.expert_id, 0)
+        if taken < min_per_group:
+            per_group[session.expert_id] = taken + 1
+            guaranteed.append(session.session_id)
+        else:
+            rest.append(session.session_id)
+    return {*guaranteed, *rest[: max(0, fill_to - len(guaranteed))]}
+
+
+async def user_has_any_session(
+    user_id: str, *, exclude_kinds: Sequence[str] = ()
+) -> bool:
+    """Whether the user has at least one visible chat session, not counting
+    sessions of any kind in *exclude_kinds*.
 
     The presence-only counterpart to :func:`get_user_session_count`, for
     callers that only compare the total against zero: it stops at the
     first matching row instead of scanning every session the user owns.
+    Each kind is left out NULL-safely, like dreams, so a legacy session with
+    no ``kind`` always counts.
     """
+    kind_filters = "".join(
+        f" AND (metadata->>'kind' IS DISTINCT FROM ${position})"
+        for position in range(2, len(exclude_kinds) + 2)
+    )
     rows = await db.query_raw_with_schema(
         'SELECT 1 FROM {schema_prefix}"ChatSession" WHERE "userId" = $1 AND '
         + _EXCLUDE_DREAM_SESSIONS_SQL
+        + kind_filters
+        + " AND "
+        + EXCLUDE_ARCHIVED_SESSIONS_SQL
         + " LIMIT 1",
         user_id,
+        *exclude_kinds,
     )
     return bool(rows)
 
 
-def _escape_like(value: str) -> str:
-    """Escape LIKE wildcards so ``title_contains`` matches literally.
+# Bounds the Home "Needs You" question source. Questions are one-per-session
+# and resolve as soon as the user replies, so a long tail is stale by
+# definition — showing the newest few is the whole product surface.
+PENDING_QUESTION_LIMIT = 10
 
-    Parity with Prisma's ``contains`` filter, which escapes them too;
-    Postgres' default LIKE escape character is the backslash.
+
+async def set_session_pending_question(
+    session_id: str, user_id: str, text: str, asked_at: datetime
+) -> None:
+    """Record the question this session is waiting on the user to answer.
+
+    Writes the one key rather than the whole ``metadata`` blob: session
+    metadata is otherwise immutable after creation, and a concurrent turn
+    must not be able to clobber unrelated flags by round-tripping a stale
+    copy of it. Scoped to *user_id* so a caller can never mark another
+    user's session. *text* is cut to ``PENDING_QUESTION_MAX_LENGTH``.
     """
-    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    text = cut_to_limit(
+        text, PENDING_QUESTION_MAX_LENGTH, "pending_question_length", user_id
+    )
+    await db.execute_raw_with_schema(
+        'UPDATE {schema_prefix}"ChatSession" SET "metadata" = '
+        "COALESCE(\"metadata\", '{{}}'::jsonb) || "
+        "jsonb_build_object('pending_question', $3::jsonb) "
+        'WHERE "id" = $1 AND "userId" = $2',
+        session_id,
+        user_id,
+        dumps({"text": text, "asked_at": asked_at.isoformat()}),
+    )
+
+
+async def clear_session_pending_question(session_id: str, user_id: str) -> None:
+    """Drop the pending question — the user answered, so it needs nobody."""
+    await db.execute_raw_with_schema(
+        'UPDATE {schema_prefix}"ChatSession" SET "metadata" = '
+        "\"metadata\" - 'pending_question' "
+        'WHERE "id" = $1 AND "userId" = $2',
+        session_id,
+        user_id,
+    )
+
+
+#  The columns the grouped sidebar read and the pending-question read select
+#  (they read through subqueries, not straight from the table) = every field
+#  ``ChatSessionInfo.from_db`` reads
+#  ("id", "userId", "title", "credentials", "createdAt", "updatedAt",
+#  "successfulAgentRuns", "successfulAgentSchedules", "metadata",
+#  "totalPromptTokens", "totalCompletionTokens", "chatStatus",
+#  "organizationId", "teamId", "isPinned", "expertId") plus "visibility",
+#  "isShared", "autoShareExecutions" — those three are unused by ``from_db``
+#  but have no default on the generated ``PrismaChatSession`` model, so
+#  ``query_raw_with_schema(..., model=PrismaChatSession)`` raises a pydantic
+#  validation error if they're left out of the row. "shareToken" and
+#  "sharedAt" are the only columns safely dropped (both default to None).
+_SESSION_INFO_COLUMNS = (
+    '"id", "userId", "title", "credentials", "createdAt", "updatedAt", '
+    '"successfulAgentRuns", "successfulAgentSchedules", "metadata", '
+    '"totalPromptTokens", "totalCompletionTokens", "chatStatus", '
+    '"organizationId", "teamId", "isPinned", "expertId", "visibility", '
+    '"isShared", "autoShareExecutions", "isMultiplayer"'
+)
+
+
+async def get_sessions_with_pending_question(
+    user_id: str,
+    limit: int = PENDING_QUESTION_LIMIT,
+    organization_id: str | None = None,
+    team_ids: list[str] | None = None,
+) -> list[ChatSessionInfo]:
+    """Sessions of *user_id* still waiting on an answer, newest question first.
+
+    Leaves out dream sessions and the onboarding interview, as the chat list
+    does: neither is a chat the person returns to.
+
+    Excludes *delegated* sub-threads (``delegated_by_session_id``): the caller
+    that delegated is still waiting on that answer and owns reporting back, so
+    the sub's question is an implementation detail of someone else's task —
+    surfacing it on Home asks the user to unblock a thread whose result they
+    will never see directly.
+
+    *Handed-off* threads (``handed_off_from_expert_id``) are deliberately NOT
+    excluded. A handoff transfers ownership outright: nobody is waiting behind
+    it, and the receiving expert is told to ask the user directly when
+    something only they can provide is missing. That question is the only path
+    back to the user, so hiding it is how a handed-off request dies in silence.
+    """
+    params: list[Any] = [user_id]
+    conditions = [
+        '"userId" = $1',
+        _EXCLUDE_DREAM_SESSIONS_SQL,
+        _EXCLUDE_ONBOARDING_INTERVIEW_SQL,
+        EXCLUDE_ARCHIVED_SESSIONS_SQL,
+    ]
+    if organization_id is not None:
+        params.append(organization_id)
+        conditions.append(f'"organizationId" = ${len(params)}')
+        if team_ids:
+            params.append(team_ids)
+            conditions.append(
+                f'("teamId" IS NULL OR "teamId" = ANY(${len(params)}::text[]))'
+            )
+        else:
+            conditions.append('"teamId" IS NULL')
+    conditions.extend(
+        [
+            # jsonb_typeof, not IS NOT NULL: a session created after this field
+            # existed persists an explicit ``"pending_question": null``, which is a
+            # JSON null — present as far as ``->`` is concerned.
+            "jsonb_typeof(\"metadata\" -> 'pending_question') = 'object'",
+            # ``->>`` (text extraction), not ``->``: every session persists this
+            # key with an explicit JSON null by default, and ``->`` returns that
+            # as a "present" jsonb value rather than SQL NULL — an ``IS NULL``
+            # check on ``->`` would silently exclude every normal session (same
+            # class of bug as the dream-session filter above). ``->>`` collapses
+            # "key absent" and "explicit JSON null" to the same SQL NULL, so only
+            # a real delegating session id excludes the row.
+            #
+            # The second arm is load-bearing, not defensive: a handoff records the
+            # delegation fields too (``handoff_to_expert._transfer`` sets
+            # ``delegated_by_session_id`` for attribution and because
+            # ``get_sub_session_result._in_caller_scope`` reads it to refuse the
+            # poll), so "delegated" alone matches every handed-off thread as well.
+            # Without this arm the receiving expert's question — the only path
+            # back to the user — never reaches Home. See the docstring.
+            "(\"metadata\" ->> 'delegated_by_session_id' IS NULL "
+            "OR \"metadata\" ->> 'handed_off_from_expert_id' IS NOT NULL)",
+        ]
+    )
+    params.append(limit)
+    sessions = await db.query_raw_with_schema(
+        f"SELECT {_SESSION_INFO_COLUMNS} "
+        'FROM {schema_prefix}"ChatSession" WHERE ' + " AND ".join(conditions)
+        # Lexicographic text sort — only correct because every writer emits
+        # a UTC ``datetime.isoformat()`` timestamp (fixed-width, zero-padded
+        # fields, so ISO-8601 string order matches chronological order).
+        + " ORDER BY \"metadata\" -> 'pending_question' ->> 'asked_at' DESC "
+        + f"LIMIT ${len(params)}",
+        *params,
+        model=PrismaChatSession,
+    )
+    return [ChatSessionInfo.from_db(s) for s in sessions]
+
+
+async def get_session_titles(
+    user_id: str, session_ids: list[str]
+) -> dict[str, str | None]:
+    """Titles for the given sessions of *user_id*, keyed by session id.
+
+    Sessions that no longer exist (or belong to someone else) are simply
+    absent — callers render a fallback label instead.
+    """
+    if not session_ids:
+        return {}
+    rows = await PrismaChatSession.prisma().find_many(
+        where={"id": {"in": session_ids}, "userId": user_id}
+    )
+    return {row.id: row.title for row in rows}
+
+
+async def existing_chat_ids(chat_ids: list[str]) -> list[str]:
+    """Those of *chat_ids* that still have a chat, whoever owns it.
+
+    For the servers' own clean-up, which works for no user: never answer a
+    person with it. Keep it on the primary database: what it leaves out is
+    removed, and a replica may not have a new chat yet."""
+    rows = await db.query_raw_with_schema(
+        'SELECT "id" FROM {schema_prefix}"ChatSession" WHERE "id" = ANY($1::text[])',
+        chat_ids,
+    )
+    return [row["id"] for row in rows]
 
 
 async def delete_chat_session(
     session_id: str,
     user_id: str | None = None,
     organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> bool:
-    """Delete a chat session and all its messages.
+    """Delete a chat session and all its messages, if no turn holds its slot.
+
+    A running or queued session is left in place: its ``chatStatus`` is the
+    user's turn slot, so callers stop the turn first.
 
     Args:
         session_id: The session ID to delete.
@@ -860,57 +1703,94 @@ async def delete_chat_session(
         True if deleted successfully, False otherwise.
     """
     try:
-        # If the session is currently shared, run the share-cascade
-        # FIRST so CHAT_LINK execution shares get revoked + their file
-        # allowlists cleared.  ``ChatLinkedShare.Session`` has
-        # ``onDelete: Cascade`` so a flat ``delete_many`` would erase
-        # the linkage rows but leave the per-execution share tokens
-        # live with no owner-visible path to revoke them — orphan
-        # public shares.  Lazy import to avoid the copilot→sharing→
-        # copilot import cycle.
-        if user_id is not None:
-            existing = await PrismaChatSession.prisma().find_first(
-                where={"id": session_id, "userId": user_id}
-            )
-            if existing and existing.isShared:
-                from backend.copilot.sharing.db import disable_chat_session_share
-
-                try:
-                    await disable_chat_session_share(
-                        session_id=session_id, user_id=user_id
-                    )
-                except Exception as cascade_exc:
-                    # Cascade failure must not block the deletion path —
-                    # log + Sentry so an operator can manually clean up
-                    # the per-execution shares.  Better to delete the
-                    # chat (the user's clear intent) and leave a known
-                    # orphan to chase than to refuse the delete.
-                    logger.error(
-                        "Share cascade failed during chat delete for "
-                        "session=%s; deletion will proceed",
-                        session_id,
-                        exc_info=True,
-                    )
-                    sentry_sdk.capture_exception(cascade_exc)
-
-        # Build typed where clause with optional user_id validation
-        where_clause: ChatSessionWhereInput = {"id": session_id}
+        # In the statement itself, so a turn admitted since the caller looked
+        # keeps its row.
+        where_clause: ChatSessionWhereInput = {
+            "id": session_id,
+            "chatStatus": CHAT_STATUS_IDLE,
+        }
         if user_id is not None:
             where_clause["userId"] = user_id
-        if org_scope := _own_org_scope(organization_id):
+        if org_scope := _own_org_scope(organization_id, team_id):
             where_clause["AND"] = org_scope
 
-        result = await PrismaChatSession.prisma().delete_many(where=where_clause)
+        # A shared session's linkage rows cascade on delete, so a flat delete
+        # would leave its CHAT_LINK execution shares live with no way to revoke.
+        existing = (
+            await PrismaChatSession.prisma().find_first(
+                where={"id": session_id, "userId": user_id}
+            )
+            if user_id is not None
+            else None
+        )
+        if existing and existing.isShared:
+            result = await _delete_shared_chat_session(session_id, where_clause)
+        else:
+            result = await PrismaChatSession.prisma().delete_many(where=where_clause)
         if result == 0:
             logger.warning(
                 f"No session deleted for {session_id} "
                 f"(user_id validation: {user_id is not None})"
             )
             return False
+        await _forget_onboarding_interview(session_id)
         return True
     except Exception as e:
         logger.error(f"Failed to delete chat session {session_id}: {e}")
         return False
+
+
+async def _delete_shared_chat_session(
+    session_id: str, where_clause: ChatSessionWhereInput
+) -> int:
+    """Revoke a shared session's shares and delete it in one transaction.
+
+    The revocation's first write locks the row, so a turn admitted before it
+    refuses the delete and rolls the revocation back, and one admitted after it
+    finds the session gone.
+    """
+    # Lazy import to avoid the copilot→sharing→copilot import cycle.
+    from backend.copilot.sharing.db import revoke_chat_session_share
+
+    try:
+        async with db.transaction() as tx:
+            await revoke_chat_session_share(session_id, tx)
+            deleted = await PrismaChatSession.prisma(tx).delete_many(where=where_clause)
+            if deleted == 0:
+                raise _SessionBusy()
+        return deleted
+    except _SessionBusy:
+        return 0
+    except Exception as cascade_exc:
+        # The user asked for the delete; an operator cleans up the shares Sentry
+        # reports rather than the delete being refused.
+        logger.error(
+            f"Share cascade failed during chat delete for session={session_id}; "
+            "deletion will proceed",
+            exc_info=True,
+        )
+        sentry_sdk.capture_exception(cascade_exc)
+        return await PrismaChatSession.prisma().delete_many(where=where_clause)
+
+
+class _SessionBusy(Exception):
+    """Rolls a shared session's revocation back when a turn refuses its delete."""
+
+
+async def _forget_onboarding_interview(session_id: str) -> None:
+    """A deleted onboarding interview is forgotten on its owner's onboarding
+    row, so their next start is a new interview and a new take. Best
+    effort: the session is already gone."""
+    # Lazy import: the onboarding module imports parts of the copilot package.
+    from backend.data.onboarding import forget_onboarding_interview_session
+
+    try:
+        await forget_onboarding_interview_session(session_id)
+    except Exception:
+        logger.error(
+            f"Deleted session {session_id} not cleared as an onboarding interview",
+            exc_info=True,
+        )
 
 
 async def get_next_sequence(session_id: str) -> int:
@@ -1021,22 +1901,182 @@ async def update_message_content_by_sequence(
         return False
 
 
+# A dream's narrative, the message its session opens with, or *erased* when
+# a hard forget has marked the pass (``DreamPass.erasedAt``), in one statement
+# that holds the pass's row FOR SHARE: a forget's mark that lands first is
+# read here, and one that comes after waits for the insert, which its blank
+# of the pass's narratives (``blank_dream_narratives``) then finds. It goes
+# only into the pass's own dream session (the pass's owner's, of kind dream,
+# naming the pass), which takes a copy of the pass's read set
+# (``DREAM_READ_UUIDS``), so a forget finds the narrative once the pass's row
+# has aged out; the read set of a pass from before read sets were recorded
+# holds ``*``, which the copy keeps. With no row for the pass, or a session
+# that is not its own, nothing is written.
+_DREAM_NARRATIVE_SQL = """
+WITH pass AS (
+    SELECT "id", "userId", "erasedAt", "readUuids"
+    FROM {schema_prefix}"DreamPass" WHERE "id" = $3 FOR SHARE
+),
+session AS (
+    UPDATE {schema_prefix}"ChatSession" AS s SET
+        "metadata" = COALESCE(s."metadata", '{{}}'::jsonb) || jsonb_build_object(
+            $7::text, to_jsonb(COALESCE(pass."readUuids", ARRAY[]::text[]))),
+        "updatedAt" = CURRENT_TIMESTAMP AT TIME ZONE 'UTC'
+    FROM pass
+    WHERE s."id" = $2 AND s."userId" = pass."userId"
+        AND s."metadata"->>'kind' = 'dream'
+        AND s."metadata"->>'dream_pass_id' = pass."id"
+    RETURNING s."id", pass."erasedAt"
+)
+INSERT INTO {schema_prefix}"ChatMessage"
+    ("id", "sessionId", "role", "sequence", "content", "metadata")
+SELECT $1, session."id", 'assistant', 0,
+    CASE WHEN session."erasedAt" IS NOT NULL THEN $5 ELSE $4 END,
+    $6::jsonb
+FROM session
+"""
+
+# The key of a dream session's metadata holding its pass's read set, which
+# ``ChatSessionMetadata`` leaves out: only the forget's SQL reads it, and
+# every write to session metadata after its creation merges keys in SQL.
+DREAM_READ_UUIDS = "dream_read_uuids"
+
+# The narratives' blank's own deadline in the database, just under the
+# forget's for it (``dream/forget_copies.NARRATIVE_TIMEOUT_SECONDS``).
+NARRATIVE_BLANK_STATEMENT_TIMEOUT_MS = 9_000
+
+# The narrative of each of the user's dream sessions a hard forget reached
+# ($1): the session of a pass it marked or named ($2), one whose pass read
+# what it reached ($3, matched against the session's copy of the read set by
+# a hash join, which outlives the pass's row), or one of the forget's scope
+# (the account's when $6 is null, else that expert's) that may have read
+# anything: its session holds no read set (written before sessions kept
+# one) or one holding ``*`` (its pass's, from before read sets were
+# recorded: ``data/dream_pass_models.UNKNOWN_READS``). A narrative already
+# blank is not written again.
+_BLANK_NARRATIVES_SQL = """
+WITH reached AS (
+    SELECT DISTINCT uuid FROM unnest($3::text[]) AS reached(uuid)
+),
+dream AS (
+    SELECT s."id", s."metadata", s."expertId"
+    FROM {schema_prefix}"ChatSession" AS s
+    WHERE s."userId" = $1 AND s."metadata"->>'kind' = 'dream'
+),
+hit AS (
+    SELECT "id" FROM dream
+    WHERE "metadata"->>'dream_pass_id' IN (SELECT unnest($2::text[]))
+    UNION
+    SELECT dream."id"
+    FROM dream,
+        jsonb_array_elements_text(CASE
+            WHEN jsonb_typeof(dream."metadata"->$5::text) = 'array'
+            THEN dream."metadata"->$5::text ELSE '[]'::jsonb END) AS read(uuid)
+    WHERE read.uuid IN (SELECT uuid FROM reached)
+    UNION
+    SELECT "id" FROM dream
+    WHERE "expertId" IS NOT DISTINCT FROM $6::text
+        AND (jsonb_typeof("metadata"->$5::text) IS DISTINCT FROM 'array'
+            OR "metadata"->$5::text @> '["*"]'::jsonb)
+)
+UPDATE {schema_prefix}"ChatMessage" AS m SET "content" = $4
+WHERE m."sessionId" IN (SELECT "id" FROM hit)
+    AND m."sequence" = 0 AND m."role" = 'assistant'
+    AND m."content" IS DISTINCT FROM $4
+"""
+
+
+async def add_dream_narrative(
+    session_id: str, pass_id: str, content: str, erased: str
+) -> bool:
+    """Open pass *pass_id*'s dream session *session_id* with its narrative
+    *content*, or *erased* once a hard forget has marked the pass
+    (``_DREAM_NARRATIVE_SQL``, ``dream/apply._write_dream_summary_message``).
+    ``False``, logged, when nothing was written: the pass has no row, or the
+    session is not its own."""
+    written = await db.execute_raw_with_schema(
+        _DREAM_NARRATIVE_SQL,
+        str(uuid.uuid4()),
+        session_id,
+        pass_id,
+        sanitize_string(content),
+        sanitize_string(erased),
+        dumps({"dream_pass_id": pass_id}),
+        DREAM_READ_UUIDS,
+    )
+    if not written:
+        logger.warning(
+            f"Dream pass {pass_id}: no record of it, or session {session_id} is "
+            "not its dream session; its narrative is not written"
+        )
+    return written > 0
+
+
+async def blank_dream_narratives(
+    user_id: str,
+    expert_id: str | None,
+    pass_ids: list[str],
+    reached: list[str],
+    placeholder: str,
+) -> int:
+    """Replace with *placeholder*, for a hard forget in *user_id*'s scope of
+    *expert_id* (the account's when ``None``) (``dream/forget_copies.py``),
+    the narrative of each of the user's dream sessions for *pass_ids*, whose
+    pass read one of the *reached* uuids, or of the scope with no record of
+    what its pass read (the assistant message a dream opens its session
+    with, ``dream/apply._write_dream_summary_message``); how many changed.
+    The rest of the session is the user's chat with it, which no forget
+    reaches. Raises when the statement runs past
+    ``NARRATIVE_BLANK_STATEMENT_TIMEOUT_MS``."""
+    if not pass_ids and not reached:
+        return 0
+    async with db.bounded_transaction(NARRATIVE_BLANK_STATEMENT_TIMEOUT_MS) as tx:
+        return await db.execute_raw_with_schema(
+            _BLANK_NARRATIVES_SQL,
+            user_id,
+            pass_ids,
+            reached,
+            sanitize_string(placeholder),
+            DREAM_READ_UUIDS,
+            expert_id,
+            client=tx,
+        )
+
+
 async def update_chat_message_stamps(
     session_id: str,
     sequence: int,
     model: str | None,
     routing_source: str | None,
+    llm_auth_provider: str | None = None,
+    llm_credential_id: str | None = None,
+    trace_id: str | None = None,
 ) -> bool:
-    """Back-fill model/routingSource on an already-persisted message row.
+    """Back-fill the execution stamps on an already-persisted message row.
 
     Mid-turn flushes persist assistant rows (assigning sequences) BEFORE
     the end-of-turn stamping runs; this repairs those rows so the
     analytics columns survive in the DB. Same mechanism and authorization
     reasoning as ``update_chat_message_tool_calls``.
+
+    The route and the trace are written only when known. Passing None for
+    the route would blank a row that a previous stamp already got right,
+    which is precisely the rewriting of history per-turn segments exist to
+    prevent.
     """
+    data: ChatMessageUpdateInput = {
+        "model": model,
+        "routingSource": routing_source,
+    }
+    if llm_auth_provider is not None:
+        data["llmAuthProvider"] = llm_auth_provider
+    if llm_credential_id is not None:
+        data["llmCredentialId"] = llm_credential_id
+    if trace_id is not None:
+        data["traceId"] = trace_id
     result = await PrismaChatMessage.prisma().update(
         where={"sessionId_sequence": {"sessionId": session_id, "sequence": sequence}},
-        data={"model": model, "routingSource": routing_source},
+        data=data,
     )
     if not result:
         logger.warning(
@@ -1140,6 +2180,92 @@ async def list_chat_sessions_by_status(
     return [ChatSessionInfo.from_db(r) for r in rows]
 
 
+async def list_chat_session_users_by_status(
+    *, organization_id: str, status: str
+) -> list[str]:
+    """The users with a ChatSession of the given status in
+    *organization_id*, each once: whose queues a change to the organization's
+    plan can move. Grouped in the database, so it returns one row a user
+    rather than every matching session."""
+    rows = await PrismaChatSession.prisma().group_by(
+        by=["userId"],
+        where={"organizationId": organization_id, "chatStatus": status},
+    )
+    return [row["userId"] for row in rows]
+
+
+async def list_recent_chat_sessions(
+    *,
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+    expert_id: str | None = None,
+    status: str | None = None,
+    limit: int = 50,
+    skip: int = 0,
+    experts_elsewhere: dict[str, str | None] | None = None,
+) -> list[ChatSessionInfo]:
+    """The user's most recently active sessions, newest first.
+
+    Backs ``find_session``. Scoped to ``user_id`` in the query itself, so
+    another user's session is invisible rather than merely unlisted.
+    ``organization_id`` is matched exactly, with none of the carve-outs of
+    ``_own_org_scope``: this read feeds one session's data into another, and
+    that must not cross organizations. ``None`` matches untagged rows only. The
+    expert and status filters are applied in the query too, so ``limit``
+    bounds the matches rather than the rows scanned — filtering them in
+    Python would silently drop matches older than the window. ``skip`` pages
+    the caller past rows it has already looked at, for the one filter that
+    cannot move into the query (``task`` reads the metadata JSON). Only the
+    exact organization and team are listed, with the private sessions with
+    ``experts_elsewhere`` (expert id to team id or None), each in its expert's team
+    or in none with it: a chat reaches no others of another workspace.
+    """
+    where: ChatSessionWhereInput = {
+        "userId": user_id,
+        "organizationId": organization_id,
+        "archivedAt": None,
+    }
+    if experts_elsewhere:
+        where["OR"] = [
+            {"teamId": team_id},
+            *(
+                ChatSessionWhereInput(expertId=expert, teamId=team, isMultiplayer=False)
+                for expert, team in experts_elsewhere.items()
+            ),
+        ]
+    else:
+        where["teamId"] = team_id
+    if expert_id:
+        where["expertId"] = expert_id
+    if status:
+        where["chatStatus"] = status
+    rows = await PrismaChatSession.prisma().find_many(
+        where=where,
+        order={"updatedAt": "desc"},
+        take=limit,
+        skip=skip,
+    )
+    return [ChatSessionInfo.from_db(r) for r in rows]
+
+
+async def has_message_from_session(session_id: str, from_session_id: str) -> bool:
+    """Whether *from_session_id* sent *session_id* a message, by the server's stamp
+    on it. Reads the stored messages, so it finds one a long chat no longer loads."""
+    [found] = await db.query_raw_with_schema(
+        """
+        SELECT EXISTS (
+            SELECT 1 FROM {schema_prefix}"ChatMessage"
+             WHERE "sessionId" = $1 AND "role" = 'user'
+               AND "metadata"->>'from_session_id' = $2
+        ) AS "found"
+        """,
+        session_id,
+        from_session_id,
+    )
+    return bool(found["found"])
+
+
 async def get_latest_user_message_in_session(
     session_id: str,
 ) -> ChatMessage | None:
@@ -1154,6 +2280,32 @@ async def get_latest_user_message_in_session(
     return ChatMessage.from_db(row) if row else None
 
 
+# On every row ``turn_queue.enqueue_turn`` writes, and on no other assistant's.
+_QUEUED_ROW_KEY = "cost_context"
+
+
+async def get_queued_chat_message(session_id: str) -> ChatMessage | None:
+    """The row a queued session is queued for: its newest user message, or a
+    newer assistant row the queue wrote, for a turn queued without one."""
+    row_id = await _queued_row_id(session_id)
+    if row_id is None:
+        return None
+    row = await PrismaChatMessage.prisma().find_unique(where={"id": row_id})
+    return ChatMessage.from_db(row) if row else None
+
+
+async def _queued_row_id(session_id: str, client: Prisma | None = None) -> str | None:
+    rows = await db.query_raw_with_schema(
+        'SELECT "id" FROM {schema_prefix}"ChatMessage" WHERE "sessionId" = $1 '
+        'AND ("role" = \'user\' OR "metadata" -> $2 IS NOT NULL) '
+        'ORDER BY "sequence" DESC LIMIT 1',
+        session_id,
+        _QUEUED_ROW_KEY,
+        client=client,
+    )
+    return rows[0]["id"] if rows else None
+
+
 async def get_chat_session_status(session_id: str) -> str | None:
     """Return ``ChatSession.chatStatus`` for ``session_id``, or ``None``
     if the row doesn't exist.  Used by in-flight gates that need to
@@ -1161,6 +2313,113 @@ async def get_chat_session_status(session_id: str) -> str | None:
     tell them apart on its own)."""
     row = await PrismaChatSession.prisma().find_unique(where={"id": session_id})
     return row.chatStatus if row else None
+
+
+async def claim_chat_session(session_id: str, user_id: str) -> ChatSessionInfo:
+    """*session_id*, once it is *user_id*'s. Every chat has its user
+    (`ChatSession.userId` is required), so none is left to claim: a chat of
+    the caller's own is theirs already, and anyone else's is refused."""
+    row = await PrismaChatSession.prisma().find_unique(where={"id": session_id})
+    if row is None:
+        raise NotFoundError(f"Session {session_id} not found")
+    if row.userId != user_id:
+        raise NotAuthorizedError(f"Not authorized to claim session {session_id}")
+    return ChatSessionInfo.from_db(row)
+
+
+async def admit_chat_session_turn(
+    *, session_id: str, user_id: str, expect_status: str, capacity: int
+) -> Literal["admitted", "full", "busy"]:
+    """Flip the session ``expect_status`` → running while the user has fewer
+    than ``capacity`` running: ``"full"`` at the cap, ``"busy"`` when the
+    session is not in ``expect_status``.
+
+    The count precedes the flip inside one per-user lock, and relies on READ
+    COMMITTED (Postgres's default) to see every flip committed before the lock.
+    The read, the count and the flip are one statement after the lock, so the
+    admit costs two round trips besides its begin and commit.
+    """
+    async with db.transaction() as tx:
+        # execute_raw, not query_raw: pg_advisory_xact_lock returns void.
+        await tx.execute_raw(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+            f"copilot-turns:{user_id}",
+        )
+        # Its own statement, never folded into the lock's: a statement's
+        # snapshot is taken when it starts, so only one that starts once the
+        # lock is held sees the admits committed while it waited.
+        rows = await db.query_raw_with_schema(
+            _ADMIT_TURN_QUERY,
+            session_id,
+            user_id,
+            expect_status,
+            CHAT_STATUS_RUNNING,
+            capacity,
+            client=tx,
+        )
+    row = rows[0]
+    if row["status"] != expect_status:
+        return "busy"
+    if row["running"] >= capacity:
+        return "full"
+    # The flip re-checks the status: a transition outside this lock (a cancel)
+    # may have moved the row since the statement's snapshot.
+    return "admitted" if row["flipped"] else "busy"
+
+
+# The session's status (NULL when it isn't the user's), the user's running
+# count and the conditional flip, read and written against one snapshot.
+# statement_timestamp(), not NOW() or CURRENT_TIMESTAMP: both are when the
+# transaction began, before the lock wait, and a running row stamped that far
+# back can look like an orphan to the stale-slot releases
+# (``active_turns.ORPHAN_RUNNING_RESET_SECONDS``). The flip also drops the
+# previous turn's recorded identity, so a newly admitted slot never inherits
+# its cleanup.
+_ADMIT_TURN_QUERY = """
+WITH session_row AS (
+    SELECT "chatStatus"::text AS status
+    FROM {schema_prefix}"ChatSession"
+    WHERE "id" = $1 AND "userId" = $2
+), running AS (
+    SELECT COUNT(*)::int AS count
+    FROM {schema_prefix}"ChatSession"
+    WHERE "userId" = $2 AND "chatStatus" = $4::{schema_prefix}"ChatSessionStatus"
+), flipped AS (
+    UPDATE {schema_prefix}"ChatSession"
+    SET "chatStatus" = $4::{schema_prefix}"ChatSessionStatus",
+        "updatedAt" = statement_timestamp(),
+        "metadata" = COALESCE("metadata", '{{}}'::jsonb) - '_active_turn_id'
+    WHERE "id" = $1 AND "userId" = $2
+        AND "chatStatus" = $3::{schema_prefix}"ChatSessionStatus"
+        AND (SELECT count FROM running) < $5
+    RETURNING "id"
+)
+SELECT
+    (SELECT status FROM session_row) AS status,
+    (SELECT count FROM running) AS running,
+    EXISTS (SELECT 1 FROM flipped) AS flipped
+"""
+
+
+async def record_chat_session_turn(session_id: str, user_id: str, turn_id: str) -> bool:
+    """Persist the dispatched turn's identity independently of Redis stream TTLs.
+
+    Admission clears the identity, so one admission records one turn: a
+    dispatcher that stalled until orphan recovery freed its slot finds the
+    successor's identity in place and refuses itself instead of overwriting it.
+    """
+    return bool(
+        await db.execute_raw_with_schema(
+            """UPDATE {schema_prefix}"ChatSession" SET metadata=
+            COALESCE(metadata,'{{}}'::jsonb) || jsonb_build_object('_active_turn_id',$3::text),
+            "updatedAt"=CURRENT_TIMESTAMP
+            WHERE id=$1 AND "userId"=$2 AND "chatStatus"='running'
+              AND metadata->>'_active_turn_id' IS NULL """,
+            session_id,
+            user_id,
+            turn_id,
+        )
+    )
 
 
 async def update_chat_session_status(
@@ -1189,11 +2448,96 @@ async def update_chat_session_status(
     return updated > 0
 
 
+async def close_queued_chat_turn(
+    *,
+    session_id: str,
+    message_id: str,
+    route: str,
+    closing_id: str,
+    content: str,
+    metadata: dict[str, Any],
+) -> bool:
+    """Close the queued turn of *message_id* (:func:`get_queued_chat_message`): save *content* as the
+    assistant row *closing_id* and flip the session queued → idle, both or
+    neither. False, changing nothing, unless the session is queued for that very
+    message on the connection *route*, so a closer that acts late never touches a
+    turn that started, a newer message, or one moved to another connection. True again on a resend of a call
+    that went through, unless the session has been queued again since.
+    """
+    async with db.transaction() as tx:
+        # Holds off every change of status or connection until this commits.
+        rows = await db.query_raw_with_schema(
+            'SELECT "chatStatus"::text AS status, '
+            "COALESCE(\"metadata\"->>'llm_auth_provider', 'platform') AS route "
+            'FROM {schema_prefix}"ChatSession" WHERE "id" = $1 FOR UPDATE',
+            session_id,
+            client=tx,
+        )
+        if not rows:
+            return False
+        if rows[0]["status"] != CHAT_STATUS_QUEUED:
+            closed = await PrismaChatMessage.prisma(tx).find_first(
+                where={"id": closing_id, "sessionId": session_id}
+            )
+            return closed is not None
+        # Sequence first: a message saved after this read takes it, and the
+        # insert below then fails instead of landing behind that message.
+        newest = await PrismaChatMessage.prisma(tx).find_first(
+            where={"sessionId": session_id}, order={"sequence": "desc"}
+        )
+        if (
+            newest is None
+            or rows[0]["route"] != route
+            or await _queued_row_id(session_id, tx) != message_id
+        ):
+            return False
+        await PrismaChatSession.prisma(tx).update_many(
+            where={"id": session_id}, data={"chatStatus": CHAT_STATUS_IDLE}
+        )
+        await PrismaChatMessage.prisma(tx).create(
+            data={
+                "id": closing_id,
+                "Session": {"connect": {"id": session_id}},
+                "role": "assistant",
+                "sequence": newest.sequence + 1,
+                "content": sanitize_string(content),
+                "metadata": SafeJson(metadata),
+            }
+        )
+    return True
+
+
+async def _default_route_metadata(
+    user_id: str, *, organization_id: str | None = None, origin: str | None = None
+) -> ChatSessionMetadata:
+    """Session metadata carrying the user's default connection.
+
+    These sessions exist to hold an outbound message, but the user replies in
+    them — so they start on the same connection a chat the user opened
+    themselves would, instead of silently falling back to the platform route.
+
+    ``origin`` is passed through for the sessions a user is meant to type into,
+    which have to declare themselves interactive.
+    """
+    llm_auth_provider, llm_credential_id = await resolve_default_chat_route(
+        user_id, organization_id=organization_id
+    )
+    fields: dict[str, object] = {
+        "llm_auth_provider": llm_auth_provider,
+        "llm_credential_id": llm_credential_id,
+    }
+    if origin is not None:
+        fields["origin"] = origin
+    return ChatSessionMetadata(**fields)
+
+
 async def append_expert_run_message(
     user_id: str,
     expert_id: str,
     content: str,
     message_id: str,
+    organization_id: str,
+    team_id: str | None,
     metadata: dict[str, Any] | None = None,
 ) -> str | None:
     """Post an assistant message into the expert's latest thread, creating a
@@ -1205,19 +2549,34 @@ async def append_expert_run_message(
     structured work card; ``None`` keeps legacy posts rendering as plain text.
     Returns the session id the message landed in, or None when deduped.
     """
+    if not organization_id:
+        raise NotAuthorizedError("Expert messages require an organization scope")
+
     existing = await PrismaChatMessage.prisma().find_unique(where={"id": message_id})
     if existing is not None:
         return None
 
     session = await PrismaChatSession.prisma().find_first(
-        where={"userId": user_id, "expertId": expert_id},
+        where={
+            "userId": user_id,
+            "expertId": expert_id,
+            "organizationId": organization_id,
+            "teamId": team_id,
+        },
         order={"updatedAt": "desc"},
     )
     if session is not None:
         session_id = session.id
     else:
         created = await create_chat_session(
-            session_id=str(uuid.uuid4()), user_id=user_id, expert_id=expert_id
+            session_id=str(uuid.uuid4()),
+            user_id=user_id,
+            expert_id=expert_id,
+            organization_id=organization_id,
+            team_id=team_id,
+            metadata=await _default_route_metadata(
+                user_id, organization_id=organization_id
+            ),
         )
         session_id = created.session_id
 
@@ -1249,45 +2608,34 @@ async def append_expert_run_message(
                 message_id=message_id,
                 metadata=metadata,
             )
+    # The chat page reads the session through the Redis cache: drop a copy
+    # from before this post, or the post shows only once the copy expires.
+    await invalidate_session_cache(session_id)
     return session_id
 
 
-async def append_plain_session_message(
+async def append_session_message(
+    session_id: str,
     user_id: str,
     content: str,
     message_id: str,
     metadata: dict[str, Any] | None = None,
-) -> str | None:
-    """Post an assistant message into the user's latest non-expert (plain
-    Autopilot) session, creating one when none exists — this is the user's
-    "primary thread", e.g. where a morning briefing lands.
+) -> bool:
+    """Post an assistant message into one chat the user owns, between turns.
 
-    Deduplicates on *message_id* (deterministic per event at the caller), so
-    retries and double-fires never produce duplicate posts.
-    Returns the session id the message landed in, or None when deduped.
+    For a note about that chat, such as why its scheduled run was skipped.
+    Unlike ``append_expert_run_message`` this never creates or re-targets a
+    session: a note about a chat belongs in that chat or nowhere. Returns False
+    when the chat is gone or not the user's, or when *message_id* was already
+    written (deterministic at the caller, so a double fire posts once).
     """
-    existing = await PrismaChatMessage.prisma().find_unique(where={"id": message_id})
-    if existing is not None:
-        return None
-
-    # Dream-pass sessions are also ``expertId IS NULL`` but are hidden from
-    # every listing surface (see :data:`_EXCLUDE_DREAM_SESSIONS_SQL`), so
-    # posting into one would drop the message somewhere the user can never
-    # open. Same exclusion as the listing queries.
-    sessions = await db.query_raw_with_schema(
-        'SELECT * FROM {schema_prefix}"ChatSession" WHERE "userId" = $1 '
-        f'AND "expertId" IS NULL AND {_EXCLUDE_DREAM_SESSIONS_SQL} '
-        'ORDER BY "updatedAt" DESC LIMIT 1',
-        user_id,
-        model=PrismaChatSession,
+    if await PrismaChatMessage.prisma().find_unique(where={"id": message_id}):
+        return False
+    session = await PrismaChatSession.prisma().find_first(
+        where={"id": session_id, "userId": user_id}
     )
-    if sessions:
-        session_id = sessions[0].id
-    else:
-        created = await create_chat_session(
-            session_id=str(uuid.uuid4()), user_id=user_id
-        )
-        session_id = created.session_id
+    if session is None:
+        return False
 
     async def write_with_fresh_sequence() -> None:
         await add_chat_message(
@@ -1299,17 +2647,79 @@ async def append_plain_session_message(
             metadata=metadata,
         )
 
-    # Same Redis NX lock as append_expert_run_message: the sequence read +
-    # insert must not interleave with a concurrent turn writer picking the
-    # same sequence and PK-colliding on (sessionId, sequence).
+    # Same Redis NX lock as append_expert_run_message: the sequence read and
+    # the insert must not interleave with a turn writing the same sequence.
     async with _get_session_lock(session_id):
         try:
             await write_with_fresh_sequence()
         except UniqueViolationError as e:
             if is_duplicate_chat_message_id_error(e):
-                return None
+                return False
             # Reachable only in lock-degraded mode (Redis down yields the
             # lock without acquiring); one retry with a fresh sequence is
             # enough at this write volume.
             await write_with_fresh_sequence()
+    # The next turn and the chat page load the session through the Redis cache
+    # first; a stale copy would hide the row just written.
+    await invalidate_session_cache(session_id)
+    return True
+
+
+async def append_plain_session_message(
+    user_id: str,
+    content: str,
+    message_id: str,
+    metadata: dict[str, Any] | None = None,
+    title: str | None = None,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+) -> str | None:
+    """Deliver an assistant message in a new, non-expert Otto chat.
+
+    Each distinct message gets its own chat, in the organization and team
+    scope given (the personal org's default team by default). Deduplicates on
+    *message_id* so retries and double-fires create neither duplicate posts nor
+    empty chats. Returns the new session id, or None when deduped.
+    """
+    existing = await PrismaChatMessage.prisma().find_unique(where={"id": message_id})
+    if existing is not None:
+        return None
+
+    session_id = str(uuid.uuid4())
+    # The route is the one the caller's scope gives: with no org, the user's
+    # own default connection, never one of a business ambient to the call.
+    route = await _default_route_metadata(
+        user_id, organization_id=organization_id, origin="interactive"
+    )
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
+    data = _chat_session_create_input(
+        session_id=session_id,
+        user_id=user_id,
+        organization_id=organization_id,
+        team_id=team_id,
+        expert_id=None,
+        metadata=route,
+    )
+    message: ChatMessageCreateWithoutRelationsInput = {
+        "id": message_id,
+        "role": "assistant",
+        "sequence": 0,
+        "content": sanitize_string(content),
+    }
+    if metadata is not None:
+        message["metadata"] = SafeJson(metadata)
+    if title is not None:
+        data["title"] = sanitize_string(title)
+    data["Messages"] = {"create": message}
+
+    # The nested write is atomic: a duplicate message rolls back its new chat too.
+    try:
+        await PrismaChatSession.prisma().create(data=data)
+    except UniqueViolationError:
+        # Nested writes report only "id", without naming the conflicting model.
+        if await PrismaChatMessage.prisma().find_unique(where={"id": message_id}):
+            return None
+        raise
     return session_id

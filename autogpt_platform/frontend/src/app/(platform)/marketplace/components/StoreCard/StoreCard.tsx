@@ -1,6 +1,8 @@
 "use client";
 
-import { StarRatingIcons } from "@/components/__legacy__/ui/icons";
+import { formatMarketplaceCount } from "@/app/(platform)/marketplace/formatMarketplaceCount";
+import { Icon } from "@/components/atoms/Icon/Icon";
+import { StarFilledGlyph, StarGlyph } from "@/components/atoms/Icon/drawnIcons";
 import Avatar, {
   AvatarFallback,
   AvatarImage,
@@ -9,6 +11,8 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import Image from "next/image";
 import { useState } from "react";
 import { AddToLibraryButton } from "../AddToLibraryButton/AddToLibraryButton";
+import { shouldBypassImageOptimization } from "@/lib/utils/image";
+import { isKey } from "@/lib/keyboard";
 
 interface Props {
   agentName: string;
@@ -48,19 +52,20 @@ export function StoreCard({
 
   return (
     <div
-      className="group relative flex h-[26rem] w-full max-w-md cursor-pointer flex-col items-start rounded-2xl border border-zinc-200/80 bg-white p-5 shadow-[0_1px_2px_rgba(16,24,40,0.04)] transition-all duration-200 hover:-translate-y-0.5 hover:border-zinc-300 hover:shadow-[0_16px_40px_-16px_rgba(16,24,40,0.18)]"
+      className="group relative flex h-[26rem] w-full max-w-md cursor-pointer flex-col items-start rounded-2xl border border-border-base/80 bg-surface p-5 shadow-message-table transition-all duration-200 hover:-translate-y-0.5 hover:border-border-strong hover:shadow-lift"
       onClick={handleClick}
       data-testid="store-card"
       role="button"
       tabIndex={0}
       aria-label={`${agentName} workflow card`}
       onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
+        if (isKey(e, "Enter", " ")) {
+          e.preventDefault();
           handleClick();
         }
       }}
     >
-      <div className="relative aspect-[2/1.2] w-full overflow-hidden rounded-xl ring-1 ring-black/5 md:aspect-[2.17/1]">
+      <div className="relative aspect-[2/1.2] w-full overflow-hidden rounded-xl ring-1 ring-foreground-base/5 md:aspect-[2.17/1]">
         {agentImage && !imageError ? (
           <>
             {!imageLoaded && (
@@ -70,19 +75,20 @@ export function StoreCard({
               src={agentImage}
               alt={`${agentName} preview image`}
               fill
+              unoptimized={shouldBypassImageOptimization(agentImage)}
               className="object-cover"
               onLoad={() => setImageLoaded(true)}
               onError={() => setImageError(true)}
             />
           </>
         ) : (
-          <div className="absolute inset-0 rounded-xl bg-violet-100" />
+          <div className="absolute inset-0 rounded-xl bg-brand/10" />
         )}
       </div>
 
       <div className="mt-4 flex w-full flex-1 flex-col">
         <h3
-          className="line-clamp-1 font-sans text-lg font-semibold tracking-[-0.01em] text-zinc-900"
+          className="line-clamp-1 font-sans text-lead font-semibold tracking-title text-foreground-strong"
           title={agentName}
         >
           {agentName}
@@ -98,35 +104,42 @@ export function StoreCard({
               )}
               <AvatarFallback size={20}>{creatorName}</AvatarFallback>
             </Avatar>
-            <span className="truncate text-[13px] text-zinc-500">
+            <span className="truncate text-body-sm leading-inherit text-foreground-tertiary">
               by {creatorName}
             </span>
           </div>
         )}
-        <p className="mt-3 line-clamp-3 text-sm leading-relaxed text-zinc-600">
+        <p className="mt-3 line-clamp-3 text-body leading-relaxed text-foreground-secondary">
           {description}
         </p>
       </div>
 
       <div className="mt-auto flex w-full items-center pt-3">
-        <span className="flex items-center gap-2 text-xs text-zinc-500">
-          {runs === 0 ? "No runs" : `${runs.toLocaleString()} runs`}
+        <span className="flex items-center gap-2 text-caption text-foreground-tertiary">
+          {runs === 0 ? "No runs" : `${formatMarketplaceCount(runs)} runs`}
           {rating >= 1 && (
             <span
-              className="inline-flex items-center gap-1"
+              className="inline-flex items-center gap-1 text-foreground-base"
               role="img"
               aria-label={`Rating: ${rating.toFixed(1)} out of 5 stars`}
             >
-              <span className="font-medium text-zinc-700">
+              <span className="font-medium text-foreground-body">
                 {rating.toFixed(1)}
               </span>
-              {StarRatingIcons(rating)}
+              {[1, 2, 3, 4, 5].map((star) => (
+                <Icon
+                  key={star}
+                  icon={star <= rating ? StarFilledGlyph : StarGlyph}
+                  aria-label="Icon"
+                  className="size-4"
+                />
+              ))}
             </span>
           )}
         </span>
       </div>
       {creatorSlug && agentSlug && agentGraphID && (
-        <div className="absolute bottom-4 right-4">
+        <div className="absolute right-4 bottom-4">
           <AddToLibraryButton
             creatorSlug={creatorSlug}
             agentSlug={agentSlug}

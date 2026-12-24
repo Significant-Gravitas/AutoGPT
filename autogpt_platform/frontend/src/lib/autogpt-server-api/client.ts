@@ -1,14 +1,20 @@
+import { getOrgContextHeaders } from "@/services/org-team/headers";
 import { IMPERSONATION_HEADER_NAME } from "@/lib/constants";
+import { handleRefusedAccount } from "@/lib/auth/account-banned";
 import { getWebSocketToken } from "@/lib/auth/actions";
+import { parseExactJSON } from "@/lib/exact-json";
 import { ImpersonationState } from "@/lib/impersonation";
 import { getDatafastAttribution } from "@/services/analytics/datafast-attribution";
+import { getPostHogSessionHeader } from "@/services/analytics/posthog-request-context";
 import { environment } from "@/services/environment";
-import { Key, storage } from "@/services/storage/local-storage";
+import {
+  ORG_HEADER_NAME,
+  TEAM_HEADER_NAME,
+} from "@/services/org-team/header-names";
+import { handleRefusedScope } from "@/services/org-team/lost-organization";
 import * as Sentry from "@sentry/nextjs";
 import type {
   AddUserCreditsResponse,
-  AnalyticsDetails,
-  AnalyticsMetrics,
   APIKey,
   APIKeyCredentials,
   APIKeyPermission,
@@ -55,8 +61,15 @@ import type {
   UsersBalanceHistoryResponse,
   WebSocketNotification,
 } from "./types";
+import { BackendWebSocket } from "./websocket-connection";
+import { waitForWebSocketConnection } from "./websocket-connection-wait";
 
 const isClient = environment.isClientSide();
+
+export interface BackendAPITenantScope {
+  organizationId: string | null;
+  teamId: string | null;
+}
 
 /**
  * Thrown when a request fails because the user is logging out.
@@ -68,6 +81,16 @@ export class LogoutInterruptError extends Error {
     super(message);
     this.name = "LogoutInterruptError";
   }
+}
+
+// ApiError lives in ./helpers, which this module may only import lazily, so
+// read the status the request layer put on the thrown error instead.
+function isApiErrorWithStatus(error: unknown, status: number): boolean {
+  return (
+    error instanceof Error &&
+    error.name === "ApiError" &&
+    (error as Error & { status?: unknown }).status === status
+  );
 }
 
 /**
@@ -90,25 +113,52 @@ export function buildOAuthLoginQuery(
 
 export default class BackendAPI {
   private baseUrl: string;
-  private wsUrl: string;
-  private webSocket: WebSocket | null = null;
-  private wsConnecting: Promise<void> | null = null;
+  private webSocket: BackendWebSocket;
   private wsOnConnectHandlers: Set<() => void> = new Set();
+  private wsOnReconnectHandlers: Set<() => void> = new Set();
   private wsOnDisconnectHandlers: Set<() => void> = new Set();
   private wsMessageHandlers: Record<string, Set<(data: any) => void>> = {};
-  private isIntentionallyDisconnected: boolean = false;
-
-  readonly HEARTBEAT_INTERVAL = 100_000; // 100 seconds
-  readonly HEARTBEAT_TIMEOUT = 10_000; // 10 seconds
-  heartbeatIntervalID: number | null = null;
-  heartbeatTimeoutID: number | null = null;
-
+  private tenantScope?: BackendAPITenantScope;
+  private wsUrl: string;
   constructor(
     baseUrl: string = environment.getAGPTServerApiUrl(),
     wsUrl: string = environment.getAGPTWsServerUrl(),
+    tenantScope?: BackendAPITenantScope,
   ) {
     this.baseUrl = baseUrl;
+    this.webSocket = new BackendWebSocket(wsUrl, {
+      onConnect: () => this.wsOnConnectHandlers.forEach((handler) => handler()),
+      onReconnect: () =>
+        this.wsOnReconnectHandlers.forEach((handler) => handler()),
+      onDisconnect: () =>
+        this.wsOnDisconnectHandlers.forEach((handler) => handler()),
+      onMessage: (event) => this._handleWSMessage(event),
+    });
     this.wsUrl = wsUrl;
+    this.tenantScope = tenantScope;
+  }
+
+  withTenantScope(tenantScope: BackendAPITenantScope): BackendAPI {
+    return new BackendAPI(this.baseUrl, this.wsUrl, tenantScope);
+  }
+
+  private getTenantHeaders(): Record<string, string> {
+    if (!this.tenantScope) return getOrgContextHeaders();
+    const headers: Record<string, string> = {};
+    if (this.tenantScope.organizationId) {
+      headers[ORG_HEADER_NAME] = this.tenantScope.organizationId;
+    }
+    if (this.tenantScope.teamId) {
+      headers[TEAM_HEADER_NAME] = this.tenantScope.teamId;
+    }
+    return headers;
+  }
+
+  private getTenantRequest(url: string): Request | undefined {
+    const headers = this.getTenantHeaders();
+    return Object.keys(headers).length > 0
+      ? new Request(url, { headers })
+      : undefined;
   }
 
   async isAuthenticated(): Promise<boolean> {
@@ -123,19 +173,27 @@ export default class BackendAPI {
     return this._request("POST", "/auth/user", {});
   }
 
-  updateUserEmail(email: string): Promise<{ email: string }> {
-    return this._request("POST", "/auth/user/email", { email });
-  }
-
   ////////////////////////////////////////
   /////////////// CREDITS ////////////////
   ////////////////////////////////////////
 
-  async getUserCredit(): Promise<{ credits: number | null }> {
+  async getUserCredit(): Promise<{
+    credits: number | null;
+    forbidden?: boolean;
+  }> {
     try {
       const response = await this._get("/credits");
       return response ?? { credits: 0 };
     } catch (error) {
+      // A team organization's wallet is closed to members without billing
+      // rights; that is an answer, not a failure worth reporting. Unpinned
+      // (personal) requests keep reporting every failure as before.
+      if (
+        this.tenantScope?.organizationId &&
+        isApiErrorWithStatus(error, 403)
+      ) {
+        return { credits: null, forbidden: true };
+      }
       if (!(error instanceof LogoutInterruptError)) {
         Sentry.captureException(error);
       }
@@ -453,14 +511,6 @@ export default class BackendAPI {
     return this._request("POST", `/integrations/webhooks/${webhook_id}/ping`);
   }
 
-  logMetric(metric: AnalyticsMetrics) {
-    return this._request("POST", "/analytics/log_raw_metric", metric);
-  }
-
-  logAnalytic(analytic: AnalyticsDetails) {
-    return this._request("POST", "/analytics/log_raw_analytics", analytic);
-  }
-
   async uploadFile(
     file: File,
     expiration_hours: number = 24,
@@ -725,6 +775,7 @@ export default class BackendAPI {
     path: string,
     formData: FormData,
   ): Promise<string> {
+    const tenantHeaders = this.getTenantHeaders();
     // Dynamic import is required even for client-only functions because helpers.ts
     // has server-only imports (like getBackendAuthToken) at the top level. Static imports
     // would bundle server-only code into the client bundle, causing runtime errors.
@@ -734,12 +785,21 @@ export default class BackendAPI {
 
     const response = await fetch(uploadUrl, {
       method: "POST",
+      headers: tenantHeaders,
       body: formData,
       credentials: "include",
     });
 
     if (!response.ok) {
-      throw await handleFetchError(response);
+      const error = await handleFetchError(response);
+      handleRefusedAccount(error.status, error.response);
+      handleRefusedScope(
+        error.status,
+        error.response,
+        tenantHeaders[ORG_HEADER_NAME],
+        tenantHeaders[TEAM_HEADER_NAME],
+      );
+      throw error;
     }
 
     return await response.json();
@@ -753,7 +813,11 @@ export default class BackendAPI {
       "./helpers"
     );
     const url = buildServerUrl(path);
-    return await makeAuthenticatedFileUpload(url, formData);
+    return await makeAuthenticatedFileUpload(
+      url,
+      formData,
+      this.getTenantRequest(url),
+    );
   }
 
   private async _makeClientFileUploadWithProgress(
@@ -770,6 +834,7 @@ export default class BackendAPI {
     }
 
     return new Promise((resolve, reject) => {
+      const tenantHeaders = this.getTenantHeaders();
       const xhr = new XMLHttpRequest();
 
       if (onProgress) {
@@ -800,6 +865,13 @@ export default class BackendAPI {
           let errorMessage = `Upload failed (${xhr.status})`;
           try {
             const errorData = JSON.parse(xhr.responseText);
+            handleRefusedAccount(xhr.status, errorData);
+            handleRefusedScope(
+              xhr.status,
+              errorData,
+              tenantHeaders[ORG_HEADER_NAME],
+              tenantHeaders[TEAM_HEADER_NAME],
+            );
             if (errorData.detail) {
               if (
                 typeof errorData.detail === "string" &&
@@ -829,6 +901,9 @@ export default class BackendAPI {
       });
 
       xhr.open("POST", url);
+      for (const [name, value] of Object.entries(tenantHeaders)) {
+        xhr.setRequestHeader(name, value);
+      }
       xhr.withCredentials = true;
       xhr.send(formData);
     });
@@ -847,7 +922,11 @@ export default class BackendAPI {
       url = buildUrlWithQuery(url, params);
     }
 
-    return await makeAuthenticatedFileUpload(url, formData);
+    return await makeAuthenticatedFileUpload(
+      url,
+      formData,
+      this.getTenantRequest(url),
+    );
   }
 
   private async _request(
@@ -871,6 +950,7 @@ export default class BackendAPI {
     path: string,
     payload?: Record<string, any>,
   ) {
+    const tenantHeaders = this.getTenantHeaders();
     // Dynamic import is required even for client-only functions because helpers.ts
     // has server-only imports (like getBackendAuthToken) at the top level. Static imports
     // would bundle server-only code into the client bundle, causing runtime errors.
@@ -892,6 +972,7 @@ export default class BackendAPI {
     // Prepare headers with admin impersonation support
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
+      ...tenantHeaders,
     };
 
     const impersonatedUserId = ImpersonationState.get();
@@ -900,6 +981,7 @@ export default class BackendAPI {
     }
 
     Object.assign(headers, getDatafastAttribution());
+    Object.assign(headers, getPostHogSessionHeader());
 
     const response = await fetch(url, {
       method,
@@ -910,6 +992,13 @@ export default class BackendAPI {
 
     if (!response.ok) {
       const error = await handleFetchError(response);
+      handleRefusedAccount(error.status, error.response);
+      handleRefusedScope(
+        error.status,
+        error.response,
+        tenantHeaders[ORG_HEADER_NAME],
+        tenantHeaders[TEAM_HEADER_NAME],
+      );
       if (
         isAuthenticationError(response, error.message) &&
         isLogoutInProgress()
@@ -944,11 +1033,15 @@ export default class BackendAPI {
 
     // For server-side requests, try to read impersonation from cookies
     const impersonationUserId = await ImpersonationState.getServerSide();
-    const fakeRequest = impersonationUserId
-      ? new Request(url, {
-          headers: { "X-Act-As-User-Id": impersonationUserId },
-        })
-      : undefined;
+    const tenantHeaders = this.getTenantHeaders();
+    const forwardedHeaders = new Headers(tenantHeaders);
+    if (impersonationUserId) {
+      forwardedHeaders.set("X-Act-As-User-Id", impersonationUserId);
+    }
+    const fakeRequest =
+      impersonationUserId || Object.keys(tenantHeaders).length > 0
+        ? new Request(url, { headers: forwardedHeaders })
+        : undefined;
 
     return await makeAuthenticatedRequest(
       method,
@@ -969,34 +1062,28 @@ export default class BackendAPI {
     });
   }
 
-  subscribeToGraphExecutions(graphID: GraphID): Promise<void> {
+  subscribeToGraphExecutions(
+    graphID: GraphID,
+    organizationID: string | null,
+    teamID: string | null,
+  ): Promise<void> {
     return this.sendWebSocketMessage("subscribe_graph_executions", {
       graph_id: graphID,
+      organization_id: organizationID,
+      team_id: teamID,
     });
   }
 
   async sendWebSocketMessage<M extends keyof WebsocketMessageTypeMap>(
     method: M,
     data: WebsocketMessageTypeMap[M],
-    callCount = 0,
-    callCountLimit = 4,
   ): Promise<void> {
-    if (this.webSocket && this.webSocket.readyState === WebSocket.OPEN) {
-      this.webSocket.send(JSON.stringify({ method, data }));
-      return;
+    const message = JSON.stringify({ method, data });
+    if (this.webSocket.send(message)) return;
+    await waitForWebSocketConnection(this.connectWebSocket());
+    if (!this.webSocket.send(message)) {
+      throw new Error("WebSocket connection is not authenticated");
     }
-    if (callCount >= callCountLimit) {
-      throw new Error(
-        `WebSocket connection not open after ${callCountLimit} attempts`,
-      );
-    }
-    await this.connectWebSocket();
-    if (callCount === 0) {
-      return this.sendWebSocketMessage(method, data, callCount + 1);
-    }
-    const delayMs = 2 ** (callCount - 1) * 1000;
-    await new Promise((res) => setTimeout(res, delayMs));
-    return this.sendWebSocketMessage(method, data, callCount + 1);
   }
 
   onWebSocketMessage<M extends keyof WebsocketMessageTypeMap>(
@@ -1022,11 +1109,28 @@ export default class BackendAPI {
   onWebSocketConnect(handler: () => void): () => void {
     this.wsOnConnectHandlers.add(handler);
 
-    this.connectWebSocket();
-    if (this.webSocket?.readyState == WebSocket.OPEN) handler();
+    if (this.webSocket.connected) handler();
+    else void this.connectWebSocket();
 
     // Return detacher
     return () => this.wsOnConnectHandlers.delete(handler);
+  }
+
+  /**
+   * All handlers are invoked whenever live state should be re-read, because
+   * updates may have been missed: after the WebSocket reconnects, once the
+   * server has handled the subscriptions the connect handlers sent again (a
+   * first connection is not a reconnect), and after a subscribe the server
+   * could not complete settles on a retry, on any connection, the first
+   * included. Re-read live state here.
+   *
+   * @returns a detacher for the passed handler.
+   */
+  onWebSocketReconnect(handler: () => void): () => void {
+    this.wsOnReconnectHandlers.add(handler);
+
+    // Return detacher
+    return () => this.wsOnReconnectHandlers.delete(handler);
   }
 
   /**
@@ -1041,138 +1145,16 @@ export default class BackendAPI {
     return () => this.wsOnDisconnectHandlers.delete(handler);
   }
 
-  async connectWebSocket(): Promise<void> {
-    // Do not attempt to connect if a disconnect intent is present (e.g., during logout)
-    if (this._hasDisconnectIntent()) {
-      return;
-    }
-
-    this.isIntentionallyDisconnected = false;
-    return (this.wsConnecting ??= new Promise(async (resolve, reject) => {
-      try {
-        let token = "";
-        try {
-          const { token: serverToken, error } = await getWebSocketToken();
-          if (serverToken && !error) {
-            token = serverToken;
-          } else if (error) {
-            console.warn("Failed to get WebSocket token from server:", error);
-          }
-        } catch (error) {
-          console.warn("Failed to get token for WebSocket connection:", error);
-          // Intentionally fall through; we'll bail out below if no token is available
-        }
-
-        // If we don't have a token, skip attempting a connection.
-        if (!token) {
-          console.info(
-            "[BackendAPI] Skipping WebSocket connect: no auth token available",
-          );
-          // Resolve first, then clear wsConnecting to avoid races for awaiters
-          resolve();
-          this.wsConnecting = null;
-          this.webSocket = null;
-          return;
-        }
-
-        const wsUrlWithToken = `${this.wsUrl}?token=${token}`;
-        this.webSocket = new WebSocket(wsUrlWithToken);
-        this.webSocket.state = "connecting";
-
-        this.webSocket.onopen = () => {
-          this.webSocket!.state = "connected";
-          console.info("[BackendAPI] WebSocket connected to", this.wsUrl);
-          this._startWSHeartbeat(); // Start heartbeat when connection opens
-          this._clearDisconnectIntent(); // Clear disconnect intent when connected
-          this.wsOnConnectHandlers.forEach((handler) => handler());
-          resolve();
-        };
-
-        this.webSocket.onclose = (event) => {
-          if (this.webSocket?.state == "connecting") {
-            console.error(
-              `[BackendAPI] WebSocket failed to connect: ${event.reason}`,
-              event,
-            );
-          } else if (this.webSocket?.state == "connected") {
-            console.warn(
-              `[BackendAPI] WebSocket connection closed: ${event.reason}`,
-              event,
-            );
-          }
-          this.webSocket!.state = "closed";
-
-          this._stopWSHeartbeat(); // Stop heartbeat when connection closes
-          this.wsConnecting = null;
-
-          const wasIntentional =
-            this.isIntentionallyDisconnected || this._hasDisconnectIntent();
-
-          if (!wasIntentional) {
-            this.wsOnDisconnectHandlers.forEach((handler) => handler());
-            setTimeout(() => this.connectWebSocket().then(resolve), 1000);
-          } else {
-            // Ensure pending connect calls settle on intentional close
-            resolve();
-          }
-        };
-
-        this.webSocket.onerror = (error) => {
-          if (this.webSocket?.state == "connected") {
-            console.error("[BackendAPI] WebSocket error:", error);
-          }
-        };
-        this.webSocket.onmessage = (event) => this._handleWSMessage(event);
-      } catch (error) {
-        console.error("[BackendAPI] Error connecting to WebSocket:", error);
-        reject(error);
-      }
-    }));
+  connectWebSocket(): Promise<void> {
+    return this.webSocket.connect();
   }
 
   disconnectWebSocket() {
-    this.isIntentionallyDisconnected = true;
-    this._stopWSHeartbeat(); // Stop heartbeat when disconnecting
-    if (
-      this.webSocket &&
-      (this.webSocket.readyState === WebSocket.OPEN ||
-        this.webSocket.readyState === WebSocket.CONNECTING)
-    ) {
-      this.webSocket.close();
-    }
-    this.wsConnecting = null;
-  }
-
-  private _hasDisconnectIntent(): boolean {
-    if (!isClient) return false;
-
-    try {
-      return storage.get(Key.WEBSOCKET_DISCONNECT_INTENT) === "true";
-    } catch {
-      return false;
-    }
-  }
-
-  private _clearDisconnectIntent(): void {
-    if (!isClient) return;
-
-    try {
-      storage.clean(Key.WEBSOCKET_DISCONNECT_INTENT);
-    } catch {
-      Sentry.captureException(
-        new Error("Failed to clear WebSocket disconnect intent"),
-      );
-    }
+    this.webSocket.disconnect();
   }
 
   private _handleWSMessage(event: MessageEvent): void {
-    const message: WebsocketMessage = JSON.parse(event.data);
-
-    // Handle heartbeat response
-    if (message.method === "heartbeat" && message.data === "pong") {
-      this._handleWSHeartbeatResponse();
-      return;
-    }
+    const message = parseExactJSON(event.data) as WebsocketMessage;
 
     if (message.method === "node_execution_event") {
       message.data = parseNodeExecutionResultTimestamps(message.data);
@@ -1182,51 +1164,6 @@ export default class BackendAPI {
     this.wsMessageHandlers[message.method]?.forEach((handler) =>
       handler(message.data),
     );
-  }
-
-  private _startWSHeartbeat() {
-    this._stopWSHeartbeat();
-    this.heartbeatIntervalID = window.setInterval(() => {
-      if (this.webSocket?.readyState === WebSocket.OPEN) {
-        this.webSocket.send(
-          JSON.stringify({
-            method: "heartbeat",
-            data: "ping",
-            success: true,
-          }),
-        );
-
-        this.heartbeatTimeoutID = window.setTimeout(() => {
-          console.warn("Heartbeat timeout - reconnecting");
-          this.webSocket?.close();
-          this.connectWebSocket();
-        }, this.HEARTBEAT_TIMEOUT);
-      }
-    }, this.HEARTBEAT_INTERVAL);
-  }
-
-  private _stopWSHeartbeat() {
-    if (this.heartbeatIntervalID) {
-      clearInterval(this.heartbeatIntervalID);
-      this.heartbeatIntervalID = null;
-    }
-    if (this.heartbeatTimeoutID) {
-      clearTimeout(this.heartbeatTimeoutID);
-      this.heartbeatTimeoutID = null;
-    }
-  }
-
-  private _handleWSHeartbeatResponse() {
-    if (this.heartbeatTimeoutID) {
-      clearTimeout(this.heartbeatTimeoutID);
-      this.heartbeatTimeoutID = null;
-    }
-  }
-}
-
-declare global {
-  interface WebSocket {
-    state: "connecting" | "connected" | "closed";
   }
 }
 
@@ -1248,7 +1185,11 @@ type GraphExecuteRequestBody = {
 
 type WebsocketMessageTypeMap = {
   subscribe_graph_execution: { graph_exec_id: GraphExecutionID };
-  subscribe_graph_executions: { graph_id: GraphID };
+  subscribe_graph_executions: {
+    graph_id: GraphID;
+    organization_id: string | null;
+    team_id: string | null;
+  };
   graph_execution_event: GraphExecution;
   node_execution_event: NodeExecutionResult;
   notification: WebSocketNotification;

@@ -25,11 +25,11 @@ from prisma.models import (
     User,
 )
 
-from backend.copilot.constants import COPILOT_NODE_PREFIX, COPILOT_SESSION_PREFIX
+from backend.copilot.constants import COPILOT_NODE_PREFIX
 from backend.copilot.db import create_chat_session
 from backend.data.human_review import get_pending_reviews_for_user
 from backend.util.json import SafeJson
-from backend.util.test import SpinTestServer
+from backend.util.test import SpinTestServer, join_test_org
 
 logger = logging.getLogger(__name__)
 
@@ -50,8 +50,10 @@ async def _create_user(user_id: str) -> None:
 
 
 async def _create_graph(graph_id: str, user_id: str, name: str) -> None:
+    await join_test_org(user_id)
     await AgentGraph.prisma().create(
         data={
+            "organizationId": "org-test",
             "id": graph_id,
             "version": 1,
             "name": name,
@@ -100,6 +102,7 @@ async def test_pending_reviews_are_enriched(server: SpinTestServer):
 
         lib_agent = await LibraryAgent.prisma().create(
             data={
+                "organizationId": "org-test",
                 "userId": user_id,
                 "agentGraphId": graph_id,
                 "agentGraphVersion": 1,
@@ -110,6 +113,7 @@ async def test_pending_reviews_are_enriched(server: SpinTestServer):
 
         await AgentGraphExecution.prisma().create(
             data={
+                "organizationId": "org-test",
                 "id": real_exec_id,
                 "agentGraphId": graph_id,
                 "agentGraphVersion": 1,
@@ -122,10 +126,10 @@ async def test_pending_reviews_are_enriched(server: SpinTestServer):
             f"sess-{uuid4().hex[:8]}", user_id, expert_id=ana.id
         )
         session_ids.append(session.session_id)
-        copilot_exec_id = f"{COPILOT_SESSION_PREFIX}{session.session_id}"
 
         await PendingHumanReview.prisma().create(
             data={
+                "organizationId": "org-test",
                 "nodeExecId": f"node-exec-{uuid4()}",
                 "userId": user_id,
                 "graphExecId": real_exec_id,
@@ -138,11 +142,10 @@ async def test_pending_reviews_are_enriched(server: SpinTestServer):
         )
         await PendingHumanReview.prisma().create(
             data={
+                "organizationId": "org-test",
                 "nodeExecId": f"{COPILOT_NODE_PREFIX}some-block:{uuid4().hex[:8]}",
                 "userId": user_id,
-                "graphExecId": copilot_exec_id,
-                "graphId": copilot_exec_id,
-                "graphVersion": 1,
+                "chatSessionId": session.session_id,
                 "payload": SafeJson({"foo": "bar"}),
                 "editable": True,
                 "status": ReviewStatus.WAITING,
@@ -150,9 +153,7 @@ async def test_pending_reviews_are_enriched(server: SpinTestServer):
         )
 
         reviews = await get_pending_reviews_for_user(user_id, 1, 25)
-        by_exec = {r.graph_exec_id: r for r in reviews}
-
-        real = by_exec[real_exec_id]
+        real = next(r for r in reviews if r.graph_exec_id == real_exec_id)
         assert real.expert_id == ana.id
         assert real.expert_name == "Ana"
         assert real.expert_avatar_url == "https://example.com/ana.png"
@@ -160,8 +161,8 @@ async def test_pending_reviews_are_enriched(server: SpinTestServer):
         assert real.library_agent_id == lib_agent.id
         assert real.session_id is None
 
-        copilot = by_exec[copilot_exec_id]
-        assert copilot.session_id == session.session_id
+        copilot = next(r for r in reviews if r.session_id == session.session_id)
+        assert copilot.graph_exec_id is None
         assert copilot.expert_id == ana.id
         assert copilot.expert_name == "Ana"
     finally:
@@ -180,6 +181,7 @@ async def test_plain_run_review_has_null_expert(server: SpinTestServer):
 
         await LibraryAgent.prisma().create(
             data={
+                "organizationId": "org-test",
                 "userId": user_id,
                 "agentGraphId": graph_id,
                 "agentGraphVersion": 1,
@@ -190,6 +192,7 @@ async def test_plain_run_review_has_null_expert(server: SpinTestServer):
 
         await AgentGraphExecution.prisma().create(
             data={
+                "organizationId": "org-test",
                 "id": plain_exec_id,
                 "agentGraphId": graph_id,
                 "agentGraphVersion": 1,
@@ -199,6 +202,7 @@ async def test_plain_run_review_has_null_expert(server: SpinTestServer):
 
         await PendingHumanReview.prisma().create(
             data={
+                "organizationId": "org-test",
                 "nodeExecId": f"node-exec-{uuid4()}",
                 "userId": user_id,
                 "graphExecId": plain_exec_id,
@@ -245,6 +249,7 @@ async def test_enrichment_never_resolves_foreign_node_executions(
         )
         await AgentGraphExecution.prisma().create(
             data={
+                "organizationId": "org-test",
                 "id": other_exec_id,
                 "agentGraphId": other_graph_id,
                 "agentGraphVersion": 1,
@@ -260,6 +265,7 @@ async def test_enrichment_never_resolves_foreign_node_executions(
 
         await PendingHumanReview.prisma().create(
             data={
+                "organizationId": "org-test",
                 "nodeExecId": foreign_node_exec.id,
                 "userId": user_id,
                 "graphExecId": other_exec_id,

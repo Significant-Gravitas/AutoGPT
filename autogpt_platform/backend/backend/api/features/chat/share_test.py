@@ -1,6 +1,8 @@
 """Route tests for chat-share endpoints (no DB)."""
 
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -47,17 +49,54 @@ def _make_workspace_file(**overrides) -> WorkspaceFile:
 
 def _mock_download_response():
     async def _handler(file, *, inline=False):
-        return Response(content=b"\x89PNG", media_type="image/png")
+        disposition = "inline" if inline else "attachment"
+        return Response(
+            content=b"\x89PNG",
+            media_type="image/png",
+            headers={"Content-Disposition": f'{disposition}; filename="image.png"'},
+        )
 
     return _handler
 
 
+def _mock_shared_file_access(file: WorkspaceFile | None):
+    @asynccontextmanager
+    async def _access(*args, **kwargs):
+        yield file
+
+    return _access
+
+
 @pytest.fixture(autouse=True)
-def setup_app_auth(mock_jwt_user):
+def setup_app_auth(mock_jwt_user, mocker):
     """Bypass JWT auth for owner-router tests."""
+    from autogpt_libs.auth.dependencies import get_request_context
     from autogpt_libs.auth.jwt_utils import get_jwt_payload
 
     app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
+    app.dependency_overrides[get_request_context] = mock_jwt_user["get_request_context"]
+    mocker.patch(
+        "backend.api.features.chat.share.get_chat_session_metadata",
+        autospec=True,
+        return_value=SimpleNamespace(
+            session_id=SESSION_ID,
+            organization_id="test-org",
+            team_id="test-team",
+        ),
+    )
+
+    @asynccontextmanager
+    async def allowed(*_args, **_kwargs):
+        yield True
+
+    mocker.patch(
+        "backend.api.features.chat.share.live_resource_permission_barrier",
+        new=allowed,
+    )
+    mocker.patch(
+        "backend.api.features.chat.share.require_exact_chat_session_scope",
+        new=AsyncMock(),
+    )
     yield
     app.dependency_overrides.clear()
 
@@ -84,23 +123,25 @@ def client():
 
 
 class TestEnableChatSharing:
-    def test_enables_share_when_flag_on(self, client):
+    def test_enables_share(self, client, test_user_id):
         with (
-            patch(
-                "backend.api.features.chat.share.is_feature_enabled",
-                new_callable=AsyncMock,
-                return_value=True,
-            ),
             patch(
                 "backend.api.features.chat.share.share_db.enable_chat_session_share",
                 new_callable=AsyncMock,
                 return_value=VALID_TOKEN,
-            ),
+            ) as enable_share,
         ):
             response = client.post(
                 f"/api/chat/sessions/{SESSION_ID}/share",
                 json={"auto_share_executions": False},
             )
+        enable_share.assert_awaited_once_with(
+            session_id=SESSION_ID,
+            user_id=test_user_id,
+            auto_share_executions=False,
+            organization_id="test-org",
+            team_id="test-team",
+        )
         assert response.status_code == 200
         body = response.json()
         assert body["share_token"] == VALID_TOKEN
@@ -115,11 +156,6 @@ class TestEnableChatSharing:
 
         with (
             patch(
-                "backend.api.features.chat.share.is_feature_enabled",
-                new_callable=AsyncMock,
-                return_value=True,
-            ),
-            patch(
                 "backend.api.features.chat.share.share_db.enable_chat_session_share",
                 side_effect=fake_enable,
             ),
@@ -133,25 +169,27 @@ class TestEnableChatSharing:
         # backend can auto-link existing + future runs.
         assert captured["auto_share_executions"] is True
 
-    def test_flag_off_refuses_with_403(self, client):
-        with patch(
-            "backend.api.features.chat.share.is_feature_enabled",
-            new_callable=AsyncMock,
-            return_value=False,
+    def test_enables_share_without_posthog(self, client):
+        with (
+            patch(
+                "backend.util.feature_flag.posthog.get_flag_client",
+                side_effect=RuntimeError("PostHog unavailable"),
+            ),
+            patch(
+                "backend.api.features.chat.share.share_db.enable_chat_session_share",
+                new_callable=AsyncMock,
+                return_value=VALID_TOKEN,
+            ),
         ):
             response = client.post(
                 f"/api/chat/sessions/{SESSION_ID}/share",
                 json={"auto_share_executions": False},
             )
-        assert response.status_code == 403
+        assert response.status_code == 200
+        assert response.json()["share_token"] == VALID_TOKEN
 
     def test_missing_session_returns_404(self, client):
         with (
-            patch(
-                "backend.api.features.chat.share.is_feature_enabled",
-                new_callable=AsyncMock,
-                return_value=True,
-            ),
             patch(
                 "backend.api.features.chat.share.share_db.enable_chat_session_share",
                 new_callable=AsyncMock,
@@ -295,26 +333,19 @@ class TestPublicChatRead:
 class TestDownloadSharedChatFile:
     def test_uniform_404_for_unknown_token(self, client):
         with patch(
-            "backend.api.features.chat.share.share_db.get_shared_chat_file",
-            new_callable=AsyncMock,
-            return_value=None,
+            "backend.api.features.chat.share.share_db.shared_chat_file_access",
+            new=_mock_shared_file_access(None),
         ):
             response = client.get(
                 f"/api/public/shared/chats/{VALID_TOKEN}/files/{VALID_FILE_ID}/download"
             )
         assert response.status_code == 404
 
-    def test_valid_token_returns_inline(self, client):
+    def test_valid_token_returns_attachment(self, client):
         with (
             patch(
-                "backend.api.features.chat.share.share_db.get_shared_chat_file",
-                new_callable=AsyncMock,
-                return_value=SESSION_ID,
-            ),
-            patch(
-                "backend.api.features.chat.share.get_workspace_file_by_id",
-                new_callable=AsyncMock,
-                return_value=_make_workspace_file(),
+                "backend.api.features.chat.share.share_db.shared_chat_file_access",
+                new=_mock_shared_file_access(_make_workspace_file()),
             ),
             patch(
                 "backend.api.features.chat.share.create_file_download_response",
@@ -326,3 +357,4 @@ class TestDownloadSharedChatFile:
             )
         assert response.status_code == 200
         assert response.content == b"\x89PNG"
+        assert "attachment" in response.headers["Content-Disposition"]

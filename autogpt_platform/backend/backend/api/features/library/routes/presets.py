@@ -1,31 +1,43 @@
-import logging
-from typing import Any, Optional
+from collections.abc import AsyncIterator
+from typing import Annotated, Any, Optional
 
 import autogpt_libs.auth as autogpt_auth_lib
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Security, status
+from autogpt_libs.auth.permissions import OrgAction, TeamAction
+from fastapi import (
+    APIRouter,
+    Body,
+    Depends,
+    HTTPException,
+    Query,
+    Security,
+    status,
+)
 
 from backend.api.features.experts import experts_db
-from backend.copilot.rate_limit import enforce_payment_paywall
-from backend.data.execution import GraphExecutionMeta
+from backend.api.live_auth import live_dependency, requires_live_resource_permission
+from backend.data import graph as graph_db
+from backend.data.entitlement import enforce_payment_paywall
+from backend.data.execution import ExecutionTrigger, GraphExecutionMeta
 from backend.data.model import CredentialsMetaInput
-from backend.executor.utils import add_graph_execution
+from backend.data.tenancy import require_role_where_resource_lives
+from backend.executor.utils import _enforce_expert_credential_scope, add_graph_execution
 from backend.util.exceptions import (
     ExpertRunPausedError,
-    MissingConfigError,
-    NotFoundError,
     WebhookRegistrationError,
     WebhookSetupUnavailableError,
 )
+from backend.util.models import MAX_PAGE
 
 from .. import db
 from .. import model as models
 from ..triggers import (
-    delete_preset_with_webhook_cleanup,
+    delete_preset_detaching_webhook,
+    pruning_detached_webhooks,
+    refuse_direct_run,
     setup_triggered_preset,
     update_triggered_preset,
 )
-
-logger = logging.getLogger(__name__)
+from .live import require_live_library_create, require_live_library_delete
 
 router = APIRouter(
     tags=["presets"],
@@ -40,8 +52,11 @@ router = APIRouter(
 )
 async def list_presets(
     user_id: str = Security(autogpt_auth_lib.get_user_id),
-    page: int = Query(default=1, ge=1),
-    page_size: int = Query(default=10, ge=1),
+    ctx: autogpt_auth_lib.RequestContext = requires_live_resource_permission(
+        OrgAction.VIEW_RESOURCES, TeamAction.VIEW_AGENTS
+    ),
+    page: int = Query(default=1, ge=1, le=MAX_PAGE),
+    page_size: int = Query(default=10, ge=1, le=db.MAX_PRESETS_PER_PAGE),
     graph_id: Optional[str] = Query(
         description="Allows to filter presets by a specific agent graph"
     ),
@@ -58,18 +73,15 @@ async def list_presets(
     Returns:
         models.LibraryAgentPresetResponse: A response containing the list of presets.
     """
-    try:
-        return await db.list_presets(
-            user_id=user_id,
-            graph_id=graph_id,
-            page=page,
-            page_size=page_size,
-        )
-    except Exception as e:
-        logger.exception("Failed to list presets for user %s: %s", user_id, e)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e)
-        )
+    return await db.list_presets(
+        user_id=user_id,
+        graph_id=graph_id,
+        page=page,
+        page_size=page_size,
+        organization_id=ctx.org_id,
+        team_id=ctx.team_id,
+        enforce_team_scope=True,
+    )
 
 
 @router.get(
@@ -80,6 +92,9 @@ async def list_presets(
 async def get_preset(
     preset_id: str,
     user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: autogpt_auth_lib.RequestContext = requires_live_resource_permission(
+        OrgAction.VIEW_RESOURCES, TeamAction.VIEW_AGENTS
+    ),
 ) -> models.LibraryAgentPreset:
     """
     Retrieve details for a specific preset by its ID.
@@ -92,19 +107,14 @@ async def get_preset(
         models.LibraryAgentPreset: The preset details.
 
     Raises:
-        HTTPException: If the preset is not found or an error occurs.
+        HTTPException: If the preset is not found.
     """
-    try:
-        preset = await db.get_preset(user_id, preset_id)
-    except Exception as e:
-        logger.exception(
-            "Error retrieving preset %s for user %s: %s", preset_id, user_id, e
-        )
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e)
-        )
-
-    if not preset:
+    preset = await db.get_preset(user_id, preset_id, ctx.org_id, ctx.team_id, True)
+    if (
+        not preset
+        or preset.organization_id != ctx.org_id
+        or preset.team_id != ctx.team_id
+    ):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Preset #{preset_id} not found",
@@ -116,6 +126,10 @@ async def get_preset(
     "/presets",
     summary="Create a new preset",
     description="Create a new preset for the current user.",
+    dependencies=[
+        Depends(enforce_payment_paywall),
+        live_dependency(require_live_library_create),
+    ],
 )
 async def create_preset(
     preset: (
@@ -123,6 +137,11 @@ async def create_preset(
         | models.LibraryAgentPresetCreatableFromGraphExecution
     ),
     user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: autogpt_auth_lib.RequestContext = Security(
+        autogpt_auth_lib.requires_resource_permission(
+            OrgAction.CREATE_RESOURCES, TeamAction.CREATE_AGENTS
+        )
+    ),
 ) -> models.LibraryAgentPreset:
     """
     Create a new library agent preset. Automatically corrects node_input format if needed.
@@ -133,43 +152,76 @@ async def create_preset(
 
     Returns:
         models.LibraryAgentPreset: The created preset.
-
-    Raises:
-        HTTPException: If an error occurs while creating the preset.
     """
-    try:
-        if isinstance(preset, models.LibraryAgentPresetCreatable):
-            return await db.create_preset(
-                user_id,
-                preset,
-                expert_id=await experts_db.resolve_expert_for_graph(
-                    user_id, preset.graph_id
-                ),
+    if isinstance(preset, models.LibraryAgentPresetCreatable):
+        expert_id = await experts_db.resolve_expert_for_graph(
+            user_id,
+            preset.graph_id,
+            organization_id=ctx.org_id,
+            team_id=ctx.team_id,
+            enforce_scope=True,
+        )
+        if expert_id:
+            await _enforce_expert_credential_scope(
+                user_id, expert_id, preset.credentials
             )
-        else:
-            return await db.create_preset_from_graph_execution(user_id, preset)
-    except NotFoundError as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
-    except MissingConfigError as e:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e)
+        return await db.create_preset(
+            user_id,
+            preset,
+            expert_id=expert_id,
+            organization_id=ctx.org_id,
+            team_id=ctx.team_id,
+            enforce_scope=True,
         )
-    except Exception as e:
-        logger.exception("Preset creation failed for user %s: %s", user_id, e)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e)
-        )
+    return await db.create_preset_from_graph_execution(
+        user_id, preset, organization_id=ctx.org_id, team_id=ctx.team_id
+    )
 
 
-@router.post("/presets/setup-trigger")
+def _trigger_refusal(failure: str, error: WebhookRegistrationError) -> str:
+    """*error*'s message for a trigger setup or update the provider refused,
+    led by *failure* unless it already says what failed: `triggers._set_up`
+    leads its own with "Could not ...", while a provider's refusal ("Failed to
+    register webhook: ...", or Telegram's bot already being in use) doesn't
+    say whether setup or update failed. Otto reads it too."""
+    message = str(error)
+    if message.startswith("Could not "):
+        return message
+    return f"{failure}: {message}"
+
+
+@router.post(
+    "/presets/setup-trigger",
+    dependencies=[
+        Depends(enforce_payment_paywall),
+        live_dependency(require_live_library_create),
+    ],
+)
 async def setup_trigger(
     params: models.TriggeredPresetSetupRequest = Body(),
     user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: autogpt_auth_lib.RequestContext = Security(
+        autogpt_auth_lib.requires_resource_permission(
+            OrgAction.CREATE_RESOURCES, TeamAction.CREATE_AGENTS
+        )
+    ),
 ) -> models.LibraryAgentPreset:
     """
     Sets up a webhook-triggered `LibraryAgentPreset` for a `LibraryAgent`.
     Returns the correspondingly created `LibraryAgentPreset` with `webhook_id` set.
     """
+    # 404s a workflow the request's org does not see. setup_triggered_preset below
+    # resolves it by owner, so what this adds is a refusal for the caller's other orgs.
+    if not await graph_db.get_graph(
+        params.graph_id,
+        params.graph_version,
+        user_id=user_id,
+        organization_id=ctx.org_id,
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Workflow #{params.graph_id} not found.",
+        )
     try:
         return await setup_triggered_preset(
             user_id=user_id,
@@ -178,18 +230,25 @@ async def setup_trigger(
             name=params.name,
             description=params.description,
             trigger_config=params.trigger_config,
+            constant_inputs=params.constant_inputs,
             agent_credentials=params.agent_credentials,
             # Graph-match attribution is resolved by the caller (mirroring
             # create_preset above): setup_triggered_preset itself never
-            # infers an expert, so copilot AutoPilot sessions get presets
+            # infers an expert, so copilot Otto sessions get presets
             # they can actually manage.
             expert_id=await experts_db.resolve_expert_for_graph(
-                user_id, params.graph_id
+                user_id,
+                params.graph_id,
+                organization_id=ctx.org_id,
+                team_id=ctx.team_id,
+                enforce_scope=True,
             ),
+            organization_id=ctx.org_id,
+            team_id=ctx.team_id,
         )
     except WebhookSetupUnavailableError as e:
         # Server-side availability problem (e.g. Redis lock), not a bad
-        # request — retryable, mirroring create_preset's MissingConfigError.
+        # request — retryable, like MissingConfigError's global 503.
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=f"Trigger setup is temporarily unavailable: {e}",
@@ -197,7 +256,7 @@ async def setup_trigger(
     except WebhookRegistrationError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Could not set up the trigger: {e}",
+            detail=_trigger_refusal("Could not set up the trigger", e),
         )
 
 
@@ -205,11 +264,20 @@ async def setup_trigger(
     "/presets/{preset_id}",
     summary="Update an existing preset",
     description="Update an existing preset by its ID.",
+    dependencies=[
+        Depends(enforce_payment_paywall),
+        live_dependency(require_live_library_create),
+    ],
 )
 async def update_preset(
     preset_id: str,
     preset: models.LibraryAgentPresetUpdatable,
     user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: autogpt_auth_lib.RequestContext = Security(
+        autogpt_auth_lib.requires_resource_permission(
+            OrgAction.CREATE_RESOURCES, TeamAction.CREATE_AGENTS
+        )
+    ),
 ) -> models.LibraryAgentPreset:
     """
     Update an existing library agent preset.
@@ -228,16 +296,42 @@ async def update_preset(
     # Webhook re-registration + old-webhook pruning lives in the shared
     # update_triggered_preset (see triggers.py) so the copilot update_preset tool
     # reuses the exact same logic. NotFoundError/InvalidInputError are mapped to
-    # 404/400 by the global exception handlers.
-    return await update_triggered_preset(
-        user_id=user_id,
-        preset_id=preset_id,
-        inputs=preset.inputs,
-        credentials=preset.credentials,
-        name=preset.name,
-        description=preset.description,
-        is_active=preset.is_active,
-    )
+    # 404/400 by the global exception handlers; a webhook the provider
+    # wouldn't register (or confirm in time) is a 400, and setup that is out
+    # of reach a 503, as at setup.
+    try:
+        return await update_triggered_preset(
+            user_id=user_id,
+            preset_id=preset_id,
+            inputs=preset.inputs,
+            credentials=preset.credentials,
+            name=preset.name,
+            description=preset.description,
+            is_active=preset.is_active,
+            organization_id=ctx.org_id,
+            team_id=ctx.team_id,
+            enforce_team_scope=True,
+        )
+    except WebhookSetupUnavailableError as e:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Trigger update is temporarily unavailable: {e}",
+        )
+    except WebhookRegistrationError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_trigger_refusal("Could not update the trigger", e),
+        )
+
+
+async def _webhooks_to_prune(
+    user_id: str = Security(autogpt_auth_lib.get_user_id),
+) -> AsyncIterator[list[str]]:
+    """The webhooks a delete detached, pruned once the request is done: after
+    its answer is sent, or, when the delete failed, before the error is. Either
+    way the route's barrier, whose scope is the function, has let go by then."""
+    async with pruning_detached_webhooks(user_id) as detached:
+        yield detached
 
 
 @router.delete(
@@ -245,10 +339,17 @@ async def update_preset(
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Delete a preset",
     description="Delete an existing preset by its ID.",
+    dependencies=[live_dependency(require_live_library_delete)],
 )
 async def delete_preset(
     preset_id: str,
+    detached: Annotated[list[str], Depends(_webhooks_to_prune, scope="request")],
     user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: autogpt_auth_lib.RequestContext = Security(
+        autogpt_auth_lib.requires_resource_permission(
+            OrgAction.CREATE_RESOURCES, TeamAction.DELETE_AGENTS
+        )
+    ),
 ) -> None:
     """
     Delete a preset by its ID. Returns 204 No Content on success.
@@ -260,10 +361,18 @@ async def delete_preset(
     Raises:
         HTTPException: If an error occurs while deleting the preset.
     """
-    # Webhook detach + prune-if-dangling lives in the shared
-    # delete_preset_with_webhook_cleanup (see triggers.py) so the copilot
-    # delete_preset tool reuses it. NotFoundError → 404 via the global handler.
-    await delete_preset_with_webhook_cleanup(user_id=user_id, preset_id=preset_id)
+    # Deleted under the route's barrier, which lets go once this returns or
+    # raises (its dependency's scope is the function). Deregistering the webhook
+    # calls its provider, so it runs after (`_webhooks_to_prune`): a membership
+    # change there doesn't wait on it. NotFoundError → 404 via the global handler.
+    await delete_preset_detaching_webhook(
+        user_id=user_id,
+        preset_id=preset_id,
+        detached=detached,
+        organization_id=ctx.org_id,
+        team_id=ctx.team_id,
+        enforce_team_scope=True,
+    )
 
 
 @router.post(
@@ -281,7 +390,9 @@ async def execute_preset(
     preset_id: str,
     user_id: str = Security(autogpt_auth_lib.get_user_id),
     ctx: autogpt_auth_lib.RequestContext = Security(
-        autogpt_auth_lib.get_request_context
+        autogpt_auth_lib.requires_resource_permission(
+            OrgAction.EXECUTE_RESOURCES, TeamAction.EXECUTE_AGENTS
+        )
     ),
     inputs: dict[str, Any] = Body(..., embed=True, default_factory=dict),
     credential_inputs: dict[str, CredentialsMetaInput] = Body(
@@ -303,12 +414,23 @@ async def execute_preset(
     Raises:
         HTTPException: If the preset is not found or an error occurs while executing the preset.
     """
-    preset = await db.get_preset(user_id, preset_id)
-    if not preset:
+    preset = await db.get_preset(
+        user_id,
+        preset_id,
+        ctx.org_id,
+        ctx.team_id,
+        True,
+    )
+    if (
+        not preset
+        or preset.organization_id != ctx.org_id
+        or preset.team_id != ctx.team_id
+    ):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Preset #{preset_id} not found",
         )
+    refuse_direct_run(preset)
 
     # Merge input overrides with preset inputs
     merged_node_input = preset.inputs | inputs
@@ -323,6 +445,14 @@ async def execute_preset(
         if preset.organization_id
         else (ctx.org_id, ctx.team_id)
     )
+    # So the caller's role there must allow the run, not only in the request's.
+    await require_role_where_resource_lives(
+        user_id,
+        exec_org_id,
+        exec_team_id,
+        autogpt_auth_lib.OrgAction.EXECUTE_RESOURCES,
+        autogpt_auth_lib.TeamAction.EXECUTE_AGENTS,
+    )
 
     try:
         return await add_graph_execution(
@@ -333,8 +463,10 @@ async def execute_preset(
             expert_id=preset.expert_id,
             inputs=merged_node_input,
             graph_credentials_inputs=merged_credential_inputs,
-            organization_id=exec_org_id,
-            team_id=exec_team_id,
+            organization_id=preset.organization_id,
+            team_id=preset.team_id,
+            trigger=ExecutionTrigger.MANUAL,
+            trigger_ref="preset",
         )
     except ExpertRunPausedError as e:
         # A paused/over-budget expert is a user-visible state, not a server

@@ -5,7 +5,9 @@ import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from openai import omit
 
+import backend.data.tally as tally_module
 from backend.data.tally import (
     _EXTRACTION_PROMPT,
     _EXTRACTION_SUFFIX,
@@ -434,6 +436,67 @@ async def test_extract_business_understanding_themed_prompts():
     assert len(result.suggested_prompts["Learn"]) == 5
 
 
+def _extraction_client() -> AsyncMock:
+    mock_choice = MagicMock()
+    mock_choice.message.content = json.dumps({"user_name": "Alice"})
+    mock_response = MagicMock()
+    mock_response.choices = [mock_choice]
+    mock_client = AsyncMock()
+    mock_client.chat.completions.create.return_value = mock_response
+    return mock_client
+
+
+@pytest.mark.asyncio
+async def test_extraction_runs_on_gpt_6_luna_with_reasoning_off_in_the_cloud():
+    """OpenAI shuts gpt-4o-mini down on 2027-01-14. Its replacement reasons by
+    default, so the cloud call turns reasoning off and sends no temperature."""
+    from backend.copilot.config import ChatConfig
+
+    mock_client = _extraction_client()
+    cloud = ChatConfig(
+        use_local=False,
+        use_openrouter=True,
+        api_key="or-key",
+        base_url="https://openrouter.ai/api/v1",
+    )
+
+    with (
+        patch("backend.copilot.sdk.env.config", cloud),
+        patch("backend.data.tally.get_openai_client", return_value=mock_client),
+    ):
+        result = await extract_business_understanding("Q: Name?\nA: Alice")
+
+    assert result.user_name == "Alice"
+    kwargs = mock_client.chat.completions.create.call_args.kwargs
+    assert kwargs["model"] == "openai/gpt-6-luna"
+    assert kwargs["extra_body"] == {"reasoning": {"effort": "none"}}
+    assert kwargs["temperature"] is omit
+    assert "max_tokens" not in kwargs
+
+
+@pytest.mark.asyncio
+async def test_extraction_sends_a_local_model_temperature_and_no_reasoning_setting():
+    from backend.copilot.config import ChatConfig
+
+    mock_client = _extraction_client()
+    local = ChatConfig(
+        use_local=True,
+        api_key="ollama-placeholder",
+        base_url="http://localhost:11434/v1",
+    )
+
+    with (
+        patch("backend.copilot.sdk.env.config", local),
+        patch("backend.data.tally.get_openai_client", return_value=mock_client),
+    ):
+        await extract_business_understanding("Q: Name?\nA: Alice")
+
+    kwargs = mock_client.chat.completions.create.call_args.kwargs
+    assert kwargs["model"] == local.title_model
+    assert kwargs["temperature"] == 0.0
+    assert kwargs["extra_body"] is None
+
+
 @pytest.mark.asyncio
 async def test_extract_themed_prompts_filters_long_and_unknown_keys():
     """Long prompts are filtered, unknown keys are dropped, each theme capped at 5."""
@@ -646,3 +709,42 @@ async def test_fetch_tally_page_uses_provided_client():
     assert "form123" in call_url
     assert "page=1" in call_url
     assert result == {"submissions": [], "questions": []}
+
+
+@pytest.mark.asyncio
+async def test_refresh_cache_incremental_passes_last_fetch_as_str():
+    existing_index = {"old@example.com": {"responses": [], "submitted_at": "x"}}
+    values = {
+        tally_module._LAST_FETCH_KEY.format(
+            form_id="form123"
+        ): b"2026-09-01T00:00:00+00:00",
+        tally_module._EMAIL_INDEX_KEY.format(form_id="form123"): json.dumps(
+            existing_index
+        ),
+        tally_module._QUESTIONS_KEY.format(form_id="form123"): json.dumps(
+            SAMPLE_QUESTIONS
+        ),
+    }
+    redis = MagicMock()
+    redis.get = AsyncMock(side_effect=lambda key: values.get(key))
+    redis.setex = AsyncMock()
+
+    with (
+        patch("backend.data.tally.Settings"),
+        patch("backend.data.tally._make_tally_client", return_value=MagicMock()),
+        patch(
+            "backend.data.tally.get_redis_async",
+            new=AsyncMock(return_value=redis),
+        ),
+        patch(
+            "backend.data.tally._fetch_all_submissions",
+            new_callable=AsyncMock,
+            return_value=(SAMPLE_QUESTIONS, SAMPLE_SUBMISSIONS),
+        ) as fetch,
+    ):
+        email_index, questions = await _refresh_cache("form123")
+
+    assert fetch.await_args.kwargs["start_date"] == "2026-09-01T00:00:00+00:00"
+    assert "old@example.com" in email_index
+    assert "alice@example.com" in email_index
+    assert questions == SAMPLE_QUESTIONS

@@ -4,8 +4,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from backend.copilot.model import ChatSession
+from backend.copilot.tools.expert_scope import ExpertWorkflowScope
 from backend.copilot.tools.find_library_agent import FindLibraryAgentTool
 from backend.copilot.tools.models import (
+    AgentInfo,
     AgentsFoundResponse,
     ErrorResponse,
     NoResultsResponse,
@@ -42,6 +45,8 @@ def _mock_library_agent(library_id: str, name: str, description: str = ""):
     agent.new_output = False
     agent.graph_id = f"graph-{library_id}"
     agent.graph_version = 1
+    agent.organization_id = None
+    agent.team_id = None
     agent.input_schema = {}
     agent.output_schema = {}
     agent.trigger_setup_info = None
@@ -231,9 +236,9 @@ async def test_agent_id_resolves_by_direct_lookup(tool, session):
 
 
 @pytest.mark.asyncio
-async def test_agent_id_missing_returns_no_results(tool, session):
-    """An agent_id that resolves to nothing returns NoResults — never a fuzzy
-    name-search fallback."""
+async def test_agent_id_missing_is_an_error(tool, session):
+    """An agent_id that resolves to nothing is an error, as an unknown id is in
+    every tool — never a fuzzy name-search fallback."""
     lib_db = MagicMock()
     lib_db.get_library_agent_by_graph_id = AsyncMock(return_value=None)
     lib_db.get_library_agent = AsyncMock(return_value=None)
@@ -248,7 +253,8 @@ async def test_agent_id_missing_returns_no_results(tool, session):
             agent_id="does-not-exist",
         )
 
-    assert isinstance(result, NoResultsResponse)
+    assert isinstance(result, ErrorResponse)
+    assert result.error == "agent_not_found"
 
 
 @pytest.mark.asyncio
@@ -274,7 +280,8 @@ async def test_agent_id_does_not_fall_back_to_query_search(tool, session):
             query="weather",
         )
 
-    assert isinstance(result, NoResultsResponse)
+    assert isinstance(result, ErrorResponse)
+    assert result.error == "agent_not_found"
     list_all.assert_not_awaited()
 
 
@@ -456,3 +463,283 @@ async def test_write_graph_to_write_failure_notes_fallback(tool, session):
     assert isinstance(result, AgentsFoundResponse)
     assert "could not write" in result.message
     assert "include_graph=true" in result.message
+
+
+@pytest.mark.asyncio
+async def test_expert_cannot_export_an_uninstalled_agent_by_id(tool):
+    from backend.copilot.model import ChatSession
+    from backend.copilot.tools.expert_scope import ExpertWorkflowScope
+
+    session = ChatSession.new("user-1", dry_run=False, expert_id="expert-a")
+    scope = ExpertWorkflowScope(expert_id="expert-a", graph_ids=["graph-in"])
+    with (
+        patch(
+            "backend.copilot.tools.expert_scope.session_workflow_scope",
+            new=AsyncMock(return_value=scope),
+        ),
+        patch.object(FindLibraryAgentTool, "_search", new=AsyncMock()) as search,
+    ):
+        result = await tool._execute(
+            "user-1", session, agent_id="graph-out", write_graph_to="graph.json"
+        )
+    assert isinstance(result, ErrorResponse)
+    assert result.error == "workflow_not_installed"
+    search.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_expert_similarity_check_sees_the_whole_library(tool):
+    from backend.copilot.model import ChatSession
+    from backend.copilot.tools.expert_scope import ExpertWorkflowScope
+    from backend.copilot.tools.models import AgentInfo
+
+    session = ChatSession.new("user-1", dry_run=False, expert_id="expert-a")
+    scope = ExpertWorkflowScope(expert_id="expert-a", graph_ids=["graph-in"])
+    found = AgentsFoundResponse(
+        message="Similar agents",
+        agents=[
+            AgentInfo(
+                id="lib-out",
+                name="x",
+                description="",
+                source="library",
+                graph_id="graph-out",
+            )
+        ],
+        count=1,
+    )
+    with (
+        patch(
+            "backend.copilot.tools.find_library_agent.session_workflow_scope",
+            new=AsyncMock(return_value=scope),
+        ),
+        patch.object(
+            FindLibraryAgentTool, "_search", new=AsyncMock(return_value=found)
+        ),
+    ):
+        result = await tool._execute(
+            "user-1", session, for_creation=True, goal_summary="do x"
+        )
+    assert isinstance(result, AgentsFoundResponse)
+    assert result.count == 1
+    assert "install_expert_workflow" in result.message
+
+
+@pytest.mark.asyncio
+async def test_expert_search_counts_only_installed_workflows(tool):
+    scope = ExpertWorkflowScope(expert_id="expert-a", graph_ids=["graph-0", "graph-1"])
+    found = AgentsFoundResponse(
+        title="Found 3 agents in your library",
+        message="Found 3 agents in your library",
+        agents=[
+            AgentInfo(
+                id=f"lib-{i}",
+                graph_id=f"graph-{i}",
+                name=f"Agent {i}",
+                description="",
+                source="library",
+            )
+            for i in range(3)
+        ],
+        count=3,
+    )
+    with (
+        patch(
+            "backend.copilot.tools.find_library_agent.session_workflow_scope",
+            AsyncMock(return_value=scope),
+        ),
+        patch.object(FindLibraryAgentTool, "_search", AsyncMock(return_value=found)),
+    ):
+        result = await tool._execute(
+            "owner", ChatSession.new("owner", dry_run=False, expert_id="expert-a")
+        )
+    assert isinstance(result, AgentsFoundResponse)
+    assert len(result.agents) == result.count == 2
+    assert result.title == "Found 2 installed workflows"
+    assert "3 agents" not in result.message
+
+
+@pytest.mark.asyncio
+async def test_expert_search_names_the_library_agents_it_could_install(tool):
+    """The posted ownership rules let an expert "install a workflow from the
+    owner's library or the marketplace", so the library has to be findable.
+    The uninstalled matches stay out of `agents`, which consumers read as the
+    runnable set, and are named with the id install_expert_workflow takes."""
+    scope = ExpertWorkflowScope(expert_id="expert-a", graph_ids=["graph-0"])
+    found = AgentsFoundResponse(
+        title="Found 12 agents in your library",
+        message="Found 12 agents in your library",
+        agents=[
+            AgentInfo(
+                id=f"lib-{i}",
+                graph_id=f"graph-{i}",
+                name=f"Agent {i}",
+                description="",
+                source="library",
+            )
+            for i in range(12)
+        ],
+        count=12,
+    )
+    with (
+        patch(
+            "backend.copilot.tools.find_library_agent.session_workflow_scope",
+            AsyncMock(return_value=scope),
+        ),
+        patch.object(FindLibraryAgentTool, "_search", AsyncMock(return_value=found)),
+    ):
+        result = await tool._execute(
+            "owner", ChatSession.new("owner", dry_run=False, expert_id="expert-a")
+        )
+    assert isinstance(result, AgentsFoundResponse)
+    assert [a.id for a in result.agents] == ["lib-0"]
+    assert '"Agent 1" (lib-1)' in result.message
+    assert "install_expert_workflow" in result.message
+    # Capped, so a large library cannot crowd out the turn.
+    assert '"Agent 11" (lib-11)' not in result.message
+    assert "and 1 more" in result.message
+
+
+@pytest.mark.asyncio
+async def test_expert_search_finds_an_installed_workflow_beyond_the_first_page(
+    tool,
+):
+    """#14572: the scope used to be applied after the search was cut to one
+    page (50 to list all), so an installed workflow ranked behind a full page
+    of uninstalled agents read as "Found 0 installed workflows"."""
+    library = [
+        _mock_library_agent(f"lib-{i}", f"Agent {i}") for i in range(60)
+    ]  # graph ids are graph-lib-<i>; only the last one is installed
+    scope = ExpertWorkflowScope(expert_id="expert-a", graph_ids=["graph-lib-59"])
+
+    async def list_library_agents(**kwargs):
+        """Paginate like the real query: allow-list first, then page_size."""
+        allowed = library
+        if kwargs.get("graph_ids") is not None:
+            allowed = [a for a in library if a.graph_id in kwargs["graph_ids"]]
+        return MagicMock(agents=allowed[: kwargs["page_size"]])
+
+    lib_db = MagicMock()
+    lib_db.list_library_agents = AsyncMock(side_effect=list_library_agents)
+    with (
+        patch(
+            "backend.copilot.tools.find_library_agent.session_workflow_scope",
+            AsyncMock(return_value=scope),
+        ),
+        patch("backend.copilot.tools.agent_search.library_db", return_value=lib_db),
+    ):
+        result = await tool._execute(
+            "owner", ChatSession.new("owner", dry_run=False, expert_id="expert-a")
+        )
+
+    assert isinstance(result, AgentsFoundResponse)
+    assert [a.id for a in result.agents] == ["lib-59"]
+    assert result.title == "Found 1 installed workflows"
+    # The unscoped page still names what the expert could install.
+    assert '"Agent 0" (lib-0)' in result.message
+
+
+@pytest.mark.asyncio
+async def test_expert_with_nothing_installed_skips_the_scoped_search(tool):
+    scope = ExpertWorkflowScope(expert_id="expert-a")
+    found = AgentsFoundResponse(
+        title="Found 1 agent",
+        message="Found 1 agent",
+        agents=[
+            AgentInfo(
+                id="lib-0",
+                graph_id="graph-0",
+                name="Agent 0",
+                description="",
+                source="library",
+            )
+        ],
+        count=1,
+    )
+    search = AsyncMock(return_value=found)
+    with (
+        patch(
+            "backend.copilot.tools.find_library_agent.session_workflow_scope",
+            AsyncMock(return_value=scope),
+        ),
+        patch.object(FindLibraryAgentTool, "_search", search),
+    ):
+        result = await tool._execute(
+            "owner", ChatSession.new("owner", dry_run=False, expert_id="expert-a")
+        )
+
+    assert isinstance(result, AgentsFoundResponse)
+    assert result.agents == []
+    assert '"Agent 0" (lib-0)' in result.message
+    search.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_expert_scoped_search_error_is_returned(tool):
+    scope = ExpertWorkflowScope(expert_id="expert-a", graph_ids=["graph-0"])
+    found = AgentsFoundResponse(
+        title="Found 1 agent",
+        message="Found 1 agent",
+        agents=[
+            AgentInfo(
+                id="lib-1",
+                graph_id="graph-1",
+                name="Agent 1",
+                description="",
+                source="library",
+            )
+        ],
+        count=1,
+    )
+    error = ErrorResponse(message="Failed to search library. Please try again.")
+    with (
+        patch(
+            "backend.copilot.tools.find_library_agent.session_workflow_scope",
+            AsyncMock(return_value=scope),
+        ),
+        patch.object(
+            FindLibraryAgentTool, "_search", AsyncMock(side_effect=[found, error])
+        ),
+    ):
+        result = await tool._execute(
+            "owner", ChatSession.new("owner", dry_run=False, expert_id="expert-a")
+        )
+
+    assert result is error
+
+
+@pytest.mark.asyncio
+async def test_expert_search_loads_graphs_only_for_installed_workflows(tool):
+    scope = ExpertWorkflowScope(expert_id="expert-a", graph_ids=["graph-0"])
+    found = AgentsFoundResponse(
+        title="Found 1 agent",
+        message="Found 1 agent",
+        agents=[
+            AgentInfo(
+                id="lib-0",
+                graph_id="graph-0",
+                name="Agent 0",
+                description="",
+                source="library",
+            )
+        ],
+        count=1,
+    )
+    search = AsyncMock(return_value=found)
+    with (
+        patch(
+            "backend.copilot.tools.find_library_agent.session_workflow_scope",
+            AsyncMock(return_value=scope),
+        ),
+        patch.object(FindLibraryAgentTool, "_search", search),
+    ):
+        await tool._execute(
+            "owner",
+            ChatSession.new("owner", dry_run=False, expert_id="expert-a"),
+            include_graph=True,
+        )
+
+    assert [
+        (call.kwargs.get("scope"), call.kwargs["include_graph"])
+        for call in search.await_args_list
+    ] == [(None, False), (scope, True)]

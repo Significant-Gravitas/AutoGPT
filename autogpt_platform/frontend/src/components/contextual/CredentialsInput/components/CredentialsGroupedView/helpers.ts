@@ -1,4 +1,5 @@
 import { CredentialsProvidersContextType } from "@/providers/agent-credentials/credentials-provider";
+import { getHostFromUrl } from "@/lib/utils/url";
 import { filterSystemCredentials, getSystemCredentials } from "../../helpers";
 
 export type CredentialField = [string, any];
@@ -8,9 +9,10 @@ type SavedCredential = {
   provider: string;
   type: string;
   title?: string | null;
+  username?: string | null;
 };
 
-function hasRequiredScopes(
+export function hasRequiredScopes(
   credential: { scopes?: string[]; type: string },
   requiredScopes?: string[],
 ) {
@@ -24,7 +26,7 @@ function hasRequiredScopes(
 }
 
 /** Check if a credential matches the discriminator values (e.g. MCP server URL). */
-function matchesDiscriminatorValues(
+export function matchesDiscriminatorValues(
   credential: { host?: string | null; provider: string; type: string },
   discriminatorValues?: string[],
 ) {
@@ -38,13 +40,9 @@ function matchesDiscriminatorValues(
   // Host-scoped credentials match by host
   if (credential.type === "host_scoped" && credential.host) {
     if (!discriminatorValues || discriminatorValues.length === 0) return true;
-    return discriminatorValues.some((v) => {
-      try {
-        return new URL(v).hostname === credential.host;
-      } catch {
-        return false;
-      }
-    });
+    return discriminatorValues.some(
+      (v) => getHostFromUrl(v) === credential.host,
+    );
   }
   return true;
 }
@@ -65,10 +63,13 @@ export function splitCredentialFieldsBySystem(
 
   for (const [key, schema] of credentialFields) {
     const providerNames = schema.credentials_provider || [];
-    const isSystemField = providerNames.some((providerName: string) => {
-      const providerData = allProviders[providerName];
-      return providerData?.isSystemProvider === true;
-    });
+    // A field whose steps refuse the platform's keys only takes the user's own
+    const isSystemField =
+      !schema.refuses_platform_credentials &&
+      providerNames.some((providerName: string) => {
+        const providerData = allProviders[providerName];
+        return providerData?.isSystemProvider === true;
+      });
 
     if (isSystemField) {
       systemFields.push([key, schema]);

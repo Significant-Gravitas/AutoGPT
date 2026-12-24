@@ -5,6 +5,9 @@ import {
   cleanup,
 } from "@/tests/integrations/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import { BuilderChatPanel } from "../BuilderChatPanel";
 
 vi.mock("../useBuilderChatPanel", () => ({
@@ -32,15 +35,20 @@ function makeMockHook(
     onSend: vi.fn(),
     queuedMessages: [],
     isBootstrapping: false,
+    hasNoModel: false,
     revertTargetVersion: null,
     handleRevert: vi.fn(),
     bindError: null,
     bootstrapError: null,
     retryBind: vi.fn(),
     retryBootstrap: vi.fn(),
+    transportCheckError: null,
+    retryTransportCheck: vi.fn(),
     ...overrides,
   } as ReturnType<typeof useBuilderChatPanel>;
 }
+
+const orgTeamState = useOrgTeamStore.getState();
 
 beforeEach(() => {
   mockUseBuilderChatPanel.mockReturnValue(makeMockHook());
@@ -48,6 +56,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useOrgTeamStore.setState(orgTeamState, true);
 });
 
 describe("BuilderChatPanel", () => {
@@ -96,6 +105,39 @@ describe("BuilderChatPanel", () => {
     expect(handleRevert).toHaveBeenCalledOnce();
   });
 
+  // A link to a workflow opens the builder in the workflow's organization.
+  it.each([
+    ["a team's workflow", ACME, PERSONAL, "This message wasn't sent."],
+    [
+      "the person's own workflow",
+      PERSONAL,
+      ACME,
+      "Sending needs an active plan, so this message wasn't sent.",
+    ],
+  ])(
+    "a refused message goes by the plan of the organization of %s, not the open one",
+    async (_workflow, own, open, title) => {
+      useOrgTeamStore.setState({
+        activeOrgID: open.id,
+        personalOrgID: PERSONAL.id,
+        orgs: [PERSONAL, ACME],
+        isLoaded: true,
+      });
+      mockUseBuilderChatPanel.mockReturnValue(
+        makeMockHook({
+          isOpen: true,
+          sessionId: "builder-chat",
+          status: "error",
+          error: new ApiError("Payment required", 402, {}),
+          tenantScope: { organizationId: own.id, teamId: null, isReady: true },
+        }),
+      );
+      render(<BuilderChatPanel />);
+
+      expect(await screen.findByText(title)).toBeDefined();
+    },
+  );
+
   it("does not show the Revert button when revertTargetVersion is null", () => {
     mockUseBuilderChatPanel.mockReturnValue(
       makeMockHook({ isOpen: true, revertTargetVersion: null }),
@@ -133,7 +175,9 @@ describe("BuilderChatPanel", () => {
       }),
     );
     render(<BuilderChatPanel />);
-    expect(screen.getByText(/Could not create a blank agent/i)).toBeDefined();
+    expect(
+      screen.getByText(/Could not create a blank workflow/i),
+    ).toBeDefined();
     const retry = screen.getByRole("button", { name: /Retry/i });
     fireEvent.click(retry);
     expect(retryBootstrap).toHaveBeenCalledOnce();
