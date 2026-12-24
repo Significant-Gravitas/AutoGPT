@@ -108,6 +108,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+EXPLAIN_BRIEFLY = (
+    'Fields such as "thoughts" and "reasoning" are a short explanation of your action '
+    "for the user. Do not write out your internal reasoning in them."
+)
+
 
 class AgentConfiguration(BaseAgentConfiguration):
     pass
@@ -282,6 +287,8 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         directives.resources += resources
         directives.constraints += constraints
         directives.best_practices += best_practices
+        if self.llm.keeps_reasoning_private:
+            directives.constraints.append(EXPLAIN_BRIEFLY)
 
         # Get commands
         self.commands = await self.run_pipeline(CommandProvider.get_commands)

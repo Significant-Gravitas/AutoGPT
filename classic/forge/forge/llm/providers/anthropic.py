@@ -224,6 +224,7 @@ ANTHROPIC_CHAT_MODELS = {
             max_tokens=70000,
             has_function_call_api=True,
             supports_reasoning_effort=True,
+            keeps_reasoning_private=True,
         ),
         ChatModelInfo(
             name=AnthropicModelName.CLAUDE5_6_SONNET_v1,
@@ -233,6 +234,7 @@ ANTHROPIC_CHAT_MODELS = {
             max_tokens=700000,
             has_function_call_api=True,
             supports_reasoning_effort=True,
+            keeps_reasoning_private=True,
         ),
         ChatModelInfo(
             name=AnthropicModelName.CLAUDE5_6_OPUS_v1,
@@ -242,6 +244,7 @@ ANTHROPIC_CHAT_MODELS = {
             max_tokens=700000,
             has_function_call_api=True,
             supports_reasoning_effort=True,
+            keeps_reasoning_private=True,
         ),
         ChatModelInfo(
             name=AnthropicModelName.CLAUDE5_2_FABLE_v1,
@@ -251,6 +254,7 @@ ANTHROPIC_CHAT_MODELS = {
             max_tokens=700000,
             has_function_call_api=True,
             supports_reasoning_effort=True,
+            keeps_reasoning_private=True,
         ),
     ]
 }
@@ -428,7 +432,11 @@ class AnthropicProvider(BaseChatModelProvider[AnthropicModelName, AnthropicSetti
             ) = await self._create_chat_completion(model_name, completion_kwargs)
             total_cost += cost
             if _assistant_msg.stop_reason == "refusal":
-                raise InvalidAgentResponseError("Claude declined to answer")
+                details = _assistant_msg.model_dump().get("stop_details") or {}
+                raise InvalidAgentResponseError(
+                    "Claude declined to answer: "
+                    + (details.get("explanation") or "no reason given")
+                )
             self._logger.debug(
                 f"Completion usage: {t_input} input, {t_output} output "
                 f"- ${round(cost, 5)}"
