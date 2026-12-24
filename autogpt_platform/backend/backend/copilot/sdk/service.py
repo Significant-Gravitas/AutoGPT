@@ -73,7 +73,11 @@ from backend.copilot.session_hints import (
     without_send_hints_in_line,
     without_stale_send_hints,
 )
-from backend.copilot.markers import append_error_marker, is_error_marker
+from backend.copilot.markers import (
+    append_error_marker,
+    is_error_marker,
+    note_broke_off,
+)
 from backend.copilot.pending_message_recovery import (
     recover_pending_on_failure,
     restore_pending_messages,
@@ -7568,6 +7572,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 pre_turn_message_count,
                 turn_segment,
             )
+            if turn_error is not None or ended_with_stream_error:
+                note_broke_off(session.messages[pre_turn_message_count:])
             try:
                 await asyncio.shield(upsert_chat_session(session))
                 logger.info(

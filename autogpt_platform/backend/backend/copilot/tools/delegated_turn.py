@@ -21,7 +21,7 @@ from backend.copilot.gate.held import (
     late_output,
 )
 from backend.copilot.hidden_rows import is_hidden_from_model
-from backend.copilot.markers import is_failure_marker
+from backend.copilot.markers import is_no_answer
 from backend.copilot.model import CHAT_STATUS_IDLE, ChatMessage, ChatSession
 from backend.copilot.tree import HELD_IN_TREES_KEY, TREE_KEY
 from backend.copilot.turn_queue import is_refusal_note
@@ -76,7 +76,7 @@ def delegated_turn(
         return DelegatedTurn(
             messages=rows[start:index],
             ended=is_refusal_note(last)
-            or is_failure_marker(last)
+            or is_no_answer(last)
             or (_is_an_ending(last) and not task.waits_for_something),
             went_on=row,
         )

@@ -13,6 +13,7 @@ import math
 import os
 import re
 import shutil
+import sys
 import tempfile
 import uuid
 from collections.abc import AsyncGenerator, Iterable, Mapping, Sequence
@@ -81,7 +82,7 @@ from backend.copilot.local_context_probe import (
     compaction_target_for_window,
     probe_local_context_window,
 )
-from backend.copilot.markers import append_error_marker
+from backend.copilot.markers import append_error_marker, note_broke_off
 from backend.copilot.model import (
     ChatMessage,
     ChatSession,
@@ -3511,6 +3512,7 @@ async def stream_chat_completion_baseline(
         else:
             yield StreamError(errorText=error_msg, code="baseline_error")
     finally:
+        _broke_off = _stream_error or sys.exception() is not None
         # Cancel the inner task if we're unwinding early (client disconnect,
         # unexpected error in the consumer) so it doesn't keep streaming
         # tokens into a dead queue.
@@ -3639,6 +3641,8 @@ async def stream_chat_completion_baseline(
                 )
             )
         stamp_turn_trace_id(session.messages, turn_start)
+        if _broke_off:
+            note_broke_off(session.messages[turn_start:])
         try:
             await upsert_chat_session(session)
             final_checkpoint = turn_checkpoint(session.messages, turn_start)

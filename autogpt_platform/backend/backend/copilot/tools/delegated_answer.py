@@ -19,7 +19,7 @@ from backend.copilot.gate.held import (
     late_output,
 )
 from backend.copilot.hidden_rows import visible_to_model
-from backend.copilot.markers import is_failure_marker, is_stopped_marker
+from backend.copilot.markers import is_no_answer, is_stopped_marker
 from backend.copilot.model import (
     ChatMessage,
     ChatSession,
@@ -59,8 +59,8 @@ class SavedAnswer(BaseModel):
     # saved thread has them.
     task: ChatMessage | None = None
     went_on: ChatMessage | None = None
-    # Whether the turn that wrote its last words is known to have ended well.
-    finished: bool = False
+    # Whether the saved thread itself says how the task ended.
+    is_told: bool = False
 
 
 async def answer_after_waiting(
@@ -111,15 +111,12 @@ async def answer_of_a_poll(
     answer = await saved_answer(
         inner_session_id, delegator_id, actor, task_id, wait_for_save=wait_for_save
     )
-    if answer.task is None or answer.went_on is not None:
+    # A later turn can end before it saved the message it began with.
+    if answer.task is None or answer.went_on is not None or answer.is_told:
         return answer
     if outcome == "failed":
-        # A later turn can fail before it saved the message it began with.
-        return answer if answer.finished else _failed(answer)
-    if answer.outcome == "refused":
-        return SavedAnswer(outcome=outcome, result=result)
-    # The turn that never started wrote nothing, so these words are from before it.
-    return answer
+        return _failed(answer)
+    return SavedAnswer(outcome=outcome, result=result)
 
 
 async def saved_answer(
@@ -140,7 +137,7 @@ async def saved_answer(
         logger.warning("Could not read a finished task's thread", exc_info=True)
         thread = None
     if thread is None:
-        return _refused(_unread(actor, task_id))
+        return unread_answer(actor, task_id)
     return answer_in(thread, delegator_id, actor, task_id)
 
 
@@ -165,17 +162,18 @@ def _came_to(
         return _refused(refusal)
     rows = _rows_of_the_task(thread, delegator_id, task_id)
     if not rows:
-        return _refused(_unread(actor, task_id))
+        return unread_answer(actor, task_id)
     last = last_said(rows)
-    if is_failure_marker(last):
+    if is_no_answer(last):
         part = thread.model_copy(update={"messages": rows})
         return SavedAnswer(
             outcome="failed",
             result=SessionResult(),
             stopped=part if is_stopped_marker(last) else None,
+            is_told=True,
         )
     if is_refusal_note(last):
-        return _refused(last.content or "")
+        return _refused(last.content or "", is_told=True)
     ends_with = _last_words(rows, actor)
     if ends_with is None:
         return _refused(_unread(actor, task_id or task_name(rows[0])))
@@ -187,12 +185,7 @@ def _came_to(
             [call for row in seen for call in row.tool_calls or []], _outputs(seen)
         ),
     )
-    return SavedAnswer(
-        outcome="completed",
-        result=result,
-        # Only a turn that didn't fail or stop gets its duration saved.
-        finished=last.duration_ms is not None,
-    )
+    return SavedAnswer(outcome="completed", result=result, is_told=True)
 
 
 def refusal_in(
@@ -330,7 +323,7 @@ async def files_of_the_task(
     )
     if files is None:
         return None
-    # While a release rolls out, an older database service ignores the ids.
+    # Exact ids only: an older database service ignores the ones asked for.
     return [file for file in files if file.file_id in written]
 
 
@@ -376,8 +369,14 @@ def _failed(saved: SavedAnswer) -> SavedAnswer:
     )
 
 
-def _refused(reason: str) -> SavedAnswer:
-    return SavedAnswer(outcome="refused", result=SessionResult(refusal=reason))
+def _refused(reason: str, *, is_told: bool = False) -> SavedAnswer:
+    return SavedAnswer(
+        outcome="refused", result=SessionResult(refusal=reason), is_told=is_told
+    )
+
+
+def unread_answer(actor: str, task_id: str | None = None) -> SavedAnswer:
+    return _refused(_unread(actor, task_id))
 
 
 def _unread(actor: str, task_id: str | None = None) -> str:

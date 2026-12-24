@@ -17,7 +17,7 @@ from aiohttp import web
 
 from backend.copilot import stream_registry
 from backend.copilot.baseline import service as baseline
-from backend.copilot.markers import is_stopped_marker
+from backend.copilot.markers import is_no_answer, is_stopped_marker
 from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.response_model import StreamBaseResponse, StreamTextDelta
 from backend.copilot.session_cleanup import INTERRUPTED_TOOL_RESULT
@@ -57,6 +57,8 @@ async def test_a_stopped_reply_keeps_its_text_and_says_it_was_stopped(
     calls = [call["id"] for row in reply for call in row.tool_calls or []]
     assert calls == (["call-1"] if stopped_at == "in a tool" else [])
     assert [row.role for row in reply] == (["assistant"] if chat.shown else [])
+    # Also without the marker, which can't follow once the next turn began.
+    assert all(is_no_answer(row) for row in reply)
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -106,6 +108,34 @@ async def test_a_reply_that_finished_is_not_marked(
         await ledger.settle()
 
     assert [row.content for row in chat.session.messages] == ["hello", GREETING]
+    assert not is_no_answer(chat.session.messages[-1])
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_what_was_written_before_a_failure_is_no_answer(
+    ledger: PlatformLedger, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whatever the order in which the error and the text are saved."""
+    async with _DroppingProvider() as provider:
+        chat = _Chat(provider, monkeypatch)
+        await chat.send("plan my week")
+        await ledger.settle()
+
+    _asked, *reply = chat.session.messages
+    assert _TEXT in "".join(row.content or "" for row in reply)
+    assert is_no_answer(reply[-1])
+
+
+class _DroppingProvider(FakeProvider):
+    """Hangs up in the middle of its answer."""
+
+    async def _chat(self, request: web.Request, route: Route) -> web.StreamResponse:
+        response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await response.prepare(request)
+        await response.write(_chunk({"content": _TEXT}))
+        assert request.transport is not None
+        request.transport.close()
+        return response
 
 
 class _HangingProvider(FakeProvider):

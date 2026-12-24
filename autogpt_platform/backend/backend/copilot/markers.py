@@ -53,6 +53,27 @@ def is_failure_marker(message: ChatMessage) -> bool:
     )
 
 
+# On the last row a turn wrote before it broke off. The engine saves it with that row,
+# so it is there also when the marker can't follow: the chat's next turn began.
+_BROKE_OFF_KEY = "broke_off"
+
+
+def note_broke_off(written: list[ChatMessage]) -> None:
+    """Note on the last reply row among *written*, the rows of a turn that ends
+    without having finished, that it is no answer. Call before they are saved."""
+    last = next((row for row in reversed(written) if row.role == "assistant"), None)
+    if last is not None:
+        last.metadata = {**(last.metadata or {}), _BROKE_OFF_KEY: True}
+
+
+def is_no_answer(message: ChatMessage) -> bool:
+    """True when a turn that ends on this row has no answer: the row says so, or it is
+    what the turn had written when it broke off."""
+    return is_failure_marker(message) or bool(
+        (message.metadata or {}).get(_BROKE_OFF_KEY)
+    )
+
+
 def has_trailing_marker(session: ChatSession | None) -> bool:
     """True when the last row is already a marker.
 

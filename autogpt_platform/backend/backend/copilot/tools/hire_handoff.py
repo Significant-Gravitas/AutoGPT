@@ -38,7 +38,13 @@ from .delegate_to_expert import (
     run_delegated_turn,
 )
 from .expert_change_messages import joined_verb
-from .expert_delegation import chain_refusal, is_first_task, resolve_target_expert
+from .expert_delegation import (
+    chain_refusal,
+    handles,
+    is_first_task,
+    resolve_target_expert,
+    unconfirmed_send,
+)
 from .models import (
     ExpertChangeAppliedResponse,
     ExpertHandoffOutcome,
@@ -126,7 +132,10 @@ async def hand_off_to_new_hire(
         # A refusal (tree budget or depth, a full set of task slots) says
         # itself what has to change first.
         return _report(session, applied, task, "failed", None, reason=sent.message)
-    status = "sent" if sent.status in _SENT else "queued"
+    if sent.status == "unconfirmed":
+        status = "unconfirmed"
+    else:
+        status = "sent" if sent.status in _SENT else "queued"
     return _report(
         session, applied, task, status, sent.sub_session_id, target, task_id=task_id
     )
@@ -190,8 +199,7 @@ def _report(
     if status == "failed":
         message = _failed_message(kind, expert.name, task, reason, retry)
     else:
-        named = f", task_id: {task_id}" if task_id else ""
-        asks = f"(sub_session_id: {thread}{named})"
+        asks = handles(thread, task_id)
         message = _sent_message(status, kind, expert.name, task, asks, link)
     return applied.model_copy(
         update={
@@ -218,13 +226,7 @@ def _sent_message(
     where = f"their own chat at {link}"
     joined = joined_verb(kind)
     if status == "unconfirmed":
-        return (
-            f"{name} is {joined}. {task.title} was sent to {where}, but whether it "
-            "started could not be confirmed. Check it with "
-            f"tool:get_sub_session_result {asks} before "
-            "anything else, and don't hand it over again: it may already be "
-            "running."
-        )
+        return f"{name} is {joined}. {unconfirmed_send(task.title, where, asks)}"
     state = (
         f"{task.title} was sent to {where}"
         if status == "sent"

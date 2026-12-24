@@ -22,7 +22,7 @@ from backend.copilot.legacy_first_turn_memory_test_data import (
     legacy_first_message,
     master_warm,
 )
-from backend.copilot.markers import append_error_marker
+from backend.copilot.markers import append_error_marker, note_broke_off
 from backend.copilot.model import ChatMessage
 from backend.copilot.permissions import CopilotPermissions
 from backend.copilot.sdk.session_waiter import SessionResult
@@ -2157,3 +2157,41 @@ async def test_the_sub_manifest_can_be_restricted_to_a_window(monkeypatch):
         launch,
         launch + timedelta(minutes=5),
     )
+
+
+@pytest.mark.asyncio
+async def test_no_files_are_looked_up_among_none(monkeypatch):
+    look_up = AsyncMock()
+    monkeypatch.setattr(
+        "backend.copilot.tools.run_sub_session.get_workspace_manager", look_up
+    )
+
+    assert await list_sub_workspace_files("alice", "inner-1", among=set()) == []
+    look_up.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_sub_that_broke_off_without_a_marker_is_not_completed(monkeypatch):
+    half = ChatMessage(role="assistant", content="Half an answer")
+    note_broke_off([half])
+    sub = MagicMock(
+        session_id="inner-1",
+        user_id="alice",
+        organization_id=None,
+        team_id=None,
+        expert_id=None,
+        messages=[ChatMessage(role="user", content="look into Nova"), half],
+    )
+    sub.metadata.delegated_by_session_id = None
+    poll = "backend.copilot.tools.get_sub_session_result"
+    monkeypatch.setattr(f"{poll}.get_chat_session", AsyncMock(return_value=sub))
+    monkeypatch.setattr(
+        f"{poll}.stream_registry.get_session", AsyncMock(return_value=None)
+    )
+
+    told = await GetSubSessionResultTool()._execute(
+        user_id="alice", session=_session("alice"), sub_session_id="inner-1"
+    )
+
+    assert isinstance(told, SubSessionStatusResponse)
+    assert (told.status, told.response) == ("error", None)
