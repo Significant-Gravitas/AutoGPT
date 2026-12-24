@@ -23,7 +23,7 @@ import json
 import platform
 import threading
 import uuid
-from collections.abc import AsyncIterator, Awaitable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -42,6 +42,7 @@ from backend.copilot.billing_e2e.provider import FakeProvider
 from backend.copilot.billing_e2e.replies import GREETING
 from backend.copilot.config import ChatConfig
 from backend.copilot.constants import COPILOT_RETRYABLE_ERROR_PREFIX
+from backend.copilot.executor import manager as executor_manager
 from backend.copilot.executor import processor as executor_processor
 from backend.copilot.executor.manager import CoPilotExecutor
 from backend.copilot.executor.processor import CoPilotProcessor
@@ -223,6 +224,10 @@ class _Pod:
         )
         self._delivered = 0
         self._turn_ids: list[str] = []
+        # Done-callbacks between leaving `after_turn` and starting the thread
+        # that runs what their turn deferred (`_dispatch_after_turn`).
+        self._handing_on = 0
+        self._handing_on_lock = threading.Lock()
         self._channel = SimpleNamespace(
             is_open=True,
             connection=SimpleNamespace(add_callback_threadsafe=lambda cb: cb()),
@@ -245,6 +250,10 @@ class _Pod:
                 AsyncMock(return_value=pod),
             ),
             patch(f"{_MANAGER}.asyncio", on_loop),
+            patch(
+                f"{_MANAGER}._dispatch_after_turn",
+                pod._counted(executor_manager._dispatch_after_turn),
+            ),
         ):
             try:
                 yield pod
@@ -271,13 +280,31 @@ class _Pod:
     def _on_loop(self, coro: Awaitable[None]) -> None:
         asyncio.run_coroutine_threadsafe(coro, self.loop).result(60)
 
+    def _counted(
+        self, dispatch: Callable[[str, str, str | None], None]
+    ) -> Callable[[str, str, str | None], None]:
+        """*dispatch*, counted in `_handing_on` while it runs."""
+
+        def counted(session_id: str, turn_id: str, error_msg: str | None) -> None:
+            with self._handing_on_lock:
+                self._handing_on += 1
+            try:
+                dispatch(session_id, turn_id, error_msg)
+            finally:
+                with self._handing_on_lock:
+                    self._handing_on -= 1
+
+        return counted
+
     async def _idle(self) -> None:
         # The executor's threads finish on this loop, so wait, never join. A
         # turn leaves `active_tasks` before its done-callback hands on what it
-        # deferred, and stays registered in `after_turn` until then.
+        # deferred, and stays registered in `after_turn` until the handoff,
+        # which unregisters it before it starts the thread that runs the work.
         busy: list[str] = []
         registered: list[str] = []
         active: list[str] = []
+        handing_on = 0
         for _ in range(300):
             busy = [
                 t.name
@@ -286,13 +313,14 @@ class _Pod:
             ]
             registered = [t for t in self._turn_ids if after_turn.running_here(t)]
             active = list(self.executor.active_tasks)
-            if not busy and not registered and not active:
+            handing_on = self._handing_on
+            if not busy and not registered and not active and not handing_on:
                 return
             await asyncio.sleep(0.1)
         # What is still running would carry into the next test.
         pytest.fail(
             f"The executor was still busy 30 s after the test: threads {busy}, "
-            f"turns {registered}, active tasks {active}"
+            f"turns {registered}, active tasks {active}, handoffs {handing_on}"
         )
 
 
