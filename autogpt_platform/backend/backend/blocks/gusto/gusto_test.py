@@ -280,9 +280,13 @@ async def test_reject_bad_input_before_request(http, inputs):
     http.assert_not_awaited()
 
 
-async def test_the_latest_end_date_is_accepted_and_the_day_after_is_not(http):
+async def test_the_latest_end_date_is_accepted_and_the_day_after_is_not(
+    http, monkeypatch
+):
     http.return_value = response([], pages=1)
-    latest = datetime.now(timezone.utc).date() + timedelta(days=payrolls.MAX_AHEAD_DAYS)
+    now = datetime(2027, 2, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr(payrolls, "datetime", MagicMock(now=lambda tz: now))
+    latest = now.date() + timedelta(days=payrolls.MAX_AHEAD_DAYS)
     block = payrolls.GustoListPayrollsBlock()
 
     await execute(block, connected(), end_date=latest.isoformat())
