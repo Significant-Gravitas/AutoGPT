@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from autogpt_local_executor import sign_in_pages
 from autogpt_local_executor.auth import KeychainTokenStore, OAuthFlow
 from autogpt_local_executor.config import ShimConfig
 
@@ -444,6 +445,82 @@ def test_a_denial_says_why_when_the_platform_does(tmp_path: Path) -> None:
     assert str(denied.value) == ("access_denied: Local PC isn't available for this account yet.[2J")
 
 
+@pytest.mark.parametrize(
+    ("query", "page"),
+    [
+        ("code=the-code&state=right-state", sign_in_pages.APPROVED),
+        (
+            "error=access_denied&error_description=planted-reason&state=right-state",
+            sign_in_pages.REFUSED,
+        ),
+        ("state=right-state", sign_in_pages.UNFINISHED),
+        ("code=planted-code&state=wrong-state", sign_in_pages.NOT_THIS_SIGN_IN),
+    ],
+)
+def test_the_browser_is_answered_with_a_page_of_autogpts(
+    tmp_path: Path, query: str, page: sign_in_pages.Page
+) -> None:
+    """What the listener answers is the last thing a person sees of a
+    sign-in. Each way a browser can come back gets its page, sent as HTML
+    with the headers that keep it to itself, and nothing the address carried
+    (the code, the platform's reason) is in it."""
+    flow = OAuthFlow(_config(tmp_path, callback_port=_free_port()), token_store=object())
+    server, _codes, _errors, port = flow._bind_callback_server(expected_state="right-state")
+    answered: list[tuple[int, dict[str, str], str]] = []
+
+    def browse() -> None:
+        try:
+            response = _open_callback(f"http://127.0.0.1:{port}/callback?{query}", timeout=30)
+        except urllib.error.HTTPError as refused:
+            response = refused
+        with response:
+            answered.append(
+                (response.status, dict(response.headers.items()), response.read().decode())
+            )
+
+    thread = threading.Thread(target=browse)
+    thread.start()
+    try:
+        server.handle_request()
+    finally:
+        thread.join(timeout=30)
+        server.server_close()
+
+    [(status, headers, body)] = answered
+    assert status == page.status
+    assert body == sign_in_pages.render(page, "https://platform.example.com/").decode()
+    assert f"<h1>{page.heading}</h1>" in body
+    assert all(headers[name] == value for name, value in sign_in_pages.HEADERS)
+    assert headers["Content-Length"] == str(len(body.encode()))
+    assert not any(carried in body for carried in ("the-code", "planted", "right-state"))
+    # The way back to AutoGPT is offered where the computer is being connected.
+    assert ('href="https://platform.example.com/"' in body) is page.approved
+
+
+def test_a_request_for_any_other_path_gets_no_page(tmp_path: Path) -> None:
+    flow = OAuthFlow(_config(tmp_path, callback_port=_free_port()), token_store=object())
+    server, codes, errors, port = flow._bind_callback_server(expected_state="right-state")
+    answered: list[tuple[int, str]] = []
+
+    def browse() -> None:
+        try:
+            _open_callback(f"http://127.0.0.1:{port}/favicon.ico?state=right-state", timeout=30)
+        except urllib.error.HTTPError as refused:
+            with refused:
+                answered.append((refused.code, refused.read().decode()))
+
+    thread = threading.Thread(target=browse)
+    thread.start()
+    try:
+        server.handle_request()
+    finally:
+        thread.join(timeout=30)
+        server.server_close()
+
+    assert answered == [(404, "Not found")]
+    assert codes == [] and errors == []
+
+
 @pytest.mark.parametrize(("platform", "exclusive"), [("win32", True), ("linux", False)])
 def test_the_callback_takes_its_port_exclusively_on_windows(
     monkeypatch: pytest.MonkeyPatch, platform: str, exclusive: bool
@@ -855,7 +932,14 @@ def test_the_callback_binds_only_registered_ports(
     monkeypatch.setattr(auth_module, "_CallbackServer", busy)
     flow = OAuthFlow(_config(tmp_path, callback_port=first), token_store=object())
 
-    with pytest.raises(RuntimeError, match="Could not bind"):
+    with pytest.raises(RuntimeError, match="Could not bind") as busy_ports:
         flow._bind_callback_server(expected_state="state")
 
     assert attempts == tried
+    # The failure names the ports that were tried, for whoever says so to a
+    # person (connect), and reads as it did.
+    assert isinstance(busy_ports.value, auth_module.CallbackPortsBusy)
+    assert (busy_ports.value.first, busy_ports.value.last) == (tried[0], tried[-1])
+    assert str(busy_ports.value) == (
+        f"Could not bind OAuth callback on ports {tried[0]}-{tried[-1]}"
+    )

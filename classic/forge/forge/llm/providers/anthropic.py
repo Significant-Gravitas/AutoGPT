@@ -8,7 +8,8 @@ import sentry_sdk
 import tenacity
 import tiktoken
 from anthropic import APIConnectionError, APIStatusError
-from pydantic import SecretStr
+from pydantic import SecretStr, model_validator
+from pydantic_core import PydanticCustomError
 
 from forge.models.config import UserConfigurable
 
@@ -203,22 +204,45 @@ for base, copies in chat_model_mapping.items():
 
 
 class AnthropicCredentials(ModelProviderCredentials):
-    """Credentials for Anthropic."""
+    """Credentials for Anthropic: an API key, or an OAuth access token such as the
+    short-lived one CI gets through workload identity federation."""
 
-    api_key: SecretStr = UserConfigurable(from_env="ANTHROPIC_API_KEY")  # type: ignore
+    api_key: Optional[SecretStr] = UserConfigurable(
+        default=None, from_env="ANTHROPIC_API_KEY"
+    )
+    auth_token: Optional[SecretStr] = UserConfigurable(
+        default=None, from_env="ANTHROPIC_AUTH_TOKEN"
+    )
     api_base: Optional[SecretStr] = UserConfigurable(
         default=None, from_env="ANTHROPIC_API_BASE_URL"
     )
 
+    @model_validator(mode="after")
+    def _require_a_credential(self) -> AnthropicCredentials:
+        # An empty variable counts as unset: CI passes "" when it has no token.
+        if not _secret_value(self.api_key) and not _secret_value(self.auth_token):
+            # Typed "missing" like an absent required field, so callers that skip
+            # a provider without credentials keep doing so.
+            raise PydanticCustomError(
+                "missing", "Set ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN"
+            )
+        return self
+
     def get_api_access_kwargs(self) -> dict[str, str]:
-        return {
-            k: v.get_secret_value()
-            for k, v in {
-                "api_key": self.api_key,
-                "base_url": self.api_base,
-            }.items()
-            if v is not None
-        }
+        # The SDK sends an API key as X-Api-Key and a token as a bearer token. Send
+        # one of them: the key when both are set, like the SDK's own lookup.
+        kwargs = (
+            {"api_key": _secret_value(self.api_key)}
+            if _secret_value(self.api_key)
+            else {"auth_token": _secret_value(self.auth_token)}
+        )
+        if self.api_base is not None:
+            kwargs["base_url"] = self.api_base.get_secret_value()
+        return kwargs
+
+
+def _secret_value(secret: Optional[SecretStr]) -> str:
+    return secret.get_secret_value() if secret is not None else ""
 
 
 class AnthropicSettings(ModelProviderSettings):
@@ -253,9 +277,12 @@ class AnthropicProvider(BaseChatModelProvider[AnthropicModelName, AnthropicSetti
 
         from anthropic import AsyncAnthropic
 
-        self._client = AsyncAnthropic(
-            **self._credentials.get_api_access_kwargs()  # type: ignore
-        )
+        access = self._credentials.get_api_access_kwargs()
+        self._client = AsyncAnthropic(**access)  # type: ignore
+        if "api_key" not in access:
+            # Given no key, the SDK reads ANTHROPIC_API_KEY itself, and any key it
+            # finds, even an empty one, replaces the bearer token in its requests.
+            self._client.api_key = None
 
     async def get_available_models(self) -> Sequence[ChatModelInfo[AnthropicModelName]]:
         return await self.get_available_chat_models()

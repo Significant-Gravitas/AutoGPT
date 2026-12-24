@@ -60,6 +60,9 @@ class _Launchd:
             if target in self.loaded:
                 return _result(0, f"{target} = {{\n\tstate = running\n}}\n")
             return _result(113, f'Could not find service "{target}"\n')
+        if verb == "print-disabled":
+            # What `status` asks as well: nothing is kept off.
+            return _result(0, "disabled services = {\n}\n")
         assert verb == "bootout"
         if target not in self.loaded:
             return _result(3, "Boot-out failed: 3: No such process\n")
@@ -177,6 +180,7 @@ def test_install_and_status_print_the_file_under_the_label(
     assert f"Wrote autostart entry: {plist}" in out
     assert f"  launchctl load {shlex.quote(str(plist))}" in out
 
+    # launchd has nothing of it loaded: the step that loads it is offered.
     cli._print_autostart_status()
 
     assert f"  enable: launchctl load {shlex.quote(str(plist))}" in capsys.readouterr().out
@@ -388,6 +392,47 @@ def test_uninstall_fails_when_the_earlier_service_cannot_be_stopped(
     assert f"  launchctl bootout gui/$(id -u)/{FORMER}" in err
     # What did go through is still said.
     assert f"launchd unloaded {LABEL} from gui/501" in out
+
+
+def test_the_earlier_entrys_command_is_read_where_this_versions_is_not_there(home: Path) -> None:
+    """Until this version's entry takes its place, the earlier one is what
+    a login starts. `connect` reads what its command holds here, so that
+    the entry it writes holds as much (tests/test_connect.py)."""
+    former = _agents(home) / f"{FORMER}.plist"
+    former.parent.mkdir(parents=True)
+    held = ["--config", "/Users/me/mine.toml", "start", "--disable-shell"]
+    former.write_bytes(
+        plistlib.dumps({"Label": FORMER, "ProgramArguments": ["/opt/autogpt-shim", *held]})
+    )
+
+    assert install_mod.autostart_command(home=home, platform_name="darwin") == (former, held)
+    # What answers for this version's entry alone still finds none.
+    assert install_mod.autostart_arguments(home=home, platform_name="darwin") is None
+
+    # This version's own entry is the entry once it is there.
+    current = _agents(home) / f"{LABEL}.plist"
+    current.write_bytes(
+        plistlib.dumps({"Label": LABEL, "ProgramArguments": ["/opt/autogpt-shim", "start"]})
+    )
+    assert install_mod.autostart_command(home=home, platform_name="darwin") == (current, ["start"])
+    assert install_mod.autostart_arguments(home=home, platform_name="darwin") == ["start"]
+
+    # One that can't be read is said as that, by its own file's name, and
+    # is never taken for no entry.
+    current.unlink()
+    former.write_bytes(b"not a property list")
+    with pytest.raises(ValueError, match=re.escape(str(former))):
+        install_mod.autostart_command(home=home, platform_name="darwin")
+
+
+def test_no_other_os_reads_an_entry_under_the_earlier_label(home: Path) -> None:
+    _former_plist(home)
+
+    assert install_mod.autostart_command(home=home, platform_name="linux") is None
+    # Windows has no file to read: its entry is a task, which
+    # autostart_arguments asks Task Scheduler for.
+    with pytest.raises(ValueError, match="a registered task"):
+        install_mod.autostart_command(home=home, platform_name="windows")
 
 
 def test_no_other_os_looks_for_it(home: Path) -> None:

@@ -6,6 +6,7 @@ import gc
 import json
 import os
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -17,7 +18,7 @@ from starlette.responses import JSONResponse
 
 from backend.api.features.blocks.routes import router
 from backend.api.utils.exceptions import add_exception_handlers
-from backend.blocks._base import Block
+from backend.blocks._base import Block, BlockSchemaInput
 from backend.blocks.time_blocks import GetCurrentDateBlock
 from backend.executor import direct_block_run_parent
 from backend.executor.direct_block_execution import (
@@ -37,9 +38,11 @@ async def health() -> dict[str, str]:
 
 
 class _Block:
-    """Has Block's default deadline unless it sets its own, as a real block does."""
+    """Has Block's default deadline unless it sets its own, as a real block does,
+    and no credentials fields, so the route runs it."""
 
     disabled = False
+    input_schema = BlockSchemaInput
 
     @property
     def direct_run_timeout_seconds(self) -> float:
@@ -105,6 +108,22 @@ _BLOCKS = {
     },
     _GET_CURRENT_DATE: GetCurrentDateBlock,
 }
+
+
+@pytest.fixture(autouse=True)
+def allow_live_scope(mocker: pytest_mock.MockFixture):
+    """These tests pin the run budget, not the live tenancy barrier, whose real
+    database transaction would run on this test's event loop rather than the
+    session's, and leave the shared Prisma client unusable afterwards."""
+
+    @asynccontextmanager
+    async def allowed(*_args, **_kwargs):
+        yield True
+
+    mocker.patch("backend.api.live_auth.live_resource_permission_barrier", allowed)
+    mocker.patch(
+        "backend.api.features.blocks.routes.live_resource_permission_barrier", allowed
+    )
 
 
 @pytest.fixture(autouse=True)

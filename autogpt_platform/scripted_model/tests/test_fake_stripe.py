@@ -12,16 +12,19 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
 import pytest
 import stripe
+from jsonschema import ValidationError
 from scripted_model.fake_stripe.events import API_VERSION, Events
 from scripted_model.fake_stripe.fake import FakeStripe
+from scripted_model.fake_stripe.responses import Response
 from scripted_model.server import ScriptedModelServer
+from stripe_contract import spec, validate_event, validate_response
 
 KEY = "sk_test_scripted_model"  # pragma: allowlist secret
 SECRET = "whsec_scripted_model_tests"  # pragma: allowlist secret
@@ -114,6 +117,20 @@ def stack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Stack]:
     url = "http://127.0.0.1:%d" % server.server_address[1]
     host, port = receiver.server_address[:2]
     server.stripe = FakeStripe(url, f"http://{host!s}:{port}/webhook", SECRET)
+    responses: list[tuple[str, str, int, bytes]] = []
+    handle = server.stripe.handle
+
+    def record_response(
+        method: str, path: str, query: str, body: bytes, headers: Mapping[str, str]
+    ) -> Response:
+        response = handle(method, path, query, body, headers)
+        if path.startswith("/stripe/v1/"):
+            responses.append(
+                (method, path.removeprefix("/stripe"), response.status, response.body)
+            )
+        return response
+
+    monkeypatch.setattr(server.stripe, "handle", record_response)
     threads = [
         threading.Thread(target=s.serve_forever, daemon=True)
         for s in (server, receiver)
@@ -135,6 +152,19 @@ def stack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Stack]:
         for s in (server, receiver):
             s.shutdown()
             s.server_close()
+        for method, path, status, body in responses:
+            try:
+                validate_response(method, path, status, json.loads(body))
+            except ValidationError as error:
+                pytest.fail(
+                    f"{method} {path} ({status}) at {error.json_path}: {error.message}"
+                )
+        for record in server.stripe.events.find():
+            event = record["event"]
+            try:
+                validate_event(event)
+            except ValidationError as error:
+                pytest.fail(f"{event['type']} at {error.json_path}: {error.message}")
 
 
 def test_the_sdk_buys_credits_on_the_fake_checkout(stack: Stack) -> None:
@@ -259,6 +289,30 @@ def test_the_fake_models_the_api_version_the_platform_s_sdk_pins() -> None:
     This fails on that bump until the fake is checked against the new version's
     changelog and brought up to date."""
     assert API_VERSION == stripe.api_version
+    assert spec()["info"]["version"] == API_VERSION
+
+
+def test_contract_rejects_an_invalid_customer_balance() -> None:
+    customer = {"id": "cus_test", "object": "customer", "created": 1, "livemode": False}
+    validate_response("POST", "/v1/customers", 200, {**customer, "balance": 100})
+    with pytest.raises(ValidationError, match="integer"):
+        validate_response("POST", "/v1/customers", 200, {**customer, "balance": "100"})
+
+
+def test_event_contract_checks_the_resource_inside_the_envelope() -> None:
+    customer = {"id": "cus_test", "object": "customer", "created": 1, "livemode": False}
+    event = {
+        "id": "evt_test",
+        "object": "event",
+        "type": "customer.updated",
+        "created": 1,
+        "livemode": False,
+        "pending_webhooks": 1,
+        "data": {"object": customer},
+    }
+    validate_event(event)
+    with pytest.raises(ValidationError, match="created"):
+        validate_event({**event, "data": {"object": {**customer, "created": None}}})
 
 
 def test_the_fake_refuses_what_stripe_would(stack: Stack) -> None:
@@ -412,10 +466,11 @@ def test_the_sdk_subscribes_on_the_fake_checkout(stack: Stack) -> None:
         sub = await stripe.Subscription.retrieve_async(sub_id)
         assert sub.status == "active" and sub.latest_invoice == invoice_id
         assert sub.metadata["user_id"] == "user-1"
-        [item] = sub["items"].data
+        [item] = sub.items.data
         assert (item.price.id, item.quantity) == (PRO, 1)
-        assert started - 5 <= sub.current_period_start <= time.time()
-        assert sub.current_period_end - sub.current_period_start >= MONTH_S
+        assert started - 5 <= item.current_period_start <= time.time()
+        assert item.current_period_end - item.current_period_start >= MONTH_S
+        assert sub.billing_mode.type == "classic"
         assert not sub.cancel_at_period_end and sub.cancel_at is None
         invoice = await stripe.Invoice.retrieve_async(invoice_id)
         assert (invoice.status, invoice.amount_paid, invoice.amount_remaining) == (
@@ -424,16 +479,33 @@ def test_the_sdk_subscribes_on_the_fake_checkout(stack: Stack) -> None:
             0,
         )
         assert invoice.billing_reason == "subscription_create"
-        assert invoice.subscription == sub_id and invoice.status_transitions.paid_at
+        assert invoice.parent and invoice.parent.subscription_details
+        assert invoice.parent.subscription_details.subscription == sub_id
+        assert invoice.status_transitions.paid_at
         [line] = invoice.lines.data
-        assert line.price is not None
-        assert (line.type, line.subscription, line.price.id, line.amount) == (
-            "subscription",
-            sub_id,
-            PRO,
-            2300,
+        assert line.parent and line.parent.subscription_item_details
+        assert line.pricing and line.pricing.price_details
+        details = line.parent.subscription_item_details
+        assert (details.subscription, details.subscription_item) == (sub_id, item.id)
+        assert (line.pricing.price_details.price, line.amount) == (PRO, 2300)
+        assert line.period.end == item.current_period_end and not details.proration
+        # Stripe lists an invoice's payments only when asked to.
+        assert "payments" not in invoice
+        invoice = await stripe.Invoice.retrieve_async(invoice_id, expand=["payments"])
+        assert invoice.payments
+        [payment] = invoice.payments.data
+        assert payment.status == "paid" and payment.payment.type == "payment_intent"
+        intent = await stripe.PaymentIntent.retrieve_async(
+            str(payment.payment.payment_intent)
         )
-        assert line.period.end == sub.current_period_end and not line.proration
+        assert (intent.status, intent.amount) == ("succeeded", 2300)
+        # Asked for twice, the payments keep what the first path expanded.
+        both = ["payments.data.payment.payment_intent", "payments"]
+        for expand in (both, both[::-1]):
+            invoice = await stripe.Invoice.retrieve_async(invoice_id, expand=expand)
+            assert invoice.payments
+            [payment] = invoice.payments.data
+            assert isinstance(payment.payment.payment_intent, stripe.PaymentIntent)
         assert isinstance(sub.customer, str)
         live = await stripe.Subscription.list_async(
             customer=sub.customer, status="active"
@@ -441,6 +513,9 @@ def test_the_sdk_subscribes_on_the_fake_checkout(stack: Stack) -> None:
         assert [s.id for s in live.data] == [sub_id]
         invoices = await stripe.Invoice.list_async(customer=sub.customer, status="paid")
         assert [i.id for i in invoices.data] == [invoice_id]
+        for subscription, ids in ((sub_id, [invoice_id]), ("sub_other", [])):
+            of_plan = await stripe.Invoice.list_async(subscription=subscription)
+            assert [i.id for i in of_plan.data] == ids
         cards = await stripe.PaymentMethod.list_async(
             customer=sub.customer, type="card"
         )
@@ -494,7 +569,8 @@ def test_a_plan_set_to_cancel_at_the_period_end_and_back(stack: Stack) -> None:
         _with_closed_client(cancel_then_resume())
     )
     assert cancelled.status == "active" and cancelled.cancel_at_period_end
-    assert cancelled.cancel_at == cancelled.current_period_end
+    period_ends = cancelled.items.data[0].current_period_end
+    assert cancelled.cancel_at == period_ends
     assert cancelled.canceled_at and unchanged.canceled_at == cancelled.canceled_at
     assert cancelled.cancellation_details.reason == "cancellation_requested"
     assert not resumed.cancel_at_period_end and resumed.cancel_at is None
@@ -511,7 +587,7 @@ def test_a_plan_set_to_cancel_at_the_period_end_and_back(stack: Stack) -> None:
             "cancellation_details": {"comment": None, "feedback": None, "reason": None},
         },
         {
-            "cancel_at": cancelled.current_period_end,
+            "cancel_at": period_ends,
             "cancel_at_period_end": True,
             "canceled_at": cancelled.canceled_at,
             "cancellation_details": {
@@ -596,8 +672,11 @@ def test_a_period_ends_in_a_renewal_or_with_the_cancelled_plan(stack: Stack) -> 
     assert (
         sub["status"] == "active" and sub["latest_invoice"] != before["latest_invoice"]
     )
-    assert before["current_period_start"] <= sub["current_period_start"] <= time.time()
-    assert sub["current_period_end"] - sub["current_period_start"] >= MONTH_S
+    [was], [now] = before["items"]["data"], sub["items"]["data"]
+    assert was["current_period_start"] <= now["current_period_start"] <= time.time()
+    assert now["current_period_end"] - now["current_period_start"] >= MONTH_S
+    update = renewed["events"][0]["event"]["data"]
+    assert update["previous_attributes"]["items"] == before["items"]
     assert [e["type"] for e in renewed["events"]] == [
         "customer.subscription.updated",
         "invoice.paid",
@@ -701,7 +780,7 @@ def test_what_the_fake_doesn_t_model_is_refused_and_journaled(stack: Stack) -> N
 
     async def unmodelled() -> None:
         sub = await stripe.Subscription.retrieve_async(sub_id)
-        item = sub["items"].data[0].id
+        item = sub.items.data[0].id
         with pytest.raises(stripe.InvalidRequestError, match="doesn't model"):
             await stripe.Subscription.modify_async(
                 sub_id,
@@ -724,6 +803,11 @@ def test_what_the_fake_doesn_t_model_is_refused_and_journaled(stack: Stack) -> N
         }
         with pytest.raises(stripe.InvalidRequestError, match="trial_period_days"):
             await stripe.checkout.Session.create_async(**trial)
+        # Stripe's default for a new plan, which bills differently.
+        flexible = _plan_checkout(customer, PRO, "user-1")
+        del flexible["subscription_data"]["billing_mode"]
+        with pytest.raises(stripe.InvalidRequestError, match="flexible billing"):
+            await stripe.checkout.Session.create_async(**flexible)
         # Stripe's own refusal, which the fake models.
         with pytest.raises(stripe.InvalidRequestError, match="recurring price"):
             await stripe.checkout.Session.create_async(
@@ -733,7 +817,7 @@ def test_what_the_fake_doesn_t_model_is_refused_and_journaled(stack: Stack) -> N
             )
         # Nothing changed.
         same = await stripe.Subscription.retrieve_async(sub_id)
-        assert same["items"].data[0].price.id == PRO and same.status == "active"
+        assert same.items.data[0].price.id == PRO and same.status == "active"
 
     asyncio.run(_with_closed_client(unmodelled()))
     unserved = stack.control("GET", f"requests?unserved=true&after={cursor}")
@@ -742,7 +826,24 @@ def test_what_the_fake_doesn_t_model_is_refused_and_journaled(stack: Stack) -> N
         ("DELETE", f"/v1/subscriptions/{sub_id}"),
         ("POST", "/v1/checkout/sessions"),
         ("POST", "/v1/checkout/sessions"),
+        ("POST", "/v1/checkout/sessions"),
     ]
+
+
+def test_a_checkout_refuses_what_this_api_version_dropped(stack: Stack) -> None:
+    async def checkouts() -> stripe.checkout.Session:
+        customer = await stripe.Customer.create_async(email="card@example.com")
+        plan = _plan_checkout(customer.id, PRO, "user-1")
+        for dropped in ({"payment_method_types": ["card"]}, {"ui_mode": "hosted"}):
+            with pytest.raises(stripe.InvalidRequestError, match=next(iter(dropped))):
+                await stripe.checkout.Session.create_async(**plan, **dropped)
+        return await stripe.checkout.Session.create_async(
+            **plan, allowed_payment_method_types=["card"], ui_mode="hosted_page"
+        )
+
+    session = asyncio.run(_with_closed_client(checkouts()))
+    assert session.allowed_payment_method_types == ["card"]
+    assert session.payment_method_types == ["card"]
 
 
 def test_a_delivery_cut_short_is_recorded_and_the_next_one_still_goes_out() -> None:
@@ -1006,7 +1107,8 @@ def _plan_checkout(customer_id: str, price: str, user_id: str) -> dict[str, Any]
         "&session_id={CHECKOUT_SESSION_ID}",
         "cancel_url": f"{APP}/settings/billing?subscription=cancelled",
         "subscription_data": {
-            "metadata": {"user_id": user_id, "tier": "PRO", "billing_cycle": "monthly"}
+            "metadata": {"user_id": user_id, "tier": "PRO", "billing_cycle": "monthly"},
+            "billing_mode": {"type": "classic"},
         },
         "allow_promotion_codes": True,
         "automatic_tax": {"enabled": True},

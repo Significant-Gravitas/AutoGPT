@@ -19,7 +19,7 @@ from prisma.enums import (
 )
 from pydantic import BaseModel, Field, model_validator
 
-from backend.copilot.dream.fetch import DreamInput
+from backend.copilot.dream.fetch_models import DreamInput
 from backend.copilot.dream.input_bundle import input_bundle_from_dict
 from backend.copilot.dream.schemas import (
     ConsolidationOutput,

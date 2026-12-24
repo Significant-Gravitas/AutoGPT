@@ -818,7 +818,7 @@ class CommandHandler:
             return make_error(
                 msg.id,
                 ErrorCode.CAPABILITY_NOT_GRANTED,
-                "Shell execution is disabled. Restart the shim with --enable-shell to opt in.",
+                "Commands are turned off on this computer.",
             )
         if not self._command_rate.allow():
             await self._audit(
@@ -2155,6 +2155,9 @@ class ComputerUseHandler:
         # driver (share_with): a chat's later sessions use the same driver,
         # which refuses the labels it ended until it restarts.
         self._label_renewals: dict[str, int] = {}
+        # Whether the last look for the driver that HELLO waited for
+        # outlasted its wait (driver_found_for_hello).
+        self.driver_look_stalled = False
 
     @property
     def shares_a_driver(self) -> bool:
@@ -2162,25 +2165,55 @@ class ComputerUseHandler:
         driver (share_with)."""
         return not self._owns_driver
 
-    async def hello_snapshot(self) -> DriverSnapshot:
+    def hello_deadline(self) -> float:
+        """By when (loop time) a HELLO that begins now has done with what
+        comes before the driver runs: the look for it, the read of the
+        desktop's display and its start together (HELLO_DRIVER_SECONDS).
+        The screen's size, asked of a driver that has started, has
+        HELLO_SCREEN_SECONDS after that and no more (screen_size), so
+        everything HELLO waits for is inside one deadline, their sum."""
+        return asyncio.get_running_loop().time() + HELLO_DRIVER_SECONDS
+
+    async def hello_snapshot(self, by: float | None = None) -> DriverSnapshot:
         """What this session's HELLO advertises. HELLO waits for the driver at
         most _hello_wait: after a chat's call overran, the driver can take up
         to a minute to start again, longer than the platform waits for HELLO.
         Past that it goes on with what the driver offered when it last ran,
-        which its next start lists again."""
-        wait = self._hello_wait
-        if wait is None:
-            return await self.driver.snapshot()
+        which its next start lists again.
+
+        And never past `by`, HELLO's own deadline for the driver (loop
+        time; hello_deadline's where none is given). The owner's first
+        start, which nothing earlier can stand in for, was waited for with
+        no limit, for as long as the driver took to start and list its
+        tools: a minute, for one that hangs. The platform closes a
+        connection whose HELLO hasn't come in ten seconds, so a computer
+        with a slow driver could not connect, for files or anything else,
+        until the driver had started or been given up. Past the deadline a
+        driver that has never started is left out of this HELLO
+        (DriverUnavailable). Its start goes on by itself, and the daemon
+        says HELLO again once it has started.
+
+        A start is begun here even where HELLO's time was used up before
+        this was called (a look for the driver that took it all, or the
+        read of the display after it): the wait for the tool list gives
+        up before it begins one then, so HELLO said the driver was still
+        starting when nothing was, and nothing was under way for the
+        daemon to say HELLO again after."""
         loop = asyncio.get_running_loop()
+        deadline = self.hello_deadline() if by is None else by
+        wait = self._hello_wait
+        if wait is not None:
+            deadline = min(deadline, loop.time() + wait)
         try:
-            return await self.driver.snapshot(deadline=loop.time() + wait)
+            return await self.driver.snapshot(deadline=deadline)
         except CallNotStarted:
             last = self.driver.last_snapshot
             if last is None:
+                self.driver.begin_start()
                 raise DriverUnavailable("cua-driver is still starting") from None
             return last
 
-    async def driver_found_for_hello(self) -> bool:
+    async def driver_found_for_hello(self, by: float | None = None) -> bool:
         """Whether the driver is installed, for HELLO, from the bridge's
         look (CuaDriverBridge.find_binary, one look at a time), within
         HELLO's wait and DRIVER_LOOKUP_SECONDS at most.
@@ -2194,14 +2227,17 @@ class ComputerUseHandler:
         if that has come since (kept for driver.LATE_ANSWER_SECONDS)."""
         wait = self._hello_wait
         timeout = DRIVER_LOOKUP_SECONDS if wait is None else min(DRIVER_LOOKUP_SECONDS, wait)
+        if by is not None:
+            # Within what HELLO has for the driver in all (hello_snapshot).
+            timeout = min(timeout, max(by - asyncio.get_running_loop().time(), 0.0))
+        self.driver_look_stalled = False
         try:
             async with asyncio.timeout(timeout):
                 return await self.driver.find_binary() is not None
         except TimeoutError:
-            logger.warning(
-                "Not advertising computer_use: looking for cua-driver took longer than %g s",
-                timeout,
-            )
+            # HELLO's caller says why computer use is left out: the look
+            # outlasted the wait, which is not a driver that isn't there.
+            self.driver_look_stalled = True
             return False
 
     @property
@@ -2209,8 +2245,9 @@ class ComputerUseHandler:
         """How long HELLO waits for the driver: CHILD_DRIVER_WAIT_SECONDS for
         a chat's session, which the platform undoes in about eight seconds,
         and for the owner's once the driver has run, since the platform
-        closes a connection whose HELLO hasn't come in ten. The owner's first
-        start is waited for in full: nothing earlier can stand in for it."""
+        closes a connection whose HELLO hasn't come in ten. None for the
+        owner's first start, which nothing earlier can stand in for: that
+        one has until HELLO's own deadline for the driver (hello_snapshot)."""
         if self.shares_a_driver or self.driver.last_snapshot is not None:
             return CHILD_DRIVER_WAIT_SECONDS
         return None
@@ -2239,19 +2276,33 @@ class ComputerUseHandler:
         other.clipboard_writeback = self.clipboard_writeback
         other._label_renewals = self._label_renewals
 
-    async def screen_size(self) -> tuple[int, int] | None:
+    async def screen_size(self, by: float | None = None) -> tuple[int, int] | None:
         """The main display's logical size, from the driver, for HELLO. The
         whole call fits in HELLO's wait, its run as well as its start, and
         the stop of a driver that overran it isn't waited for: a driver that
         takes the call and stalls, or is slow to go, would otherwise hold
         HELLO past the point the platform gives up on it, for a size HELLO
-        can leave out."""
+        can leave out.
+
+        And it ends by `by` (loop time), where HELLO gives one: the end of
+        everything it waits for. Asked for its own two seconds whatever
+        had gone before, the size came on top of a look for the driver
+        and a read of the display that had run to their ends, ten seconds
+        in all, which is as long as the platform waits. With no time left
+        it isn't asked."""
         wait = self._hello_wait
+        timeout = SCREEN_SIZE_SECONDS if wait is None else min(SCREEN_SIZE_SECONDS, wait)
+        if by is not None:
+            left = by - asyncio.get_running_loop().time()
+            if left <= 0:
+                return None
+            timeout = min(timeout, left)
+            wait = left if wait is None else min(wait, left)
         try:
             raw = await self.call_driver(
                 "get_screen_size",
                 {"session": self.session_label},
-                timeout=SCREEN_SIZE_SECONDS if wait is None else min(SCREEN_SIZE_SECONDS, wait),
+                timeout=timeout,
                 start_within=wait,
                 wait_for_stop=False,
             )
@@ -2353,7 +2404,7 @@ class ComputerUseHandler:
             return make_error(
                 msg.id,
                 ErrorCode.CAPABILITY_NOT_GRANTED,
-                "Computer use is not enabled on this shim.",
+                "Computer use is turned off on this computer.",
             )
         if isinstance(msg, ComputerToolsRequestMessage):
             return await self._tools(msg)
@@ -3071,6 +3122,19 @@ class ComputerUseHandler:
 
 # How long HELLO waits for the driver's screen size.
 SCREEN_SIZE_SECONDS = 10.0
+# How long a HELLO has, from when it begins, for what comes before the
+# driver runs: the look for it, the read of the desktop's display (a Linux
+# service that started before the desktop) and its start. The platform
+# closes a connection whose HELLO hasn't come in ten seconds
+# (HELLO_TIMEOUT_SECONDS in the platform's websocket.py, close code 4408),
+# and a computer's files and commands wait for that connection.
+HELLO_DRIVER_SECONDS = 5.0
+# And how long after that for the screen's size, asked once the driver has
+# started. Everything HELLO waits for ends by the two together, seven
+# seconds from when it began, which leaves three of the platform's ten for
+# HELLO to be built and to reach it. Each wait HELLO makes is given what is
+# left of these, and none a time of its own on top.
+HELLO_SCREEN_SECONDS = 2.0
 # How long HELLO waits for the look for the driver (CuaDriverBridge.find_binary)
 # at most: well within the ten seconds the platform waits for HELLO.
 DRIVER_LOOKUP_SECONDS = 5.0

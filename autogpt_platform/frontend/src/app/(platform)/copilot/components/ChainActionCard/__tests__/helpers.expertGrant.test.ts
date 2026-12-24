@@ -52,6 +52,7 @@ describe("a merged row reports whether every card it answers is answered", () =>
     expect(rows).toHaveLength(1);
     expect(rows[0].selected?.id).toBe("cred-1");
     expect(rows[0].hasUnansweredTarget).toBe(true);
+    expect(rows[0].fillMissing).toBeUndefined();
   });
 
   it("is answered once both cards hold the same credential", () => {

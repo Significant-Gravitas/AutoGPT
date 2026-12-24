@@ -61,12 +61,38 @@ sign-in. On Windows the server takes its port exclusively
 (`SO_EXCLUSIVEADDRUSE`), so a port another program listens on counts as busy
 and the next one is tried.
 
+What the server answers a request to `/callback` with is the last page of the
+sign-in, and the only one this computer serves (`sign_in_pages.py`). There is
+one for a sign-in that was approved and one for each way the browser can come
+back without one: refused, unfinished, or not this sign-in's. Each is whole in
+one answer, since the server closes once it has its answer: AutoGPT's logo, a
+heading and a sentence, with the page's own style and one line of script
+allowed by their hashes in a `Content-Security-Policy` that allows nothing
+else. The script takes the query, and with it the one-time code, out of the
+address bar. Nothing the request carried is written into a page. The approved
+page is sent when the code arrives, before it is exchanged, so it says the
+computer is being connected and not that it is; it links to the site the
+sign-in pages are on, as the way back to a chat.
+
 ### Operator setup (per-environment)
 
 Each platform deployment registers the app once, in its own database. The
 registration, the sign-in and the refresh all need the platform's
 public-client support, which a deployment has from #13050 on (see
 [Public-client support](#public-client-support-a-platform-prerequisite)).
+
+**On a self-hosted install, automatically.** `setup-autogpt.sh` (and
+`setup-autogpt.bat`) register the app once the backend answers, by running
+`python -m backend.cli.register_local_executor_app` in the `rest_server`
+container (`poetry run register-local-executor-app` from
+`autogpt_platform/backend`). No account exists yet at that point, so the app
+has no owner. It is the same definition as below, and running it again changes
+nothing. The platform knows the app by its client ID, the one its Local PC
+setting names, so it never takes it for a client that registered itself: it
+may grant `CONNECT_LOCAL_EXECUTOR`, it keeps working with self-registration
+turned off (`OAUTH_DYNAMIC_CLIENT_REGISTRATION=false`), and the 30-day cleanup
+of idle ownerless apps skips it. If the step fails, the installer says so and
+the platform still works; run the command again, or use the admin area.
 
 **From the admin area.** An administrator opens **Admin › OAuth Apps**
 (`/admin/oauth-apps`). The **Local PC sign-in** card at the top says whether
@@ -79,7 +105,8 @@ callback URIs. On a self-hosted instance, make your account an administrator
 first (`autogpt-admin promote you@example.com`, see the platform's getting
 started guide).
 
-The app belongs to the account that registers it, so register it from an
+The app belongs to the account that registers it (the installer's has no
+owner, and is not affected by this), so register it from an
 account that will stay. That account can't be erased while other accounts
 are signed in through the app: the erasure stops and asks for the app to be
 moved to another owner first, which today is a change to
@@ -103,10 +130,10 @@ container prints SQL for the same row:
 
 ```bash
 poetry run oauth-tool generate-app \
-    --name "AutoGPT Local Executor" \
+    --name "AutoGPT Local PC Connection" \
     --client-id "autogpt-local-executor" \
     --public \
-    --description "Local PC shim for the AutoGPT hosted platform" \
+    --description "AutoGPT on a computer you connect, so Otto can work in the folders you choose there." \
     --redirect-uris \
       "http://localhost:41899/callback,http://localhost:41900/callback,\
 http://localhost:41901/callback,http://localhost:41902/callback,\
@@ -127,7 +154,17 @@ no schema: where the tables are not in the connection's default schema
 Self-hosters that choose another ID configure it on both sides: the executor
 with `AUTOGPT_SHIM_OAUTH_CLIENT_ID`, and the platform with
 `CHAT_LOCAL_PC_EXECUTOR_OAUTH_CLIENT_ID`, which is also the ID the admin card
-checks and registers.
+checks and registers. The platform reads an ID as a client ID metadata
+document's address when it is an `https` URL in canonical form: a lowercase
+host, a path other than `/`, and no credentials, fragment or `.`/`..`
+segments. It takes an app with no owner under such an ID for that document's
+client, so the installer's command registers nothing under one and exits with
+an error; register the app from the admin area instead, which gives it an
+owner. Once an admin's app holds the ID, the command leaves it and reports it
+registered. If an app with no owner already holds the ID, delete it in the
+admin area first, which revokes its codes and tokens (every computer signed in
+through it signs in again), or set the ID to one that is not such an address.
+Any other ID, a URL in another form included, is registered as usual.
 
 ### Public-client support (a platform prerequisite)
 
@@ -393,5 +430,6 @@ External API tools, and API keys cannot carry it. The WebSocket handshake
 requires that scope in addition to an active access token and session
 ownership. A token without the scope is refused with HTTP 403, and the shim
 asks for `autogpt-shim auth` to be run again. Individual executor capabilities
-remain opt-in through shim configuration, HELLO capability advertisement,
+are decided apart from the scope: by shim configuration (shell and computer
+use are on unless turned off there), HELLO capability advertisement,
 platform feature flags, and the per-session computer-use consent gate.

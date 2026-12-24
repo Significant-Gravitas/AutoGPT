@@ -8,6 +8,7 @@ manager's RPC (message only). The ``server`` tests insert real rows, so a
 Prisma upgrade that changes the error format fails here.
 """
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, patch
@@ -15,11 +16,13 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
+from prisma.actions import ChatMessageActions, ChatSessionActions
 from prisma.errors import UniqueViolationError
 from prisma.models import ChatMessage as PrismaChatMessage
 from prisma.models import ChatSession as PrismaChatSession
 from prisma.models import User
 
+from backend.api.features.orgs.db import get_user_default_team
 from backend.copilot import db as copilot_db
 from backend.copilot import model as copilot_model
 from backend.copilot import turn_queue
@@ -142,7 +145,7 @@ async def test_batch_still_retries_a_sequence_collision():
 @pytest.mark.asyncio
 async def test_expert_run_post_skips_a_duplicate_id_without_retrying():
     add_message = AsyncMock(side_effect=_local_error(_ID_MESSAGE, ["id"]))
-    session = PrismaChatSession.model_construct(id="sess-1")
+    session = PrismaChatSession.model_construct(id="sess-1", organizationId="org-1")
     with (
         patch.object(
             PrismaChatMessage,
@@ -160,7 +163,12 @@ async def test_expert_run_post_skips_a_duplicate_id_without_retrying():
         patch("backend.copilot.db.invalidate_session_cache", new=AsyncMock()),
     ):
         result = await copilot_db.append_expert_run_message(
-            user_id="u1", expert_id="e1", content="done", message_id="m1"
+            user_id="u1",
+            expert_id="e1",
+            content="done",
+            message_id="m1",
+            organization_id="org-1",
+            team_id="team-1",
         )
 
     assert result is None
@@ -215,6 +223,13 @@ async def _create_user(user_id: str) -> None:
             "name": "Duplicate Id Test",
         }
     )
+
+
+async def _personal_scope(user_id: str) -> tuple[str, str]:
+    """The personal organization and default team every account works in."""
+    organization_id, team_id = await get_user_default_team(user_id)
+    assert organization_id is not None and team_id is not None
+    return organization_id, team_id
 
 
 async def _cleanup(user_id: str) -> None:
@@ -293,6 +308,49 @@ async def test_a_real_duplicate_id_in_a_batch_is_not_retried(database: None):
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_batch_reports_its_duplicate_id_after_the_session_update(
+    database: None, monkeypatch: pytest.MonkeyPatch
+):
+    """The batch updates the session's row, then inserts its rows, in turn:
+    nothing is in flight when the insert fails, so the duplicate id is the
+    error it reports."""
+    user_id = f"duplicate-id-{uuid4()}"
+    await _create_user(user_id)
+    try:
+        session_id = await _new_session(user_id)
+        message_id = str(uuid4())
+        await _insert(session_id, message_id, sequence=0)
+
+        statements: list[str] = []
+        create_many = ChatMessageActions.create_many
+        update = ChatSessionActions.update
+
+        async def recording_create_many(self, *args, **kwargs):
+            statements.append("insert")
+            return await create_many(self, *args, **kwargs)
+
+        async def recording_update(self, *args, **kwargs):
+            statements.append("update")
+            return await update(self, *args, **kwargs)
+
+        monkeypatch.setattr(ChatMessageActions, "create_many", recording_create_many)
+        monkeypatch.setattr(ChatSessionActions, "update", recording_update)
+        with pytest.raises(UniqueViolationError) as raised:
+            await asyncio.wait_for(
+                copilot_db.add_chat_messages_batch(
+                    session_id=session_id,
+                    messages=[{"id": message_id, "role": "user", "content": "hi"}],
+                    start_sequence=1,
+                ),
+                timeout=30,
+            )
+        assert is_duplicate_chat_message_id_error(raised.value)
+        assert statements == ["update", "insert"]
+    finally:
+        await _cleanup(user_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_append_and_save_message_skips_a_real_duplicate_id(
     database: None,
 ):
@@ -337,14 +395,31 @@ async def test_enqueue_turn_skips_a_real_duplicate_id(database: None):
     user_id = f"duplicate-id-{uuid4()}"
     await _create_user(user_id)
     try:
-        session_id = await _new_session(user_id)
+        organization_id, team_id = await _personal_scope(user_id)
+        created = await copilot_db.create_chat_session(
+            session_id=str(uuid4()),
+            user_id=user_id,
+            organization_id=organization_id,
+            team_id=team_id,
+        )
+        session_id = created.session_id
         message_id = str(uuid4())
 
         first = await turn_queue.enqueue_turn(
-            user_id=user_id, session_id=session_id, message="hi", message_id=message_id
+            user_id=user_id,
+            session_id=session_id,
+            organization_id=organization_id,
+            team_id=team_id,
+            message="hi",
+            message_id=message_id,
         )
         second = await turn_queue.enqueue_turn(
-            user_id=user_id, session_id=session_id, message="hi", message_id=message_id
+            user_id=user_id,
+            session_id=session_id,
+            organization_id=organization_id,
+            team_id=team_id,
+            message="hi",
+            message_id=message_id,
         )
 
         assert first is not None
