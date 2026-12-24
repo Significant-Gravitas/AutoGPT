@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from abc import ABC, abstractmethod
+from collections.abc import AsyncGenerator
 from enum import Enum
 from typing import Awaitable, Optional
 from uuid import uuid4
@@ -42,6 +43,12 @@ CONNECTION_ATTEMPTS = 5
 # Solution: Quick retry for faster recovery while still being respectful
 # Use case: Faster reconnection for long-running executions that need to resume quickly
 RETRY_DELAY = 1
+
+# LOOP_SHUTDOWN_CLOSE_TIMEOUT (5s)
+# Problem: Closing a connection can wait on a socket that has stopped draining
+# Solution: Give up after this long rather than hold up the loop's shutdown
+# Use case: Closing a connection when its event loop shuts down (_close_with_loop)
+LOOP_SHUTDOWN_CLOSE_TIMEOUT = 5
 
 
 class ExchangeType(str, Enum):
@@ -340,6 +347,7 @@ class AsyncRabbitMQ(RabbitMQBase):
             blocked_connection_timeout=BLOCKED_CONNECTION_TIMEOUT,
             heartbeat=300,  # 5 minute timeout (heartbeats sent every 2.5 min)
         )
+        await _close_with_loop(self._connection)
         self._channel = await self._connection.channel()
         await self._channel.set_qos(prefetch_count=1)
 
@@ -457,3 +465,43 @@ class AsyncRabbitMQ(RabbitMQBase):
 
     async def get_channel(self) -> aio_pika.abc.AbstractChannel:
         return await self._ensure_channel()
+
+
+_LOOP_CLOSERS_ATTR = "_rabbitmq_connection_closers"
+
+
+async def _close_with_loop(connection: aio_pika.abc.AbstractRobustConnection) -> None:
+    """Close ``connection`` when its event loop shuts down its async generators.
+
+    A publisher cached by ``backend.util.clients`` lives as long as its
+    process, so nothing else closes its connection. Still open when the loop
+    closes, the connection's tasks are left pending, and destroying them at
+    exit prints "Event loop is closed" tracebacks, which Error Reporting files
+    as new errors. ``asyncio.run`` and every service's shared loop
+    (``BaseAppService._run_shared_event_loop``) shut the generators down
+    before closing; a loop that is only stopped keeps the connection open.
+    """
+    closer = _close_on_loop_shutdown(connection)
+    await anext(closer)
+    # Kept on the loop, as `backend.util.cache_redis` keeps its client's
+    # finalizer: the loop holds the generators started on it only weakly,
+    # and this way nothing here keeps a loop alive.
+    loop = asyncio.get_running_loop()
+    closers: list[AsyncGenerator[None, None]] = getattr(loop, _LOOP_CLOSERS_ATTR, [])
+    closers.append(closer)
+    setattr(loop, _LOOP_CLOSERS_ATTR, closers)
+
+
+async def _close_on_loop_shutdown(
+    connection: aio_pika.abc.AbstractRobustConnection,
+) -> AsyncGenerator[None, None]:
+    try:
+        yield
+    finally:
+        try:
+            async with asyncio.timeout(LOOP_SHUTDOWN_CLOSE_TIMEOUT):
+                await connection.close()
+        except Exception as e:
+            logger.warning(
+                f"Could not close a RabbitMQ connection at loop shutdown: {e!r}"
+            )
