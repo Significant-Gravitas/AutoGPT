@@ -753,10 +753,12 @@ def check(
         # behind. Errors in the code itself stand whatever PostHog says.
         missing, not_local = _compare(code.flags, projects)
         if missing or not_local:
+            count = len({flag.key for flag, _ in missing + not_local})
+            noun = "flag" if count == 1 else "flags"
             out(
-                f"The newest snapshot doesn't hold {len(missing) + len(not_local)} "
-                "declared flags in a form the backend can use, so PostHog is asked "
-                "for a fresh read before this check decides."
+                f"The newest snapshot doesn't hold {count} declared {noun} in a form "
+                "the backend can use, so PostHog is asked for a fresh read before "
+                "this check decides."
             )
             return ASK_FOR_A_FRESH_READ
     for path, line, message in code.errors:
@@ -789,7 +791,7 @@ def check(
             )
         )
     if missing:
-        for line in _missing_message(missing):
+        for line in _missing_message(missing, env.get("FLAG_CHECK_READ", "fresh")):
             out(line)
     _report_unread(code.flags, projects, out)
     if missing or not_local or code.errors:
@@ -821,7 +823,26 @@ def _compare(flags: list[Declared], projects: dict) -> tuple[list, list]:
     return missing, not_local
 
 
-def _missing_message(missing: list) -> list[str]:
+# What the last line of a failure says, by FLAG_CHECK_READ: what became of the
+# fresh read flag_snapshot_check.sh asked for. Unset means PostHog was just
+# read, as for the snapshot workflow's own check.
+READ_OUTCOMES = {
+    "fresh": (
+        "PostHog was read again before this check failed, at most once every 10 "
+        "minutes. Created the flag just now? Re-run this check in 10 minutes."
+    ),
+    "pending": (
+        "A fresh read was asked for, but none newer than the snapshot arrived in "
+        "time. Re-run this check in a few minutes."
+    ),
+    "unavailable": (
+        "This check couldn't ask PostHog for a fresh read, so the newest snapshot "
+        f'decided. A maintainer can run "{SNAPSHOT_WORKFLOW}", then re-run this check.'
+    ),
+}
+
+
+def _missing_message(missing: list, read: str = "fresh") -> list[str]:
     labels = {label for _, absent in missing for label in absent}
     lines = ["Feature flags the code declares but PostHog does not define:"]
     for flag, absent in missing:
@@ -842,8 +863,7 @@ def _missing_message(missing: list) -> list[str]:
         "Default on -> enabled, 100%, saved in one step.",
         "No PostHog access? Ask a maintainer on the PR. Not your flag? It was removed "
         "from PostHog; tell the team.",
-        "This check asked PostHog for a fresh read before failing, at most once every "
-        "10 minutes. Created the flag just now? Re-run this check in 10 minutes.",
+        READ_OUTCOMES.get(read, READ_OUTCOMES["fresh"]),
         "See docs/engineering/feature-flags.md#adding-a-flag",
     ]
     return lines

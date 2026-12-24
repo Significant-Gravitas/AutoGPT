@@ -10,12 +10,15 @@
 #
 # Needs GH_TOKEN (actions: write to ask for a fresh read; with read only, the
 # newest snapshot decides), GITHUB_REPOSITORY and RUNNER_TEMP. Run it from
-# the root of the checkout.
+# the root of the checkout. FLAG_REFRESH_WAIT caps the wait for a fresh read,
+# in seconds; the default leaves room inside the job's 10-minute timeout for
+# the lookups and the final check.
 set -uo pipefail
 
 readonly workflow="platform-feature-flags-snapshot.yml"
 readonly checker=".github/workflows/scripts/feature_flag_check.py"
 readonly snapshot_dir="$RUNNER_TEMP/flag-snapshot"
+readonly wait_seconds="${FLAG_REFRESH_WAIT:-420}"
 lookup=0
 best_read=""
 
@@ -66,16 +69,18 @@ download_newest() {
   fi
 }
 
+# The checker parses the checkout, so it runs without the GitHub token.
 check_flags() {
-  FLAG_CHECK_MODE=check FLAG_SNAPSHOT_PATH="$snapshot_dir/posthog-flag-keys.json" \
-    python3 -I "$checker"
+  env -u GH_TOKEN FLAG_CHECK_MODE=check \
+    FLAG_SNAPSHOT_PATH="$snapshot_dir/posthog-flag-keys.json" python3 -I "$checker"
 }
 
-# The newest run of the snapshot workflow asked for by hand or by a check
-# since $1 (seconds since 1970), if there is one.
+# The newest run of the snapshot workflow on dev asked for by hand or by a
+# check since $1 (seconds since 1970), if there is one. A manual run on any
+# other branch reads nothing, so it doesn't count.
 asked_since() {
   gh run list --repo "$GITHUB_REPOSITORY" --workflow "$workflow" \
-    --event workflow_dispatch --limit 5 --json databaseId,createdAt \
+    --event workflow_dispatch --branch dev --limit 5 --json databaseId,createdAt \
     --jq "[.[] | select((.createdAt | fromdateiso8601) >= $1)] | first | .databaseId // empty"
 }
 
@@ -101,24 +106,43 @@ else
   echo "This run can't ask for a fresh read, so the newest snapshot decides."
 fi
 
+read_state="unavailable"
 if [ -n "$since" ]; then
-  # Up to about 5 minutes. A run still waiting to start can be replaced by one
-  # asked for later, so a replaced run sends this back to the newest.
-  for _ in $(seq 60); do
+  # One deadline for the whole wait. A run still waiting to start can be
+  # replaced by one asked for later, so a replaced run sends this on to its
+  # replacement; one that ended without a replacement ends the wait.
+  deadline=$((SECONDS + wait_seconds))
+  watched=""
+  while [ "$SECONDS" -lt "$deadline" ]; do
     refresh=$(asked_since "$since") || refresh=""
     if [ -z "$refresh" ]; then
       sleep 5
       continue
     fi
+    if [ "$refresh" = "$watched" ]; then
+      break
+    fi
     echo "Waiting for run $refresh to read PostHog."
-    timeout 300 gh run watch "$refresh" --repo "$GITHUB_REPOSITORY" --interval 10 \
-      > /dev/null 2>&1 || true
-    conclusion=$(gh run view "$refresh" --repo "$GITHUB_REPOSITORY" \
-      --json conclusion --jq '.conclusion') || conclusion=""
-    if [ "$conclusion" != "cancelled" ]; then
+    state=""
+    while [ "$SECONDS" -lt "$deadline" ]; do
+      state=$(gh run view "$refresh" --repo "$GITHUB_REPOSITORY" \
+        --json status,conclusion --jq '.status + " " + (.conclusion // "")') || state=""
+      if [[ "$state" == completed* ]]; then
+        break
+      fi
+      sleep 15
+    done
+    watched="$refresh"
+    if [ "$state" != "completed cancelled" ]; then
       break
     fi
   done
   download_newest
+  if [ -n "$best_read" ] && [ "$(date -u -d "$best_read" +%s)" -ge "$since" ]; then
+    read_state="fresh"
+  else
+    read_state="pending"
+    echo "No read newer than the snapshot arrived in time; re-run this check in a few minutes."
+  fi
 fi
-FLAG_CHECK_FINAL=1 check_flags
+FLAG_CHECK_READ="$read_state" FLAG_CHECK_FINAL=1 check_flags
