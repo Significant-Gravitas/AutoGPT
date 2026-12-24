@@ -61,6 +61,7 @@ from backend.data.spend_view import SpendView
 from backend.data.stripe_authentication import requires_authentication
 from backend.data.stripe_billing_period import billing_period
 from backend.data.stripe_client import (
+    REFUSED_UNDONE,
     StripeNotAsked,
     api_base_override,
     stripe_call,
@@ -92,6 +93,7 @@ from backend.data.subscription_upgrade_models import (
     StoredUpgradePreview,
     UpgradePreviewUnavailable,
 )
+from backend.data.top_up_candidates import WINDOW_DAYS
 from backend.data.top_up_ledger import (
     close_unactivated_top_up,
     closed_without_credits,
@@ -1728,10 +1730,12 @@ class UserCredit(UserCreditBase):
             payment_methods = await stripe_call(
                 stripe.PaymentMethod.list_async, customer=customer_id, type="card"
             )
-        except stripe.StripeError:
+        except stripe.StripeError as e:
             # No card was reached, so a later request needn't wait for this one.
             await mark_not_charged(transaction_key, user_id, attempt_id)
-            raise
+            if idempotency_key is None:
+                raise
+            raise NothingCharged(str(e)) from e
         if not payment_methods:
             await mark_not_charged(transaction_key, user_id, attempt_id)
             raise ValueError("No payment method found, please add it on the platform.")
@@ -1790,11 +1794,7 @@ class UserCredit(UserCreditBase):
                         metadata=top_up_payment_metadata(
                             transaction_key, user_id, top_up_type, attempt_id
                         ),
-                        # A retry of a request whose call timed out after
-                        # Stripe charged gets that charge back, not a new one.
-                        **_stripe_idempotency(
-                            idempotency_key, attempt_id, payment_method.id
-                        ),
+                        **_one_request(idempotency_key, attempt_id, payment_method.id),
                     )
                     if payment_intent.status == "succeeded":
                         successful_transaction = SafeJson(
@@ -1804,11 +1804,19 @@ class UserCredit(UserCreditBase):
                         charged = payment_intent
                         break
                     may_still_go_through = True
-            except StripeNotAsked as e:
+            except (StripeNotAsked, *REFUSED_UNDONE) as e:
+                logger.error(
+                    f"No top-up charge for user {user_id}: {type(e).__name__}"
+                    f" (code {e.code})"
+                )
+                # Without a request's key the SDK retries by itself, and an
+                # earlier try may have charged.
+                if idempotency_key is None:
+                    raise
                 if may_still_go_through:
-                    raise _outcome_unknown(e) from e
+                    raise stripe.APIConnectionError(str(e)) from e
                 await mark_not_charged(transaction_key, user_id, attempt_id)
-                raise
+                raise NothingCharged(str(e)) from e
             except stripe.CardError as e:
                 logger.warning(
                     f"Card {payment_method.id} declined on top-up for user "
@@ -2181,7 +2189,9 @@ async def _top_up_credited_for_request(
 ) -> bool:
     """Whether a top-up of *amount* for this request was already credited. An
     inactive one (declined, or still unconfirmed) doesn't count, so the request
-    can retry."""
+    can retry. Looked for within the reconciliation's window: a row is dated when
+    it is credited, so that misses only a repeat sent a month after its save was
+    credited, and a page keeps its key only until its save succeeds."""
     rows = await query_raw_with_schema(
         """
         SELECT 1 FROM {schema_prefix}"CreditTransaction"
@@ -2190,11 +2200,13 @@ async def _top_up_credited_for_request(
           AND "isActive" = true
           AND "metadata"->>'idempotency_key' = $2
           AND "amount" = $3
+          AND "createdAt" > (now() AT TIME ZONE 'UTC') - $4 * INTERVAL '1 day'
         LIMIT 1
         """,
         user_id,
         idempotency_key,
         amount,
+        WINDOW_DAYS,
     )
     return bool(rows)
 
@@ -2220,24 +2232,23 @@ async def _awaits_confirmation(user_id: str) -> bool:
     return bool(rows)
 
 
-def _outcome_unknown(error: StripeNotAsked) -> stripe.APIConnectionError:
-    """*error* for a top-up one of whose cards may still be charged: on its own
-    it would say that none was."""
-    return stripe.APIConnectionError(str(error))
-
-
 # How long a charge nobody confirmed may still go through at Stripe.
 _UNCONFIRMED_SECONDS = 120
 
 
-def _stripe_idempotency(
+def _one_request(
     idempotency_key: str | None, attempt_id: str, payment_method_id: str
 ) -> stripe.RequestOptions:
-    """Stripe's own idempotency key for one card's charge of this attempt, for
-    the SDK's own retries: a repeat of the request is a new attempt."""
+    """For a charge a person is waiting on: sent once, under a Stripe key of its
+    own. The SDK would send it again by itself after a lost answer, and if that
+    one were refused (too many requests, say), its refusal would hide that the
+    first may have charged."""
     if idempotency_key is None:
         return {}
-    return {"idempotency_key": f"top-up-{attempt_id}-{payment_method_id}"}
+    return {
+        "idempotency_key": f"top-up-{attempt_id}-{payment_method_id}",
+        "max_network_retries": 0,
+    }
 
 
 def _auto_top_up_key(user_id: str, metadata: UsageTransactionMetadata) -> str:
@@ -2724,6 +2735,11 @@ def is_tier_upgrade(current: SubscriptionTier, target: SubscriptionTier) -> bool
 
 def is_tier_downgrade(current: SubscriptionTier, target: SubscriptionTier) -> bool:
     return _tier_rank(target) < _tier_rank(current)
+
+
+class NothingCharged(Exception):
+    """A request's top-up ended before any card was charged, for certain, and
+    not by a card's own answer."""
 
 
 class CardDeclinedError(Exception):

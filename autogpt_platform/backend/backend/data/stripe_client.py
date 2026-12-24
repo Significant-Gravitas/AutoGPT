@@ -42,27 +42,67 @@ StripeResource = TypeVar("StripeResource", bound=stripe.StripeObject)
 # ever means a stalled socket, and holding a request that long serves nobody.
 DEFAULT_TIMEOUT_SECONDS = 30.0
 
-# Under `stripe_calls_end_by`, a call with less time left than this isn't made:
-# a write sent off with no time for its answer may be applied unseen.
-MIN_TIMEOUT_SECONDS = 3.0
-
-_calls_end_at: ContextVar[float | None] = ContextVar("_calls_end_at", default=None)
+# Stripe turned the request away without carrying it out: the parameters are
+# wrong, the key isn't valid or allowed, or there were too many requests
+# (docs.stripe.com/error-low-level, "Content errors"). Any other error leaves
+# open what Stripe did: a lost connection, a 5xx, a 409 for a request still
+# being worked on, a key used before. True of one request only: the SDK's own
+# retries hide what became of the tries before.
+REFUSED_UNDONE = (
+    stripe.RateLimitError,
+    stripe.InvalidRequestError,
+    stripe.AuthenticationError,
+    stripe.PermissionError,
+)
 
 
 class StripeNotAsked(stripe.APIConnectionError):
     """Too little time was left, so the request was never sent."""
 
 
+class CallDeadline:
+    """Until when Stripe calls may take, by *clock*. One isn't made with less
+    than *least* seconds left: a write sent off with no time for its answer may
+    be applied unseen."""
+
+    def __init__(
+        self,
+        ends_at: float,
+        least: float,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._ends_at = ends_at
+        self._least = least
+        self._clock = clock
+
+    def time_for(self, call: str, wanted: float) -> float:
+        """How long *call* may take, *wanted* at most."""
+        time_left = self._ends_at - self._clock()
+        if time_left < self._least:
+            raise StripeNotAsked(
+                f"No time was left to call Stripe {call}.", should_retry=False
+            )
+        return min(wanted, time_left)
+
+
+_deadline: ContextVar[CallDeadline | None] = ContextVar("_deadline", default=None)
+
+
 @contextmanager
-def stripe_calls_end_by(ends_at: float) -> Iterator[None]:
-    """Give each Stripe call made inside only the time left until *ends_at*
-    (`time.monotonic`), and raise `StripeNotAsked` instead of making one with
-    under `MIN_TIMEOUT_SECONDS` left."""
-    token = _calls_end_at.set(ends_at)
+def stripe_calls_end_by(deadline: CallDeadline) -> Iterator[None]:
+    """Hold each Stripe call made inside to *deadline*."""
+    token = _deadline.set(deadline)
     try:
         yield
     finally:
-        _calls_end_at.reset(token)
+        _deadline.reset(token)
+
+
+def time_for_a_call(call: str, wanted: float) -> float:
+    """How long a Stripe call made now may take, *wanted* at most, or
+    `StripeNotAsked` when `stripe_calls_end_by` leaves it too little."""
+    deadline = _deadline.get()
+    return wanted if deadline is None else deadline.time_for(call, wanted)
 
 
 TEST_KEY_PREFIXES = ("sk_test_", "rk_test_")
@@ -140,14 +180,7 @@ async def _call(
     **kwargs: P.kwargs,
 ) -> T:
     resource, method = _labels(fn)
-    if (ends_at := _calls_end_at.get()) is not None:
-        time_left = ends_at - time.monotonic()
-        if time_left < MIN_TIMEOUT_SECONDS:
-            raise StripeNotAsked(
-                f"No time was left to call Stripe {resource}.{method}.",
-                should_retry=False,
-            )
-        timeout_seconds = min(timeout_seconds, time_left)
+    timeout_seconds = time_for_a_call(f"{resource}.{method}", timeout_seconds)
     started = time.perf_counter()
     try:
         result = await asyncio.wait_for(fn(*args, **kwargs), timeout=timeout_seconds)

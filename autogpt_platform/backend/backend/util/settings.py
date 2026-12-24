@@ -356,9 +356,9 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         default=False,
         description="If user credit system is enabled or not",
     )
-    auto_top_up_save_seconds: int = Field(
+    auto_top_up_save_seconds: float = Field(
         default=25,
-        ge=20,
+        gt=0,
         description="How long saving the auto top-up settings may take, waiting "
         "for another save and charging the card included. Shorter than the "
         "frontend proxy waits for an answer (30 s), so nobody is told it failed "

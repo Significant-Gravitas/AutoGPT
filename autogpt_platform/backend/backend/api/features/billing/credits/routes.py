@@ -23,6 +23,7 @@ from backend.data.credit import (
     AutoTopUpConfig,
     CardDeclinedError,
     InvoiceListItem,
+    NothingCharged,
     RefundRequest,
     TransactionHistory,
     UserCreditBase,
@@ -31,7 +32,6 @@ from backend.data.credit import (
     set_auto_top_up,
 )
 from backend.data.spend_view import SpendView
-from backend.data.stripe_client import StripeNotAsked, stripe_calls_end_by
 from backend.data.top_up_ledger import database_time
 from backend.data.top_up_reconciliation_run import OutOfTime
 from backend.util.product_analytics import track_checkout_started
@@ -275,7 +275,7 @@ async def _charge_and_save_auto_top_up(
                 raise HTTPException(status_code=503, detail=_NOTHING_CHARGED)
 
     try:
-        with stripe_calls_end_by(time.ends_at):
+        with time.charging():
             # An amount of 0 turns auto top-up off: nothing to charge or check.
             if request_key and needs_top_up:
                 await credit_model.top_up_credits(
@@ -283,10 +283,10 @@ async def _charge_and_save_auto_top_up(
                 )
             elif request.amount:
                 await credit_model.top_up_credits(user_id, 0)
-    except StripeNotAsked as e:
+    except NothingCharged as e:
         raise HTTPException(status_code=503, detail=_NOTHING_CHARGED) from e
-    except (stripe.APIConnectionError, stripe.APIError) as e:
-        # No answer, or a fault at Stripe.
+    except stripe.StripeError as e:
+        # No answer, or one that leaves open whether the card was charged.
         detail = _NOT_CONFIRMED if needs_top_up else _NOTHING_CHARGED
         raise HTTPException(status_code=503, detail=detail) from e
     except NotImplementedError as e:
@@ -345,7 +345,7 @@ async def _finish_paid_top_ups(
     """Without knowing what the card already paid for, a charge might take the
     same money again, so the save stops here."""
     try:
-        with stripe_calls_end_by(time.settle_by):
+        with time.settling():
             await credit_model.finish_paid_top_ups(user_id)
     except (stripe.StripeError, OutOfTime) as e:
         raise HTTPException(

@@ -25,11 +25,6 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
 from pydantic import BaseModel
 
-# How long the first of two charges is held for a second one to join it. Code
-# that lets only one through waits this out; code that lets both through shows
-# the second well within it. It is a tenth of the shortest wait for another
-# save, so holding the first never makes the second give up.
-SECOND_CHARGE_WAIT_SECONDS = 1.2
 # A cap against a hang, never a wait a passing test sits through.
 HANG_SECONDS = 120.0
 
@@ -52,10 +47,12 @@ class FakeStripe:
         self._holding: set[str] = set()
         self._charging_late: set[str] = set()
         self._dropping: set[str] = set()
+        self._refusing: dict[str, tuple[int, Any]] = {}
+        self._refusing_repeats: set[str] = set()
+        self._failing_after: set[str] = set()
         self._stalling: set[str] = set()
         self._in_progress: set[str] = set()
         self._asked: set[str] = set()
-        self._hold_for_a_second: set[str] = set()
         self._changed = threading.Condition()
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(self))
         self._server.daemon_threads = True
@@ -75,10 +72,6 @@ class FakeStripe:
         self._server.server_close()
 
     # ---- What a test does at Stripe's end ---- #
-
-    def hold_first_charge_for_a_second(self, user_id: str) -> None:
-        with self._changed:
-            self._hold_for_a_second.add(user_id)
 
     def hold_charges(self, user_id: str) -> None:
         """Take the money, and answer only once `release_charges` is called."""
@@ -118,6 +111,21 @@ class FakeStripe:
         with self._changed:
             self._stalling.discard(user_id)
             self._changed.notify_all()
+
+    def refuse_the_next(self, user_id: str, status: int, kind: str) -> None:
+        """Turn one charge away with *status*, and take no money for it."""
+        with self._changed:
+            self._refusing[user_id] = status, _error(kind, "Refused")
+
+    def refuse_repeats(self, user_id: str) -> None:
+        """Too many requests, for any charge sent again under the same key."""
+        with self._changed:
+            self._refusing_repeats.add(user_id)
+
+    def fail_after_the_next(self, user_id: str) -> None:
+        """Take the money for one charge, and answer with a fault of ours."""
+        with self._changed:
+            self._failing_after.add(user_id)
 
     def lose_answers(self, user_id: str) -> None:
         """Take the money, and drop the connection before answering."""
@@ -201,6 +209,8 @@ class FakeStripe:
                 if first[0] != request:
                     return 400, _error("idempotency_error", "Key reused differently")
                 user_id = self._user_of(fields)
+                if user_id in self._refusing_repeats:
+                    return 429, _error("invalid_request_error", "Too many requests")
                 if path == "/v1/payment_intents" and user_id in self._losing_answers:
                     return None
                 return first[1], first[2]
@@ -219,6 +229,8 @@ class FakeStripe:
         with self._changed:
             self._asked.add(user_id)
             self._changed.notify_all()
+            if user_id in self._refusing:
+                return self._refusing.pop(user_id)
             newest = self._new_cards.get(user_id)
             late = newest is None or fields.get("payment_method") != newest
             if user_id in self._charging_late and late:
@@ -253,13 +265,12 @@ class FakeStripe:
             if key:
                 self._first_answers[key] = (request, 200, payment)
             self._changed.notify_all()
-            if user_id in self._hold_for_a_second:
-                self._changed.wait_for(
-                    lambda: len(self._paid(user_id)) > 1, SECOND_CHARGE_WAIT_SECONDS
-                )
             self._changed.wait_for(lambda: user_id not in self._holding, HANG_SECONDS)
             if user_id in self._losing_answers:
                 return None
+            if user_id in self._failing_after:
+                self._failing_after.discard(user_id)
+                return 500, _error("api_error", "Something went wrong")
         return 200, payment
 
     def _other(self, method: str, path: str, fields: dict[str, str]) -> tuple[int, Any]:

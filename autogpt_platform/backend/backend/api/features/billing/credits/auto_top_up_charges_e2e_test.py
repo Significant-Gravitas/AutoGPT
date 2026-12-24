@@ -45,11 +45,19 @@ from backend.data import db
 
 REFILL = 1000
 SAVE = {"amount": REFILL, "threshold": REFILL}
-# How long the frontend's proxy waits for the API to answer.
-PROXY_SECONDS = 30.0
 # A save may take this long in the workers whose tests aren't about time, so
 # one that waits for another never gives up on a slow machine.
 PATIENT = {"AUTO_TOP_UP_SAVE_SECONDS": "110"}
+# And this long in the one whose tests are. That the time set for production
+# fits the 30 s a browser's request gets is for auto_top_up_time_test.
+PROMPT = {"AUTO_TOP_UP_SAVE_SECONDS": "2.5"}
+# Ten times as much, and still less than a Stripe call takes to time out by
+# itself, so a save that doesn't keep to its time is never answered within it.
+PATIENCE_SECONDS = 25.0
+# For a request to get as far as it can while another is held up. One that
+# should wait for the other uses this up, and nothing depends on it; one that
+# wrongly doesn't is done in a fraction of it, which is what shows.
+AS_FAR_AS_IT_GETS_SECONDS = 4.0
 
 pytestmark = pytest.mark.timeout(600)
 
@@ -68,7 +76,7 @@ async def servers(
 ) -> AsyncIterator[list[ApiWorker]]:
     logs = tmp_path_factory.mktemp("api")
     started = [ApiWorker(stripe, logs / f"{n}.log", PATIENT) for n in range(2)]
-    started.append(ApiWorker(stripe, logs / "as-deployed.log"))
+    started.append(ApiWorker(stripe, logs / "prompt.log", PROMPT))
     try:
         await asyncio.gather(*(worker.ready() for worker in started))
         yield started
@@ -83,8 +91,8 @@ def workers(servers: list[ApiWorker]) -> list[ApiWorker]:
 
 
 @pytest.fixture(scope="module")
-def as_deployed(servers: list[ApiWorker]) -> ApiWorker:
-    """One that answers in the time it does in production."""
+def prompt(servers: list[ApiWorker]) -> ApiWorker:
+    """One that gives each save little time."""
     return servers[2]
 
 
@@ -135,33 +143,28 @@ BALANCES = pytest.mark.parametrize("had", [0, -300], ids=["empty", "in debt"])
 
 
 @BALANCES
-async def test_two_tabs_saving_at_once_charge_the_card_once(
-    stripe: FakeStripe, workers: list[ApiWorker], person: Person, had: int
+@pytest.mark.parametrize("same_click", [False, True], ids=["two tabs", "double click"])
+async def test_a_save_that_comes_in_while_another_charges_adds_no_charge(
+    stripe: FakeStripe,
+    workers: list[ApiWorker],
+    person: Person,
+    had: int,
+    same_click: bool,
 ):
+    """The second comes in once the first has asked for its charge, and before
+    any money is taken, so all there is to see of the first is that it is on."""
     await _has(person, had)
-    stripe.hold_first_charge_for_a_second(person.id)
-
-    answers = await asyncio.gather(
-        *(_save(person, worker, key=str(uuid4())) for worker in workers)
-    )
-
-    assert [a.status_code for a in answers] == [200, 200]
-    await _paid_and_credited_once(stripe, workers[0], person, had)
-
-
-@BALANCES
-async def test_a_double_click_charges_the_card_once(
-    stripe: FakeStripe, workers: list[ApiWorker], person: Person, had: int
-):
-    await _has(person, had)
-    stripe.hold_first_charge_for_a_second(person.id)
     click = str(uuid4())
+    stripe.charge_late(person.id)
+    first = asyncio.create_task(_save(person, workers[0], key=click))
+    await stripe.until_asked(person.id)
 
-    answers = await asyncio.gather(
-        *(_save(person, worker, key=click) for worker in workers)
-    )
+    again = click if same_click else str(uuid4())
+    second = asyncio.create_task(_save(person, workers[1], key=again))
+    await asyncio.wait([second], timeout=AS_FAR_AS_IT_GETS_SECONDS)
+    stripe.stop_charging_late(person.id)
 
-    assert [a.status_code for a in answers] == [200, 200]
+    assert ((await first).status_code, (await second).status_code) == (200, 200)
     await _paid_and_credited_once(stripe, workers[0], person, had)
 
 
@@ -221,27 +224,26 @@ async def test_a_retry_after_the_server_died_mid_charge_does_not_pay_again(
 
 
 async def test_a_charge_never_confirmed_is_answered_in_time_and_paid_once(
-    stripe: FakeStripe, as_deployed: ApiWorker, people: list[Person]
+    stripe: FakeStripe, prompt: ApiWorker, people: list[Person]
 ):
     """The card pays and Stripe stays silent."""
     first = str(uuid4())
 
     async def pay_once(person: Person, again: str) -> None:
         stripe.hold_charges(person.id)
-        failed = await _save(person, as_deployed, key=first, within=PROXY_SECONDS)
-        assert failed.status_code == 503, failed.text
+        assert await _told(person, prompt, first) == "not known yet"
         assert len(stripe.paid(person.id)) == 1
         stripe.release_charges(person.id)
 
-        await _save_until_accepted(person, as_deployed, key=again)
+        await _save_until_accepted(person, prompt, key=again)
 
-        await _paid_and_credited_once(stripe, as_deployed, person, had=0)
+        await _paid_and_credited_once(stripe, prompt, person, had=0)
 
     await _each(people, first, pay_once)
 
 
 async def test_a_charge_that_lands_after_its_error_is_not_joined_by_another(
-    stripe: FakeStripe, as_deployed: ApiWorker, people: list[Person]
+    stripe: FakeStripe, prompt: ApiWorker, people: list[Person]
 ):
     """The person sees an error and saves again while Stripe is still working
     on the first charge, so nothing shows yet that the card will pay."""
@@ -249,50 +251,35 @@ async def test_a_charge_that_lands_after_its_error_is_not_joined_by_another(
 
     async def pay_once(person: Person, again: str) -> None:
         stripe.charge_late(person.id)
-        failed = await _save(person, as_deployed, key=first, within=PROXY_SECONDS)
-        assert failed.status_code == 503, failed.text
+        assert await _told(person, prompt, first) == "not known yet"
         assert stripe.paid(person.id) == []
-
-        waiting = await _save(person, as_deployed, key=again, within=PROXY_SECONDS)
-        assert waiting.status_code == 503, waiting.text
+        assert await _told(person, prompt, again) == "not known yet"
         stripe.stop_charging_late(person.id)
         await stripe.until_paid(person.id, 1)
-        await _save_until_accepted(person, as_deployed, key=again)
+        await _save_until_accepted(person, prompt, key=again)
 
-        await _paid_and_credited_once(stripe, as_deployed, person, had=0)
+        await _paid_and_credited_once(stripe, prompt, person, had=0)
 
     await _each(people, first, pay_once)
 
 
-async def test_a_save_that_waited_and_then_charges_slowly_is_answered_in_time(
-    stripe: FakeStripe, as_deployed: ApiWorker, person: Person
+async def test_a_save_behind_a_slow_one_is_answered_in_time(
+    stripe: FakeStripe, workers: list[ApiWorker], prompt: ApiWorker, person: Person
 ):
-    """Everything slow at once: another save holds this one up for most of the
-    time it may wait, and then its own charge is never confirmed."""
-    stripe.charge_late(person.id)
-    stripe.decline_the_next(person.id)
+    """The one ahead charges for as long as this test likes."""
     stripe.hold_charges(person.id)
-    ahead = asyncio.create_task(_save(person, as_deployed, key=str(uuid4())))
-    await stripe.until_asked(person.id)
-    behind = asyncio.create_task(
-        _save(person, as_deployed, key=str(uuid4()), within=PROXY_SECONDS)
-    )
-    # Not to let anything happen: the time itself is what the second save loses.
-    await asyncio.sleep(8)
-    stripe.stop_charging_late(person.id)
+    ahead = asyncio.create_task(_save(person, workers[0], key=str(uuid4())))
+    await stripe.until_paid(person.id, 1)
 
-    assert (await ahead).status_code == 402
-    unconfirmed = await behind
-    assert unconfirmed.status_code == 503, unconfirmed.text
-    assert len(stripe.paid(person.id)) == 1
+    assert await _told(person, prompt, str(uuid4())) == "not known yet"
+
     stripe.release_charges(person.id)
-    await _save_until_accepted(person, as_deployed, key=str(uuid4()))
-
-    await _paid_and_credited_once(stripe, as_deployed, person, had=0)
+    assert (await ahead).status_code == 200
+    await _paid_and_credited_once(stripe, prompt, person, had=0)
 
 
 async def test_another_card_added_while_the_first_is_being_charged_pays_nothing_extra(
-    stripe: FakeStripe, as_deployed: ApiWorker
+    stripe: FakeStripe, prompt: ApiWorker
 ):
     """The first save gets no answer in time. The person adds another card,
     which is then the one tried first, and presses Save again on the same page
@@ -312,31 +299,29 @@ async def test_another_card_added_while_the_first_is_being_charged_pays_nothing_
         org = await _personal_org(person) if own_org else None
         click = str(uuid4())
         stripe.charge_late(person.id)
-        first = await _told(person, as_deployed, click, org)
+        first = await _told(person, prompt, click, org)
         stripe.add_card(person.id)
-        again = await _told(person, as_deployed, click, org)
+        again = await _told(person, prompt, click, org)
         ends[end](person.id)
         if end == "paid":
             await stripe.until_paid(person.id, 1)
         else:
             await _some_minutes_pass(person)
-        # They press Save until it is accepted, if it wasn't yet.
-        last = (
-            again if again == "saved" else await _told(person, as_deployed, click, org)
-        )
+        if again != "saved":
+            await _save_until_accepted(person, prompt, key=click, org=org)
         return {
-            "told": (first, again, last),
-            **await _wallet(stripe, as_deployed, person),
+            "told": (first, again),
+            **await _wallet(stripe, prompt, person),
         }
 
-    async with _signed_up(stripe, as_deployed, len(cases)) as people:
+    async with _signed_up(stripe, prompt, len(cases)) as people:
         outcomes = await asyncio.gather(
             *(outcome(person, *case) for person, case in zip(people, cases))
         )
 
     assert dict(zip(cases, outcomes)) == {
         case: {
-            "told": ("not known yet", "not known yet", "saved"),
+            "told": ("not known yet", "not known yet"),
             "the cards paid": [REFILL],
             "top-ups credited": [REFILL],
             "balance": REFILL,
@@ -347,63 +332,56 @@ async def test_another_card_added_while_the_first_is_being_charged_pays_nothing_
 
 
 async def test_a_save_that_cannot_look_for_an_earlier_payment_charges_nothing(
-    stripe: FakeStripe, as_deployed: ApiWorker, person: Person
+    stripe: FakeStripe, prompt: ApiWorker, person: Person
 ):
     """Stripe's answer to the first save was lost, and it is slow to say what
     the card has paid for. Without that, another charge might take it again."""
     stripe.lose_answers(person.id)
-    await _save(person, as_deployed, key=str(uuid4()))
+    await _save(person, prompt, key=str(uuid4()))
     stripe.stop_losing_answers(person.id)
     stripe.stall_lists(person.id)
 
-    # Looking may not use up the time a charge after it would need.
-    in_time = PROXY_SECONDS - 5
-    unsure = await _save(person, as_deployed, key=str(uuid4()), within=in_time)
-    assert unsure.status_code == 503, unsure.text
+    assert await _told(person, prompt, str(uuid4())) == "not known yet"
     assert len(stripe.paid(person.id)) == 1
     stripe.stop_stalling(person.id)
-    await _save_until_accepted(person, as_deployed, key=str(uuid4()))
+    await _save_until_accepted(person, prompt, key=str(uuid4()))
 
-    await _paid_and_credited_once(stripe, as_deployed, person, had=0)
+    await _paid_and_credited_once(stripe, prompt, person, had=0)
 
 
 async def test_a_save_above_the_threshold_needs_no_look_at_earlier_payments(
-    stripe: FakeStripe, as_deployed: ApiWorker, person: Person
+    stripe: FakeStripe, prompt: ApiWorker, person: Person
 ):
     """It charges nothing, whatever Stripe can't say about an earlier one."""
     stripe.lose_answers(person.id)
-    await _save(person, as_deployed, key=str(uuid4()))
+    await _save(person, prompt, key=str(uuid4()))
     stripe.stop_losing_answers(person.id)
     await _has(person, 5 * REFILL)
     stripe.stall_lists(person.id)
 
-    saved = await _save(person, as_deployed, key=str(uuid4()), within=PROXY_SECONDS)
+    async with asyncio.timeout(PATIENCE_SECONDS):
+        await _save_until_accepted(person, prompt, key=str(uuid4()))
 
-    assert saved.status_code == 200, saved.text
     assert len(stripe.paid(person.id)) == 1
-    settings = await person.call(as_deployed, "GET", "/api/credits/auto-top-up")
+    settings = await person.call(prompt, "GET", "/api/credits/auto-top-up")
     assert settings.json() == SAVE
 
 
 async def test_a_name_used_again_with_a_charge_still_out_waits_for_it(
-    stripe: FakeStripe, as_deployed: ApiWorker, person: Person
+    stripe: FakeStripe, prompt: ApiWorker, person: Person
 ):
     click = str(uuid4())
     stripe.charge_late(person.id)
-    failed = await _save(person, as_deployed, key=click, within=PROXY_SECONDS)
-    assert failed.status_code == 503, failed.text
+    assert await _told(person, prompt, click) == "not known yet"
     larger = {"amount": 2 * REFILL, "threshold": REFILL}
 
-    waiting = await _save(person, as_deployed, key=click, settings=larger)
+    assert await _told(person, prompt, click, settings=larger) == "not known yet"
 
-    assert waiting.status_code == 503, waiting.text
     stripe.stop_charging_late(person.id)
     await stripe.until_paid(person.id, 1)
-    assert (
-        await _save(person, as_deployed, key=click, settings=larger)
-    ).status_code == 200
+    await _save_until_accepted(person, prompt, key=click, settings=larger)
     assert [c.cents for c in stripe.paid(person.id)] == [REFILL]
-    assert await _balance(person, as_deployed) == REFILL
+    assert await _balance(person, prompt) == REFILL
 
 
 async def test_a_name_used_again_for_a_larger_refill_charges_it(
@@ -435,8 +413,7 @@ async def test_turning_it_off_while_a_save_charges_leaves_it_off(
             {"amount": 0, "threshold": 0},
         )
     )
-    # It may answer before the charge does, or wait for it.
-    await asyncio.wait([turning_off], timeout=1)
+    await asyncio.wait([turning_off], timeout=AS_FAR_AS_IT_GETS_SECONDS)
     stripe.release_charges(person.id)
 
     assert (await saving).status_code == 200
@@ -460,6 +437,55 @@ async def test_a_declined_save_can_be_tried_again(
     assert (await _save(person, workers[1], key=click)).status_code == 200
 
     await _paid_and_credited_once(stripe, workers[0], person, had=0)
+
+
+@pytest.mark.parametrize(
+    "status, kind",
+    [
+        (429, "invalid_request_error"),
+        (400, "invalid_request_error"),
+        (401, "invalid_request_error"),
+        (403, "invalid_request_error"),
+    ],
+    ids=["too many requests", "invalid", "key not valid", "key not allowed"],
+)
+async def test_a_charge_stripe_refused_can_be_made_straight_afterwards(
+    stripe: FakeStripe,
+    workers: list[ApiWorker],
+    person: Person,
+    status: int,
+    kind: str,
+):
+    """Stripe turned it away before trying the card, so nobody waits for it."""
+    stripe.refuse_the_next(person.id, status, kind)
+    click = str(uuid4())
+
+    refused = await _save(person, workers[0], key=click)
+    assert refused.status_code == 503, refused.text
+    assert "nothing was charged" in refused.text.lower()
+    assert stripe.paid(person.id) == []
+
+    assert (await _save(person, workers[1], key=click)).status_code == 200
+    await _paid_and_credited_once(stripe, workers[0], person, had=0)
+
+
+async def test_a_fault_at_stripe_is_not_taken_for_no_charge(
+    stripe: FakeStripe, workers: list[ApiWorker], people: list[Person]
+):
+    """Stripe answers with an error of its own after taking the money, or loses
+    its answer and turns away whatever is sent again."""
+    faulty, refusing = people
+    stripe.fail_after_the_next(faulty.id)
+    stripe.lose_answers(refusing.id)
+    stripe.refuse_repeats(refusing.id)
+
+    for person in people:
+        failed = await _save(person, workers[0], key=str(uuid4()))
+        assert failed.status_code == 503, failed.text
+        assert "nothing was charged" not in failed.text.lower()
+        stripe.stop_losing_answers(person.id)
+        await _save_until_accepted(person, workers[1], key=str(uuid4()))
+        await _paid_and_credited_once(stripe, workers[0], person, had=0)
 
 
 async def test_a_balance_that_ran_down_again_is_topped_up_again(
@@ -529,27 +555,45 @@ async def _each(
     await asyncio.gather(*(do(person, key) for person, key in zip(people, keys)))
 
 
-async def _save_until_accepted(person: Person, worker: ApiWorker, key: str) -> None:
+async def _save_until_accepted(
+    person: Person,
+    worker: ApiWorker,
+    key: str,
+    org: str | None = None,
+    settings: dict[str, int] = SAVE,
+) -> None:
     """Keep pressing Save while the platform asks to try again in a moment."""
     async with asyncio.timeout(HANG_SECONDS):
-        while (answer := await _save(person, worker, key)).status_code == 503:
-            await asyncio.sleep(1)
+        while (
+            answer := await _save(person, worker, key, org, settings)
+        ).status_code == 503:
+            await asyncio.sleep(0.5)
     assert answer.status_code == 200, answer.text
 
 
-async def _told(person: Person, worker: ApiWorker, key: str, org: str | None) -> str:
-    """What the page can tell them after one press of Save."""
-    try:
-        answer = await _save(person, worker, key=key, org=org, within=PROXY_SECONDS)
-    except httpx.ReadTimeout:
-        return "nothing in time"
-    if answer.status_code == 200:
-        return "saved"
-    if answer.status_code != 503:
-        return f"error {answer.status_code}"
-    if "nothing was charged" in answer.text.lower():
-        return "nothing was charged"
-    return "not known yet"
+async def _told(
+    person: Person,
+    worker: ApiWorker,
+    key: str,
+    org: str | None = None,
+    settings: dict[str, int] = SAVE,
+) -> str:
+    """What the page tells them when they press Save, and press it again for as
+    long as they are told that nothing was charged: a slow machine can use up the
+    little time a save has before its charge."""
+    while True:
+        try:
+            answer = await _save(
+                person, worker, key, org, settings, within=PATIENCE_SECONDS
+            )
+        except httpx.ReadTimeout:
+            return "nothing in time"
+        if answer.status_code == 200:
+            return "saved"
+        if answer.status_code != 503:
+            return f"error {answer.status_code}"
+        if "nothing was charged" not in answer.text.lower():
+            return "not known yet"
 
 
 async def _some_minutes_pass(person: Person) -> None:
