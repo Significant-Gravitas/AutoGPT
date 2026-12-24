@@ -473,6 +473,35 @@ async def test_a_write_that_fails_on_xeros_side_is_not_resent_and_may_have_happe
     assert http.request.await_count == 1
 
 
+def _garbled() -> Mock:
+    response = _response(200, b"<html>")
+    response.json.side_effect = ValueError("not JSON")
+    return response
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        _garbled(),
+        _response(200, {"Invoices": []}),
+        _response(200, {"Invoices": [{**INVOICE, "Total": "unreadable"}]}),
+    ],
+    ids=["not_json", "no_invoice", "malformed"],
+)
+async def test_an_unusable_reply_to_a_new_invoice_says_it_may_exist(answer: Mock):
+    client, http = _client(answer)
+
+    with pytest.raises(HTTPServerError, match="Check Find Xero Invoices"):
+        await client.create_invoice({"Type": "ACCREC"})
+
+    assert http.request.await_count == 1
+
+
+def test_a_date_out_of_range_is_a_validation_error():
+    with pytest.raises(ValueError, match="out of range"):
+        XeroInvoice.model_validate({**INVOICE, "DateString": f"/Date({'9' * 30})/"})
+
+
 async def test_a_read_whose_reply_is_lost_is_not_sent_again():
     client, http = _client(aiohttp.ServerDisconnectedError())
 
@@ -966,14 +995,15 @@ async def test_a_sent_invoice_does_not_wait_long_to_be_read_back():
         patch.object(XeroClient, "raw_requests", return_value=Mock(request=answer)),
         patch("backend.blocks.xero.invoices.READ_BACK_SECONDS", 0),
     ):
-        outputs = [
-            output
-            async for output in XeroSendInvoiceBlock().execute(
-                {"credentials": TEST_CREDENTIALS_INPUT, "invoice_id": INVOICE_ID},
-                credentials=TEST_CREDENTIALS,
-                execution_context=ExecutionContext(),
-            )
-        ]
+        async with asyncio.timeout(10):
+            outputs = [
+                output
+                async for output in XeroSendInvoiceBlock().execute(
+                    {"credentials": TEST_CREDENTIALS_INPUT, "invoice_id": INVOICE_ID},
+                    credentials=TEST_CREDENTIALS,
+                    execution_context=ExecutionContext(),
+                )
+            ]
 
     assert outputs == [("sent", True)]
 

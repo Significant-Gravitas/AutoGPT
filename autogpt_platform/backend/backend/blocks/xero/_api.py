@@ -53,6 +53,10 @@ _RETRIED_STATUSES = {500, 502, 503, 504}
 _BRIEF_LIMITS = {"concurrent", "appminute"}
 # A request that never got a reply: a dropped connection or a timeout.
 _LOST_REPLY = (aiohttp.ClientError, asyncio.TimeoutError)
+_MAY_BE_CREATED = (
+    "Xero may have created this invoice. Check Find Xero Invoices before "
+    "creating it again."
+)
 _MS_DATE = re.compile(r"/Date\((-?\d+)([+-]\d{4})?\)/")
 
 
@@ -87,7 +91,11 @@ def _iso_date(value: Any) -> Any:
     match = _MS_DATE.fullmatch(value.strip())
     if match:
         seconds = int(match.group(1)) / 1000
-        return datetime.fromtimestamp(seconds, tz=timezone.utc).date().isoformat()
+        try:
+            day = datetime.fromtimestamp(seconds, tz=timezone.utc).date()
+        except (OverflowError, OSError):
+            raise ValueError("Xero sent a date out of range.") from None
+        return day.isoformat()
     return value[:10]
 
 
@@ -480,15 +488,15 @@ class XeroClient:
             "/Invoices",
             params={"unitdp": UNIT_DECIMAL_PLACES},
             json={"Invoices": [invoice]},
-            unsure_outcome=(
-                "Xero may have created this invoice. Check Find Xero Invoices "
-                "before creating it again."
-            ),
+            unsure_outcome=_MAY_BE_CREATED,
         )
-        rows = _rows(data, "Invoices")
-        if len(rows) != 1:
-            raise HTTPServerError("Xero's reply named no new invoice.", 502)
-        return XeroInvoice.model_validate(rows[0])
+        try:
+            [row] = _rows(data, "Invoices")
+            return XeroInvoice.model_validate(row)
+        except ValueError:
+            raise HTTPServerError(
+                f"Xero's reply could not be read. {_MAY_BE_CREATED}", 502
+            ) from None
 
     async def email_invoice(self, invoice_id: str) -> None:
         await self._call(
@@ -545,7 +553,14 @@ class XeroClient:
         raise_for_xero_error(response)
         if response.status == 204 or not response.content:
             return None
-        return response.json()
+        try:
+            return response.json()
+        except ValueError:
+            if not keyed:
+                raise
+            raise HTTPServerError(
+                f"Xero's reply could not be read. {unsure_outcome}", 502
+            ) from None
 
 
 async def send(
