@@ -20,7 +20,7 @@ _LOCK_TTL_SECONDS = 60
 _LOCK_RENEW_EVERY_SECONDS = 15
 _REDIS_DEADLINE_SECONDS = 5
 
-# "busy": another save kept the lock past the wait.
+# "busy": another save or spend kept the lock past the wait.
 # "unavailable": Redis couldn't be reached.
 LockState = Literal["held", "busy", "unavailable"]
 
@@ -32,15 +32,16 @@ _renewals: set[asyncio.Task[None]] = set()
 async def auto_top_up_setup_lock(
     user_id: str, wait_seconds: float
 ) -> AsyncIterator[LockState]:
-    """Let one auto top-up save per user run at a time, from reading the
-    balance to saving the settings.
+    """Let one auto top-up charge per user run at a time: a save of the
+    settings, from reading the balance to saving them, or a run's spend that
+    left the balance under the threshold.
 
-    The save charges the card when the balance is under the new threshold, and
-    the charge only raises the balance once it succeeds. Two saves at once
-    would both see the old balance and both charge; one after the other, the
-    second sees the topped-up balance and doesn't.
+    Either charges the card when the balance is under the threshold, and the
+    charge only raises the balance once it succeeds. Two at once would both
+    see the old balance and both charge; one after the other, the second sees
+    the topped-up balance and doesn't.
 
-    Yields "held", or why not: "busy" when another save kept it past
+    Yields "held", or why not: "busy" when another kept it past
     *wait_seconds*, "unavailable" when Redis can't be reached. The caller must not
     charge without it.
     """
@@ -72,14 +73,12 @@ async def _acquire(
             if await lock.acquire():
                 return lock, "held"
         logger.warning(
-            f"Auto top-up save for user {user_id} waited {wait_seconds}s "
-            "for another save to finish"
+            f"Auto top-up for user {user_id} waited {wait_seconds}s "
+            "for another to finish"
         )
         return None, "busy"
     except Exception:
-        logger.warning(
-            f"Could not lock auto top-up save for user {user_id}", exc_info=True
-        )
+        logger.warning(f"Could not lock auto top-up for user {user_id}", exc_info=True)
         return None, "unavailable"
 
 
@@ -94,13 +93,13 @@ async def _keep_renewed(lock: AsyncRedisLock, user_id: str) -> None:
                 await lock.reacquire()
         except LockNotOwnedError:
             logger.warning(
-                f"Lost the auto top-up save lock for user {user_id} while holding it"
+                f"Lost the auto top-up lock for user {user_id} while holding it"
             )
             return
         except Exception:
             # A blip: the lock outlives a few missed renewals.
             logger.warning(
-                f"Could not renew the auto top-up save lock for user {user_id}",
+                f"Could not renew the auto top-up lock for user {user_id}",
                 exc_info=True,
             )
 
@@ -112,6 +111,6 @@ async def _release(lock: AsyncRedisLock, user_id: str) -> None:
     except Exception:
         # The TTL frees it.
         logger.warning(
-            f"Could not release auto top-up save lock for user {user_id}",
+            f"Could not release auto top-up lock for user {user_id}",
             exc_info=True,
         )
