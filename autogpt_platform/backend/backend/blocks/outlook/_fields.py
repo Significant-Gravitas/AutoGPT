@@ -36,8 +36,8 @@ class WrittenMessageInput(BlockSchemaInput):
     attachments: list[MediaFileType] = SchemaField(
         default_factory=list,
         description=(
-            "Files to attach, up to 150 MB each. Most mailboxes send at most "
-            "35 MB in all."
+            "Files to attach. Most mailboxes send at most 35 MB in all; Outlook "
+            "takes no file over 150 MB, and AutoGPT's own file limit may be lower."
         ),
         advanced=True,
     )

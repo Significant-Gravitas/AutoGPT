@@ -194,7 +194,7 @@ async def discarded_on_failure(
     pile up half-written messages."""
     try:
         yield
-    except (OutlookError, OutlookUnavailableError, HTTPServerError) as error:
+    except Exception as error:
         await _discard(api, draft, error)
         raise
 

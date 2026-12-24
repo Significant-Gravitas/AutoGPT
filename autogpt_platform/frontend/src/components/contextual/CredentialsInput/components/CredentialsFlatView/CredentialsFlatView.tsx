@@ -7,6 +7,7 @@ import {
 } from "@/lib/autogpt-server-api/types";
 import { Alert02Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { integrationIconSrc } from "@/components/molecules/IntegrationLogo/helpers";
 import { useState } from "react";
 import { AyrshareConnectButton } from "../AyrshareConnectButton/AyrshareConnectButton";
 import { getCredentialDisplayName } from "../../helpers";
@@ -34,12 +35,12 @@ function ProviderConnectRow({
   actionButtonText: string;
   onAddCredential: () => void;
 }) {
-  const src = `/integrations/${provider}.png`;
+  const src = integrationIconSrc(provider);
   const [broken, setBroken] = useState(false);
 
   return (
     <div className="flex h-14 w-full items-center gap-2.5 rounded-xl bg-surface-hover px-3">
-      {broken ? (
+      {broken || !src ? (
         <div
           aria-hidden
           className="flex size-7 shrink-0 items-center justify-center rounded-md bg-surface text-caption leading-inherit font-semibold text-foreground-secondary uppercase"

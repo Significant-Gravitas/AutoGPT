@@ -10,7 +10,7 @@ from backend.blocks.outlook._api import GraphAPI, item_path
 from backend.blocks.outlook._auth import TEST_CREDENTIALS
 from backend.blocks.outlook._errors import OutlookError, OutlookUnavailableError
 from backend.copilot.tools.utils import credential_rejection_status
-from backend.util.request import HTTPServerError
+from backend.util.request import HTTPServerError, ResponseTooLargeError
 
 from .conftest import FakeGraph, refusal, reply
 
@@ -85,6 +85,12 @@ async def test_a_write_answered_with_nonsense_says_to_check_first(graph: FakeGra
     graph.on("PATCH", "/me/messages/m1", broken)
     with pytest.raises(HTTPServerError, match="Check Outlook"):
         await api().patch("me/messages/m1", {"isRead": True})
+
+
+async def test_a_write_with_too_long_an_answer_says_to_check_first(graph: FakeGraph):
+    graph.on("POST", "/me/messages", ResponseTooLargeError("too long"))
+    with pytest.raises(HTTPServerError, match="Check Outlook"):
+        await api().post("me/messages", {})
 
 
 async def test_a_revoked_connection_asks_for_a_new_sign_in(graph: FakeGraph):

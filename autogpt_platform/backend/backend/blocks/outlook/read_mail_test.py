@@ -1,5 +1,7 @@
 """Finding emails, reading conversations and keeping folders in order."""
 
+from unittest.mock import patch
+
 import pytest
 
 from backend.blocks.outlook.organize_mail import (
@@ -293,6 +295,27 @@ async def test_a_folder_name_used_twice_asks_which(graph: FakeGraph):
     with pytest.raises(BlockExecutionError, match="A/Jobs, B/Jobs"):
         await run_block(OutlookMoveEmailBlock(), message_id="m1", folder="Jobs")
     assert graph.sent("POST") == []
+
+
+async def test_a_long_path_is_looked_up_not_taken_for_an_id(graph: FakeGraph):
+    folders(graph)
+    path = "Clients/" + "/".join(["Smith"] * 12)
+    with pytest.raises(BlockExecutionError, match="no folder called"):
+        await run_block(OutlookMoveEmailBlock(), message_id="m1", folder=path)
+    assert graph.sent("POST") == []
+
+
+async def test_a_name_is_not_enough_when_some_folders_were_not_read(graph: FakeGraph):
+    folders(graph)
+    graph.on("POST", "/me/messages/m1/move", reply(message(parentFolderId="new"), 201))
+    with patch("backend.blocks.outlook._folders.MAX_FOLDERS", 3):
+        with pytest.raises(BlockExecutionError, match="full path, e.g. Clients/Smith"):
+            await run_block(OutlookMoveEmailBlock(), message_id="m1", folder="Smith")
+        assert graph.sent("POST") == []
+        await run_block(
+            OutlookMoveEmailBlock(), message_id="m1", folder="Clients/Smith"
+        )
+    assert graph.calls[-1].body == {"destinationId": "f4"}
 
 
 async def test_an_unknown_folder_moves_nothing(graph: FakeGraph):

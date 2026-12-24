@@ -189,6 +189,9 @@ class GraphAPI:
                     **content,
                 )
             except ResponseTooLargeError:
+                if unknown is not None:
+                    # The reply was too long, but the change was made.
+                    raise _unreadable(unknown) from None
                 raise OutlookError(
                     "Outlook sent more than can be read at once. Ask for fewer "
                     "results.",

@@ -141,6 +141,8 @@ class OutlookReadEventsBlock(Block):
             wanted,
             prefer=UTC_TIMES,
         )
+        # Graph orders all-day events by midnight in UTC, not where the user is.
+        events.sort(key=lambda event: in_utc(event.starts(zone)))
         return [to_event(event, zone) for event in events], next_page
 
     async def run(

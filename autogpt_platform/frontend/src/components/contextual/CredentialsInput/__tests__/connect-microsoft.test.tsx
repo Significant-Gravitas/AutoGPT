@@ -186,6 +186,28 @@ describe("Connecting Microsoft for a block", () => {
     expect(onConnected).not.toHaveBeenCalled();
   });
 
+  it("does not accept an account Microsoft no longer lets in", async () => {
+    serveMicrosoft(["oauth2", "device_code"], [account]);
+    server.use(
+      http.post("*/api/integrations/microsoft/check", () =>
+        HttpResponse.json(
+          {
+            detail: { reason: "reconnect_required", message: "Sign in again" },
+          },
+          { status: 400 },
+        ),
+      ),
+    );
+    renderDialog();
+
+    expect(
+      await screen.findByRole("button", { name: "Sign in again" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Done" }).hasAttribute("disabled"),
+    ).toBe(true);
+  });
+
   it("goes straight to signing in when adding another account", async () => {
     serveMicrosoft(["oauth2", "device_code"], [account]);
     renderDialog({

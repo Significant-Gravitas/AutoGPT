@@ -100,6 +100,8 @@ async def test_sending_returns_ids_that_microsofts_own_send_would_not(
     [
         ("<p>Hi</p>", "auto", "HTML"),
         ("Hi", "auto", "Text"),
+        ("Ask Sam <sam@example.com> if a < b", "auto", "Text"),
+        ("x" * 600 + "<br>Hi", "auto", "HTML"),
         ("Is 3 < 5 > 2?", "plain", "Text"),
         ("Hi", "html", "HTML"),
     ],
@@ -221,6 +223,15 @@ async def test_a_failed_attachment_sends_nothing_and_clears_the_draft(
     with pytest.raises(BlockExecutionError, match="Nothing was sent"):
         await run_block(OutlookSendEmailBlock(), **EMAIL, attachments=["quote.pdf"])
     assert "/me/messages/d1/send" not in graph.sent("POST")
+    assert graph.sent("DELETE") == ["/me/messages/d1"]
+
+
+async def test_a_file_that_cannot_be_read_clears_the_draft(graph: FakeGraph, files):
+    sending(graph)
+    (files / "quote.pdf").write_bytes(b"pdf")
+    with patch("pathlib.Path.read_bytes", side_effect=OSError("gone")):
+        with pytest.raises(Exception, match="gone"):
+            await run_block(OutlookSendEmailBlock(), **EMAIL, attachments=["quote.pdf"])
     assert graph.sent("DELETE") == ["/me/messages/d1"]
 
 

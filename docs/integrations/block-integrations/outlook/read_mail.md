@@ -17,7 +17,7 @@ Find and read Outlook emails by words, sender, folder, date or unread status. Re
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-The block asks Microsoft Graph for messages in the folder you name. With words in `search`, it uses Outlook's own search, which understands terms such as `from:`, `subject:` and `hasAttachments:true`. Microsoft can't combine a search with other filters, so the block checks unread status and exact dates itself on the results. That is why a page can hold fewer messages than you asked for and still come with a `next_page_token`.
+The block asks Microsoft Graph for messages in the folder you name. With words in `search`, it uses Outlook's own search, which understands terms such as `from:`, `subject:` and `hasAttachments:true`. Microsoft can't combine a search with other filters, so the block checks unread status and exact dates itself on the results. That is why a page can hold fewer messages than you asked for and still come with a `next_page_token`. Microsoft stops a search at 1,000 results, so narrow a broad one with a sender or dates.
 
 HTML messages are turned into readable text with their links kept. Attached files are listed by name and size without their content. Reading a message here does not mark it as read. IDs stay the same when a message moves to another folder.
 <!-- END MANUAL -->

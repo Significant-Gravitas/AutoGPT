@@ -157,7 +157,7 @@ export function MicrosoftConnectionPanel({
           onRetry={browserAvailable ? connection.signIn : connection.addAccount}
         />
       )}
-      {!connection.isUsable && (
+      {connection.isMissingScopes && (
         <Text variant="small" role="status">
           This account doesn&apos;t allow everything needed here yet. Allow the
           missing permissions above, or connect another account.
@@ -182,7 +182,10 @@ export function MicrosoftConnectionPanel({
         <Button
           variant="primary"
           size="small"
-          disabled={!connection.isUsable}
+          disabled={
+            connection.isMissingScopes ||
+            Boolean(requiredScopes && connection.checkFailure)
+          }
           onClick={() => onDone(credential)}
         >
           {doneLabel}

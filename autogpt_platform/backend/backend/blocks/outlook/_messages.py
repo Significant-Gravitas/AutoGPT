@@ -28,6 +28,14 @@ _MAX_BODY_EXPANSION = 10
 # filter without dates of its own starts with a date every message passes.
 _ANY_DATE = "receivedDateTime ge 1900-01-01T00:00:00Z"
 _BODY_TAG = re.compile(r"<body[^>]*>", re.IGNORECASE)
+# The tags people write messages with. Any other text in angle brackets, such as
+# <sam@example.com>, is meant to be read.
+_HTML_TAG = re.compile(
+    r"</?(?:!doctype|html|head|body|style|div|p|br|hr|span|font|center|a|b|i|u|s|em"
+    r"|strong|small|sub|sup|h[1-6]|ul|ol|li|table|thead|tbody|tr|td|th|img"
+    r"|blockquote|pre|code)(?:\s[^<>]*)?/?>",
+    re.IGNORECASE,
+)
 
 
 class GraphAddress(GraphModel):
@@ -244,8 +252,7 @@ def readable_text(body: GraphBody) -> str:
 def written_body(text: str, content_type: str) -> GraphBody:
     """What a user wrote, as plain text or HTML; "auto" looks for tags."""
     if content_type == "auto":
-        start = text[:500]
-        content_type = "html" if "<" in start and ">" in start else "plain"
+        content_type = "html" if _HTML_TAG.search(text) else "plain"
     return GraphBody(
         content_type="html" if content_type == "html" else "text", content=text
     )
@@ -276,4 +283,4 @@ def _utc(moment: datetime) -> datetime:
 
 
 def _odata_time(moment: datetime) -> str:
-    return f"{_utc(moment):%Y-%m-%dT%H:%M:%SZ}"
+    return _utc(moment).replace(tzinfo=None).isoformat() + "Z"

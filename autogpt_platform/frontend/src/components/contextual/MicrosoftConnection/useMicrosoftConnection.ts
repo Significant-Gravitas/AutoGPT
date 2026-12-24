@@ -104,7 +104,7 @@ export function useMicrosoftConnection({
   return {
     credentials,
     credential,
-    isUsable: Boolean(credential && allowsAll(credential, requiredScopes)),
+    isMissingScopes: !credential || !allowsAll(credential, requiredScopes),
     check,
     checking: access.isFetching,
     checkFailure,

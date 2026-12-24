@@ -17,7 +17,7 @@ Forward an Outlook email to other people, with its files and a note of your own.
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-The block has Outlook start the forward, which brings the original message and its files, then adds your note, any extra files and copies, and sends it. Turn off `include_original_files` to pass on the text alone.
+The block has Outlook start the forward, which brings the original message and its files, then adds your note, any extra files and copies, and sends it. Turn off `include_original_files` to leave out the attached files; pictures shown inside the message stay.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -27,7 +27,7 @@ The block has Outlook start the forward, which brings the original message and i
 | cc | Email addresses to copy | List[str] | No |
 | bcc | Email addresses to copy without others seeing | List[str] | No |
 | content_type | 'auto' sends HTML when the text has tags, or force 'plain' or 'html' | "auto" \| "plain" \| "html" | No |
-| attachments | Files to attach, up to 150 MB each. Most mailboxes send at most 35 MB in all. | List[str (file)] | No |
+| attachments | Files to attach. Most mailboxes send at most 35 MB in all; Outlook takes no file over 150 MB, and AutoGPT's own file limit may be lower. | List[str (file)] | No |
 | message_id | ID of the message to forward, from Find Outlook Emails | str | Yes |
 | to | Email addresses to forward it to | List[str] | Yes |
 | body | A note to put above the forwarded message, as plain text or HTML | str | No |

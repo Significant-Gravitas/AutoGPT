@@ -230,10 +230,13 @@ def _event_changes(
             )
         old_start, old_end = event.starts(zone), event.ends(zone)
         start = in_zone(data.start_time, zone) if data.start_time else old_start
-        length = in_utc(old_end) - in_utc(old_start)
-        minutes = data.duration_minutes or int(length.total_seconds() // 60)
+        end = (
+            after_minutes(start, data.duration_minutes)
+            if data.duration_minutes
+            else in_utc(start) + (in_utc(old_end) - in_utc(old_start))
+        )
         changes["start"] = graph_time(start, zone)
-        changes["end"] = graph_time(after_minutes(start, minutes), zone)
+        changes["end"] = graph_time(end, zone)
     if data.add_guest_emails:
         changes["attendees"] = guests(event.attendees, data.add_guest_emails)
     return changes

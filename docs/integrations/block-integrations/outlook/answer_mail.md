@@ -27,7 +27,7 @@ The block has Outlook start the reply in the same conversation, puts your text a
 | cc | Email addresses to copy | List[str] | No |
 | bcc | Email addresses to copy without others seeing | List[str] | No |
 | content_type | 'auto' sends HTML when the text has tags, or force 'plain' or 'html' | "auto" \| "plain" \| "html" | No |
-| attachments | Files to attach, up to 150 MB each. Most mailboxes send at most 35 MB in all. | List[str (file)] | No |
+| attachments | Files to attach. Most mailboxes send at most 35 MB in all; Outlook takes no file over 150 MB, and AutoGPT's own file limit may be lower. | List[str (file)] | No |
 | message_id | ID of the message to reply to, from Find Outlook Emails | str | Yes |
 | body | What to say, as plain text or HTML. The original is quoted below it. | str | Yes |
 | reply_all | Reply to everyone on the message, not only its sender | bool | No |
@@ -72,7 +72,7 @@ As with sending, `accepted` means Microsoft took the message and will deliver it
 | cc | Email addresses to copy | List[str] | No |
 | bcc | Email addresses to copy without others seeing | List[str] | No |
 | content_type | 'auto' sends HTML when the text has tags, or force 'plain' or 'html' | "auto" \| "plain" \| "html" | No |
-| attachments | Files to attach, up to 150 MB each. Most mailboxes send at most 35 MB in all. | List[str (file)] | No |
+| attachments | Files to attach. Most mailboxes send at most 35 MB in all; Outlook takes no file over 150 MB, and AutoGPT's own file limit may be lower. | List[str (file)] | No |
 | message_id | ID of the message to reply to, from Find Outlook Emails | str | Yes |
 | body | What to say, as plain text or HTML. The original is quoted below it. | str | Yes |
 | reply_all | Reply to everyone on the message, not only its sender | bool | No |

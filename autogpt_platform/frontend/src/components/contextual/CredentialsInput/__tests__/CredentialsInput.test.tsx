@@ -560,6 +560,75 @@ describe("CredentialsInput – device auth", () => {
     expect(mockPreOpenOAuthPopup).not.toHaveBeenCalled();
   });
 
+  it("switches a builder node to the Microsoft account just chosen", async () => {
+    const chosen = {
+      id: "second",
+      provider: "microsoft",
+      type: "oauth2",
+      title: "Second account",
+      scopes: ["userinfo:read"],
+    };
+    server.use(
+      http.get("*/api/integrations/providers", () =>
+        HttpResponse.json([
+          {
+            name: "microsoft",
+            supported_auth_types: ["oauth2", "device_code"],
+          },
+        ]),
+      ),
+      http.get("*/api/integrations/:provider/credentials", () =>
+        HttpResponse.json([chosen]),
+      ),
+      http.post("*/api/integrations/microsoft/check", () =>
+        HttpResponse.json({
+          verified: true,
+          account_type: "personal",
+          message: "Connected.",
+          admin_consent_url: null,
+          capabilities: [],
+        }),
+      ),
+    );
+    const schema = {
+      ...deviceSchema,
+      credentials_provider: ["microsoft"],
+    } as unknown as BlockIOCredentialsSubSchema;
+    const first = { ...chosen, id: "first", title: "First account" };
+    mockUseCredentials.mockReturnValue(
+      makeCredentialsReturn({
+        provider: "microsoft",
+        providerName: "Microsoft",
+        schema,
+        savedCredentials: [first],
+        allProviderCredentials: [first],
+        supportsOAuth2: false,
+        supportsDeviceCode: true,
+      } as any),
+    );
+    const onSelect = vi.fn();
+    render(
+      <CredentialsInput
+        schema={schema}
+        selectedCredentials={first as unknown as CredentialsMetaInput}
+        onSelectCredentials={onSelect}
+        variant="node"
+      />,
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Connect another account" }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Done" }));
+
+    expect(onSelect).toHaveBeenCalledWith({
+      id: "second",
+      provider: "microsoft",
+      type: "oauth2",
+      title: "Second account",
+    });
+  });
+
   it("opens Microsoft's own sign-in view from a builder node", async () => {
     server.use(
       http.get("*/api/integrations/providers", () =>
@@ -596,6 +665,9 @@ describe("CredentialsInput – device auth", () => {
       />,
     );
 
+    expect(
+      document.querySelector('img[src="/integrations/microsoft.webp"]'),
+    ).not.toBeNull();
     fireEvent.click(screen.getByText("Add account"));
 
     expect(

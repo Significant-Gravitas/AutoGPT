@@ -29,8 +29,9 @@ _WELL_KNOWN = {
     "archive": "archive",
     "outbox": "outbox",
 }
-# Folder IDs run to a hundred characters or more, longer than people's names.
-_FOLDER_ID = re.compile(r"[A-Za-z0-9_=+/-]{60,}")
+# Folder IDs run to a hundred characters or more, longer than people's names,
+# and unlike a path have no slash.
+_FOLDER_ID = re.compile(r"[A-Za-z0-9_=-]{60,}")
 
 
 class OutlookFolder(BaseModel):
@@ -91,6 +92,13 @@ async def folder_id(api: GraphAPI, folder: str) -> str:
     folders, complete = await list_folders(api, include_subfolders=True)
     by_path = [f for f in folders if f.path.lower() == wanted.lower()]
     matches = by_path or [f for f in folders if f.name.lower() == wanted.lower()]
+    if matches and not by_path and not complete:
+        # Another folder with this name may be among those not read.
+        raise OutlookError(
+            f"Outlook has more than {MAX_FOLDERS} folders, so there may be others "
+            f'called "{wanted}". Give the full path, e.g. {matches[0].path}.',
+            409,
+        )
     if len(matches) == 1:
         return matches[0].id
     if matches:

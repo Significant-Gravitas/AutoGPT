@@ -181,6 +181,18 @@ export function CredentialsInput({
               siblingInputs={siblingInputs}
               open={isConnectDialogOpen}
               onClose={() => setConnectDialogOpen(false)}
+              onConnected={
+                variant === "node"
+                  ? (credential) =>
+                      credential &&
+                      handleCredentialChange({
+                        id: credential.id,
+                        provider: credential.provider,
+                        type: credential.type,
+                        title: credential.title ?? undefined,
+                      })
+                  : undefined
+              }
             />
           )}
           {hasMultipleCredentialTypes && (

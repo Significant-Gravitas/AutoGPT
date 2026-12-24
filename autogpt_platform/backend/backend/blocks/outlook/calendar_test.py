@@ -116,6 +116,22 @@ async def test_an_event_in_the_repeated_hour_is_found(graph: FakeGraph):
     assert (found.id, found.start_time) == ("later", "2026-11-01T01:15:00-05:00")
 
 
+async def test_an_all_day_event_comes_after_the_evening_before_it(graph: FakeGraph):
+    # Graph has the all-day event at 00:00 UTC, before 22:00 in New York.
+    graph.on(
+        "GET",
+        VIEW,
+        listing(
+            event("all-day", "2026-10-05T00:00", "2026-10-06T00:00", isAllDay=True),
+            event("evening", "2026-10-05T02:00", "2026-10-05T03:00"),
+        ),
+    )
+    outputs = await run_block(
+        OutlookReadEventsBlock(), start_time="2026-10-04T00:00:00", time_range_days=2
+    )
+    assert [found.id for found in outputs["events"]] == ["evening", "all-day"]
+
+
 async def test_an_all_day_event_stays_on_its_own_date(graph: FakeGraph):
     # New York's 25th runs until 05:00 UTC on the 26th, so Graph also returns
     # the 26th's all-day event for it.
@@ -330,6 +346,17 @@ async def test_moving_an_event_keeps_its_length(graph: FakeGraph):
         "start": {"dateTime": "2026-10-06T09:00:00", "timeZone": "America/New_York"},
         "end": {"dateTime": "2026-10-06T10:30:00", "timeZone": "America/New_York"},
     }
+
+
+async def test_moving_an_event_keeps_its_seconds(graph: FakeGraph):
+    ends = {"dateTime": "2026-10-05T14:01:30.0000000", "timeZone": "UTC"}
+    graph.on("GET", "/me/events/e1", reply({**event(), "end": ends}))
+    own_event(graph)
+    await run_block(
+        OutlookUpdateEventBlock(), event_id="e1", start_time="2026-10-06T09:00:00"
+    )
+    changes = graph.only("PATCH", "/me/events/e1").body
+    assert changes["end"]["dateTime"] == "2026-10-06T09:01:30"
 
 
 async def test_changing_the_length_keeps_the_start(graph: FakeGraph):
