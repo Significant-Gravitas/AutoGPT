@@ -258,6 +258,76 @@ class CheckLockfileUnchangedTests(unittest.TestCase):
         self.assertIsNotNone(compare_lockfiles(lock("1.0.0(c@1.0.0)"), lock("1.0.0")))
         self.assertIsNotNone(compare_lockfiles(lock("1.0.0"), lock("1.0.0(c@1.0.0)")))
 
+    def test_rejects_cycle_reaching_different_ancestor_variant(self) -> None:
+        # CodeRabbit's terminal-variant counterexample:
+        # a@1(y@1) vs a@1(y@1(z@1)) where z@1 reaches a@1(q@1), NOT a@1(y@1).
+        def lock(a_y_peer: str) -> str:
+            return (
+                "lockfileVersion: '9.0'\n"
+                "\n"
+                "snapshots:\n"
+                "\n"
+                f"  a@1.0.0({a_y_peer}): {{}}\n"
+                "\n"
+                "  a@1.0.0(q@1.0.0): {}\n"
+                "\n"
+                "  y@1.0.0(z@1.0.0):\n"
+                "    dependencies:\n"
+                "      z: 1.0.0\n"
+                "\n"
+                "  z@1.0.0:\n"
+                "    dependencies:\n"
+                "      a: 1.0.0(q@1.0.0)\n"
+            )
+
+        self.assertIsNotNone(
+            compare_lockfiles(lock("y@1.0.0"), lock("y@1.0.0(z@1.0.0)"))
+        )
+        self.assertIsNotNone(
+            compare_lockfiles(lock("y@1.0.0(z@1.0.0)"), lock("y@1.0.0"))
+        )
+
+    def test_rejects_bare_ref_omitting_non_ancestor_peer(self) -> None:
+        # CodeRabbit's w@1/x@1 counterexample:
+        # w@1(x@1) vs w@1(x@1(y@1)) where y is NOT an ancestor of x, even
+        # though x@1(y@1) reaches w@1(x@1) through y@1.
+        def lock(x_ref: str) -> str:
+            return (
+                "lockfileVersion: '9.0'\n"
+                "\n"
+                "snapshots:\n"
+                "\n"
+                "  root@1.0.0:\n"
+                "    dependencies:\n"
+                f"      w: {x_ref}\n"
+                "\n"
+                "  w@1.0.0(x@1.0.0):\n"
+                "    dependencies:\n"
+                "      leaf: 1.0.0\n"
+                "\n"
+                "  w@1.0.0(x@1.0.0(y@1.0.0)):\n"
+                "    dependencies:\n"
+                "      leaf: 2.0.0\n"
+                "\n"
+                "  x@1.0.0(y@1.0.0):\n"
+                "    dependencies:\n"
+                "      y: 1.0.0\n"
+                "\n"
+                "  y@1.0.0:\n"
+                "    dependencies:\n"
+                "      w: 1.0.0(x@1.0.0)\n"
+                "\n"
+                "  leaf@1.0.0: {}\n"
+                "  leaf@2.0.0: {}\n"
+            )
+
+        self.assertIsNotNone(
+            compare_lockfiles(lock("1.0.0(x@1.0.0)"), lock("1.0.0(x@1.0.0(y@1.0.0))"))
+        )
+        self.assertIsNotNone(
+            compare_lockfiles(lock("1.0.0(x@1.0.0(y@1.0.0))"), lock("1.0.0(x@1.0.0)"))
+        )
+
     def test_parse_dep_node_handles_scoped_and_nested(self) -> None:
         node = parse_dep_node("'@scope/pkg@1.2.3(a@1.0.0(b@2.0.0))(c@3.0.0)'")
         self.assertEqual(node.base, "@scope/pkg@1.2.3")

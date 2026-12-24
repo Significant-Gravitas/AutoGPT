@@ -228,18 +228,18 @@ def _build_dependency_graph(
     return graph
 
 
-def _reaches_ancestor(
+def _reaches_ancestor_variant(
     start_variant: DepNode,
-    ancestors: frozenset[str],
+    ancestor_variant_keys: frozenset[str],
     graph: dict[str, set[tuple[str, str]]],
 ) -> bool:
-    if not ancestors:
+    if not ancestor_variant_keys:
         return False
     seen: set[str] = set()
     stack = list(graph.get(_canonical_variant_key(start_variant), ()))
     while stack:
-        variant_key, base = stack.pop()
-        if base in ancestors:
+        variant_key, _base = stack.pop()
+        if variant_key in ancestor_variant_keys:
             return True
         if variant_key in seen:
             continue
@@ -252,28 +252,39 @@ def _expanded_matches_canonical_minus_cycle(
     expanded: DepNode,
     snapshot_variants: dict[str, list[DepNode]],
     graph: dict[str, set[tuple[str, str]]],
-    ancestors: frozenset[str],
+    ancestor_bases: frozenset[str],
+    ancestor_variant_keys: frozenset[str],
+    allowed_rewrites: dict[tuple[str, str], bool],
 ) -> bool:
-    if not ancestors:
+    if not ancestor_bases:
         return False
-    next_ancestors = ancestors | {expanded.base}
+    next_bases = ancestor_bases | {expanded.base}
+    next_variant_keys = ancestor_variant_keys | {_canonical_variant_key(expanded)}
     for canon in snapshot_variants.get(expanded.base, ()):
         if not canon.peers:
             continue
-        if not _reaches_ancestor(canon, ancestors, graph):
+        if not _reaches_ancestor_variant(canon, ancestor_variant_keys, graph):
             continue
-        omitted = [peer for peer in canon.peers if peer.base in ancestors]
-        kept = [peer for peer in canon.peers if peer.base not in ancestors]
-        if omitted and _peer_lists_equivalent(
-            kept, list(expanded.peers), snapshot_variants, graph, next_ancestors
-        ):
-            return True
+        omitted = [
+            peer
+            for peer in canon.peers
+            if peer.base in ancestor_bases
+            and (
+                not peer.peers or _canonical_variant_key(peer) in ancestor_variant_keys
+            )
+        ]
+        if not omitted:
+            continue
+        omitted_ids = {id(peer) for peer in omitted}
+        kept = [peer for peer in canon.peers if id(peer) not in omitted_ids]
         if _peer_lists_equivalent(
-            list(canon.peers),
+            kept,
             list(expanded.peers),
             snapshot_variants,
             graph,
-            next_ancestors,
+            next_bases,
+            next_variant_keys,
+            allowed_rewrites,
         ):
             return True
     return False
@@ -284,7 +295,9 @@ def _peer_lists_equivalent(
     peers_b: list[DepNode],
     snapshot_variants: dict[str, list[DepNode]],
     graph: dict[str, set[tuple[str, str]]],
-    ancestors: frozenset[str],
+    ancestor_bases: frozenset[str],
+    ancestor_variant_keys: frozenset[str],
+    allowed_rewrites: dict[tuple[str, str], bool],
 ) -> bool:
     if len(peers_a) != len(peers_b):
         return False
@@ -293,9 +306,33 @@ def _peer_lists_equivalent(
     if any(a.base != b.base for a, b in zip(sorted_a, sorted_b)):
         return False
     return all(
-        nodes_equivalent(a, b, snapshot_variants, graph, ancestors)
+        nodes_equivalent(
+            a,
+            b,
+            snapshot_variants,
+            graph,
+            ancestor_bases,
+            ancestor_variant_keys,
+            allowed_rewrites,
+        )
         for a, b in zip(sorted_a, sorted_b)
     )
+
+
+def _matches_verified_rewrite(
+    bare: DepNode,
+    expanded: DepNode,
+    allowed_rewrites: dict[tuple[str, str], bool],
+    bare_is_before: bool,
+) -> bool:
+    if not allowed_rewrites:
+        return False
+    expanded_key = _canonical_variant_key(expanded)
+    for (before_key, after_key), _ in allowed_rewrites.items():
+        target_key = after_key if bare_is_before else before_key
+        if target_key == expanded_key and target_key.startswith(f"{bare.base}("):
+            return True
+    return False
 
 
 def nodes_equivalent(
@@ -303,47 +340,57 @@ def nodes_equivalent(
     b: DepNode,
     snapshot_variants: dict[str, list[DepNode]],
     graph: dict[str, set[tuple[str, str]]],
-    ancestors: frozenset[str] = frozenset(),
+    ancestor_bases: frozenset[str] = frozenset(),
+    ancestor_variant_keys: frozenset[str] = frozenset(),
+    allowed_rewrites: dict[tuple[str, str], bool] | None = None,
 ) -> bool:
+    rewrites = allowed_rewrites or {}
     if a.base != b.base:
         return False
     if a == b:
         return True
     if not a.peers and b.peers:
+        if ancestor_bases and _matches_verified_rewrite(a, b, rewrites, True):
+            return True
         return _expanded_matches_canonical_minus_cycle(
-            b, snapshot_variants, graph, ancestors
+            b, snapshot_variants, graph, ancestor_bases, ancestor_variant_keys, rewrites
         )
     if a.peers and not b.peers:
+        if ancestor_bases and _matches_verified_rewrite(b, a, rewrites, False):
+            return True
         return _expanded_matches_canonical_minus_cycle(
-            a, snapshot_variants, graph, ancestors
+            a, snapshot_variants, graph, ancestor_bases, ancestor_variant_keys, rewrites
         )
     if len(a.peers) != len(b.peers):
         return False
     return _peer_lists_equivalent(
-        list(a.peers), list(b.peers), snapshot_variants, graph, ancestors | {a.base}
+        list(a.peers),
+        list(b.peers),
+        snapshot_variants,
+        graph,
+        ancestor_bases | {a.base},
+        ancestor_variant_keys | {_canonical_variant_key(a)},
+        rewrites,
     )
 
 
-def _entries_equivalent(
+def _entry_dep_rewrites(
     before: SnapshotEntry,
     after: SnapshotEntry,
     snapshot_variants: dict[str, list[DepNode]],
     graph: dict[str, set[tuple[str, str]]],
-) -> bool:
-    if not nodes_equivalent(before.node, after.node, snapshot_variants, graph):
-        return False
-    if before.header_value != after.header_value:
-        return False
-    if before.transitive_peers != after.transitive_peers:
-        return False
-    if before.other_lines != after.other_lines:
-        return False
+    known_rewrites: dict[tuple[str, str], bool],
+) -> dict[tuple[str, str], bool] | None:
+    """Validate all deps in `before` vs `after`; return newly referenced
+    rewrite pairs (or None if any dependency differs incompatibly).
+    """
     if set(before.deps.keys()) != set(after.deps.keys()):
-        return False
+        return None
+    local_rewrites: dict[tuple[str, str], bool] = {}
     for section, before_map in before.deps.items():
         after_map = after.deps[section]
         if set(before_map.keys()) != set(after_map.keys()):
-            return False
+            return None
         for alias, before_val in before_map.items():
             after_val = after_map[alias]
             if before_val == after_val:
@@ -352,10 +399,48 @@ def _entries_equivalent(
                 node_a = parse_dep_ref(alias, before_val)
                 node_b = parse_dep_ref(alias, after_val)
             except ValueError:
-                return False
-            if not nodes_equivalent(node_a, node_b, snapshot_variants, graph):
-                return False
-    return True
+                return None
+            pair = (_canonical_variant_key(node_a), _canonical_variant_key(node_b))
+            if pair in known_rewrites:
+                local_rewrites[pair] = True
+                continue
+            if not nodes_equivalent(
+                node_a,
+                node_b,
+                snapshot_variants,
+                graph,
+                allowed_rewrites=known_rewrites,
+            ):
+                return None
+            local_rewrites[pair] = True
+    return local_rewrites
+
+
+def _entries_equivalent(
+    before: SnapshotEntry,
+    after: SnapshotEntry,
+    snapshot_variants: dict[str, list[DepNode]],
+    graph: dict[str, set[tuple[str, str]]],
+    known_rewrites: dict[tuple[str, str], bool] | None = None,
+) -> bool:
+    if before.header_value != after.header_value:
+        return False
+    if before.transitive_peers != after.transitive_peers:
+        return False
+    if before.other_lines != after.other_lines:
+        return False
+    rewrites = known_rewrites or {}
+    local_rewrites = _entry_dep_rewrites(
+        before, after, snapshot_variants, graph, rewrites
+    )
+    if local_rewrites is None:
+        return False
+    # For a snapshot key itself, allow a propagated bare->expanded rewrite only
+    # when that exact verified rewrite pair appears in this entry's own deps.
+    propagated = {k: v for k, v in local_rewrites.items() if k in rewrites}
+    return nodes_equivalent(
+        before.node, after.node, snapshot_variants, graph, allowed_rewrites=propagated
+    )
 
 
 def compare_lockfiles(before_text: str, after_text: str) -> str | None:
@@ -385,39 +470,84 @@ def compare_lockfiles(before_text: str, after_text: str) -> str | None:
     graph = _build_dependency_graph(before_entries)
 
     after_by_raw = {entry.raw_key: entry for entry in after_entries}
-    unmatched_before: list[SnapshotEntry] = []
+    pending_before: list[SnapshotEntry] = []
     matched_after_keys: set[str] = set()
+    verified_rewrites: dict[tuple[str, str], bool] = {}
 
     for b_entry in before_entries:
         a_entry = after_by_raw.get(b_entry.raw_key)
         if a_entry is not None:
-            if not _entries_equivalent(b_entry, a_entry, snapshot_variants, graph):
-                return f"snapshot {b_entry.raw_key!r} changed"
-            matched_after_keys.add(a_entry.raw_key)
+            if b_entry == a_entry:
+                matched_after_keys.add(a_entry.raw_key)
+            else:
+                pending_before.append(b_entry)
         else:
-            unmatched_before.append(b_entry)
+            pending_before.append(b_entry)
 
-    unmatched_after = [e for e in after_entries if e.raw_key not in matched_after_keys]
-    if len(unmatched_before) != len(unmatched_after):
-        return "snapshot keys could not be paired 1-to-1"
+    # First pass pairs snapshot keys with exact matches whose bodies changed,
+    # then unmatched keys, repeating while verified cyclic rewrites propagate.
+    same_key_pending = [e for e in pending_before if e.raw_key in after_by_raw]
+    diff_key_pending = [e for e in pending_before if e.raw_key not in after_by_raw]
 
-    unmatched_after_by_base: dict[str, list[SnapshotEntry]] = {}
-    for a_entry in unmatched_after:
-        unmatched_after_by_base.setdefault(a_entry.node.base, []).append(a_entry)
+    remaining_after_by_base: dict[str, list[SnapshotEntry]] = {}
+    for a_entry in after_entries:
+        if a_entry.raw_key not in matched_after_keys and a_entry.raw_key not in {
+            e.raw_key for e in same_key_pending
+        }:
+            remaining_after_by_base.setdefault(a_entry.node.base, []).append(a_entry)
 
-    for b_entry in unmatched_before:
-        candidates = unmatched_after_by_base.get(b_entry.node.base, [])
-        match_index = next(
-            (
-                idx
-                for idx, a_entry in enumerate(candidates)
-                if _entries_equivalent(b_entry, a_entry, snapshot_variants, graph)
-            ),
-            None,
+    progressed = True
+    while progressed and (same_key_pending or diff_key_pending):
+        progressed = False
+
+        next_same: list[SnapshotEntry] = []
+        for b_entry in same_key_pending:
+            a_entry = after_by_raw[b_entry.raw_key]
+            if _entries_equivalent(
+                b_entry, a_entry, snapshot_variants, graph, verified_rewrites
+            ):
+                matched_after_keys.add(a_entry.raw_key)
+                progressed = True
+            else:
+                next_same.append(b_entry)
+        same_key_pending = next_same
+
+        next_diff: list[SnapshotEntry] = []
+        for b_entry in diff_key_pending:
+            candidates = remaining_after_by_base.get(b_entry.node.base, [])
+            match_index = next(
+                (
+                    idx
+                    for idx, a_entry in enumerate(candidates)
+                    if _entries_equivalent(
+                        b_entry, a_entry, snapshot_variants, graph, verified_rewrites
+                    )
+                ),
+                None,
+            )
+            if match_index is not None:
+                a_entry = candidates.pop(match_index)
+                matched_after_keys.add(a_entry.raw_key)
+                verified_rewrites[
+                    (
+                        _canonical_variant_key(b_entry.node),
+                        _canonical_variant_key(a_entry.node),
+                    )
+                ] = True
+                progressed = True
+            else:
+                next_diff.append(b_entry)
+        diff_key_pending = next_diff
+
+    if same_key_pending:
+        return f"snapshot {same_key_pending[0].raw_key!r} changed"
+    if diff_key_pending:
+        return (
+            f"snapshot {diff_key_pending[0].raw_key!r} has no "
+            "cyclic-peer-equivalent entry after re-resolution"
         )
-        if match_index is None:
-            return f"snapshot {b_entry.raw_key!r} has no cyclic-peer-equivalent entry after re-resolution"
-        candidates.pop(match_index)
+    if len(matched_after_keys) != len(after_entries):
+        return "snapshot keys could not be paired 1-to-1"
 
     return None
 
