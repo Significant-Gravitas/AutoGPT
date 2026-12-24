@@ -769,6 +769,17 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
 
         return plan if plan.steps else None
 
+    def record_execution_result(
+        self, variable_name: str, result: str, error: Optional[str] = None
+    ) -> None:
+        """Stay on the current step if its action failed."""
+        if error:
+            self._pending_step_advance = False
+
+    def record_denied_step(self, feedback: str) -> None:
+        """Stay on the current step, because its action was not carried out."""
+        self._pending_step_advance = False
+
     def record_step_success(self, result_summary: str) -> None:
         """Record successful step execution."""
         if self.current_plan:

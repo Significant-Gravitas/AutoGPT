@@ -643,7 +643,9 @@ class TreeOfThoughtsPromptStrategy(BaseMultiStepPromptStrategy):
         )
 
         # Handle different phases
-        if self.current_phase == ToTPhase.GENERATING:
+        if not response.content:
+            self.logger.debug("ToT: The reply has no thoughts to add to the tree")
+        elif self.current_phase == ToTPhase.GENERATING:
             self._process_generation(response.content)
             self.current_phase = ToTPhase.EVALUATING
         elif self.current_phase == ToTPhase.EVALUATING:

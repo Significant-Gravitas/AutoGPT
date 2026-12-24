@@ -429,7 +429,7 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
                 "Do not execute these commands again with the same arguments."
             )
 
-        # Notify ReWOO strategy of execution result for variable tracking
+        # Notify strategies that follow a plan of the execution result
         # This allows ReWOO to record results and substitute variables in later steps
         record_result = getattr(self.prompt_strategy, "record_execution_result", None)
         plan = getattr(self.prompt_strategy, "current_plan", None)
@@ -466,7 +466,7 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
     ) -> ActionResult:
         result = ActionInterruptedByHuman(feedback=user_feedback)
 
-        # Keep ReWOO from proposing the same step of its plan again
+        # Strategies that follow a plan need to know that this step did not happen
         record_denied_step = getattr(self.prompt_strategy, "record_denied_step", None)
         if record_denied_step is not None:
             record_denied_step(user_feedback)
