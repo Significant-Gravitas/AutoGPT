@@ -92,6 +92,9 @@ def answer_in(
     """What the task came to by *thread*: all it wrote, as long as its last words are
     there. The one rule for every way to ask."""
     asked = delegated_turn(thread, delegator_id, task_id)
+    if asked is not None and not asked.messages and not _starts_midway(thread):
+        # All of the thread is loaded, so the task's own message wasn't saved.
+        return _refused(_unread(actor))
     if asked is not None and (refusal := no_answer(asked, actor)):
         return _refused(refusal)
     rows = _rows_of_the_task(thread, delegator_id, task_id)
@@ -209,6 +212,11 @@ def _unread(actor: str) -> str:
         "result once more with tool:get_sub_session_result. If it still can't be "
         "read, give the user the link to the thread, where they can see it."
     )
+
+
+def _starts_midway(thread: ChatSession) -> bool:
+    """Whether *thread* is so long that its first rows aren't loaded."""
+    return bool(thread.messages and thread.messages[0].sequence)
 
 
 def _rows_of_the_task(

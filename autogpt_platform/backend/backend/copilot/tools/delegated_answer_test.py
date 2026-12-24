@@ -137,6 +137,31 @@ async def test_an_answer_that_was_not_saved_is_not_made_up(monkeypatch, rows):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "first, told",
+    [
+        pytest.param(0, "couldn't be read", id="its message was not saved"),
+        pytest.param(400, "may still be running", id="its message is not loaded"),
+    ],
+)
+async def test_a_named_task_that_is_not_there(monkeypatch, first, told):
+    """Only a thread that is loaded from its middle can hold it further back."""
+    rows = [
+        row.model_copy(update={"sequence": first + index})
+        for index, row in enumerate([_THEIRS, _said("Private")])
+    ]
+    thread = ChatSession.new("user-1", dry_run=False)
+    thread.messages = rows
+    read = AsyncMock(return_value=thread)
+    monkeypatch.setattr(delegated_answer, "get_saved_chat_session", read)
+
+    got = await delegated_answer.saved_answer("thread", "delegator", "Bea", "t-1")
+
+    assert got.outcome == "refused" and told in got.result.refusal
+    assert "Private" not in repr(got.result)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("text", ["", "The report"])
 @pytest.mark.parametrize(
     "last, told",
