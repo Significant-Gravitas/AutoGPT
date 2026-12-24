@@ -234,6 +234,7 @@ async def list_library_agents(
     exact_scope: bool = False,
     library_agent_ids: list[str] | None = None,
     graph_ids: list[str] | None = None,
+    exact_place: bool = False,
 ) -> library_model.LibraryAgentResponse:
     """
     Retrieves a paginated list of LibraryAgent records for a given user.
@@ -267,6 +268,9 @@ async def list_library_agents(
         exact_scope: With ``organization_id``, only the user's own entries
             tagged with exactly ``organization_id`` and ``team_id_restriction``
             (``None`` being the organization's home), as Favorites lists them.
+        exact_place: With ``organization_id``, only entries in exactly
+            ``team_id_restriction`` (``None`` being the organization's home),
+            whoever owns them.
 
     Returns:
         A LibraryAgentResponse containing the list of agents and pagination details.
@@ -309,6 +313,10 @@ async def list_library_agents(
                 team_id_restriction=team_id_restriction,
             )
         ]
+        if exact_place:
+            where_clause["AND"].append(
+                {"organizationId": organization_id, "teamId": team_id_restriction}
+            )
     # An id allow-list (e.g. an expert's installed workflows) narrows what the
     # user can see in the query, so page_size limits the allowed set.
     if library_agent_ids is not None or graph_ids is not None:

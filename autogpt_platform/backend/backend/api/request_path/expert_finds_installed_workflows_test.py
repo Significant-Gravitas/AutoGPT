@@ -17,7 +17,7 @@ _MORE_THAN_A_PAGE = 51
 
 
 async def _add_to_library(
-    me: Account, org_id: str, team_id: str, names: list[str]
+    me: Account, org_id: str, team_id: str | None, names: list[str]
 ) -> list[str]:
     """My own workflows there, one library entry each, the last one newest."""
     ids = []
@@ -47,7 +47,7 @@ async def _add_to_library(
 
 
 async def _expert_with(
-    me: Account, org_id: str, team_id: str, library_agent_id: str
+    me: Account, org_id: str, team_id: str | None, library_agent_id: str
 ) -> str:
     expert = await prisma.expert.create(
         data={
@@ -63,6 +63,24 @@ async def _expert_with(
         me.user_id, expert.id, library_agent_id=library_agent_id
     )
     return expert.id
+
+
+async def _search(
+    me: Account, expert_id: str, place: tuple[str, str | None], query: str
+) -> AgentsFoundResponse:
+    found = await FindLibraryAgentTool()._execute(
+        me.user_id,
+        ChatSession.new(
+            me.user_id,
+            dry_run=False,
+            expert_id=expert_id,
+            organization_id=place[0],
+            team_id=place[1],
+        ),
+        query=query,
+    )
+    assert isinstance(found, AgentsFoundResponse), found
+    return found
 
 
 @pytest.mark.parametrize("query", ["", "report"], ids=["list-all", "query"])
@@ -84,22 +102,7 @@ async def test_an_expert_finds_its_workflow_behind_a_page_of_others(
         me, *here, [f"Newer report {n}" for n in range(_MORE_THAN_A_PAGE)]
     )
 
-    async def search(expert: str, place: tuple[str, str]) -> AgentsFoundResponse:
-        found = await FindLibraryAgentTool()._execute(
-            me.user_id,
-            ChatSession.new(
-                me.user_id,
-                dry_run=False,
-                expert_id=expert,
-                organization_id=place[0],
-                team_id=place[1],
-            ),
-            query=query,
-        )
-        assert isinstance(found, AgentsFoundResponse)
-        return found
-
-    found = await search(expert_id, here)
+    found = await _search(me, expert_id, here, query)
 
     assert [agent.id for agent in found.agents] == [installed]
     # The rest of this workspace's library is still offered to install, and
@@ -108,7 +111,27 @@ async def test_an_expert_finds_its_workflow_behind_a_page_of_others(
     assert elsewheres not in found.message
 
     # The other workspace's expert finds its own, and nothing from here.
-    theirs = await search(other_expert_id, elsewhere)
+    theirs = await _search(me, other_expert_id, elsewhere, query)
     assert [agent.id for agent in theirs.agents] == [elsewheres]
     assert installed not in theirs.message
     assert newer[-1] not in theirs.message
+
+
+@pytest.mark.parametrize("query", ["", "report"], ids=["list-all", "query"])
+async def test_an_expert_in_the_orgs_home_finds_its_workflow_behind_a_teams(
+    accounts: Accounts, query: str
+):
+    """The person sees their teams' workflows from the organization's home, but
+    a page of those doesn't hide the ones that are in it."""
+    me = await accounts.personal()
+    org_id, team_id = await accounts.team_org(me)
+    [installed] = await _add_to_library(me, org_id, None, ["Weekly report"])
+    expert_id = await _expert_with(me, org_id, None, installed)
+    [in_the_team, *_] = await _add_to_library(
+        me, org_id, team_id, [f"Team report {n}" for n in range(_MORE_THAN_A_PAGE)]
+    )
+
+    found = await _search(me, expert_id, (org_id, None), query)
+
+    assert [agent.id for agent in found.agents] == [installed]
+    assert in_the_team not in found.message

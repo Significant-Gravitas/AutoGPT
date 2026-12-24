@@ -208,6 +208,9 @@ async def _search_library(
                 include_nodes=True,
                 organization_id=organization_id,
                 team_id_restriction=team_id,
+                # In the query, not after it: from an organization's home, a
+                # page could otherwise hold only its teams' workflows.
+                exact_place=True,
                 library_agent_ids=library_agent_ids,
                 graph_ids=graph_ids,
             )
