@@ -68,6 +68,18 @@ describe("formatProviderName", () => {
     expect(formatProviderName("mcp_")).toBe("Mcp");
   });
 
+  test("keeps the brand's own spelling for MCP servers whose names don't title-case", () => {
+    expect(formatProviderName("mcp_cal_com")).toBe("Cal.com");
+    expect(formatProviderName("mcp_godaddy")).toBe("GoDaddy");
+    expect(formatProviderName("mcp_highlevel")).toBe("HighLevel");
+    expect(formatProviderName("mcp_recruit_crm")).toBe("Recruit CRM");
+    expect(formatProviderName("mcp_stack")).toBe("STACK IQ");
+    expect(formatProviderName("mcp_tiktok_ads")).toBe("TikTok for Business");
+    expect(formatProviderName("mcp_wisk")).toBe("WISK");
+    expect(formatProviderName("mcp_meta_ads")).toBe("Meta Ads");
+    expect(formatProviderName("mcp_planning_center")).toBe("Planning Center");
+  });
+
   test("reads no name off Object.prototype", () => {
     expect(formatProviderName("constructor")).toBe("Constructor");
     expect(formatProviderName("mcp_constructor")).toBe("Constructor");
