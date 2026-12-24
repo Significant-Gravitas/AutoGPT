@@ -38,6 +38,8 @@ def test_a_command_of_npm_runs_the_scripts_of_the_package_it_is_in(words):
         *["", "-v", "--version", "--help -s", "--"],
         # Commands that only look something up, or run a program that is no script.
         *["view react version", "config set a b", "ls --all", "exec -- tsc"],
+        # Nor does one that runs in an installed package.
+        *["explore jest -- ./x.sh", "edit jest"],
     ],
 )
 def test_npm_given_no_command_that_runs_a_script_runs_none(words):
@@ -91,6 +93,8 @@ def test_npm_told_the_folder_of_the_package_runs_that_ones_scripts(words, folder
         # A shell of its choosing runs the scripts.
         "run build --script-shell=./x.sh",
         "--script-shell ./x.sh test",
+        "--scr ./x.sh test",
+        "test --script-s=./x.sh",
     ],
 )
 def test_npm_told_of_another_package_in_a_way_not_read_names_none(words):

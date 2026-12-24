@@ -48,10 +48,11 @@ _NUMBER = re.compile(r"\d[\d.]*[smhd]?")
 # What the shell fills in or makes other words of, so the word is not the name that
 # runs. A `[` alone is a test.
 FILLED_IN = re.compile(r"[$`{*?]|\[.")
-# What can come out as no word at all, where a pattern stays as it is.
-_MAY_BE_NOTHING = re.compile(r"[$`]")
+# A word, as written, that is one word whatever it is filled in with: in quotes, but for
+# the several of `"$@"`, or the one name that `find` or `xargs` puts in it.
+_ONE_WORD = re.compile(r"""("[^"@]*"|\{\}|[^\s"'\\$`*?\[{<>])+""")
 # A module by its path; any other name is a package's, or built in.
-_MODULE_PATH = re.compile(r"[./~$`]|file:")
+_MODULE_PATH = re.compile(r"[./~$`{]|file:")
 # Settings of PHP, each a file to run with the one it is given.
 _PHP_FILES = re.compile(r"\s*auto_(ap|pre)pend_file\s*=")
 # The shells whose scripts are read here as they read them.
@@ -120,11 +121,8 @@ def run_of(command: SimpleCommand) -> Run:
         run.reads = "shell" if name in _READ_AS_HERE else ""
         return run
     if name in _GIVEN:
-        update = {
-            "words": [name, *words[1:]],
-            "as_code": command.as_code[-len(words) :],
-        }
-        given = command.model_copy(update=update)
+        given = command.part(-len(words))
+        given.words[0] = name
         if _BIN.sub("", words[0]) == name:
             return _GIVEN[name](given)
         # From any other folder, it is a file that runs as well as that program.
@@ -234,7 +232,8 @@ def _interpreted(
     kinds = {option.kind for option in options}
     files = [file for option in options for file in _loaded(option, program)]
     script = _spelled_out(given[0], program) if given and "inline" not in kinds else []
-    if "check" in kinds and _checks_only(kinds, given, program):
+    written = command.written[-len(given) :] if given else []
+    if "check" in kinds and _checks_only(given, written, kinds, program):
         return Run(files=files)
     if "interactive" in kinds:
         return Run(files=files + script + _feeding(command.stdin))
@@ -261,12 +260,16 @@ def _interpreted(
     return Run(files=files + script, on_path=given[0], path_first=program.path_first)
 
 
-def _checks_only(kinds: set[str], given: list[str], program: ProgramOptions) -> bool:
+def _checks_only(
+    given: list[str], written: list[str], kinds: set[str], program: ProgramOptions
+) -> bool:
     """Whether a check of a file's syntax runs none of it. Another option of a shell can
-    turn that off again (``bash -n +o noexec x.sh``). A file that the shell fills in may
-    come out as nothing, and what follows it is then read for options."""
-    may_be_nothing = len(given) > 1 and _MAY_BE_NOTHING.search(given[0])
-    return not may_be_nothing and (not program.shell or kinds == {"check"})
+    turn that off again (``bash -n +o noexec x.sh``), and what the shell fills in may be
+    one, with a script after it. So the first word has to be a file for certain, or one
+    word with no other after it."""
+    is_file = not given or not FILLED_IN.match(given[0])
+    is_all = len(given) == 1 and _ONE_WORD.fullmatch(written[0]) is not None
+    return (is_file or is_all) and (not program.shell or kinds == {"check"})
 
 
 def _loaded(option: Option, program: ProgramOptions) -> list[str]:

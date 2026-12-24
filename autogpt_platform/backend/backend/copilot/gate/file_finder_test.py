@@ -403,6 +403,10 @@ def test_a_line_joined_by_a_backslash_hides_nothing(command):
         "find . -name '*.php' -exec php -l {} \\;",
         'for f in *.sh; do bash -n "$f" && echo ok; done',
         "node --check src/*.js test/*.js",
+        'node --check "$(git ls-files a.js)"',
+        # What is done to the files is in the code, and Perl's options load none.
+        "ls | xargs perl -pi -e 's/a/b/'",
+        "ls | xargs -n1 perl -ne print",
         "find . -name '*.sh' -exec wc -l {} +",
         "find . -name x.sh -delete",
         "find . -exec \\;",
@@ -521,6 +525,26 @@ def test_other_commands_name_nothing(command):
         "ls | xargs tsx watch",
         "ls | xargs -n1 node",
         "ls | xargs bash -nu",
+        "ls | xargs bash -n",
+        "ls | xargs php -l",
+        # So is one item, where the code or the script should be.
+        "ls | xargs -n1 bash",
+        "ls | xargs -n1 bash -c",
+        "ls | xargs -n1 python3 -c",
+        "ls | xargs -n1 node -e",
+        "ls | xargs -I % python3 -m %",
+        "ls | xargs -n1 bash --rcfile",
+        # Files to check may be `+n x.sh`, which turns that off and runs one: as a name
+        # that a pattern finds, or in one value that comes out as several words.
+        "bash -n *",
+        "bash -n $X",
+        "bash -n `f`",
+        'bash -n "$@"',
+        "node --check *",
+        "php -l $X",
+        "bash -n {+n,x.sh}",
+        # In quotes it is one word, which may be the `+n` for the script after it.
+        'bash -n "$X" x.sh',
         # Where the file to check comes out as nothing, the next word may be an option.
         "bash -n $X +o noexec ./x.sh",
         "node --check `f` -r ./hook.js x.js",

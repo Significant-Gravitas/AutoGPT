@@ -22,22 +22,22 @@ def after_xargs(command: SimpleCommand) -> SimpleCommand | None:
     options, words = read_options(command.words[1:], XARGS)
     if not words or any(option.kind == "inline" for option in options):
         return None
-    as_code = command.as_code[-len(words) :]
-    mark = _mark(options)
+    given, mark = command.part(-len(words)), _mark(options)
     if mark:
         # Read as what a shell fills in: a file or a program named with one is unclear.
-        words = [word.replace(mark, "{}") for word in words]
-        as_code = [code and code.replace(mark, "{}") for code in as_code]
+        given.words = [word.replace(mark, "{}") for word in given.words]
+        given.as_code = [code and code.replace(mark, "{}") for code in given.as_code]
+        given.written = [word.replace(mark, "{}") for word in given.written]
     else:
-        words, as_code = [*words, ITEMS], [*as_code, None]
+        # The items come last: all that there is room for, or one at a time.
+        items, code = ("{}", "{}") if _one_at_a_time(options) else (ITEMS, None)
+        given.words.append(items)
+        given.as_code.append(code)
+        given.written.append(items)
     # It gives the command no stdin, unless it reads the items from a file.
-    fed = any(option.name in _ARG_FILE for option in options)
-    return SimpleCommand(
-        text=command.text,
-        words=words,
-        as_code=as_code,
-        stdin=command.stdin if fed else [],
-    )
+    if not any(option.name in _ARG_FILE for option in options):
+        given.stdin = []
+    return given
 
 
 def _mark(options: list[Option]) -> str | None:
@@ -53,6 +53,13 @@ def _mark(options: list[Option]) -> str | None:
                 raise Unclear(option.name)
             mark = mark if int(option.value or "") == 1 else None
     return mark
+
+
+def _one_at_a_time(options: list[Option]) -> bool:
+    """Whether each command is given one item: the last limit counts, and a line can have
+    several."""
+    limits = [o for o in options if o.name in _BY_LINES | _BY_COUNT]
+    return bool(limits) and limits[-1].name in _BY_COUNT and limits[-1].value == "1"
 
 
 def find_execs(
@@ -71,8 +78,7 @@ def find_execs(
         if runs not in _EXEC | _EXECDIR:
             continue
         end = _end_of_exec(words, at, plus=runs.startswith("-exec"))
-        update = {"words": words[at:end], "as_code": command.as_code[at:end]}
-        given = command.model_copy(update=update)
+        given = command.part(at, end)
         (elsewhere if runs in _EXECDIR else in_its_folder).append(given)
         at = end + 1
     return in_its_folder, elsewhere

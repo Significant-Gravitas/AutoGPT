@@ -11,15 +11,15 @@ whose scripts ``npm`` runs, and the files that each file runs in turn (``run_fil
 Not found is one through ``make``, ``npx``, another package manager, a test runner's own
 search, ``trap`` or a quoted subscript (``let 'a[$(./x.sh)]'``), or a wrapper not listed
 here; one that a script runs in a way its text does not tell, or more than a few scripts
-on; what ``npm`` runs in a folder the shell works out, of a workspace or of the packages
-it installs, and a shell it is told to run scripts with; a program run by its name alone
-(``deploy``); and code an interpreter or ``eval`` reads from a pipe, a heredoc, a
-substitution or a redirect outside its command, or loads as a module, by its name
-(``python3 -m x``), or for a variable (``BASH_ENV``, ``PS4``). Nor is what an item that
-``xargs`` or ``find`` puts into such code runs (``xargs -I{} sh -c 'ls {}'``). Code for
-``sh`` is read as bash reads it, so what only ``sh`` runs (``sh -c '((./x.sh))'``) is not
-found either. Nor is one that runs because a word that the shell or ``xargs`` fills in
-comes out empty (``env -u $X A ./x.sh``), or as an option.
+on; what ``npm`` runs in a folder the shell works out, of a workspace, of the packages it
+installs or as its settings have it (``.npmrc``), and a shell it is told to run scripts
+with; a program run by its name alone (``deploy``); and code an interpreter or ``eval``
+reads from a pipe, a heredoc, a substitution or a redirect outside its command, or loads
+as a module, by its name (``python3 -m x``), or for a variable (``BASH_ENV``, ``PS4``).
+Nor is what an item that ``xargs`` or ``find`` puts into such code runs
+(``xargs -I{} sh -c 'ls {}'``). Code for ``sh`` is read as bash reads it, so what only
+``sh`` runs (``sh -c '((./x.sh))'``) is not found either. Nor is one that runs because a
+word that the shell fills in comes out empty (``env -u $X A ./x.sh``), or as an option.
 """
 
 import asyncio
@@ -138,7 +138,7 @@ class _Finder:
         # The files named so far, by the shell they were looked for in and the one that
         # runs them, and how they are looked for and read on: a command can run one
         # script thousands of times.
-        self.named: set[tuple[Shell, Shell, str]] = set()
+        self.named: set[tuple[object, ...]] = set()
 
     @property
     def too_many(self) -> bool:
@@ -199,8 +199,8 @@ class _Finder:
         searched = shell.on_path if run.on_path else ()
         if searched is None:
             raise Unclear("PATH")
-        how = (run.files, run.on_path, run.path_first, run.reads)
-        named = (shell, started, repr(how))
+        how = (tuple(run.files), run.on_path, run.path_first, run.reads)
+        named = (shell, started, *how)
         if named in self.named:
             return []
         first = len(self.targets)
@@ -229,7 +229,7 @@ class _Finder:
         ``started``: the one in its folder, or else the nearest above that."""
         file = posixpath.join(package.folder or "", "package.json")
         paths = resolve_path(shell.folders, file, shell.new_home)
-        named = (shell, started, repr(package))
+        named = (shell, started, package.folder, package.scripts)
         if paths is None or named in self.named:
             return
         self.named.add(named)

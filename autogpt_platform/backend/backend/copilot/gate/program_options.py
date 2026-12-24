@@ -36,6 +36,7 @@ OptionKind = Literal[
     "check",
 ]
 _TAKE_A_VALUE = frozenset({"valued", "module", "file", "eval", "script"})
+_LOADS = frozenset({"module", "file", "script"})
 # Stands after a command for the words it is given that are not in it: the items that
 # `xargs` reads. No word a shell reads is this one.
 ITEMS = "$\0"
@@ -232,8 +233,9 @@ def read_options(
     while index < len(words):
         word = words[index]
         if word == ITEMS:
-            if any(option.kind == "check" for option in options):
-                break  # They are the files to check.
+            has_code = any(option.kind == "eval" for option in options)
+            if has_code and _LOADS.isdisjoint(program.kinds.values()):
+                break  # They are for the code: none of its options runs a file.
             raise Unclear(word)  # An item may be an option, with what that takes.
         if word in program.subcommands:
             index += 1
@@ -252,8 +254,9 @@ def read_options(
             if option.kind in _TAKE_A_VALUE and option.value is None:
                 option.value = following
                 index += 1
-            # An item would be its value, or the code that comes after it.
-            if ITEMS in (option.value, following if option.kind == "inline" else None):
+            # An item would be its value, or all of the code that it is given.
+            code = {"eval": option.value, "inline": following}.get(option.kind)
+            if ITEMS in (option.value, code) or code == "{}":
                 raise Unclear(word)
             options.append(option)
         # What follows these is no option, unless it follows a shell's `-s`.

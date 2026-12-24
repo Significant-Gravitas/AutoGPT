@@ -6,15 +6,16 @@ where it is not, none is named. Which of its scripts run is told only for the co
 listed here, and decides only what is read on from them."""
 
 import json
+import re
 
 from pydantic import BaseModel
 
 # Options that name the folder of the package, each of them with one dash or two.
 _FOLDER = frozenset({"prefix", "C"})
-# Options that run it for another package, or for several: the shortest forms npm takes
-# for `--prefix`, and a workspace. And the one that has a program of its choosing run
-# the scripts.
-_ELSEWHERE = frozenset({"prefi", "workspace", "workspaces", "script-shell"})
+# Options that run it for another package, or for several: the shortest form npm takes
+# of `--prefix`, and a workspace. And `--script-shell` in any form, which has a program of
+# its choosing run the scripts.
+_ELSEWHERE = re.compile(r"prefi|workspaces?|scr.*")
 # Its options of one letter, which may be given together: `-sC app`. Those of `C` and `w`
 # are the ones above.
 _LETTERS = frozenset("acfgLlmpCSBDEOP?Hhvwydqsn")
@@ -27,9 +28,9 @@ _FLAGS = frozenset(
 # Commands that run no script of the package. Only as the first word: after an option,
 # one of these may be that option's value (`--loglevel info`).
 _RUN_NONE = frozenset(
-    "access audit bin c cache completion config docs doctor exec explain fund get help "
-    "info la list ll ls outdated pkg prefix query root s search set show v view whoami "
-    "why x".split()
+    "access audit bin c cache completion config docs doctor edit exec explain explore "
+    "fund get help info la list ll ls outdated pkg prefix query root s search set show v "
+    "view whoami why x".split()
 )
 
 
@@ -70,7 +71,9 @@ def npm_package(words: list[str]) -> Package | None:
             at += not attached
             if not package.folder:
                 return None
-        elif name in _ELSEWHERE or _LETTERS.issuperset(name) and {*name} & {*"Cw"}:
+        elif _ELSEWHERE.fullmatch(name):
+            return None
+        elif _LETTERS.issuperset(name) and {*name} & {*"Cw"}:
             return None
         else:
             flag = attached or name in _FLAGS or name.startswith("no-")

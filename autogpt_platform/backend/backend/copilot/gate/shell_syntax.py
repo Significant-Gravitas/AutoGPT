@@ -113,9 +113,17 @@ class SimpleCommand(BaseModel):
     # Each as the code of a shell that is given it. None for one that is all printed, by a
     # ``$(…)`` or backticks, so it is not here to read.
     as_code: list[str | None]
+    # Each as it is written, quotes and all.
+    written: list[str]
     # The files that feed its stdin, None for text in the command itself. Another
     # descriptor stays as written (``<&3``).
     stdin: list[str | None]
+
+    def part(self, start: int, end: int | None = None) -> "SimpleCommand":
+        """Its words from ``start`` up to ``end``, as a command of their own."""
+        lists = {"words": self.words, "as_code": self.as_code, "written": self.written}
+        cut = {name: words[start:end] for name, words in lists.items()}
+        return self.model_copy(update=cut)
 
 
 class Step(BaseModel):
@@ -171,6 +179,7 @@ class _Level(BaseModel):
     joined: bool = False
     words: list[str] = []
     as_code: list[str | None] = []
+    written: list[str] = []
     stdin: list[str | None] = []
     start: int | None = None
     end: int = 0
@@ -312,6 +321,7 @@ class _Reader:
         level.start = start if level.start is None else level.start
         is_printed = written.strip('"') == self.substitution
         level.as_code.append(None if is_printed else word)
+        level.written.append(written)
         level.words.append(_as_path(word, written))
         level.end = self.at
         return False
@@ -349,6 +359,7 @@ class _Reader:
                 text=self.text[level.start : level.end],
                 words=level.words,
                 as_code=level.as_code,
+                written=level.written,
                 stdin=level.stdin,
             )
             self.steps.append(Step(mark="command", command=command))
@@ -356,7 +367,7 @@ class _Reader:
             self._mark("check")
         elif level.words and level.opener is not None:
             level.opener.name = level.words[0]
-        level.words, level.as_code, level.stdin = [], [], []
+        level.words, level.as_code, level.written, level.stdin = [], [], [], []
         level.start, level.header = None, False
 
     def _mark(self, mark: Mark) -> None:
