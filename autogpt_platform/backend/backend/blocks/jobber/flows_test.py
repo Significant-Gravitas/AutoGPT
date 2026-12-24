@@ -188,7 +188,7 @@ async def test_a_client_already_in_jobber_is_returned_not_duplicated(
         "client_url": CLIENT["jobberWebUri"],
         "created": False,
     }
-    jobber.assert_awaited_once()
+    assert all("mutation" not in body["query"] for body in sent(jobber))
 
 
 async def test_a_phone_written_differently_is_also_searched_for_by_its_digits(
@@ -247,7 +247,47 @@ async def test_two_clients_sharing_a_contact_detail_are_not_chosen_between(
             **contact,
         )
 
-    jobber.assert_awaited_once()
+    assert all("mutation" not in body["query"] for body in sent(jobber))
+
+
+async def test_an_email_and_a_phone_of_different_clients_are_not_chosen_between(jobber):
+    by_email = {**EXISTING, "phones": []}
+    by_phone = {**EXISTING, "id": "client-2", "emails": []}
+    jobber.side_effect = [
+        reply({"clients": {"nodes": [by_email]}}),
+        reply({"clients": {"nodes": [by_phone]}}),
+        reply({"clients": {"nodes": [by_phone]}}),
+    ]
+
+    with pytest.raises(JobberError, match="2 active clients"):
+        await run(
+            JobberCreateClientBlock(),
+            first_name="Sam",
+            email="sam@example.com",
+            phone="(555) 010-0100",
+            street="123 Main St",
+        )
+
+    assert all("mutation" not in body["query"] for body in sent(jobber))
+
+
+async def test_the_one_client_with_both_the_email_and_the_phone_is_taken(jobber):
+    """Someone who shares a phone with others is still known by their email."""
+    partner = {**EXISTING, "id": "client-2", "emails": []}
+    jobber.side_effect = [
+        reply({"clients": {"nodes": [EXISTING]}}),
+        reply({"clients": {"nodes": [partner, EXISTING]}}),
+        reply({"clients": {"nodes": [partner, EXISTING]}}),
+    ]
+
+    result = await run(
+        JobberCreateClientBlock(),
+        first_name="Sam",
+        email="sam@example.com",
+        phone="(555) 010-0100",
+    )
+
+    assert (result["client_id"], result["created"]) == ("client-1", False)
 
 
 async def test_the_same_digits_in_another_country_are_another_number(jobber):

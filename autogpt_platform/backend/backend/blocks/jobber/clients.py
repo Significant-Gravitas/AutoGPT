@@ -273,13 +273,10 @@ class JobberCreateClientBlock(Block):
         api = JobberAPI(credentials.access_token)
         # Jobber may store a number formatted differently from the one given,
         # so a phone is also searched for by its digits alone.
-        digits = _digits(phone)
-        searches = [(email, email, _same_email), (phone, phone, _same_phone)]
-        if digits != phone:
-            searches.append((digits, phone, _same_phone))
-        for term, wanted, matches in searches:
-            if not term:
-                continue
+        terms = dict.fromkeys(term for term in (email, phone, _digits(phone)) if term)
+        by_email: dict[str, _Candidate] = {}
+        by_phone: dict[str, _Candidate] = {}
+        for term in terms:
             data = await api.read(
                 """query FindDuplicate($search: String!) {
                   clients(searchTerm: $search, first: 20, filter: { isArchived: false }) {
@@ -291,19 +288,23 @@ class JobberCreateClientBlock(Block):
                 }""",
                 {"search": term},
             )
-            found = parse(_Candidates, data.get("clients"))
-            same = [client for client in found.nodes if matches(wanted, client)]
-            if len(same) > 1:
-                # People in one household or office can share a phone or email.
-                raise JobberError(
-                    f"Jobber has {len(same)} active clients with this email or "
-                    "phone. Find the right one with Find Jobber Clients, then use "
-                    "their client ID to add the property or request.",
-                    422,
-                )
-            if same:
-                return same[0].as_new_client()
-        return None
+            for client in parse(_Candidates, data.get("clients")).nodes:
+                if email and _same_email(email, client):
+                    by_email[client.id] = client
+                if phone and _same_phone(phone, client):
+                    by_phone[client.id] = client
+        # People in one household or office can share a phone or email, so the
+        # client with both is the one meant.
+        both = [client for id, client in by_email.items() if id in by_phone]
+        same = both or list({**by_email, **by_phone}.values())
+        if len(same) > 1:
+            raise JobberError(
+                f"Jobber has {len(same)} active clients with this email or "
+                "phone. Find the right one with Find Jobber Clients, then use "
+                "their client ID to add the property or request.",
+                422,
+            )
+        return same[0].as_new_client() if same else None
 
     @staticmethod
     async def create_client(
