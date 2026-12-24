@@ -1,6 +1,9 @@
+from unittest.mock import AsyncMock, MagicMock
+
 import pytest
 
-from forge.content_processing.text import split_text
+from forge.content_processing.text import split_text, summarize_text
+from forge.llm.providers.schema import AssistantChatMessage
 
 
 class WordTokenizer:
@@ -34,3 +37,20 @@ def test_split_text_handles_a_sentence_around_the_maximum_length(length: int):
 
     assert " ".join(chunks).split() == words
     assert all(len(chunk.split()) <= 50 for chunk in chunks)
+
+
+async def test_text_of_exactly_the_maximum_length_takes_one_request():
+    provider = MagicMock()
+    provider.get_token_limit.return_value = 600  # 550 of these are set aside
+    provider.count_tokens.side_effect = lambda text, _: len(text.split())
+    provider.get_tokenizer.return_value = WordTokenizer()
+    provider.create_chat_completion = AsyncMock(
+        return_value=MagicMock(
+            parsed_result=None, response=AssistantChatMessage(content="A summary")
+        )
+    )
+
+    summary, _ = await summarize_text("word " * 50, provider, MagicMock())
+
+    assert summary == "A summary"
+    provider.create_chat_completion.assert_awaited_once()

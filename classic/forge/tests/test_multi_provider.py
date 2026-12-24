@@ -311,9 +311,8 @@ class TestOpenAIModelDefinitions:
             assert info.has_function_call_api is True, f"{model} missing function calls"
             assert info.max_tokens in (
                 272_000,
-                400_000,
-                1_000_000,
-            ), f"{model} unexpected context size {info.max_tokens}"
+                922_000,
+            ), f"{model} unexpected input limit {info.max_tokens}"
 
     @pytest.mark.parametrize(
         "model",

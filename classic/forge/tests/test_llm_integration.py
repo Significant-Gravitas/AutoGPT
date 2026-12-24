@@ -186,7 +186,6 @@ class TestOpenAIIntegration:
         assert r2.parsed_result["content"]  # Should have text response
 
     @pytest.mark.asyncio
-    @pytest.mark.flaky(reruns=2)
     async def test_tool_call_with_reasoning_effort(self, provider):
         """OpenAI only accepts both for this model in the Responses API."""
         from forge.llm.providers.openai import OpenAIModelName
