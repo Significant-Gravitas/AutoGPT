@@ -38,6 +38,7 @@ from backend.util.process import AppProcess, freeze_startup_heap
 from backend.util.retry import continuous_retry
 from backend.util.settings import Settings
 
+from .chat_folder_sweep import start_chat_folder_sweep
 from .cli_warmup import start_cli_warmup
 from .processor import execute_copilot_turn, init_worker
 from .utils import (
@@ -171,6 +172,7 @@ class CoPilotExecutor(AppProcess):
 
         self.cancel_thread.start()
         self.run_thread.start()
+        start_chat_folder_sweep(lambda: list(self.active_tasks))
 
         while True:
             sleep(1e5)

@@ -1,0 +1,238 @@
+"""Each executor removes the folders of chats that are gone, and only those.
+
+The database service is a small HTTP server, asked through the real client."""
+
+import json
+import logging
+import threading
+import uuid
+from collections.abc import Callable, Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+from backend.copilot.context import encode_cwd_for_cli
+from backend.copilot.tools.sandbox import make_session_path
+from backend.copilot.transcript import clear_project_dir
+from backend.data.db_manager import DatabaseManager
+from backend.util import clients
+
+from . import chat_folder_sweep
+from .chat_folder_sweep import remove_folders_of_gone_chats
+
+Answer = Callable[[list[str]], tuple[int, object]]
+
+
+class DatabaseService:
+    """Answers which of the chats it is asked about still exist."""
+
+    def __init__(self) -> None:
+        self.chats: set[str] = set()
+        self.questions: list[list[str]] = []
+        self.answer: Answer = self._existing
+
+    def _existing(self, asked: list[str]) -> tuple[int, object]:
+        return 200, [chat_id for chat_id in asked if chat_id in self.chats]
+
+
+@pytest.fixture
+def service(monkeypatch: pytest.MonkeyPatch) -> Iterator[DatabaseService]:
+    asked = DatabaseService()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            assert self.path == "/existing_chat_ids"
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            chat_ids = json.loads(body)["chat_ids"]
+            asked.questions.append(chat_ids)
+            status, answer = asked.answer(chat_ids)
+            content = json.dumps(answer).encode()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    monkeypatch.setattr(DatabaseManager, "get_host", lambda: "127.0.0.1")
+    monkeypatch.setattr(DatabaseManager, "get_port", lambda: server.server_port)
+    clients.get_database_manager_client.clear_cache()
+    try:
+        yield asked
+    finally:
+        clients.get_database_manager_client(should_retry=False).close()
+        clients.get_database_manager_client.clear_cache()
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+@pytest.fixture(autouse=True)
+def projects(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    return tmp_path / "projects"
+
+
+def _folder(projects: Path, chat_id: str) -> Path:
+    """The chat's folder, as the CLI leaves it after a turn."""
+    folder = projects / encode_cwd_for_cli(make_session_path(chat_id))
+    (folder / chat_id / "tool-results").mkdir(parents=True)
+    (folder / f"{chat_id}.jsonl").write_text("{}")
+    return folder
+
+
+def _nobody() -> list[str]:
+    return []
+
+
+def test_only_the_folders_of_chats_that_are_gone_go(
+    projects: Path, service: DatabaseService
+) -> None:
+    gone, kept, running = (str(uuid.uuid4()) for _ in range(3))
+    service.chats = {kept}
+    folders = {chat_id: _folder(projects, chat_id) for chat_id in (gone, kept, running)}
+    not_a_chats = [
+        projects / encode_cwd_for_cli(make_session_path("default")),
+        projects / f"-home-me-{uuid.uuid4()}",
+    ]
+    for folder in not_a_chats:
+        folder.mkdir()
+
+    assert remove_folders_of_gone_chats(lambda: [running]) == 1
+
+    left = {folders[kept], folders[running], *not_a_chats}
+    assert set(projects.iterdir()) == left
+    assert (folders[kept] / f"{kept}.jsonl").exists()
+
+
+def test_many_chats_are_asked_about_in_parts(
+    projects: Path, service: DatabaseService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(chat_folder_sweep, "_IDS_PER_QUESTION", 2)
+    chat_ids = [str(uuid.uuid4()) for _ in range(5)]
+    folders = [_folder(projects, chat_id) for chat_id in chat_ids]
+    service.chats = set(chat_ids[1:])
+
+    assert remove_folders_of_gone_chats(_nobody) == 1
+
+    assert [len(question) for question in service.questions] == [2, 2, 1]
+    assert [folder.exists() for folder in folders] == [False, True, True, True, True]
+
+
+def _older_release(_asked: list[str]) -> tuple[int, object]:
+    return 404, {"detail": "Not Found"}
+
+
+def _failing(_asked: list[str]) -> tuple[int, object]:
+    return 500, {"type": "OperationalError", "args": ["the database is away"]}
+
+
+@pytest.mark.parametrize(
+    "answer, level",
+    [(_older_release, logging.INFO), (_failing, logging.WARNING)],
+    ids=["older release", "failing"],
+)
+def test_without_an_answer_nothing_goes(
+    projects: Path,
+    service: DatabaseService,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    answer: Answer,
+    level: int,
+) -> None:
+    folder = _folder(projects, str(uuid.uuid4()))
+    service.answer = answer
+
+    with caplog.at_level(logging.INFO):
+        _sweep_times(2, monkeypatch)
+
+    assert folder.exists()
+    # One attempt a sweep, and the next sweep comes all the same.
+    assert len(service.questions) == 2
+    assert max(record.levelno for record in caplog.records) == level
+
+
+def test_half_an_answer_removes_nothing(
+    projects: Path, service: DatabaseService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(chat_folder_sweep, "_IDS_PER_QUESTION", 1)
+    folders = [_folder(projects, str(uuid.uuid4())) for _ in range(2)]
+    service.answer = lambda asked: (
+        (200, []) if len(service.questions) == 1 else _failing(asked)
+    )
+
+    _sweep_times(1, monkeypatch)
+
+    assert len(service.questions) == 2
+    assert all(folder.exists() for folder in folders)
+
+
+def test_a_new_chat_with_the_id_keeps_its_folder(
+    projects: Path, service: DatabaseService
+) -> None:
+    """Made after the answer was given: its turn runs, or has just ended."""
+    ended, running = str(uuid.uuid4()), str(uuid.uuid4())
+    folders = [_folder(projects, chat_id) for chat_id in (ended, running)]
+    turns: list[str] = []
+
+    def both_ids_are_used_again(_asked: list[str]) -> tuple[int, object]:
+        clear_project_dir(folders[0].name, "for a new chat")
+        _folder(projects, ended)
+        turns.append(running)
+        return 200, []
+
+    service.answer = both_ids_are_used_again
+
+    assert remove_folders_of_gone_chats(lambda: turns) == 0
+    assert all(folder.exists() for folder in folders)
+
+
+def test_renamed_leftovers_go_without_asking(
+    projects: Path, service: DatabaseService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chat_id = str(uuid.uuid4())
+    left = clear_project_dir(_folder(projects, chat_id).name, "for a new chat")
+    folder = _folder(projects, chat_id)
+    service.answer = _failing
+
+    _sweep_times(1, monkeypatch)
+
+    assert left and not Path(left).exists()
+    assert folder.exists()
+
+
+def test_an_executor_without_folders_asks_nothing(service: DatabaseService) -> None:
+    assert remove_folders_of_gone_chats(_nobody) == 0
+    assert service.questions == []
+
+
+def test_the_first_sweep_waits_a_random_while(
+    service: DatabaseService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(chat_folder_sweep, "uniform", lambda low, high: (low, high))
+    waits = _sweep_times(2, monkeypatch)
+    assert waits == [(0, 300), 300, 300]
+
+
+class _Enough(BaseException):
+    pass
+
+
+def _sweep_times(times: int, monkeypatch: pytest.MonkeyPatch) -> list[object]:
+    """Runs the loop for *times* sweeps. Returns what it waited for."""
+    waits: list[object] = []
+
+    def wait(seconds: object) -> None:
+        waits.append(seconds)
+        if len(waits) > times:
+            raise _Enough
+
+    monkeypatch.setattr(chat_folder_sweep, "sleep", wait)
+    with pytest.raises(_Enough):
+        chat_folder_sweep._sweep_regularly(_nobody)
+    return waits

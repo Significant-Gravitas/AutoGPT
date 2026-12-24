@@ -1658,6 +1658,18 @@ async def get_session_titles(
     return {row.id: row.title for row in rows}
 
 
+async def existing_chat_ids(chat_ids: list[str]) -> list[str]:
+    """Those of *chat_ids* that still have a chat, whoever owns it.
+
+    For the servers' own clean-up, which works for no user: never answer a
+    person with it."""
+    rows = await db.query_raw_with_schema(
+        'SELECT "id" FROM {schema_prefix}"ChatSession" WHERE "id" = ANY($1::text[])',
+        chat_ids,
+    )
+    return [row["id"] for row in rows]
+
+
 async def delete_chat_session(
     session_id: str,
     user_id: str | None = None,

@@ -4840,7 +4840,7 @@ async def _restore_cli_session_for_turn(
         # an id it already has a transcript for. The turn holds the chat's lock,
         # so no other one is using the folder. Only the rename has to happen
         # under that lock: a cancel can end the turn while the delete goes on.
-        if cleared := clear_project_dir(encode_cwd_for_cli(sdk_cwd)):
+        if cleared := clear_project_dir(encode_cwd_for_cli(sdk_cwd), "for a new chat"):
             await asyncio.to_thread(shutil.rmtree, cleared, True)
         else:
             # Should the rename have failed, this alone lets the CLI start.

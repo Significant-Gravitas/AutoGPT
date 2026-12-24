@@ -50,12 +50,12 @@ if TYPE_CHECKING:
 
 
 @thread_cached
-def get_database_manager_client() -> "DatabaseManagerClient":
+def get_database_manager_client(should_retry: bool = True) -> "DatabaseManagerClient":
     """Get a thread-cached DatabaseManagerClient with request retry enabled."""
     from backend.data.db_manager import DatabaseManagerClient
     from backend.util.service import get_service_client
 
-    return get_service_client(DatabaseManagerClient, request_retry=True)
+    return get_service_client(DatabaseManagerClient, request_retry=should_retry)
 
 
 @thread_cached
