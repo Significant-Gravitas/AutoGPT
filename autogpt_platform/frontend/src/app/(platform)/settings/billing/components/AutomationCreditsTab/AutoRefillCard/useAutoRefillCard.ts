@@ -12,6 +12,10 @@ import type { AutoTopUpConfig } from "@/app/api/__generated__/models/autoTopUpCo
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 
+// How the backend words that it doesn't know yet whether the card was charged.
+// That is no failure: the payment is credited if it went through.
+const STILL_CONFIRMING = "still waiting to hear whether your card was charged";
+
 export function useAutoRefillCard() {
   const {
     data: config,
@@ -145,13 +149,17 @@ export function useAutoRefillCard() {
       releaseAttempt(sent.attempt);
       setOpen(false);
     } catch (error) {
+      const stillConfirming =
+        error instanceof Error && error.message.includes(STILL_CONFIRMING);
       toast({
-        title: "Couldn't save auto top-up",
+        title: stillConfirming
+          ? "Still checking your payment"
+          : "Couldn't save auto top-up",
         description:
           error instanceof Error
             ? error.message
             : "Auto top-up settings weren't saved. Please try again.",
-        variant: "destructive",
+        variant: stillConfirming ? "info" : "destructive",
       });
     }
   }

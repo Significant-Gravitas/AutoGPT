@@ -59,8 +59,6 @@ PATIENCE_SECONDS = 25.0
 # wrongly doesn't is done in a fraction of it, which is what shows.
 AS_FAR_AS_IT_GETS_SECONDS = 4.0
 
-pytestmark = pytest.mark.timeout(600)
-
 
 @pytest.fixture(scope="module")
 async def stripe() -> AsyncIterator[FakeStripe]:
@@ -181,7 +179,7 @@ async def test_a_retry_after_stripes_answer_was_lost_does_not_pay_again(
     stripe.lose_answers(person.id)
     failed = await _save(person, workers[0], key=first)
     assert failed.status_code >= 500
-    assert len(stripe.paid(person.id)) == 1
+    await stripe.until_paid(person.id, 1)
     stripe.stop_losing_answers(person.id)
     if then == "added a card":
         stripe.add_card(person.id)
@@ -232,7 +230,7 @@ async def test_a_charge_never_confirmed_is_answered_in_time_and_paid_once(
     async def pay_once(person: Person, again: str) -> None:
         stripe.hold_charges(person.id)
         assert await _told(person, prompt, first) == "not known yet"
-        assert len(stripe.paid(person.id)) == 1
+        await stripe.until_paid(person.id, 1)
         stripe.release_charges(person.id)
 
         await _save_until_accepted(person, prompt, key=again)
@@ -337,7 +335,8 @@ async def test_a_save_that_cannot_look_for_an_earlier_payment_charges_nothing(
     """Stripe's answer to the first save was lost, and it is slow to say what
     the card has paid for. Without that, another charge might take it again."""
     stripe.lose_answers(person.id)
-    await _save(person, prompt, key=str(uuid4()))
+    assert await _told(person, prompt, str(uuid4())) == "not known yet"
+    await stripe.until_paid(person.id, 1)
     stripe.stop_losing_answers(person.id)
     stripe.stall_lists(person.id)
 
@@ -354,7 +353,8 @@ async def test_a_save_above_the_threshold_needs_no_look_at_earlier_payments(
 ):
     """It charges nothing, whatever Stripe can't say about an earlier one."""
     stripe.lose_answers(person.id)
-    await _save(person, prompt, key=str(uuid4()))
+    assert await _told(person, prompt, str(uuid4())) == "not known yet"
+    await stripe.until_paid(person.id, 1)
     stripe.stop_losing_answers(person.id)
     await _has(person, 5 * REFILL)
     stripe.stall_lists(person.id)

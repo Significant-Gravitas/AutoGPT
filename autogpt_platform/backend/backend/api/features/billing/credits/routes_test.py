@@ -21,6 +21,7 @@ from fakeredis.aioredis import FakeRedis
 from fastapi.routing import APIRoute
 from pytest_snapshot.plugin import Snapshot
 
+from backend.api.features.billing.credits import auto_top_up_time
 from backend.api.features.billing.credits.routes import (
     TEAM_ORG_CHECKOUT_REFUSED,
     TEAM_ORG_REFUND_REFUSED,
@@ -134,6 +135,15 @@ async def auto_top_up_lock_redis(
         new=AsyncMock(return_value=redis),
     )
     await redis.aclose()
+
+
+@pytest.fixture(autouse=True)
+def saves_have_plenty_of_time(mocker: pytest_mock.MockFixture) -> None:
+    """So one that waits for another here never gives up on a slow machine. What
+    a save does with little time is for `auto_top_up_charges_e2e_test`."""
+    mocker.patch.object(
+        auto_top_up_time.settings.config, "auto_top_up_save_seconds", 300
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -785,6 +795,24 @@ def test_an_empty_request_key_is_refused(mocker: pytest_mock.MockFixture) -> Non
     )
 
     assert response.status_code == 422
+    credit_model.top_up_credits.assert_not_called()
+
+
+def test_a_save_while_an_earlier_charge_is_unconfirmed_says_what_it_waits_for(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """The billing page knows this answer by its words (`STILL_CONFIRMING` in
+    useAutoRefillCard.ts), and doesn't show it as a failure."""
+    credit_model = _use_ledger(mocker, _Ledger(300))
+    credit_model.awaits_confirmation.return_value = True
+
+    response = client.post(
+        "/credits/auto-top-up", json={"threshold": 500, "amount": 1000}
+    )
+
+    assert response.status_code == 503
+    detail = response.json()["detail"]
+    assert "still waiting to hear whether your card was charged" in detail
     credit_model.top_up_credits.assert_not_called()
 
 

@@ -10,9 +10,16 @@ import { setTrialUser } from "@/tests/integrations/trial-fixtures";
  */
 
 import { TooltipProvider } from "@/components/atoms/Tooltip/BaseTooltip";
+import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import {
+  act,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { http, HttpResponse, type JsonBodyType } from "msw";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -396,6 +403,7 @@ describe("useAutoRefillCard", () => {
 
     try {
       await waitFor(() => expect(result.current.isLoading).toBe(false));
+      act(() => result.current.setOpen(true));
       act(() => {
         result.current.setThreshold("5");
         result.current.setRefillAmount("10");
@@ -407,11 +415,56 @@ describe("useAutoRefillCard", () => {
 
       act(() => result.current.disable());
       await waitFor(() => expect(bodies).toHaveLength(2));
+      expect(result.current.open).toBe(true);
     } finally {
       act(() => reload.release());
     }
     expect(bodies[1]).toEqual({ amount: 0, threshold: 0 });
+    await waitFor(() => expect(result.current.open).toBe(false));
   });
+
+  it.each([
+    {
+      detail:
+        "We're still waiting to hear whether your card was charged, so your auto top-up settings weren't saved. Please try again in a few minutes: a payment that went through is credited, not taken again.",
+      title: "Still checking your payment",
+      type: "info",
+    },
+    {
+      detail:
+        "Your auto top-up settings couldn't be saved right now. Nothing was charged; please try again in a moment.",
+      title: "Couldn't save auto top-up",
+      type: "error",
+    },
+  ])(
+    'a save answered with a 503 is shown as "$title"',
+    async ({ detail, title, type }) => {
+      server.use(
+        jsonHandler("get", "/api/credits/auto-top-up", {
+          amount: 0,
+          threshold: 0,
+        }),
+        http.post("*/api/credits/auto-top-up", () =>
+          HttpResponse.json({ detail }, { status: 503 }),
+        ),
+      );
+      render(<Toaster />);
+      const { result } = renderHook(() => useAutoRefillCard(), {
+        wrapper: makeWrapper(),
+      });
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+      act(() => {
+        result.current.setThreshold("10");
+        result.current.setRefillAmount("10");
+      });
+
+      act(() => result.current.save());
+
+      const shown = (await screen.findByText(detail)).closest("li");
+      expect(shown?.textContent).toBe(`${title}${detail}`);
+      expect(shown?.dataset.type).toBe(type);
+    },
+  );
 
   it("a second Save while the settings reload reuses the first save's key", async () => {
     const keys: (string | null)[] = [];
