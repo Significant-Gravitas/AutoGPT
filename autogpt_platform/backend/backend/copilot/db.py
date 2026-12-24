@@ -503,7 +503,8 @@ async def _create_chat_session_locked(
                 title=title,
             )
         )
-        # After the insert, which fails while another chat has the id.
+        # After the insert, which fails while another chat has the id, and before
+        # the commit, from when on the new chat can be opened.
         await empty_for_new_chat(session_id)
     return ChatSessionInfo.from_db(prisma_session)
 

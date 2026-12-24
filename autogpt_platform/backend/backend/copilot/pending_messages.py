@@ -43,6 +43,7 @@ from backend.data.redis_helpers import (
     string_compare_and_set,
     take_list_and_hold,
 )
+from backend.util.background import spawn_background_task
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +70,10 @@ _LAST_LOOK_ATTEMPTS = 3
 # the tool wrapper (which injects them into tool output) to sdk/service.py
 # (which persists a user row after the tool_result row).
 _PERSIST_QUEUE_KEY_PREFIX = "copilot:pending-persist:"
+
+# How long creating a chat waits for its queues to be emptied. A chat can't
+# answer without Redis, so there is nothing to wait longer for.
+_EMPTY_QUEUES_SECONDS = 3.0
 
 # Payload sent on the pub/sub notify channel.  Subscribers treat any
 # message as a wake-up hint; the value itself is not meaningful.
@@ -634,8 +639,24 @@ async def empty_for_new_chat(session_id: str) -> None:
     An id is free again once its chat is gone, and what waited for that chat
     must not reach this one. Called inside the transaction that inserts the
     row, so the old chat is gone by now and nobody can open the new one yet.
-    Raises if it fails, so that the chat isn't created.
+    Raises if it fails or takes too long, so that the chat isn't created: the
+    caller holds a database connection meanwhile.
     """
+    emptying = spawn_background_task(
+        _empty_queues(session_id), name=f"empty-queues-{session_id[:12]}"
+    )
+    try:
+        # Not a timeout around the calls: that waits for them to take its
+        # cancel, which a Redis call can drop or be slow to act on.
+        done, _ = await asyncio.wait({emptying}, timeout=_EMPTY_QUEUES_SECONDS)
+        if not done:
+            raise TimeoutError("Redis did not empty the chat's queues in time")
+        emptying.result()
+    finally:
+        emptying.cancel()
+
+
+async def _empty_queues(session_id: str) -> None:
     redis = await get_redis_async()
     await redis.delete(_buffer_key(session_id))
     await redis.delete(_persist_queue_key(session_id))
@@ -654,7 +675,9 @@ async def note_waiting_messages(session_id: str) -> list[str]:
 
 async def drop_noted_messages(session_id: str, noted: list[str]) -> None:
     """Drop the messages of a chat that is gone, and only those: a new chat
-    with the same id may have its own behind them by now. Best effort."""
+    with the same id may have its own behind them by now. Best effort, and the
+    buffer only: what a broken-off turn had read stays for
+    ``empty_for_new_chat`` or its TTL."""
     try:
         redis = await get_redis_async()
         await pop_matching_list_prefix(redis, _buffer_key(session_id), noted)

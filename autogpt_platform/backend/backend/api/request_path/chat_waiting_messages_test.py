@@ -2,10 +2,12 @@
 through the real app: the chat routes, the database and Redis are real.
 """
 
+import asyncio
+import contextlib
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
@@ -14,7 +16,7 @@ import pytest_asyncio
 from backend.api.features.chat import routes as chat_routes
 from backend.api.request_path.conftest import Account, Accounts
 from backend.copilot import db as chat_db
-from backend.copilot import transports
+from backend.copilot import pending_messages, transports
 from backend.copilot.pending_message_helpers import drain_pending_safe
 from backend.copilot.pending_messages import (
     PendingMessage,
@@ -67,6 +69,8 @@ async def test_a_deleted_chats_messages_go_with_it(
 
     assert gone.status_code == 204, gone.text
     assert await peek_pending_messages(chat_id) == []
+    # Creating a chat with the id drops this one, or it expires.
+    assert await drain_pending_for_persist(chat_id) == [OLD_SHOWN]
 
 
 async def test_a_chat_that_stays_keeps_its_messages(
@@ -167,6 +171,38 @@ async def test_a_chat_isnt_made_if_old_messages_cant_be_dropped(
         await _start(api, person, chat_id)
 
     assert await prisma.chatsession.find_unique(where={"id": chat_id}) is None
+
+
+async def test_a_chat_isnt_made_while_redis_doesnt_answer(
+    api: httpx.AsyncClient, accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The create gives up and lets go of its database connection, though the
+    call to Redis neither answers nor takes a cancel."""
+    person = await accounts.personal()
+    chat_id = str(uuid.uuid4())
+    answered = asyncio.Event()
+
+    async def no_answer(*_keys: str) -> None:
+        while not answered.is_set():
+            with contextlib.suppress(asyncio.CancelledError):
+                await answered.wait()
+
+    silent = MagicMock(delete=no_answer)
+    monkeypatch.setattr(pending_messages, "_EMPTY_QUEUES_SECONDS", 0.1)
+    with patch.object(
+        pending_messages, "get_redis_async", AsyncMock(return_value=silent)
+    ):
+        creating = asyncio.create_task(_start(api, person, chat_id))
+        try:
+            finished, _ = await asyncio.wait({creating}, timeout=20)
+            assert finished
+            assert isinstance(creating.exception(), DatabaseError)
+        finally:
+            answered.set()
+
+    # Not blocked by a transaction that is still open.
+    assert await prisma.chatsession.find_unique(where={"id": chat_id}) is None
+    assert await _start(api, person, chat_id) == 200
 
 
 async def _chat_with_messages(api: httpx.AsyncClient, person: Account) -> str:
