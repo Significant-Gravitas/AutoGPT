@@ -99,6 +99,8 @@ def outside_the_api(monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture) -> N
         )
 
     scheduler = MagicMock(add_execution_schedule=scheduled)
+    # A saved workflow gets a cover picture later, from an image service.
+    mocker.patch("backend.api.features.library.db.add_generated_agent_image")
     for routes in (schedule_routes, v2_schedules):
         mocker.patch.object(routes, "get_scheduler_client", return_value=scheduler)
 
