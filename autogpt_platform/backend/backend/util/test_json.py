@@ -7,6 +7,7 @@ import json
 import pathlib
 import re
 import threading
+import time
 import urllib.request
 import uuid
 from collections import OrderedDict, deque
@@ -34,6 +35,7 @@ from backend.util.json import (
     describe_validation_error,
     sanitize_string,
     validate_with_jsonschema,
+    whole_number_past_64_bits,
 )
 
 
@@ -1701,3 +1703,14 @@ def test_a_stripe_object_is_encoded_as_its_fields_and_never_its_api_key(encode):
         "last": None,
     }
     assert "sk_test" not in encoded
+
+
+def test_whole_number_scan_stays_linear_on_an_unclosed_string():
+    # An unclosed string of punctuation made the earlier token pattern
+    # backtrack exponentially: 30 characters took about 30 seconds.
+    text = '[12345678901234567890123, "' + "!" * 30
+
+    started = time.monotonic()
+    whole_number_past_64_bits(text, [1.5])
+
+    assert time.monotonic() - started < 1

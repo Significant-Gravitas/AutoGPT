@@ -210,9 +210,10 @@ _LONG_DIGIT_RUN = re.compile(r"\d{19}")
 
 
 # One JSON token; whitespace between tokens is skipped. Only run on text
-# orjson already accepted, so nothing else can appear.
+# orjson already accepted, so nothing else can appear. The string part is
+# unrolled so it stays linear even on an unclosed string.
 _JSON_TOKEN = re.compile(
-    r'"(?:[^"\\]+|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[{}\[\],:]|true|false|null'
+    r'"[^"\\]*(?:\\.[^"\\]*)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[{}\[\],:]|true|false|null'
 )
 _Found = tuple[int, list[str | int]]
 
