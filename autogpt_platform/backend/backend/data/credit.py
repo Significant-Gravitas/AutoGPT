@@ -29,6 +29,7 @@ from prisma.types import (
 from pydantic import BaseModel
 
 from backend.api.features.admin.model import UserHistoryResponse
+from backend.api.features.billing.credits.auto_top_up_lock import auto_top_up_setup_lock
 from backend.data import subscription_activation, subscription_trial_stripe
 from backend.data.account_deletion import refuse_closed_account
 from backend.data.block_cost_config import BLOCK_COSTS
@@ -97,6 +98,7 @@ from backend.data.top_up_candidates import WINDOW_DAYS
 from backend.data.top_up_ledger import (
     close_unactivated_top_up,
     closed_without_credits,
+    database_time,
     mark_not_charged,
 )
 from backend.data.top_up_payment import (
@@ -1122,26 +1124,51 @@ class UserCredit(UserCreditBase):
     async def _auto_top_up_after_spend(
         self, user_id: str, balance: int, metadata: UsageTransactionMetadata
     ) -> None:
-        """Top the user up if the spend left *balance* below their threshold."""
+        """Top the user up if the spend left *balance* below their threshold.
+
+        One charge at a time per user, saves of the settings included: the
+        balance only rises once the card has paid, so runs spending together
+        would each see the low one and charge. When the lock can't be had, the
+        next spend tries again."""
         auto_top_up = await get_auto_top_up(user_id)
-        if (
-            auto_top_up.threshold
-            and balance < auto_top_up.threshold
-            and not await _legacy_chat_top_up_exists(user_id, metadata)
-        ):
+        if not _is_under(auto_top_up, balance):
+            return
+        if await _legacy_chat_top_up_exists(user_id, metadata):
+            return
+        spent_at = await database_time()
+        async with auto_top_up_setup_lock(user_id, _RUN_LOCK_WAIT_SECONDS) as state:
+            if state != "held":
+                return
             try:
-                await self._top_up_credits(
-                    user_id=user_id,
-                    amount=auto_top_up.amount,
-                    key=_auto_top_up_key(user_id, metadata),
-                    ceiling_balance=auto_top_up.threshold,
-                    top_up_type=TopUpType.AUTO,
-                )
+                await self._top_up_after_spend(user_id, spent_at, metadata)
             except Exception as e:
                 # Failed top-up is not critical, we can move on.
                 logger.error(
                     f"Auto top-up failed for user {user_id}, balance: {balance}, amount: {auto_top_up.amount}, error: {e}"
                 )
+
+    async def _top_up_after_spend(
+        self, user_id: str, spent_at: datetime, metadata: UsageTransactionMetadata
+    ) -> None:
+        """Under the user's lock: charge, unless the spend is answered already,
+        by a top-up credited since or one the card had paid for, or may be by
+        a payment nobody has confirmed yet."""
+        # The settings may have changed, or been switched off, meanwhile.
+        auto_top_up = await get_auto_top_up(user_id)
+        if not _is_under(auto_top_up, await self.get_credits(user_id)):
+            return
+        await self.finish_paid_top_ups(user_id)
+        answered = await self.topped_up_since(user_id, spent_at)
+        if answered or await self.awaits_confirmation(user_id):
+            return
+        await self._top_up_credits(
+            user_id=user_id,
+            amount=auto_top_up.amount,
+            key=_auto_top_up_key(user_id, metadata),
+            ceiling_balance=auto_top_up.threshold,
+            top_up_type=TopUpType.AUTO,
+            idempotency_key=uuid4().hex,
+        )
 
     async def top_up_credits(
         self,
@@ -2232,6 +2259,9 @@ async def _awaits_confirmation(user_id: str) -> bool:
     return bool(rows)
 
 
+# How long a run's spend waits for a top-up already on its way.
+_RUN_LOCK_WAIT_SECONDS = 10
+
 # How long a charge nobody confirmed may still go through at Stripe.
 _UNCONFIRMED_SECONDS = 120
 
@@ -2249,6 +2279,11 @@ def _one_request(
         "idempotency_key": f"top-up-{attempt_id}-{payment_method_id}",
         "max_network_retries": 0,
     }
+
+
+def _is_under(auto_top_up: AutoTopUpConfig, balance: int) -> bool:
+    """Whether *balance* calls for a top-up; never while it is switched off."""
+    return bool(auto_top_up.threshold) and balance < auto_top_up.threshold
 
 
 def _auto_top_up_key(user_id: str, metadata: UsageTransactionMetadata) -> str:

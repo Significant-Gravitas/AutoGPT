@@ -1052,7 +1052,7 @@ async def test_a_top_ups_own_late_activation_never_touches_the_top_up_that_took_
 ):
     """Stripe's answer to a run's first charge is held, so its top-up waits
     for its own activation. Meanwhile a chargeback for all of it closes that
-    top-up, and the run's next spend starts a second one under the freed key,
+    top-up, and a second one for the run is charged under the freed key,
     its answer held too. The first answer then comes and its activation goes
     on: it leaves the second alone, which its own answer activates, once.
     Neither answer timed out, which would log a failed top-up."""
@@ -1076,7 +1076,7 @@ async def test_a_top_ups_own_late_activation_never_touches_the_top_up_that_took_
             "top-ups": [_state(t, first) for t in await _top_ups(account.id)],
             "at Stripe": _dispute_writes(fake_stripe, dispute_id),
         }
-        spends.append(asyncio.create_task(_spend(account, run=run)))
+        spends.append(asyncio.create_task(_charged_for_a_run(account, run=run)))
         held.append(await asyncio.to_thread(fake_stripe.wait_until_charges_held, 2))
         second = fake_stripe.payments_charged(account.customer)[-1]
         fake_stripe.release_charge(first)
@@ -1160,8 +1160,8 @@ async def test_a_run_out_of_time_stops_inside_a_customer_and_the_next_run_goes_o
     try:
         await _ready_for_an_automatic_top_up(account)
         async with _activation_refused(account.id):
-            await _spend(account)
-            await _spend(account)
+            await _charged_for_a_run(account)
+            await _charged_for_a_run(account)
         payments = fake_stripe.payments_charged(account.customer)
         await _past_the_grace(account.id)
         before = await UserCredit().get_credits(account.id)
@@ -1554,8 +1554,8 @@ async def test_a_run_whose_first_customers_last_page_ends_late_still_finishes_on
     try:
         await _ready_for_an_automatic_top_up(account)
         async with _activation_refused(account.id):
-            await _spend(account)
-            await _spend(account)
+            await _charged_for_a_run(account)
+            await _charged_for_a_run(account)
         payments = fake_stripe.payments_charged(account.customer)
         for _ in range(100):
             fake_stripe.add_payment(account.customer, COST, {})
@@ -2050,6 +2050,27 @@ async def _spend(account: Account, cost: int = COST, run: str | None = None) -> 
             graph_exec_id=run or f"run-{uuid4()}", graph_id="graph", reason="A spend"
         ),
     )
+
+
+async def _charged_for_a_run(account: Account, run: str | None = None) -> int:
+    """A spend in a run, and its top-up charged there and then. A spend on its
+    own leaves the card alone while an earlier charge isn't confirmed, so this
+    is how an account comes to have two such charges, as older ones may."""
+    run = run or f"run-{uuid4()}"
+    await set_auto_top_up(account.id, AutoTopUpConfig(threshold=0, amount=0))
+    left = await _spend(account, run=run)
+    await set_auto_top_up(account.id, AutoTopUpConfig(threshold=TOP_UP, amount=TOP_UP))
+    try:
+        await UserCredit()._top_up_credits(
+            account.id,
+            TOP_UP,
+            key=f"AUTO-TOP-UP-{account.id}-{run}",
+            ceiling_balance=TOP_UP,
+            top_up_type=TopUpType.AUTO,
+        )
+    except Exception:
+        """Its activation was refused, as the test asked."""
+    return left
 
 
 async def _paid_but_left_inactive(
