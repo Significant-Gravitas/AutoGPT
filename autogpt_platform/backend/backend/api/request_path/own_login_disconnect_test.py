@@ -15,6 +15,7 @@ import pytest_asyncio
 from pydantic import BaseModel, ConfigDict, SecretStr
 from pytest_mock import MockerFixture
 
+from backend.api.external.v2.key_scope_test_support import make_key
 from backend.api.features.account_deletion import connected_apps
 from backend.api.features.integrations import router
 from backend.api.features.orgs import team_db
@@ -226,6 +227,56 @@ async def test_nobody_else_disconnects_it(
     )
     assert refused.status_code == 404, refused.text
     assert provider.revoked() == [] and await _connected(scene)
+
+
+@pytest.mark.parametrize("trigger", ["running", "stopped"])
+@pytest.mark.parametrize("limit", ["its team", "another team", "none"])
+async def test_a_key_limited_to_a_team_stops_no_trigger_elsewhere(
+    api: httpx.AsyncClient,
+    accounts: Accounts,
+    scene: Scene,
+    provider: Provider,
+    limit: str,
+    trigger: str,
+) -> None:
+    person = scene.person.user_id
+    # Who may disconnect a login with a key at all.
+    await prisma.orgmember.update_many(
+        where={"orgId": scene.org_id, "userId": person}, data={"isAdmin": True}
+    )
+    another = await accounts.team(scene.org_id, scene.person)
+    await prisma.teammember.update_many(
+        where={"userId": person}, data={"isAdmin": True}
+    )
+    if trigger == "stopped":
+        await prisma.agentpreset.update(
+            where={"id": scene.trigger}, data={"Webhook": {"disconnect": True}}
+        )
+    team = {"its team": scene.squad, "another team": another, "none": None}[limit]
+    key = await make_key(person, scene.org_id, team)
+
+    async def disconnect(force: bool) -> httpx.Response:
+        return await api.delete(
+            f"/api/v2/integrations/credentials/{scene.login}",
+            params={"force": force},
+            headers={"X-API-Key": key},
+        )
+
+    reaches = limit != "another team" or trigger == "stopped"
+    if trigger == "running":
+        asked = await disconnect(force=False)
+        assert asked.status_code == (409 if reaches else 403), asked.text
+    done = await disconnect(force=True)
+
+    if reaches:
+        assert done.status_code == 204, done.text
+        assert provider.revoked() == [scene.login] and not await _connected(scene)
+        return
+    assert done.status_code == 403 and "outside the team" in done.text
+    assert provider.revoked() == [] and provider.deregistered() == []
+    assert await _connected(scene)
+    left = await prisma.agentpreset.find_unique_or_raise(where={"id": scene.trigger})
+    assert left.webhookId == scene.webhook
 
 
 async def _disconnect(

@@ -27,8 +27,8 @@ import {
 } from "../../modals/RunAgentInputs/helpers";
 import { useSeedPresetForm } from "../shared/useSeedPresetForm";
 import {
-  hasChangedLogins,
   hasLostLogin,
+  hasPickedLogins,
   mergeTriggerPresetInputs,
   splitTriggerPresetInputs,
 } from "./helpers";
@@ -203,11 +203,14 @@ export function useSelectedTriggerView({ triggerId, agent }: Args) {
     const inputsChanged =
       JSON.stringify(mergedInputs) !== JSON.stringify(query.data.inputs || {});
 
-    const credentialsChanged = hasChangedLogins({
-      stored: query.data.credentials ?? {},
-      form: credentials,
-      allProviders,
-    });
+    const credentialsChanged = query.data.webhook_id
+      ? JSON.stringify(credentials) !==
+        JSON.stringify(query.data.credentials || {})
+      : hasPickedLogins({
+          stored: query.data.credentials ?? {},
+          form: credentials,
+          allProviders,
+        });
 
     // One that stopped is set up again from both, unless its login is gone, or
     // may be: with a login that is gone, not even a new name would be saved.

@@ -201,7 +201,8 @@ async def delete_credential(
 
     Webhooks registered with it are removed, and OAuth tokens are revoked at
     the provider. While an agent still uses one of those webhooks the request
-    is refused with 409 unless `force=true`.
+    is refused with 409 unless `force=true`. A key limited to a team gets a 403
+    while a trigger outside that team uses the credential.
 
     Platform-provided credentials cannot be deleted. Any agents using this
     credential will fail on their next run.
@@ -241,6 +242,7 @@ async def delete_credential(
                 existing,
                 ProviderName(existing.provider),
                 force=force,
+                only_team=auth.team_id_restriction,
             )
         except NeedConfirmation as e:
             raise HTTPException(

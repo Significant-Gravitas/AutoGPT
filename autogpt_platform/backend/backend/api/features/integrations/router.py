@@ -1531,6 +1531,19 @@ def _triggered_graph_ids(webhooks: list[WebhookWithRelations]) -> set[str]:
     }
 
 
+def _triggers_outside(team_id: str, webhooks: list[WebhookWithRelations]) -> bool:
+    """Whether any trigger of *webhooks* is in another place than *team_id*."""
+    return any(
+        place != team_id
+        for webhook in webhooks
+        if webhook.triggered_presets or webhook.triggered_nodes
+        for place in (
+            webhook.team_id,
+            *(preset.team_id for preset in webhook.triggered_presets),
+        )
+    )
+
+
 @router.delete("/{provider}/credentials/{cred_id}")
 async def delete_credentials(
     provider: Annotated[
@@ -1587,6 +1600,7 @@ async def delete_and_revoke_credentials(
     provider: ProviderName,
     *,
     force: bool,
+    only_team: str | None = None,
 ) -> Disconnected:
     """Delete the user's credentials, then revoke their tokens at the provider.
 
@@ -1599,7 +1613,9 @@ async def delete_and_revoke_credentials(
 
     They are the user's own, so no role is asked for, in no team or organization
     a webhook of theirs reaches, and none can keep the login connected. The
-    triggers those webhooks fired are the user's too: they stop.
+    triggers those webhooks fired are the user's too: they stop. Access limited to
+    *only_team* reaches no further here either: it is refused while a trigger
+    elsewhere uses the login.
 
     Holds the workflows' attachment locks and a lease on the credentials, so a
     webhook attached meanwhile refuses the deletion instead.
@@ -1649,6 +1665,12 @@ async def delete_and_revoke_credentials(
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail="Webhook attachments changed; retry the deletion",
+                )
+            if only_team is not None and _triggers_outside(only_team, current_webhooks):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="A trigger outside the team this access is limited to "
+                    "uses this login. Disconnect it in the app's settings instead",
                 )
 
             async def cleanup_revoke_and_delete() -> Disconnected:

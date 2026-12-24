@@ -73,11 +73,11 @@ export function hasLostLogin(args: {
 }
 
 /**
- * Whether the form's logins are others than the stored ones. A field its picker
- * emptied because the login is gone is no change: sent along, it would have a
- * new name refused.
+ * Whether the form's logins are others than a stopped trigger's stored ones. A
+ * field its picker emptied because the login is gone is no change: sent along, it
+ * would have a new name refused.
  */
-export function hasChangedLogins(args: {
+export function hasPickedLogins(args: {
   stored: StoredKeys;
   form: Record<string, NonNullable<StoredKeys>[string] | undefined>;
   allProviders: CredentialsProvidersContextType | null;

@@ -33,9 +33,11 @@ vi.mock("next/navigation", async (importOriginal) => ({
 const MASK = "_node_input_mask_abc123";
 const OLD_LOGIN = login("old-login");
 const NEW_LOGIN = login("new-login");
+const THIRD_LOGIN = login("third-login");
+const NOTES_LOGIN = login("notes-login", "linear");
 
-function login(id: string) {
-  return { id, provider: "github", type: "api_key" as const, title: id };
+function login(id: string, provider = "github") {
+  return { id, provider, type: "api_key" as const, title: id };
 }
 
 function makeTrigger(overrides: Partial<LibraryAgentPreset> = {}) {
@@ -83,6 +85,14 @@ function renderPage(args: {
               credentials_provider: ["github"],
               credentials_types: ["api_key"],
             },
+            ...(args.trigger.credentials?.notes && {
+              notes: {
+                title: "Notes",
+                type: "object",
+                credentials_provider: ["linear"],
+                credentials_types: ["api_key"],
+              },
+            }),
           },
           required: ["github_credentials"],
         },
@@ -119,11 +129,15 @@ function renderPage(args: {
       return HttpResponse.json({ ...args.trigger, webhook_id: "webhook-2" });
     }),
   );
-  const github = {
-    provider: "github",
-    providerName: "GitHub",
-    savedCredentials: args.logins,
-  } as unknown as CredentialsProviderData;
+  const [github, linear] = ["github", "linear"].map((provider) => {
+    const logins = args.logins?.filter((l) => l.provider === provider);
+    return {
+      provider,
+      providerName: provider,
+      savedCredentials: logins,
+      allProviderCredentials: logins,
+    } as unknown as CredentialsProviderData;
+  });
   render(
     <NuqsTestingAdapter
       searchParams={
@@ -132,7 +146,9 @@ function renderPage(args: {
           : "activeTab=triggers"
       }
     >
-      <CredentialsProvidersContext.Provider value={args.logins && { github }}>
+      <CredentialsProvidersContext.Provider
+        value={args.logins && { github, linear }}
+      >
         <NewAgentLibraryView />
       </CredentialsProvidersContext.Provider>
     </NuqsTestingAdapter>,
@@ -158,24 +174,10 @@ test("it says that its login was disconnected and what to do", async () => {
   ).toBeDefined();
 });
 
-test("while its login is gone, a new name is saved without starting it", async () => {
-  const patches = renderPage({
-    trigger: makeTrigger(),
-    logins: [],
-    selected: true,
-  });
-
-  const name = await screen.findByDisplayValue("On push");
-  await userEvent.type(name, "!");
-  await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
-
-  await waitFor(() => expect(patches).toEqual([{ name: "On push!" }]));
-});
-
 test("picking another login and saving starts it with that one", async () => {
   const patches = renderPage({
     trigger: makeTrigger(),
-    logins: [NEW_LOGIN, login("third-login")],
+    logins: [NEW_LOGIN, THIRD_LOGIN],
     selected: true,
   });
 
@@ -192,6 +194,76 @@ test("picking another login and saving starts it with that one", async () => {
     credentials: { github_credentials: NEW_LOGIN },
   });
 });
+
+test.each([
+  ["none is left", []],
+  ["one other is left", [NEW_LOGIN]],
+  ["several others are left", [NEW_LOGIN, THIRD_LOGIN]],
+])(
+  "with its login gone, a new name alone doesn't start it: %s",
+  async (_, logins) => {
+    const patches = renderPage({
+      trigger: makeTrigger(),
+      logins,
+      selected: true,
+    });
+
+    await screen.findByText(/the login it used was disconnected/);
+    await userEvent.type(await screen.findByDisplayValue("On push"), "!");
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => expect(patches).toEqual([{ name: "On push!" }]));
+  },
+);
+
+test("the only other login is there to pick, and starts it once picked", async () => {
+  const patches = renderPage({
+    trigger: makeTrigger(),
+    logins: [NEW_LOGIN],
+    selected: true,
+  });
+
+  await userEvent.selectOptions(
+    await screen.findByRole("combobox", { name: /select .*credential/i }),
+    NEW_LOGIN.id,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+  await waitFor(() => expect(patches).toHaveLength(1));
+  expect(patches[0].credentials).toEqual({ github_credentials: NEW_LOGIN });
+});
+
+test.each([
+  ["its logins are there", [OLD_LOGIN, NOTES_LOGIN], undefined],
+  ["its logins are loading", null, undefined],
+  ["another login it used is gone", [OLD_LOGIN], OLD_LOGIN],
+  [
+    "that one is gone and several others are left",
+    [OLD_LOGIN, login("n2", "linear"), login("n3", "linear")],
+    OLD_LOGIN,
+  ],
+])(
+  "a trigger that runs keeps to what its form shows: %s",
+  async (_, logins, left) => {
+    const trigger = makeTrigger({
+      webhook_id: "webhook-1",
+      credentials: { github_credentials: OLD_LOGIN, notes: NOTES_LOGIN },
+    });
+    const patches = renderPage({ trigger, logins, selected: true });
+
+    await userEvent.type(await screen.findByDisplayValue("On push"), "!");
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => expect(patches).toHaveLength(1));
+    expect(patches[0]).toEqual({
+      name: "On push!",
+      ...(left && {
+        inputs: trigger.inputs,
+        credentials: { github_credentials: left },
+      }),
+    });
+  },
+);
 
 test("until the logins are known, a new name is saved without starting it", async () => {
   const patches = renderPage({
