@@ -48,6 +48,8 @@ _NUMBER = re.compile(r"\d[\d.]*[smhd]?")
 # What the shell fills in or makes other words of, so the word is not the name that
 # runs. A `[` alone is a test.
 FILLED_IN = re.compile(r"[$`{*?]|\[.")
+# What can come out as no word at all, where a pattern stays as it is.
+_MAY_BE_NOTHING = re.compile(r"[$`]")
 # A module by its path; any other name is a package's, or built in.
 _MODULE_PATH = re.compile(r"[./~$`]|file:")
 # Settings of PHP, each a file to run with the one it is given.
@@ -225,8 +227,7 @@ def _interpreted(
     kinds = {option.kind for option in options}
     files = [file for option in options for file in _loaded(option, program)]
     script = _spelled_out(given[0], program) if given and "inline" not in kinds else []
-    # Another option of a shell can have it run the script after all: `bash -n +o noexec`.
-    if "check" in kinds and (not program.shell or kinds == {"check"}):
+    if "check" in kinds and _checks_only(kinds, given, program):
         return Run(files=files)
     if "interactive" in kinds:
         return Run(files=files + script + _feeding(command.stdin))
@@ -251,6 +252,14 @@ def _interpreted(
     if not program.shell or "/" in given[0]:
         return Run(files=files + script)
     return Run(files=files + script, on_path=given[0], path_first=program.path_first)
+
+
+def _checks_only(kinds: set[str], given: list[str], program: ProgramOptions) -> bool:
+    """Whether a check of a file's syntax runs none of it. Another option of a shell can
+    turn that off again (``bash -n +o noexec x.sh``). A file that the shell fills in may
+    come out as nothing, and what follows it is then read for options."""
+    may_be_nothing = len(given) > 1 and _MAY_BE_NOTHING.search(given[0])
+    return not may_be_nothing and (not program.shell or kinds == {"check"})
 
 
 def _loaded(option: Option, program: ProgramOptions) -> list[str]:

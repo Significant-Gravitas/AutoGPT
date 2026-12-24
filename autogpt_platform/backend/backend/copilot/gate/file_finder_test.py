@@ -402,6 +402,7 @@ def test_a_line_joined_by_a_backslash_hides_nothing(command):
         "ls | xargs -I{} node --check {}",
         "find . -name '*.php' -exec php -l {} \\;",
         'for f in *.sh; do bash -n "$f" && echo ok; done',
+        "node --check src/*.js test/*.js",
         "find . -name '*.sh' -exec wc -l {} +",
         "find . -name x.sh -delete",
         "find . -exec \\;",
@@ -520,6 +521,9 @@ def test_other_commands_name_nothing(command):
         "ls | xargs tsx watch",
         "ls | xargs -n1 node",
         "ls | xargs bash -nu",
+        # Where the file to check comes out as nothing, the next word may be an option.
+        "bash -n $X +o noexec ./x.sh",
+        "node --check `f` -r ./hook.js x.js",
         "ls | xargs node --test",
         "ls | xargs bash -c",
         "ls | xargs python3 -c",
