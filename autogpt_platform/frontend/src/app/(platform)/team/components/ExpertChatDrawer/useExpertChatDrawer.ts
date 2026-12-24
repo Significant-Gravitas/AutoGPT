@@ -604,7 +604,7 @@ export function useExpertChatDrawer({
   // Most cards fail quietly and keep their form, so this path owns the toast;
   // the composer shows its own and restores the draft. A card that shows one
   // too skips it for a ReportedSendError. A refusal for want of a plan goes on
-  // as it is: its notice has one place, so the card's wording replaces this.
+  // as it is: both notices share PAYWALL_TOAST_KEY, so the card's replaces this.
   async function onActionSend(message: string) {
     try {
       await onSend(message);

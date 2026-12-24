@@ -1,6 +1,8 @@
 import { CopilotChatActionsProvider } from "@/app/(platform)/copilot/components/CopilotChatActionsProvider/CopilotChatActionsProvider";
 import { CopilotPendingReviews } from "@/app/(platform)/copilot/components/CopilotPendingReviews/CopilotPendingReviews";
 import {
+  getGetV2GetSessionMockHandler200,
+  getGetV2GetSessionResponseMock200,
   getGetV2ListSessionsMockHandler200,
   getPostV2CreateSessionMockHandler200,
   getPostV2CreateSessionResponseMock200,
@@ -13,12 +15,21 @@ import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pen
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
+import {
+  assistantTextChunks,
+  streamSseResponse,
+} from "@/tests/integrations/copilot-sse";
 import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { useExpertChatDrawer } from "../useExpertChatDrawer";
+
+vi.mock("@/app/(platform)/copilot/helpers", async (importActual) => ({
+  ...(await importActual<typeof import("@/app/(platform)/copilot/helpers")>()),
+  getCopilotAuthHeaders: async () => ({ "x-test-auth": "yes" }),
+}));
 
 vi.mock("@/hooks/useIsBillingEnabled", () => ({
   useIsBillingEnabled: () => true,
@@ -71,6 +82,7 @@ function StartingChat({
         organizationId={organizationId}
         teamId={null}
       />
+      <output>{JSON.stringify(chat.messages)}</output>
       <Toaster />
     </CopilotChatActionsProvider>
   );
@@ -98,10 +110,12 @@ function errorNotices() {
 
 test("a review approved while its chat is still starting is reported once", async () => {
   let isCreating = false;
+  const prompts: string[] = [];
   let start = () => {};
   const started = new Promise<void>((resolve) => {
     start = resolve;
   });
+  // For a failed assertion; a passing run lets it go itself, below.
   onTestFinished(() => start());
   serveOneReview();
   server.use(
@@ -110,18 +124,38 @@ test("a review approved while its chat is still starting is reported once", asyn
       await started;
       return getPostV2CreateSessionResponseMock200({ id: "chat-2" });
     }),
+    getGetV2GetSessionMockHandler200(
+      getGetV2GetSessionResponseMock200({
+        id: "chat-2",
+        messages: [],
+        active_stream: null,
+      }),
+    ),
+    http.post("*/api/chat/sessions/chat-2/stream", async ({ request }) => {
+      prompts.push(await request.clone().text());
+      return streamSseResponse(assistantTextChunks("On it."), {
+        abortSignal: request.signal,
+      });
+    }),
   );
   const user = userEvent.setup();
   render(<StartingChat />);
-  const [approve] = await screen.findAllByRole("button", { name: /^Approve/ });
+  await screen.findAllByRole("button", { name: /^Approve/ });
   await user.click(screen.getByRole("button", { name: "Send a prompt" }));
   await waitFor(() => expect(isCreating).toBe(true));
 
-  await user.click(approve);
+  await user.click(screen.getAllByRole("button", { name: /^Approve/ })[0]);
 
   expect(
     await screen.findByText(/^Saved review decisions still apply/),
   ).toBeDefined();
+  expect(errorNotices()).toEqual(["Couldn't send the review follow-up"]);
+
+  // The chat starts, the prompt that was waiting for it goes out, and neither
+  // adds a notice.
+  start();
+  await waitFor(() => expect(prompts.join()).toContain("Draft the memo"));
+  expect(await screen.findByText(/On it[.]/)).toBeDefined();
   expect(errorNotices()).toEqual(["Couldn't send the review follow-up"]);
 });
 
