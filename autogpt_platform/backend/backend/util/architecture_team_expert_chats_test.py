@@ -57,7 +57,9 @@ _NEEDS_NO_LOOK = {
     "copilot/tools/delegate_to_expert.py",
     "copilot/tools/expert_delegation.py",
     "copilot/tools/routines.py",
-    # A child the tool that asks has checked already.
+    # A child the tool that asks has checked already, or made itself for an expert of
+    # the person's own.
+    "copilot/tools/delegated_answer.py",
     "copilot/tools/stopped_sub_session.py",
     # Learns only from a chat of the scope it learns for, and a team's expert has
     # none.
