@@ -882,6 +882,7 @@ class TestGetSubSessionResult:
             messages=[],
         )
         sub.metadata.delegated_by_session_id = None
+        sub.metadata.team_expert = False
         looked_up: list[str] = []
 
         async def fake_get(sid):
@@ -1001,6 +1002,7 @@ class TestGetSubSessionResult:
             messages=[],
         )
         sub.metadata.delegated_by_session_id = None
+        sub.metadata.team_expert = False
         looked_up: list[str] = []
 
         async def fake_get(sid):
