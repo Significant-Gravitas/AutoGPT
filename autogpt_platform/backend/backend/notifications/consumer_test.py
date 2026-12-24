@@ -15,6 +15,7 @@ import pytest
 from aio_pika.exceptions import ChannelInvalidStateError
 from postmarker.exceptions import ClientError
 
+from backend.notifications import briefing_runner
 from backend.notifications import notifications as delivery
 from backend.notifications.notifications import NotificationManager
 from backend.util.process import AppProcess
@@ -290,6 +291,40 @@ async def test_a_hung_handler_is_a_transient_failure_not_a_channel_loss(monkeypa
     assert attempts == delivery.MAX_CONSUMER_RETRY_ATTEMPTS
     message.reject.assert_awaited_once_with(requeue=False)
     message.ack.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_backoff")
+async def test_work_meant_to_run_again_is_retried_and_logged_at_info(monkeypatch):
+    """A briefing dropped for a scope lost while it was built asks to run
+    again (`RunAgain`): retried as a failure is, but logged at info, since
+    nothing went wrong, and acked once it runs."""
+    manager = _manager()
+    message = _message()
+    runs = 0
+
+    async def dropped_once(_: str) -> bool:
+        nonlocal runs
+        runs += 1
+        if runs == 1:
+            raise briefing_runner.BriefingScopeLost("a scope was lost")
+        return True
+
+    logger = MagicMock()
+    monkeypatch.setattr(delivery, "logger", logger)
+
+    await asyncio.wait_for(
+        manager._process_message_with_retry(message, dropped_once, "q"), timeout=30
+    )
+
+    assert runs == 2
+    message.ack.assert_awaited_once()
+    logger.warning.assert_not_called()
+    assert [
+        call.args[0]
+        for call in logger.info.call_args_list
+        if call.args[0].startswith("Running again")
+    ] == ["Running again on attempt 1/3 in q: a scope was lost. Retrying in 0s."]
 
 
 # ── the handlers are supervised ────────────────────────────────────────────

@@ -9,7 +9,7 @@ import {
 } from "react";
 import { PromptInputTextarea } from "@/components/organisms/PromptInput/PromptInput";
 import { parseCredentialMentions } from "./helpers";
-import { isKey } from "@/lib/keyboard";
+import { isKey, isSubmitKey } from "@/lib/keyboard";
 import { isTouchDevice } from "@/lib/platform";
 import { HIDDEN_FROM_REPLAY } from "@/lib/replay-privacy";
 import { cn } from "@/lib/utils";
@@ -25,6 +25,8 @@ import { useCredentialMentionEditor } from "./useCredentialMentionEditor";
 
 interface Props {
   id?: string;
+  /** Id of text read out with the field when it takes focus. */
+  describedBy?: string;
   value: string;
   onChange: (value: string, input: MentionInput) => void;
   onKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
@@ -32,6 +34,8 @@ interface Props {
   onBlur?: () => void;
   onInputReady?: (input: MentionInput) => void;
   onMultilineChange?: (multiline: boolean) => void;
+  /** Enter submits on a touch device too. */
+  submitOnTouchEnter?: boolean;
   disabled?: boolean;
   placeholder?: string;
   className?: string;
@@ -54,6 +58,7 @@ function restoreSelection(input: HTMLElement, selection: PendingSelection) {
 
 export function CredentialMentionEditor({
   id,
+  describedBy,
   value,
   onChange,
   onKeyDown,
@@ -61,6 +66,7 @@ export function CredentialMentionEditor({
   onBlur,
   onInputReady,
   onMultilineChange,
+  submitOnTouchEnter = false,
   disabled,
   placeholder,
   className,
@@ -133,10 +139,11 @@ export function CredentialMentionEditor({
     if (event.defaultPrevented || !isKey(event, "Enter")) return;
     event.preventDefault();
     // Like the plain textarea: on a phone Enter adds a line and the send
-    // button sends.
-    if (event.shiftKey || isTouchDevice())
-      document.execCommand("insertText", false, "\n");
-    else event.currentTarget.closest("form")?.requestSubmit();
+    // button sends, unless the host asked for Enter to send.
+    const sends =
+      isSubmitKey(event) && (submitOnTouchEnter || !isTouchDevice());
+    if (sends) event.currentTarget.closest("form")?.requestSubmit();
+    else document.execCommand("insertText", false, "\n");
   }
 
   function handlePaste(event: ClipboardEvent<HTMLDivElement>) {
@@ -155,6 +162,7 @@ export function CredentialMentionEditor({
       <PromptInputTextarea
         id={inputId}
         aria-label="Chat message input"
+        aria-describedby={describedBy}
         value={value}
         onChange={handleTextareaChange}
         onKeyDown={onKeyDown}
@@ -162,6 +170,7 @@ export function CredentialMentionEditor({
         onFocus={handleFocus}
         onBlur={handleBlur}
         onMultilineChange={onMultilineChange}
+        submitOnTouchEnter={submitOnTouchEnter}
         disabled={disabled}
         placeholder={placeholder}
         className={cn("text-left", className)}
@@ -182,10 +191,12 @@ export function CredentialMentionEditor({
         id={inputId}
         role="textbox"
         aria-label="Chat message input"
+        aria-describedby={describedBy}
         aria-multiline="true"
         aria-disabled={disabled}
         data-slot="input-group-control"
         data-placeholder={placeholder}
+        enterKeyHint={submitOnTouchEnter ? "send" : undefined}
         contentEditable={!disabled}
         suppressContentEditableWarning
         onInput={handleInput}

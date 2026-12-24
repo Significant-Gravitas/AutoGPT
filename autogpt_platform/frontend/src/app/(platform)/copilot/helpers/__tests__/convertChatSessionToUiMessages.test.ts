@@ -7,6 +7,7 @@ import {
 import {
   concatWithAssistantMerge,
   convertChatSessionMessagesToUiMessages,
+  storedRowOf,
 } from "../convertChatSessionToUiMessages";
 
 const SESSION_ID = "sess-test";
@@ -564,6 +565,28 @@ describe("convertChatSessionMessagesToUiMessages — latest user marker", () => 
       ).toHaveLength(2);
     });
 
+    it("folds an orphan result into the reply before it without renaming it", () => {
+      // A rating names the reply by its id, and only an assistant or
+      // reasoning row can be rated; the part records the later row.
+      const result = convertChatSessionMessagesToUiMessages(
+        SESSION_ID,
+        [
+          { role: "assistant", content: "on it", sequence: 4 },
+          {
+            role: "tool",
+            content: JSON.stringify({ type: "todo_write", todos }),
+            tool_call_id: "call-1",
+            sequence: 5,
+          },
+        ],
+        { isComplete: true },
+      );
+
+      expect(result.messages).toHaveLength(1);
+      expect(result.messages[0].id).toBe(`${SESSION_ID}-seq-4`);
+      expect(result.messages[0].parts.map(storedRowOf)).toEqual([4, 5]);
+    });
+
     it.each([
       [{ type: "todo_write", todos: [] }, EMPTY_TODOS],
       [{ todos: [] }, todos],
@@ -811,5 +834,44 @@ describe("a pause marker row", () => {
     expect(messages[0].parts).toEqual([
       { type: "text", text: MARKER, state: "done" },
     ]);
+  });
+
+  it("renders synthetic interrupted tool results as output-error Interrupted", () => {
+    const { messages } = convertChatSessionMessagesToUiMessages(
+      SESSION_ID,
+      [
+        {
+          role: "assistant",
+          content: "Running tool",
+          sequence: 0,
+          tool_calls: [
+            {
+              id: "call_1",
+              type: "function",
+              function: { name: "run_capability", arguments: "{}" },
+            },
+          ],
+        },
+        {
+          role: "tool",
+          tool_call_id: "call_1",
+          content: JSON.stringify({
+            type: "tool_call_interrupted",
+            message: "It may have run.",
+          }),
+          sequence: 1,
+        },
+      ],
+      { isComplete: true },
+    );
+
+    expect(messages[0].parts).toContainEqual(
+      expect.objectContaining({
+        type: "tool-run_capability",
+        toolCallId: "call_1",
+        state: "output-error",
+        errorText: "Interrupted",
+      }),
+    );
   });
 });

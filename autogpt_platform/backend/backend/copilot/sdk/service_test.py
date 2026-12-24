@@ -2766,6 +2766,52 @@ class TestStreamEndedWithoutResultMessage:
         assert STOPPED_BY_USER_MARKER not in contents
 
     @pytest.mark.asyncio
+    async def test_a_hangup_saves_the_running_tool_as_interrupted(self):
+        """The call the CLI died in is sent and saved alike, so the live chat and
+        a reload both show it as cut short rather than as an empty success."""
+        from claude_agent_sdk import AssistantMessage, SystemMessage, ToolUseBlock
+
+        from backend.copilot.response_model import StreamToolOutputAvailable
+        from backend.copilot.sdk.response_adapter import INTERRUPTED_TOOL_OUTPUT
+        from backend.copilot.sdk.service import _run_stream_attempt
+
+        ctx = self._ctx()
+        state = self._state()
+
+        async def hang_up_in_a_tool(_client, wake=None, tool_display_wake=None):
+            yield SystemMessage(subtype="init", data={})
+            yield AssistantMessage(
+                content=[ToolUseBlock(id="t1", name="WebSearch", input={"query": "x"})],
+                model="test",
+            )
+
+        fake_sdk_client = MagicMock()
+        fake_sdk_client.__aenter__ = AsyncMock(
+            return_value=MagicMock(query=AsyncMock())
+        )
+        fake_sdk_client.__aexit__ = AsyncMock(return_value=False)
+        with (
+            patch(
+                "backend.copilot.sdk.service.ClaudeSDKClient",
+                return_value=fake_sdk_client,
+            ),
+            patch(
+                "backend.copilot.sdk.service._iter_sdk_messages",
+                new=hang_up_in_a_tool,
+            ),
+        ):
+            events = [ev async for ev in _run_stream_attempt(ctx, state)]
+
+        sent = [e.output for e in events if isinstance(e, StreamToolOutputAvailable)]
+        saved = [
+            (m.tool_call_id, json.loads(m.content or ""))
+            for m in ctx.session.messages
+            if m.role == "tool"
+        ]
+        assert sent == [INTERRUPTED_TOOL_OUTPUT]
+        assert saved == [("t1", INTERRUPTED_TOOL_OUTPUT)]
+
+    @pytest.mark.asyncio
     async def test_a_hangup_ends_the_turn_failed(self):
         """The notice is all the turn has in place of a reply, so the turn's
         outcome is failed, under the notice's code (``turn_tracing``)."""
@@ -3815,7 +3861,12 @@ class TestAppendWarmContext:
             )
 
         mock_refresh.assert_awaited_once_with(
-            "u1", "hi", expert_id="expert-1", force=True
+            "u1",
+            "hi",
+            expert_id="expert-1",
+            organization_id=None,
+            team_id=None,
+            force=True,
         )
         assert out.endswith("fresh</temporal_context>")
         assert INJECTED_MEMORY_MARKER in out

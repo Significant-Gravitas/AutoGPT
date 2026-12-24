@@ -57,9 +57,7 @@ export function SelectedTemplateView({
     isStarting,
   } = useSelectedTemplateView({
     templateId,
-    graphId: agent.graph_id,
-    inputSchema: agent.input_schema,
-    triggerConfigSchema: agent.trigger_setup_info?.config_schema,
+    agent,
     onRunCreated,
   });
 
@@ -170,6 +168,8 @@ export function SelectedTemplateView({
                       value={inputs[key] ?? inputSubSchema.default}
                       placeholder={inputSubSchema.description}
                       onChange={(value) => setInputValue(key, value)}
+                      organizationId={agent.organization_id ?? null}
+                      teamId={agent.team_id ?? null}
                     />
                   ))}
                 </div>

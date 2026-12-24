@@ -23,6 +23,7 @@ async def test_an_endpoint_a_module_declares_answers_and_refuses_over_the_rpc(
     # Untimed: the server may still be starting, and that is not what is measured.
     await client.health_check_async()
     missing_graph = str(uuid.uuid4())
+    organization_id, team_id = await client.get_user_default_team(setup_test_user)
 
     assert (
         await asyncio.wait_for(client.get_graph_metadata(missing_graph), timeout=20)
@@ -31,7 +32,11 @@ async def test_an_endpoint_a_module_declares_answers_and_refuses_over_the_rpc(
     with pytest.raises(GraphNotAccessibleError):
         await asyncio.wait_for(
             client.validate_graph_execution_permissions(
-                user_id=setup_test_user, graph_id=missing_graph, graph_version=1
+                user_id=setup_test_user,
+                graph_id=missing_graph,
+                graph_version=1,
+                organization_id=organization_id,
+                team_id_restriction=team_id,
             ),
             timeout=20,
         )

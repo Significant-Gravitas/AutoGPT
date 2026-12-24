@@ -1,5 +1,6 @@
 import { bulkMoveWorkspaceFiles } from "@/app/api/__generated__/endpoints/workspace/workspace";
-import { uploadFileDirect } from "@/lib/direct-upload";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
+import { uploadFileDirect, type UploadTenantScope } from "@/lib/direct-upload";
 
 export interface UploadOutcome {
   uploaded: number;
@@ -14,12 +15,13 @@ export interface UploadOutcome {
 export async function uploadFiles(
   files: File[],
   folderId: string | null,
+  scope: UploadTenantScope,
 ): Promise<UploadOutcome> {
   const outcome: UploadOutcome = { uploaded: 0, leftAtRoot: [], failed: [] };
   for (const file of files) {
     let fileId: string;
     try {
-      fileId = (await uploadFileDirect(file)).file_id;
+      fileId = (await uploadFileDirect(file, undefined, scope)).file_id;
     } catch (error) {
       outcome.failed.push({
         name: file.name,
@@ -28,7 +30,7 @@ export async function uploadFiles(
       continue;
     }
     outcome.uploaded += 1;
-    if (folderId && !(await moveIntoFolder(fileId, folderId))) {
+    if (folderId && !(await moveIntoFolder(fileId, folderId, scope))) {
       outcome.leftAtRoot.push(file.name);
     }
   }
@@ -38,13 +40,15 @@ export async function uploadFiles(
 async function moveIntoFolder(
   fileId: string,
   folderId: string,
+  scope: UploadTenantScope,
 ): Promise<boolean> {
   try {
-    const res = await bulkMoveWorkspaceFiles({
-      file_ids: [fileId],
-      folder_id: folderId,
-    });
-    return res.status === 200;
+    const res = await bulkMoveWorkspaceFiles(
+      { file_ids: [fileId], folder_id: folderId },
+      getTenantRequestInit(scope.organizationId, scope.teamId),
+    );
+    // The answer lists what moved, which leaves out a file replaced meanwhile.
+    return res.status === 200 && res.data.some((file) => file.id === fileId);
   } catch {
     return false;
   }

@@ -1,17 +1,20 @@
 "use client";
 
-import { isConsentManagerConfigured } from "@/services/consent/consent";
-import { useConsent } from "@/services/consent/useConsent";
+import {
+  useConsent,
+  useConsentManagerConfigured,
+} from "@/services/consent/useConsent";
 import { useEffect } from "react";
 import { environment } from "../environment";
 import { resolveAnalyticsLoading } from "./loading-policy";
 
 export function useSetupAnalytics(host: string) {
   const consent = useConsent();
+  const isConsentManaged = useConsentManagerConfigured();
   const { googleTag, dataFast } = resolveAnalyticsLoading({
     host,
     isLocal: environment.isLocal(),
-    isConsentManaged: isConsentManagerConfigured(),
+    isConsentManaged,
     consent,
   });
 
