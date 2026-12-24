@@ -23,12 +23,10 @@ import backend.copilot.offers as offers
 import backend.util.feature_flag as ff
 import backend.util.feature_flag.posthog as ph
 from backend.copilot.config import ChatConfig
-from backend.copilot.model import ChatSession
 from backend.copilot.tools.local_llm_router import (
     _DEFAULT_TIER_PREFERENCES,
     LocalLLMRouter,
 )
-from backend.copilot.tools.render_ui import RENDER_UI_TOOL, render_ui_disabled_tools
 from backend.util.feature_flag import Flag
 from backend.util.feature_flag.frontend import (
     FrontendFlag,
@@ -53,7 +51,6 @@ DRAFT_EXPERIMENT = {
 # key -> (active, filters): what each flag is defined as in Prod and Dev.
 DEFINITIONS = {
     Flag.LOCAL_LLM_ROUTING.value: (False, OFF),
-    Flag.COPILOT_VISUAL_ANSWERS.value: (False, OFF),
     Flag.LOCAL_LLM_TIER_PREFERENCES.value: (False, OFF),
     Flag.CHAT_CONNECTION_UPSELL.value: (False, DRAFT_EXPERIMENT),
     FrontendFlag.ONBOARDING_STEP_ORDER.value: (False, OFF),
@@ -132,17 +129,8 @@ async def _both(posthog_in, read) -> list:
 
 
 def test_every_definition_is_created_switched_off():
-    assert len(DEFINITIONS) == 6
+    assert len(DEFINITIONS) == 5
     assert not any(active for active, _ in DEFINITIONS.values())
-
-
-@pytest.mark.asyncio
-async def test_visual_answers_stay_hidden(posthog_in):
-    session = ChatSession.new(user_id=USER, dry_run=False)
-
-    answers = await _both(posthog_in, lambda: render_ui_disabled_tools(session))
-
-    assert answers == [frozenset({RENDER_UI_TOOL})] * 2
 
 
 @pytest.mark.asyncio

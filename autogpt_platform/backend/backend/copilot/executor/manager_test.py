@@ -17,7 +17,8 @@ from backend.copilot import after_turn
 from backend.copilot.active_turns import SessionNotIdle
 from backend.copilot.engine_switch import CONTINUATION_MESSAGE, SwitchRequest
 from backend.copilot.executor.utils import (
-    COPILOT_CANCEL_QUEUE_PREFIX,
+    COPILOT_CANCEL_EXCHANGE,
+    LEGACY_COPILOT_CANCEL_QUEUE_NAME,
     CancelCoPilotEvent,
 )
 
@@ -271,7 +272,8 @@ def test_cancel_consumer_consumes_the_queue_it_just_declared():
 
     Re-pinning ``basic_consume`` to a fixed name restores the original defect —
     one shared queue, so the broker hands each cancel to one arbitrary pod —
-    and no other test in the suite would notice.
+    and no other test in the suite would notice. The reaper must look for the
+    copilot's own retired queue, or that queue outlives the rollout for good.
     """
     executor = CoPilotExecutor()
     channel = MagicMock()
@@ -282,8 +284,11 @@ def test_cancel_consumer_consumes_the_queue_it_just_declared():
     CoPilotExecutor._consume_cancel.__wrapped__(executor)
 
     declared = channel.queue_declare.call_args.kwargs["queue"]
-    assert declared.startswith(COPILOT_CANCEL_QUEUE_PREFIX)
+    assert declared.startswith(f"{COPILOT_CANCEL_EXCHANGE.name}.instance.")
     assert channel.basic_consume.call_args.kwargs["queue"] == declared
+    channel.connection.channel.return_value.queue_declare.assert_called_once_with(
+        queue=LEGACY_COPILOT_CANCEL_QUEUE_NAME, passive=True
+    )
 
 
 @pytest.mark.parametrize(

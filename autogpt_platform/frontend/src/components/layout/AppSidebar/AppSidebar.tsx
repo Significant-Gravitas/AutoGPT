@@ -15,6 +15,8 @@ import {
 } from "@/components/molecules/Sidebar/Sidebar";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { isEditableElement } from "@/lib/platform";
+import { useExpertsLabels } from "@/services/experts/experts-label";
+import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import {
   AddTeamIcon,
   FlowIcon,
@@ -35,6 +37,7 @@ import { ChatsNavSection } from "./components/ChatsNavSection/ChatsNavSection";
 import { CollapsibleNavGroup } from "./components/CollapsibleNavGroup/CollapsibleNavGroup";
 import { ShortcutHint } from "./components/ShortcutHint/ShortcutHint";
 import { SidebarUserActions } from "./components/SidebarUserActions/SidebarUserActions";
+import { TeamPlacesNav } from "./components/TeamPlacesNav/TeamPlacesNav";
 
 type NavLink = {
   name: string;
@@ -177,12 +180,17 @@ export function AppSidebar(props: Props) {
   const { isMobile } = useSidebar();
   const itemVariants = getSidebarItemVariants(!!reduceMotion);
   const router = useRouter();
+  const expertsLabels = useExpertsLabels();
+  const orgsOn = useGetFlag(Flag.SHOW_ORG_SETTINGS);
 
-  const mainLinks = MAIN_LINKS.filter((link) => link.href !== "/library");
+  // The Workflows page is listed with organizations on, beside the teams.
+  const mainLinks = orgsOn
+    ? MAIN_LINKS
+    : MAIN_LINKS.filter((link) => link.href !== "/library");
 
   const workspaceLinks = [
     {
-      name: "Team",
+      name: expertsLabels.name,
       href: "/team",
       icon: AddTeamIcon,
       tourTarget: "team" as const,
@@ -225,6 +233,8 @@ export function AppSidebar(props: Props) {
               </SidebarGroupContent>
             </SidebarGroup>
           </motion.div>
+
+          <TeamPlacesNav itemVariants={itemVariants} />
 
           {workspaceLinks.length > 0 ? (
             <motion.div variants={itemVariants} {...tourTarget("workspace")}>

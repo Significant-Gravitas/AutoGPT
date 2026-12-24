@@ -36,6 +36,11 @@ _PLATFORM_KEY_MODEL_CALLS = {
     "api/features/experts/raise_profile.py draft_profile": (
         "one bounded call after a successful create, subject to the lifetime create cap"
     ),
+    "api/features/experts/avatar_generation.py _generate_with_gemini": (
+        "an Expert avatar candidate the person asks for, outside any AutoPilot "
+        "turn: at most ten per user per 24 hours, fifteen seconds apart, "
+        "failures count (avatar_jobs)"
+    ),
     "api/features/onboarding_dump/interview_details.py _read": (
         "the typed interview's details for its ending screen: the model is "
         "asked at most twice per turn of the person's (a Redis counter per "

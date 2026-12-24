@@ -1,11 +1,27 @@
 import asyncio
 import logging
 import secrets
-from contextlib import suppress
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from datetime import datetime
-from typing import TYPE_CHECKING, Annotated, Any, List, Literal, TypeGuard, get_args
+from typing import (
+    TYPE_CHECKING,
+    Annotated,
+    Any,
+    AsyncIterator,
+    List,
+    Literal,
+    LiteralString,
+    TypeGuard,
+    cast,
+    get_args,
+)
 
-from autogpt_libs.auth import get_optional_user_id, get_user_id
+from autogpt_libs.auth import (
+    RequestContext,
+    get_optional_user_id,
+    get_request_context,
+)
+from autogpt_libs.auth.permissions import OrgAction, TeamAction
 from fastapi import (
     APIRouter,
     Body,
@@ -17,24 +33,40 @@ from fastapi import (
     Security,
     status,
 )
+from prisma.models import AgentGraph as PrismaAgentGraph
+from prisma.models import AgentNode as PrismaAgentNode
+from prisma.models import AgentPreset as PrismaAgentPreset
+from prisma.models import LibraryAgent as PrismaLibraryAgent
 from pydantic import BaseModel, Field, model_validator
 from starlette.status import HTTP_500_INTERNAL_SERVER_ERROR, HTTP_502_BAD_GATEWAY
 
+from backend.api.credential_scope import credential_user_id, oauth_credential_scope
 from backend.api.features.library.db import set_preset_webhook, update_preset
 from backend.api.features.library.model import LibraryAgentPreset, split_trigger_inputs
 from backend.api.middleware.body_limit import MiB, request_body_limit
+from backend.api.org_rollout import (
+    background_start_refusal,
+    count_refused_background_start,
+)
 from backend.blocks.mcp.helpers import is_manual_mcp_credential
-from backend.copilot.rate_limit import enforce_payment_paywall, is_user_paywalled
 from backend.copilot.scheduled_chats.reconnect import (
     resume_after_reconnect_in_background,
 )
 from backend.data.credential_scope import scope_error
+from backend.data.db import get_database_schema, transaction
 from backend.data.db_accessors import experts_db
+from backend.data.entitlement import (
+    enforce_entitlement,
+    enforce_payment_paywall,
+    is_user_paywalled,
+)
 from backend.data.execution import ExecutionTrigger
 from backend.data.graph import NodeModel, get_graph
+from backend.data.includes import AGENT_PRESET_INCLUDE
 from backend.data.integrations import (
     Webhook,
     WebhookEvent,
+    WebhookWithRelations,
     get_all_webhooks_by_creds,
     get_webhook,
     get_webhook_triggered_nodes,
@@ -56,6 +88,12 @@ from backend.data.model import (
     is_sdk_default,
 )
 from backend.data.onboarding import OnboardingStep, complete_onboarding_step
+from backend.data.tenancy import (
+    agent_graph_attachment_barrier,
+    agent_graph_attachment_mutation_barrier,
+    has_live_resource_access,
+    live_resource_permission_barrier,
+)
 from backend.data.user import is_user_refused
 from backend.executor.utils import add_graph_execution
 from backend.integrations.codex.access import (
@@ -67,6 +105,7 @@ from backend.integrations.codex.login import (
     CodexLoginPendingError,
 )
 from backend.integrations.credential_input import normalize_user_supplied_credentials
+from backend.integrations.credential_lease import run_with_credential_lease_guard
 from backend.integrations.credentials_store import (
     is_system_credential,
     provider_matches,
@@ -106,14 +145,26 @@ from backend.integrations.oauth.microsoft_identity import (
 from backend.integrations.oauth.microsoft_recovery import MicrosoftAuthError
 from backend.integrations.oauth.microsoft_tokens import browser_sign_in_available
 from backend.integrations.oauth.refresh_failure import without_reconnect_required
-from backend.integrations.providers import ProviderName, provider_key
+from backend.integrations.oauth.server_scoped import (
+    SERVER_METADATA_KEY,
+    ServerScopedOAuthHandler,
+    bind_server,
+    stored_server,
+)
+from backend.integrations.providers import (
+    ProviderName,
+    canonical_provider,
+    provider_key,
+)
 from backend.integrations.service_identity import (
     service_for_catalog_entry,
     service_for_credential,
     service_for_provider,
 )
 from backend.integrations.webhooks import get_webhook_manager, supports_webhooks
-from backend.integrations.webhooks.utils import loggable_event_type
+from backend.integrations.webhooks.utils import (
+    loggable_event_type,
+)
 from backend.util import product_analytics
 from backend.util.exceptions import (
     ExpertRunPausedError,
@@ -165,6 +216,75 @@ router.include_router(airtable_router, prefix="/airtable")
 creds_manager = IntegrationCredentialsManager()
 
 
+@asynccontextmanager
+async def _live_preset_webhook_trigger(
+    preset: LibraryAgentPreset,
+    webhook: Webhook,
+) -> AsyncIterator[LibraryAgentPreset | None]:
+    schema = get_database_schema()
+    schema_prefix = f'"{schema}".' if schema != "public" else ""
+    query = cast(
+        LiteralString,
+        f'SELECT "id" FROM {schema_prefix}"AgentPreset" '
+        'WHERE "id" = $1 AND "userId" = $2 '
+        'AND "agentGraphId" = $3 AND "agentGraphVersion" = $4 '
+        'AND "webhookId" = $5 AND "organizationId" IS NOT DISTINCT FROM $6 '
+        'AND "teamId" IS NOT DISTINCT FROM $7 AND "isActive" = true '
+        'AND "isDeleted" = false FOR SHARE',
+    )
+    async with agent_graph_attachment_barrier(preset.graph_id):
+        async with transaction() as tx:
+            locked = await tx.query_raw(
+                query,
+                preset.id,
+                webhook.user_id,
+                preset.graph_id,
+                preset.graph_version,
+                webhook.id,
+                preset.organization_id,
+                preset.team_id,
+            )
+            if not locked:
+                yield None
+                return
+            current = await PrismaAgentPreset.prisma(tx).find_unique(
+                where={"id": preset.id},
+                include=AGENT_PRESET_INCLUDE,
+            )
+            yield LibraryAgentPreset.from_db(current) if current else None
+
+
+@asynccontextmanager
+async def _live_node_webhook_trigger(
+    node: NodeModel,
+    webhook: Webhook,
+) -> AsyncIterator[bool]:
+    schema = get_database_schema()
+    schema_prefix = f'"{schema}".' if schema != "public" else ""
+    query = cast(
+        LiteralString,
+        f'SELECT "id" FROM {schema_prefix}"AgentNode" '
+        'WHERE "id" = $1 AND "agentGraphId" = $2 '
+        'AND "agentGraphVersion" = $3 AND "webhookId" = $4 FOR SHARE',
+    )
+    async with agent_graph_attachment_barrier(node.graph_id):
+        async with transaction() as tx:
+            locked = await tx.query_raw(
+                query,
+                node.id,
+                node.graph_id,
+                node.graph_version,
+                webhook.id,
+            )
+            if not locked:
+                yield False
+                return
+            current = await PrismaAgentNode.prisma(tx).find_unique(
+                where={"id": node.id}
+            )
+            yield current is not None and current.webhookId == webhook.id
+
+
 class LoginResponse(BaseModel):
     login_url: str
     state_token: str
@@ -178,7 +298,7 @@ class LoginResponse(BaseModel):
 )
 async def verify_microsoft_connection(
     credential_id: Annotated[str, Body(embed=True)],
-    user_id: Annotated[str, Security(get_user_id)],
+    user_id: Annotated[str, Security(credential_user_id)],
 ) -> MicrosoftAccessCheck:
     try:
         credential = await creds_manager.get(user_id, credential_id)
@@ -205,7 +325,8 @@ async def login(
     provider: Annotated[
         ProviderName, Path(title="The provider to initiate an OAuth flow for")
     ],
-    user_id: Annotated[str, Security(get_user_id)],
+    user_id: Annotated[str, Security(credential_user_id)],
+    request: Request,
     scopes: Annotated[
         str, Query(title="Comma-separated list of authorization scopes")
     ] = "",
@@ -216,6 +337,16 @@ async def login(
     client: Annotated[
         Literal["native"] | None,
         Query(title="Set to native when the mobile app starts the sign-in"),
+    ] = None,
+    server: Annotated[
+        str | None,
+        Query(
+            title="The account's server, for a provider whose sign-in lives on it",
+            description="Required by a provider with one server per account, "
+            "such as Zendesk (yourcompany.zendesk.com, or just yourcompany), "
+            "and refused by every other. An upgrade (credential_id) signs in "
+            "to its credential's own server.",
+        ),
     ] = None,
 ) -> LoginResponse:
     if provider == ProviderName.CODEX:
@@ -230,6 +361,8 @@ async def login(
         requested_scopes = await _prepare_scope_upgrade(
             user_id, provider, credential_id, requested_scopes
         )
+        server = await _upgrade_server(user_id, credential_id, handler, server)
+    handler, bound_server = _bind_oauth_server(handler, provider, server)
 
     # Generate and store a secure random state token along with the scopes
     state_token, code_challenge = await creds_manager.store.store_state_token(
@@ -238,6 +371,7 @@ async def login(
         requested_scopes,
         credential_id=credential_id,
         native=client == "native",
+        server=bound_server,
     )
     login_url = handler.get_login_url(
         requested_scopes, state_token, code_challenge=code_challenge
@@ -353,11 +487,7 @@ class CredentialsMetaResponse(BaseModel):
         if isinstance(data, dict):
             prov = data.get("provider", "")
             if isinstance(prov, str) and prov.startswith("ProviderName."):
-                member = prov.removeprefix("ProviderName.")
-                try:
-                    data = {**data, "provider": ProviderName[member].value}
-                except KeyError:
-                    pass
+                data = {**data, "provider": canonical_provider(prov)}
         return data
 
     @staticmethod
@@ -452,7 +582,8 @@ async def callback(
     ],
     code: Annotated[str, Body(title="Authorization code acquired by user login")],
     state_token: Annotated[str, Body(title="Anti-CSRF nonce")],
-    user_id: Annotated[str, Security(get_user_id)],
+    user_id: Annotated[str, Security(credential_user_id)],
+    request: Request,
 ) -> CredentialsMetaResponse:
     logger.debug(f"Received OAuth callback for provider: {provider}")
 
@@ -461,7 +592,8 @@ async def callback(
     if provider == ProviderName.CODEX:
         await enforce_codex_access_http(user_id)
         valid_state = await _verify_callback_state(user_id, state_token, provider)
-        connected = await _complete_codex_login(user_id, code, valid_state)
+        async with oauth_credential_scope(user_id, valid_state):
+            connected = await _complete_codex_login(user_id, code, valid_state)
         # As every other connect: the fix for a chat paused on it.
         resume_after_reconnect_in_background(user_id, provider.value)
         return connected
@@ -479,17 +611,27 @@ async def callback(
         client_secret = getattr(handler, "client_secret", None)
         if isinstance(client_secret, str) and client_secret:
             redact.append(client_secret)
+        handler, bound_server = _bind_oauth_server(
+            handler, provider, valid_state.server
+        )
 
         failure_class = "token_exchange"
         credentials = await _exchange_code_for_credentials(
             handler, provider, code, valid_state
         )
+        if bound_server:
+            # Refresh and revoke find the account's server here.
+            credentials.metadata = {
+                **(credentials.metadata or {}),
+                SERVER_METADATA_KEY: bound_server,
+            }
 
         failure_class = "credential_merge"
         # TODO: Allow specifying `title` to set on `credentials`
-        credentials = await _merge_or_create_credential(
-            user_id, provider, credentials, valid_state.credential_id
-        )
+        async with oauth_credential_scope(user_id, valid_state):
+            credentials = await _merge_or_create_credential(
+                user_id, provider, credentials, valid_state.credential_id
+            )
     except Exception as e:
         _track_oauth_exchange_failed(
             user_id, provider, failure_class, e, redact=tuple(redact)
@@ -516,6 +658,52 @@ async def callback(
     )
 
     return to_meta_response(credentials)
+
+
+def _bind_oauth_server(
+    handler: "BaseOAuthHandler", provider: ProviderName, server: str | None
+) -> tuple["BaseOAuthHandler", str | None]:
+    """``bind_server`` (backend.integrations.oauth.server_scoped), with its
+    refusal answered as a 400 the person signing in can act on."""
+    try:
+        return bind_server(handler, provider.value, server)
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)
+        ) from e
+
+
+async def _upgrade_server(
+    user_id: str,
+    credential_id: str,
+    handler: "BaseOAuthHandler",
+    server: str | None,
+) -> str | None:
+    """An upgrade signs in to the server its credential was granted on; a
+    server the caller names must be that one."""
+    if not isinstance(handler, ServerScopedOAuthHandler):
+        return server
+    existing = await creds_manager.store.get_creds_by_id(user_id, credential_id)
+    granted = stored_server(existing.metadata if existing else None)
+    if not granted:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This connection doesn't record its server. Connect it again.",
+        )
+    if server is not None:
+        try:
+            asked = handler.parse_server(server)
+        except ValueError as e:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)
+            ) from e
+        if asked != granted:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"This connection is for {granted}. Add a new connection "
+                f"to sign in to {asked}.",
+            )
+    return granted
 
 
 async def _verify_callback_state(
@@ -764,7 +952,7 @@ async def device_auth_initiate(
         ProviderName,
         Path(title="The provider to initiate device auth for"),
     ],
-    user_id: Annotated[str, Security(get_user_id)],
+    user_id: Annotated[str, Security(credential_user_id)],
     scopes: Annotated[
         str, Query(title="Comma-separated list of authorization scopes")
     ] = "",
@@ -857,7 +1045,7 @@ async def device_auth_poll(
         Path(title="The provider to poll device auth for"),
     ],
     body: DeviceAuthPollRequest,
-    user_id: Annotated[str, Security(get_user_id)],
+    user_id: Annotated[str, Security(credential_user_id)],
 ) -> DeviceAuthPollResponse:
     handler = _get_device_auth_handler(provider)
 
@@ -935,9 +1123,10 @@ async def device_auth_poll(
         # than "approved" with nothing attached. A client branching on the
         # status alone would otherwise show success, wire up nothing, and be
         # unable to retry — the state token is gone by now.
-        stored = await _credential_for_grant(
-            user_id, provider, valid_state.credential_id
-        )
+        async with oauth_credential_scope(user_id, valid_state):
+            stored = await _credential_for_grant(
+                user_id, provider, valid_state.credential_id
+            )
         if stored is None:
             # Either the winner has not finished storing, or this is a
             # first-time grant with no id to match on. Report the approval
@@ -957,9 +1146,10 @@ async def device_auth_poll(
             credentials.scopes = credentials.scopes[0].split(" ")
 
         try:
-            credentials = await _merge_or_create_credential(
-                user_id, provider, credentials, valid_state.credential_id
-            )
+            async with oauth_credential_scope(user_id, valid_state):
+                credentials = await _merge_or_create_credential(
+                    user_id, provider, credentials, valid_state.credential_id
+                )
         except Exception:
             # The grant is live at the provider and we could not store it, so
             # there is no local credential to revoke it with and nothing to
@@ -1036,7 +1226,7 @@ async def _ensure_managed_credentials_bounded(user_id: str) -> None:
 
 @router.get("/credentials", summary="List Credentials")
 async def list_credentials(
-    user_id: Annotated[str, Security(get_user_id)],
+    user_id: Annotated[str, Security(credential_user_id)],
 ) -> list[CredentialsMetaResponse]:
     # Block on provisioning so managed credentials appear on the first load
     # instead of after a refresh, but with a timeout so a slow upstream
@@ -1057,7 +1247,7 @@ async def list_credentials_by_provider(
     provider: Annotated[
         ProviderName, Path(title="The provider to list credentials for")
     ],
-    user_id: Annotated[str, Security(get_user_id)],
+    user_id: Annotated[str, Security(credential_user_id)],
 ) -> list[CredentialsMetaResponse]:
     await _ensure_managed_credentials_bounded(user_id)
     credentials = await creds_manager.store.get_creds_by_provider(user_id, provider)
@@ -1077,7 +1267,7 @@ async def get_credential(
         ProviderName, Path(title="The provider to retrieve credentials for")
     ],
     cred_id: Annotated[str, Path(title="The ID of the credentials to retrieve")],
-    user_id: Annotated[str, Security(get_user_id)],
+    user_id: Annotated[str, Security(credential_user_id)],
 ) -> CredentialsMetaResponse:
     if is_refused_sdk_default(cred_id):
         raise HTTPException(
@@ -1139,7 +1329,7 @@ async def get_picker_token(
     cred_id: Annotated[
         str, Path(title="The ID of the OAuth2 credentials to mint a token from")
     ],
-    user_id: Annotated[str, Security(get_user_id)],
+    user_id: Annotated[str, Security(credential_user_id)],
 ) -> PickerTokenResponse:
     """Return the raw access token for an OAuth2 credential so the frontend
     can initialize a provider-hosted picker (e.g. Google Drive Picker).
@@ -1211,12 +1401,41 @@ async def get_picker_token(
     dependencies=[Depends(enforce_payment_paywall)],
 )
 async def create_credentials(
-    user_id: Annotated[str, Security(get_user_id)],
+    user_id: Annotated[str, Security(credential_user_id)],
     provider: Annotated[
         ProviderName, Path(title="The provider to create credentials for")
     ],
     credentials: Credentials,
 ) -> CredentialsMetaResponse:
+    check_new_credentials(provider, credentials)
+    try:
+        await creds_manager.create(user_id, credentials)
+    except InvalidInputError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except Exception:
+        logger.exception("Failed to store credentials")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to store credentials",
+        )
+    product_analytics.track_integration_connected(
+        user_id=user_id,
+        provider=provider.value,
+        credential_type=credentials.type,
+        method="manual",
+    )
+    resume_after_reconnect_in_background(user_id, provider.value)
+    return to_meta_response(credentials)
+
+
+def check_new_credentials(provider: ProviderName, credentials: Credentials) -> None:
+    """Refuse credentials a person may not create directly, then normalize
+    what they typed and bind them to *provider*.
+
+    Raises:
+        HTTPException: a reserved id, a Codex or provider-runtime sign-in, or
+            a login whose server scope is missing or invalid.
+    """
     if is_sdk_default(credentials.id):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -1241,24 +1460,32 @@ async def create_credentials(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error)
     normalize_user_supplied_credentials(credentials)
     credentials.provider = provider
-    try:
-        await creds_manager.create(user_id, credentials)
-    except InvalidInputError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
-    except Exception:
-        logger.exception("Failed to store credentials")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to store credentials",
-        )
-    product_analytics.track_integration_connected(
-        user_id=user_id,
-        provider=provider.value,
-        credential_type=credentials.type,
-        method="manual",
-    )
-    resume_after_reconnect_in_background(user_id, provider.value)
-    return to_meta_response(credentials)
+
+
+async def revoke_provider_tokens(
+    provider: ProviderName, credentials: Credentials
+) -> bool | None:
+    """Ask *provider* to revoke a sign-in's tokens. Returns whether it did,
+    or None when there is nothing to revoke (an API key, a login, or a
+    manually configured MCP server)."""
+    if not isinstance(credentials, OAuth2Credentials) or (
+        provider_matches(provider.value, ProviderName.MCP.value)
+        and is_manual_mcp_credential(credentials)
+    ):
+        return None
+    if provider_matches(provider.value, ProviderName.MCP.value):
+        # MCP uses dynamic per-server OAuth: build the handler from the
+        # credentials' metadata.
+        handler = create_mcp_oauth_handler(credentials)
+    elif (
+        device_handler := DEVICE_HANDLERS_BY_NAME.get(provider_key(provider))
+    ) is not None:
+        # A device-code grant stores OAuth2Credentials too, but its handler
+        # lives in the other registry.
+        handler = device_handler()
+    else:
+        handler = _get_provider_oauth_handler(provider)
+    return await handler.revoke_tokens(credentials)
 
 
 class CredentialsDeletionResponse(BaseModel):
@@ -1281,13 +1508,43 @@ class AyrshareSSOResponse(BaseModel):
     expires_at: datetime = Field(..., description="ISO timestamp when the URL expires")
 
 
+async def _credential_webhook_scope_snapshot(
+    user_id: str,
+    webhooks: list[WebhookWithRelations],
+) -> tuple[set[tuple[str | None, str | None]], set[str]]:
+    scopes: set[tuple[str | None, str | None]] = set()
+    graph_ids: set[str] = set()
+    for webhook in webhooks:
+        scopes.add((webhook.organization_id, webhook.team_id))
+        for preset in webhook.triggered_presets:
+            scopes.add((preset.organization_id, preset.team_id))
+            graph_ids.add(preset.graph_id)
+        for node in webhook.triggered_nodes:
+            graph_ids.add(node.graph_id)
+            graph = await PrismaAgentGraph.prisma().find_unique(
+                where={
+                    "graphVersionId": {
+                        "id": node.graph_id,
+                        "version": node.graph_version,
+                    }
+                }
+            )
+            if graph is None or graph.userId != user_id:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Webhook graph ownership changed; retry the deletion",
+                )
+            scopes.add((graph.organizationId, graph.teamId))
+    return scopes, graph_ids
+
+
 @router.delete("/{provider}/credentials/{cred_id}")
 async def delete_credentials(
     provider: Annotated[
         ProviderName, Path(title="The provider to delete credentials for")
     ],
     cred_id: Annotated[str, Path(title="The ID of the credentials to delete")],
-    user_id: Annotated[str, Security(get_user_id)],
+    user_id: Annotated[str, Security(credential_user_id)],
     force: Annotated[
         bool, Query(title="Whether to proceed if any linked webhooks are still in use")
     ] = False,
@@ -1301,17 +1558,17 @@ async def delete_credentials(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Credentials not found"
         )
-    creds = await creds_manager.store.get_creds_by_id(user_id, cred_id)
-    if not creds:
+    creds_snapshot = await creds_manager.store.get_creds_by_id(user_id, cred_id)
+    if creds_snapshot is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Credentials not found"
         )
-    if not provider_matches(creds.provider, provider):
+    if not provider_matches(creds_snapshot.provider, provider):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Credentials not found",
         )
-    if creds.is_managed:
+    if creds_snapshot.is_managed:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="AutoGPT-managed credentials cannot be deleted",
@@ -1319,7 +1576,7 @@ async def delete_credentials(
 
     try:
         tokens_revoked = await delete_and_revoke_credentials(
-            user_id, creds, provider, force=force
+            user_id, creds_snapshot, provider, force=force
         )
     except NeedConfirmation as e:
         return CredentialsDeletionNeedsConfirmationResponse(message=str(e))
@@ -1347,6 +1604,10 @@ async def delete_and_revoke_credentials(
     Returns whether the provider revoked the tokens, or `None` when there is
     nothing to revoke (e.g. an API key).
 
+    Runs under the live permission barrier of every scope the credentials'
+    webhooks reach and holds a lease on the credentials, so a webhook attached
+    meanwhile, or a revoked permission, refuses the deletion instead.
+
     Raises:
         NeedConfirmation: webhooks linked to the credentials are still in use
             and `force` is `False`. Nothing is deleted in that case.
@@ -1354,56 +1615,111 @@ async def delete_and_revoke_credentials(
     `skip_failed_prunes` is for account deletion only: see
     `remove_all_webhooks_for_credentials`.
     """
-    await remove_all_webhooks_for_credentials(
-        user_id, creds, force, skip_failed_prunes=skip_failed_prunes
+    cred_id = creds.id
+    initial_webhooks = await get_all_webhooks_by_creds(
+        user_id,
+        cred_id,
+        include_relations=True,
     )
+    initial_scopes, initial_graph_ids = await _credential_webhook_scope_snapshot(
+        user_id,
+        initial_webhooks,
+    )
+    async with AsyncExitStack() as stack:
+        for organization_id, team_id in sorted(
+            initial_scopes,
+            key=lambda scope: (scope[0] or "", scope[1] or ""),
+        ):
+            allowed = await stack.enter_async_context(
+                live_resource_permission_barrier(
+                    user_id,
+                    organization_id,
+                    team_id,
+                    OrgAction.MANAGE_CREDENTIALS,
+                    TeamAction.MANAGE_CREDENTIALS,
+                )
+            )
+            if not allowed:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Credential management access was revoked",
+                )
+        for graph_id in sorted(initial_graph_ids):
+            await stack.enter_async_context(
+                agent_graph_attachment_mutation_barrier(graph_id)
+            )
 
-    if provider == ProviderName.CODEX:
         try:
-            return await revoke_codex_credentials(creds_manager, user_id, creds.id)
+            lease = await creds_manager.acquire_lease(user_id, cred_id, refresh=False)
         except ValueError:
             raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND, detail="Credentials not found"
-            ) from None
-        except Exception as error:
-            logger.warning(
-                "Codex credential deletion failed with %s", type(error).__name__
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Credentials not found",
             )
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Failed to delete credentials",
-            ) from None
+        try:
+            current = lease.credentials
+            if not provider_matches(current.provider, provider):
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Credentials not found",
+                )
+            if current.is_managed:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="AutoGPT-managed credentials cannot be deleted",
+                )
+            current_webhooks = await get_all_webhooks_by_creds(
+                user_id,
+                cred_id,
+                include_relations=True,
+            )
+            (
+                current_scopes,
+                current_graph_ids,
+            ) = await _credential_webhook_scope_snapshot(user_id, current_webhooks)
+            if not current_scopes.issubset(
+                initial_scopes
+            ) or not current_graph_ids.issubset(initial_graph_ids):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Webhook attachments changed; retry the deletion",
+                )
 
-    await creds_manager.delete(user_id, creds.id)
+            async def cleanup_revoke_and_delete() -> bool | None:
+                await remove_all_webhooks_for_credentials(
+                    user_id, current, force, skip_failed_prunes=skip_failed_prunes
+                )
+                if provider == ProviderName.CODEX:
+                    try:
+                        return await revoke_codex_credentials(
+                            creds_manager,
+                            user_id,
+                            cred_id,
+                            lease=lease,
+                        )
+                    except ValueError:
+                        raise HTTPException(
+                            404, detail="Credentials not found"
+                        ) from None
+                    except Exception as error:
+                        logger.warning(
+                            "Codex credential deletion failed with %s",
+                            type(error).__name__,
+                        )
+                        raise HTTPException(
+                            500, detail="Failed to delete credentials"
+                        ) from None
 
-    if not isinstance(creds, OAuth2Credentials):
-        return None
-    if provider_matches(
-        provider.value, ProviderName.MCP.value
-    ) and is_manual_mcp_credential(creds):
-        # A token the user pasted is stored like an OAuth grant but was never
-        # issued through one: there is no endpoint to revoke it at, and no
-        # metadata to build an OAuth handler from.
-        return None
-    return await _revocation_handler(creds, provider).revoke_tokens(creds)
+                tokens_revoked = await revoke_provider_tokens(provider, current)
+                await lease.delete()
+                return tokens_revoked
 
-
-def _revocation_handler(
-    creds: OAuth2Credentials, provider: ProviderName
-) -> "BaseOAuthHandler | BaseDeviceAuthHandler":
-    if provider_matches(provider.value, ProviderName.MCP.value):
-        # MCP uses dynamic per-server OAuth — create handler from metadata
-        return create_mcp_oauth_handler(creds)
-    if (
-        device_handler := DEVICE_HANDLERS_BY_NAME.get(provider_key(provider))
-    ) is not None:
-        # A device-code grant stores an OAuth2Credentials, so it reaches
-        # this branch too — but its handler lives in the other registry.
-        # Looking only in HANDLERS_BY_NAME raised "does not support OAuth"
-        # *after* the local delete had already run, leaving a live token
-        # at the provider with nothing left to revoke it with.
-        return device_handler()
-    return _get_provider_oauth_handler(provider)
+            return await run_with_credential_lease_guard(
+                cleanup_revoke_and_delete(),
+                [lease],
+            )
+        finally:
+            await lease.release()
 
 
 # ------------------------- WEBHOOK STUFF -------------------------- #
@@ -1502,9 +1818,10 @@ async def webhook_ingress_generic(
         return
 
     # Only after the signature: loading can refresh the owner's OAuth token.
+    # Looked up in the organization the webhook belongs to.
     try:
         credentials = (
-            await creds_manager.get(
+            await creds_manager.scoped(webhook.organization_id).get(
                 user_id, webhook.credentials_id, allow_sdk_default=True
             )
             if webhook.credentials_id
@@ -1536,7 +1853,7 @@ async def webhook_ingress_generic(
     has_triggers = await webhooks_have_triggers([webhook_id])
     # Each run would refuse a paywalled owner anyway. Stop before publishing and
     # the reward, so a retried delivery after a failed lookup repeats neither.
-    if has_triggers and await is_user_paywalled(user_id):
+    if has_triggers and await is_user_paywalled(user_id, webhook.organization_id):
         return
     logger.debug(
         "Publishing %s event for webhook #%s",
@@ -1573,13 +1890,14 @@ async def webhook_ingress_generic(
         )
 
 
-@router.post(
-    "/webhooks/{webhook_id}/ping", dependencies=[Depends(enforce_payment_paywall)]
-)
+@router.post("/webhooks/{webhook_id}/ping")
 async def webhook_ping(
     webhook_id: Annotated[str, Path(title="Our ID for the webhook")],
-    user_id: Annotated[str, Security(get_user_id)],  # require auth
+    user_id: Annotated[str, Security(credential_user_id)],  # require auth
+    ctx: Annotated[RequestContext, Security(get_request_context)],
 ):
+    """Ping the webhook. The plan of the organization it was made in decides,
+    whichever one the request names."""
     webhook = await get_webhook(webhook_id)
     if webhook.user_id != user_id:
         # Treat a webhook the caller doesn't own as if it doesn't exist, so this
@@ -1587,24 +1905,87 @@ async def webhook_ping(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Webhook not found"
         )
-    webhook_manager = get_webhook_manager(webhook.provider)
-
-    credentials = (
-        await creds_manager.get(user_id, webhook.credentials_id, allow_sdk_default=True)
-        if webhook.credentials_id
-        else None
+    await enforce_entitlement(
+        user_id, webhook.organization_id, name_the_owner=True, on_screen=ctx.org_id
     )
-    try:
-        await webhook_manager.trigger_ping(webhook, credentials)
-    except NotImplementedError:
-        return False
+    async with live_resource_permission_barrier(
+        user_id,
+        webhook.organization_id,
+        webhook.team_id,
+        OrgAction.EXECUTE_RESOURCES,
+        TeamAction.EXECUTE_AGENTS,
+    ) as allowed:
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Resource scope is inactive",
+            )
+        webhook_manager = get_webhook_manager(webhook.provider)
 
-    if not await wait_for_webhook_event(webhook_id, event_type="ping", timeout=10):
-        raise HTTPException(
-            status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail="Webhook ping timed out"
-        )
+        try:
+            if webhook.credentials_id:
+                try:
+                    # A webhook registered earlier on a platform key still pings.
+                    lease = await creds_manager.scoped(
+                        webhook.organization_id
+                    ).acquire_lease(
+                        user_id,
+                        webhook.credentials_id,
+                        allow_sdk_default=True,
+                    )
+                except ValueError:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="Webhook credentials not found",
+                    )
+                try:
+                    provider_value = getattr(
+                        webhook.provider, "value", webhook.provider
+                    )
+                    if lease.credentials.provider != provider_value:
+                        raise HTTPException(
+                            status_code=status.HTTP_404_NOT_FOUND,
+                            detail="Webhook credentials not found",
+                        )
+                    await run_with_credential_lease_guard(
+                        webhook_manager.trigger_ping(webhook, lease.credentials),
+                        [lease],
+                    )
+                finally:
+                    await lease.release()
+            else:
+                await webhook_manager.trigger_ping(webhook, None)
+        except NotImplementedError:
+            return False
+
+        if not await wait_for_webhook_event(webhook_id, event_type="ping", timeout=10):
+            raise HTTPException(
+                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                detail="Webhook ping timed out",
+            )
 
     return True
+
+
+async def _owner_may_start_a_run(
+    webhook: Webhook, webhook_id: str, org_id: str, team_id: str | None
+) -> bool:
+    """Whether the webhook's owner may start background work in the scope,
+    as a signed-in request there would be let in (`background_start_refusal`).
+    A delivery can't wait for a later tick, so a refused one is dropped, as
+    one in a scope its owner has left is: logged at warning and counted, with
+    the reason the gate's own read gave."""
+    reason = await background_start_refusal(webhook.user_id, org_id, team_id)
+    if reason is None:
+        return True
+    count_refused_background_start("webhook", reason)
+    logger.warning(
+        "Dropped a delivery of webhook %s: organizations aren't on for its "
+        "owner in its org (%s)",
+        mask_credential(webhook_id),
+        reason,
+    )
+    return False
 
 
 async def _execute_webhook_node_trigger(
@@ -1624,27 +2005,68 @@ async def _execute_webhook_node_trigger(
         return
     logger.debug(f"Executing graph #{node.graph_id} node #{node.id}")
     try:
-        # Resource-follows-parent: the webhook is tagged with its graph's
-        # org/team at creation (and backfilled by the org migration), so
-        # triggered runs attribute there — not the owner's personal org.
-        # Untagged legacy webhooks fall back to the owner's default team.
-        if webhook.organization_id:
-            org_id, ws_id = webhook.organization_id, webhook.team_id
-        else:
-            from backend.api.features.orgs.db import get_user_default_team
-
-            org_id, ws_id = await get_user_default_team(webhook.user_id)
-        graph_exec = await add_graph_execution(
-            user_id=webhook.user_id,
-            graph_id=node.graph_id,
-            graph_version=node.graph_version,
-            nodes_input_masks={node.id: {"payload": payload}},
-            organization_id=org_id,
-            team_id=ws_id,
-            webhook_id=webhook_id,
-            trigger=ExecutionTrigger.WEBHOOK,
-            trigger_ref=webhook_id,
+        graph_row = await PrismaAgentGraph.prisma().find_unique(
+            where={
+                "graphVersionId": {
+                    "id": node.graph_id,
+                    "version": node.graph_version,
+                }
+            }
         )
+        if (
+            graph_row is None
+            or graph_row.userId != webhook.user_id
+            or graph_row.organizationId is None
+        ):
+            logger.warning(
+                "Skipping legacy webhook %s because its node tenant is not "
+                "uniquely attributable",
+                mask_credential(webhook_id),
+            )
+            return
+        org_id, ws_id = graph_row.organizationId, graph_row.teamId
+        if webhook.organization_id is not None and (
+            webhook.organization_id,
+            webhook.team_id,
+        ) != (org_id, ws_id):
+            logger.warning(
+                "Skipping webhook %s because its tenant no longer matches "
+                "the attached graph",
+                mask_credential(webhook_id),
+            )
+            return
+        if not await has_live_resource_access(
+            webhook.user_id,
+            org_id,
+            ws_id,
+            "execute",
+        ):
+            logger.warning(
+                "Skipping webhook %s because its org/team access is inactive",
+                mask_credential(webhook_id),
+            )
+            return
+        if not await _owner_may_start_a_run(webhook, webhook_id, org_id, ws_id):
+            return
+        async with _live_node_webhook_trigger(node, webhook) as active:
+            if not active:
+                logger.info(
+                    "Skipping detached webhook node %s for webhook %s",
+                    node.id,
+                    mask_credential(webhook_id),
+                )
+                return
+            graph_exec = await add_graph_execution(
+                user_id=webhook.user_id,
+                graph_id=node.graph_id,
+                graph_version=node.graph_version,
+                nodes_input_masks={node.id: {"payload": payload}},
+                organization_id=org_id,
+                team_id=ws_id,
+                webhook_id=webhook_id,
+                trigger=ExecutionTrigger.WEBHOOK,
+                trigger_ref=webhook_id,
+            )
         product_analytics.track_trigger_fired(
             user_id=webhook.user_id,
             webhook_id=webhook_id,
@@ -1728,25 +2150,17 @@ async def _execute_webhook_preset_trigger(
         )
         await set_preset_webhook(preset.user_id, preset.id, None)
         return
-    graph_inputs, mask = split_trigger_inputs(preset.inputs, trigger_node.id)
-    # dict(): `mask` may be the dict `preset.inputs` holds, and `payload` is
-    # written into it below.
-    trigger_inputs = dict(mask)
-
     # The event filter lives in the trigger config, so check it against the
     # unwrapped mask rather than the full preset inputs.
-    if not trigger_node.block.is_triggered_by_event_type(trigger_inputs, event_type):
+    _, mask = split_trigger_inputs(preset.inputs, trigger_node.id)
+    if not trigger_node.block.is_triggered_by_event_type(mask, event_type):
         logger.debug(
-            f"Preset #{preset.id} doesn't trigger on event "
-            f"{loggable_event_type(event_type, webhook_id)}"
+            f"Preset #{preset.id} doesn't trigger on event {loggable_event_type(event_type, webhook_id)}"
         )
         return
     logger.debug(
         f"Executing preset #{preset.id} for webhook #{mask_credential(webhook.id)}"
     )
-
-    # Add webhook payload to trigger inputs
-    trigger_inputs["payload"] = payload
 
     try:
         # Expert resources survive personal-org conversion: active ownership
@@ -1755,29 +2169,77 @@ async def _execute_webhook_preset_trigger(
         # Non-expert resources continue to follow their stored parent scope.
         if expert_tenancy is not None:
             org_id, ws_id = expert_tenancy
-        elif preset.organization_id:
+        elif preset.organization_id is not None:
             org_id, ws_id = preset.organization_id, preset.team_id
-        elif webhook.organization_id:
+        elif webhook.organization_id is not None:
             org_id, ws_id = webhook.organization_id, webhook.team_id
         else:
-            from backend.api.features.orgs.db import get_user_default_team
-
-            org_id, ws_id = await get_user_default_team(webhook.user_id)
-        graph_exec = await add_graph_execution(
-            user_id=webhook.user_id,
-            graph_id=preset.graph_id,
-            preset_id=preset.id,
-            inputs=graph_inputs,
-            graph_version=preset.graph_version,
-            graph_credentials_inputs=preset.credentials,
-            nodes_input_masks={trigger_node.id: trigger_inputs},
-            organization_id=org_id,
-            team_id=ws_id,
-            expert_id=preset.expert_id,
-            webhook_id=webhook.id,
-            trigger=ExecutionTrigger.WEBHOOK,
-            trigger_ref=webhook_id,
-        )
+            candidates = await PrismaLibraryAgent.prisma().find_many(
+                where={
+                    "userId": webhook.user_id,
+                    "agentGraphId": preset.graph_id,
+                    "agentGraphVersion": preset.graph_version,
+                    "isDeleted": False,
+                    "isArchived": False,
+                },
+                take=3,
+            )
+            scopes = {
+                (candidate.organizationId, candidate.teamId)
+                for candidate in candidates
+                if candidate.organizationId is not None
+            }
+            if len(scopes) != 1:
+                logger.warning(
+                    "Skipping legacy webhook preset %s because its consumer "
+                    "tenant is not uniquely attributable",
+                    preset.id,
+                )
+                return
+            org_id, ws_id = scopes.pop()
+        if not await has_live_resource_access(
+            webhook.user_id,
+            org_id,
+            ws_id,
+            "execute",
+        ):
+            logger.warning(
+                "Skipping webhook %s because its org/team access is inactive",
+                mask_credential(webhook_id),
+            )
+            return
+        if not await _owner_may_start_a_run(webhook, webhook_id, org_id, ws_id):
+            return
+        async with _live_preset_webhook_trigger(preset, webhook) as live_preset:
+            if live_preset is None:
+                logger.info(
+                    "Skipping inactive or detached preset %s for webhook %s",
+                    preset.id,
+                    mask_credential(webhook_id),
+                )
+                return
+            # The preset as it is now: its event filter and trigger config, with
+            # the payload on a copy (`mask` may be the dict its inputs hold).
+            graph_inputs, mask = split_trigger_inputs(
+                live_preset.inputs, trigger_node.id
+            )
+            if not trigger_node.block.is_triggered_by_event_type(mask, event_type):
+                return
+            graph_exec = await add_graph_execution(
+                user_id=webhook.user_id,
+                graph_id=live_preset.graph_id,
+                preset_id=live_preset.id,
+                inputs=graph_inputs,
+                graph_version=live_preset.graph_version,
+                graph_credentials_inputs=live_preset.credentials,
+                nodes_input_masks={trigger_node.id: {**mask, "payload": payload}},
+                organization_id=org_id,
+                team_id=ws_id,
+                expert_id=live_preset.expert_id,
+                webhook_id=webhook.id,
+                trigger=ExecutionTrigger.WEBHOOK,
+                trigger_ref=webhook_id,
+            )
         product_analytics.track_trigger_fired(
             user_id=webhook.user_id,
             webhook_id=webhook_id,
@@ -2222,7 +2684,7 @@ def _get_provider_oauth_handler(provider_name: ProviderName) -> "BaseOAuthHandle
 
 @router.get("/ayrshare/sso_url", dependencies=[Depends(enforce_payment_paywall)])
 async def get_ayrshare_sso_url(
-    user_id: Annotated[str, Security(get_user_id)],
+    user_id: Annotated[str, Security(credential_user_id)],
 ) -> AyrshareSSOResponse:
     """Generate a JWT SSO URL so the user can link their social accounts.
 

@@ -206,3 +206,5 @@ pnpm exec wrangler dev --test-scheduled
 ```
 
 `curl "http://localhost:8787/__scheduled?cron=*/5+*+*+*+*"` runs the cron.
+
+The pages' fonts and logo are static files in `public/`, served from the Worker's own origin without running it. The fonts are Geist and Poppins, Latin subsets from Fontsource, under the SIL Open Font License; their license files are beside them.

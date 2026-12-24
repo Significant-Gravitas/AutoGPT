@@ -1,11 +1,18 @@
+---
+description: Look up an ElevenLabs, Microsoft Azure or Amazon Polly voice and copy its ID into the voice_id field of the D-ID Create Talking Avatar Video block.
+layout:
+  description:
+    visible: false
+---
+
 # Voice Providers for D-ID
 
 This guide covers the voice providers you can use with the D-ID Create Talking Avatar Video block.
 
 ## ElevenLabs
 
-1. Select any voice from the voice list: [https://api.elevenlabs.io/v1/voices](https://api.elevenlabs.io/v1/voices)
-2. Copy the `voice_id`
+1. List the ElevenLabs voices with D-ID's [Get Voices](https://docs.d-id.com/reference/voices) request, with `provider` set to `elevenlabs`, and select one
+2. Copy the voice's `id`
 3. Use it as a string in the `voice_id` field in the CreateTalkingAvatarClip Block
 
 ## Microsoft Azure Voices

@@ -1,6 +1,6 @@
 import type { ToolUIPart } from "ai";
-import { extractClarifyingQuestions } from "../../tools/clarifying-questions";
-import { extractToolName } from "../../tools/GenericTool/helpers";
+import { extractClarifyingQuestions } from "../../helpers/clarifying-questions";
+import { extractToolName } from "../GenericTool/helpers";
 import { asObject } from "../ToolChain/resultHelpers";
 import type { MessagePart } from "./helpers";
 

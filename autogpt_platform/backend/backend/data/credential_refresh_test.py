@@ -38,15 +38,19 @@ async def test_refresh_candidate_expiry_boundaries(
     row = MagicMock(
         id=credentials.id,
         ownerId="owner",
+        organizationId="org-a",
         encryptedPayload=JSONCryptor().encrypt(credentials.model_dump()),
     )
     database = mocker.patch("backend.data.user.prisma")
     database.integrationcredential.find_many = AsyncMock(return_value=[row])
     mocker.patch("backend.data.user.time", return_value=2_000_000)
+    mocker.patch(
+        "backend.data.user.has_live_resource_access", AsyncMock(return_value=True)
+    )
 
     result = await get_near_expiry_oauth_credentials(2_000_000 - 14 * 86_400)
 
-    assert result == ([("owner", credentials)] if eligible else [])
+    assert result == ([("owner", "org-a", credentials)] if eligible else [])
 
 
 async def test_corrupt_candidate_does_not_log_decrypted_secrets(mocker, caplog):
@@ -54,6 +58,7 @@ async def test_corrupt_candidate_does_not_log_decrypted_secrets(mocker, caplog):
     row = MagicMock(
         id="corrupt",
         ownerId="owner",
+        organizationId="org-a",
         encryptedPayload=JSONCryptor().encrypt(
             {"access_token": secret, "type": "unsupported"}
         ),
