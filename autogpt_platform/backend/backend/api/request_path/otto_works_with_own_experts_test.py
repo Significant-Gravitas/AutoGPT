@@ -694,17 +694,26 @@ async def test_the_roster_after_a_compaction_is_the_first_turns(
     assert company.noor not in await told(company.shared())
 
 
-async def test_a_chat_with_others_says_which_experts_it_can_work_with(
-    company: Company,
-) -> None:
-    refused = await unknown_target_message(
-        company.person.user_id, "Noor", None, company.shared()
+async def test_a_chat_kept_to_its_team_says_why(company: Company) -> None:
+    person, otto = company.person.user_id, company.otto
+
+    async def refused(session: ChatSession, *, by_its_turn: bool = False) -> str:
+        envelope = _a_turn_of(session).model_copy(update={"own_team_only": by_its_turn})
+        set_execution_context(person, session, envelope=envelope)
+        return await unknown_target_message(person, "Nobody", None, session)
+
+    limited = otto.model_copy(
+        update={"external_team_id_restriction": otto.team_id or "a-team"}
     )
-    assert "only work with its own team's experts" in refused
-    assert company.noor not in refused
-    alone = await unknown_target_message(
-        company.person.user_id, "Nobody", None, company.otto
-    )
+    for said, why in (
+        (await refused(company.shared()), "more people than the user read it"),
+        (await refused(limited), "the access it was opened with is limited"),
+        (await refused(otto, by_its_turn=True), "it works for a chat with that limit"),
+    ):
+        assert f"only work with its own team's experts, because {why}" in said
+        assert company.noor not in said
+
+    alone = await refused(otto)
     assert "own team's experts" not in alone and company.noor in alone
 
 
