@@ -41,7 +41,7 @@ Cancelled events are left out, as are events you declined unless you ask for the
 |--------|-------------|------|
 | error | Error message if the operation failed | str |
 | event | Each event, one at a time | OutlookEvent |
-| events | The events, earliest first | List[OutlookEvent] |
+| events | The events, earliest first. An all-day event can fall on the page before or after its place in that order | List[OutlookEvent] |
 | next_page_token | Pass as page_token for more. It can be there even when fewer events than asked for came back. | str |
 
 ### Possible use case

@@ -73,7 +73,10 @@ class OutlookReadEventsBlock(Block):
     class Output(BlockSchemaOutput):
         event: OutlookEvent = SchemaField(description="Each event, one at a time")
         events: list[OutlookEvent] = SchemaField(
-            description="The events, earliest first"
+            description=(
+                "The events, earliest first. An all-day event can fall on the page "
+                "before or after its place in that order"
+            )
         )
         next_page_token: str = SchemaField(
             description=(
