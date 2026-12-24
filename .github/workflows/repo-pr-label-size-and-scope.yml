@@ -10,9 +10,6 @@ name: Repo - Pull Request size and scope labels
 # nothing a PR author does starts a run, and the code that runs is always the
 # default branch's.
 on:
-  # TEMPORARY test trigger, removed before review
-  push:
-    branches: [hotfix/pr-labels-on-a-timer]
   schedule:
     - cron: '4,19,34,49 * * * *'
   workflow_dispatch:
@@ -49,7 +46,7 @@ jobs:
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         env:
           PR_NUMBER_INPUT: ${{ inputs.pr_number }}
-          HOURS_INPUT: ${{ inputs.hours || (github.event_name == 'push' && '1') || '' }}
+          HOURS_INPUT: ${{ inputs.hours }}
         with:
           # Retries a call that failed on GitHub's side, the network or a rate limit. github-script
           # never retries 400, 401, 403, 404 or 422, so a refused label still reaches the 422 check.
