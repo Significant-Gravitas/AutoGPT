@@ -92,6 +92,12 @@ def resolve_avatar_url(url: str | None) -> str | None:
     return url
 
 
+def is_builtin_avatar_url(url: str) -> bool:
+    """Whether *url* is a picture that ships with the app, the ones roster
+    experts come with included: not an upload, a generated image or a link."""
+    return url in MANAGED_AVATAR_URLS
+
+
 def resolve_builtin_avatar_url(name: str, url: str | None) -> str | None:
     """A template's (or an unmodified hire's) default resolves by identity.
 

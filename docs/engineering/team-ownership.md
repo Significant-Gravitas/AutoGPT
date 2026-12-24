@@ -3,8 +3,8 @@
 A team, or an organization itself, can own things. A person's departure,
 or the erasure of their account, never takes away what their team owns.
 
-Stage 1 covers workflows and their library entries. Schedules, triggers,
-runs and connections follow, then experts, chats and files (see "Not yet"
+It covers workflows and their library entries, connections and experts.
+Schedules, triggers and runs follow, then chats and files (see "Not yet"
 below).
 
 ## Model
@@ -26,7 +26,9 @@ Two separate questions:
 | `ORG` | the organization | null | in the org's home |
 
 A database check keeps owner and placement consistent:
-`AgentGraph_owner_matches_placement` and `LibraryAgent_owner_matches_placement`.
+`AgentGraph_owner_matches_placement`, `LibraryAgent_owner_matches_placement`
+and `Expert_owner_matches_placement`. An expert's person is its `ownerUserId`,
+and no organization owns one yet.
 
 Because a team's or org's row has no `userId`, it never cascades with an
 account. `AgentGraph.createdByUserId` records who saved each version. It is
@@ -170,8 +172,61 @@ written one row at a time (`backend/data/shared_credentials.py`,
   Someone running a workflow shared with their team (a grant) does the same:
   a run never reads its workflow owner's own connections (SECRT-3068).
 
+## Experts
+
+A team can own an expert (`backend/api/features/experts/team_experts.py`). It
+has `ownerType` TEAM, `visibility` TEAM and no `ownerUserId`.
+`createdByUserId` is who hired it: kept when they leave, null once their
+account is erased.
+
+An expert's team says nothing about its owner: a person's hire in a company
+sits in the General team and is still theirs alone. `ownerType` decides.
+
+- **Who may do what.** Everyone who may see the team reads its experts, prompts
+  included. The spending limits and who hired it are left out for someone who
+  only looks at the team, except the org's owner and admins. One team
+  setting, `Team.expertManagers`, says who manages them, meaning hires, changes,
+  pauses, resumes and archives them: the team's admins (the default) or every
+  member. The team's settings are changed by its admins and by the org's owner
+  and admins. The org's owner and admins may also pause and archive a team's
+  expert without being in the team, and nothing else there; the audit row
+  then has `fromOutsideTheTeam`. Changing the setting is audit-logged as
+  `TEAM_EXPERT_MANAGERS_CHANGED`.
+- **Plan.** The organization's plan decides, not the person's. Hiring, raising,
+  adding a workflow and resuming need one. Reading, changing, pausing, archiving
+  and removing don't.
+- **Pictures.** Built-in ones only. An upload is private to whoever made it, so
+  opening it to the team needs a check that it belongs to whoever set it.
+- **The rule.** `expert_access` in `backend/data/expert_access.py` answers for a
+  row, and `team_expert_standing` for a person in a team. Every write goes
+  through `changing_team_experts`, which takes the shared side of the tenancy
+  locks, reads the role and writes in one transaction.
+- **Separate from a person's.** `get_expert`, `list_experts` and everything built
+  on them ask for the person's own expert and don't find a team's. A team's
+  have their own routes, under
+  `/api/orgs/{org_id}/workspaces/{ws_id}/experts`. A feature is opened to
+  team experts by giving it a check of its own, not by widening
+  `owner_access_where`.
+- **Hiring.** A team hires each roster template once, by a partial unique index
+  (`Expert_teamId_sourceTemplateId_team_owned_key`), and hires take a lock per
+  team. The caps are a person's numbers, counted per team: 20 active, 100
+  raised.
+- **Workflows.** Those of a team's expert are library entries the team owns. An
+  entry made or brought back for a marketplace workflow is hidden from the
+  library, because members can't open or run it yet. Only who manages the team's
+  experts may hide, archive or favorite an entry one of them has.
+- **What it can't do yet.** Chat, use a connection, remember, learn a skill, run
+  a routine or run a workflow. Those work on a person's memory, skills,
+  connections and schedules. Starting a chat with one answers 409 and says so.
+- **Leaving and erasure.** Nothing happens to it when its hirer leaves. Erasing
+  someone who is the only member of an org deletes the experts its teams own.
+- **Deleting a team** archives its experts in the same write, each with an audit
+  row. They stay with the team, out of reach, as its workflows.
+
 ## Not yet
 
+- Giving your own expert to a team. Its memory and skills are stored under its
+  person and would go with their account.
 - Team-owned runs. A run of a team's workflow is still its starter's, on the
   connections the starter may use; running as the team comes next.
 - Team-owned schedules, triggers and webhooks. Today a member's schedule on a
@@ -182,7 +237,7 @@ written one row at a time (`backend/data/shared_credentials.py`,
   expire or someone revokes them there.
 - Publishing a team's workflow to the marketplace. Submission looks the
   workflow up by its person.
-- Experts, chats, files and folders. A file is private to its person and kept
+- Chats, files and folders. A file is private to its person and kept
   where it was made: one uploaded on the Files page in the workspace that is
   open (the organization's home, or the selected team), a chat's in the
   chat's team. At the organization's home, the Files page lists the person's files

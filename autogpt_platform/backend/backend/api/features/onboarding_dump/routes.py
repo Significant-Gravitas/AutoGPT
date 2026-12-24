@@ -13,6 +13,7 @@ from fastapi.responses import RedirectResponse
 from prisma.enums import BrainDumpInputMode, BrainDumpStatus
 from pydantic import AfterValidator
 
+from backend.api.credential_scope import personal_credential_scope
 from backend.api.features.onboarding_dump import (
     db,
     interview,
@@ -79,6 +80,7 @@ router = APIRouter(
     tags=["onboarding", "brain-dump"],
     dependencies=[
         Security(autogpt_auth_lib.requires_user),
+        fastapi.Depends(personal_credential_scope),
     ],
 )
 
