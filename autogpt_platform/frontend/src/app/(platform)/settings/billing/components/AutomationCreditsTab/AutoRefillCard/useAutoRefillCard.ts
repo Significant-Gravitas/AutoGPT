@@ -16,7 +16,7 @@ export function useAutoRefillCard() {
   const {
     data: config,
     isLoading,
-    refetch: refetchConfig,
+    refetch,
   } = useGetV1GetAutoTopUp({
     query: {
       select: (res) => {
@@ -92,6 +92,10 @@ export function useAutoRefillCard() {
             : "Auto top-up settings weren't saved. Please try again.",
         variant: "destructive",
       });
+    } finally {
+      // Under the threshold a save charges the card before it stores the
+      // settings, so the balance may have changed even when it failed.
+      refreshCredits(queryClient);
     }
   }
 
@@ -110,13 +114,6 @@ export function useAutoRefillCard() {
         variant: "destructive",
       });
     }
-  }
-
-  // Saving under the threshold charges the card at once, so the settings aren't
-  // all that changed.
-  async function refetch() {
-    refreshCredits(queryClient);
-    await refetchConfig();
   }
 
   return {

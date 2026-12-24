@@ -59,7 +59,7 @@ afterEach(() => {
 
 // The platform's side: $3.00 in the wallet, and a save with a threshold above
 // the balance charges the card and credits it, before it answers.
-function mockWallet() {
+function mockWallet({ savingFails = false } = {}) {
   const wallet = {
     settings: { amount: 0, threshold: 0 } as AutoTopUpConfig,
     transactions: [grant],
@@ -81,6 +81,8 @@ function mockWallet() {
       const settings = (await request.json()) as AutoTopUpConfig;
       if (balance() < settings.threshold)
         wallet.transactions = [charge, ...wallet.transactions];
+      if (savingFails)
+        return HttpResponse.json({ detail: "Not saved" }, { status: 500 });
       wallet.settings = settings;
       return HttpResponse.json("Auto top-up settings updated");
     }),
@@ -135,6 +137,25 @@ describe("Automation Credits", () => {
     );
 
     expect(await screen.findByRole("button", { name: "Edit" })).toBeDefined();
+    expect(await findBalance("$8.00")).toBeDefined();
+    expect(await findHistoryRow("Credits added")).toBeDefined();
+  });
+
+  it("shows a charge even when the settings then couldn't be saved", async () => {
+    mockWallet({ savingFails: true });
+    openAutomationCredits();
+    expect(await findBalance("$3.00")).toBeDefined();
+    expect(await findHistoryRow("Credits granted")).toBeDefined();
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Set up auto-refill" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Enable Auto-Refill" }),
+    );
+    expect(await screen.findByText("Couldn't save auto top-up")).toBeDefined();
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
     expect(await findBalance("$8.00")).toBeDefined();
     expect(await findHistoryRow("Credits added")).toBeDefined();
   });
