@@ -235,7 +235,8 @@ Agent-specific permission overrides:
 
 ```yaml
 allow:
-  - execute_python(*)
+  - execute_python_code(*)
+  - execute_python_file(*)
   - web_search(*)
 
 deny:

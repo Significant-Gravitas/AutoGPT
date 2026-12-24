@@ -18,6 +18,7 @@ import { DeviceAuthCredentialsModal } from "./components/DeviceAuthCredentialsMo
 import { HostScopedCredentialsModal } from "./components/HotScopedCredentialsModal/HotScopedCredentialsModal";
 import { OAuthFlowWaitingModal } from "./components/OAuthWaitingModal/OAuthWaitingModal";
 import { PasswordCredentialsModal } from "./components/PasswordCredentialsModal/PasswordCredentialsModal";
+import { getOAuthServerRule } from "@/components/contextual/OAuthServerField/helpers";
 import {
   getRefusedPlatformKeyMessage,
   getRemovedCredentialMessage,
@@ -46,7 +47,8 @@ type Props = {
   onLoaded?: (loaded: boolean) => void;
   readOnly?: boolean;
   isOptional?: boolean;
-  /** Whether an empty field picks its only saved key itself. */
+  /** Whether an empty field, or one that lets go of a key the block refuses,
+   *  picks the only saved key itself. */
   autoSelect?: boolean;
   showTitle?: boolean;
   variant?: "default" | "node";
@@ -78,9 +80,6 @@ export function CredentialsInput({
     autoSelect,
   });
   const [isConnectDialogOpen, setConnectDialogOpen] = useState(false);
-  // The builder node keeps its per-type action flow; everywhere else goes
-  // through the unified connect dialog.
-  const usesConnectDialog = variant === "default";
 
   if (!isLoaded(hookData)) {
     return null;
@@ -127,6 +126,13 @@ export function CredentialsInput({
     handleCredentialChange,
     handleClearCredential,
   } = hookData;
+
+  // The builder node keeps its per-type action flow; everywhere else goes
+  // through the unified connect dialog, as does a provider that asks for its
+  // account's server before signing in (Zendesk), since the dialog has the
+  // field for it.
+  const usesConnectDialog =
+    variant === "default" || Boolean(getOAuthServerRule(provider));
 
   const displayName = toDisplayName(provider);
   const selectedCredentialIsSystem =

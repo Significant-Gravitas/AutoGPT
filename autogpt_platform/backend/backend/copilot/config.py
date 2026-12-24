@@ -57,7 +57,7 @@ _DEFAULT_ONBOARDING_INTERVIEW_MODEL = "anthropic/claude-haiku-5.5"
 # at the cloud default" so it can rewrite to ``fast_standard_model`` under
 # local transport (otherwise an "advanced" tier request 404s against
 # Ollama's OpenAI shim — no ``anthropic/`` slugs there).
-_DEFAULT_FAST_ADVANCED_MODEL = "anthropic/claude-opus-5-5"
+_DEFAULT_FAST_ADVANCED_MODEL = "anthropic/claude-opus-5-6"
 
 # Vendor prefixes that exist in the OpenRouter catalog (i.e. accepted by the
 # cloud transports and rejected by Ollama's OpenAI shim). Kept as an explicit
@@ -230,7 +230,7 @@ class ChatConfig(BaseSettings):
     # ``CHAT_FAST_MODEL``) are preserved via ``validation_alias`` so
     # existing deployments continue to override the same effective cell.
     fast_standard_model: str = Field(
-        default="anthropic/claude-sonnet-5-5",
+        default="anthropic/claude-sonnet-5-6",
         validation_alias=AliasChoices(
             "CHAT_FAST_STANDARD_MODEL",
             "CHAT_FAST_MODEL",
@@ -248,7 +248,7 @@ class ChatConfig(BaseSettings):
         "the cloud default — see ``_apply_local_aux_models``.",
     )
     thinking_standard_model: str = Field(
-        default="anthropic/claude-sonnet-5-5",
+        default="anthropic/claude-sonnet-5-6",
         validation_alias=AliasChoices(
             "CHAT_THINKING_STANDARD_MODEL",
             "CHAT_MODEL",
@@ -257,7 +257,7 @@ class ChatConfig(BaseSettings):
         "tier.  LD override: ``copilot-model-routing[thinking][standard]``.",
     )
     thinking_advanced_model: str = Field(
-        default="anthropic/claude-opus-5-5",
+        default="anthropic/claude-opus-5-6",
         validation_alias=AliasChoices(
             "CHAT_THINKING_ADVANCED_MODEL",
             "CHAT_ADVANCED_MODEL",
@@ -349,6 +349,23 @@ class ChatConfig(BaseSettings):
         default=2.0,
         description="Timeout for one Jev call; expiry falls through to the LLM.",
     )
+    gate_shadow_arms: dict[str, Annotated[float, Field(ge=0.0, le=1.0)]] = Field(
+        default_factory=lambda: {"tuned": 1.0, "sonnet": 1.0},
+        description="Judges that run beside the action gate's own in shadow mode "
+        "(``gate/arms/``), by name, each with the share of the shadow's chats it "
+        "judges, 0 to 1. JSON in ``CHAT_GATE_SHADOW_ARMS``; 0 turns one off and an "
+        "unknown name is ignored.",
+    )
+    gate_tuned_jev_model: str = Field(
+        default="jev-latest",
+        description="Jev model of the tuned shadow judge's first stage; each "
+        "decision records the version that answered.",
+    )
+    gate_tuned_llm_model: str = Field(
+        default="anthropic/claude-sonnet-5-5",
+        description="Model of the tuned shadow judge's second stage and of the "
+        "Sonnet-only shadow judge, on the gate's own model client.",
+    )
     read_screen_shadow_sample_rate: float = Field(
         default=1.0,
         ge=0.0,
@@ -435,17 +452,23 @@ class ChatConfig(BaseSettings):
         description="Prefix for turn message stream keys",
     )
 
-    # Langfuse Prompt Management Configuration
-    # Note: Langfuse credentials are in Settings().secrets (settings.py)
-    langfuse_prompt_name: str = Field(
-        default="CoPilot Prompt",
-        description="Name of the prompt in Langfuse to fetch",
+    # System prompt managed in PostHog (backend/util/posthog_prompts.py)
+    system_prompt_name: str = Field(
+        default="copilot-prompt",
+        description="Name of the PostHog prompt the AutoPilot system prompt is "
+        "read from",
     )
-    langfuse_prompt_cache_ttl: int = Field(
+    system_prompt_cache_ttl: int = Field(
         default=300,
         ge=0,
-        description="How long a process may serve a cached Langfuse prompt before "
-        "re-fetching it (0 to disable caching)",
+        validation_alias=AliasChoices(
+            "CHAT_SYSTEM_PROMPT_CACHE_TTL",
+            "CHAT_LANGFUSE_PROMPT_CACHE_TTL",
+        ),
+        description="How long a process may serve a cached system prompt before "
+        "re-fetching it from PostHog (0 to disable caching). Override via "
+        "CHAT_SYSTEM_PROMPT_CACHE_TTL (legacy CHAT_LANGFUSE_PROMPT_CACHE_TTL still "
+        "accepted).",
     )
 
     # PostHog LLM analytics (copilot/ai_spans.py)
@@ -1330,7 +1353,7 @@ class ChatConfig(BaseSettings):
         when the transport asks for it.
 
         The cloud defaults are ``openai/gpt-4o-mini`` / ``google/gemini-...``
-        / ``anthropic/claude-opus-5-5`` — fine on OpenRouter, instant 404
+        / ``anthropic/claude-opus-5-6`` — fine on OpenRouter, instant 404
         on a local backend (no provider slugs there). Operators on the
         local transport otherwise have to repeat the same Ollama slug
         across half a dozen ``CHAT_*_MODEL`` envs. Only fires when the
@@ -1340,7 +1363,7 @@ class ChatConfig(BaseSettings):
         ``onboarding_interview_model`` (the interview's own route)
         AND ``fast_advanced_model`` (the "advanced" baseline tier);
         without the advanced derivation, a user clicking the advanced
-        toggle in the UI sends ``anthropic/claude-opus-5-5`` to Ollama
+        toggle in the UI sends ``anthropic/claude-opus-5-6`` to Ollama
         and gets a model-not-found 404. The boot-time vendor validator
         is skipped under local transport so this misconfig wouldn't
         surface until the first advanced-tier turn.

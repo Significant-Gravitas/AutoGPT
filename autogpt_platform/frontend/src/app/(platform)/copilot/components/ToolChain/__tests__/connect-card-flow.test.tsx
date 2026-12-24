@@ -111,6 +111,7 @@ vi.mock("../../DrawnLineLoader/DrawnLineLoader", () => ({
 import { toast } from "@/components/molecules/Toast/use-toast";
 
 type ChatMessage = UIMessage<unknown, UIDataTypes, UITools>;
+type TranscriptStatus = "ready" | "streaming";
 
 const REQUIRED_SCOPE = "repo";
 const SESSION_ID = "session-1";
@@ -1020,6 +1021,42 @@ describe("copilot Connect card, already satisfied", () => {
       expect(written).toEqual([{ github: "cred-work" }, { github: "cred-ok" }]);
     });
 
+    it("saves picks made on two cards in the order they were made", async () => {
+      savedCredentials = [...savedCredentials, WORK_ACCOUNT];
+      const firstSaveHeld = Promise.withResolvers<void>();
+      const written = recordPickSaves({
+        hold: { account: "cred-work", until: firstSaveHeld.promise },
+      });
+      const [ask, answer, ...rest] = chatAfterTheStepRan();
+      renderTranscript([
+        ask,
+        answer,
+        { ...ask, id: `${SESSION_ID}-ask-2` },
+        { ...answer, id: `${SESSION_ID}-answer-2` },
+        ...rest,
+      ]);
+      const first = await findAnswer(answer.id);
+      const second = await findAnswer(`${SESSION_ID}-answer-2`);
+
+      try {
+        await pickAccount(first, "Choose account", /^Work/);
+        await waitFor(() => expect(pickSaves.started).toBe(1));
+        // The first card's next pick waits for its save. The second card's
+        // later pick must not go ahead of it.
+        await pickAccount(first, "Change account", /^GitHub/);
+        await pickAccount(second, "Choose account", /^Work/);
+      } finally {
+        firstSaveHeld.resolve();
+      }
+
+      await waitFor(() => expect(pickSaves.answered).toBe(3));
+      expect(written).toEqual([
+        { github: "cred-work" },
+        { github: "cred-ok" },
+        { github: "cred-work" },
+      ]);
+    });
+
     it("keeps saving picks on a card in an earlier answer after a save fails", async () => {
       savedCredentials = [...savedCredentials, WORK_ACCOUNT];
       const written = recordPickSaves({ failing: "cred-work" });
@@ -1309,6 +1346,228 @@ describe("copilot Connect card, an account and an MCP server in one step", () =>
       "I've configured the required credentials.",
     );
     expect(onSend.mock.calls[0][0]).not.toContain(MCP_RETRY);
+  });
+
+  it("keeps the connect dialog open while the turn streams more steps", async () => {
+    const onSend = vi.fn();
+    const chain = (parts: MessagePart[]) => (
+      <CredentialsProvider>
+        <CopilotChatActionsProvider onSend={onSend}>
+          <ToolChain parts={parts} isStreaming={true} />
+        </CopilotChatActionsProvider>
+      </CredentialsProvider>
+    );
+    const step = (id: string, state: string) =>
+      ({
+        type: "tool-bash_exec",
+        toolCallId: id,
+        state,
+        input: { command: `echo ${id}` },
+        output: state === "output-available" ? { stdout: id } : undefined,
+      }) as unknown as MessagePart;
+
+    const { rerender } = render(chain([setupRequirementsPart()]));
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Connect" }));
+    const signIn = await screen.findByRole("button", {
+      name: "Continue with GitHub",
+    });
+
+    rerender(
+      chain([setupRequirementsPart(), step("call-a", "input-available")]),
+    );
+    rerender(
+      chain([setupRequirementsPart(), step("call-a", "output-available")]),
+    );
+    rerender(
+      chain([
+        setupRequirementsPart(),
+        step("call-a", "output-available"),
+        step("call-b", "input-available"),
+      ]),
+    );
+
+    expectDialogStillOpen(signIn);
+  });
+
+  it("keeps the connect dialog open while the transcript streams more output", async () => {
+    const assistant = (parts: MessagePart[]): ChatMessage[] => [
+      {
+        id: `${SESSION_ID}-seq-1`,
+        role: "user",
+        parts: [{ type: "text", text: "Read my latest pull request." }],
+      },
+      { id: `${SESSION_ID}-seq-2`, role: "assistant", parts },
+    ];
+    const text = (value: string) =>
+      ({ type: "text", text: value, state: "streaming" }) as MessagePart;
+    const step = (id: string, state: string) =>
+      ({
+        type: "tool-bash_exec",
+        toolCallId: id,
+        state,
+        input: { command: `echo ${id}` },
+        output: state === "output-available" ? { stdout: id } : undefined,
+      }) as unknown as MessagePart;
+
+    const { showMessages } = renderTranscript(
+      assistant([setupRequirementsPart()]),
+      { status: "streaming" },
+    );
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Connect" }));
+    const signIn = await screen.findByRole("button", {
+      name: "Continue with GitHub",
+    });
+
+    showMessages(assistant([setupRequirementsPart(), text("Working")]));
+    showMessages(
+      assistant([
+        setupRequirementsPart(),
+        text("Working on it"),
+        step("call-a", "input-available"),
+      ]),
+    );
+    showMessages(
+      assistant([
+        setupRequirementsPart(),
+        text("Working on it"),
+        step("call-a", "output-available"),
+        text("Done"),
+      ]),
+    );
+
+    expectDialogStillOpen(signIn);
+  });
+
+  // The stream has parts ahead of the card that the saved copy has none of:
+  // a boundary opening each step, and text that is only whitespace, which
+  // the saved copy drops (convertChatSessionToUiMessages).
+  it.each([
+    ["a step boundary", { type: "step-start" } as MessagePart],
+    ["whitespace-only text", { type: "text", text: "\n" } as MessagePart],
+  ])(
+    "keeps the connect dialog open when the saved turn replaces the streamed one (stream opens with %s)",
+    async (_, opening) => {
+      const chat = (
+        ids: { user: string; assistant: string },
+        parts: MessagePart[],
+      ): ChatMessage[] => [
+        {
+          id: ids.user,
+          role: "user",
+          parts: [{ type: "text", text: "Read my latest pull request." }],
+        },
+        { id: ids.assistant, role: "assistant", parts },
+      ];
+      const streamed = chat(
+        { user: "streamed-user-uuid", assistant: "streamed-assistant-uuid" },
+        [opening, setupRequirementsPart()],
+      );
+      const saved = chat(
+        { user: `${SESSION_ID}-seq-1`, assistant: `${SESSION_ID}-seq-2` },
+        [setupRequirementsPart()],
+      );
+
+      const { showMessages } = renderTranscript(streamed, {
+        status: "streaming",
+      });
+      await userEvent
+        .setup()
+        .click(await screen.findByRole("button", { name: "Connect" }));
+      const signIn = await screen.findByRole("button", {
+        name: "Continue with GitHub",
+      });
+
+      // The turn ends, and then its saved copy replaces what streamed.
+      showMessages(streamed, { status: "ready" });
+      expectDialogStillOpen(signIn);
+      showMessages(saved, { status: "ready" });
+
+      expectDialogStillOpen(signIn);
+    },
+  );
+
+  it("keeps a chain that opens with reasoning mounted when its first tool call arrives", () => {
+    const turn = (parts: MessagePart[]): ChatMessage[] => [
+      {
+        id: "streamed-user-uuid",
+        role: "user",
+        parts: [{ type: "text", text: "Read my latest pull request." }],
+      },
+      { id: "streamed-assistant-uuid", role: "assistant", parts },
+    ];
+    const reasoning = {
+      type: "reasoning",
+      text: "Which account can read it",
+      state: "streaming",
+    } as MessagePart;
+    const { container, showMessages } = renderTranscript(turn([reasoning]), {
+      status: "streaming",
+    });
+    // The chain's header, whose open state the user may have set.
+    const header = container.querySelector("button[aria-controls]");
+    expect(header).not.toBeNull();
+
+    showMessages(turn([reasoning, setupRequirementsPart()]), {
+      status: "streaming",
+    });
+
+    // Remounted, the chain would have built a new header and lost that state.
+    expect(header?.isConnected).toBe(true);
+    expect(container.querySelector("button[aria-controls]")).toBe(header);
+  });
+
+  it("keeps the connect dialog open when a follow-up splits the turn", async () => {
+    const turn = (parts: MessagePart[]): ChatMessage[] => [
+      {
+        id: "streamed-user-uuid",
+        role: "user",
+        parts: [{ type: "text", text: "Read my latest pull request." }],
+      },
+      { id: "streamed-assistant-uuid", role: "assistant", parts },
+    ];
+    const above = [
+      { type: "step-start" } as MessagePart,
+      setupRequirementsPart(),
+    ];
+
+    const { showMessages } = renderTranscript(turn(above), {
+      status: "streaming",
+    });
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Connect" }));
+    const signIn = await screen.findByRole("button", {
+      name: "Continue with GitHub",
+    });
+
+    // Otto takes in a follow-up: the card now sits above the user's message,
+    // in a row of its own, and the reply goes on below it.
+    showMessages(
+      turn([
+        ...above,
+        {
+          type: "data-pending-drained",
+          id: "hint-1",
+          data: {
+            drainedCount: 1,
+            messages: [{ id: "pending-1", content: "Check its CI too." }],
+          },
+        } as MessagePart,
+        { type: "step-start" } as MessagePart,
+        {
+          type: "text",
+          text: "Checking the CI as well.",
+          state: "streaming",
+        } as MessagePart,
+      ]),
+    );
+
+    await screen.findByText("Check its CI too.");
+    expectDialogStillOpen(signIn);
   });
 
   it("gives an MCP card that lands after the send a Proceed", async () => {
@@ -2085,16 +2344,16 @@ async function findAnswer(messageID: string): Promise<HTMLElement> {
  *  card wherever its answer falls among them. */
 function renderTranscript(
   messages: ChatMessage[],
-  { status = "ready" }: { status?: "ready" | "streaming" } = {},
+  { status = "ready" }: { status?: TranscriptStatus } = {},
 ) {
   const onSend = vi.fn();
-  function transcript(shown: ChatMessage[]) {
+  function transcript(shown: ChatMessage[], shownStatus = status) {
     return (
       <CredentialsProvider>
         <CopilotChatActionsProvider onSend={onSend}>
           <ChatMessagesContainer
             messages={shown}
-            status={status}
+            status={shownStatus}
             error={undefined}
             isLoading={false}
             sessionID={SESSION_ID}
@@ -2112,8 +2371,12 @@ function renderTranscript(
   return {
     onSend,
     ...utils,
-    /** The same page, once the chat has moved on to `shown`. */
-    showMessages: (shown: ChatMessage[]) => utils.rerender(transcript(shown)),
+    /** The same page, once the chat has moved on to `shown`, and the turn
+     *  to `options.status` when given. */
+    showMessages: (
+      shown: ChatMessage[],
+      options: { status?: TranscriptStatus } = {},
+    ) => utils.rerender(transcript(shown, options.status)),
   };
 }
 
@@ -2200,6 +2463,15 @@ function answerSplitByAFollowUp(above: MessagePart): ChatMessage[] {
       ] as ChatMessage["parts"],
     },
   ];
+}
+
+/** The connect dialog the user opened is still on screen, and is the same
+ *  one: a dialog built again would have dropped the sign-in it started.
+ *  `getByRole` skips anything hidden from the user. */
+function expectDialogStillOpen(signIn: HTMLElement) {
+  expect(screen.getByRole("button", { name: "Continue with GitHub" })).toBe(
+    signIn,
+  );
 }
 
 async function completeConnectFlow() {

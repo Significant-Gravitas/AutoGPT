@@ -167,17 +167,26 @@ or a string literal passed to a flag reader, still fails. The snapshot
 workflow also checks its own branch against
 what it read, so a flag deleted in PostHog turns `dev` red.
 
-**The key.** The snapshot reads PostHog with `POSTHOG_FLAG_CHECK_READ_KEY`, a
-personal API key whose only scope is reading feature flags, limited to
-projects 281733 and 117338. It is a secret of the `feature-flag-check`
-environment, which only `dev` and `master` can use. Without it the snapshot
-job writes nothing and passes. Before a new key becomes the secret, run the
-script once by hand with it in `POSTHOG_FLAG_CHECK_READ_KEY`:
-`FLAG_CHECK_MODE=snapshot`, then `FLAG_CHECK_MODE=check`, on the same
-`FLAG_SNAPSHOT_PATH`. A declared flag the backend can't evaluate in memory
-fails `check`, and a local run names it before the first snapshot fails every
-pull request. To rotate it, make a new key with the same scope and projects,
-replace the secret, and then delete the old key.
+**No key.** No PostHog key is stored anywhere. The snapshot job asks GitHub
+for an OIDC token and trades it with PostHog for a token that reads one
+project's flags for a few minutes, through PostHog's
+[workload identity](https://posthog.com/docs/workload-identity). An
+organization admin adds a trusted workload in each project, Dev (281733) and
+Prod (117338): repository `Significant-Gravitas/AutoGPT`, condition
+environment `feature-flag-check`, scope `feature_flag:read`. PostHog trusts
+that environment, which only `dev` and `master` can use, so its branch rule is
+what keeps other branches out. Never add either workload without that
+environment condition: other workflows here can ask for an OIDC token, some
+on pull request branches. While PostHog trusts the job in neither project, the
+snapshot job writes nothing and passes with a warning. Trusted in only one, it
+fails, so add both workloads together. Removing both later turns the
+comparison off the same way: pull requests then warn once the last snapshot
+is a day old.
+
+Before adding the trusted workloads, check that both projects define every
+flag the code declares, in a state the backend can evaluate in memory. The
+first snapshot starts the comparison on every pull request, and a flag either
+project lacks fails them all until it is created and the snapshot refreshes.
 
 **Removing a flag.** Remove the code first. Delete the PostHog definition once
 the release without that code is live, so a rolling deploy never reads a flag

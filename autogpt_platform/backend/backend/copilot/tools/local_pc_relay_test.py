@@ -8,6 +8,7 @@ from contextlib import aclosing
 import pytest
 
 from backend.copilot.tools import local_pc_machine
+from backend.copilot.tools import local_pc_relay as relay_module
 from backend.copilot.tools import local_pc_relay_routing as relay_routing
 from backend.copilot.tools.local_pc_relay import RedisShimRelay
 from backend.copilot.tools.local_pc_relay_backlog import (
@@ -28,6 +29,7 @@ from backend.copilot.tools.local_pc_shim import (
     ShimConnectionManager,
     ShimHello,
 )
+from backend.util.testing import DroppedCancel, cancel_left_running
 
 # Each wait below ends as soon as what it waits for happens, so the bound only
 # stops a hung test. A CI shard runs its tests one after another on one event
@@ -79,6 +81,80 @@ async def test_relay_rejects_uncorrelated_shim_response() -> None:
 
     with pytest.raises(ValueError, match="no outstanding request"):
         await asyncio.wait_for(serve, _HANG_SECONDS)
+
+
+def _drop_a_cancel_in(
+    loop: str,
+    relay: RedisShimRelay,
+    redis: FakeRedis,
+    drops: DroppedCancel,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Route *loop*'s next Redis call through *drops* once it is armed."""
+    if loop == "heartbeat":
+        refresh = relay._refresh_presence
+
+        async def refresh_presence(presence):
+            await drops.call()
+            return await refresh(presence)
+
+        monkeypatch.setattr(relay, "_refresh_presence", refresh_presence)
+    elif loop == "requests pump":
+        is_current = relay.is_current
+
+        async def current(presence):
+            await drops.call()
+            return await is_current(presence)
+
+        monkeypatch.setattr(relay, "is_current", current)
+    else:
+        xread = redis.xread
+
+        async def read(*, streams, block, count):
+            if any(key.endswith(":control") for key in streams):
+                await drops.call()
+            return await xread(streams=streams, block=block, count=count)
+
+        monkeypatch.setattr(redis, "xread", read)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("loop", ["heartbeat", "requests pump", "control pump"])
+async def test_a_closed_connection_ends_when_a_loop_drops_the_cancel(
+    monkeypatch: pytest.MonkeyPatch, loop: str
+) -> None:
+    """When the shim's socket closes, the relay cancels its other loops and
+    waits for them before it clears the presence. A Redis call that drops
+    that cancel, as redis-py's can on Python 3.11, mustn't keep a loop
+    going, nor the presence alive."""
+    monkeypatch.setattr(relay_module, "_HEARTBEAT_SECONDS", 0.01)
+    redis = FakeRedis()
+    relay = RedisShimRelay(redis)
+    manager = ShimConnectionManager(relay=relay)
+    drops = DroppedCancel(armed=False)
+    _drop_a_cancel_in(loop, relay, redis, drops, monkeypatch)
+    websocket = FakeWebSocket()
+    serve = asyncio.create_task(
+        manager.serve_websocket(
+            "session-1",
+            websocket,
+            _hello(),
+            user_id="user-1",
+            client_id="autogpt-local-executor",
+        )
+    )
+    try:
+        await relay.wait_for_presence("session-1", timeout=_HANG_SECONDS)
+        drops.armed = True
+        await asyncio.wait_for(drops.in_flight.wait(), _HANG_SECONDS)
+        await websocket.inbound.put(None)
+        done, _ = await asyncio.wait([serve], timeout=_HANG_SECONDS)
+    finally:
+        await cancel_left_running(serve)
+
+    assert serve in done
+    assert drops.dropped
+    assert await relay.get_presence("session-1") is None
 
 
 @pytest.mark.asyncio

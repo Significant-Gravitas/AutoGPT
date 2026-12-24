@@ -1,16 +1,16 @@
 import { useGetBrainDumpRecommendedProviders } from "@/app/api/__generated__/endpoints/brain-dump/brain-dump";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import { peekIntroPath } from "@/services/onboarding/brain-dump-handoff";
 import { useEffect, useRef, useState } from "react";
 import { usePlanHire } from "./usePlanHire";
 
-// The second item is the plan's team being hired (HIRE_ITEM), named once
+// The second item (null below) is the plan's team being hired, named once
 // the plan is known.
 const HIRE_ITEM = 1;
-const TEAM_FALLBACK = "Setting up your team";
 
 const GENERIC_CHECKLIST = [
   "Personalizing your experience",
-  TEAM_FALLBACK,
+  null,
   "Building your space",
 ] as const;
 
@@ -19,8 +19,8 @@ const GENERIC_CHECKLIST = [
 // gates on the provider-recommendation job so the connect dialog never
 // opens on an empty "Recommended" section.
 const BRAIN_DUMP_CHECKLIST = [
-  "Reading your brain dump",
-  TEAM_FALLBACK,
+  "Reading what you told us",
+  null,
   "Building your space",
   "Finding tools for your work",
 ] as const;
@@ -55,6 +55,7 @@ export function usePreparingStep({ onComplete, canHire = false }: Args) {
   const onCompleteRef = useRef(onComplete);
   onCompleteRef.current = onComplete;
   const teamHire = usePlanHire({ enabled: canHire });
+  const expertsLabels = useExpertsLabels();
   const isHireSettledRef = useRef(teamHire.isSettled);
   const hireMaxWaitRef = useRef(teamHire.maxWaitMs);
   useEffect(() => {
@@ -63,13 +64,12 @@ export function usePreparingStep({ onComplete, canHire = false }: Args) {
   }, [teamHire.isSettled, teamHire.maxWaitMs]);
 
   // Only a user who actually dumped gets the honest copy; a skip would
-  // make "Reading your brain dump" a lie.
+  // make "Reading what you told us" a lie.
   const isDumpPath = peekIntroPath() === "A";
+  const hireLine = teamHire.label ?? expertsLabels.settingUp;
   const checklist: readonly string[] = (
     isDumpPath ? BRAIN_DUMP_CHECKLIST : GENERIC_CHECKLIST
-  ).map((item, index) =>
-    index === HIRE_ITEM ? (teamHire.label ?? TEAM_FALLBACK) : item,
-  );
+  ).map((item) => item ?? hireLine);
   const duration = isDumpPath ? BRAIN_DUMP_DURATION_MS : GENERIC_DURATION_MS;
   const stepInterval = duration / checklist.length;
 

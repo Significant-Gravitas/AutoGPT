@@ -13,16 +13,30 @@ import fastapi.testclient
 import httpx
 import pytest
 import pytest_mock
+from autogpt_libs.auth.dependencies import get_request_context
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
+from autogpt_libs.auth.models import RequestContext
 from pydantic import SecretStr
 from sentry_sdk.integrations.asgi import SentryAsgiMiddleware
 
 from backend.api.features.chat import routes as chat_routes
-from backend.api.features.chat.routes import _strip_injected_context
+from backend.api.features.chat.routes import (
+    QueuePendingMessageRequest,
+    StreamChatRequest,
+    _strip_injected_context,
+)
 from backend.copilot import pending_messages as pending_messages_module
 from backend.copilot import transports as chat_transports
+from backend.copilot.active_turns import ConcurrentTurnLimitError
 from backend.copilot.at_reset import cancel_resume_at_reset_in_background
 from backend.copilot.background_task import BackgroundSessionState
+from backend.copilot.chats import admission as chat_admission
+from backend.copilot.chats import attempt as chat_attempt
+from backend.copilot.chats import dispatch as chat_dispatch
+from backend.copilot.chats import send as chat_send
+from backend.copilot.chats import sessions as chat_sessions
+from backend.copilot.chats import start as chat_start
+from backend.copilot.chats.models import ChatRoute
 from backend.copilot.config import CopilotLlmAuthProvider
 from backend.copilot.constants import (
     BUDGET_EXHAUSTED_NOTICE,
@@ -31,11 +45,15 @@ from backend.copilot.constants import (
     STREAM_INCOMPLETE_MARKER,
 )
 from backend.copilot.continuation import KEEP_GOING_NOTE
+from backend.copilot.db import PaginatedMessages
+from backend.copilot.expert_kickoff import expert_kickoff_message_id
 from backend.copilot.model import (
     ONBOARDING_INTERVIEW_KIND,
     AutopilotMode,
+    ChatMessage,
     ChatSession,
     ChatSessionGroup,
+    ChatSessionInfo,
     SessionIdConflictError,
 )
 from backend.copilot.offers import EntitlementUnavailable
@@ -44,6 +62,7 @@ from backend.copilot.onboarding_interview import (
     INTERVIEW_TURN_CAP,
     InterviewTurnPlan,
 )
+from backend.copilot.pending_messages import PendingMessage
 from backend.copilot.rate_limit import SubscriptionTier, UserPaywalledError
 from backend.copilot.response_model import (
     StreamFinish,
@@ -52,6 +71,7 @@ from backend.copilot.response_model import (
     StreamTextDelta,
     StreamToolInputStart,
 )
+from backend.copilot.session_permissions import resolve_session_permissions
 from backend.copilot.tools.local_pc_machine import (
     MachineControlError,
     MachineNotConnectedError,
@@ -59,6 +79,9 @@ from backend.copilot.tools.local_pc_machine import (
 )
 from backend.copilot.tools.local_pc_shim import ShimHello
 from backend.copilot.tools.models import ExpertSoulUpdatedResponse
+from backend.copilot.tree import ENVELOPE_KEY, HELD_IN_TREES_KEY, TREE_KEY
+from backend.data import db_accessors
+from backend.data.entitlement import paywall_message
 from backend.data.model import HostScopedCredentials, OAuth2Credentials
 from backend.data.workspace_scope import WorkspaceScope
 from backend.integrations.codex.auth_bundle import (
@@ -70,6 +93,7 @@ from backend.integrations.oauth.microsoft_365_copilot import (
     Microsoft365CopilotDeviceAuthHandler,
 )
 from backend.integrations.providers import ProviderName
+from backend.platform_linking.models import BotChatRequest
 from backend.util.exceptions import DatabaseError, NotFoundError
 from backend.util.sandbox_limits import SandboxLimitError
 from backend.util.settings import BehaveAs
@@ -113,7 +137,12 @@ def test_tool_response_union_exports_expert_soul_response() -> None:
 
 
 @pytest.fixture(autouse=True)
-def setup_app_auth(mock_jwt_user, mocker: pytest_mock.MockerFixture):
+def setup_app_auth(
+    mock_jwt_user,
+    mocker: pytest_mock.MockerFixture,
+    chat_access_holds: None,
+    chat_lookups_read_routes: None,
+):
     """Setup auth overrides for all tests in this module"""
     from autogpt_libs.auth.dependencies import get_request_context
 
@@ -143,9 +172,42 @@ def setup_app_auth(mock_jwt_user, mocker: pytest_mock.MockerFixture):
         "has_codex_access_for_discovery",
         new=AsyncMock(return_value=True),
     )
+    # The pending route's check, the send path's and a new chat's.
+    codex_access = AsyncMock()
+    for module in (chat_routes, chat_send, chat_start):
+        mocker.patch.object(module, "enforce_codex_access_http", new=codex_access)
     mocker.patch.object(
         chat_routes,
-        "enforce_codex_access_http",
+        "get_chat_session_metadata",
+        new=AsyncMock(
+            return_value=MagicMock(
+                organization_id="test-org",
+                team_id="test-team",
+                expert_id=None,
+            )
+        ),
+    )
+    mocker.patch.object(
+        chat_routes,
+        "has_live_resource_access",
+        new=AsyncMock(return_value=True),
+    )
+
+    # A chat's own live checks hold (`chat_access_holds`); so do queueing's.
+    mocker.patch(
+        "backend.copilot.pending_message_helpers.credit_db",
+        return_value=MagicMock(has_live_resource_access=AsyncMock(return_value=True)),
+    )
+
+    @asynccontextmanager
+    async def allowed_barrier(*_args, **_kwargs):
+        yield True
+
+    mocker.patch(
+        "backend.api.live_auth.live_resource_permission_barrier", allowed_barrier
+    )
+    mocker.patch(
+        "backend.copilot.pending_message_helpers.require_exact_chat_session_scope",
         new=AsyncMock(),
     )
     mocker.patch.object(
@@ -162,6 +224,10 @@ def setup_app_auth(mock_jwt_user, mocker: pytest_mock.MockerFixture):
     )
     mocker.patch.object(chat_routes.settings.config, "behave_as", BehaveAs.CLOUD)
     mocker.patch.object(chat_transports.settings.config, "behave_as", BehaveAs.CLOUD)
+    # The request's organization is a personal one unless a test says so.
+    mocker.patch.object(
+        chat_routes, "org_plan_decides", new=AsyncMock(return_value=False)
+    )
     yield
     app.dependency_overrides.clear()
 
@@ -354,34 +420,37 @@ def _mock_stream_internals(
     # (session.organization_id / session.team_id), so the stub must carry
     # both — None exercises the legacy ctx-fallback path.
     mock_session = mocker.MagicMock(
+        user_id=TEST_USER_ID,
         organization_id=None,
         team_id=None,
         expert_id=None,
         archived_at=None,
+        is_multiplayer=False,
     )
     mock_session.metadata.llm_auth_provider = llm_auth_provider
     mock_session.metadata.llm_credential_id = (
         "cred-codex" if llm_auth_provider == "codex" else None
     )
     mocker.patch(
-        "backend.api.features.chat.routes._validate_and_get_session",
+        "backend.copilot.chats.sessions.get_owned_chat",
         return_value=mock_session,
     )
     mocker.patch(
-        "backend.api.features.chat.routes.is_turn_in_flight",
+        "backend.copilot.chats.send.is_turn_in_flight",
         new_callable=AsyncMock,
         return_value=False,
     )
-    mocker.patch.object(
-        chat_routes, "pending_message_was_received", AsyncMock(return_value=False)
-    )
+    # The pending-message route still looks both of these up in routes.py.
+    received = AsyncMock(return_value=False)
+    for module in (chat_routes, chat_send):
+        mocker.patch.object(module, "pending_message_was_received", received)
     mocker.patch(
         "backend.copilot.briefing.scheduling.ensure_morning_briefing_scheduled",
         new_callable=AsyncMock,
     )
-    mocker.patch.object(chat_routes, "check_rate_limit", AsyncMock())
+    mocker.patch.object(chat_admission, "check_rate_limit", AsyncMock())
     mocker.patch.object(
-        chat_routes,
+        chat_admission,
         "get_global_rate_limits",
         AsyncMock(return_value=(0, 0, SubscriptionTier.BASIC)),
     )
@@ -394,24 +463,24 @@ def _mock_stream_internals(
         return_value=True,
     )
     mocker.patch(
-        "backend.api.features.chat.routes.chat_message_has_assistant_reply",
+        "backend.copilot.chats.admission.chat_message_has_assistant_reply",
         new_callable=AsyncMock,
         return_value=None,
     )
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
         return_value=None,
     )
     # Validation tests do not need a live entitlement snapshot or Redis.
     # Gate-specific tests replace these boundary mocks with their verdict.
     mocker.patch(
-        "backend.api.features.chat.routes.get_global_rate_limits",
+        "backend.copilot.chats.admission.get_global_rate_limits",
         new_callable=AsyncMock,
         return_value=(1_000_000, 5_000_000, SubscriptionTier.BASIC),
     )
     mocker.patch(
-        "backend.api.features.chat.routes.check_rate_limit",
+        "backend.copilot.chats.admission.check_rate_limit",
         new_callable=AsyncMock,
         return_value=None,
     )
@@ -421,7 +490,7 @@ def _mock_stream_internals(
     # without touching Redis, RabbitMQ, or the chat DB. Returning a turn_id
     # mimics a fresh dispatch (vs ``None`` which would mean a duplicate).
     mock_schedule = mocker.patch(
-        "backend.api.features.chat.routes.schedule_chat_turn",
+        "backend.copilot.chats.dispatch.schedule_chat_turn",
         new_callable=AsyncMock,
         return_value="turn-id-mock",
     )
@@ -437,10 +506,15 @@ def _mock_stream_internals(
         new_callable=AsyncMock,
         return_value=None,
     )
+    mocker.patch.object(
+        chat_routes.stream_registry,
+        "publish_chunk",
+        new_callable=AsyncMock,
+    )
     # A sent message cancels the chat's pending resume at the budget reset;
     # keep that off the scheduler.
     mock_cancel_resume = mocker.patch(
-        "backend.api.features.chat.routes.cancel_resume_at_reset_in_background"
+        "backend.copilot.chats.dispatch.cancel_resume_at_reset_in_background"
     )
     claims = _mock_client_message_claims(mocker)
     return types.SimpleNamespace(
@@ -562,12 +636,12 @@ def _relay_through_the_stream_route(
         chat_routes.stream_registry, "publish_chunk", new_callable=AsyncMock
     )
     mocker.patch(
-        "backend.api.features.chat.routes.get_global_rate_limits",
+        "backend.copilot.chats.admission.get_global_rate_limits",
         new_callable=AsyncMock,
         return_value=(0, 0, SubscriptionTier.BASIC),
     )
     mocker.patch(
-        "backend.api.features.chat.routes.check_rate_limit", new_callable=AsyncMock
+        "backend.copilot.chats.admission.check_rate_limit", new_callable=AsyncMock
     )
 
     response = fastapi.testclient.TestClient(SentryAsgiMiddleware(app)).post(
@@ -603,16 +677,67 @@ def test_stream_chat_accepts_20_file_ids(mocker: pytest_mock.MockerFixture):
     assert response.status_code == 200
 
 
+@pytest.mark.asyncio
+async def test_stream_chat_pins_turn_and_files_to_persisted_session_scope(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocks = _mock_stream_internals(mocker)
+    mocks.session.organization_id = "org-1"
+    mocks.session.team_id = "team-a"
+    resolve_files = mocker.patch.object(
+        chat_send,
+        "resolve_attachments_for_http",
+        new_callable=AsyncMock,
+        return_value=[],
+    )
+    ctx = RequestContext(
+        user_id=TEST_USER_ID,
+        org_id="org-1",
+        team_id=None,
+        is_org_owner=True,
+        is_org_admin=False,
+        is_org_billing_manager=False,
+        is_team_admin=False,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
+    file_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+    await chat_routes.stream_chat_post(
+        session_id="sess-1",
+        request=chat_routes.StreamChatRequest(
+            message="hello",
+            file_ids=[file_id],
+        ),
+        user_id=TEST_USER_ID,
+        ctx=ctx,
+        http_request=fastapi.Request(
+            {"type": "http", "method": "POST", "path": "/", "headers": []}
+        ),
+    )
+
+    resolve_files.assert_awaited_once_with(
+        TEST_USER_ID,
+        [file_id],
+        session_id="sess-1",
+        expert_id=None,
+        organization_id="org-1",
+        team_id="team-a",
+    )
+    assert mocks.enqueue.await_args.kwargs["organization_id"] == "org-1"
+    assert mocks.enqueue.await_args.kwargs["team_id"] == "team-a"
+
+
 def _mock_rate_limits_for_an_unseeded_user(mocker: pytest_mock.MockerFixture) -> None:
     """The impersonated user has no row in the test database, so the tier
     lookup behind the rate limit would fail before the turn is scheduled."""
     mocker.patch(
-        "backend.api.features.chat.routes.get_global_rate_limits",
+        "backend.copilot.chats.admission.get_global_rate_limits",
         new_callable=AsyncMock,
         return_value=(0, 0, SubscriptionTier.BASIC),
     )
     mocker.patch(
-        "backend.api.features.chat.routes.check_rate_limit", new_callable=AsyncMock
+        "backend.copilot.chats.admission.check_rate_limit", new_callable=AsyncMock
     )
 
 
@@ -659,8 +784,10 @@ def test_stream_chat_queues_an_impersonated_turn_as_impersonated(
     row, so the row has to say an admin sent it."""
     app.dependency_overrides[get_jwt_payload] = mock_jwt_admin["get_jwt_payload"]
     mocks = _mock_stream_internals(mocker)
+    # The admin acts as the chat's own creator.
+    mocks.session.user_id = target_user_id
     _mock_rate_limits_for_an_unseeded_user(mocker)
-    mocks.enqueue.side_effect = chat_routes.ConcurrentTurnLimitError("busy")
+    mocks.enqueue.side_effect = ConcurrentTurnLimitError("busy")
     queue = mocker.patch.object(
         chat_routes.turn_queue, "try_enqueue_turn", new_callable=AsyncMock
     )
@@ -675,6 +802,36 @@ def test_stream_chat_queues_an_impersonated_turn_as_impersonated(
     assert queue.await_args.kwargs["impersonated"] is True
 
 
+def test_stream_chat_takes_the_chats_slot_in_its_creators_name(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocks = _mock_stream_internals(mocker)
+    _mock_rate_limits_for_an_unseeded_user(mocker)
+    mocks.session.user_id = "the-creator"
+
+    client.post("/sessions/sess-1/stream", json={"message": "hello"})
+
+    assert mocks.enqueue.await_args.kwargs["slot_user_id"] == "the-creator"
+    assert mocks.enqueue.await_args.kwargs["user_id"] == TEST_USER_ID
+
+
+def test_stream_chat_refuses_someone_elses_turn_at_the_creators_cap_instead_of_queueing(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocks = _mock_stream_internals(mocker)
+    _mock_rate_limits_for_an_unseeded_user(mocker)
+    mocks.session.user_id = "the-creator"
+    mocks.enqueue.side_effect = ConcurrentTurnLimitError("busy", cap=5)
+    queue = mocker.patch.object(
+        chat_routes.turn_queue, "try_enqueue_turn", new_callable=AsyncMock
+    )
+
+    response = client.post("/sessions/sess-1/stream", json={"message": "hello"})
+
+    assert response.status_code == 429
+    queue.assert_not_awaited()
+
+
 def test_stream_chat_a_turn_queued_behind_the_running_cap_is_sent_as_queued(
     mocker: pytest_mock.MockerFixture,
     chat_blocked_events: list[dict],
@@ -682,7 +839,7 @@ def test_stream_chat_a_turn_queued_behind_the_running_cap_is_sent_as_queued(
 ) -> None:
     mocks = _mock_stream_internals(mocker)
     _mock_rate_limits_for_an_unseeded_user(mocker)
-    mocks.enqueue.side_effect = chat_routes.ConcurrentTurnLimitError("busy", cap=5)
+    mocks.enqueue.side_effect = ConcurrentTurnLimitError("busy", cap=5)
     mocker.patch.object(
         chat_routes.turn_queue, "try_enqueue_turn", new_callable=AsyncMock
     )
@@ -766,7 +923,7 @@ def test_stream_chat_records_card_decisions_only_from_the_users_message(
     """The only writer of the approvals the gate trusts for a proposal's confirm."""
     _mock_stream_internals(mocker)
     record = mocker.patch(
-        "backend.api.features.chat.routes.record_card_decisions",
+        "backend.copilot.chats.send.record_card_decisions",
         new_callable=AsyncMock,
     )
     line = "Approved: create Otto (confirmation_id: c-1)."
@@ -822,7 +979,7 @@ def test_a_failing_resume_cancel_never_fails_the_send(
 ) -> None:
     mocks = _mock_stream_internals(mocker)
     mocker.patch.object(
-        chat_routes,
+        chat_dispatch,
         "cancel_resume_at_reset_in_background",
         cancel_resume_at_reset_in_background,
     )
@@ -886,6 +1043,65 @@ def test_stream_chat_collapses_same_text_only_without_a_client_id(
     assert mocks.enqueue.await_args.kwargs["dedupe_content"] is dedupe_content
 
 
+# What only the server puts on a message: whose turn it starts, among others.
+_FORGED = {
+    TREE_KEY: "somebody-elses",
+    HELD_IN_TREES_KEY: ["somebody-elses"],
+    "from_session_id": "another-chat",
+    "delegated_task": True,
+    "queued_turn_refused": True,
+}
+
+
+@pytest.mark.parametrize(
+    "model", [StreamChatRequest, QueuePendingMessageRequest, BotChatRequest]
+)
+def test_a_sent_message_has_no_field_for_what_the_server_puts_on_it(model):
+    assert not {"metadata", "message_metadata", *_FORGED} & set(model.model_fields)
+
+
+@pytest.mark.parametrize(
+    "forged",
+    [_FORGED, {"metadata": _FORGED}, {"message_metadata": _FORGED}],
+    ids=["top level", "metadata", "message_metadata"],
+)
+def test_a_sent_message_carries_nothing_the_server_did_not_put_on_it(
+    forged: dict, mocker: pytest_mock.MockerFixture
+) -> None:
+    mocks = _mock_stream_internals(mocker)
+
+    response = client.post(
+        "/sessions/sess-1/stream", json={"message": "hello", **forged}
+    )
+
+    assert response.status_code == 200
+    assert mocks.enqueue.await_args.kwargs["message_metadata"] is None
+
+
+@pytest.mark.parametrize("forged", [_FORGED, {"metadata": _FORGED}])
+def test_a_follow_up_carries_nothing_the_server_did_not_put_on_it(
+    forged: dict, mocker: pytest_mock.MockerFixture
+) -> None:
+    _mock_stream_queue_internals(mocker)
+    push = mocker.patch(
+        "backend.copilot.pending_message_helpers.push_pending_message_if_session_running",
+        new_callable=AsyncMock,
+        return_value=1,
+    )
+
+    response = client.post(
+        "/sessions/sess-1/messages/pending", json={"message": "and Friday", **forged}
+    )
+
+    assert response.status_code == 200
+    [pushed] = [
+        value
+        for value in [*push.await_args.args, *push.await_args.kwargs.values()]
+        if isinstance(value, PendingMessage)
+    ]
+    assert pushed.metadata is None
+
+
 def test_stream_chat_canonicalizes_expert_kickoff(
     mocker: pytest_mock.MockerFixture,
     test_user_id: str,
@@ -905,7 +1121,7 @@ def test_stream_chat_canonicalizes_expert_kickoff(
 
     assert response.status_code == 200
     call = mocks.enqueue.await_args.kwargs
-    assert call["message_id"] == chat_routes.expert_kickoff_message_id(
+    assert call["message_id"] == expert_kickoff_message_id(
         test_user_id,
         "sess-1",
         expert_id,
@@ -923,7 +1139,7 @@ def test_stream_chat_short_circuits_completed_expert_kickoff(
     mocks = _mock_stream_internals(mocker)
     mocks.session.expert_id = "3f8b0f7e-9f30-4a3b-a6a1-000000000001"
     mocker.patch(
-        "backend.api.features.chat.routes.chat_message_has_assistant_reply",
+        "backend.copilot.chats.admission.chat_message_has_assistant_reply",
         new_callable=AsyncMock,
         return_value=True,
     )
@@ -943,7 +1159,7 @@ def test_stream_chat_redispatches_orphaned_expert_kickoff(
     mocks = _mock_stream_internals(mocker)
     mocks.session.expert_id = "3f8b0f7e-9f30-4a3b-a6a1-000000000001"
     mocker.patch(
-        "backend.api.features.chat.routes.chat_message_has_assistant_reply",
+        "backend.copilot.chats.admission.chat_message_has_assistant_reply",
         new_callable=AsyncMock,
         return_value=False,
     )
@@ -964,11 +1180,11 @@ def test_stream_chat_returns_retryable_limit_for_orphaned_expert_kickoff(
     mocks = _mock_stream_internals(mocker)
     mocks.session.expert_id = "3f8b0f7e-9f30-4a3b-a6a1-000000000001"
     mocker.patch(
-        "backend.api.features.chat.routes.chat_message_has_assistant_reply",
+        "backend.copilot.chats.admission.chat_message_has_assistant_reply",
         new_callable=AsyncMock,
         return_value=False,
     )
-    mocks.enqueue.side_effect = chat_routes.ConcurrentTurnLimitError("try again")
+    mocks.enqueue.side_effect = ConcurrentTurnLimitError("try again")
 
     response = client.post(
         "/sessions/sess-1/stream",
@@ -988,12 +1204,12 @@ def test_stream_chat_does_not_redispatch_running_persisted_kickoff(
     mocks = _mock_stream_internals(mocker)
     mocks.session.expert_id = "3f8b0f7e-9f30-4a3b-a6a1-000000000001"
     mocker.patch(
-        "backend.api.features.chat.routes.chat_message_has_assistant_reply",
+        "backend.copilot.chats.admission.chat_message_has_assistant_reply",
         new_callable=AsyncMock,
         return_value=False,
     )
     mocker.patch(
-        "backend.api.features.chat.routes.is_turn_in_flight",
+        "backend.copilot.chats.send.is_turn_in_flight",
         new_callable=AsyncMock,
         return_value=True,
     )
@@ -1013,12 +1229,12 @@ def test_stream_chat_does_not_queue_kickoff_behind_an_unrelated_turn(
     mocks = _mock_stream_internals(mocker)
     mocks.session.expert_id = "3f8b0f7e-9f30-4a3b-a6a1-000000000001"
     mocker.patch(
-        "backend.api.features.chat.routes.is_turn_in_flight",
+        "backend.copilot.chats.send.is_turn_in_flight",
         new_callable=AsyncMock,
         return_value=True,
     )
     queue_pending = mocker.patch(
-        "backend.api.features.chat.routes.queue_pending_for_http",
+        "backend.copilot.chats.attempt.queue_pending_for_http",
         new_callable=AsyncMock,
     )
 
@@ -1037,12 +1253,12 @@ def test_stream_chat_marks_a_send_queued_behind_a_running_turn(
 ) -> None:
     mocks = _mock_stream_internals(mocker)
     mocker.patch(
-        "backend.api.features.chat.routes.is_turn_in_flight",
+        "backend.copilot.chats.send.is_turn_in_flight",
         new_callable=AsyncMock,
         return_value=True,
     )
     queue_pending = mocker.patch(
-        "backend.api.features.chat.routes.queue_pending_for_http",
+        "backend.copilot.chats.attempt.queue_pending_for_http",
         new_callable=AsyncMock,
     )
 
@@ -1236,7 +1452,7 @@ def test_stream_chat_retransmits_of_a_started_turn_queue_nothing(
     mocks = _mock_stream_internals(mocker)
     push = _mock_pending_push(mocker, mocks.claims)
     in_flight = mocker.patch(
-        "backend.api.features.chat.routes.is_turn_in_flight",
+        "backend.copilot.chats.send.is_turn_in_flight",
         new_callable=AsyncMock,
         return_value=False,
     )
@@ -1260,7 +1476,7 @@ def test_stream_chat_retransmits_of_a_queued_send_are_buffered_once(
     mocks = _mock_stream_internals(mocker)
     push = _mock_pending_push(mocker, mocks.claims)
     in_flight = mocker.patch(
-        "backend.api.features.chat.routes.is_turn_in_flight",
+        "backend.copilot.chats.send.is_turn_in_flight",
         new_callable=AsyncMock,
         return_value=True,
     )
@@ -1282,7 +1498,7 @@ def test_stream_chat_distinct_message_ids_are_each_queued(
     mocks = _mock_stream_internals(mocker)
     push = _mock_pending_push(mocker, mocks.claims)
     mocker.patch(
-        "backend.api.features.chat.routes.is_turn_in_flight",
+        "backend.copilot.chats.send.is_turn_in_flight",
         new_callable=AsyncMock,
         return_value=True,
     )
@@ -1304,7 +1520,7 @@ def test_stream_chat_refused_send_can_be_retried_with_the_same_id(
     """A send the server turned away was never accepted, so its id must not
     stay claimed: the retry would be dropped as a duplicate of nothing."""
     mocks = _mock_stream_internals(mocker)
-    mocks.enqueue.side_effect = chat_routes.ConcurrentTurnLimitError("busy")
+    mocks.enqueue.side_effect = ConcurrentTurnLimitError("busy")
     mocker.patch.object(
         chat_routes.turn_queue,
         "try_enqueue_turn",
@@ -1334,7 +1550,7 @@ def test_stream_chat_failed_queue_fallback_can_be_retried_with_the_same_id(
     """The running cap sends the turn to the queue. If that fails too, the
     send was never accepted and its id must be free for the retry."""
     mocks = _mock_stream_internals(mocker)
-    mocks.enqueue.side_effect = chat_routes.ConcurrentTurnLimitError("busy")
+    mocks.enqueue.side_effect = ConcurrentTurnLimitError("busy")
     mocker.patch.object(
         chat_routes.turn_queue,
         "try_enqueue_turn",
@@ -1370,7 +1586,7 @@ async def test_stream_chat_copy_carries_a_send_the_first_copy_had_refused(
         if len(scheduled) == 1:
             first_scheduling.set()
             await let_first_finish.wait()
-            raise chat_routes.ConcurrentTurnLimitError("busy")
+            raise ConcurrentTurnLimitError("busy")
         return "turn-2"
 
     mocks.enqueue.side_effect = schedule
@@ -1605,15 +1821,15 @@ def test_stream_chat_returns_429_on_daily_rate_limit(mocker: pytest_mock.MockerF
 
     _mock_stream_internals(mocker)
     # Ensure the rate-limit branch is entered by setting a non-zero limit.
-    mocker.patch.object(chat_routes.config, "daily_cost_limit_microdollars", 10000)
-    mocker.patch.object(chat_routes.config, "weekly_cost_limit_microdollars", 50000)
+    mocker.patch.object(chat_admission.config, "daily_cost_limit_microdollars", 10000)
+    mocker.patch.object(chat_admission.config, "weekly_cost_limit_microdollars", 50000)
     mocker.patch(
-        "backend.api.features.chat.routes.get_global_rate_limits",
+        "backend.copilot.chats.admission.get_global_rate_limits",
         new_callable=AsyncMock,
         return_value=(10_000, 50_000, SubscriptionTier.BASIC),
     )
     mocker.patch(
-        "backend.api.features.chat.routes.check_rate_limit",
+        "backend.copilot.chats.admission.check_rate_limit",
         side_effect=RateLimitExceeded("daily", datetime.now(UTC) + timedelta(hours=1)),
     )
 
@@ -1636,12 +1852,12 @@ def test_stream_chat_codex_skips_platform_paywall_and_cost_limit(
         detail="subscription required",
     )
     mock_global_limits = mocker.patch(
-        "backend.api.features.chat.routes.get_global_rate_limits",
+        "backend.copilot.chats.admission.get_global_rate_limits",
         new_callable=AsyncMock,
         side_effect=AssertionError("platform cost limits must not run for Codex"),
     )
     mock_cost_limit = mocker.patch(
-        "backend.api.features.chat.routes.check_rate_limit",
+        "backend.copilot.chats.admission.check_rate_limit",
         new_callable=AsyncMock,
         side_effect=AssertionError("platform cost limits must not run for Codex"),
     )
@@ -1677,6 +1893,23 @@ def test_stream_chat_platform_still_enforces_paywall(
     mocks.enqueue.assert_not_awaited()
 
 
+def test_stream_chat_on_a_chatgpt_connection_is_refused_once_the_org_plan_ended(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """The person's own connection needs no plan, but an organization whose
+    plan has ended is read-only whatever the connection."""
+    mocks = _mock_stream_internals(mocker, llm_auth_provider="codex")
+    mocker.patch(
+        "backend.data.entitlement.org_plan_has_ended",
+        new=AsyncMock(return_value=True),
+    )
+
+    with pytest.raises(UserPaywalledError, match="you can't send messages until"):
+        client.post("/sessions/sess-1/stream", json={"message": "hello"})
+    mocks.paywall.assert_not_awaited()
+    mocks.enqueue.assert_not_awaited()
+
+
 def test_stream_chat_returns_429_on_weekly_rate_limit(
     mocker: pytest_mock.MockerFixture,
     chat_blocked_events: list[dict],
@@ -1687,11 +1920,11 @@ def test_stream_chat_returns_429_on_weekly_rate_limit(
     from backend.copilot.rate_limit import RateLimitExceeded
 
     _mock_stream_internals(mocker)
-    mocker.patch.object(chat_routes.config, "daily_cost_limit_microdollars", 10000)
-    mocker.patch.object(chat_routes.config, "weekly_cost_limit_microdollars", 50000)
+    mocker.patch.object(chat_admission.config, "daily_cost_limit_microdollars", 10000)
+    mocker.patch.object(chat_admission.config, "weekly_cost_limit_microdollars", 50000)
     resets_at = datetime.now(UTC) + timedelta(days=3)
     mocker.patch(
-        "backend.api.features.chat.routes.check_rate_limit",
+        "backend.copilot.chats.admission.check_rate_limit",
         side_effect=RateLimitExceeded(
             "weekly", resets_at, reading=LimitReading(tier="PRO", used=0.06, cap=0.05)
         ),
@@ -1726,10 +1959,10 @@ def test_stream_chat_429_includes_reset_time(mocker: pytest_mock.MockerFixture):
     from backend.copilot.rate_limit import RateLimitExceeded
 
     _mock_stream_internals(mocker)
-    mocker.patch.object(chat_routes.config, "daily_cost_limit_microdollars", 10000)
-    mocker.patch.object(chat_routes.config, "weekly_cost_limit_microdollars", 50000)
+    mocker.patch.object(chat_admission.config, "daily_cost_limit_microdollars", 10000)
+    mocker.patch.object(chat_admission.config, "weekly_cost_limit_microdollars", 50000)
     mocker.patch(
-        "backend.api.features.chat.routes.check_rate_limit",
+        "backend.copilot.chats.admission.check_rate_limit",
         side_effect=RateLimitExceeded(
             "daily", datetime.now(UTC) + timedelta(hours=2, minutes=30)
         ),
@@ -1757,11 +1990,11 @@ def test_stream_chat_429_carries_provider_failure_envelope_for_switch_connection
     from backend.copilot.rate_limit import RateLimitExceeded
 
     _mock_stream_internals(mocker)
-    mocker.patch.object(chat_routes.config, "daily_cost_limit_microdollars", 10000)
-    mocker.patch.object(chat_routes.config, "weekly_cost_limit_microdollars", 50000)
+    mocker.patch.object(chat_admission.config, "daily_cost_limit_microdollars", 10000)
+    mocker.patch.object(chat_admission.config, "weekly_cost_limit_microdollars", 50000)
     resets_at = datetime.now(UTC) + timedelta(hours=1)
     mocker.patch(
-        "backend.api.features.chat.routes.check_rate_limit",
+        "backend.copilot.chats.admission.check_rate_limit",
         side_effect=RateLimitExceeded("daily", resets_at),
     )
 
@@ -1790,18 +2023,18 @@ def test_stream_chat_returns_503_with_retry_after_when_rate_limit_unavailable(
     from backend.copilot.rate_limit import RateLimitUnavailable
 
     _mock_stream_internals(mocker)
-    mocker.patch.object(chat_routes.config, "daily_cost_limit_microdollars", 10000)
-    mocker.patch.object(chat_routes.config, "weekly_cost_limit_microdollars", 50000)
+    mocker.patch.object(chat_admission.config, "daily_cost_limit_microdollars", 10000)
+    mocker.patch.object(chat_admission.config, "weekly_cost_limit_microdollars", 50000)
     # Patch the limit-resolution helper so the test does not exercise the
     # real PostHog / tier-lookup path — keeps the assertion focused on
     # the RateLimitUnavailable → 503 mapping.
     mocker.patch(
-        "backend.api.features.chat.routes.get_global_rate_limits",
+        "backend.copilot.chats.admission.get_global_rate_limits",
         new_callable=AsyncMock,
         return_value=(10_000, 50_000, SubscriptionTier.BASIC),
     )
     mocker.patch(
-        "backend.api.features.chat.routes.check_rate_limit",
+        "backend.copilot.chats.admission.check_rate_limit",
         side_effect=RateLimitUnavailable(),
     )
 
@@ -1830,7 +2063,7 @@ def test_stream_chat_returns_503_when_stream_registry_unavailable(
     # typed unavailability exception (helper-level Redis-error mapping is
     # exercised in pending_message_helpers_test).
     mocker.patch(
-        "backend.api.features.chat.routes.is_turn_in_flight",
+        "backend.copilot.chats.send.is_turn_in_flight",
         side_effect=StreamRegistryUnavailable(),
     )
 
@@ -1849,9 +2082,11 @@ def test_pending_history_outage_is_retryable_without_admitting_a_duplicate(
 ) -> None:
     mocks = _mock_stream_internals(mocker)
     push = _mock_pending_push(mocker, mocks.claims)
-    mocker.patch.object(chat_routes, "is_turn_in_flight", AsyncMock(return_value=True))
+    in_flight = AsyncMock(return_value=True)
+    for module in (chat_routes, chat_send):
+        mocker.patch.object(module, "is_turn_in_flight", in_flight)
     lookup = mocker.patch.object(
-        chat_routes,
+        chat_admission,
         "chat_message_has_assistant_reply",
         AsyncMock(side_effect=ConnectionError("database unavailable")),
     )
@@ -1883,7 +2118,7 @@ def test_expert_kickoff_history_outage_returns_retryable_refusal(
     mocks = _mock_stream_internals(mocker)
     mocks.session.expert_id = "3f8b0f7e-9f30-4a3b-a6a1-000000000001"
     lookup = mocker.patch.object(
-        chat_routes,
+        chat_admission,
         "chat_message_has_assistant_reply",
         AsyncMock(side_effect=ConnectionError("database unavailable")),
     )
@@ -1969,6 +2204,7 @@ def test_usage_returns_daily_and_weekly(
         weekly_cost_limit=50000,
         rate_limit_reset_cost=chat_routes.config.rate_limit_reset_cost,
         tier=SubscriptionTier.BASIC,
+        org_id="test-org",
     )
 
 
@@ -1990,6 +2226,7 @@ def test_usage_uses_config_limits(
         weekly_cost_limit=77777,
         rate_limit_reset_cost=500,
         tier=SubscriptionTier.BASIC,
+        org_id="test-org",
     )
 
 
@@ -2128,7 +2365,7 @@ def _mock_create_chat_session(mocker: pytest_mock.MockerFixture):
         )
 
     return mocker.patch(
-        "backend.api.features.chat.routes.create_chat_session",
+        "backend.copilot.chats.start.create_chat_session",
         new_callable=AsyncMock,
         side_effect=_fake_create,
     )
@@ -2392,6 +2629,33 @@ def test_list_chat_transports_self_hosted_deployment_stays_default_with_codex(
     }
 
 
+def test_someone_who_only_views_a_team_cannot_chat_there() -> None:
+    """Starting and running a chat each take a role in the team beyond
+    looking at its workflows. A billing manager is a member like any other there (`resource_roles_db_test.py`).
+    """
+    app.dependency_overrides[get_request_context] = lambda: RequestContext(
+        user_id=TEST_USER_ID,
+        org_id="test-org",
+        team_id="team-1",
+        is_org_owner=False,
+        is_org_admin=True,
+        is_org_billing_manager=True,
+        is_team_admin=False,
+        is_team_billing_manager=True,
+        seat_status="ACTIVE",
+        team_view_only=True,
+    )
+
+    responses = [
+        client.post("/sessions"),
+        client.post("/sessions/sess-1/stream", json={"message": "create a folder"}),
+    ]
+
+    assert [(r.status_code, r.json()["detail"]) for r in responses] == [
+        (403, "Your role in this workspace doesn't allow this.")
+    ] * 2
+
+
 # ─── the default connection for new chats ──────────────────────────────
 
 
@@ -2517,7 +2781,7 @@ def test_create_session_uses_the_saved_default(
     )
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -2543,7 +2807,7 @@ def test_an_explicit_route_still_beats_the_saved_default(
     )
     mock_create = _mock_create_chat_session(mocker)
     mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -2565,7 +2829,7 @@ def test_a_saved_default_that_vanished_falls_back_instead_of_failing(
     )
     mock_create = _mock_create_chat_session(mocker)
     mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -2720,11 +2984,11 @@ async def test_a_cloud_chat_that_won_the_id_survives_the_local_cleanup(
     mocker: pytest_mock.MockerFixture,
 ) -> None:
     """A Cloud create for the same id takes no Local PC lock. If it inserts
-    first, this create's insert fails, and the cleanup must leave the Cloud
-    chat that won alone."""
+    first, this create is refused on the id (`SessionIdConflictError`, the
+    route's 409), and the cleanup must leave the Cloud chat that won alone."""
 
     async def insert_after_the_cloud_create(user_id, *, session_id, **_):
-        raise RuntimeError("Unique constraint failed on the fields: (`id`)")
+        raise SessionIdConflictError(session_id)
 
     detach, delete = _patch_failing_local_activation(
         mocker, create=insert_after_the_cloud_create
@@ -2737,7 +3001,7 @@ async def test_a_cloud_chat_that_won_the_id_survives_the_local_cleanup(
         ),
     )
 
-    with pytest.raises(RuntimeError, match="Unique constraint"):
+    with pytest.raises(SessionIdConflictError):
         await chat_routes._create_local_chat_session(
             user_id="user-1",
             organization_id="org-1",
@@ -3385,7 +3649,7 @@ def test_create_session_codex_route_rejects_user_without_required_plan(
     test_user_id: str,
 ) -> None:
     gate = mocker.patch.object(
-        chat_routes,
+        chat_start,
         "enforce_codex_access_http",
         new=AsyncMock(
             side_effect=fastapi.HTTPException(
@@ -3396,7 +3660,7 @@ def test_create_session_codex_route_rejects_user_without_required_plan(
     )
     lookup = chat_transports.credentials_manager.store.get_creds_by_provider
     mock_create = mocker.patch.object(
-        chat_routes,
+        chat_start,
         "create_chat_session",
         new=AsyncMock(),
     )
@@ -3420,7 +3684,7 @@ def test_create_session_codex_route_persists_owned_credential(
 ) -> None:
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
         side_effect=fastapi.HTTPException(
             status_code=402,
@@ -3450,11 +3714,11 @@ def test_create_session_microsoft_route_persists_owned_credential(
 ) -> None:
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
     codex_gate = mocker.patch.object(
-        chat_routes,
+        chat_start,
         "enforce_codex_access_http",
         new=AsyncMock(),
     )
@@ -3492,7 +3756,7 @@ def test_create_session_hosted_defaults_to_platform_with_codex_connected(
     lookup.return_value = [credential]
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -3504,7 +3768,9 @@ def test_create_session_hosted_defaults_to_platform_with_codex_connected(
     assert mock_create.call_args.kwargs["llm_auth_provider"] == "platform"
     assert mock_create.call_args.kwargs["llm_credential_id"] is None
     lookup.assert_any_await(test_user_id, "codex")
-    mock_paywall.assert_awaited_once_with(test_user_id)
+    mock_paywall.assert_awaited_once_with(
+        test_user_id, "test-org", name_the_owner=True, on_screen="test-org"
+    )
 
 
 def test_create_session_self_hosted_defaults_to_codex_when_unconfigured(
@@ -3518,7 +3784,7 @@ def test_create_session_self_hosted_defaults_to_codex_when_unconfigured(
     ]
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -3584,7 +3850,7 @@ def test_create_session_self_hosted_rejects_invalid_codex_as_unconfigured(
     ]
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -3607,7 +3873,7 @@ def test_create_session_self_hosted_requires_selection_for_multiple_codex_routes
     ]
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -3625,7 +3891,7 @@ def test_create_session_respects_explicit_platform_route(
     lookup = chat_transports.credentials_manager.store.get_creds_by_provider
     mock_create = _mock_create_chat_session(mocker)
     mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -3643,7 +3909,7 @@ def test_create_session_platform_route_still_enforces_paywall(
 ) -> None:
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
         side_effect=fastapi.HTTPException(
             status_code=402,
@@ -3683,8 +3949,17 @@ def _make_expert(expert_id: str = "expert-1", *, is_archived: bool = False):
     )
 
 
-def _mock_get_expert(mocker: pytest_mock.MockerFixture, return_value):
-    """Mock experts_db.get_expert at the chat routes import site."""
+def _mock_get_expert(
+    mocker: pytest_mock.MockerFixture, return_value, refusal: str | None = None
+):
+    """Mock experts_db.get_expert at the chat routes import site, and what a
+    team's expert answers to an id it doesn't find, where the chat service
+    asks."""
+    mocker.patch(
+        "backend.copilot.chats.start.team_experts.chat_refusal",
+        new_callable=AsyncMock,
+        return_value=refusal,
+    )
     return mocker.patch(
         "backend.api.features.chat.routes.experts_db.get_expert",
         new_callable=AsyncMock,
@@ -3764,6 +4039,21 @@ def test_create_session_with_other_users_expert_returns_404(
     mock_create.assert_not_called()
 
 
+def test_create_session_with_a_teams_expert_says_why_it_cannot(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mock_create = _mock_create_chat_session(mocker)
+    _mock_get_expert(mocker, None, refusal="Ada belongs to a team.")
+
+    response = client.post("/sessions", json={"expert_id": "expert-1"})
+
+    assert (response.status_code, response.json()["detail"]) == (
+        409,
+        "Ada belongs to a team.",
+    )
+    mock_create.assert_not_called()
+
+
 def test_create_session_with_archived_expert_returns_404(
     mocker: pytest_mock.MockerFixture,
     test_user_id: str,
@@ -3801,7 +4091,7 @@ def test_create_session_looks_the_expert_up_alongside_the_connection(
     would never finish."""
     mock_create = _mock_create_chat_session(mocker)
     mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
     barrier: dict = {"started": 0, "event": None}
@@ -3818,16 +4108,14 @@ def test_create_session_looks_the_expert_up_alongside_the_connection(
         await both_started()
         return _make_expert("expert-1")
 
-    async def route(*_args):
+    async def route(*_args, **_kwargs):
         await both_started()
-        return ("platform", None)
+        return ChatRoute()
 
     mocker.patch(
         "backend.api.features.chat.routes.experts_db.get_expert", side_effect=expert
     )
-    mocker.patch.object(
-        chat_routes, "_resolve_new_session_llm_route", side_effect=route
-    )
+    mocker.patch.object(chat_start, "resolve_chat_route", side_effect=route)
 
     response = client.post("/sessions", json={"expert_id": "expert-1"})
 
@@ -3847,8 +4135,8 @@ def test_create_session_reports_a_missing_or_archived_expert_before_a_bad_connec
     mock_create = _mock_create_chat_session(mocker)
     _mock_get_expert(mocker, expert)
     mocker.patch.object(
-        chat_routes,
-        "_resolve_new_session_llm_route",
+        chat_start,
+        "resolve_chat_route",
         side_effect=fastapi.HTTPException(
             status_code=422, detail="codex_credential_required"
         ),
@@ -3875,8 +4163,8 @@ def test_create_session_reports_a_failed_expert_lookup_before_a_bad_connection(
         side_effect=RuntimeError("expert lookup failed"),
     )
     mocker.patch.object(
-        chat_routes,
-        "_resolve_new_session_llm_route",
+        chat_start,
+        "resolve_chat_route",
         side_effect=fastapi.HTTPException(
             status_code=422, detail="codex_credential_required"
         ),
@@ -4008,41 +4296,41 @@ def _mock_stream_queue_internals(
     push_length: int | None = 1,
 ):
     """Mock dependencies for the pending-message queue path."""
+    received = AsyncMock(return_value=False)
+    for module in (chat_routes, chat_send):
+        mocker.patch.object(module, "pending_message_was_received", received)
     mocker.patch.object(
-        chat_routes, "pending_message_was_received", AsyncMock(return_value=False)
-    )
-    mocker.patch.object(
-        chat_routes, "chat_message_has_assistant_reply", AsyncMock(return_value=None)
+        chat_admission, "chat_message_has_assistant_reply", AsyncMock(return_value=None)
     )
     if session_exists:
         mock_session = mocker.MagicMock()
         mock_session.id = "sess-1"
         mock_session.expert_id = None
+        # A chat in the user's personal organization.
+        mock_session.organization_id = None
         mock_session.archived_at = None
         mocker.patch(
-            "backend.api.features.chat.routes._validate_and_get_session",
+            "backend.copilot.chats.sessions.get_owned_chat",
             new_callable=AsyncMock,
             return_value=mock_session,
         )
     else:
         mocker.patch(
-            "backend.api.features.chat.routes._validate_and_get_session",
+            "backend.copilot.chats.sessions.get_owned_chat",
             side_effect=fastapi.HTTPException(
                 status_code=404, detail="Session not found."
             ),
         )
+    in_flight = AsyncMock(return_value=turn_in_flight)
+    for module in (chat_routes, chat_send):
+        mocker.patch.object(module, "is_turn_in_flight", in_flight)
     mocker.patch(
-        "backend.api.features.chat.routes.is_turn_in_flight",
-        new_callable=AsyncMock,
-        return_value=turn_in_flight,
-    )
-    mocker.patch(
-        "backend.api.features.chat.routes.get_global_rate_limits",
+        "backend.copilot.chats.admission.get_global_rate_limits",
         new_callable=AsyncMock,
         return_value=(0, 0, None),
     )
     mocker.patch(
-        "backend.api.features.chat.routes.check_rate_limit",
+        "backend.copilot.chats.admission.check_rate_limit",
         new_callable=AsyncMock,
         return_value=None,
     )
@@ -4380,7 +4668,7 @@ def test_get_pending_messages_returns_200_with_empty_buffer(
 ) -> None:
     """Happy path: no pending messages returns 200 with empty list."""
     mocker.patch(
-        "backend.api.features.chat.routes._validate_and_get_session",
+        "backend.api.features.chat.routes.get_owned_chat",
         new_callable=AsyncMock,
         return_value=mocker.MagicMock(archived_at=None),
     )
@@ -4403,7 +4691,7 @@ def test_get_pending_messages_returns_queued_messages(
 ) -> None:
     """Returns pending messages from buffer without consuming them."""
     mocker.patch(
-        "backend.api.features.chat.routes._validate_and_get_session",
+        "backend.api.features.chat.routes.get_owned_chat",
         new_callable=AsyncMock,
         return_value=mocker.MagicMock(archived_at=None),
     )
@@ -4429,7 +4717,7 @@ def test_get_pending_messages_session_not_found_returns_404(
 ) -> None:
     """If session does not exist or belongs to another user, returns 404."""
     mocker.patch(
-        "backend.api.features.chat.routes._validate_and_get_session",
+        "backend.api.features.chat.routes.get_owned_chat",
         side_effect=fastapi.HTTPException(status_code=404, detail="Session not found."),
     )
 
@@ -4452,6 +4740,22 @@ class TestStripInjectedContext:
     @staticmethod
     def _msg(role: str, content):
         return {"role": role, "content": content}
+
+    @pytest.mark.parametrize("role", ["user", "assistant"])
+    def test_hides_whose_turn_it_was(self, role: str) -> None:
+        """Only the server reads the trees. The saved message keeps them."""
+        metadata = {
+            "held_call": {"outcome": "approved"},
+            HELD_IN_TREES_KEY: ["task-tree"],
+            TREE_KEY: "task-tree",
+            ENVELOPE_KEY: {"tree_id": "task-tree", "tools": ["web_fetch"]},
+        }
+        message = {**self._msg(role, "Done"), "metadata": metadata}
+
+        result = _strip_injected_context(message)
+
+        assert result["metadata"] == {"held_call": {"outcome": "approved"}}
+        assert message["metadata"] is metadata and len(metadata) == 4
 
     def test_strips_well_formed_prefix(self) -> None:
 
@@ -4573,8 +4877,11 @@ def _make_session_info(
     source_platform: str | None = None,
     is_pinned: bool = False,
     expert_id: str | None = None,
+    organization_id: str | None = "test-org",
+    team_id: str | None = "test-team",
 ):
-    """Build a minimal ChatSessionInfo-like mock."""
+    """Build a minimal ChatSessionInfo-like mock, by default in the org and
+    team of the request context ``mock_jwt_user`` gives every test."""
     from backend.copilot.model import ChatSessionInfo, ChatSessionMetadata
 
     return ChatSessionInfo(
@@ -4587,6 +4894,8 @@ def _make_session_info(
         metadata=ChatSessionMetadata(source_platform=source_platform),
         is_pinned=is_pinned,
         expert_id=expert_id,
+        organization_id=organization_id,
+        team_id=team_id,
     )
 
 
@@ -4644,6 +4953,35 @@ def test_list_sessions_returns_source_platform(
 
     assert response.status_code == 200
     assert response.json()["sessions"][0]["source_platform"] == "discord"
+
+
+def test_list_sessions_includes_team_tenancy(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """Session rows surface team_id/organization_id for list badges (SECRT-2488)."""
+    session = _make_session_info("sess-team", organization_id="org-1", team_id="team-7")
+    mocker.patch(
+        "backend.api.features.chat.routes.get_user_sessions",
+        new_callable=AsyncMock,
+        return_value=([session], 1),
+    )
+    mock_redis = MagicMock()
+    mock_pipe = MagicMock()
+    mock_pipe.hget = MagicMock(return_value=None)
+    mock_pipe.execute = AsyncMock(return_value=["done"])
+    mock_redis.pipeline = MagicMock(return_value=mock_pipe)
+    mocker.patch(
+        "backend.api.features.chat.routes.get_redis_async",
+        new_callable=AsyncMock,
+        return_value=mock_redis,
+    )
+
+    response = client.get("/sessions")
+
+    assert response.status_code == 200
+    row = response.json()["sessions"][0]
+    assert row["team_id"] == "team-7"
+    assert row["organization_id"] == "org-1"
 
 
 def test_list_sessions_returns_is_pinned(
@@ -5010,13 +5348,21 @@ def test_delete_session_kills_sandbox_in_background(
         "ChatConfig",
         return_value=SimpleNamespace(e2b_active=True, e2b_api_key="test-e2b-key"),
     )
+    mocker.patch.object(
+        chat_routes, "cached_chat_sandbox_id", AsyncMock(return_value="sb-1")
+    )
+    # Forgotten before the response; only the kill waits.
+    forget = mocker.patch.object(chat_routes, "forget_chat_sandbox", AsyncMock())
     kill = mocker.patch.object(chat_routes, "kill_sandbox", new_callable=AsyncMock)
     spawn = mocker.patch.object(chat_routes, "spawn_background_task")
 
     response = client.delete("/sessions/sess-1")
 
     assert response.status_code == 204
-    kill.assert_called_once_with("sess-1", "test-e2b-key")
+    forget.assert_awaited_once_with("sess-1", "sb-1")
+    kill.assert_called_once_with(
+        "sess-1", "test-e2b-key", user_id=TEST_USER_ID, sandbox_id="sb-1"
+    )
     kill.assert_not_awaited()
     spawn.assert_called_once()
     assert spawn.call_args.kwargs["name"] == "e2b-session-kill-sess-1"
@@ -5077,14 +5423,18 @@ def test_delete_local_session_only_cleans_up_after_deletion(
 def _mock_validate_session(
     mocker: pytest_mock.MockerFixture, *, session_id: str = "sess-1"
 ):
-    """Mock _validate_and_get_session to return a dummy session."""
+    """Mock get_owned_chat to return a dummy session."""
     from backend.copilot.model import ChatSession
 
     dummy = ChatSession.new(TEST_USER_ID, dry_run=False)
     mocker.patch(
-        "backend.api.features.chat.routes._validate_and_get_session",
+        "backend.api.features.chat.routes.get_owned_chat",
         new_callable=AsyncMock,
         return_value=dummy,
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.clear_pending_messages_unsafe",
+        new_callable=AsyncMock,
     )
 
 
@@ -5105,7 +5455,7 @@ def test_cancel_session_no_active_task(mocker: pytest_mock.MockerFixture) -> Non
     from backend.copilot.model import ChatSessionInfo, ChatSessionMetadata
 
     now = datetime.now(UTC)
-    mocker.patch(
+    metadata = mocker.patch(
         "backend.api.features.chat.routes.get_chat_session_metadata",
         new=AsyncMock(
             return_value=ChatSessionInfo(
@@ -5118,6 +5468,10 @@ def test_cancel_session_no_active_task(mocker: pytest_mock.MockerFixture) -> Non
                 chat_status="idle",
             )
         ),
+    )
+    # Its ownership check reads the chat through the chat service.
+    mocker.patch(
+        "backend.copilot.chats.sessions.get_chat_session_metadata", new=metadata
     )
 
     response = client.post("/sessions/sess-1/cancel")
@@ -5146,7 +5500,7 @@ def test_cancel_session_releases_orphan_running(
 
     # Session has been running for ~1 hour — past the 30s threshold.
     stale = datetime.now(UTC) - timedelta(hours=1)
-    mocker.patch(
+    metadata = mocker.patch(
         "backend.api.features.chat.routes.get_chat_session_metadata",
         new=AsyncMock(
             return_value=ChatSessionInfo(
@@ -5157,8 +5511,14 @@ def test_cancel_session_releases_orphan_running(
                 updated_at=stale,
                 metadata=ChatSessionMetadata(),
                 chat_status="running",
+                organization_id="test-org",
+                team_id="test-team",
             )
         ),
+    )
+    # Its ownership check reads the chat through the chat service.
+    mocker.patch(
+        "backend.copilot.chats.sessions.get_chat_session_metadata", new=metadata
     )
     mock_release = AsyncMock(return_value=True)
     mocker.patch(
@@ -5193,7 +5553,7 @@ def test_cancel_session_skips_orphan_release_within_race_window(
     from backend.copilot.model import ChatSessionInfo, ChatSessionMetadata
 
     fresh = datetime.now(UTC) - timedelta(seconds=1)
-    mocker.patch(
+    metadata = mocker.patch(
         "backend.api.features.chat.routes.get_chat_session_metadata",
         new=AsyncMock(
             return_value=ChatSessionInfo(
@@ -5206,6 +5566,10 @@ def test_cancel_session_skips_orphan_release_within_race_window(
                 chat_status="running",
             )
         ),
+    )
+    # Its ownership check reads the chat through the chat service.
+    mocker.patch(
+        "backend.copilot.chats.sessions.get_chat_session_metadata", new=metadata
     )
     mock_release = AsyncMock()
     mocker.patch(
@@ -5239,6 +5603,95 @@ def test_cancel_session_dequeues_when_queued(
     data = response.json()
     assert data["cancelled"] is True
     assert data["reason"] == "dequeued"
+
+
+@pytest.mark.parametrize(
+    ("stored", "streams", "steps"),
+    [
+        ("running", True, ["hold", "subtasks of turn-1", "tell the executor"]),
+        # Not running after all, or waiting for a slot: the queue is asked.
+        ("running", False, ["hold", "subtasks", "queued?", "queued?"]),
+        ("queued", True, ["hold", "subtasks", "queued?", "queued?"]),
+    ],
+)
+def test_cancel_goes_straight_to_the_executor_only_for_a_running_turn(
+    mocker: pytest_mock.MockerFixture, stored: str, streams: bool, steps: list[str]
+) -> None:
+    """The steps for a queued chat match nothing on a running one, and each is
+    a wait between the user's Stop and the reply stopping. Subtasks are still
+    cancelled first: one could wake the chat as its turn ends."""
+    from backend.copilot.stream_registry import ActiveSession
+
+    _mock_validate_session(mocker)
+    chat_routes.get_owned_chat.return_value.chat_status = stored
+    done: list[str] = []
+
+    def step(name: str, result: object = None) -> AsyncMock:
+        async def record(*args: object, **_: object) -> object:
+            turn = f" of {args[2]}" if name == "subtasks" and len(args) > 2 else ""
+            done.append(name + turn)
+            return result
+
+        return AsyncMock(side_effect=record)
+
+    mocker.patch.object(chat_routes, "stop_follow_ups", step("hold", []))
+    mocker.patch.object(chat_routes, "cancel_background_subtasks", step("subtasks"))
+    mocker.patch.object(
+        chat_routes,
+        "background_task_db",
+        return_value=MagicMock(
+            cancel_queued_background_followup=step("queued?", False)
+        ),
+    )
+    mocker.patch.object(
+        chat_routes.turn_queue, "cancel_queued_turn", step("queued?", False)
+    )
+    mocker.patch.object(chat_routes, "enqueue_cancel_task", step("tell the executor"))
+    mocker.patch.object(chat_routes, "_CANCEL_CONFIRM_POLL_INTERVAL_SECONDS", 0.01)
+    turn = ActiveSession(
+        session_id="sess-1",
+        user_id=TEST_USER_ID,
+        tool_call_id="chat_stream",
+        tool_name="chat",
+        turn_id="turn-1",
+    )
+    mocker.patch.object(
+        chat_routes.stream_registry,
+        "get_active_session",
+        AsyncMock(return_value=(turn if streams else None, "0-0")),
+    )
+    mocker.patch.object(
+        chat_routes.stream_registry, "get_session", AsyncMock(return_value=None)
+    )
+
+    response = client.post("/sessions/sess-1/cancel")
+
+    assert response.status_code == 200
+    assert response.json()["cancelled"] is True
+    assert done[: len(steps)] == steps
+    assert ("tell the executor" in done) is streams
+    if stored == "running" and streams:
+        assert done == steps
+
+
+def test_cancel_by_someone_whose_access_ended_stops_nothing(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    session = _make_session_info()
+    session.chat_status = "running"
+    mocker.patch.object(
+        chat_routes, "get_chat_session_metadata", AsyncMock(return_value=session)
+    )
+    access = mocker.patch.object(
+        chat_routes, "has_live_resource_access", AsyncMock(return_value=False)
+    )
+    stop = mocker.patch.object(chat_routes, "_cancel_session_task_live")
+
+    response = client.post("/sessions/sess-1/cancel")
+
+    assert response.status_code == 404
+    assert access.await_args.args[-1] == "execute"
+    stop.assert_not_called()
 
 
 def test_cancel_session_enqueues_cancel_and_confirms(
@@ -5282,7 +5735,8 @@ def test_cancel_session_enqueues_cancel_and_confirms(
 
     assert response.status_code == 200
     assert response.json()["cancelled"] is True
-    mock_enqueue.assert_called_once_with("sess-1")
+    # The executor ignores a cancel for a turn it no longer runs.
+    mock_enqueue.assert_called_once_with("sess-1", "turn-1")
 
 
 def test_cancel_session_timeout_completes_as_cancelled_not_as_an_error(
@@ -5520,6 +5974,7 @@ def _mock_reset_internals(
     acquire_lock: bool = True,
     reset_daily: bool = True,
     remaining_balance: int = 9_000,
+    team_org: bool = False,
 ):
     """Set up all dependencies for reset_copilot_usage tests."""
     from backend.copilot.rate_limit import CoPilotUsageStatus, UsageWindow
@@ -5527,6 +5982,11 @@ def _mock_reset_internals(
     mocker.patch.object(chat_routes.config, "rate_limit_reset_cost", cost)
     mocker.patch.object(chat_routes.config, "max_daily_resets", 3)
     mocker.patch.object(chat_routes.settings.config, "enable_credit", enable_credit)
+    mocker.patch(
+        "backend.api.features.chat.routes.org_plan_decides",
+        new_callable=AsyncMock,
+        return_value=team_org,
+    )
 
     mocker.patch(
         "backend.api.features.chat.routes.get_global_rate_limits",
@@ -5765,6 +6225,20 @@ def test_reset_usage_returns_402_when_insufficient_credits(
     assert response.status_code == 402
 
 
+def test_reset_usage_returns_409_in_a_team_org(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """A team organization's plan sets each member's limits there, so a reset
+    in one is refused before any credits are charged."""
+    mock_credit = _mock_reset_internals(mocker, team_org=True)
+
+    response = client.post("/usage/reset")
+
+    assert response.status_code == 409
+    assert "team organization" in response.json()["detail"]
+    mock_credit.spend_credits.assert_not_awaited()
+
+
 def test_reset_usage_success(mocker: pytest_mock.MockerFixture) -> None:
     """POST /usage/reset returns 200 with updated usage on success."""
     _mock_reset_internals(mocker, remaining_balance=8_900)
@@ -5880,6 +6354,7 @@ def test_resume_session_stream_no_subscriber_queue(
         session_id="sess-1",
         user_id=TEST_USER_ID,
         last_message_id="0-0",
+        shared=False,
     )
 
 
@@ -5890,9 +6365,11 @@ def test_disconnect_stream_returns_204_and_awaits_registry(
     mocker: pytest_mock.MockerFixture,
     test_user_id: str,
 ) -> None:
-    mock_session = MagicMock()
+    mock_session = MagicMock(
+        organization_id="test-org", team_id="test-team", is_multiplayer=False
+    )
     mocker.patch(
-        "backend.api.features.chat.routes.get_chat_session_metadata",
+        "backend.copilot.chats.sessions.get_chat_session_metadata",
         new_callable=AsyncMock,
         return_value=mock_session,
     )
@@ -5908,12 +6385,33 @@ def test_disconnect_stream_returns_204_and_awaits_registry(
     mock_disconnect.assert_awaited_once_with("sess-1")
 
 
+def test_disconnect_stream_leaves_the_others_in_a_multiplayer_chat_connected(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocker.patch(
+        "backend.api.features.chat.routes.get_chat_session_metadata",
+        new_callable=AsyncMock,
+        return_value=MagicMock(
+            organization_id="test-org", team_id="test-team", is_multiplayer=True
+        ),
+    )
+    mock_disconnect = mocker.patch(
+        "backend.api.features.chat.routes.stream_registry.disconnect_all_listeners",
+        new_callable=AsyncMock,
+    )
+
+    response = client.delete("/sessions/sess-1/stream")
+
+    assert response.status_code == 204
+    mock_disconnect.assert_not_awaited()
+
+
 def test_disconnect_stream_returns_404_when_session_missing(
     mocker: pytest_mock.MockerFixture,
     test_user_id: str,
 ) -> None:
     mocker.patch(
-        "backend.api.features.chat.routes.get_chat_session_metadata",
+        "backend.copilot.chats.sessions.get_chat_session_metadata",
         new_callable=AsyncMock,
         return_value=None,
     )
@@ -5982,6 +6480,51 @@ def test_get_session_returns_backward_paginated(
     assert data["oldest_sequence"] == 0
     assert "forward_paginated" not in data
     assert "newest_sequence" not in data
+
+
+@pytest.mark.parametrize("first, has_older", [(1, True), (0, False)])
+def test_get_session_of_a_running_turn_holds_the_rows_its_checkpoint_counts(
+    mocker: pytest_mock.MockerFixture, first: int, has_older: bool
+) -> None:
+    """A turn longer than the page is returned from its checkpoint's first row;
+    one that starts the chat leaves nothing older to page to."""
+    page, mock_paginate = _make_paginated_messages(mocker, has_more=True)
+    page.messages = [ChatMessage(role="assistant", content="hi", sequence=60)]
+    page.oldest_sequence = 60
+    turn_rows = PaginatedMessages(
+        messages=[
+            ChatMessage(role="assistant", content="hi", sequence=sequence)
+            for sequence in range(first, 60)
+        ],
+        has_more=False,
+        oldest_sequence=first,
+        session=page.session,
+    )
+    mock_paginate.side_effect = [page, turn_rows]
+    running = chat_routes.stream_registry.ActiveSession(
+        session_id="sess-1",
+        user_id=TEST_USER_ID,
+        tool_call_id="",
+        tool_name="",
+        turn_id="turn-1",
+        checkpoint=chat_routes.stream_registry.TurnCheckpoint(
+            entry_id="9-0", rows=56, sequence=first
+        ),
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.stream_registry.get_active_session",
+        new_callable=AsyncMock,
+        return_value=(running, "9-0"),
+    )
+
+    response = client.get("/sessions/sess-1")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert [m["sequence"] for m in data["messages"]] == list(range(first, 61))
+    assert data["oldest_sequence"] == first
+    assert data["has_more_messages"] is has_older
+    assert mock_paginate.await_args_list[1].kwargs["after_sequence"] == first
 
 
 def test_get_session_reports_background_state_from_the_durable_record(
@@ -6070,7 +6613,7 @@ async def test_a_reset_experts_chat_cannot_be_continued(
     archived = _make_session_info(expert_id="expert-1")
     archived.archived_at = datetime.now(UTC)
     mocker.patch(
-        "backend.api.features.chat.routes._validate_and_get_session",
+        "backend.copilot.chats.sessions.get_owned_chat",
         new=AsyncMock(return_value=archived),
     )
     owns = mocker.patch(
@@ -6079,7 +6622,7 @@ async def test_a_reset_experts_chat_cannot_be_continued(
     )
 
     with pytest.raises(NotFoundError):
-        await chat_routes._validate_and_get_writable_session("sess-1", TEST_USER_ID)
+        await chat_sessions.get_writable_chat("sess-1", TEST_USER_ID)
     owns.assert_not_awaited()
 
 
@@ -6141,6 +6684,8 @@ def test_get_session_releases_orphan_when_redis_empty_and_db_running(
                 updated_at=stale,
                 metadata=ChatSessionMetadata(),
                 chat_status="running",
+                organization_id="test-org",
+                team_id="test-team",
             )
         ),
     )
@@ -6227,6 +6772,32 @@ def test_create_session_with_builder_graph_id_returns_404_when_not_owned(
     assert "not found" in response.json()["detail"].lower()
 
 
+@pytest.mark.parametrize(
+    ("route", "detail"),
+    [
+        (
+            {"llm_auth_provider": "codex", "llm_credential_id": "cred-codex"},
+            "codex_builder_session_unsupported",
+        ),
+        ({"llm_credential_id": "cred-1"}, "platform_builder_session_unsupported"),
+    ],
+    ids=["codex", "platform_with_a_credential"],
+)
+def test_a_builder_session_runs_on_the_platform_connection_only(
+    mocker: pytest_mock.MockerFixture, route: dict[str, str], detail: str
+) -> None:
+    builder = mocker.patch(
+        "backend.api.features.chat.routes.get_or_create_builder_session",
+        new_callable=AsyncMock,
+    )
+
+    response = client.post("/sessions", json={"builder_graph_id": "graph-1", **route})
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": detail}
+    builder.assert_not_awaited()
+
+
 def test_create_session_without_builder_graph_id_creates_fresh(
     mocker: pytest_mock.MockerFixture,
     test_user_id: str,
@@ -6244,7 +6815,7 @@ def test_create_session_without_builder_graph_id_creates_fresh(
         return ChatSession.new(user_id, dry_run=dry_run)
 
     mocker.patch(
-        "backend.api.features.chat.routes.create_chat_session",
+        "backend.copilot.chats.start.create_chat_session",
         new_callable=AsyncMock,
         side_effect=_fake_create,
     )
@@ -6272,10 +6843,10 @@ def test_resolve_session_permissions_blocks_out_of_scope_tools() -> None:
     from backend.copilot.session_permissions import BUILDER_BLOCKED_TOOLS
 
     unbound = ChatSession.new("u1", dry_run=False)
-    assert chat_routes.resolve_session_permissions(unbound) is None
+    assert resolve_session_permissions(unbound) is None
 
     bound = ChatSession.new("u1", dry_run=False, builder_graph_id="g1")
-    perms = chat_routes.resolve_session_permissions(bound)
+    perms = resolve_session_permissions(bound)
     assert perms is not None
     assert perms.tools_exclude is True  # blacklist, not whitelist
     assert sorted(perms.tools) == sorted(BUILDER_BLOCKED_TOOLS)
@@ -6462,12 +7033,12 @@ def test_advanced_tier_is_refused_without_the_entitlement(
     declared Max-only but checked only where the picker decides what to grey
     out, so posting model="advanced" directly was served on platform credits."""
     mocker.patch(
-        "backend.api.features.chat.routes.advanced_tier_entitled",
+        "backend.copilot.chats.admission.advanced_tier_entitled",
         new_callable=AsyncMock,
         return_value=False,
     )
     validate = mocker.patch(
-        "backend.api.features.chat.routes._validate_and_get_writable_session",
+        "backend.copilot.chats.send.get_writable_chat",
         new_callable=AsyncMock,
         return_value=ChatSession.new(TEST_USER_ID, dry_run=False),
     )
@@ -6479,7 +7050,8 @@ def test_advanced_tier_is_refused_without_the_entitlement(
 
     assert response.status_code == 403
     assert response.json()["detail"] == "advanced_tier_not_entitled"
-    validate.assert_awaited_once_with("sess-1", TEST_USER_ID)
+    validate.assert_awaited_once()
+    assert validate.await_args.args[:2] == ("sess-1", TEST_USER_ID)
 
 
 def test_advanced_tier_is_refused_when_entitlement_cannot_be_resolved(
@@ -6495,12 +7067,12 @@ def test_advanced_tier_is_refused_when_entitlement_cannot_be_resolved(
     than a 403 -- the account may well be entitled; we simply cannot tell.
     """
     mocker.patch(
-        "backend.api.features.chat.routes.advanced_tier_entitled",
+        "backend.copilot.chats.admission.advanced_tier_entitled",
         new_callable=AsyncMock,
         side_effect=EntitlementUnavailable("billing down"),
     )
     validate = mocker.patch(
-        "backend.api.features.chat.routes._validate_and_get_writable_session",
+        "backend.copilot.chats.send.get_writable_chat",
         new_callable=AsyncMock,
         return_value=ChatSession.new(TEST_USER_ID, dry_run=False),
     )
@@ -6515,14 +7087,15 @@ def test_advanced_tier_is_refused_when_entitlement_cannot_be_resolved(
     assert detail == "advanced_tier_unavailable"
     # The underlying failure is not handed to the client.
     assert "billing down" not in str(detail)
-    validate.assert_awaited_once_with("sess-1", TEST_USER_ID)
+    validate.assert_awaited_once()
+    assert validate.await_args.args[:2] == ("sess-1", TEST_USER_ID)
 
 
 def test_advanced_tier_is_not_applied_to_microsoft_365_copilot(
     mocker: pytest_mock.MockerFixture,
 ) -> None:
     entitled = mocker.patch(
-        "backend.api.features.chat.routes.advanced_tier_entitled",
+        "backend.copilot.chats.admission.advanced_tier_entitled",
         new_callable=AsyncMock,
         return_value=False,
     )
@@ -6533,16 +7106,16 @@ def test_advanced_tier_is_not_applied_to_microsoft_365_copilot(
         llm_credential_id="cred-msft",
     )
     mocker.patch(
-        "backend.api.features.chat.routes._validate_and_get_writable_session",
+        "backend.copilot.chats.send.get_writable_chat",
         new=AsyncMock(return_value=session),
     )
     mocker.patch(
         "backend.copilot.briefing.scheduling.ensure_morning_briefing_scheduled",
         return_value=None,
     )
-    mocker.patch.object(chat_routes, "spawn_background_task")
+    mocker.patch.object(chat_send, "spawn_background_task")
     mocker.patch.object(
-        chat_routes,
+        chat_send,
         "is_turn_in_flight",
         new=AsyncMock(
             side_effect=fastapi.HTTPException(status_code=418, detail="stop here")
@@ -6564,12 +7137,12 @@ def test_standard_tier_is_not_gated(
     """The gate is on the paid tier only — Balanced must stay open to everyone
     even when the entitlement lookup says no."""
     allowed = mocker.patch(
-        "backend.api.features.chat.routes.advanced_tier_entitled",
+        "backend.copilot.chats.admission.advanced_tier_entitled",
         new_callable=AsyncMock,
         return_value=False,
     )
     mocker.patch(
-        "backend.api.features.chat.routes._validate_and_get_writable_session",
+        "backend.copilot.chats.send.get_writable_chat",
         new_callable=AsyncMock,
         # Stops the handler right after the gate with something the test
         # client turns into a response rather than re-raising.
@@ -6688,7 +7261,7 @@ def test_get_session_computer_uses_the_expert_owner_for_expert_chats(
     from backend.copilot.computer import ComputerInfo
 
     mocker.patch(
-        "backend.api.features.chat.routes.get_chat_session_metadata",
+        "backend.copilot.chats.sessions.get_chat_session_metadata",
         new_callable=AsyncMock,
         return_value=_session_like("exp-9"),
     )
@@ -6705,6 +7278,7 @@ def test_get_session_computer_uses_the_expert_owner_for_expert_chats(
     assert response.status_code == 200
     assert response.json()["owner_kind"] == "expert"
     owner, mounts = describe.await_args.args
+    assert describe.await_args.kwargs == {"user_id": None}
     assert owner.kind == "expert" and owner.id == "exp-9"
     assert "/home/user/shared" in mounts
 
@@ -6715,7 +7289,7 @@ def test_get_session_computer_plain_chat_is_session_owned(
     from backend.copilot.computer import ComputerInfo
 
     mocker.patch(
-        "backend.api.features.chat.routes.get_chat_session_metadata",
+        "backend.copilot.chats.sessions.get_chat_session_metadata",
         new_callable=AsyncMock,
         return_value=_session_like(None),
     )
@@ -6728,6 +7302,7 @@ def test_get_session_computer_plain_chat_is_session_owned(
     )
     assert client.get("/sessions/sess-1/computer").status_code == 200
     owner, _mounts = describe.await_args.args
+    assert describe.await_args.kwargs == {"user_id": TEST_USER_ID}
     assert owner.kind == "session" and owner.id == "sess-1"
 
 
@@ -6735,7 +7310,7 @@ def test_get_session_computer_unknown_session_is_404(
     mocker: pytest_mock.MockerFixture,
 ) -> None:
     mocker.patch(
-        "backend.api.features.chat.routes.get_chat_session_metadata",
+        "backend.copilot.chats.sessions.get_chat_session_metadata",
         new_callable=AsyncMock,
         return_value=None,
     )
@@ -6748,7 +7323,7 @@ def test_start_session_desktop_returns_the_stream(
     from backend.blocks.desktop._api import DesktopStream
 
     mocker.patch(
-        "backend.api.features.chat.routes.get_chat_session_metadata",
+        "backend.copilot.chats.sessions.get_chat_session_metadata",
         new_callable=AsyncMock,
         return_value=_session_like(None),
     )
@@ -6772,7 +7347,7 @@ def test_start_session_desktop_refused_under_a_sandbox_limit_is_a_429_saying_so(
     mocker: pytest_mock.MockerFixture,
 ) -> None:
     mocker.patch(
-        "backend.api.features.chat.routes.get_chat_session_metadata",
+        "backend.copilot.chats.sessions.get_chat_session_metadata",
         new_callable=AsyncMock,
         return_value=_session_like(None),
     )
@@ -6794,7 +7369,7 @@ def test_start_session_desktop_past_the_usage_allowance_is_a_429_and_opens_nothi
     """No turn's admission stands behind the panel's open, so the route itself
     must refuse a box on the platform's E2B key once the allowance is spent."""
     mocker.patch(
-        "backend.api.features.chat.routes.get_chat_session_metadata",
+        "backend.copilot.chats.sessions.get_chat_session_metadata",
         new_callable=AsyncMock,
         return_value=_session_like(None),
     )
@@ -6819,7 +7394,7 @@ def test_start_session_desktop_without_e2b_is_503(
     mocker: pytest_mock.MockerFixture,
 ) -> None:
     mocker.patch(
-        "backend.api.features.chat.routes.get_chat_session_metadata",
+        "backend.copilot.chats.sessions.get_chat_session_metadata",
         new_callable=AsyncMock,
         return_value=_session_like(None),
     )
@@ -6842,7 +7417,7 @@ def test_start_session_desktop_is_refused_for_a_local_pc_chat(
         root_grant="grant-1",
     )
     mocker.patch(
-        "backend.api.features.chat.routes.get_chat_session_metadata",
+        "backend.copilot.chats.sessions.get_chat_session_metadata",
         new_callable=AsyncMock,
         return_value=session,
     )
@@ -6865,7 +7440,7 @@ def test_start_session_desktop_is_refused_for_an_archived_experts_chat(
     """The archive killed the expert's boxes; a Start from an old chat must not
     create a new one that nothing will ever kill."""
     mocker.patch(
-        "backend.api.features.chat.routes.get_chat_session_metadata",
+        "backend.copilot.chats.sessions.get_chat_session_metadata",
         new_callable=AsyncMock,
         return_value=_session_like("exp-archived"),
     )
@@ -6885,6 +7460,18 @@ def test_start_session_desktop_is_refused_for_an_archived_experts_chat(
     open_desktop.assert_not_awaited()
 
 
+def _session_in_request_scope() -> MagicMock:
+    """A chat session in the org and team the request acts in."""
+    return MagicMock(organization_id="test-org", team_id="test-team", expert_id=None)
+
+
+def _manager_scoped_to(store: MagicMock) -> MagicMock:
+    """The route reads credentials through the session org's scoped manager."""
+    manager = MagicMock()
+    manager.scoped.return_value = MagicMock(store=store)
+    return manager
+
+
 def test_credential_selection_rejects_a_provider_named_twice(
     mocker: pytest_mock.MockerFixture,
 ) -> None:
@@ -6892,13 +7479,13 @@ def test_credential_selection_rejects_a_provider_named_twice(
     later one would silently drop a credential the request had validated."""
     mocker.patch(
         "backend.api.features.chat.routes.get_chat_session_metadata",
-        new=AsyncMock(return_value=MagicMock()),
+        new=AsyncMock(return_value=_session_in_request_scope()),
     )
     store = MagicMock()
     store.get_creds_by_id = AsyncMock(return_value=MagicMock(provider="github"))
     mocker.patch(
         "backend.api.features.chat.routes.IntegrationCredentialsManager",
-        return_value=MagicMock(store=store),
+        return_value=_manager_scoped_to(store),
     )
     remember = mocker.patch(
         "backend.api.features.chat.routes.remember_selection", new=AsyncMock()
@@ -6918,7 +7505,7 @@ def test_credential_selection_rejects_a_provider_named_twice(
 def test_credential_selection_keeps_host_scoped_picks(mocker, host):
     mocker.patch(
         "backend.api.features.chat.routes.get_chat_session_metadata",
-        new=AsyncMock(return_value=MagicMock()),
+        new=AsyncMock(return_value=_session_in_request_scope()),
     )
     store = MagicMock()
     store.get_creds_by_id = AsyncMock(
@@ -6928,9 +7515,10 @@ def test_credential_selection_keeps_host_scoped_picks(mocker, host):
             host=host,
         )
     )
+    manager = _manager_scoped_to(store)
     mocker.patch(
         "backend.api.features.chat.routes.IntegrationCredentialsManager",
-        return_value=MagicMock(store=store),
+        return_value=manager,
     )
     remember = mocker.patch(
         "backend.api.features.chat.routes.remember_selection", new=AsyncMock()
@@ -6940,6 +7528,7 @@ def test_credential_selection_keeps_host_scoped_picks(mocker, host):
         json={"selections": {f"http:{host}": "work-key"}},
     )
     assert response.status_code == 200
+    manager.scoped.assert_called_once_with("test-org")
     store.get_creds_by_id.assert_awaited_once_with(TEST_USER_ID, "work-key")
     remember.assert_awaited_once_with("sess-1", {f"http:{host}": "work-key"})
 
@@ -6947,7 +7536,7 @@ def test_credential_selection_keeps_host_scoped_picks(mocker, host):
 def test_credential_selection_rejects_a_pick_for_another_host(mocker):
     mocker.patch(
         "backend.api.features.chat.routes.get_chat_session_metadata",
-        new=AsyncMock(return_value=MagicMock()),
+        new=AsyncMock(return_value=_session_in_request_scope()),
     )
     store = MagicMock()
     store.get_creds_by_id = AsyncMock(
@@ -6959,7 +7548,7 @@ def test_credential_selection_rejects_a_pick_for_another_host(mocker):
     )
     mocker.patch(
         "backend.api.features.chat.routes.IntegrationCredentialsManager",
-        return_value=MagicMock(store=store),
+        return_value=_manager_scoped_to(store),
     )
     remember = mocker.patch(
         "backend.api.features.chat.routes.remember_selection", new=AsyncMock()
@@ -6976,13 +7565,15 @@ def test_credential_selection_rejects_a_pick_for_another_host(mocker):
 def test_host_credential_selection_rejects_inaccessible_resources(mocker, missing):
     mocker.patch(
         "backend.api.features.chat.routes.get_chat_session_metadata",
-        new=AsyncMock(return_value=None if missing == "session" else MagicMock()),
+        new=AsyncMock(
+            return_value=None if missing == "session" else _session_in_request_scope()
+        ),
     )
     store = MagicMock()
     store.get_creds_by_id = AsyncMock(return_value=None)
     mocker.patch(
         "backend.api.features.chat.routes.IntegrationCredentialsManager",
-        return_value=MagicMock(store=store),
+        return_value=_manager_scoped_to(store),
     )
     remember = mocker.patch(
         "backend.api.features.chat.routes.remember_selection", new=AsyncMock()
@@ -7156,7 +7747,17 @@ def test_create_session_replay_keeps_the_mode_it_was_created_with(
     async def _persist(**kwargs):
         if kwargs["session_id"] in store:
             raise DatabaseError("duplicate session id")
-        return SimpleNamespace(expert_id=kwargs["expert_id"])
+        return ChatSessionInfo(
+            session_id=kwargs["session_id"],
+            user_id=kwargs["user_id"],
+            usage=[],
+            started_at=datetime.now(UTC),
+            updated_at=datetime.now(UTC),
+            metadata=kwargs["metadata"],
+            organization_id=kwargs["organization_id"],
+            team_id=kwargs["team_id"],
+            expert_id=kwargs["expert_id"],
+        )
 
     mock_experts_db = MagicMock()
     mock_experts_db.resolve_private_expert_tenancy = AsyncMock(
@@ -7365,7 +7966,7 @@ def test_a_refused_message_writes_nothing_first(
     """The refusal comes before the mode change and every other write."""
     mocks = _mock_stream_internals(mocker)
     apply_mode = mocker.patch.object(
-        chat_routes, "_apply_autopilot_mode", new=AsyncMock()
+        chat_admission, "apply_autopilot_mode", new=AsyncMock()
     )
 
     response = client.post(
@@ -7381,16 +7982,173 @@ def test_a_refused_message_writes_nothing_first(
     mocks.enqueue.assert_not_awaited()
 
 
+def test_a_turn_stream_stops_once_the_readers_access_goes(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """A turn's stream holds no locks per frame: it checks the reader's access
+    once a second (here far more often) and ends, without the turn's finish,
+    once it is gone, even while it waits for the next chunk."""
+    _mock_stream_internals(mocker)
+    access = {"allowed": True}
+
+    async def has_access(*_args) -> bool:
+        return access["allowed"]
+
+    mocker.patch.object(
+        chat_routes,
+        "credit_db",
+        return_value=MagicMock(
+            has_live_resource_access=AsyncMock(side_effect=has_access)
+        ),
+    )
+    mocker.patch.object(db_accessors.ChatSessionAccessGuard, "check_interval", 0.01)
+    relayed: asyncio.Queue = asyncio.Queue()
+    relayed.put_nowait((None, StreamTextDelta(id="t", delta="first")))
+    mocker.patch.object(
+        chat_routes.stream_registry,
+        "subscribe_to_session",
+        new_callable=AsyncMock,
+        return_value=relayed,
+    )
+    mocker.patch.object(
+        chat_routes.stream_registry, "unsubscribe_from_session", new_callable=AsyncMock
+    )
+    mocker.patch(
+        "backend.copilot.chats.admission.get_global_rate_limits",
+        new_callable=AsyncMock,
+        return_value=(0, 0, SubscriptionTier.BASIC),
+    )
+    mocker.patch(
+        "backend.copilot.chats.admission.check_rate_limit", new_callable=AsyncMock
+    )
+
+    # The test client reads the whole body, so access goes as the first frame
+    # is sent rather than when the client reads it. The turn's finish follows
+    # later, so a stream that went on would end with it rather than hang.
+    sse_frame = chat_routes.stream_registry.sse_frame
+
+    def send_then_lose_access(entry):
+        if access["allowed"]:
+            access["allowed"] = False
+            asyncio.get_running_loop().call_later(
+                5.0, relayed.put_nowait, (None, StreamFinish())
+            )
+        return sse_frame(entry)
+
+    mocker.patch.object(
+        chat_routes.stream_registry, "sse_frame", side_effect=send_then_lose_access
+    )
+
+    response = fastapi.testclient.TestClient(app).post(
+        "/sessions/sess-1/stream", json={"message": "hello"}
+    )
+
+    assert response.status_code == 200
+    assert "first" in response.text
+    assert '"type":"finish"' not in response.text
+
+
+@pytest.mark.parametrize(
+    "method, path, read",
+    [
+        ("GET", "/sessions/sess-1", "get_chat_messages_paginated"),
+        ("GET", "/sessions/sess-1/messages/pending", "peek_pending_messages"),
+        ("GET", "/sessions/sess-1/stream", "stream_registry.get_active_session"),
+        (
+            "GET",
+            "/sessions/sess-1/stream?turn=t-1",
+            "stream_registry.subscribe_to_turn",
+        ),
+        (
+            "DELETE",
+            "/sessions/sess-1/stream",
+            "stream_registry.disconnect_all_listeners",
+        ),
+    ],
+)
+def test_a_read_refuses_a_reader_who_has_lost_the_chat(
+    mocker: pytest_mock.MockerFixture, method: str, path: str, read: str
+) -> None:
+    """A read holds no locks: it checks first, once, that the reader may still
+    see the chat, and reads nothing when they can't."""
+    mocker.patch(
+        "backend.api.features.chat.routes.get_owned_chat",
+        new_callable=AsyncMock,
+        return_value=mocker.MagicMock(archived_at=None, is_multiplayer=False),
+    )
+    mocker.patch.object(
+        chat_routes,
+        "credit_db",
+        return_value=MagicMock(has_live_resource_access=AsyncMock(return_value=False)),
+    )
+    reader = mocker.patch(
+        f"backend.api.features.chat.routes.{read}", new_callable=AsyncMock
+    )
+
+    response = client.request(method, path)
+
+    assert response.status_code == 404
+    reader.assert_not_awaited()
+
+
+def test_a_turn_stream_whose_access_cannot_be_confirmed_ends_with_an_error(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """No answer to the stream's access check isn't a "no": the reader hears
+    the stream failed, as for any other error, not a quiet end that reads as
+    lost access."""
+    _mock_stream_internals(mocker)
+    mocker.patch.object(
+        chat_routes,
+        "credit_db",
+        return_value=MagicMock(
+            has_live_resource_access=AsyncMock(side_effect=ConnectionError("down"))
+        ),
+    )
+    relayed: asyncio.Queue = asyncio.Queue()
+    relayed.put_nowait((None, StreamTextDelta(id="t", delta="never sent")))
+    mocker.patch.object(
+        chat_routes.stream_registry,
+        "subscribe_to_session",
+        new_callable=AsyncMock,
+        return_value=relayed,
+    )
+    mocker.patch.object(
+        chat_routes.stream_registry, "unsubscribe_from_session", new_callable=AsyncMock
+    )
+    mocker.patch(
+        "backend.copilot.chats.admission.get_global_rate_limits",
+        new_callable=AsyncMock,
+        return_value=(0, 0, SubscriptionTier.BASIC),
+    )
+    mocker.patch(
+        "backend.copilot.chats.admission.check_rate_limit", new_callable=AsyncMock
+    )
+
+    response = fastapi.testclient.TestClient(app).post(
+        "/sessions/sess-1/stream", json={"message": "hello"}
+    )
+
+    assert response.status_code == 200
+    assert '"type":"error"' in response.text
+    assert '"type":"finish"' in response.text
+    assert "never sent" not in response.text
+
+
 # ─── Onboarding interview turns ───────────────────────────────────────
 
-# The interview's functions, where the chat routes call them.
+# The interview's functions, where the pending route and the chat service
+# call them.
 _ROUTES = "backend.api.features.chat.routes"
+_SEND = "backend.copilot.chats.send"
+_ADMISSION = "backend.copilot.chats.admission"
+_DISPATCH = "backend.copilot.chats.dispatch"
 
 
 def _interview_charge(mocker: pytest_mock.MockerFixture) -> AsyncMock:
     """The interview's turn budget, charged when a turn is dispatched."""
     return mocker.patch(
-        f"{_ROUTES}.enforce_onboarding_interview_allowance",
+        f"{_DISPATCH}.enforce_onboarding_interview_allowance",
         new_callable=AsyncMock,
     )
 
@@ -7404,16 +8162,16 @@ def test_an_interview_turn_is_admitted_by_the_interview_alone(
     mocks.session.metadata.kind = ONBOARDING_INTERVIEW_KIND
     plan = InterviewTurnPlan(reply=INTERVIEW_TURN_CAP)
     admit = mocker.patch(
-        f"{_ROUTES}.admit_onboarding_interview_turn",
+        f"{_SEND}.admit_onboarding_interview_turn",
         new_callable=AsyncMock,
         return_value=plan,
     )
     started = mocker.patch(
-        f"{_ROUTES}.record_onboarding_interview_turn_started",
+        f"{_ADMISSION}.record_onboarding_interview_turn_started",
         new_callable=AsyncMock,
     )
     platform_allowance = mocker.patch(
-        "backend.api.features.chat.routes.enforce_platform_allowance",
+        "backend.copilot.chats.admission.enforce_platform_allowance",
         new_callable=AsyncMock,
     )
     charge = _interview_charge(mocker)
@@ -7445,17 +8203,19 @@ def test_an_interview_message_queued_behind_the_running_cap_counts_as_started(
     mocks.session.metadata.kind = ONBOARDING_INTERVIEW_KIND
     plan = InterviewTurnPlan(reply=3)
     mocker.patch(
-        f"{_ROUTES}.admit_onboarding_interview_turn",
+        f"{_SEND}.admit_onboarding_interview_turn",
         new_callable=AsyncMock,
         return_value=plan,
     )
     _interview_charge(mocker)
-    accepted = mocker.patch(f"{_ROUTES}.typed_message_accepted", new_callable=AsyncMock)
+    accepted = mocker.patch(
+        f"{_ADMISSION}.typed_message_accepted", new_callable=AsyncMock
+    )
     started = mocker.patch(
-        f"{_ROUTES}.record_onboarding_interview_turn_started",
+        f"{_ADMISSION}.record_onboarding_interview_turn_started",
         new_callable=AsyncMock,
     )
-    mocks.enqueue.side_effect = chat_routes.ConcurrentTurnLimitError("busy", cap=5)
+    mocks.enqueue.side_effect = ConcurrentTurnLimitError("busy", cap=5)
     queue = mocker.patch.object(
         chat_routes.turn_queue, "try_enqueue_turn", new_callable=AsyncMock
     )
@@ -7478,7 +8238,7 @@ def test_a_turn_the_interview_refuses_is_never_stored(
     mocks = _mock_stream_internals(mocker)
     mocks.session.metadata.kind = ONBOARDING_INTERVIEW_KIND
     mocker.patch(
-        f"{_ROUTES}.admit_onboarding_interview_turn",
+        f"{_SEND}.admit_onboarding_interview_turn",
         new_callable=AsyncMock,
         side_effect=fastapi.HTTPException(status_code=409, detail="closed"),
     )
@@ -7493,22 +8253,23 @@ def _interview_turn(mocker: pytest_mock.MockerFixture) -> SimpleNamespace:
     mocks = _mock_stream_internals(mocker)
     mocks.session.metadata.kind = ONBOARDING_INTERVIEW_KIND
     mocker.patch(
-        f"{_ROUTES}.admit_onboarding_interview_turn",
+        f"{_SEND}.admit_onboarding_interview_turn",
         new_callable=AsyncMock,
         return_value=InterviewTurnPlan(reply=3),
     )
     mocker.patch(
-        f"{_ROUTES}.record_onboarding_interview_turn_started",
+        f"{_ADMISSION}.record_onboarding_interview_turn_started",
         new_callable=AsyncMock,
     )
     mocker.patch(
-        "backend.api.features.chat.routes.is_turn_in_flight",
+        "backend.copilot.chats.send.is_turn_in_flight",
         new_callable=AsyncMock,
         return_value=False,
     )
-    mocks.accepted = mocker.patch(
-        f"{_ROUTES}.typed_message_accepted", new_callable=AsyncMock
-    )
+    # Accepted when the turn starts, or once the queue keeps the message.
+    mocks.accepted = AsyncMock()
+    for module in (chat_admission, chat_attempt):
+        mocker.patch.object(module, "typed_message_accepted", mocks.accepted)
     return mocks
 
 
@@ -7628,13 +8389,14 @@ def _interview_follow_up(
         return_value=InterviewTurnPlan(reply=3),
     )
     mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
     return SimpleNamespace(
+        session=session,
         accepted=mocker.patch(
             f"{_ROUTES}.typed_message_accepted", new_callable=AsyncMock
-        )
+        ),
     )
 
 
@@ -7651,17 +8413,62 @@ def test_a_follow_up_queued_in_an_interview_supersedes_an_ended_call(
     mocks.accepted.assert_awaited_once_with(test_user_id)
 
 
+def _interview_message(
+    mocker: pytest_mock.MockerFixture, endpoint: str, org_id: str
+) -> SimpleNamespace:
+    """An interview turn sent to *endpoint* in *org_id*: a new turn on
+    ``stream``, one queued behind the running turn on ``messages/pending``.
+    ``taken`` is what admitting it calls."""
+    if endpoint == "stream":
+        mocks = _interview_turn(mocker)
+        _interview_charge(mocker)
+        mocks.session.organization_id = org_id
+        return SimpleNamespace(taken=mocks.enqueue)
+    mocks = _interview_follow_up(mocker)
+    mocks.session.organization_id = org_id
+    return SimpleNamespace(taken=mocks.accepted)
+
+
+@pytest.mark.parametrize("endpoint", ["stream", "messages/pending"])
+def test_an_interview_turn_is_refused_once_its_org_plan_ended(
+    mocker: pytest_mock.MockerFixture, ended_org_plan: str, endpoint: str
+) -> None:
+    """An interview needs no plan, but an organization whose plan has ended
+    is read-only whatever the turn: refused as every other turn there is."""
+    mocks = _interview_message(mocker, endpoint, ended_org_plan)
+
+    with pytest.raises(UserPaywalledError) as refused:
+        client.post(f"/sessions/sess-1/{endpoint}", json={"message": "We bake."})
+
+    assert str(refused.value) == paywall_message(
+        "org_plan_ended", "send messages", renewal="Ask its owner to renew it."
+    )
+    mocks.taken.assert_not_awaited()
+
+
+@pytest.mark.parametrize("endpoint", ["stream", "messages/pending"])
+def test_an_interview_turn_in_the_personal_org_needs_no_plan(
+    mocker: pytest_mock.MockerFixture, ended_org_plan: str, endpoint: str
+) -> None:
+    mocks = _interview_message(mocker, endpoint, "personal-org")
+
+    response = client.post(f"/sessions/sess-1/{endpoint}", json={"message": "We bake."})
+
+    assert response.status_code == 200
+    mocks.taken.assert_awaited_once()
+
+
 def _interview_send_behind_a_running_turn(
     mocker: pytest_mock.MockerFixture,
 ) -> SimpleNamespace:
     mocks = _interview_turn(mocker)
     mocker.patch(
-        "backend.api.features.chat.routes.is_turn_in_flight",
+        "backend.copilot.chats.send.is_turn_in_flight",
         new_callable=AsyncMock,
         return_value=True,
     )
     mocks.queue_pending = mocker.patch(
-        "backend.api.features.chat.routes.queue_pending_for_http",
+        "backend.copilot.chats.attempt.queue_pending_for_http",
         side_effect=_queue_that_keeps_the_message,
     )
     return mocks
@@ -7691,15 +8498,17 @@ def test_an_ordinary_send_queued_behind_a_running_turn_supersedes_nothing(
 ) -> None:
     mocks = _mock_stream_internals(mocker)
     mocker.patch(
-        "backend.api.features.chat.routes.is_turn_in_flight",
+        "backend.copilot.chats.send.is_turn_in_flight",
         new_callable=AsyncMock,
         return_value=True,
     )
     queue_pending = mocker.patch(
-        "backend.api.features.chat.routes.queue_pending_for_http",
+        "backend.copilot.chats.attempt.queue_pending_for_http",
         side_effect=_queue_that_keeps_the_message,
     )
-    accepted = mocker.patch(f"{_ROUTES}.typed_message_accepted", new_callable=AsyncMock)
+    accepted = AsyncMock()
+    for module in (chat_admission, chat_attempt):
+        mocker.patch.object(module, "typed_message_accepted", accepted)
 
     response = client.post("/sessions/sess-1/stream", json={"message": "And weddings."})
 
@@ -7733,7 +8542,7 @@ def test_attachments_in_an_interview_go_to_the_interview_s_admission(
     mocks = _mock_stream_internals(mocker)
     mocks.session.metadata.kind = ONBOARDING_INTERVIEW_KIND
     admit = mocker.patch(
-        f"{_ROUTES}.admit_onboarding_interview_turn",
+        f"{_SEND}.admit_onboarding_interview_turn",
         new_callable=AsyncMock,
         side_effect=fastapi.HTTPException(status_code=422, detail="no files"),
     )
@@ -7760,11 +8569,19 @@ def test_a_follow_up_queued_in_an_interview_is_admitted_by_the_interview(
         return_value=InterviewTurnPlan(reply=3),
     )
     paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
     charge = _interview_charge(mocker)
+    # The pending route stays in routes.py, which charges no interview today;
+    # watching the name there too catches a charge added to it later.
+    route_charge = mocker.patch.object(
+        chat_routes,
+        "enforce_onboarding_interview_allowance",
+        new_callable=AsyncMock,
+        create=True,
+    )
 
     response = client.post(
         "/sessions/sess-1/messages/pending", json={"message": "And weddings."}
@@ -7775,6 +8592,7 @@ def test_a_follow_up_queued_in_an_interview_is_admitted_by_the_interview(
     paywall.assert_not_awaited()
     # It rides the running turn and starts nothing, so it costs nothing.
     charge.assert_not_awaited()
+    route_charge.assert_not_awaited()
 
 
 def test_an_interview_turn_ignores_the_request_s_model_voice_and_approval_mode(
@@ -7786,22 +8604,22 @@ def test_an_interview_turn_ignores_the_request_s_model_voice_and_approval_mode(
     mocks = _mock_stream_internals(mocker)
     mocks.session.metadata.kind = ONBOARDING_INTERVIEW_KIND
     mocker.patch(
-        f"{_ROUTES}.admit_onboarding_interview_turn",
+        f"{_SEND}.admit_onboarding_interview_turn",
         new_callable=AsyncMock,
         return_value=InterviewTurnPlan(reply=3),
     )
     mocker.patch(
-        f"{_ROUTES}.record_onboarding_interview_turn_started",
+        f"{_ADMISSION}.record_onboarding_interview_turn_started",
         new_callable=AsyncMock,
     )
     _interview_charge(mocker)
     entitled = mocker.patch(
-        "backend.api.features.chat.routes.advanced_tier_entitled",
+        "backend.copilot.chats.admission.advanced_tier_entitled",
         new_callable=AsyncMock,
         return_value=False,
     )
     apply_mode = mocker.patch(
-        "backend.api.features.chat.routes._apply_autopilot_mode",
+        "backend.copilot.chats.admission.apply_autopilot_mode",
         new_callable=AsyncMock,
     )
 
@@ -7831,12 +8649,12 @@ def test_an_interview_turn_takes_no_page_context(
     mocks = _mock_stream_internals(mocker)
     mocks.session.metadata.kind = ONBOARDING_INTERVIEW_KIND
     mocker.patch(
-        f"{_ROUTES}.admit_onboarding_interview_turn",
+        f"{_SEND}.admit_onboarding_interview_turn",
         new_callable=AsyncMock,
         return_value=InterviewTurnPlan(reply=3),
     )
     mocker.patch(
-        f"{_ROUTES}.record_onboarding_interview_turn_started",
+        f"{_ADMISSION}.record_onboarding_interview_turn_started",
         new_callable=AsyncMock,
     )
     _interview_charge(mocker)
@@ -7892,12 +8710,12 @@ def test_an_ordinary_chat_still_takes_the_request_s_switches(
 ) -> None:
     mocks = _mock_stream_internals(mocker)
     mocker.patch(
-        "backend.api.features.chat.routes.advanced_tier_entitled",
+        "backend.copilot.chats.admission.advanced_tier_entitled",
         new_callable=AsyncMock,
         return_value=True,
     )
     apply_mode = mocker.patch(
-        "backend.api.features.chat.routes._apply_autopilot_mode",
+        "backend.copilot.chats.admission.apply_autopilot_mode",
         new_callable=AsyncMock,
     )
 

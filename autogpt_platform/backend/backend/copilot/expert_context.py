@@ -100,7 +100,7 @@ async def build_expert_identity_suffix(
         expert, personal_scope = check.expert, (check.organization_id, check.team_id)
     if (organization_id, team_id) != personal_scope:
         raise ExpertSessionUnavailableError(
-            "This private expert session must be reopened in its personal workspace."
+            "This private expert session must be reopened in its saved workspace."
         )
     return render_expert_identity_suffix(expert)
 
@@ -184,9 +184,15 @@ async def build_expert_context(
     user_id: str | None,
     expert_id: str | None,
     *,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    others_read: bool,
     include_teammates: bool = True,
 ) -> list[ContextBlock]:
     """Build the expert/team context blocks for the first user message.
+
+    The roster has the person's experts anywhere in the organization, or, in a
+    chat that other people read, those of its own team (``expert_reach``).
 
     ``include_teammates=False`` drops the roster from an expert session's
     prefix. The kickoff turn uses it: the card must come from the expert's
@@ -198,20 +204,28 @@ async def build_expert_context(
     leaves the plain chat's computer note out for every expert session, so
     this is the only place the expert hears about its machine.
     """
-    if not user_id:
+    if not user_id or organization_id is None:
         return []
     try:
         if expert_id:
             return await _expert_session_context(
                 user_id,
                 expert_id,
+                organization_id=organization_id,
+                team_id=team_id,
+                others_read=others_read,
                 include_teammates=include_teammates,
             )
-        team = await _team_context(user_id)
+        team = await _team_context(
+            user_id,
+            organization_id=organization_id,
+            team_id=team_id,
+            others_read=others_read,
+        )
         return _present(
             team,
             render_account_standing_work_block(),
-            await _routines_block(user_id, None),
+            await _routines_block(user_id, None, organization_id=organization_id),
         )
     except Exception as e:
         logger.warning(f"Failed to build expert context: {e}")
@@ -222,6 +236,9 @@ async def _expert_session_context(
     user_id: str,
     expert_id: str,
     *,
+    organization_id: str,
+    team_id: str | None,
+    others_read: bool,
     include_teammates: bool,
 ) -> list[ContextBlock]:
     async def _load_teammates() -> ContextBlock | None:
@@ -232,6 +249,9 @@ async def _expert_session_context(
         try:
             return await _team_context(
                 user_id,
+                organization_id=organization_id,
+                team_id=team_id,
+                others_read=others_read,
                 exclude_expert_id=expert_id,
             )
         except Exception as e:
@@ -245,12 +265,19 @@ async def _expert_session_context(
         _load_teammates(),
     )
     # Identity validation already failed closed before this context lookup.
-    # If the expert changes between those reads, omit only the optional blocks.
+    # If the expert changes between those reads, or no longer belongs to the
+    # session's workspace, omit every block that carries its data; the
+    # machine note carries none, and the expert hears about its computer
+    # only here.
     if expert is None or expert.is_archived:
+        return _present(render_expert_computer_block())
+    if expert.team_id != team_id or not await works_in_organization(
+        user_id, expert, organization_id
+    ):
         return _present(render_expert_computer_block())
     return _present(
         render_expert_workflows_block(expert),
-        await _routines_block(user_id, expert_id),
+        await _routines_block(user_id, expert_id, organization_id=organization_id),
         render_expert_computer_block(),
         teammates,
     )
@@ -275,7 +302,9 @@ def render_account_standing_work_block() -> ContextBlock:
     )
 
 
-async def _routines_block(user_id: str, expert_id: str | None) -> ContextBlock | None:
+async def _routines_block(
+    user_id: str, expert_id: str | None, *, organization_id: str | None = None
+) -> ContextBlock | None:
     """The standing work this expert offers, and what is actually running.
 
     Without this the model has no idea its own routines exist, so it never
@@ -284,7 +313,9 @@ async def _routines_block(user_id: str, expert_id: str | None) -> ContextBlock |
     to mention a routine is worse than one that cannot answer at all.
     """
     try:
-        routines = await experts_db().list_routines(user_id, expert_id)
+        routines = await experts_db().list_routines(
+            user_id, expert_id, organization_id=organization_id
+        )
     except Exception as e:
         logger.warning(f"Failed to load routines for expert context: {e}")
         return None
@@ -373,6 +404,9 @@ def render_expert_computer_block() -> ContextBlock | None:
 async def _team_context(
     user_id: str,
     *,
+    organization_id: str,
+    team_id: str | None,
+    others_read: bool,
     exclude_expert_id: str | None = None,
 ) -> ContextBlock | None:
     """Roster block for the first user message.
@@ -391,7 +425,23 @@ async def _team_context(
     expert session's empty teammate list is just a solo roster, not a user
     without a team.
     """
-    experts = await experts_db().list_experts(user_id, with_metrics=False)
+    experts = await experts_db().list_experts(
+        user_id, with_metrics=False, organization_id=organization_id
+    )
+    candidates = [
+        e
+        for e in experts
+        if e.id != exclude_expert_id and (not others_read or e.team_id == team_id)
+    ]
+    matches = await asyncio.gather(
+        *(
+            works_in_organization(user_id, expert, organization_id)
+            for expert in candidates
+        )
+    )
+    experts = [
+        expert for expert, matches_scope in zip(candidates, matches) if matches_scope
+    ]
     hiring_roster: list[Expert] | None = None
     if (
         not any(e.id != exclude_expert_id for e in experts)
@@ -432,6 +482,21 @@ def render_team_context(
             exclude_expert_id=exclude_expert_id,
         ),
     )
+
+
+async def works_in_organization(
+    user_id: str, expert: Expert, organization_id: str | None
+) -> bool:
+    """Whether *expert* is an active one of *user_id*'s own that is in
+    *organization_id*, in a place they can still work in."""
+    if expert.organization_id != organization_id:
+        return False
+    try:
+        place = await experts_db().resolve_private_expert_tenancy(user_id, expert.id)
+    except Exception as e:
+        logger.warning(f"Could not check where expert {expert.id} works: {e}")
+        return False
+    return place == (expert.organization_id, expert.team_id)
 
 
 def _team_rule(*, exclude_expert_id: str | None) -> str:

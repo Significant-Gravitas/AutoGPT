@@ -7,7 +7,6 @@ from autogpt_libs.auth import get_user_id, requires_admin_user
 from fastapi import APIRouter, HTTPException, Query, Security
 from pydantic import BaseModel, Field
 
-from backend.blocks.llm import DEFAULT_LLM_MODEL, LLMModel
 from backend.data.analytics import (
     AccuracyTrendsResponse,
     get_accuracy_trends_and_alerts,
@@ -18,6 +17,7 @@ from backend.data.execution import (
     get_graph_executions,
     update_graph_execution_stats,
 )
+from backend.data.llm_registry.llm_models import DEFAULT_LLM_MODEL, LLMModel
 from backend.data.model import GraphExecutionStats
 from backend.executor.activity_status_generator import (
     DEFAULT_SYSTEM_PROMPT,

@@ -16,7 +16,8 @@ interface Props {
   tabs: LibraryTab[];
   activeTab: string;
   onTabChange: (tabId: string) => void;
-  allCount: number;
+  /** Null while the workflows are still loading. */
+  allCount: number | null;
   favoritesCount: number;
   librarySort: LibraryAgentSort;
   setLibrarySort: (value: LibraryAgentSort) => void;
@@ -49,7 +50,7 @@ export function LibrarySubSection({
 
   function getTabLabel(tab: LibraryTab) {
     if (tab.id === "all") {
-      return `${tab.title} ${allCount}`;
+      return allCount === null ? tab.title : `${tab.title} ${allCount}`;
     }
     if (tab.id === "favorites") {
       return favoritesCount > 0 ? `${tab.title} ${favoritesCount}` : tab.title;
@@ -59,9 +60,11 @@ export function LibrarySubSection({
 
   return (
     <div className="flex items-center justify-between gap-4">
-      <span data-testid="agents-count" className="sr-only">
-        {allCount}
-      </span>
+      {allCount === null ? null : (
+        <span data-testid="agents-count" className="sr-only">
+          {allCount}
+        </span>
+      )}
       <TabsLine value={activeTab} onValueChange={onTabChange}>
         <TabsLineList>
           {tabs.map((tab) => (

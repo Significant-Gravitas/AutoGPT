@@ -15,6 +15,8 @@ from urllib.parse import parse_qs, urlparse
 from . import chat_completions, embeddings, messages, responses
 from .fake_mcp import FakeMCP
 from .fake_mcp import serves as mcp_serves
+from .fake_posthog import FakePostHog
+from .fake_posthog import serves as posthog_serves
 from .fake_postmark import FakePostmark
 from .fake_postmark import serves as postmark_serves
 from .fake_stripe.fake import FakeStripe
@@ -70,6 +72,7 @@ class ScriptedModelServer(ThreadingHTTPServer):
         stripe: FakeStripe | None = None,
         postmark: FakePostmark | None = None,
         mcp: FakeMCP | None = None,
+        posthog: FakePostHog | None = None,
     ) -> None:
         super().__init__(address, Handler)
         self.scripts_dir = scripts_dir
@@ -78,6 +81,7 @@ class ScriptedModelServer(ThreadingHTTPServer):
         self.stripe = stripe or FakeStripe.from_env()
         self.postmark = postmark or FakePostmark()
         self.mcp = mcp or FakeMCP()
+        self.posthog = posthog or FakePostHog()
 
     def secure_twin(self, port: int, context: ssl.SSLContext) -> "ScriptedModelServer":
         """Another listener on ``port`` for the same fakes, journal and holds,
@@ -90,6 +94,7 @@ class ScriptedModelServer(ThreadingHTTPServer):
             stripe=self.stripe,
             postmark=self.postmark,
             mcp=self.mcp,
+            posthog=self.posthog,
         )
         twin.journal = self.journal
         twin.holds = self.holds
@@ -131,6 +136,8 @@ class Handler(BaseHTTPRequestHandler):
         headers = self._lower_headers()
         if postmark_serves(url.path, headers):
             self._serve_postmark(headers)
+        elif posthog_serves(url.path):
+            self._serve_posthog(headers)
         elif stripe_serves(url.path):
             self._serve_stripe(headers)
         elif mcp_serves(url.path):
@@ -156,6 +163,8 @@ class Handler(BaseHTTPRequestHandler):
         headers = self._lower_headers()
         if postmark_serves(path, headers):
             self._serve_postmark(headers)
+        elif posthog_serves(path):
+            self._serve_posthog(headers)
         elif stripe_serves(path):
             self._serve_stripe(headers)
         elif mcp_serves(path):
@@ -184,6 +193,8 @@ class Handler(BaseHTTPRequestHandler):
         headers = self._lower_headers()
         if postmark_serves(path, headers):
             self._serve_postmark(headers)
+        elif posthog_serves(path):
+            self._serve_posthog(headers)
         elif stripe_serves(path):
             self._serve_stripe(headers)
         elif mcp_serves(path):
@@ -200,6 +211,16 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         body = self._read_body() if self.command in ("POST", "DELETE") else b""
         status, payload = self.model_server.postmark.handle(
+            self.command, url.path, url.query, body, headers
+        )
+        self._send_json(status, payload)
+
+    def _serve_posthog(self, headers: dict[str, str]) -> None:
+        """The fake PostHog's capture and flag endpoints and the journeys'
+        event inbox."""
+        url = urlparse(self.path)
+        body = self._read_body() if self.command in ("POST", "DELETE") else b""
+        status, payload = self.model_server.posthog.handle(
             self.command, url.path, url.query, body, headers
         )
         self._send_json(status, payload)

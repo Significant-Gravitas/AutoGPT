@@ -1,4 +1,4 @@
-import { render } from "@testing-library/react";
+import { render } from "@/tests/integrations/test-utils";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 

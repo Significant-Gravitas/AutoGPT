@@ -34,12 +34,13 @@ from backend.data.model import (
 from backend.integrations.providers import ProviderName
 from backend.util.request import resolve_and_check_blocked
 
+TEST_SMTP_SERVER = "203.0.113.7"  # RFC 5737 documentation address.
 TEST_CREDENTIALS = UserPasswordCredentials(
     id="01234567-89ab-cdef-0123-456789abcdef",
     provider="smtp",
     username=SecretStr("mock-smtp-username"),
     password=SecretStr("mock-smtp-password"),
-    scope="smtp://smtp.gmail.com",
+    scope=f"smtp://{TEST_SMTP_SERVER}",
     title="Mock SMTP credentials",
 )
 
@@ -50,6 +51,8 @@ TEST_CREDENTIALS_INPUT = {
     "title": TEST_CREDENTIALS.title,
 }
 SMTPCredentials = UserPasswordCredentials
+# RFC 5322's limit on a line, for a header value before it is folded.
+MAX_EMAIL_HEADER_LENGTH = 998
 SMTPCredentialsInput = CredentialsMetaInput[
     Literal[ProviderName.SMTP],
     Literal["user_password"],
@@ -72,15 +75,24 @@ class SMTPConfig(BaseModel):
 class SendEmailBlock(Block):
     class Input(BlockSchemaInput):
         to_email: str = SchemaField(
-            description="Recipient email address", placeholder="recipient@example.com"
+            description="Recipient email address",
+            placeholder="recipient@example.com",
+            max_length=MAX_EMAIL_HEADER_LENGTH,
         )
         subject: str = SchemaField(
-            description="Subject of the email", placeholder="Enter the email subject"
+            description="Subject of the email",
+            placeholder="Enter the email subject",
+            max_length=MAX_EMAIL_HEADER_LENGTH,
         )
         body: str = SchemaField(
             description="Body of the email", placeholder="Enter the email body"
         )
-        config: SMTPConfig = SchemaField(description="SMTP Config")
+        config: SMTPConfig = SchemaField(
+            description=(
+                "SMTP server configuration. The port must be one of "
+                "25, 465, 587, or 2525."
+            )
+        )
         credentials: SMTPCredentialsInput = SMTPCredentialsField()
 
     class Output(BlockSchemaOutput):
@@ -101,7 +113,7 @@ class SendEmailBlock(Block):
                 "subject": "Test Email",
                 "body": "This is a test email.",
                 "config": {
-                    "smtp_server": "smtp.gmail.com",
+                    "smtp_server": TEST_SMTP_SERVER,
                     "smtp_port": 25,
                 },
                 "credentials": TEST_CREDENTIALS_INPUT,
@@ -109,7 +121,6 @@ class SendEmailBlock(Block):
             test_credentials=TEST_CREDENTIALS,
             test_output=[("status", "Email sent successfully")],
             test_mock={"send_email": lambda *args, **kwargs: "Email sent successfully"},
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
         )
 
@@ -134,6 +145,11 @@ class SendEmailBlock(Block):
         smtp_port = config.smtp_port
         smtp_username = credentials.username.get_secret_value()
         smtp_password = credentials.password.get_secret_value()
+        if len(smtp_username) > MAX_EMAIL_HEADER_LENGTH:
+            raise ValueError(
+                "The SMTP username is used as the sender's address, which can be "
+                f"at most {MAX_EMAIL_HEADER_LENGTH} characters long."
+            )
 
         msg = MIMEMultipart()
         msg["From"] = smtp_username

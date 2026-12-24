@@ -88,7 +88,10 @@ class AIConditionBlock(AIBlockBase):
         model: LLMModel = SchemaField(
             title="LLM Model",
             default=DEFAULT_LLM_MODEL,
-            description="The language model to use for evaluating the condition.",
+            description=(
+                "The language model to use for evaluating the condition. "
+                f"Defaults to `{DEFAULT_LLM_MODEL.value}`."
+            ),
             advanced=False,
         )
         credentials: AICredentials = AICredentialsField()

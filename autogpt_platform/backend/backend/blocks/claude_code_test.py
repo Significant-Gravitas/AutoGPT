@@ -239,7 +239,10 @@ async def test_the_users_key_never_reaches_the_sandbox(relay):
     assert create.await_args.kwargs["envs"] == relay.env
     assert any(command == "make setup" for command, _ in commands)
     relay.mint.assert_awaited_once_with(
-        "user-a", TEST_ANTHROPIC_CREDENTIALS.id, ttl_seconds=360
+        "user-a",
+        TEST_ANTHROPIC_CREDENTIALS.id,
+        ttl_seconds=360,
+        organization_id="org-1",
     )
 
 
@@ -437,12 +440,8 @@ async def test_the_sandbox_is_killed_released_or_left_running(
     )
 
 
-@pytest.mark.parametrize(
-    "dispose_sandbox, outcome", [(True, "kill"), (False, "release")]
-)
-async def test_output_past_the_limit_still_kills_or_releases_the_sandbox(
-    dispose_sandbox, outcome
-):
+@pytest.mark.parametrize("dispose_sandbox, outcome", [(True, "kill"), (False, "kill")])
+async def test_output_past_the_limit_disposes_the_sandbox(dispose_sandbox, outcome):
     box = _claude_box("sb-new")
     m = "backend.blocks.claude_code"
     with (
@@ -540,7 +539,9 @@ async def _outputs_of_a_run(setup_commands: list[str] | None = None) -> list:
             ),
             e2b_credentials=TEST_E2B_CREDENTIALS,
             anthropic_credentials=TEST_ANTHROPIC_CREDENTIALS,
-            execution_context=ExecutionContext(user_id="user-a"),
+            execution_context=ExecutionContext(
+                user_id="user-a", organization_id="org-1"
+            ),
         )
     ]
 

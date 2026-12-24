@@ -1,0 +1,292 @@
+import { getGetV2GetSpecificBlocksMockHandler200 } from "@/app/api/__generated__/endpoints/default/default.msw";
+import { getGetV2ListGrantsSharedWithMyTeamsMockHandler200 } from "@/app/api/__generated__/endpoints/grants/grants.msw";
+import {
+  getGetV1GetSpecificGraphMockHandler200,
+  getGetV1GetSpecificGraphResponseMock200,
+  getGetV1ListUserGraphsMockHandler200,
+} from "@/app/api/__generated__/endpoints/graphs/graphs.msw";
+import type { BlockInfo } from "@/app/api/__generated__/models/blockInfo";
+import type { ReceivedGrantResponse } from "@/app/api/__generated__/models/receivedGrantResponse";
+import { TooltipProvider } from "@/components/atoms/Tooltip/BaseTooltip";
+import { server } from "@/mocks/mock-server";
+import OnboardingProvider from "@/providers/onboarding/onboarding-provider";
+import { getBuilderHref } from "@/services/org-team/builder";
+import {
+  ACME,
+  planStatus,
+  workInAcme,
+} from "@/tests/integrations/org-plan-status";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { http, HttpResponse } from "msw";
+import { NuqsTestingAdapter } from "nuqs/adapters/testing";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { setTabIntroSeen } from "../../components/TabIntroCard/helpers";
+import BuilderPage from "../page";
+import { useEdgeStore } from "../stores/edgeStore";
+import { useGraphStore } from "../stores/graphStore";
+import { useHistoryStore } from "../stores/historyStore";
+import { useNodeStore } from "../stores/nodeStore";
+
+// The builder as the "Shared with your teams" card opens it, for someone who
+// can't change the workflow: a share to run it can be run, one to view it
+// can't, and neither offers Duplicate, which the server refuses.
+
+const USER_ID = "user-1";
+const GRAPH_ID = "graph-1";
+const DESIGN = "team-design";
+
+vi.mock("@/lib/auth/hooks/useAuth", () => ({
+  useAuth: () => ({
+    user: { id: "user-1", email: "builder@example.com" },
+    isUserLoading: false,
+    isLoggedIn: true,
+  }),
+}));
+
+// The websocket only reports run progress; a stand-in keeps the real client
+// from opening one.
+vi.mock("@/lib/autogpt-server-api/context", () => {
+  const api = {
+    connectWebSocket: () => Promise.resolve(),
+    disconnectWebSocket: () => undefined,
+    onWebSocketMessage: () => () => undefined,
+    onWebSocketConnect: () => () => undefined,
+    onWebSocketDisconnect: () => () => undefined,
+    subscribeToGraphExecution: () => Promise.resolve(),
+  };
+  return {
+    BackendAPIProvider: ({ children }: { children: unknown }) => children,
+    useBackendAPI: () => api,
+  };
+});
+
+// IndexedDB does not exist in happy-dom
+vi.mock("@/lib/dexie/db", () => ({
+  DRAFT_EXPIRY_MS: 24 * 60 * 60 * 1000,
+  db: {
+    drafts: {
+      put: async () => undefined,
+      get: async () => undefined,
+      delete: async () => undefined,
+    },
+  },
+  cleanupExpiredDrafts: async () => 0,
+}));
+
+const STORE_VALUE_BLOCK: BlockInfo = {
+  id: "1ff065e9-88e8-4358-9d82-8dc91f622ba9",
+  name: "Store Value",
+  description: "Forwards its input as its output.",
+  inputSchema: {
+    type: "object",
+    properties: { input: { title: "Input", type: "string" } },
+  },
+  outputSchema: { type: "object", properties: { output: { title: "Output" } } },
+  costs: [],
+  categories: [],
+  contributors: [],
+  staticOutput: true,
+  uiType: "Standard",
+};
+
+// What the server sends someone who doesn't own the workflow.
+const SHARED_COPY = getGetV1GetSpecificGraphResponseMock200({
+  id: GRAPH_ID,
+  version: 3,
+  is_active: true,
+  name: "Weekly report",
+  description: "",
+  user_id: "",
+  owner_type: "TEAM",
+  organization_id: null,
+  team_id: null,
+  nodes: [
+    {
+      id: "c019852e-7d1c-4d6e-9a43-0f3b8a2e5d11",
+      block_id: STORE_VALUE_BLOCK.id,
+      // The builder writes the block's defaults in, so a save would see a
+      // change here.
+      input_default: {},
+      metadata: { position: { x: 0, y: 0 } },
+      graph_id: GRAPH_ID,
+      graph_version: 3,
+      input_links: [],
+      output_links: [],
+    },
+  ],
+  links: [],
+  sub_graphs: [],
+  input_schema: { type: "object", properties: {} },
+  output_schema: { type: "object", properties: {} },
+  credentials_input_schema: { type: "object", properties: {} },
+  has_external_trigger: false,
+  has_human_in_the_loop: false,
+  trigger_setup_info: null,
+});
+
+const GRANT: ReceivedGrantResponse = {
+  id: "grant-1",
+  agent_graph_id: GRAPH_ID,
+  agent_graph_version: 3,
+  follow_latest: false,
+  principal_id: DESIGN,
+  capability: "EXECUTE",
+  credential_mode: "CONSUMER",
+  graph_name: "Weekly report",
+  graph_description: null,
+  created_at: new Date("2026-12-01T00:00:00Z"),
+};
+
+const LOAD_WAIT = { timeout: 10_000 };
+
+beforeEach(() => {
+  vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
+  setTabIntroSeen("build", USER_ID);
+});
+
+afterEach(() => {
+  useNodeStore.getState().setNodes([]);
+  useNodeStore.getState().setNodeCounter(0);
+  useEdgeStore.getState().setEdges([]);
+  useGraphStore.getState().reset();
+  useHistoryStore.getState().clear();
+  vi.unstubAllEnvs();
+  vi.useRealTimers();
+});
+
+function openFromTheCard(grants: ReceivedGrantResponse[]) {
+  const runs: {
+    version: string;
+    orgID: string | null;
+    teamID: string | null;
+  }[] = [];
+  const saves: string[] = [];
+  workInAcme(planStatus({ state: "none" }));
+  server.use(
+    getGetV1GetSpecificGraphMockHandler200(SHARED_COPY),
+    getGetV2GetSpecificBlocksMockHandler200([STORE_VALUE_BLOCK]),
+    getGetV1ListUserGraphsMockHandler200([]),
+    getGetV2ListGrantsSharedWithMyTeamsMockHandler200(grants),
+    http.post(
+      `/api/proxy/api/graphs/${GRAPH_ID}/execute/:version`,
+      ({ params, request }) => {
+        runs.push({
+          version: String(params.version),
+          orgID: request.headers.get("X-Org-Id"),
+          teamID: request.headers.get("X-Team-Id"),
+        });
+        return HttpResponse.json({ id: "run-1" });
+      },
+    ),
+    http.put(`/api/proxy/api/graphs/${GRAPH_ID}`, () => {
+      saves.push(GRAPH_ID);
+      return HttpResponse.json({ detail: "not found" }, { status: 404 });
+    }),
+  );
+  const href = getBuilderHref({
+    graphId: GRAPH_ID,
+    graphVersion: 3,
+    organizationId: ACME.id,
+    teamId: DESIGN,
+  });
+  render(
+    <QueryClientProvider
+      client={
+        new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      }
+    >
+      <NuqsTestingAdapter
+        searchParams={href.slice(href.indexOf("?"))}
+        hasMemory
+        resetUrlUpdateQueueOnMount={false}
+      >
+        <OnboardingProvider>
+          <TooltipProvider>
+            <BuilderPage />
+          </TooltipProvider>
+        </OnboardingProvider>
+      </NuqsTestingAdapter>
+    </QueryClientProvider>,
+  );
+  return { runs, saves };
+}
+
+test("a workflow shared to run is run as it is, in the team it's shared with", async () => {
+  const { runs, saves } = openFromTheCard([GRANT]);
+  await screen.findByText(
+    /This workflow is shared with your team to run\./,
+    undefined,
+    LOAD_WAIT,
+  );
+
+  fireEvent.click(await screen.findByRole("button", { name: "Run workflow" }));
+
+  await waitFor(() =>
+    expect(runs).toEqual([{ version: "3", orgID: ACME.id, teamID: DESIGN }]),
+  );
+  expect(saves).toEqual([]);
+  expect(screen.queryByRole("button", { name: "Duplicate" })).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Schedule Workflow" }),
+  ).toBeNull();
+});
+
+test("a workflow shared to view offers neither a run nor a copy", async () => {
+  openFromTheCard([{ ...GRANT, capability: "VIEW" }]);
+
+  await screen.findByText(
+    /This workflow is shared with your team to view\./,
+    undefined,
+    LOAD_WAIT,
+  );
+
+  expect(screen.queryByRole("button", { name: "Run workflow" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Duplicate" })).toBeNull();
+});
+
+test("a share of another version doesn't offer to run this one", async () => {
+  openFromTheCard([{ ...GRANT, agent_graph_version: 2 }]);
+
+  await screen.findByText(
+    /Another version of it is the one shared with your team\./,
+    undefined,
+    LOAD_WAIT,
+  );
+
+  expect(screen.queryByRole("button", { name: "Run workflow" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Duplicate" })).toBeNull();
+});
+
+test("a share with another team doesn't make it theirs to run here", async () => {
+  openFromTheCard([{ ...GRANT, principal_id: "team-other" }]);
+
+  await screen.findByRole("button", { name: "Duplicate" }, LOAD_WAIT);
+
+  expect(screen.queryByRole("button", { name: "Run workflow" })).toBeNull();
+});
+
+test("a share that couldn't be checked is checked again, not taken for none", async () => {
+  openFromTheCard([]);
+  let isDown = true;
+  server.use(
+    http.get("/api/proxy/api/orgs/:orgID/grants/received", () =>
+      isDown
+        ? HttpResponse.json({ detail: "down" }, { status: 500 })
+        : HttpResponse.json([GRANT]),
+    ),
+  );
+
+  const retry = await screen.findByRole(
+    "button",
+    { name: "Try again" },
+    LOAD_WAIT,
+  );
+  expect(screen.queryByRole("button", { name: "Duplicate" })).toBeNull();
+  isDown = false;
+  fireEvent.click(retry);
+
+  expect(
+    await screen.findByRole("button", { name: "Run workflow" }),
+  ).toBeDefined();
+});

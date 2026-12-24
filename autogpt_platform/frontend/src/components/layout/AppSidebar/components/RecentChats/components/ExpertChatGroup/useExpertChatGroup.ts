@@ -1,3 +1,8 @@
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
+import {
+  getTeamScopedQueryKey,
+  getTenantRequestInit,
+} from "@/components/contextual/TeamPicker/helpers";
 import { getV2ListSessions } from "@/app/api/__generated__/endpoints/chat/chat";
 import type { SessionSummaryResponse } from "@/app/api/__generated__/models/sessionSummaryResponse";
 import { SESSION_GROUP_PAGES_QUERY_KEY } from "@/app/(platform)/copilot/sessionGroups";
@@ -161,23 +166,33 @@ function useOlderPages({
   pinnedSeparately,
   enabled,
 }: OlderPagesArgs) {
+  const organizationId = useOrgTeamStore((s) => s.activeOrgID);
+  const teamId = useOrgTeamStore((s) => s.activeTeamID);
+  const isReady = useOrgTeamStore(isWorkspaceOpen);
   return useInfiniteQuery({
     queryKey: [
-      ...SESSION_GROUP_PAGES_QUERY_KEY,
+      ...getTeamScopedQueryKey(
+        SESSION_GROUP_PAGES_QUERY_KEY,
+        organizationId,
+        teamId,
+      ),
       expertId,
       { pinnedSeparately },
     ],
     queryFn: ({ pageParam }) =>
-      getV2ListSessions({
-        limit: GROUP_PAGE_LIMIT,
-        offset: pageParam,
-        pinned_first: false,
-        ...(expertId ? { expert_id: expertId } : { autopilot_only: true }),
-        ...(pinnedSeparately ? { pinned: false } : {}),
-      }),
+      getV2ListSessions(
+        {
+          limit: GROUP_PAGE_LIMIT,
+          offset: pageParam,
+          pinned_first: false,
+          ...(expertId ? { expert_id: expertId } : { autopilot_only: true }),
+          ...(pinnedSeparately ? { pinned: false } : {}),
+        },
+        getTenantRequestInit(organizationId, teamId),
+      ),
     initialPageParam: 0,
     getNextPageParam: getNextSessionListOffset,
     structuralSharing: shareSessionListData,
-    enabled,
+    enabled: enabled && isReady,
   });
 }

@@ -7,6 +7,7 @@ from typing import Any
 from prisma.enums import APIKeyPermission
 
 from backend.copilot.model import ChatSession
+from backend.data.tenancy import ResourceAccess
 
 from .agent_generator.pipeline import fetch_library_agents, fix_validate_and_save
 from .agent_json_input import (
@@ -17,7 +18,6 @@ from .agent_json_input import (
 )
 from .base import BaseTool
 from .expert_scope import install_saved_agent
-from .external_scope import external_tenancy
 from .models import ErrorResponse, ToolResponseBase
 
 logger = logging.getLogger(__name__)
@@ -55,6 +55,10 @@ class CustomizeAgentTool(BaseTool):
     @property
     def requires_auth(self) -> bool:
         return True
+
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "create"
 
     @property
     def parameters(self) -> dict[str, Any]:
@@ -130,8 +134,12 @@ class CustomizeAgentTool(BaseTool):
         agent_json.setdefault("is_active", True)
 
         # Fetch library agents for AgentExecutorBlock validation
-        library_agents = await fetch_library_agents(user_id, library_agent_ids)
-        organization_id, team_id = external_tenancy(session)
+        library_agents = await fetch_library_agents(
+            user_id,
+            library_agent_ids,
+            session.organization_id,
+            session.team_id,
+        )
 
         saved = await fix_validate_and_save(
             agent_json,
@@ -140,10 +148,10 @@ class CustomizeAgentTool(BaseTool):
             save=save,
             is_update=False,
             default_name="Customized Workflow",
+            organization_id=session.organization_id,
+            team_id=session.team_id,
             library_agents=library_agents,
             folder_id=folder_id,
-            organization_id=organization_id,
-            team_id=team_id,
             external_caller=session.external_caller,
         )
         if user_id:

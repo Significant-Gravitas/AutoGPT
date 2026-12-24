@@ -12,6 +12,7 @@ import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { VoicePicker } from "@/components/organisms/VoicePicker/VoicePicker";
 import { useTrackExpertProfileOpened } from "@/services/experts/use-track-funnel-view-once";
 import { useHireFlow } from "@/services/experts/useHireFlow";
+import { MARKETPLACE_EXPERTS_HREF } from "@/lib/constants";
 import { ArrowLeft02Icon } from "@hugeicons/core-free-icons";
 import Link from "next/link";
 import { notFound, useParams } from "next/navigation";
@@ -33,7 +34,7 @@ const MAIN_CLASS =
 function BackToMarketplaceLink() {
   return (
     <Link
-      href="/marketplace#experts"
+      href={MARKETPLACE_EXPERTS_HREF}
       className="mb-6 inline-flex w-fit items-center gap-1.5 text-body-sm leading-inherit text-foreground-tertiary transition-colors hover:text-foreground-strong"
     >
       <Icon icon={ArrowLeft02Icon} size={14} />

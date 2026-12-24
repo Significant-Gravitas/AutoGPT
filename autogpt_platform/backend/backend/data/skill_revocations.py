@@ -6,6 +6,7 @@ from pydantic import BaseModel
 
 from backend.data.db import query_raw_with_schema
 from backend.data.skill_learning import require_owned_source
+from backend.data.skill_owner_keys import canonical_owner_key_sql
 
 
 class RevokedVersion(BaseModel):
@@ -20,20 +21,22 @@ async def invalidate_source_versions(
     user_id: str, source_id: str, reason: str
 ) -> list[RevokedVersion]:
     await require_owned_source(user_id, source_id)
+    # Each key in its full form (`backend.data.skill_owner_keys`).
     return await query_raw_with_schema(
-        """WITH RECURSIVE affected AS (
-            SELECT "id" FROM {schema_prefix}"SkillVersion"
+        f"""WITH RECURSIVE affected AS (
+            SELECT "id" FROM {{schema_prefix}}"SkillVersion"
             WHERE "userId" = $1 AND "sources" @> $2::jsonb
             UNION
-            SELECT child."id" FROM {schema_prefix}"SkillVersion" child
+            SELECT child."id" FROM {{schema_prefix}}"SkillVersion" child
             JOIN affected parent ON
                 COALESCE(child."restoredFromVersionId", child."baseVersionId") = parent."id"
             WHERE child."userId" = $1
         )
-        UPDATE {schema_prefix}"SkillVersion" v
+        UPDATE {{schema_prefix}}"SkillVersion" v
         SET "state" = 'invalidated', "stateReason" = $3
         WHERE v."userId" = $1 AND v."id" IN (SELECT "id" FROM affected)
-        RETURNING v."id", v."headId" AS head_id, v."ownerKey" AS owner_key,
+        RETURNING v."id", v."headId" AS head_id,
+                  {canonical_owner_key_sql("v")} AS owner_key,
                   v."expertId" AS expert_id, v."skillName" AS skill_name""",
         user_id,
         json.dumps([{"source_id": source_id}]),

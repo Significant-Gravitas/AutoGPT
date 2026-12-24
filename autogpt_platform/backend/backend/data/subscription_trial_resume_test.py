@@ -7,6 +7,7 @@ from prisma.enums import SubscriptionTier
 
 from backend.data import subscription_trial_checkout as checkout
 from backend.data import subscription_trial_eligibility as eligibility
+from backend.data.stripe_client import stripe_dict
 from backend.data.subscription_trial import TrialState
 from backend.data.subscription_trial_config import AcceptedTrialOffer
 
@@ -71,7 +72,9 @@ def session(trial):
 
 @pytest.fixture
 def subscriptions(session):
-    return [{"id": "sub_1", "status": "trialing", "metadata": dict(session.metadata)}]
+    return [
+        {"id": "sub_1", "status": "trialing", "metadata": stripe_dict(session.metadata)}
+    ]
 
 
 @pytest.fixture

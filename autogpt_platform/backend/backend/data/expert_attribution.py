@@ -3,6 +3,7 @@ from typing import LiteralString, cast
 from prisma import Prisma
 
 from backend.data.db import get_database_schema
+from backend.data.expert_access import OWNED_ROWS_SQL
 
 
 async def resolve_attributable_expert(
@@ -29,8 +30,8 @@ async def resolve_attributable_expert(
         f"""
         SELECT "id"
         FROM {schema_prefix}"Expert"
-        WHERE "id" = $1
-          AND "ownerUserId" = $2
+        WHERE "id" = $2
+          AND {OWNED_ROWS_SQL}
           AND "isTemplate" = FALSE
           AND "isArchived" = FALSE
         {lock_clause}
@@ -38,7 +39,7 @@ async def resolve_attributable_expert(
     )
     rows = await client.query_raw(
         query,
-        expert_id,
         user_id,
+        expert_id,
     )
     return str(rows[0]["id"]) if rows else None

@@ -1,0 +1,323 @@
+"""The experts a team owns. Mounted under ``/api/orgs/{org_id}/workspaces``.
+
+Hiring, raising, adding a workflow, giving a connection and resuming need the
+organization's plan. Reading, changing, pausing, archiving and removing don't, so a
+team whose plan has ended can still see and stop what it has.
+
+Each route checks the caller's own role in the team its path names
+(`team_expert_writes.changing_team_experts`, or `team_expert_standing` for a
+read), whatever team the request's headers name. Someone who may not see the
+team gets 404.
+"""
+
+from typing import Annotated
+
+from autogpt_libs.auth import get_request_context
+from autogpt_libs.auth.models import RequestContext
+from fastapi import APIRouter, Depends, HTTPException, Security
+
+from backend.api.features.experts import (
+    team_expert_grants,
+    team_expert_hiring,
+    team_expert_workflows,
+    team_experts,
+)
+from backend.api.features.experts.errors import (
+    ExpertLimitExceededError,
+    ExpertTemplateNotFoundError,
+    RaisedExpertLifetimeLimitExceededError,
+)
+from backend.api.features.experts.models import (
+    ExpertBudgetUpdate,
+    ExpertSoulUpdate,
+)
+from backend.api.features.experts.team_expert_models import (
+    AddTeamExpertWorkflowRequest,
+    GiveTeamExpertConnectionRequest,
+    HireForTeamRequest,
+    RaiseForTeamRequest,
+    TeamExpertAvatarUpdate,
+    TeamExpertConnectionList,
+    TeamExpertDetail,
+    TeamExpertList,
+)
+from backend.api.features.orgs.rollout import require_org_collaboration
+from backend.api.org_rollout import org_rollout_cleanup
+from backend.data.entitlement import enforce_payment_paywall
+
+
+async def caller_in_organization(
+    org_id: str,
+    ctx: Annotated[RequestContext, Security(get_request_context)],
+) -> str:
+    """The caller's id, once organizations are on for them and the path's is
+    the one the request is made in."""
+    await require_org_collaboration(ctx.user_id)
+    return member_in_organization(org_id, ctx)
+
+
+def member_in_organization(
+    org_id: str,
+    ctx: Annotated[RequestContext, Security(get_request_context)],
+) -> str:
+    """The caller's id, also with organizations off for them: for taking away what
+    an expert may use (`org_rollout_cleanup`)."""
+    if ctx.org_id != org_id:
+        raise HTTPException(403, detail="Not a member of this organization")
+    return ctx.user_id
+
+
+Caller = Annotated[str, Security(caller_in_organization)]
+
+router = APIRouter(
+    prefix="/{ws_id}/experts",
+    responses={
+        403: {"description": "The caller's role refuses it"},
+        404: {"description": "No such team or expert, or not one the caller may see"},
+    },
+)
+
+
+@router.get("", summary="List a team's experts", operation_id="list_team_experts")
+async def list_team_experts(org_id: str, ws_id: str, user_id: Caller) -> TeamExpertList:
+    return await team_experts.list_team_experts(user_id, org_id, ws_id)
+
+
+@router.post(
+    "/hire",
+    summary="Hire an expert for a team",
+    operation_id="hire_team_expert",
+    dependencies=[Depends(enforce_payment_paywall)],
+    responses={409: {"description": "The team has as many experts as it may"}},
+)
+async def hire_team_expert(
+    org_id: str, ws_id: str, request: HireForTeamRequest, user_id: Caller
+) -> TeamExpertDetail:
+    """Hire a roster expert that the team owns. Hiring one it already has
+    returns that one, brought back if it was archived."""
+    try:
+        expert_id = await team_expert_hiring.hire_for_team(
+            user_id, org_id, ws_id, request.template_id, request.name
+        )
+    except ExpertTemplateNotFoundError as e:
+        raise HTTPException(404, detail="Expert not found") from e
+    except ExpertLimitExceededError as e:
+        raise _active_limit(e) from e
+    return await team_experts.get_team_expert(user_id, org_id, ws_id, expert_id)
+
+
+@router.post(
+    "/raise",
+    summary="Raise an expert for a team",
+    operation_id="raise_team_expert",
+    dependencies=[Depends(enforce_payment_paywall)],
+    responses={409: {"description": "The team has as many experts as it may"}},
+)
+async def raise_team_expert(
+    org_id: str, ws_id: str, request: RaiseForTeamRequest, user_id: Caller
+) -> TeamExpertDetail:
+    """Create a blank expert that the team owns."""
+    try:
+        expert_id = await team_expert_hiring.raise_for_team(
+            user_id, org_id, ws_id, request
+        )
+    except ExpertLimitExceededError as e:
+        raise _active_limit(e) from e
+    except RaisedExpertLifetimeLimitExceededError as e:
+        raise HTTPException(
+            409, detail={"code": "raised_expert_lifetime_limit", "limit": e.limit}
+        ) from e
+    return await team_experts.get_team_expert(user_id, org_id, ws_id, expert_id)
+
+
+@router.get(
+    "/{expert_id}", summary="Get a team's expert", operation_id="get_team_expert"
+)
+async def get_team_expert(
+    org_id: str, ws_id: str, expert_id: str, user_id: Caller
+) -> TeamExpertDetail:
+    return await team_experts.get_team_expert(user_id, org_id, ws_id, expert_id)
+
+
+@router.patch(
+    "/{expert_id}/profile",
+    summary="Change a team expert's profile",
+    operation_id="update_team_expert_profile",
+)
+async def update_team_expert_profile(
+    org_id: str,
+    ws_id: str,
+    expert_id: str,
+    request: ExpertSoulUpdate,
+    user_id: Caller,
+) -> TeamExpertDetail:
+    await team_experts.update_profile(user_id, org_id, ws_id, expert_id, request)
+    return await team_experts.get_team_expert(user_id, org_id, ws_id, expert_id)
+
+
+@router.patch(
+    "/{expert_id}/avatar",
+    summary="Change a team expert's picture",
+    operation_id="update_team_expert_avatar",
+)
+async def update_team_expert_avatar(
+    org_id: str,
+    ws_id: str,
+    expert_id: str,
+    request: TeamExpertAvatarUpdate,
+    user_id: Caller,
+) -> TeamExpertDetail:
+    await team_experts.update_avatar(
+        user_id, org_id, ws_id, expert_id, request.avatar_url
+    )
+    return await team_experts.get_team_expert(user_id, org_id, ws_id, expert_id)
+
+
+@router.patch(
+    "/{expert_id}/budget",
+    summary="Change a team expert's budgets",
+    operation_id="update_team_expert_budget",
+)
+async def update_team_expert_budget(
+    org_id: str,
+    ws_id: str,
+    expert_id: str,
+    request: ExpertBudgetUpdate,
+    user_id: Caller,
+) -> TeamExpertDetail:
+    await team_experts.update_budget(user_id, org_id, ws_id, expert_id, request)
+    return await team_experts.get_team_expert(user_id, org_id, ws_id, expert_id)
+
+
+@router.post(
+    "/{expert_id}/workflows",
+    summary="Add a workflow to a team's expert",
+    operation_id="add_team_expert_workflow",
+    dependencies=[Depends(enforce_payment_paywall)],
+)
+async def add_team_expert_workflow(
+    org_id: str,
+    ws_id: str,
+    expert_id: str,
+    request: AddTeamExpertWorkflowRequest,
+    user_id: Caller,
+) -> TeamExpertDetail:
+    """Add a marketplace workflow, or one the team owns."""
+    if request.store_listing_version_id:
+        await team_expert_workflows.add_marketplace_workflow(
+            user_id, org_id, ws_id, expert_id, request.store_listing_version_id
+        )
+    elif request.library_agent_id:
+        await team_expert_workflows.add_team_workflow(
+            user_id, org_id, ws_id, expert_id, request.library_agent_id
+        )
+    return await team_experts.get_team_expert(user_id, org_id, ws_id, expert_id)
+
+
+@router.delete(
+    "/{expert_id}/workflows/{workflow_id}",
+    summary="Remove a workflow from a team's expert",
+    operation_id="remove_team_expert_workflow",
+    status_code=204,
+)
+async def remove_team_expert_workflow(
+    org_id: str, ws_id: str, expert_id: str, workflow_id: str, user_id: Caller
+) -> None:
+    await team_expert_workflows.remove_workflow(
+        user_id, org_id, ws_id, expert_id, workflow_id
+    )
+
+
+@router.get(
+    "/{expert_id}/connections",
+    summary="List a team expert's connections",
+    operation_id="list_team_expert_connections",
+)
+async def list_team_expert_connections(
+    org_id: str, ws_id: str, expert_id: str, user_id: Caller
+) -> TeamExpertConnectionList:
+    return await team_expert_grants.list_connections(user_id, org_id, ws_id, expert_id)
+
+
+@router.post(
+    "/{expert_id}/connections",
+    summary="Give a team's expert a connection",
+    operation_id="give_team_expert_connection",
+    dependencies=[Depends(enforce_payment_paywall)],
+)
+async def give_team_expert_connection(
+    org_id: str,
+    ws_id: str,
+    expert_id: str,
+    request: GiveTeamExpertConnectionRequest,
+    user_id: Caller,
+) -> TeamExpertConnectionList:
+    """Give it one of the team's or the organization's own connections."""
+    await team_expert_grants.grant_connection(
+        user_id, org_id, ws_id, expert_id, request.credential_id
+    )
+    return await team_expert_grants.list_connections(user_id, org_id, ws_id, expert_id)
+
+
+@router.delete(
+    "/{expert_id}/connections/{credential_id}",
+    summary="Take a connection from a team's expert",
+    operation_id="take_team_expert_connection",
+    status_code=204,
+)
+# With organizations off for them, whoever manages the experts can still take
+# back what they gave.
+@org_rollout_cleanup
+async def take_team_expert_connection(
+    org_id: str,
+    ws_id: str,
+    expert_id: str,
+    credential_id: str,
+    user_id: Annotated[str, Security(member_in_organization)],
+) -> None:
+    await team_expert_grants.revoke_connection(
+        user_id, org_id, ws_id, expert_id, credential_id
+    )
+
+
+@router.post(
+    "/{expert_id}/pause",
+    summary="Pause a team's expert",
+    operation_id="pause_team_expert",
+)
+async def pause_team_expert(
+    org_id: str, ws_id: str, expert_id: str, user_id: Caller
+) -> TeamExpertDetail:
+    """Also for the organization's owner and admins, in the team or not."""
+    await team_experts.pause(user_id, org_id, ws_id, expert_id)
+    return await team_experts.get_team_expert(user_id, org_id, ws_id, expert_id)
+
+
+@router.post(
+    "/{expert_id}/resume",
+    summary="Resume a team's expert",
+    operation_id="resume_team_expert",
+    dependencies=[Depends(enforce_payment_paywall)],
+)
+async def resume_team_expert(
+    org_id: str, ws_id: str, expert_id: str, user_id: Caller
+) -> TeamExpertDetail:
+    await team_experts.resume(user_id, org_id, ws_id, expert_id)
+    return await team_experts.get_team_expert(user_id, org_id, ws_id, expert_id)
+
+
+@router.delete(
+    "/{expert_id}",
+    summary="Archive a team's expert",
+    operation_id="archive_team_expert",
+    status_code=204,
+)
+async def archive_team_expert(
+    org_id: str, ws_id: str, expert_id: str, user_id: Caller
+) -> None:
+    """Also for the organization's owner and admins, in the team or not."""
+    await team_experts.archive(user_id, org_id, ws_id, expert_id)
+
+
+def _active_limit(e: ExpertLimitExceededError) -> HTTPException:
+    return HTTPException(409, detail={"code": "active_expert_limit", "limit": e.limit})

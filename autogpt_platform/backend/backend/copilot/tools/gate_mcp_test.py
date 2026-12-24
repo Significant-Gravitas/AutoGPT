@@ -214,7 +214,7 @@ async def test_a_chat_ask_beats_a_wider_allow(gate, ran, wide):
     subject = gate.open_review.await_args.args[6]
     await _answer_with_rule(gate, "allow", maria, wide)
     maria_again = _session(session_id="chat-a2", expert_id="maria")
-    await chat_rules.set_rule("chat-a2", subject.key, "ask")
+    await chat_rules.set_rule("chat-a2", "user-1", subject.key, "ask")
 
     assert _is_held(await _call(maria_again, _OPEN_WORLD, "do_thing", {"n": 2}))
     assert not _is_held(await _call(maria, _OPEN_WORLD, "do_thing", {"n": 3}))

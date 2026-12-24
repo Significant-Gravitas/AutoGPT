@@ -88,6 +88,26 @@ async def test_a_self_registered_app_is_shown_as_one_while_registration_is_on(
 
 
 @pytest.mark.asyncio
+async def test_the_local_pc_app_an_install_registered_is_the_instances_own(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """It has no owner because no account existed yet, but no client
+    registered it: the page shows it with registration off too, and not as
+    an app nobody reviewed."""
+    monkeypatch.setenv(
+        "CHAT_LOCAL_PC_EXECUTOR_OAUTH_CLIENT_ID", "autogpt-local-executor"
+    )
+    _allow_registration(monkeypatch, False)
+
+    info = await _get_app_info(
+        REGISTERED, owner_id=None, client_id="autogpt-local-executor"
+    )
+
+    assert info.local_pc
+    assert not info.self_registered
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("redirect_uri", [REGISTERED, OTHER])
 async def test_app_info_refuses_an_app_that_sends_users_to_a_blocked_host(
     monkeypatch: pytest.MonkeyPatch, redirect_uri: str

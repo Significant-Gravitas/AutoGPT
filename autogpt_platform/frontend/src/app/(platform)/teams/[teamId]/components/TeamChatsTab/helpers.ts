@@ -1,0 +1,22 @@
+import type { SessionSummaryResponse } from "@/app/api/__generated__/models/sessionSummaryResponse";
+
+/** The most chats one request returns; a team place shows that many. */
+export const TEAM_CHAT_LIMIT = 100;
+
+/** A person's own chats in a team, then the chats there shared with them. */
+export function splitChats(sessions: SessionSummaryResponse[]) {
+  return {
+    own: sessions.filter((session) => !session.is_multiplayer),
+    shared: sessions.filter((session) => session.is_multiplayer),
+  };
+}
+
+export function chatTitle(session: SessionSummaryResponse) {
+  return session.title?.trim() || "Untitled chat";
+}
+
+export function formatChatDate(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}

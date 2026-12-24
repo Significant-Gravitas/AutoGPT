@@ -50,12 +50,13 @@ if TYPE_CHECKING:
 
 
 @thread_cached
-def get_database_manager_client() -> "DatabaseManagerClient":
-    """Get a thread-cached DatabaseManagerClient with request retry enabled."""
+def get_database_manager_client(should_retry: bool = True) -> "DatabaseManagerClient":
+    """Get a thread-cached DatabaseManagerClient, which retries its requests
+    unless *should_retry* is False."""
     from backend.data.db_manager import DatabaseManagerClient
     from backend.util.service import get_service_client
 
-    return get_service_client(DatabaseManagerClient, request_retry=True)
+    return get_service_client(DatabaseManagerClient, request_retry=should_retry)
 
 
 @thread_cached
@@ -156,6 +157,25 @@ def get_notification_manager_client() -> "NotificationManagerClient":
     from backend.util.service import get_service_client
 
     return get_service_client(NotificationManagerClient)
+
+
+# How long a request waits on the notification service when it can go on
+# without it, rather than the RPC default meant for background work.
+QUICK_NOTIFICATION_CALL_TIMEOUT_SECONDS = 10
+
+
+@thread_cached
+def get_quick_notification_manager_client() -> "NotificationManagerClient":
+    """A thread-cached NotificationManagerClient whose calls give up after
+    ``QUICK_NOTIFICATION_CALL_TIMEOUT_SECONDS``, for a request that waits on
+    one and has a fallback when it fails."""
+    from backend.notifications.notifications import NotificationManagerClient
+    from backend.util.service import get_service_client
+
+    return get_service_client(
+        NotificationManagerClient,
+        call_timeout=QUICK_NOTIFICATION_CALL_TIMEOUT_SECONDS,
+    )
 
 
 @thread_cached

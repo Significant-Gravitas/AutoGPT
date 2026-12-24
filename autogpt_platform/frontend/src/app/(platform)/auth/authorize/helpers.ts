@@ -65,3 +65,32 @@ export function isBusyAnswer(status: number | undefined) {
 export function staysOnThisDevice(redirectURI: string) {
   return destinationOf(redirectURI).kind !== "website";
 }
+
+// Sign-in brings the person back to this same approval, the app's request
+// unchanged, once they sign in with the account they meant.
+export function logInAgainPath(approvalPath: string) {
+  return `/login?next=${encodeURIComponent(approvalPath)}`;
+}
+
+// The marks this app ships for the hosts the backend verifies by default
+// (oauth_verified_client_hosts in backend/util/settings.py). A host verified
+// there but missing here keeps the placeholder.
+const VERIFIED_CLIENT_LOGOS = [
+  { host: "claude.ai", provider: "claude", fillsTile: true },
+  { host: "chatgpt.com", provider: "openai", fillsTile: false },
+];
+
+// Only for a client the backend verified: any other could take a known name,
+// and must not get that name's logo with it.
+export function verifiedClientLogo(app: {
+  client_host?: string | null;
+  verified?: boolean;
+}) {
+  const host = app.client_host;
+  if (!app.verified || !host) return null;
+  return (
+    VERIFIED_CLIENT_LOGOS.find(
+      (logo) => host === logo.host || host.endsWith(`.${logo.host}`),
+    ) ?? null
+  );
+}

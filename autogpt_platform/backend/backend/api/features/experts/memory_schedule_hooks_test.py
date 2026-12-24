@@ -49,6 +49,17 @@ TEMPLATE = SimpleNamespace(
 )
 
 
+@pytest.fixture(autouse=True)
+def creation_scope(mocker) -> AsyncMock:
+    """A new expert is created in the user's personal org and default team,
+    which the real lookup reads from the membership tables."""
+    return mocker.patch.object(
+        experts_db,
+        "resolve_expert_creation_scope",
+        new=AsyncMock(return_value=("org-1", "team-1")),
+    )
+
+
 @pytest.fixture
 def sync(mocker) -> AsyncMock:
     return mocker.patch.object(experts_db, "sync_expert_scope", new=AsyncMock())
@@ -87,11 +98,11 @@ def _hire(mocker, state: str) -> None:
         "_resume_revived_hire",
         new=AsyncMock(return_value=SimpleNamespace(id="expert-1")),
     )
-    mocker.patch.object(experts_db, "_claim_setup", new=AsyncMock(return_value=False))
+    mocker.patch.object(experts_db, "claim_setup", new=AsyncMock(return_value=False))
     mocker.patch.object(experts_db, "_run_hire_setup", new=MagicMock())
     mocker.patch.object(experts_db, "emit_funnel_event")
     mocker.patch.object(experts_db, "_emit_expert_hired")
-    mocker.patch.object(experts_db, "_to_model")
+    mocker.patch.object(experts_db, "to_model")
     mocker.patch.object(experts_db, "HireResult")
 
 
@@ -174,7 +185,7 @@ async def test_a_raised_expert_registers_its_memory_scope(mocker, register, spaw
     mocker.patch.object(
         experts_db, "_copy_library_skills", new=AsyncMock(return_value=[])
     )
-    mocker.patch.object(experts_db, "_to_model")
+    mocker.patch.object(experts_db, "to_model")
     mocker.patch.object(experts_db, "RaiseResult")
 
     await experts_db.create_raised_expert("owner-1", "Nova", None, None)

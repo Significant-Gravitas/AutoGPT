@@ -73,6 +73,7 @@ export function ConnectCredentialDialog({
     isConnecting,
     handleContinue,
     connectOAuth,
+    oauthServer,
     reset,
   } = useConnectCredentialDialog({
     provider,
@@ -187,7 +188,12 @@ export function ConnectCredentialDialog({
             <ConnectMethodView
               workflowConnect={
                 guided
-                  ? { onSignIn: connectOAuth, isConnecting, service }
+                  ? {
+                      onSignIn: connectOAuth,
+                      isConnecting,
+                      service,
+                      server: oauthServer,
+                    }
                   : undefined
               }
               provider={connectable}
@@ -196,6 +202,7 @@ export function ConnectCredentialDialog({
               apiKeyForm={apiKeyForm}
               onApiKeySubmit={handleApiKeySubmit}
               hostScopedHost={hostScopedHost}
+              oauthServer={oauthServer}
               onInlineConnectSuccess={handleInlineConnectSuccess}
             />
           )}

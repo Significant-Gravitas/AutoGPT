@@ -22,6 +22,7 @@ from typing import Any
 
 from backend.copilot.context_blocks import ContextBlock
 from backend.copilot.expert_kickoff import is_expert_kickoff_turn
+from backend.copilot.expert_reach import own_team_only
 from backend.copilot.model import ChatSession
 from backend.copilot.service import (
     fetch_business_understanding,
@@ -154,12 +155,26 @@ async def rebuild_first_turn_context(
     """
     reads = FirstTurnContext(
         (
-            build_session_context(session_id=session.session_id, user_id=user_id)
+            # The follow-ups set in the chat's own scope, as on the first turn.
+            build_session_context(
+                session_id=session.session_id,
+                user_id=user_id,
+                organization_id=session.organization_id,
+                team_id=session.team_id,
+                expert_id=session.expert_id,
+            )
             if user_id
             else None
         ),
         skills_context_block(user_id, expert_id=session.expert_id),
-        first_message_expert_context(user_id, session.expert_id, session.messages),
+        first_message_expert_context(
+            user_id,
+            session.expert_id,
+            session.messages,
+            organization_id=session.organization_id,
+            team_id=session.team_id,
+            others_read=own_team_only(session),
+        ),
     )
     try:
         understanding = await fetch_business_understanding(user_id)
@@ -171,6 +186,9 @@ async def rebuild_first_turn_context(
         kickoff_turn=is_expert_kickoff_turn(session),
         user_id=user_id,
         expert_blocks=expert_blocks,
+        # The plan the user context names is the one that applies in the
+        # chat's organization, as on the first turn.
+        organization_id=session.organization_id,
         skills=skills,
         session_ctx=session_ctx,
         env_ctx=env_ctx,

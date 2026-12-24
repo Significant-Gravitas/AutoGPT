@@ -89,6 +89,30 @@ async def test_paused_archived_expert_schedules_stay_hidden():
 
 
 @pytest.mark.asyncio
+async def test_a_listing_with_nothing_paused_looks_up_no_expert():
+    """Only a paused expert schedule can be hidden, so a listing without one
+    asks nothing of the expert store, which the copilot executor reaches over
+    an RPC."""
+    running = GraphExecutionJobInfo(
+        id="running",
+        name="QA",
+        next_run_time="2026-12-15T09:00:00+00:00",
+        user_id="owner",
+        graph_id="graph",
+        graph_version=1,
+        cron="0 9 * * *",
+        input_data={},
+        expert_id="expert-a",
+    )
+    with patch(
+        "backend.api.features.schedule_visibility.experts_db",
+        side_effect=AssertionError("no lookup expected"),
+    ):
+        assert await visible_graph_schedules([running], "owner") == [running]
+        assert await visible_graph_schedules([], "owner") == []
+
+
+@pytest.mark.asyncio
 async def test_both_readers_apply_the_same_rule():
     """The REST listing and `list_schedules` must not disagree about a row.
 

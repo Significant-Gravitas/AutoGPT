@@ -6,7 +6,7 @@ import stripe
 from prisma.enums import SubscriptionTier
 from pydantic import BaseModel, Field
 
-from backend.data.stripe_client import stripe_call
+from backend.data.stripe_client import stripe_call, stripe_dict
 from backend.data.subscription_trial_config import AcceptedTrialOffer
 
 # A trial that ends on a plan other than the accepted one is moved onto that
@@ -47,10 +47,12 @@ class CustomerSnapshot(BaseModel):
 
 async def get_customer_default_payment_method(customer_id: str) -> PaymentMethod | None:
     customer = CustomerSnapshot.model_validate(
-        await stripe_call(
-            stripe.Customer.retrieve_async,
-            customer_id,
-            expand=["invoice_settings.default_payment_method"],
+        stripe_dict(
+            await stripe_call(
+                stripe.Customer.retrieve_async,
+                customer_id,
+                expand=["invoice_settings.default_payment_method"],
+            )
         )
     )
     if customer.id != customer_id:
@@ -64,10 +66,12 @@ async def subscription_card_can_be_charged(subscription_id: str, now: datetime) 
     """Whether the trial's saved card is one Stripe can charge, by the same
     rule the reconcile grants trial access with."""
     snapshot = SubscriptionSnapshot.model_validate(
-        await stripe_call(
-            stripe.Subscription.retrieve_async,
-            subscription_id,
-            expand=["default_payment_method", "latest_invoice"],
+        stripe_dict(
+            await stripe_call(
+                stripe.Subscription.retrieve_async,
+                subscription_id,
+                expand=["default_payment_method", "latest_invoice"],
+            )
         )
     )
     if snapshot.default_payment_method is None and snapshot.default_source is None:

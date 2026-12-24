@@ -36,6 +36,19 @@ const TOOL_DISPLAY_NAMES: Record<string, string> = {
   run_capability: "Action",
   resume_capability: "Resumed action",
   get_agent_building_guide: "Workflow building guide",
+  // Named for what a person sees: humanized, these would say agent or graph.
+  [TOOL_AGENT]: "Subtasks",
+  create_agent: "Workflow creation",
+  customize_agent: "Workflow customization",
+  edit_agent: "Workflow edit",
+  validate_agent_graph: "Workflow check",
+  fix_agent_graph: "Workflow fix",
+  enter_agent_building_mode: "Building mode",
+  find_agent: "Workflow search",
+  find_library_agent: "Library search",
+  list_agent_triggers: "Workflow triggers",
+  setup_agent_webhook_trigger: "Workflow trigger setup",
+  move_agents_to_folder: "Folder move",
 };
 
 export function formatToolName(name: string): string {

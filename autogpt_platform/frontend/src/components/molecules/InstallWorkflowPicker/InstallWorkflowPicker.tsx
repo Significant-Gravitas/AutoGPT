@@ -12,6 +12,7 @@ import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { WorkflowTile } from "./components/WorkflowTile";
 import { INSTALL_WORKFLOW_SOURCES, workflowSubtitle } from "./helpers";
 import { useInstallWorkflowPicker } from "./useInstallWorkflowPicker";
+import { resolveExpertAvatarUrl } from "@/components/molecules/ExpertAvatar/helpers";
 
 interface Props {
   mode: "pick-expert" | "pick-workflow";
@@ -98,7 +99,7 @@ export function InstallWorkflowPicker({
                     {expert.avatar_url ? (
                       <AvatarImage
                         data-slot="install-workflow-picker-option-avatar-image"
-                        src={expert.avatar_url}
+                        src={resolveExpertAvatarUrl(expert.avatar_url)}
                         alt={expert.name}
                       />
                     ) : null}

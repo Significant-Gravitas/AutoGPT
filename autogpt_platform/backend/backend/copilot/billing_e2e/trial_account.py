@@ -21,6 +21,7 @@ from backend.data.subscription_trial import TrialState
 from backend.data.subscription_trial_config import AcceptedTrialOffer
 
 from .ledger import PlatformLedger
+from .workspace_access import granted_access
 
 TRIAL_ID = "trial-1"
 DAILY_LIMIT = 500_000
@@ -47,6 +48,7 @@ class TrialAccount:
         store = MagicMock(
             get_subscription_trial=AsyncMock(side_effect=self._read_trial),
             record_subscription_trial_cost=AsyncMock(side_effect=self._charge_trial),
+            **granted_access(),
         )
         monkeypatch.setattr(rate_limit, "credit_db", lambda: store)
         monkeypatch.setattr(db_accessors, "credit_db", lambda: store)

@@ -1,3 +1,8 @@
+import {
+  getOrgContextHeaders,
+  ORG_HEADER_NAME,
+  TEAM_HEADER_NAME,
+} from "@/services/org-team/headers";
 import type { CredentialField } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/helpers";
 import { credentialHosts } from "@/components/contextual/CredentialsInput/service-identity";
 import { putV2RecordCredentialPicksForThisChat } from "@/app/api/__generated__/endpoints/chat/chat";
@@ -378,13 +383,22 @@ export function buildCredentialSelections(
   return selections;
 }
 
+// The last save queued for each provider of each chat. The backend keeps the pick
+// it writes last for a provider, so those go out one at a time, whichever card
+// made them. Providers are stored apart, and don't wait for each other.
+// No save is given up on here: the backend could still write it after a later
+// one. The proxy answers for a stalled backend, so none can hold the next long.
+const lastPickSaves = new Map<string, Promise<void>>();
+
 /**
  * Tell the backend which accounts were chosen, before the reply that re-runs
  * the tool. The tools use exactly these for the rest of the chat; without them
  * they would match on their own and could run on a different account.
  *
  * Failure is swallowed on purpose: with nothing recorded the backend asks
- * again rather than guessing, so the worst case is a second card.
+ * again rather than guessing, so the worst case is a second card. It isn't
+ * retried either: the row then names an account the chat isn't using until the
+ * next pick or send.
  */
 export async function reportCredentialPicks(
   sessionID: string | null,
@@ -396,11 +410,33 @@ export async function reportCredentialPicks(
 ): Promise<void> {
   const selections = buildCredentialSelections(inputCredentials, fields);
   if (!sessionID || Object.keys(selections).length === 0) return;
-  try {
-    await putV2RecordCredentialPicksForThisChat(sessionID, { selections });
-  } catch {
-    // See above.
-  }
+
+  // Read now, not when its turn comes: the chat belongs to the organization the
+  // pick was made in, and the backend refuses a save sent from another one.
+  const headers = {
+    [ORG_HEADER_NAME]: "",
+    [TEAM_HEADER_NAME]: "",
+    ...getOrgContextHeaders(),
+  };
+  const queues = Object.keys(selections).map((key) => `${sessionID} ${key}`);
+  const save = Promise.all(
+    queues.map((queue) => lastPickSaves.get(queue)),
+  ).then(async () => {
+    try {
+      await putV2RecordCredentialPicksForThisChat(
+        sessionID,
+        { selections },
+        { headers },
+      );
+    } catch {
+      // See above.
+    }
+    for (const queue of queues) {
+      if (lastPickSaves.get(queue) === save) lastPickSaves.delete(queue);
+    }
+  });
+  for (const queue of queues) lastPickSaves.set(queue, save);
+  await save;
 }
 
 export function checkCanRun(

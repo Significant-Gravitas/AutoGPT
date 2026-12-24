@@ -36,7 +36,7 @@ from collections.abc import Awaitable, Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import AsyncIterator, cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
@@ -52,7 +52,7 @@ from redis.asyncio import Redis
 
 from backend.copilot import database_manager_fixtures
 
-from . import recall_forget, scope_lock
+from . import recall_forget, rollout, scope_lock
 from .client import _build_graphiti
 from .config import graphiti_config
 from .falkordb_driver import AutoGPTFalkorDriver
@@ -62,6 +62,15 @@ from .scope import MemoryScope
 # No database manager runs in the copilot-sdk shard (see sdk/conftest.py).
 fake_database_manager_clients = database_manager_fixtures.fake_database_manager_clients
 database_manager = database_manager_fixtures.database_manager
+
+
+@pytest.fixture(autouse=True)
+def _enable_shared_memory_rollout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Shared-memory behavior tests turn on shared memory, which the rollout
+    leaves out (`rollout.SHARED_MEMORY`), and opt into the organization
+    rollout."""
+    monkeypatch.setattr(rollout, "SHARED_MEMORY", True)
+    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
@@ -373,3 +382,29 @@ async def seeded_graph(
         now=now_iso,
     )
     return driver, group_id
+
+
+@pytest.fixture(autouse=True)
+def memory_storage_boundary(request, monkeypatch):
+    """Stand-ins for what the memory code reads from Postgres through the
+    database manager, which no test here runs. Every test gets one for the
+    memory registry (`backend.data.memory_scope`), in every module that reads
+    it. An integration test reads and writes FalkorDB alone, so it also gets a
+    stand-in for `has_live_resource_access` that always allows the read or
+    write, the check that the owner may still reach where the memory lives.
+    Both are tested against Postgres: `org_scope_integration_test` overrides
+    this fixture, and `ingest_checked_db_test` keeps the real check."""
+    from backend.copilot.dream import orchestrator
+    from backend.copilot.graphiti import context, ingest, maintenance, scope_resolution
+    from backend.data import db_accessors
+
+    memory_store = MagicMock()
+    memory_store.get_personal_memory_organization = AsyncMock(return_value="org-1")
+    memory_store.register_memory_scope = AsyncMock()
+    memory_store.list_memory_scopes = AsyncMock(return_value=[])
+    for module in (scope_resolution, db_accessors, ingest, maintenance, orchestrator):
+        monkeypatch.setattr(module, "memory_db", lambda: memory_store)
+    if request.node.get_closest_marker("integration"):
+        access = MagicMock(has_live_resource_access=AsyncMock(return_value=True))
+        for module in (scope_resolution, ingest, context):
+            monkeypatch.setattr(module, "credit_db", lambda: access)
