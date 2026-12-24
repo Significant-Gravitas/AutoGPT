@@ -24,6 +24,6 @@ export function StoppedTriggerCard({ lostLogin }: Props) {
 function describeStop(lostLogin: boolean | null) {
   if (lostLogin === null) return "This trigger has stopped.";
   return lostLogin
-    ? "This trigger stopped because the login it used was disconnected. Pick another login and save to start it again."
+    ? "This trigger stopped, and a login it used was disconnected. Pick another login and save to start it again."
     : "This trigger has stopped. Save it to start it again.";
 }

@@ -16,6 +16,7 @@ from typing import (
     get_args,
 )
 
+import aiohttp
 from autogpt_libs.auth import (
     RequestContext,
     get_optional_user_id,
@@ -1497,8 +1498,8 @@ class CredentialsDeletionResponse(BaseModel):
     )
     webhooks_left: bool = Field(
         default=False,
-        description="Whether the provider refused to remove a webhook these "
-        "credentials registered. It starts nothing any more.",
+        description="Whether a webhook these credentials registered could not be "
+        "removed at the provider. It starts nothing any more.",
     )
 
 
@@ -1507,7 +1508,7 @@ class Disconnected(BaseModel):
 
     # None when there is nothing to revoke, e.g. an API key.
     revoked: bool | None
-    # It refused to remove a webhook, which it may go on listing.
+    # A webhook could not be removed there, so it may go on listing it.
     webhooks_left: bool = False
 
 
@@ -1609,7 +1610,8 @@ async def delete_and_revoke_credentials(
     behind. The caller has already checked that the credentials exist, belong
     to `user_id` and are neither SDK-default, system nor AutoGPT-managed.
 
-    A provider that refuses to remove a webhook doesn't keep the login connected.
+    A webhook that can't be removed at the provider doesn't keep the login
+    connected.
 
     They are the user's own, so no role is asked for, in no team or organization
     a webhook of theirs reaches, and none can keep the login connected. The
@@ -2518,6 +2520,11 @@ def _refuse_another_microsoft_account(
 # --------------------------- UTILITIES ---------------------------- #
 
 
+# Per attempt, as most providers' calls have no limit of their own.
+WEBHOOK_REMOVAL_TIMEOUT = 10.0
+WEBHOOK_REMOVAL_RETRY_DELAY = 0.5
+
+
 async def remove_all_webhooks_for_credentials(
     user_id: str,
     credentials: Credentials,
@@ -2532,8 +2539,9 @@ async def remove_all_webhooks_for_credentials(
         force: Whether to proceed if any of the webhooks are still in use.
 
     Returns:
-        bool: Whether the provider failed to deregister any. Such a webhook is
-            logged and left, so it can't keep the credentials from being deleted.
+        bool: Whether any could not be deregistered, refused or not reached. Such a
+            webhook is logged and left, so it can't keep the credentials from being
+            deleted.
 
     Raises:
         NeedConfirmation: If any of the webhooks are still in use and `force` is `False`
@@ -2544,28 +2552,53 @@ async def remove_all_webhooks_for_credentials(
             "Some webhooks linked to these credentials are still in use by a workflow"
         )
     any_left = False
+    # Once for all of them: a provider that is down is down for the next one too.
+    may_retry = True
     for webhook in webhooks:
         await unlink_webhook_triggers(webhook.id, user_id)
 
         # Prune the webhook
         webhook_manager = get_webhook_manager(ProviderName(credentials.provider))
-        try:
-            success = await webhook_manager.prune_webhook_if_dangling(
-                user_id, webhook.id, credentials
+
+        async def prune() -> bool:
+            return await asyncio.wait_for(
+                webhook_manager.prune_webhook_if_dangling(
+                    user_id, webhook.id, credentials
+                ),
+                timeout=WEBHOOK_REMOVAL_TIMEOUT,
             )
+
+        try:
+            try:
+                success = await prune()
+            except Exception as e:
+                if not (may_retry and _may_pass(e)):
+                    raise
+                may_retry = False
+                await asyncio.sleep(WEBHOOK_REMOVAL_RETRY_DELAY)
+                success = await prune()
         except Exception as e:
             # A hook the provider won't delete (repo gone, admin lost, token
-            # revoked) answers the same on every retry, so it must not keep
-            # the credentials alive. The error type only: its message can
-            # echo the request.
+            # revoked) answers the same on every retry, and one that is down can
+            # stay down, so neither keeps the credentials alive. The error type
+            # only: its message can echo the request.
             logger.warning(
                 f"Webhook #{mask_credential(webhook.id)} failed to prune: {type(e).__name__}"
             )
             any_left = True
             continue
         if not success:
+            # Attached to a trigger again meanwhile, so it isn't a leftover.
             logger.warning(f"Webhook #{mask_credential(webhook.id)} failed to prune")
     return any_left
+
+
+def _may_pass(error: Exception) -> bool:
+    """Whether a provider's *error* can be gone a moment later, unlike a refusal."""
+    if isinstance(error, (TimeoutError, ConnectionError, aiohttp.ClientError)):
+        return True
+    answered = getattr(error, "status_code", None) or getattr(error, "status", None)
+    return isinstance(answered, int) and (answered >= 500 or answered in (408, 429))
 
 
 async def _cleanup_orphaned_webhook_for_graph(

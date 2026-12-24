@@ -28520,7 +28520,7 @@
           "webhooks_left": {
             "type": "boolean",
             "title": "Webhooks Left",
-            "description": "Whether the provider refused to remove a webhook these credentials registered. It starts nothing any more.",
+            "description": "Whether a webhook these credentials registered could not be removed at the provider. It starts nothing any more.",
             "default": false
           }
         },

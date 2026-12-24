@@ -55,21 +55,42 @@ export function mergePresetInputs({
 }
 
 /**
- * Whether the login a trigger's webhook was registered with is gone; null while
- * the person's logins are loading.
+ * Whether a login a stopped trigger can't start without is gone: the one its
+ * webhook was registered with, or another its workflow requires. Null while the
+ * person's logins are loading.
  */
 export function hasLostLogin(args: {
   preset: LibraryAgentPreset;
   loginField: string | null | undefined;
+  requiredFields: string[];
   allProviders: CredentialsProvidersContextType | null;
 }): boolean | null {
-  if (!args.loginField) return false;
-  const login = splitPresetInputs(args.preset.inputs).triggerConfig[
-    args.loginField
-  ] as NonNullable<StoredKeys>[string] | undefined;
-  if (!login) return false;
+  const { triggerConfig } = splitPresetInputs(args.preset.inputs);
+  const needed = Object.entries(args.preset.credentials ?? {}).filter(
+    ([field]) => args.requiredFields.includes(field),
+  );
+  const login = args.loginField && triggerConfig[args.loginField];
+  if (login) {
+    needed.push(["", login as NonNullable<StoredKeys>[string]]);
+  }
+  if (needed.length === 0) return false;
   if (!args.allProviders) return null;
-  return getDeletedKeys({ login }, args.allProviders).length > 0;
+  return (
+    getDeletedKeys(Object.fromEntries(needed), args.allProviders).length > 0
+  );
+}
+
+/** *logins* without those that are gone, which no save would be accepted with. */
+export function withoutLostLogins(
+  logins: Record<string, NonNullable<StoredKeys>[string]>,
+  allProviders: CredentialsProvidersContextType | null,
+) {
+  const lost = new Set(
+    getDeletedKeys(logins, allProviders).map(({ field }) => field),
+  );
+  return Object.fromEntries(
+    Object.entries(logins).filter(([field]) => !lost.has(field)),
+  );
 }
 
 /**

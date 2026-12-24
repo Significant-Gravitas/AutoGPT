@@ -340,10 +340,12 @@ async def keep_sign_in_connection(
     """
     # It goes to their personal organization: a sign-in is in no other.
     with credential_scope(None):
-        return await _keep(user_id, credentials)
+        return await _keep_in_this_scope(user_id, credentials)
 
 
-async def _keep(user_id: str, credentials: OAuth2Credentials) -> SignInConnectionResult:
+async def _keep_in_this_scope(
+    user_id: str, credentials: OAuth2Credentials
+) -> SignInConnectionResult:
     if credentials.username is None and credentials.provider != ProviderName.MICROSOFT:
         # Nothing names the account, so every sign-in would add another one.
         return "skipped"

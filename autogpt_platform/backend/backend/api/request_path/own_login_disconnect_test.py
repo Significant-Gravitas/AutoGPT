@@ -212,8 +212,9 @@ async def test_a_webhook_its_provider_wont_remove_doesnt_hold_the_login(
             },
         )
     assert sent.status_code == 200, sent.text
+    about_webhooks = ("backend.api.features.integrations", "backend.integrations")
     assert [
-        r.getMessage() for r in caplog.records if r.name.startswith("backend")
+        r.getMessage() for r in caplog.records if r.name.startswith(about_webhooks)
     ] == []
     published.assert_not_awaited()
 

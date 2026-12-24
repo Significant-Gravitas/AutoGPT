@@ -65,8 +65,9 @@ async def _credential_view(auth: TenantContext) -> AsyncIterator[None]:
 
 @asynccontextmanager
 async def _credential_action(auth: TenantContext) -> AsyncIterator[None]:
-    """A change to those connections, by a role that manages them there
-    (`MANAGE_CREDENTIALS`), as v1 makes it."""
+    """A change to those connections with a key or a connected app, by a role that
+    manages them there (`MANAGE_CREDENTIALS`). In the app a person needs no role
+    to disconnect their own."""
     async with live_resource_permission_barrier(
         auth.user_id,
         auth.organization_id,

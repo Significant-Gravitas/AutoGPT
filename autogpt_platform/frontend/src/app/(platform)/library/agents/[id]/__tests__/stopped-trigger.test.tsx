@@ -32,6 +32,8 @@ vi.mock("next/navigation", async (importOriginal) => ({
 
 const MASK = "_node_input_mask_abc123";
 const OLD_LOGIN = login("old-login");
+const LOST_LOGIN =
+  "This trigger stopped, and a login it used was disconnected. Pick another login and save to start it again.";
 const NEW_LOGIN = login("new-login");
 const THIRD_LOGIN = login("third-login");
 const NOTES_LOGIN = login("notes-login", "linear");
@@ -64,6 +66,8 @@ function renderPage(args: {
   /** Null while they are loading. */
   logins: ReturnType<typeof login>[] | null;
   selected?: boolean;
+  /** Whether the workflow can't run without its second login. */
+  notesRequired?: boolean;
 }) {
   const patches: Record<string, unknown>[] = [];
   server.use(
@@ -94,7 +98,9 @@ function renderPage(args: {
               },
             }),
           },
-          required: ["github_credentials"],
+          required: args.notesRequired
+            ? ["github_credentials", "notes"]
+            : ["github_credentials"],
         },
         trigger_setup_info: {
           provider: "github",
@@ -169,7 +175,7 @@ test("it says that its login was disconnected and what to do", async () => {
 
   expect(
     await screen.findByText(
-      "This trigger stopped because the login it used was disconnected. Pick another login and save to start it again.",
+      "This trigger stopped, and a login it used was disconnected. Pick another login and save to start it again.",
     ),
   ).toBeDefined();
 });
@@ -182,7 +188,7 @@ test("picking another login and saving starts it with that one", async () => {
   });
 
   await userEvent.selectOptions(
-    await screen.findByRole("combobox", { name: /select .*credential/i }),
+    await screen.findByRole("combobox", { name: "Select Github credential" }),
     NEW_LOGIN.id,
   );
   await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
@@ -208,11 +214,48 @@ test.each([
       selected: true,
     });
 
-    await screen.findByText(/the login it used was disconnected/);
+    await screen.findByText(LOST_LOGIN);
     await userEvent.type(await screen.findByDisplayValue("On push"), "!");
     await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
 
     await waitFor(() => expect(patches).toEqual([{ name: "On push!" }]));
+  },
+);
+
+test.each([
+  ["that its workflow needs", true, "notes"],
+  ["that its workflow can do without", false, "notes"],
+  ["of a step that isn't there any more", false, "old_step"],
+])(
+  "a new name is saved when another login is gone %s",
+  async (_, notesRequired, field) => {
+    const trigger = makeTrigger({
+      credentials: { github_credentials: OLD_LOGIN, [field]: NOTES_LOGIN },
+    });
+    const patches = renderPage({
+      trigger,
+      logins: [OLD_LOGIN],
+      selected: true,
+      notesRequired,
+    });
+
+    await screen.findByText(
+      notesRequired
+        ? LOST_LOGIN
+        : "This trigger has stopped. Save it to start it again.",
+    );
+    await userEvent.type(await screen.findByDisplayValue("On push"), "!");
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    // Never the login that is gone: the server would refuse the save.
+    await waitFor(() => expect(patches).toHaveLength(1));
+    expect(patches[0]).toEqual({
+      name: "On push!",
+      ...(!notesRequired && {
+        inputs: trigger.inputs,
+        credentials: { github_credentials: OLD_LOGIN },
+      }),
+    });
   },
 );
 
@@ -224,7 +267,7 @@ test("the only other login is there to pick, and starts it once picked", async (
   });
 
   await userEvent.selectOptions(
-    await screen.findByRole("combobox", { name: /select .*credential/i }),
+    await screen.findByRole("combobox", { name: "Select Github credential" }),
     NEW_LOGIN.id,
   );
   await userEvent.click(screen.getByRole("button", { name: "Save changes" }));

@@ -31,6 +31,7 @@ import {
   hasPickedLogins,
   mergeTriggerPresetInputs,
   splitTriggerPresetInputs,
+  withoutLostLogins,
 } from "./helpers";
 import { useQueryClient } from "@tanstack/react-query";
 import { useContext, useState } from "react";
@@ -151,6 +152,9 @@ export function useSelectedTriggerView({ triggerId, agent }: Args) {
     ? hasLostLogin({
         preset: query.data,
         loginField: agent.trigger_setup_info?.credentials_input_name,
+        requiredFields:
+          (agent.credentials_input_schema?.required as string[] | undefined) ??
+          [],
         allProviders,
       })
     : null;
@@ -212,12 +216,14 @@ export function useSelectedTriggerView({ triggerId, agent }: Args) {
           allProviders,
         });
 
-    // One that stopped is set up again from both, unless its login is gone, or
-    // may be: with a login that is gone, not even a new name would be saved.
+    // One that stopped is set up again from both, unless a login it needs is gone,
+    // or may be: with a login that is gone, not even a new name would be saved.
     const restarts = !query.data.webhook_id && lostLogin === false;
     if (inputsChanged || credentialsChanged || restarts) {
       updateData.inputs = mergedInputs;
-      updateData.credentials = credentials;
+      updateData.credentials = query.data.webhook_id
+        ? credentials
+        : withoutLostLogins(credentials, allProviders);
     }
 
     updateMutation.mutate({

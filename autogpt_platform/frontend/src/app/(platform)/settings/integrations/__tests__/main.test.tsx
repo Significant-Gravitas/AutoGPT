@@ -687,16 +687,16 @@ describe("SettingsIntegrationsPage — webhook the provider keeps", () => {
     render(<SettingsIntegrationsPage />);
 
     fireEvent.click(
-      await screen.findByRole("button", { name: /delete personal/i }),
+      await screen.findByRole("button", { name: "Delete Personal" }),
     );
     const dialog = await screen.findByRole("dialog");
-    fireEvent.click(within(dialog).getByRole("button", { name: /^remove$/i }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
 
     await waitFor(() =>
       expect(toastMock).toHaveBeenCalledWith({
         title: "Removed Personal",
         description:
-          "GitHub didn't let us remove the webhook, so it may still be listed there; it no longer starts anything.",
+          "We couldn't remove the webhook at GitHub, so it may still be listed there; it no longer starts anything.",
         variant: "success",
       }),
     );
@@ -722,20 +722,20 @@ describe("SettingsIntegrationsPage — webhook the provider keeps", () => {
     render(<SettingsIntegrationsPage />);
 
     fireEvent.click(
-      await screen.findByRole("checkbox", { name: /select personal/i }),
+      await screen.findByRole("checkbox", { name: "Select Personal" }),
     );
-    fireEvent.click(screen.getByRole("checkbox", { name: /select work/i }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select Work" }));
     fireEvent.click(
-      await screen.findByRole("button", { name: /delete selected/i }),
+      await screen.findByRole("button", { name: "Delete selected" }),
     );
     const dialog = await screen.findByRole("dialog");
-    fireEvent.click(within(dialog).getByRole("button", { name: /^remove/i }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
 
     await waitFor(() =>
       expect(toastMock).toHaveBeenCalledWith({
         title: "2 integrations removed",
         description:
-          "Personal, Work. GitHub didn't let us remove the webhook, so it may still be listed there; it no longer starts anything.",
+          "Personal, Work. We couldn't remove the webhook at GitHub, so it may still be listed there; it no longer starts anything.",
         variant: "success",
       }),
     );

@@ -7,9 +7,10 @@ at the provider and then deletes the stored copy.
 """
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import aiohttp
 import fastapi
 import fastapi.testclient
 import pytest
@@ -19,12 +20,13 @@ from pydantic import SecretStr
 
 from backend.api.features.integrations.router import (
     delete_and_revoke_credentials,
+    remove_all_webhooks_for_credentials,
     router,
 )
 from backend.data.model import APIKeyCredentials, Credentials, OAuth2Credentials
 from backend.integrations.providers import ProviderName
 from backend.util.exceptions import NeedConfirmation
-from backend.util.request import HTTPClientError
+from backend.util.request import HTTPClientError, HTTPServerError
 
 ROUTER = "backend.api.features.integrations.router"
 USER_ID = "user-1"
@@ -178,6 +180,60 @@ async def test_a_webhook_attached_meanwhile_refuses_and_nothing_is_revoked():
     handler.revoke_tokens.assert_not_awaited()
     lease.delete.assert_not_awaited()
     lease.release.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "answers, attempts, left",
+    [
+        ([HTTPServerError("Down", 503), True], 2, False),
+        ([TimeoutError(), True], 2, False),
+        ([aiohttp.ClientConnectionError(), True], 2, False),
+        ([HTTPClientError("Slow down", 429), True], 2, False),
+        ([HTTPServerError("Down", 503)] * 2, 2, True),
+        ([HTTPClientError("Not yours", 403)], 1, True),
+        ([ValueError("Missing base_id")], 1, True),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_webhook_gets_a_second_try_only_if_the_error_may_pass(
+    monkeypatch: pytest.MonkeyPatch, answers: list, attempts: int, left: bool
+):
+    monkeypatch.setattr(f"{ROUTER}.WEBHOOK_REMOVAL_RETRY_DELAY", 0)
+    prune = AsyncMock(side_effect=answers)
+    with _webhooks_pruned_by(prune, count=1):
+        assert (
+            await remove_all_webhooks_for_credentials(USER_ID, _oauth2_cred(), True)
+            is left
+        )
+    assert prune.await_count == attempts
+
+
+@pytest.mark.asyncio
+async def test_a_provider_that_hangs_is_tried_again_once_for_all_webhooks(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(f"{ROUTER}.WEBHOOK_REMOVAL_RETRY_DELAY", 0)
+    monkeypatch.setattr(f"{ROUTER}.WEBHOOK_REMOVAL_TIMEOUT", 0.01)
+
+    async def hang(*_args: object) -> bool:
+        return await asyncio.Event().wait()
+
+    prune = AsyncMock(side_effect=hang)
+    with _webhooks_pruned_by(prune, count=3):
+        assert await remove_all_webhooks_for_credentials(USER_ID, _oauth2_cred(), True)
+    assert prune.await_count == 4
+
+
+@contextmanager
+def _webhooks_pruned_by(prune: AsyncMock, *, count: int):
+    hooks = [_hook(in_use=False) for _ in range(count)]
+    manager = MagicMock(prune_webhook_if_dangling=prune)
+    with (
+        patch(f"{ROUTER}.get_all_webhooks_by_creds", new=AsyncMock(return_value=hooks)),
+        patch(f"{ROUTER}.unlink_webhook_triggers", new=AsyncMock()),
+        patch(f"{ROUTER}.get_webhook_manager", return_value=manager),
+    ):
+        yield
 
 
 def _hook_the_provider_refuses_to_delete() -> MagicMock:
