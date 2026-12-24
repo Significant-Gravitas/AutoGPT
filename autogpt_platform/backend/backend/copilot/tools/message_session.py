@@ -25,6 +25,7 @@ from typing import Any
 from backend.copilot.active_turns import get_inflight_turn_limit
 from backend.copilot.context import get_current_envelope, take_session_message_slot
 from backend.copilot.expert_context import escape_prompt_xml_tags
+from backend.copilot.expert_reach import may_answer, reaches_chat
 from backend.copilot.limit_tracking import track_turn_cap
 from backend.copilot.model import CHAT_STATUS_IDLE, ChatSession, ChatSessionInfo
 from backend.copilot.onboarding_interview import is_onboarding_interview
@@ -36,7 +37,7 @@ from backend.data.db_accessors import chat_db
 from backend.data.redis_helpers import RedisListCapacityExceeded
 
 from .base import BaseTool
-from .expert_delegation import sent_from_metadata
+from .expert_delegation import SESSION_MESSAGE_OPENING, sent_from_metadata
 from .models import ErrorResponse, SessionMessageResponse, ToolResponseBase
 
 logger = logging.getLogger(__name__)
@@ -121,9 +122,10 @@ class MessageSessionTool(BaseTool):
         if (
             target is None
             or target.user_id != user_id
-            # A chat in another organization or team is another workspace's.
-            or (target.organization_id, target.team_id)
-            != (session.organization_id, session.team_id)
+            or not (
+                await reaches_chat(user_id, target, session)
+                or await may_answer(user_id, target, session)
+            )
         ):
             return self._error(
                 f"No session {target_id} of yours. Use tool:find_session.", session
@@ -256,7 +258,7 @@ def _render(sender: ChatSession, body: str) -> str:
         else ""
     )
     return (
-        f'<session_message from_session_id="{sender.session_id}">\n'
+        f'{SESSION_MESSAGE_OPENING}"{sender.session_id}">\n'
         f"{escape_prompt_xml_tags(body)}\n"
         f"</session_message>\n"
         f'Reply with tool:message_session (session_id="{sender.session_id}") '

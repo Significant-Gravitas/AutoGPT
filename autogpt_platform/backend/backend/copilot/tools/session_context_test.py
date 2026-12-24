@@ -103,7 +103,10 @@ async def test_zero_followups_collapses_to_single_line():
     with _patch_scheduler([]):
         ctx = await build_session_context(_SESSION, _USER)
 
-    assert ctx == f"session_id: {_SESSION}; pending_followups: 0"
+    assert ctx == (
+        f"session_id: {_SESSION}; pending_followups: 0 "
+        "(a snapshot; tool:list_schedules has the current list)"
+    )
     # Single line — no embedded newline means the model sees a compact hint.
     assert "\n" not in ctx
 
@@ -123,7 +126,7 @@ async def test_one_followup_renders_full_block():
         ctx = await build_session_context(_SESSION, _USER)
 
     assert f"session_id: {_SESSION}" in ctx
-    assert "pending_followups: 1" in ctx
+    assert "pending_followups: 1 (a snapshot; tool:list_schedules" in ctx
     assert '- "Check CI" (one-shot, fires 2026-05-22T13:50:00+00:00)' in ctx
     # No truncation indicator when under the cap.
     assert "more" not in ctx
@@ -237,10 +240,10 @@ async def test_unnamed_followup_falls_back_to_placeholder():
 
 
 @pytest.mark.asyncio
-async def test_scheduler_rpc_failure_degrades_to_session_id_only():
+async def test_scheduler_rpc_failure_reports_followups_unknown():
     """If the scheduler RPC raises, the turn must still proceed — the
-    block degrades to the single-line ``pending_followups: 0`` form so
-    the model still knows the session_id."""
+    block still names the session, and says the follow-ups are unknown
+    rather than that there are none."""
     mock_client = AsyncMock()
     mock_client.get_execution_schedules = AsyncMock(
         side_effect=RuntimeError("scheduler unreachable")
@@ -251,7 +254,10 @@ async def test_scheduler_rpc_failure_degrades_to_session_id_only():
     ):
         ctx = await build_session_context(_SESSION, _USER)
 
-    assert ctx == f"session_id: {_SESSION}; pending_followups: 0"
+    assert ctx == (
+        f"session_id: {_SESSION}; pending_followups: unknown "
+        "(tool:list_schedules has them)"
+    )
 
 
 @pytest.mark.asyncio

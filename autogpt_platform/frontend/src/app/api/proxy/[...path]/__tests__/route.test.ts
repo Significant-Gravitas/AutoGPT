@@ -495,6 +495,26 @@ describe("proxy route — handler pass-through", () => {
     );
   });
 
+  it("forwards a 127.0.0.1 redirect_uri as the browser sent it", async () => {
+    vi.mocked(fetch).mockResolvedValue(
+      new Response("{}", {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    const query =
+      "?redirect_uri=http%3A%2F%2F127.0.0.1%3A18766%2Foauth%2Fcallback%2Fabc";
+
+    const req = new NextRequest(
+      `https://app.test/api/proxy/api/oauth/app/agpt_client_x${query}`,
+    );
+    await GET(req, makeParams(["api", "oauth", "app", "agpt_client_x"]));
+
+    expect(vi.mocked(fetch).mock.calls[0][0]).toBe(
+      `${BACKEND}/api/oauth/app/agpt_client_x${query}`,
+    );
+  });
+
   it.each([
     {
       label: "personal",
