@@ -10,7 +10,7 @@ export function StartedHereNotice({ host }: Props) {
   return (
     <Text variant="small" tone="secondary" align="center">
       Only continue if you just started this from {host}. If someone sent you
-      this link, cancel.
+      this link, choose Deny.
     </Text>
   );
 }

@@ -27,7 +27,7 @@ const PAGE = "http://localhost/auth/authorize";
 const realLocation = Object.getOwnPropertyDescriptor(window, "location")!;
 const CLAUDE_CALLBACK = "https://claude.ai/api/mcp/auth_callback";
 const STARTED_HERE =
-  "Only continue if you just started this from claude.ai. If someone sent you this link, cancel.";
+  "Only continue if you just started this from claude.ai. If someone sent you this link, choose Deny.";
 
 function openFor(redirectURI: string) {
   mockUseSearchParams.mockReturnValue(
