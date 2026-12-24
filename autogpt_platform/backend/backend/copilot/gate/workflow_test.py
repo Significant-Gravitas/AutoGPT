@@ -22,6 +22,7 @@ from backend.copilot.gate.chat_rules_test import _Redis
 from backend.copilot.gate.subject import block_subject
 
 _WORKFLOW = "backend.copilot.gate.workflow"
+_MODEL = "backend.copilot.model"
 # The tool name the gate's step cards were opened under.
 _STEP_TOOL = "workflow_step"
 _BLOCK = SendDiscordMessageBlock()
@@ -115,6 +116,59 @@ async def test_an_answered_card_answers_its_steps_row_and_is_consumed(
     )
     asked = await chat_rules.rule_for("chat-1", f"block:{_BLOCK.id}", "user-1", None)
     assert (asked is not None) is (status == ReviewStatus.REJECTED)
+
+
+async def test_a_participants_decline_takes_back_their_expert_rule(rows, redis):
+    """The chat is found for anyone in it, so the rule is its expert's."""
+    key = f"block:{_BLOCK.id}"
+    for person in ("user-1", "creator"):
+        await chat_rules.set_scoped_rule("expert", person, "frankie", key, "allow")
+    chat = SimpleNamespace(
+        session_id="chat-1", user_id="creator", expert_id="frankie", is_multiplayer=True
+    )
+    with (
+        patch(f"{_MODEL}.chat_db") as chats,
+        patch(f"{_MODEL}.chat_participants_db") as participants,
+    ):
+        chats.return_value.get_chat_session_metadata = AsyncMock(return_value=chat)
+        participants.return_value.is_chat_participant = AsyncMock(return_value=True)
+        await workflow.finish_step_cards("user-1", [_card(ReviewStatus.REJECTED)])
+
+    async def in_another_chat(person: str) -> str | None:
+        hit = await chat_rules.rule_for("chat-2", key, person, "frankie")
+        return hit.rule if hit else None
+
+    assert await in_another_chat("user-1") == "ask"
+    assert await in_another_chat("creator") == "allow"
+
+
+@pytest.mark.parametrize(
+    "lookup",
+    [AsyncMock(side_effect=OSError), AsyncMock(return_value=None)],
+    ids=["fails", "finds nothing"],
+)
+async def test_a_decline_whose_chat_is_unknown_leaves_only_the_experts_rule(
+    rows, redis, lookup
+):
+    """Which Expert the chat is with would be a guess; the team's rule isn't."""
+    key = f"block:{_BLOCK.id}"
+    for person in ("user-1", "somebody-else"):
+        await chat_rules.set_scoped_rule("expert", person, None, key, "allow")
+        await chat_rules.set_scoped_rule("team", person, None, key, "allow")
+    with patch(f"{_WORKFLOW}.get_chat_session_metadata", lookup):
+        finished = await workflow.finish_step_cards(
+            "user-1", [_card(ReviewStatus.REJECTED)]
+        )
+    assert finished.answered == [_STEP]
+
+    async def rule(chat_id: str, person: str, expert: str | None) -> str | None:
+        hit = await chat_rules.rule_for(chat_id, key, person, expert)
+        return hit.rule if hit else None
+
+    assert await rule("chat-1", "user-1", None) == "ask"
+    assert await rule("chat-2", "user-1", None) == "allow"
+    assert await rule("chat-2", "user-1", "frankie") == "ask"
+    assert await rule("chat-2", "somebody-else", "frankie") == "allow"
 
 
 async def test_a_step_answered_on_the_run_page_first_keeps_that_answer(rows, redis):

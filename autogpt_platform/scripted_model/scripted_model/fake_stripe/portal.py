@@ -66,7 +66,7 @@ class Portal:
         name = html.escape(catalog.product_name(self._store, price))
         cost = resources.money(int(price["unit_amount"]), price["currency"])
         interval = price["recurring"]["interval"]
-        ends = _date(plan["current_period_end"])
+        ends = _date(resources.period(plan)[1])
         if plan["cancel_at_period_end"]:
             state, action, label = (
                 f"Your plan will be canceled on {ends}.",

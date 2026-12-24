@@ -80,11 +80,13 @@ class _Turn:
 
     async def run(self, *, test_mode: bool = False, **entry_fields) -> None:
         entry = CoPilotExecutionEntry(
-            session_id=self.session.session_id,
-            turn_id="turn-1",
-            user_id="user-1",
-            message="I run a bakery.",
-            **entry_fields,
+            **{
+                "session_id": self.session.session_id,
+                "turn_id": "turn-1",
+                "user_id": "user-1",
+                "message": "I run a bakery.",
+                **entry_fields,
+            }
         )
         with (
             patch(f"{_PROC}.refusal_for", self.refusal),
@@ -177,7 +179,7 @@ async def test_an_ordinary_chat_still_passes_the_allowance_and_the_engine_flags(
 
     await turn.run()
 
-    turn.refusal.assert_awaited_once_with("user-1")
+    turn.refusal.assert_awaited_once_with("user-1", session.organization_id)
     turn.use_sdk.assert_called_once()
     turn.sdk.assert_called_once()
     turn.baseline.assert_not_called()
@@ -247,6 +249,7 @@ async def test_an_interview_with_its_replies_used_up_takes_no_turn():
             {"message_metadata": {"from_session_id": "another-session"}},
             id="sent-from-another-session",
         ),
+        pytest.param({"user_id": "user-2"}, id="sent-by-someone-else"),
     ],
 )
 async def test_an_interview_takes_only_its_owner_s_own_messages(

@@ -35,7 +35,6 @@ from backend.data.subscription_activation_stripe import (
     subscription_item_update,
 )
 from backend.data.subscription_checkout import subscription_checkout_lock
-from backend.data.subscription_trial_conversion import PENDING_UPDATE_API_VERSION
 
 logger = logging.getLogger(__name__)
 
@@ -186,7 +185,7 @@ async def _submit_confirmed(attempt: ActivationAttempt) -> ActivationResponse:
                 # paid, so a declined card or an unfinished bank check leaves
                 # the trial running, and the invoice page takes another card.
                 # allow_incomplete ended the trial before the charge went
-                # through. The pending update's metadata needs the newer API.
+                # through.
                 await stripe_call(
                     stripe.Subscription.modify_async,
                     attempt.subscription_id,
@@ -195,7 +194,6 @@ async def _submit_confirmed(attempt: ActivationAttempt) -> ActivationResponse:
                     payment_behavior="pending_if_incomplete",
                     metadata={"pro_activation_attempt_id": attempt.id},
                     idempotency_key=f"pro-activation:{attempt.id}",
-                    stripe_version=PENDING_UPDATE_API_VERSION,
                     **subscription_item_update(sub, attempt.terms.price_id),
                 )
             finally:
