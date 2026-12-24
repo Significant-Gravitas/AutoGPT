@@ -37,7 +37,8 @@ test.describe("admin navigation journey", () => {
     try {
       await grantAdminRole(page, journeyUser);
       await page.goto("/admin/users");
-      await expect(page).toHaveURL(/\/admin\/users/);
+      const heading = page.getByRole("heading", { name: "Users", exact: true });
+      await expect(heading).toBeVisible();
 
       // As the router prefetches them, but from an address of this test's
       // own: a check that did look the session up would spend this test's
@@ -77,9 +78,9 @@ test.describe("admin navigation journey", () => {
 
       await page.reload();
       await expect(
-        page,
+        heading,
         "the admin should still reach the page they are on",
-      ).toHaveURL(/\/admin\/users/);
+      ).toBeVisible();
     } finally {
       await revokeAdminRole(journeyUser);
     }

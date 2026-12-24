@@ -6,7 +6,6 @@ import {
   UserQuestion01Icon,
   UserSearch01Icon,
 } from "@hugeicons/core-free-icons";
-import { environment } from "@/services/environment";
 import { getSpendingSearchHref } from "../helpers";
 
 export function EmptyState() {
@@ -37,15 +36,13 @@ export function NotFoundState({ query }: { query: string }) {
       <Text variant="body" tone="secondary">
         Lookup is exact: a full user ID or the complete email address.
       </Text>
-      {environment.isCloud() ? (
-        <Link
-          variant="secondary"
-          href={getSpendingSearchHref(query)}
-          className="mt-2"
-        >
-          Search spending history for &ldquo;{query}&rdquo; instead
-        </Link>
-      ) : null}
+      <Link
+        variant="secondary"
+        href={getSpendingSearchHref(query)}
+        className="mt-2"
+      >
+        Search spending history for &ldquo;{query}&rdquo; instead
+      </Link>
     </div>
   );
 }

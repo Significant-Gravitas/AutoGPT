@@ -13,7 +13,6 @@ import {
   UserMultipleIcon,
 } from "@hugeicons/core-free-icons";
 
-import { environment } from "@/services/environment";
 import { isTestDataSurfaceEnabled } from "../../test-data/helpers";
 import type { IconSvgElement } from "@hugeicons/react";
 
@@ -26,25 +25,9 @@ export interface AdminNavItem {
 // Where an admin lands: the menu entry and the bare /admin route both go here.
 export const ADMIN_HOME_HREF = "/admin/users";
 
-// Built per call so the environment-dependent links follow the live check
-// instead of the value at module load.
+// Built per call so the local-only Test Data link follows the live
+// environment check instead of the value at module load.
 export function getAdminNavItems(): AdminNavItem[] {
-  // Marketplace review and per-user spending are tools for whoever operates
-  // the hosted platform; a self-hosted install has nothing to act on there.
-  const cloudOnly: AdminNavItem[] = environment.isCloud()
-    ? [
-        {
-          label: "Marketplace Management",
-          href: "/admin/marketplace",
-          Icon: UserMultipleIcon,
-        },
-        {
-          label: "User Spending",
-          href: "/admin/spending",
-          Icon: DollarSignIcon,
-        },
-      ]
-    : [];
   return [
     { label: "Users", href: ADMIN_HOME_HREF, Icon: UserIcon },
     {
@@ -52,7 +35,12 @@ export function getAdminNavItems(): AdminNavItem[] {
       href: "/admin/organizations",
       Icon: Building03Icon,
     },
-    ...cloudOnly,
+    {
+      label: "Marketplace Management",
+      href: "/admin/marketplace",
+      Icon: UserMultipleIcon,
+    },
+    { label: "User Spending", href: "/admin/spending", Icon: DollarSignIcon },
     {
       label: "System Diagnostics",
       href: "/admin/diagnostics",

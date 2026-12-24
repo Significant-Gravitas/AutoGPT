@@ -1,7 +1,6 @@
 import type { AnchorHTMLAttributes, ReactNode } from "react";
 import { render, screen } from "@/tests/integrations/test-utils";
-import { environment } from "@/services/environment";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 type MockLinkProps = AnchorHTMLAttributes<HTMLAnchorElement> & {
   children: ReactNode;
@@ -51,12 +50,7 @@ describe("AdminLayout shell", () => {
     ).toBeGreaterThan(0);
   });
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
   it("keeps every admin destination reachable", () => {
-    vi.spyOn(environment, "isCloud").mockReturnValue(true);
     render(
       <AdminLayout>
         <p>admin page body</p>

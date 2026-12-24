@@ -12,7 +12,6 @@ import {
 import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { environment } from "@/services/environment";
 import { AdminUsersView } from "../components/AdminUsersView/AdminUsersView";
 
 const mockToast = vi.hoisted(() => vi.fn());
@@ -66,14 +65,11 @@ beforeEach(() => {
     value: reloadMock,
   });
   mockUserRoutes(ALEX);
-  // Spending links only exist on the hosted platform.
-  vi.spyOn(environment, "isCloud").mockReturnValue(true);
 });
 
 afterEach(() => {
   ImpersonationState.clear();
   useAuthStore.setState({ user: null });
-  vi.restoreAllMocks();
 });
 
 describe("/admin/users", () => {
@@ -109,33 +105,6 @@ describe("/admin/users", () => {
         .getByRole("link", { name: /search spending history/i })
         .getAttribute("href"),
     ).toBe("/admin/spending?search=alex");
-  });
-
-  it("hides spending links on a self-hosted install", async () => {
-    vi.spyOn(environment, "isCloud").mockReturnValue(false);
-    renderPage(`?user=${encodeURIComponent(ALEX.email)}`);
-
-    expect(
-      await screen.findByRole("heading", { name: "Alex Rivera" }),
-    ).toBeDefined();
-    expect(
-      screen.queryByRole("link", { name: /spending history/i }),
-    ).toBeNull();
-    expect(
-      screen.getByRole("link", { name: /platform cost/i }).getAttribute("href"),
-    ).toBe(`/admin/platform-costs?user_id=${ALEX.id}`);
-  });
-
-  it("does not offer a spending search on a self-hosted install", async () => {
-    vi.spyOn(environment, "isCloud").mockReturnValue(false);
-    renderPage("?user=alex");
-
-    expect(
-      await screen.findByRole("heading", { name: /no user matches alex/i }),
-    ).toBeDefined();
-    expect(
-      screen.queryByRole("link", { name: /search spending history/i }),
-    ).toBeNull();
   });
 
   it("bans only once a reason is given, then shows the user as banned", async () => {

@@ -1,7 +1,6 @@
 import { Icon } from "@/components/atoms/Icon/Icon";
 import NextLink from "next/link";
 import { ArrowUpRight01Icon } from "@hugeicons/core-free-icons";
-import { environment } from "@/services/environment";
 import { AdminSection } from "../../components/AdminSection";
 import { getSpendingSearchHref, getUserPlatformCostsHref } from "../helpers";
 
@@ -11,11 +10,7 @@ interface Props {
 
 export function SpendingSection({ userId }: Props) {
   const links = [
-    // User Spending is a hosted-platform tool; hide the link on self-hosted
-    // installs the same way the admin nav hides that page.
-    ...(environment.isCloud()
-      ? [{ label: "Spending history", href: getSpendingSearchHref(userId) }]
-      : []),
+    { label: "Spending history", href: getSpendingSearchHref(userId) },
     { label: "Platform cost", href: getUserPlatformCostsHref(userId) },
   ];
 
