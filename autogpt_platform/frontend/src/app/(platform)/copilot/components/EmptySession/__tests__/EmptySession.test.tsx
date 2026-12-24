@@ -383,7 +383,9 @@ it("keeps the chat frame's box until it knows whether a greeting is coming", asy
     await waitFor(() =>
       expect(handoff.reportChatLoaded).toHaveBeenLastCalledWith(true),
     );
-    expect(handoff.reportChatWaiting).toHaveBeenLastCalledWith(false);
+    await waitFor(() =>
+      expect(handoff.reportChatWaiting).toHaveBeenLastCalledWith(false),
+    );
   } finally {
     answer();
   }

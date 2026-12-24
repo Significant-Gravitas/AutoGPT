@@ -669,7 +669,9 @@ describe("ChatContainer", () => {
 
     const input = screen.getByTestId("chat-input") as HTMLInputElement;
     await waitFor(() => expect(input.disabled).toBe(true));
-    expect(reportChatLoaded).toHaveBeenLastCalledWith(true);
+    await waitFor(() =>
+      expect(reportChatLoaded).toHaveBeenLastCalledWith(true),
+    );
   });
 
   it("keeps the session composer disabled while expert kickoff is starting", () => {

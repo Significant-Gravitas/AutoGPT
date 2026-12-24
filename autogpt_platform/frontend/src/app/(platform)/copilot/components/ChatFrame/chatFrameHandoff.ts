@@ -39,6 +39,15 @@ export function markSendPending(root: HTMLElement) {
   if (status) status.textContent = FRAME_PENDING_TEXT;
 }
 
+/** Drops a send pending on text the person has since cleared, so what they
+ *  type next waits for its own send. The inline script does the same. */
+export function dropPendingSend(root: HTMLElement) {
+  if (!root.hasAttribute(SEND_PENDING_ATTRIBUTE)) return;
+  root.removeAttribute(SEND_PENDING_ATTRIBUTE);
+  const status = root.querySelector('[role="status"]');
+  if (status) status.textContent = FRAME_LOADING_TEXT;
+}
+
 /** Whether the chat can take the message box now; `null` leaves the report to
  *  another part of the chat. */
 export function useReportChatLoaded(isLoaded: boolean | null) {

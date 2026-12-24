@@ -9,11 +9,14 @@ import {
 } from "react";
 import { getInputPlaceholder } from "../EmptySession/helpers";
 import {
+  dropPendingSend,
   markSendPending,
   readFrame,
   type FrameSnapshot,
 } from "./chatFrameHandoff";
+import { readBannerVisible } from "../NotificationBanner/helpers";
 import {
+  FRAME_BANNER_ROOM_ATTRIBUTE,
   FRAME_COMPOSING_ATTRIBUTE,
   FRAME_HYDRATED_ATTRIBUTE,
 } from "./frameScript";
@@ -49,6 +52,7 @@ export function useChatFrame(
     const root = ref.current;
     if (!root) return;
     root.setAttribute(FRAME_HYDRATED_ATTRIBUTE, "");
+    root.toggleAttribute(FRAME_BANNER_ROOM_ATTRIBUTE, readBannerVisible());
     const input = root.querySelector("textarea");
     if (input && !hasSession)
       input.placeholder = getInputPlaceholder(window.innerWidth);
@@ -65,9 +69,14 @@ export function useChatFrame(
       watchFrameBusy(root, input, (isBusy) =>
         onBusyChangeRef.current?.(isBusy),
       );
+    function dropSendOfEmptiedBox() {
+      if (root && !input?.value.trim()) dropPendingSend(root);
+    }
+    input?.addEventListener("input", dropSendOfEmptiedBox);
     return () => {
       onUnmountRef.current?.(readFrame(root));
       stopWatching?.();
+      input?.removeEventListener("input", dropSendOfEmptiedBox);
     };
   }, [hasSession, restored]);
 

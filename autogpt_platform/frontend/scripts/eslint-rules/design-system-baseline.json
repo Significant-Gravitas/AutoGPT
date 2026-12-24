@@ -181,7 +181,7 @@
   "src/app/(platform)/copilot/components/ExpertOnboardingCard/components/OnboardingReview.tsx": {
     "no-restyle": 1
   },
-  "src/app/(platform)/copilot/components/NotificationBanner/NotificationBanner.tsx": {
+  "src/app/(platform)/copilot/components/NotificationBanner/components/NotificationBannerCard.tsx": {
     "no-restyle": 2
   },
   "src/app/(platform)/copilot/components/SuggestedTasks/SuggestedTasksBlock.tsx": {

@@ -12,7 +12,9 @@ import type { FrameSnapshot } from "./chatFrameHandoff";
 // settles can't hold the frame for good.
 export const FRAME_FALLBACK_MS = 15_000;
 // A chat waiting for its first greeting keeps the frame past the fallback,
-// but no longer than this, so a request that never answers can't keep it.
+// and so does a composition or a press in it, but no longer than this, so
+// neither a request that never answers nor a composition that never ends can
+// keep it. What is in the box goes to the chat either way.
 export const FRAME_WAITING_LIMIT_MS = 120_000;
 
 /** Whether the server-rendered frame is still the message box: only a page
@@ -54,11 +56,11 @@ export function useChatFrameHandoff(
   // Only a report made after the flag answered comes from the chat body that
   // stays; reporters report again when it does.
   const isChatLoaded = chatLoad.isLoaded && chatLoad.flagReady;
+  const canTakeBox = isChatLoaded || (hasTimedOut && !isChatWaiting);
   const isReady =
     isChatMounted &&
-    (isChatLoaded || isPastWaitingLimit || (hasTimedOut && !isChatWaiting)) &&
     streamRuntime.ready &&
-    !isFrameBusy;
+    (isPastWaitingLimit || (canTakeBox && !isFrameBusy));
   // Once handed over the box stays with the chat, even if the chat reloads.
   if (startedWithFrame && isReady && !isHandedOver) setIsHandedOver(true);
   const isShown = startedWithFrame && !isHandedOver && !isReady;

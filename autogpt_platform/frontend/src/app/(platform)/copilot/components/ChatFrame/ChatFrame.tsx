@@ -2,6 +2,8 @@ import { LoadingSpinner } from "@/components/atoms/LoadingSpinner/LoadingSpinner
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
+import { BANNER_COLUMN_CLASS } from "../../helpers/bannerColumn";
+import { NotificationBannerCard } from "../NotificationBanner/components/NotificationBannerCard";
 import { FRAME_LOADING_TEXT, type FrameSnapshot } from "./chatFrameHandoff";
 import { FrameComposer } from "./components/FrameComposer";
 import { FRAME_SCRIPT } from "./frameScript";
@@ -40,18 +42,20 @@ export function ChatFrame({
     <div
       ref={ref}
       data-testid="chat-frame"
-      // A send pending is an attribute the inline script below can set before
-      // React hydrates; React never renders it, and reads it from the DOM.
+      // The inline script below sets attributes here before React hydrates (a
+      // pending send, the banner's room); React never renders them.
       suppressHydrationWarning
       className={cn(
         "group/frame flex h-full w-full min-w-0 flex-col overflow-hidden bg-canvas",
         className,
       )}
     >
-      {/* markSendPending rewrites this, before hydration too. */}
+      {/* The inline script rewrites this before hydration, and
+          markSendPending and dropPendingSend after. */}
       <div role="status" className="sr-only" suppressHydrationWarning>
         {FRAME_LOADING_TEXT}
       </div>
+      <BannerRoom />
       {hasSession ? (
         <OpenChatFrame composer={box} />
       ) : (
@@ -60,6 +64,23 @@ export function ChatFrame({
       {isHydrating && (
         <script dangerouslySetInnerHTML={{ __html: FRAME_SCRIPT }} />
       )}
+    </div>
+  );
+}
+
+// The room the chat's notification banner will take, so the box doesn't move
+// down when it shows: the banner itself, invisible, wraps as it will there.
+function BannerRoom() {
+  return (
+    <div
+      inert
+      aria-hidden
+      className={cn(
+        BANNER_COLUMN_CLASS,
+        "invisible hidden shrink-0 group-data-[banner-room]/frame:flex",
+      )}
+    >
+      <NotificationBannerCard />
     </div>
   );
 }

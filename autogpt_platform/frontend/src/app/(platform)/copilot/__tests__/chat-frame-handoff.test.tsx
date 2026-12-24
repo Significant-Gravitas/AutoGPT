@@ -1,8 +1,17 @@
-import { act, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import { hydrateRoot, type Root } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CopilotPage } from "../CopilotPage";
+import {
+  FRAME_LOADING_TEXT,
+  FRAME_PENDING_TEXT,
+} from "../components/ChatFrame/chatFrameHandoff";
+import {
+  getPersistedNotificationBannerDismissed,
+  getPersistedNotificationsEnabled,
+  useCopilotUIStore,
+} from "../store";
 import {
   FRAME_FALLBACK_MS,
   FRAME_WAITING_LIMIT_MS,
@@ -157,9 +166,6 @@ vi.mock(
   "@/components/layout/TopUpPrompt/LowCreditBanner/LowCreditBanner",
   () => ({ LowCreditBanner: () => null }),
 );
-vi.mock("../components/NotificationBanner/NotificationBanner", () => ({
-  NotificationBanner: () => null,
-}));
 vi.mock("../components/ContextPanel/ContextPanelAutoOpen", () => ({
   ContextPanelAutoOpen: () => null,
 }));
@@ -167,6 +173,9 @@ vi.mock("../components/CopilotModals/CopilotModals", () => ({
   CopilotModals: () => null,
 }));
 vi.mock("../useIsMobile", () => ({ useIsMobile: () => false }));
+
+const ENABLED_KEY = "copilot-notifications-enabled";
+const DISMISSED_KEY = "copilot-notification-banner-dismissed";
 
 let container: HTMLDivElement;
 let root: Root | null = null;
@@ -183,6 +192,8 @@ beforeEach(() => {
     query: {},
   });
   chat.sent.length = 0;
+  localStorage.clear();
+  useCopilotUIStore.setState(useCopilotUIStore.getInitialState(), true);
   container = document.createElement("div");
   document.body.appendChild(container);
 });
@@ -191,6 +202,7 @@ afterEach(() => {
   act(() => root?.unmount());
   root = null;
   container.remove();
+  vi.unstubAllGlobals();
 });
 
 describe("the chat frame's message box", () => {
@@ -272,6 +284,98 @@ describe("the chat frame's message box", () => {
     act(() => chat.set({ draft: chat.state.draft }));
     expect(chat.sent).toEqual(["plan my week"]);
   });
+
+  it("sends a message whose Send was clicked before React exactly once", async () => {
+    typeIntoServerFrame("plan my week", 12);
+    runFrameScript();
+    sendButton()?.click();
+    expect(frameRoot()?.hasAttribute("data-send-pending")).toBe(true);
+
+    await hydrate();
+    expect(chat.sent).toEqual([]);
+    act(() => chat.set({ loaded: true }));
+    expect(chat.sent).toEqual(["plan my week"]);
+  });
+
+  it.each(["before", "after"])(
+    "drops a pending send when the box is emptied %s React, so new text waits for its own Send",
+    async (when) => {
+      typeIntoServerFrame("plan my week", 12);
+      runFrameScript();
+      if (when === "after") await hydrate();
+      act(() => sendButton()?.click());
+      expect(frameStatus()).toBe(FRAME_PENDING_TEXT);
+
+      act(() => editFrame("plan my month"));
+      expect(frameStatus()).toBe(FRAME_PENDING_TEXT);
+      act(() => editFrame(""));
+      expect(frameRoot()?.hasAttribute("data-send-pending")).toBe(false);
+      expect(frameStatus()).toBe(FRAME_LOADING_TEXT);
+      act(() => editFrame("something else"));
+
+      if (when === "before") await hydrate();
+      act(() => chat.set({ loaded: true }));
+      expect(chatBox()?.value).toBe("something else");
+      expect(chat.sent).toEqual([]);
+    },
+  );
+
+  it("sends new text after an emptied box once Send is pressed again", async () => {
+    typeIntoServerFrame("plan my week", 12);
+    runFrameScript();
+    sendButton()?.click();
+    editFrame("");
+    editFrame("something else");
+    sendButton()?.click();
+
+    await hydrate();
+    act(() => chat.set({ loaded: true }));
+    expect(chat.sent).toEqual(["something else"]);
+  });
+
+  it.each([
+    { permission: "default", stored: {}, shown: true },
+    { permission: "granted", stored: {}, shown: true },
+    { permission: "denied", stored: {}, shown: false },
+    { permission: undefined, stored: {}, shown: false },
+    { permission: "granted", stored: { [ENABLED_KEY]: "true" }, shown: false },
+    { permission: "default", stored: { [ENABLED_KEY]: "true" }, shown: true },
+    { permission: "default", stored: { [ENABLED_KEY]: "false" }, shown: false },
+    {
+      permission: "default",
+      stored: { [DISMISSED_KEY]: "true" },
+      shown: false,
+    },
+  ])(
+    "keeps room for the notification banner only when the chat will show it: $permission, $stored",
+    async ({ permission, stored, shown }) => {
+      vi.stubGlobal("Notification", permission && { permission });
+      for (const [key, value] of Object.entries(stored)) {
+        localStorage.setItem(key, value);
+      }
+      useCopilotUIStore.setState({
+        isNotificationBannerDismissed:
+          getPersistedNotificationBannerDismissed(),
+        isNotificationsEnabled: getPersistedNotificationsEnabled(),
+      });
+      container.innerHTML = renderToString(<CopilotPage />);
+      expect(keepsBannerRoom()).toBe(false);
+      runFrameScript();
+      expect(keepsBannerRoom()).toBe(shown);
+
+      await hydrate();
+      expect(keepsBannerRoom()).toBe(shown);
+      // A frame React draws itself runs no inline script.
+      act(() => chat.set({ sessionId: "chat-a" }));
+      expect(keepsBannerRoom()).toBe(shown);
+
+      act(() => chat.set({ loaded: true }));
+      const banner = screen.queryByRole("button", {
+        name: "Turn on notifications",
+      });
+      expect(banner !== null).toBe(shown);
+    },
+  );
 
   it("doesn't send a draft the frame never showed: the merged message waits for Send", async () => {
     chat.set({ draft: "Earlier draft" });
@@ -420,6 +524,32 @@ describe("the chat frame's message box", () => {
     }
   });
 
+  it("gives its box and text to the chat at the limit even if a composition never ends", async () => {
+    vi.useFakeTimers();
+    try {
+      typeIntoServerFrame("hello にほん", 9);
+      runFrameScript();
+      frameBox()?.dispatchEvent(
+        new Event("compositionstart", { bubbles: true }),
+      );
+      await hydrate();
+      act(() => chat.set({ loaded: true }));
+
+      act(() => {
+        vi.advanceTimersByTime(FRAME_WAITING_LIMIT_MS - 1_000);
+      });
+      expect(frameBox()?.value).toBe("hello にほん");
+
+      act(() => {
+        vi.advanceTimersByTime(2_000);
+      });
+      expect(frameBox()).toBeNull();
+      expect(chatBox()?.value).toBe("hello にほん");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("hands its box over at the fallback when the chat never loads", async () => {
     vi.useFakeTimers();
     try {
@@ -515,6 +645,25 @@ function frameBox() {
 
 function chatBox() {
   return container.querySelector<HTMLTextAreaElement>("#chat-input-empty");
+}
+
+function sendButton() {
+  return container.querySelector<HTMLButtonElement>("[data-frame-send]");
+}
+
+function frameStatus() {
+  return frameRoot()?.querySelector('[role="status"]')?.textContent;
+}
+
+function keepsBannerRoom() {
+  return frameRoot()?.hasAttribute("data-banner-room") ?? false;
+}
+
+function editFrame(text: string) {
+  const box = frameBox();
+  if (!box) throw new Error("the frame has no box");
+  box.value = text;
+  box.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
 // What a person does in the server's HTML before any script has loaded.

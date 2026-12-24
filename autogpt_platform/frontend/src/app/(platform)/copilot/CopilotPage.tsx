@@ -15,6 +15,7 @@ import { ContextPanelAutoOpen } from "./components/ContextPanel/ContextPanelAuto
 import { CopilotModals } from "./components/CopilotModals/CopilotModals";
 import { FileDropZone } from "./components/FileDropZone/FileDropZone";
 import { NotificationBanner } from "./components/NotificationBanner/NotificationBanner";
+import { BANNER_COLUMN_CLASS } from "./helpers/bannerColumn";
 import {
   FLOATING_CONTROLS_BAND_CLASS,
   FLOATING_CONTROLS_BAND_ID,
@@ -146,11 +147,9 @@ function MainArea({
           className="relative flex min-w-0 flex-1 flex-col overflow-hidden px-0"
           onFilesDropped={setDroppedFiles}
         >
-          {/* max-lg:pt-16 clears the floating inset-header controls (sidebar
-              toggle + workspace-files trigger) that overlay the top-left
-              corner. The chat's plan banner, in the chat host, takes that
-              place when this holds nothing (peer). */}
-          <div className="peer flex flex-col gap-3 px-4 pt-4 empty:hidden max-lg:pt-16">
+          {/* The chat's plan banner, in the chat host, takes this place when
+              this holds nothing (peer). */}
+          <div className={cn("peer empty:hidden", BANNER_COLUMN_CLASS)}>
             <LowCreditBanner />
             <NotificationBanner />
           </div>
