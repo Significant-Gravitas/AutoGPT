@@ -1268,17 +1268,16 @@ class OrchestratorBlock(Block):
         nodes_input_masks = execution_processor.nodes_input_masks
         if not isinstance(nodes_input_masks, Mapping):
             nodes_input_masks = None
-        if nodes_input_masks and (
-            node_input_mask := nodes_input_masks.get(sink_node_id)
-        ):
-            node_exec_entry.inputs.update(node_input_mask)
 
         # Use the execution manager to execute the tool node
         try:
             # Before the charge, which prices the input the block runs on.
-            node_exec_entry.inputs = tool_info.merge_dynamic_pins(
-                node_exec_entry.inputs
-            )
+            merged_input = tool_info.merge_dynamic_pins(node_exec_entry.inputs)
+            node_exec_entry.input_to_store = merged_input
+            node_exec_entry.inputs = {
+                **merged_input,
+                **((nodes_input_masks or {}).get(sink_node_id) or {}),
+            }
 
             # Charge the pre-flight cost BEFORE running the tool, as the main
             # execution queue does. Tools spawned by the orchestrator bypass
