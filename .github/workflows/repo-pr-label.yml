@@ -20,18 +20,22 @@ on:
 
 permissions: {}
 
-# A push checks the PRs into the branch it pushed to, and a timed run checks
-# every open PR. A newer run of the same kind on the same commit replaces one
-# still waiting for GitHub to work out whether PRs can merge.
+# A push checks the PRs into the branch it pushed to. A timed run checks every
+# open PR, page by page, and can wait minutes for GitHub to work out whether
+# PRs can merge, so timed runs queue behind each other: cancelling one would
+# start the next from the first page again and leave the later PRs unchecked.
 concurrency:
-  group: ${{ format('pr-label-{0}-{1}', github.event_name, github.sha) }}
-  cancel-in-progress: true
+  group: ${{ github.event_name == 'push' && format('pr-label-{0}', github.sha) || 'pr-label-schedule' }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   conflicts:
     # Timed runs only here, not in forks.
     if: github.event_name == 'push' || github.repository == 'Significant-Gravitas/AutoGPT'
     runs-on: ubuntu-latest
+    # The action waits at most 10 minutes in all for mergeability, so a run
+    # still going after 30 is stuck and shouldn't hold up the queue.
+    timeout-minutes: 30
     permissions:
       contents: read
       pull-requests: write
