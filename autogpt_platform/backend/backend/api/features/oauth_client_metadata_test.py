@@ -390,10 +390,12 @@ def test_claude_chatgpt_antigravity_and_muse_are_verified_out_of_the_box(
     assert is_verified_client_id(client_id) == verified
 
 
+@pytest.mark.usefixtures("default_verification")
 def test_only_claude_and_chatgpt_are_verified_host_wide_out_of_the_box():
-    default = Config.model_fields["oauth_verified_client_hosts"].default
-
-    assert default == ["claude.ai", "chatgpt.com"]
+    assert is_verified_client_host("claude.ai")
+    assert is_verified_client_host("chatgpt.com")
+    assert not is_verified_client_host("muse.ai")
+    assert not is_verified_client_host("antigravity.google")
 
 
 @pytest.mark.parametrize(

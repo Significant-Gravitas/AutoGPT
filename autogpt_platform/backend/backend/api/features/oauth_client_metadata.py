@@ -158,7 +158,8 @@ def is_verified_client_host(host: str) -> bool:
 
 def is_verified_client_id(client_id: str) -> bool:
     """Whether a metadata document's URL is a verified client's: listed
-    exactly, or on a host that is."""
+    exactly, or on a host that is. Plain equality is enough because startup
+    refuses any entry not written as a client sends it."""
     return client_id in settings.config.oauth_verified_client_ids or (
         is_verified_client_host(_host_of(client_id) or "")
     )
