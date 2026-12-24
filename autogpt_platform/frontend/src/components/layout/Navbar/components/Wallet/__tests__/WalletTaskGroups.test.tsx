@@ -95,7 +95,7 @@ it("does not ask a verified user to verify for a held reward", () => {
   render(<TaskGroups groups={groups} />);
 
   expect(screen.getByText("$1.00 on hold")).toBeDefined();
-  expect(screen.getByText(/the next time you sign in/)).toBeDefined();
+  expect(screen.getByText(/adding the credits on hold/)).toBeDefined();
   expect(screen.queryByText(/Verify your email/)).toBeNull();
   expect(
     screen.queryByRole("button", { name: /Resend verification email/ }),

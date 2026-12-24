@@ -704,3 +704,37 @@ test("offers a new verification link when the trial needs a proven address", asy
   expect(screen.getAllByText(VERIFY_REFUSAL.detail)).toHaveLength(1);
   expect(checkoutLocation.assign).not.toHaveBeenCalled();
 });
+
+test("a fallback trial retry that can't save says so, not that the address needs proving", async () => {
+  mockStatus(eligible({ ...trialOffer, tier: "BASIC" }));
+  server.use(
+    http.post("*/api/credits/trial", () =>
+      HttpResponse.json(VERIFY_REFUSAL, { status: 428 }),
+    ),
+  );
+  useOnboardingWizardStore.setState({
+    flushProgress: vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValue(new Error("offline")),
+  });
+  render(<PlanTrialStep hasPaywall />);
+  const card = within(
+    await screen.findByRole("region", { name: "AutoGPT trial" }),
+  );
+  const start = await card.findByRole("button", { name: "Start 7-day trial" });
+
+  fireEvent.click(start);
+  await card.findByRole("button", { name: "Resend verification email" });
+  await waitFor(() => expect(start.hasAttribute("disabled")).toBe(false));
+  fireEvent.click(start);
+
+  expect(
+    await card.findByText(
+      "We couldn't save your progress. Please try again before continuing to checkout.",
+    ),
+  ).toBeDefined();
+  expect(
+    card.queryByRole("button", { name: "Resend verification email" }),
+  ).toBeNull();
+});

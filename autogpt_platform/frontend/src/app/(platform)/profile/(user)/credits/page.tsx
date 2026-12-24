@@ -181,6 +181,7 @@ function CreditsPageView({ creditState, identityKey, topupStatus }: ViewProps) {
           setNeedsVerifiedEmail(true);
           return;
         }
+        setNeedsVerifiedEmail(false);
         toastOnFail("refund transaction")(error);
       });
 

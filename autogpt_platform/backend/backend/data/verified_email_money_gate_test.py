@@ -8,6 +8,8 @@ an in-process double for it would absorb every mutation to the gate.
 
 import asyncio
 import contextlib
+from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, call, patch
 from uuid import uuid4
 
@@ -24,7 +26,7 @@ from prisma.models import (
     UserOnboarding,
 )
 
-from backend.api.features.user import routes as user_routes
+from backend.api.features.onboarding.routes import router as onboarding_router
 from backend.api.features.user.routes import router as user_router
 from backend.data import onboarding as onboarding_module
 from backend.data import subscription_trial_checkout as checkout_module
@@ -476,7 +478,7 @@ async def test_the_wallet_is_told_a_reward_is_held_and_then_paid(
     [
         pytest.param("user_proved_email", id="the proof read"),
         pytest.param("get_user_credit_model", id="the payout"),
-        pytest.param("_record_paid", id="the record of the payout"),
+        pytest.param("_settle_hold", id="the record of the payout"),
     ],
 )
 async def test_a_reward_that_fails_is_held_and_the_completion_stands(
@@ -552,10 +554,12 @@ async def test_a_sweep_cut_after_paying_is_finished_by_the_next_sign_in(
     server: SpinTestServer,
 ):
     """A shutdown can cancel the detached sweep between the payout and the
-    write that clears the hold; the next sign-in must clear it, not pay again."""
+    write that clears the hold; the next sign-in must clear it, not pay again,
+    and tell the wallet, which nobody has yet."""
     user_id = await _account(identity_verified=False)
     credit_model, no_notifications = _granting_credit_model()
     paid = asyncio.Event()
+    notify = AsyncMock()
     real_reward = UserCredit.onboarding_reward
 
     async def pay_then_stall(self, *args, **kwargs):
@@ -564,7 +568,11 @@ async def test_a_sweep_cut_after_paying_is_finished_by_the_next_sign_in(
         await asyncio.Event().wait()
 
     try:
-        with credit_model, no_notifications:
+        with (
+            credit_model,
+            no_notifications,
+            patch.object(onboarding_module, "_send_onboarding_notification", notify),
+        ):
             await complete_onboarding_step(user_id, REWARDED_STEP)
             await AuthUser.prisma().update(
                 where={"id": user_id}, data={"emailVerified": True}
@@ -588,6 +596,9 @@ async def test_a_sweep_cut_after_paying_is_finished_by_the_next_sign_in(
 
         granted = await CreditTransaction.prisma().find_many(where={"userId": user_id})
         assert [t.amount for t in granted] == [REWARD_AMOUNT]
+        assert notify.await_args_list[1:] == [
+            call(user_id, REWARDED_STEP, event="reward_granted")
+        ]
         finished = await get_user_onboarding(user_id)
         assert finished.heldRewards == []
         assert finished.rewardedFor == [str(REWARDED_STEP)]
@@ -595,15 +606,30 @@ async def test_a_sweep_cut_after_paying_is_finished_by_the_next_sign_in(
         await _cleanup(user_id)
 
 
+_SIGN_IN = ("POST", "/auth/user")
+_WALLET_OPEN = ("GET", "/onboarding")
+
+
 @pytest.mark.asyncio(loop_scope="session")
-async def test_two_sign_ins_at_once_pay_a_held_reward_once(server: SpinTestServer):
-    """Each sign-in starts its own sweep and nothing serialises them, so both
+@pytest.mark.parametrize(
+    "requests",
+    [
+        pytest.param([_SIGN_IN, _SIGN_IN], id="two sign-ins"),
+        pytest.param([_WALLET_OPEN, _WALLET_OPEN], id="two wallet opens"),
+        pytest.param([_SIGN_IN, _WALLET_OPEN], id="a sign-in and a wallet open"),
+    ],
+)
+async def test_two_sweeps_at_once_pay_a_held_reward_once(
+    server: SpinTestServer, requests: list[tuple[str, str]]
+):
+    """Each request starts its own sweep and nothing serialises them, so both
     can read the hold as unpaid; the barrier keeps each at the payout until the
-    other has arrived too."""
+    other has arrived too. One payment, so the wallet celebrates once."""
     user_id = await _account(identity_verified=False)
     credit_model, no_notifications = _granting_credit_model()
     both_paying = asyncio.Barrier(2)
     arrived: list[str] = []
+    notify = AsyncMock()
     real_reward = UserCredit.onboarding_reward
 
     async def pay_together(self, *args, **kwargs):
@@ -613,7 +639,11 @@ async def test_two_sign_ins_at_once_pay_a_held_reward_once(server: SpinTestServe
         return await real_reward(self, *args, **kwargs)
 
     try:
-        with credit_model, no_notifications:
+        with (
+            credit_model,
+            no_notifications,
+            patch.object(onboarding_module, "_send_onboarding_notification", notify),
+        ):
             await complete_onboarding_step(user_id, REWARDED_STEP)
             await AuthUser.prisma().update(
                 where={"id": user_id}, data={"emailVerified": True}
@@ -623,18 +653,19 @@ async def test_two_sign_ins_at_once_pay_a_held_reward_once(server: SpinTestServe
                     try:
                         # A task group: a failed sign-in cancels and awaits the other.
                         async with asyncio.TaskGroup() as both:
-                            first = both.create_task(client.post("/auth/user"))
-                            second = both.create_task(client.post("/auth/user"))
-                        statuses = [
-                            first.result().status_code,
-                            second.result().status_code,
-                        ]
-                        assert statuses == [200, 200]
+                            sent = [
+                                both.create_task(client.request(method, path))
+                                for method, path in requests
+                            ]
+                        assert [s.result().status_code for s in sent] == [200, 200]
                         await asyncio.wait_for(asyncio.gather(*sweeps), timeout=60)
                     finally:
                         await _stop_sweeps(sweeps)
 
         assert len(arrived) == 2, "the two sweeps never reached the payout together"
+        assert notify.await_args_list[1:] == [
+            call(user_id, REWARDED_STEP, event="reward_granted")
+        ]
         granted = await CreditTransaction.prisma().find_many(where={"userId": user_id})
         assert [t.amount for t in granted] == [REWARD_AMOUNT]
         paid = await get_user_onboarding(user_id)
@@ -644,11 +675,140 @@ async def test_two_sign_ins_at_once_pay_a_held_reward_once(server: SpinTestServe
         await _cleanup(user_id)
 
 
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("identity_verified", [True, False])
+async def test_a_trial_with_no_onboarding_credit_leaves_nothing_owed(
+    server: SpinTestServer, identity_verified: bool
+):
+    """An offer may set its onboarding credit to zero: completing the wizard on
+    it pays nothing and holds nothing."""
+    user_id = await _account(identity_verified=identity_verified)
+    credit_model, no_notifications = _granting_credit_model()
+    try:
+        with credit_model, no_notifications, _consumed_trial(onboarding_credit=0):
+            await complete_onboarding_step(user_id, OnboardingStep.ONBOARDING_COMPLETE)
+
+        granted = await CreditTransaction.prisma().find_many(where={"userId": user_id})
+        assert granted == []
+        onboarding = await get_user_onboarding(user_id)
+        assert onboarding.heldRewards == []
+        assert onboarding.rewardedFor == []
+    finally:
+        await _cleanup(user_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_hold_worth_nothing_is_cleared_without_a_grant(server: SpinTestServer):
+    """Held before the trial, swept after it: with zero credit due there is no
+    ledger row and nothing to celebrate, but the wallet must not say "On hold"."""
+    user_id = await _account(identity_verified=False)
+    credit_model, no_notifications = _granting_credit_model()
+    notify = AsyncMock()
+    try:
+        with (
+            credit_model,
+            no_notifications,
+            patch.object(onboarding_module, "_send_onboarding_notification", notify),
+        ):
+            await complete_onboarding_step(user_id, OnboardingStep.ONBOARDING_COMPLETE)
+            held = await get_user_onboarding(user_id)
+            assert held.heldRewards == [str(OnboardingStep.ONBOARDING_COMPLETE)]
+
+            await AuthUser.prisma().update(
+                where={"id": user_id}, data={"emailVerified": True}
+            )
+            forget_user_email_verification(user_id)
+            with _consumed_trial(onboarding_credit=0):
+                await onboarding_module.grant_held_onboarding_rewards(user_id)
+
+        assert notify.await_count == 1, "only the completion is announced"
+        granted = await CreditTransaction.prisma().find_many(where={"userId": user_id})
+        assert granted == []
+        swept = await get_user_onboarding(user_id)
+        assert swept.heldRewards == []
+        assert swept.rewardedFor == []
+    finally:
+        await _cleanup(user_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_opening_the_wallet_pays_a_reward_held_before_the_address_was_proven(
+    server: SpinTestServer,
+):
+    """A link opened on another device never signs this one in, and the refusal
+    just read is cached: the wallet's own read has to look again."""
+    user_id = await _account(identity_verified=False)
+    credit_model, no_notifications = _granting_credit_model()
+    try:
+        with credit_model, no_notifications:
+            async with _signing_in(user_id) as (client, sweeps):
+                assert (await client.get("/onboarding")).status_code == 200
+                assert sweeps == [], "nothing is held, so nothing is swept"
+
+                await complete_onboarding_step(user_id, REWARDED_STEP)
+                await AuthUser.prisma().update(
+                    where={"id": user_id}, data={"emailVerified": True}
+                )
+                read = await client.get("/onboarding")
+                assert read.json()["heldRewards"] == [str(REWARDED_STEP)]
+                await asyncio.wait_for(sweeps[0], timeout=30)
+
+        granted = await CreditTransaction.prisma().find_many(where={"userId": user_id})
+        assert [t.amount for t in granted] == [REWARD_AMOUNT]
+        assert (await get_user_onboarding(user_id)).heldRewards == []
+    finally:
+        await _cleanup(user_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_wallets_read_neither_waits_for_the_sweep_nor_fails_with_it(
+    server: SpinTestServer, caplog: pytest.LogCaptureFixture
+):
+    user_id = await _account(identity_verified=False)
+    credit_model, no_notifications = _granting_credit_model()
+    release = asyncio.Event()
+
+    async def stall_then_fail(self, *args, **kwargs):
+        await release.wait()
+        raise RuntimeError("credit service down")
+
+    try:
+        with credit_model, no_notifications:
+            await complete_onboarding_step(user_id, REWARDED_STEP)
+            await AuthUser.prisma().update(
+                where={"id": user_id}, data={"emailVerified": True}
+            )
+            async with _signing_in(user_id) as (client, sweeps):
+                with patch.object(UserCredit, "onboarding_reward", stall_then_fail):
+                    read = await asyncio.wait_for(client.get("/onboarding"), timeout=30)
+                    assert read.status_code == 200
+                    assert not sweeps[0].done()
+                    release.set()
+                    await asyncio.wait_for(sweeps[0], timeout=30)
+        failures = [r for r in caplog.records if "held rewards" in r.getMessage()]
+        assert [r.levelname for r in failures] == ["ERROR"]
+        owed = await get_user_onboarding(user_id)
+        assert owed.heldRewards == [str(REWARDED_STEP)]
+    finally:
+        await _cleanup(user_id)
+
+
+def _consumed_trial(*, onboarding_credit: int):
+    trial = SimpleNamespace(
+        consumed_at=datetime.now(timezone.utc),
+        offer=SimpleNamespace(onboarding_credit_amount=onboarding_credit),
+    )
+    return patch.object(
+        onboarding_module, "get_subscription_trial", AsyncMock(return_value=trial)
+    )
+
+
 @contextlib.asynccontextmanager
 async def _signing_in(user_id: str):
-    """A client signing in as this user, and the sweeps its sign-ins start."""
+    """A client of this user's, and the sweeps its requests start."""
     app = fastapi.FastAPI()
     app.include_router(user_router)
+    app.include_router(onboarding_router)
     app.dependency_overrides[get_jwt_payload] = lambda: {
         "sub": user_id,
         "email": f"{user_id}@example.com",
@@ -661,7 +821,7 @@ async def _signing_in(user_id: str):
         return sweeps[-1]
 
     with (
-        patch.object(user_routes, "spawn_background_task", side_effect=spawn),
+        patch.object(onboarding_module, "spawn_background_task", side_effect=spawn),
         # A new account's sign-in also starts this, outside spawn_background_task,
         # so it could still be reading when the account is deleted.
         patch("backend.data.tally.populate_understanding_from_tally", AsyncMock()),

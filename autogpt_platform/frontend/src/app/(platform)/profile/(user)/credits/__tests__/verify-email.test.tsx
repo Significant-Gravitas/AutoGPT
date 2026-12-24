@@ -1,7 +1,7 @@
 import CreditsPage from "@/app/(platform)/profile/(user)/credits/page";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import type { User } from "@/lib/auth/types";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
@@ -92,4 +92,28 @@ test("a refund refused for any other reason leaves the notice off", async () => 
   expect(
     screen.queryByRole("button", { name: "Resend verification email" }),
   ).toBeNull();
+});
+
+test("a retry that fails for another reason takes the notice away", async () => {
+  // Refused, verified in between, then refused by the payment provider.
+  refundTopUp
+    .mockRejectedValueOnce(
+      Object.assign(new Error("Verify your email address to continue."), {
+        status: 428,
+        response: { detail: "Verify your email address to continue." },
+      }),
+    )
+    .mockRejectedValueOnce(new Error("Stripe said no"));
+  render(<CreditsPage />);
+  const confirm = screen.getByRole("button", { name: "confirm refund" });
+
+  await userEvent.click(confirm);
+  await screen.findByRole("button", { name: "Resend verification email" });
+  await userEvent.click(confirm);
+
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "Resend verification email" }),
+    ).toBeNull(),
+  );
 });

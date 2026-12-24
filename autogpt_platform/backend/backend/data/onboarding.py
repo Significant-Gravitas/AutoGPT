@@ -32,7 +32,12 @@ from backend.data.onboarding_wizard import (
     OnboardingWizardProgress,
 )
 from backend.data.subscription_trial import get_subscription_trial
-from backend.data.user import get_user_by_id, user_proved_email
+from backend.data.user import (
+    forget_user_email_verification,
+    get_user_by_id,
+    user_proved_email,
+)
+from backend.util.background import spawn_background_task
 from backend.util.json import SafeJson
 from backend.util.product_analytics import (
     set_onboarding_reply_step,
@@ -425,14 +430,31 @@ _STEP_REWARDS: dict[OnboardingStep, int] = {
 _RECORD_PAID_ATTEMPTS = 5
 
 
+def start_held_rewards_sweep(user_id: str) -> None:
+    """Pay what is held after the request: a sweep that keeps failing must not
+    fail or slow the sign-in or page read that started it."""
+    spawn_background_task(_sweep_held_rewards(user_id), name="grant-held-rewards")
+
+
+async def _sweep_held_rewards(user_id: str) -> None:
+    try:
+        # The address may have been proven since a refusal was cached.
+        forget_user_email_verification(user_id)
+        await grant_held_onboarding_rewards(user_id)
+    except Exception:
+        # Not spawn_background_task's warning: Sentry raises an event only at
+        # ERROR, and a grant that never arrives has no other alarm.
+        logger.exception(f"Failed to grant {user_id}'s held rewards")
+
+
 async def grant_held_onboarding_rewards(user_id: str) -> None:
     """Grant the rewards this gate held while the address was unproven.
 
     Pays `heldRewards` and nothing else. A step missing from `rewardedFor` is
     NOT evidence of a hold: a step completed before it carried a reward is in
     that state too, and paying those would hand out credit nobody earned under
-    this rule. Called where an account is set up, which every sign-in and the
-    verification link's own return go through.
+    this rule. Runs at every sign-in, the verification link's return included,
+    and when a page reads an onboarding with something held.
     """
     onboarding = await UserOnboarding.prisma().find_unique(where={"userId": user_id})
     if onboarding is None:
@@ -506,22 +528,33 @@ async def _reward_user(
     if step in onboarding.rewardedFor:
         return None
 
+    # A trial's offer can set its onboarding credit to zero.
+    if reward == 0:
+        await _settle_hold(user_id, onboarding, step, paid=False)
+        return None
+
     if not await user_proved_email(user_id):
         await _hold_reward(user_id, onboarding, step)
         return "held"
 
     user_credit_model = await get_user_credit_model(user_id)
     await user_credit_model.onboarding_reward(user_id, reward, step)
-    await _record_paid(user_id, onboarding, step)
-    return "paid"
+    # Whoever records the payment announces it, once, whichever of two
+    # overlapping sweeps or a cut one before them wrote the ledger row.
+    recorded = await _settle_hold(user_id, onboarding, step, paid=True)
+    return "paid" if recorded else None
 
 
-async def _record_paid(
-    user_id: str, onboarding: UserOnboarding, step: OnboardingStep
-) -> None:
-    """Move the paid step from `heldRewards` to `rewardedFor`, writing only over
-    the lists it read, so a hold pushed while the payout ran is kept."""
+async def _settle_hold(
+    user_id: str, onboarding: UserOnboarding, step: OnboardingStep, *, paid: bool
+) -> bool:
+    """Take the step off `heldRewards`, and onto `rewardedFor` if it was paid,
+    writing only over the lists it read, so a hold pushed meanwhile is kept.
+    False if another call had settled it already."""
     for _ in range(_RECORD_PAID_ATTEMPTS):
+        held = str(step) in onboarding.heldRewards
+        if not held and (not paid or str(step) in onboarding.rewardedFor):
+            return False
         written = await UserOnboarding.prisma().update_many(
             where={
                 "userId": user_id,
@@ -531,17 +564,19 @@ async def _record_paid(
             data={
                 # str(step): persist a plain str (consistent with
                 # update_user_onboarding); robust whether step is a StrEnum or a str.
-                "rewardedFor": list(set(onboarding.rewardedFor + [str(step)])),
+                "rewardedFor": list(
+                    set(onboarding.rewardedFor + ([str(step)] if paid else []))
+                ),
                 "heldRewards": [s for s in onboarding.heldRewards if s != str(step)],
             },
         )
         if written:
-            return
+            return True
         onboarding = await UserOnboarding.prisma().find_unique_or_raise(
             where={"userId": user_id}
         )
     raise RuntimeError(
-        f"Onboarding reward {step} paid to user {user_id} but not recorded: "
+        f"Onboarding reward {step} of user {user_id} settled but not recorded: "
         "the row kept changing"
     )
 

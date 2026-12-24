@@ -512,10 +512,10 @@ async def _create_seed_user():
             "name": "Seed Owner",
         }
     )
+    _seeded_user_ids.append(user.id)
     # An onboarding reward is held for an unproven address; a real account's
     # is proven by its auth identity, which this row stands in for.
     await seed_verified_identity(user.id, user.email)
-    _seeded_user_ids.append(user.id)
     return user
 
 

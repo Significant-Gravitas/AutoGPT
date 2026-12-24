@@ -96,8 +96,9 @@ def held_sign_in_connection(mocker: pytest_mock.MockFixture) -> AsyncMock:
 @pytest.fixture(autouse=True)
 def held_grant_sweep(mocker: pytest_mock.MockFixture) -> AsyncMock:
     """Pays the onboarding rewards held while the address was unproven."""
+    mocker.patch("backend.data.onboarding.forget_user_email_verification")
     return mocker.patch(
-        "backend.api.features.user.routes.grant_held_onboarding_rewards",
+        "backend.data.onboarding.grant_held_onboarding_rewards",
         new_callable=AsyncMock,
     )
 

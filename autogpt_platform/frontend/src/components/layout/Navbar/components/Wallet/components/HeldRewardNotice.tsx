@@ -8,7 +8,9 @@ export function HeldRewardNotice() {
   if (!isVerified) return <VerifyEmailNotice />;
   return (
     <Text variant="body-sm" tone="secondary" className="mt-3">
-      {"We'll add the credits on hold the next time you sign in."}
+      {
+        "We're adding the credits on hold. If they don't show up, check back later."
+      }
     </Text>
   );
 }

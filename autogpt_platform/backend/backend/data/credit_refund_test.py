@@ -54,14 +54,16 @@ def _disputes_as_stripe_has_them(monkeypatch: pytest.MonkeyPatch) -> None:
 async def setup_test_user_with_topup(charged_cents: int | None = None):
     """Create a test user with initial balance and a top-up transaction, whose
     PaymentIntent charged `charged_cents` for its 1000 credits when given."""
-    # Clean up any existing data
-    await CreditRefundRequest.prisma().delete_many(
-        where={"userId": REFUND_TEST_USER_ID}
-    )
-    await CreditTransaction.prisma().delete_many(where={"userId": REFUND_TEST_USER_ID})
-    await UserBalance.prisma().delete_many(where={"userId": REFUND_TEST_USER_ID})
-    await User.prisma().delete_many(where={"id": REFUND_TEST_USER_ID})
+    await cleanup_test_user()
+    try:
+        return await _create_user_with_topup(charged_cents)
+    except BaseException:
+        # The callers' cleanup starts once this has returned.
+        await cleanup_test_user()
+        raise
 
+
+async def _create_user_with_topup(charged_cents: int | None):
     # Create user
     await User.prisma().create(
         data={

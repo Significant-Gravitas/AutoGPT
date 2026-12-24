@@ -46,6 +46,7 @@ export function usePaywallStep() {
   const isStarting = trial.isStarting || saving;
   const isBlocked = trial.isBlocked || subscription.isUpdatingTier;
   const error = saveError ?? trial.error;
+  const needsVerifiedEmail = !saveError && trial.needsVerifiedEmail;
 
   return {
     isLoading: trial.isLoading,
@@ -54,7 +55,7 @@ export function usePaywallStep() {
     isStarting,
     isBlocked,
     error,
-    needsVerifiedEmail: !saveError && trial.needsVerifiedEmail,
+    needsVerifiedEmail,
     price: formatWholeMoney(
       pricing?.chargedToday ?? 0,
       subscription.country.currencyCode,
@@ -64,6 +65,13 @@ export function usePaywallStep() {
     // Each checkout locks the other: a second one expires the first's session.
     isCheckoutBlocked: subscription.isUpdatingTier || isStarting,
     continueToCheckout: () => subscription.handlePlanSelect(PLAN_KEYS.PRO),
-    trialController: { ...trial, startTrial, isStarting, isBlocked, error },
+    trialController: {
+      ...trial,
+      startTrial,
+      isStarting,
+      isBlocked,
+      error,
+      needsVerifiedEmail,
+    },
   };
 }
