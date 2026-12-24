@@ -1,17 +1,23 @@
 import json
 from contextlib import nullcontext
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
 
+from backend.copilot.graphiti.context_marker import append_injected_memory_block
+from backend.copilot.graphiti.forget_marker import forgetting
+from backend.copilot.graphiti.recall_fake_redis import FakeRedis, with_forget_record
 from backend.copilot.sdk import service
 from backend.copilot.transcript import cli_session_path
 
 from .retry_scenarios_test import TestFollowUpWarmContextCallSite as _Turn
 
 _SVC = "backend.copilot.sdk.service"
+_NOTE_REDIS = "backend.copilot.graphiti.forget_marker.get_redis_async"
+_BACKOFF = 7
 _OLD = "<temporal_context>forgotten before retry</temporal_context>"
 _FRESH = "<temporal_context>current memory</temporal_context>"
 
@@ -29,6 +35,116 @@ async def test_retry_scrubs_the_file_before_the_next_cli_resumes(
     path.write_bytes(prior)
     restored: list[bytes] = []
     queries: list[str] = []
+
+    launch = _launch_failing_once(path, restored, queries, failure)
+
+    with (
+        pytest.raises(RuntimeError, match="Cannot save the session for retry")
+        if scrub_write_fails
+        else nullcontext()
+    ):
+        await _Turn()._run(
+            _Turn()._session("restart the executor"),
+            AsyncMock(side_effect=[_OLD, _FRESH]),
+            launch,
+            extra=[
+                _restored(prior),
+                (f"{_SVC}.strip_for_upload", dict(new=lambda text: text)),
+                (f"{_SVC}._compute_transient_backoff", dict(return_value=0)),
+                (f"{_SVC}.persist_and_record_usage", dict(new=AsyncMock())),
+                *(
+                    [(f"{_SVC}._write_cli_session_to_disk", dict(return_value=False))]
+                    if scrub_write_fails
+                    else []
+                ),
+            ],
+        )
+
+    if scrub_write_fails:
+        assert len(restored) == len(queries) == 1
+        return
+    assert len(restored) == len(queries) == 2
+    assert "forgotten before retry" in queries[0]
+    assert "current memory" in queries[1]
+    assert "forgotten before retry" not in queries[1]
+    assert b"forgotten before retry" not in restored[1]
+    assert b"restart the executor" in restored[1]
+    assert restored[1].startswith(prior)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("forgets", [False, True], ids=["no-forget", "forget"])
+async def test_a_forget_during_the_backoff_keeps_earlier_blocks_out_of_the_relaunch(
+    tmp_path, monkeypatch, forgets
+) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    path = Path(cli_session_path("/tmp/test-sdk-cwd", "test-session-id"))
+    path.parent.mkdir(parents=True)
+    now = datetime.now(UTC)
+    earlier = append_injected_memory_block("an earlier question", _OLD)
+    prior = _entry("user", earlier, now - timedelta(seconds=60))
+    prior += _entry("assistant", "prior answer", now - timedelta(seconds=30))
+    path.write_bytes(prior)
+    record = with_forget_record(FakeRedis(), "test-user", began=now - timedelta(days=9))
+    restored: list[bytes] = []
+    queries: list[str] = []
+
+    async def wait(seconds: float) -> None:
+        if seconds == _BACKOFF and forgets:
+            async with forgetting("test-user"):
+                pass
+
+    await _Turn()._run(
+        _Turn()._session("restart the executor"),
+        AsyncMock(return_value=_FRESH),
+        _launch_failing_once(path, restored, queries, "exception"),
+        extra=[
+            _restored(prior),
+            (f"{_SVC}.sleep", dict(new=wait)),
+            (f"{_SVC}._compute_transient_backoff", dict(return_value=_BACKOFF)),
+            (f"{_SVC}.persist_and_record_usage", dict(new=AsyncMock())),
+            (_NOTE_REDIS, dict(new=AsyncMock(return_value=record))),
+        ],
+    )
+
+    first, relaunch = restored
+    assert first == prior
+    assert b"an earlier question" in relaunch
+    assert (b"forgotten before retry" in relaunch) is not forgets
+
+
+def test_retry_leaves_an_unmarked_file_byte_for_byte(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    path = Path(cli_session_path("/tmp/test-sdk-cwd", "active-resume"))
+    path.parent.mkdir(parents=True)
+    content = b'{"type":"user", "message":{"role":"user","content":"unchanged"}}\r\n'
+    path.write_bytes(content)
+
+    with patch.object(service, "_write_cli_session_to_disk") as write:
+        service._scrub_resumed_memory_for_retry(
+            "/tmp/test-sdk-cwd", "active-resume", "[test]"
+        )
+
+    write.assert_not_called()
+    assert path.read_bytes() == content
+
+
+def test_retry_stops_when_the_resume_file_cannot_be_read(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    with (
+        patch.object(Path, "read_bytes", side_effect=PermissionError),
+        pytest.raises(RuntimeError, match="Cannot read the session for retry"),
+    ):
+        service._scrub_resumed_memory_for_retry(
+            "/tmp/test-sdk-cwd", "active-resume", "[test]"
+        )
+
+
+def _launch_failing_once(
+    path: Path, restored: list[bytes], queries: list[str], failure: str
+):
+    """A CLI that records what it resumes and what it is sent, and whose first
+    call fails with a transient error."""
 
     def launch(*args, **kwargs):
         assert kwargs["options"].resume == "test-session-id"
@@ -68,76 +184,31 @@ async def test_retry_scrubs_the_file_before_the_next_cli_resumes(
         manager.__aexit__.return_value = None
         return manager
 
-    with (
-        pytest.raises(RuntimeError, match="Cannot save the session for retry")
-        if scrub_write_fails
-        else nullcontext()
-    ):
-        await _Turn()._run(
-            _Turn()._session("restart the executor"),
-            AsyncMock(side_effect=[_OLD, _FRESH]),
-            launch,
-            extra=[
-                (
-                    f"{_SVC}._restore_cli_session_for_turn",
-                    dict(
-                        new=AsyncMock(
-                            return_value=service._RestoreResult(
-                                transcript_content=prior.decode(),
-                                transcript_covers_prefix=True,
-                                use_resume=True,
-                                resume_file="test-session-id",
-                                transcript_msg_count=2,
-                                context_messages=[],
-                            )
-                        )
-                    ),
-                ),
-                (f"{_SVC}.strip_for_upload", dict(new=lambda text: text)),
-                (f"{_SVC}._compute_transient_backoff", dict(return_value=0)),
-                (f"{_SVC}.persist_and_record_usage", dict(new=AsyncMock())),
-                *(
-                    [(f"{_SVC}._write_cli_session_to_disk", dict(return_value=False))]
-                    if scrub_write_fails
-                    else []
-                ),
-            ],
-        )
-
-    if scrub_write_fails:
-        assert len(restored) == len(queries) == 1
-        return
-    assert len(restored) == len(queries) == 2
-    assert "forgotten before retry" in queries[0]
-    assert "current memory" in queries[1]
-    assert "forgotten before retry" not in queries[1]
-    assert b"forgotten before retry" not in restored[1]
-    assert b"restart the executor" in restored[1]
-    assert restored[1].startswith(prior)
+    return launch
 
 
-def test_retry_leaves_an_unmarked_file_byte_for_byte(tmp_path, monkeypatch) -> None:
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
-    path = Path(cli_session_path("/tmp/test-sdk-cwd", "active-resume"))
-    path.parent.mkdir(parents=True)
-    content = b'{"type":"user", "message":{"role":"user","content":"unchanged"}}\r\n'
-    path.write_bytes(content)
+def _restored(prior: bytes) -> tuple[str, dict]:
+    return (
+        f"{_SVC}._restore_cli_session_for_turn",
+        dict(
+            new=AsyncMock(
+                return_value=service._RestoreResult(
+                    transcript_content=prior.decode(),
+                    transcript_covers_prefix=True,
+                    use_resume=True,
+                    resume_file="test-session-id",
+                    transcript_msg_count=2,
+                    context_messages=[],
+                )
+            )
+        ),
+    )
 
-    with patch.object(service, "_write_cli_session_to_disk") as write:
-        service._scrub_resumed_memory_for_retry(
-            "/tmp/test-sdk-cwd", "active-resume", "[test]"
-        )
 
-    write.assert_not_called()
-    assert path.read_bytes() == content
-
-
-def test_retry_stops_when_the_resume_file_cannot_be_read(tmp_path, monkeypatch) -> None:
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
-    with (
-        patch.object(Path, "read_bytes", side_effect=PermissionError),
-        pytest.raises(RuntimeError, match="Cannot read the session for retry"),
-    ):
-        service._scrub_resumed_memory_for_retry(
-            "/tmp/test-sdk-cwd", "active-resume", "[test]"
-        )
+def _entry(role: str, text: str, sent: datetime) -> bytes:
+    entry = {
+        "type": role,
+        "timestamp": sent.isoformat(),
+        "message": {"role": role, "content": text},
+    }
+    return json.dumps(entry).encode() + b"\n"

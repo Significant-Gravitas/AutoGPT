@@ -68,7 +68,11 @@ from backend.copilot.legacy_first_turn_memory import without_stored_first_turn_m
 from backend.copilot.graphiti.context import fetch_warm_context
 from backend.copilot.graphiti.context_marker import append_injected_memory_block
 from backend.copilot.host_fs import cli_tmpdir, save_new_file
-from backend.copilot.session_hints import without_send_hints_in_line
+from backend.copilot.session_hints import (
+    SessionHintsError,
+    without_send_hints_in_line,
+    without_stale_send_hints,
+)
 from backend.copilot.markers import append_error_marker, is_error_marker
 from backend.copilot.pending_message_recovery import (
     recover_pending_on_failure,
@@ -1614,6 +1618,8 @@ class _StreamContext:
     tool_display: SDKToolDisplayBridge | None = None
     # Index in ``session.messages`` of the stream's first row, for checkpoints.
     turn_start: int = 0
+    # Whose forget record a relaunch checks; without one it keeps no memory.
+    user_id: str | None = None
 
 
 # Per-retry token budgets for the no-transcript (use_resume=False) path.
@@ -2642,6 +2648,9 @@ async def _do_transient_backoff(
     waits out the backoff, by a client that goes away or a stop, never comes
     back to this generator, yet the failed launch is no less ours.
 
+    After the wait, the resumed session's earlier memory blocks are checked
+    against the user's forgets again: one made since the restore takes them out.
+
     Extracted from both exception handlers in the retry loop to remove
     near-identical code duplication.
     """
@@ -2656,6 +2665,10 @@ async def _do_transient_backoff(
         delete_stale_cli_session_file(ctx.sdk_cwd, fresh_session, ctx.log_prefix)
     yield StreamStatus(message=f"Connection interrupted, retrying in {backoff}s…")
     await sleep(backoff)
+    if ctx.sdk_cwd and state.options.resume is not None:
+        await _drop_forgotten_memory_for_retry(
+            ctx.sdk_cwd, state.options.resume, ctx.user_id, ctx.log_prefix
+        )
     _fresh_adapter(state, ctx.message_id, ctx.session_id)
 
 
@@ -2663,18 +2676,51 @@ def _scrub_resumed_memory_for_retry(
     sdk_cwd: str, session_id: str, log_prefix: str
 ) -> None:
     """Remove the failed send's memory and skill hints before CLI resume."""
+    content = _read_session_for_retry(sdk_cwd, session_id)
+    if content is not None:
+        _save_session_for_retry(
+            content,
+            _strip_hints_from_failed_send(content),
+            sdk_cwd,
+            session_id,
+            log_prefix,
+        )
+
+
+async def _drop_forgotten_memory_for_retry(
+    sdk_cwd: str, session_id: str, user_id: str | None, log_prefix: str
+) -> None:
+    """Make the restore's keep-or-drop decision again on the session the
+    relaunch resumes, so a forget that ended since then still counts."""
+    content = _read_session_for_retry(sdk_cwd, session_id)
+    if content is None:
+        return
+    try:
+        checked = await without_stale_send_hints(
+            content, user_id or "", keep_cached=user_id is not None
+        )
+    except SessionHintsError as exc:
+        raise RuntimeError("Cannot safely prepare the session for retry") from exc
+    _save_session_for_retry(content, checked, sdk_cwd, session_id, log_prefix)
+
+
+def _read_session_for_retry(sdk_cwd: str, session_id: str) -> bytes | None:
     path = os.path.realpath(cli_session_path(sdk_cwd, session_id))
     if not path.startswith(projects_base() + os.sep):
         raise RuntimeError("Cannot safely prepare the session for retry")
     try:
-        content = Path(path).read_bytes()
+        return Path(path).read_bytes()
     except FileNotFoundError:
-        return
+        return None
     except OSError as exc:
         raise RuntimeError("Cannot read the session for retry") from exc
-    scrubbed = _strip_hints_from_failed_send(content)
-    if scrubbed != content and not _write_cli_session_to_disk(
-        scrubbed, sdk_cwd, session_id, log_prefix
+
+
+def _save_session_for_retry(
+    before: bytes, after: bytes, sdk_cwd: str, session_id: str, log_prefix: str
+) -> None:
+    if after != before and not _write_cli_session_to_disk(
+        after, sdk_cwd, session_id, log_prefix
     ):
         raise RuntimeError("Cannot save the session for retry")
 
@@ -5295,12 +5341,12 @@ async def _resend_with_fresh_warm_context(
 ) -> None:
     """Read memory again for the turn's query before it is sent again.
 
-    A failed attempt's tool calls do not count as streamed output, so both
-    retries (context overflow and transient) can follow them, a
-    ``memory_forget`` among them, and the rollback takes them out of the
-    history the retry sends: the block read for the failed attempt would put
-    the forgotten fact back in front of the model. So the retry's query is
-    the query as built (``_RetryState.warm_context_base``: the user's text
+    A forget, from another chat or the settings page, can end between the
+    failed attempt's read and the retry (context overflow or transient), and
+    the block read for that attempt would put the forgotten fact back in front
+    of the model. The attempt's own tool calls are no such case: they count as
+    streamed output, which no retry follows. So the retry's query is the query
+    as built (``_RetryState.warm_context_base``: the user's text
     byte for byte, without the old block) with one block read for this send
     appended (``append_warm_context``, ``_append_warm_context`` bound to the
     turn). That holds on a session's first turn too: its first block was
@@ -6722,6 +6768,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             codex_gateway=codex_gateway,
             tool_display=tool_display_bridge,
             turn_start=turn_start,
+            user_id=user_id,
         )
 
         # ---------------------------------------------------------------
