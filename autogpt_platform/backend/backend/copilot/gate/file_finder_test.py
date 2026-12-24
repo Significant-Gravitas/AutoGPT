@@ -532,6 +532,7 @@ def test_other_commands_name_nothing(command):
         "ls | xargs -n1 bash -c",
         "ls | xargs -n1 python3 -c",
         "ls | xargs -n1 node -e",
+        "ls | xargs -n1 node -r",
         "ls | xargs -I % python3 -m %",
         "ls | xargs -n1 bash --rcfile",
         # Files to check may be `+n x.sh`, which turns that off and runs one: as a name
