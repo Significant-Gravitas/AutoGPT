@@ -492,7 +492,9 @@ class XeroClient:
         )
         try:
             [row] = _rows(data, "Invoices")
-            return XeroInvoice.model_validate(row)
+            created = XeroInvoice.model_validate(row)
+            xero_id(created.id)
+            return created
         except ValueError:
             raise HTTPServerError(
                 f"Xero's reply could not be read. {_MAY_BE_CREATED}", 502
@@ -536,6 +538,8 @@ class XeroClient:
                 headers=headers,
                 params=params,
                 json=json,
+                # A redirect would send the organisation's data somewhere else.
+                allow_redirects=False,
                 timeout=REQUEST_TIMEOUT,
             )
         except _LOST_REPLY as e:
@@ -549,6 +553,12 @@ class XeroClient:
                 f"Xero error {response.status}. {unsure_outcome}",
                 response.status,
                 body=response.content,
+            )
+        if 300 <= response.status < 400:
+            raise HTTPServerError(
+                "Xero answered with a redirect, which is not followed. "
+                f"{unsure_outcome or 'Try again later.'}",
+                502,
             )
         raise_for_xero_error(response)
         if response.status == 204 or not response.content:

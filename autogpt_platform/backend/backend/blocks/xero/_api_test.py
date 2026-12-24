@@ -485,8 +485,9 @@ def _garbled() -> Mock:
         _garbled(),
         _response(200, {"Invoices": []}),
         _response(200, {"Invoices": [{**INVOICE, "Total": "unreadable"}]}),
+        _response(200, {"Invoices": [{**INVOICE, "InvoiceID": " "}]}),
     ],
-    ids=["not_json", "no_invoice", "malformed"],
+    ids=["not_json", "no_invoice", "malformed", "unusable_id"],
 )
 async def test_an_unusable_reply_to_a_new_invoice_says_it_may_exist(answer: Mock):
     client, http = _client(answer)
@@ -502,6 +503,28 @@ def test_a_date_out_of_range_is_a_validation_error(digits: int):
     date = f"/Date({'9' * digits})/"
     with pytest.raises(ValueError, match="out of range"):
         XeroInvoice.model_validate({**INVOICE, "DateString": date})
+
+
+@pytest.mark.parametrize(
+    "call, wording",
+    [
+        (lambda client: client.create_invoice({"Type": "ACCREC"}), "may have created"),
+        (lambda client: client.email_invoice(INVOICE_ID), "may have emailed"),
+        (lambda client: client.list(XeroInvoice, "Invoices"), "redirect"),
+    ],
+    ids=["create", "email", "read"],
+)
+async def test_a_redirect_is_an_error_and_is_not_followed(call, wording: str):
+    redirect = _response(307, headers={"Location": "https://example.com"})
+    # aiohttp counts everything below 400 as ok.
+    redirect.ok = True
+    client, http = _client(redirect)
+
+    with pytest.raises(HTTPServerError, match=wording):
+        await call(client)
+
+    assert http.request.await_args.kwargs["allow_redirects"] is False
+    assert http.request.await_count == 1
 
 
 async def test_a_read_whose_reply_is_lost_is_not_sent_again():
