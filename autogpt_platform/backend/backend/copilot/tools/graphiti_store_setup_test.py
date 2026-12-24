@@ -1,5 +1,6 @@
 """Save refuses a missing or rejected memory key, and still queues on a timeout."""
 
+import asyncio
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -130,3 +131,59 @@ async def test_store_without_a_key_says_so_and_queues_nothing():
     assert isinstance(result, ErrorResponse)
     assert result.message == USER_NOT_SET_UP
     mock_enqueue.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_store_asks_both_providers_at_once():
+    asked: list[str] = []
+    both_asked = asyncio.Event()
+
+    def probe(name: str):
+        async def ask():
+            asked.append(name)
+            if len(asked) == 2:
+                both_asked.set()
+            # One after the other, the first would wait here for the second.
+            await both_asked.wait()
+            return MagicMock(status="rejected" if name == "llm" else "ok")
+
+        return ask
+
+    mock_enqueue = AsyncMock(return_value=True)
+    with (
+        patch("backend.copilot.tools.graphiti_store.probe_embedder", probe("embedder")),
+        patch("backend.copilot.tools.graphiti_store.probe_llm", probe("llm")),
+        patch("backend.copilot.tools.graphiti_store._KEY_CHECK_WAIT_SECONDS", 10),
+        patch("backend.copilot.tools.graphiti_store.enqueue_episode", mock_enqueue),
+    ):
+        result = await _store()
+
+    assert isinstance(result, ErrorResponse)
+    assert result.message == USER_KEY_REJECTED
+    mock_enqueue.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_store_does_not_wait_for_a_provider_that_hangs():
+    """The save goes ahead; the check runs on and leaves its answer behind."""
+    release = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def hangs():
+        await release.wait()
+        finished.set()
+        return MagicMock(status="ok")
+
+    mock_enqueue = AsyncMock(return_value=True)
+    with (
+        patch("backend.copilot.tools.graphiti_store.probe_embedder", hangs),
+        patch("backend.copilot.tools.graphiti_store._KEY_CHECK_WAIT_SECONDS", 0.05),
+        patch("backend.copilot.tools.graphiti_store.enqueue_episode", mock_enqueue),
+    ):
+        result = await asyncio.wait_for(_store(), 10)
+
+    assert isinstance(result, MemoryStoreResponse)
+    mock_enqueue.assert_awaited_once()
+    assert not finished.is_set()
+    release.set()
+    await asyncio.wait_for(finished.wait(), 10)

@@ -1,5 +1,6 @@
 """Tool for storing memories in the Graphiti temporal knowledge graph."""
 
+import asyncio
 import logging
 from typing import Any
 
@@ -39,11 +40,16 @@ from backend.copilot.graphiti.tiers import (
 )
 from backend.copilot.model import ChatSession
 from backend.data.tenancy import ResourceAccess
+from backend.util.background import spawn_background_task
 
 from .base import BaseTool
 from .models import ErrorResponse, MemoryStoreResponse, ToolResponseBase
 
 logger = logging.getLogger(__name__)
+
+# How long a save waits to learn that a memory key is refused. A refusal comes
+# back in well under this; a provider this slow is not what the check is for.
+_KEY_CHECK_WAIT_SECONDS = 2.0
 
 
 class MemoryStoreTool(BaseTool):
@@ -392,11 +398,8 @@ class MemoryStoreTool(BaseTool):
         problem = user_setup_problem()
         if problem is not None:
             return ErrorResponse(message=problem, session_id=session.session_id)
-        # A key that is set but refused would fail the same way later. Each
-        # probe is cached, so this costs at most one tiny request a minute.
-        embedder = await probe_embedder()
-        extractor = await probe_llm()
-        if embedder.status == "rejected" or extractor.status == "rejected":
+        # A key that is set but refused would fail the same way later.
+        if await _a_key_is_refused():
             return ErrorResponse(
                 message=USER_KEY_REJECTED,
                 session_id=session.session_id,
@@ -436,3 +439,18 @@ class MemoryStoreTool(BaseTool):
             session_id=session.session_id,
             memory_name=name,
         )
+
+
+async def _a_key_is_refused() -> bool:
+    """Whether a provider refuses one of the two keys memory needs.
+
+    Both are asked at once, and a save waits only ``_KEY_CHECK_WAIT_SECONDS``
+    for them. A slower check finishes on its own; its answer is cached for a
+    minute, so the next save has it.
+    """
+    checks = [
+        spawn_background_task(probe_embedder(), name="memory embedder key check"),
+        spawn_background_task(probe_llm(), name="memory extraction key check"),
+    ]
+    done, _still_running = await asyncio.wait(checks, timeout=_KEY_CHECK_WAIT_SECONDS)
+    return any(check.result().status == "rejected" for check in done)
