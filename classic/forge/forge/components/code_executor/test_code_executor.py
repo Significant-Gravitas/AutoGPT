@@ -159,3 +159,59 @@ def test_execute_shell_allowlist_should_allow(
 
     result = code_executor_component.execute_shell(f"echo 'Hello {random_string}!'")
     assert "Hello" in result and random_string in result
+
+
+@pytest.mark.parametrize(
+    "command_line",
+    [
+        "rm -rf workspace",  # plain name (already covered, baseline)
+        "/bin/rm -rf workspace",  # absolute path prefix
+        "/usr/bin/rm -rf workspace",  # different absolute path
+        "./rm -rf workspace",  # relative path prefix
+        "  /bin/rm -rf workspace",  # leading whitespace padding
+    ],
+)
+def test_execute_shell_denylist_blocks_path_prefixed_command(
+    code_executor_component: CodeExecutorComponent, command_line: str
+):
+    """A denied command must stay denied regardless of path-prefix spelling.
+
+    Regression test for the first-token-only denylist bypass: previously the
+    denylist was matched against the raw first token only, so "/bin/rm" slipped
+    past a denylist of ["rm"]. validate_command must now reject every spelling of
+    the denied program, and execute_shell must raise before running anything.
+    """
+    code_executor_component.config.shell_command_control = "denylist"
+    code_executor_component.config.shell_denylist = ["rm"]
+
+    allow_execute, allow_shell = code_executor_component.validate_command(command_line)
+    assert allow_execute is False, f"{command_line!r} should be denied"
+    assert allow_shell is False
+
+    with pytest.raises(OperationNotAllowedError, match="not allowed"):
+        code_executor_component.execute_shell(command_line)
+
+
+@pytest.mark.parametrize("command_line", ["echo hi", "/bin/echo hi", "rmdir folder"])
+def test_execute_shell_denylist_still_allows_non_denied_command(
+    code_executor_component: CodeExecutorComponent, command_line: str
+):
+    """Basename matching must not over-block unrelated commands."""
+    code_executor_component.config.shell_command_control = "denylist"
+    code_executor_component.config.shell_denylist = ["rm"]
+
+    assert code_executor_component.validate_command(command_line) == (True, False)
+
+
+def test_execute_shell_reports_an_unclosed_quote(
+    code_executor_component: CodeExecutorComponent,
+):
+    with pytest.raises(InvalidArgumentError, match="No closing quotation"):
+        code_executor_component.execute_shell('echo "unterminated')
+
+
+def test_execute_shell_refuses_a_blank_command(
+    code_executor_component: CodeExecutorComponent,
+):
+    with pytest.raises(OperationNotAllowedError, match="not allowed"):
+        code_executor_component.execute_shell("   ")
