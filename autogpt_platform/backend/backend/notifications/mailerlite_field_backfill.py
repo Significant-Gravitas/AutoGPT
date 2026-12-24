@@ -14,8 +14,8 @@ and only the difference is written, so an interrupted or repeated run picks up
 where the last one stopped.
 """
 
-import asyncio
 import logging
+from asyncio import sleep
 from collections.abc import Callable
 from datetime import UTC, datetime
 from urllib.parse import urlencode
@@ -207,7 +207,7 @@ async def apply(
     succeeded = failed = skipped = 0
     for start in range(0, len(changes), BATCH_SIZE):
         if start:
-            await asyncio.sleep(UPSERT_BATCH_INTERVAL_SECONDS)
+            await sleep(UPSERT_BATCH_INTERVAL_SECONDS)
         chunk = changes[start : start + BATCH_SIZE]
         done = start + len(chunk)
         if kept_out:

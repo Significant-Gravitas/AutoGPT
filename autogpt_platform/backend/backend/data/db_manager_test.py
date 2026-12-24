@@ -6,6 +6,7 @@ from prisma.enums import (
     DreamPassRoute,
     DreamPassStatus,
     DreamPassTrigger,
+    ReviewStatus,
 )
 from pydantic import TypeAdapter
 
@@ -27,7 +28,11 @@ from backend.copilot.model import ChatSessionSaveFields
 from backend.util.json import to_dict
 from backend.util.service import EXPOSED_FLAG
 
-from .db_manager import DatabaseManager, DatabaseManagerAsyncClient
+from .db_manager import (
+    DatabaseManager,
+    DatabaseManagerAsyncClient,
+    DatabaseManagerClient,
+)
 from .dream_pass_models import (
     DreamPassApplied,
     DreamPassOperations,
@@ -79,9 +84,26 @@ def test_bot_analytics_methods_registered() -> None:
         assert hasattr(DatabaseManagerAsyncClient, method)
 
 
+def test_the_copilot_finds_a_parked_runs_card_chat_over_the_rpc() -> None:
+    for method in ("get_waiting_review_ids_for_execution", "get_waiting_card_chat"):
+        assert hasattr(DatabaseManager, method)
+        assert hasattr(DatabaseManagerAsyncClient, method)
+
+
 def test_add_store_agent_rpc_request_schema_is_constructible() -> None:
     manager = DatabaseManager()
     manager._create_fastapi_endpoint(manager.add_store_agent_to_library)
+
+
+def test_shared_memory_access_is_registered_on_rpc_clients() -> None:
+    for method in (
+        "get_shared_memory_org_access",
+        "list_shared_memory_team_access",
+        "get_shared_memory_hold_buffer",
+    ):
+        assert method in DatabaseManager.__dict__
+        assert method in DatabaseManagerClient.__dict__
+        assert method in DatabaseManagerAsyncClient.__dict__
 
 
 def test_every_exposed_method_has_a_constructible_rpc_schema() -> None:
@@ -238,6 +260,25 @@ def test_the_audience_consumer_can_read_the_opt_out() -> None:
     assert hasattr(DatabaseManagerAsyncClient, "is_marketing_opted_out")
 
 
+def test_the_gate_spends_an_approval_as_it_read_it_over_the_rpc() -> None:
+    """The copilot executor has no Prisma, so the gate spends an approval over
+    this RPC. The row's creation time and status must arrive exactly as read,
+    or the delete misses the row it read and nothing runs."""
+    assert hasattr(DatabaseManagerAsyncClient, "delete_review_as_read")
+    args = {
+        "node_exec_id": "copilot-gate-bash_exec|abc",
+        "user_id": "u1",
+        "status": ReviewStatus.APPROVED,
+        "created_at": datetime(2026, 11, 17, 8, 0, 0, 123000, tzinfo=timezone.utc),
+    }
+    endpoint = DatabaseManager()._create_fastapi_endpoint(
+        DatabaseManager.delete_review_as_read
+    )
+    body = inspect.signature(endpoint).parameters["body"].annotation
+    sent = body.model_validate(to_dict(args))
+    assert sent.model_dump() == args
+
+
 def test_the_executor_can_record_a_scheduled_run() -> None:
     """The copilot executor has no Prisma of its own. A run's outcome, the
     deepest payload here, crosses this RPC; a schema that cannot be built
@@ -253,6 +294,15 @@ def test_the_executor_can_forget_a_deleted_scheduled_chat() -> None:
     assert hasattr(DatabaseManagerAsyncClient, "forget_scheduled_chat")
     manager = DatabaseManager()
     manager._create_fastapi_endpoint(manager.forget_scheduled_chat)
+
+
+def test_the_scheduler_can_check_a_turn_owners_membership() -> None:
+    """The scheduler has no Prisma of its own; a scheduled turn's org is
+    re-checked through this RPC when it fires."""
+    assert hasattr(DatabaseManagerAsyncClient, "is_active_member")
+    assert hasattr(DatabaseManagerAsyncClient, "resolve_default_tenancy")
+    manager = DatabaseManager()
+    manager._create_fastapi_endpoint(manager.is_active_member)
 
 
 def test_the_scheduler_can_post_a_note_into_a_chat() -> None:

@@ -1,7 +1,16 @@
+---
+description: Create, fetch and update RMFG carts, quoted baskets with a checkout link a person can pay from.
+layout:
+  description:
+    visible: false
+---
+
 # Rmfg Carts
 <!-- MANUAL: file_description -->
 Blocks that build and update an RMFG cart. A cart is a quoted basket with a website link a person can pay from; setting an address and shipping option completes its totals, after which Pay Cart can charge the saved card. Creating a cart does not place an order.
 <!-- END MANUAL -->
+
+[RMFG on AutoGPT](https://agpt.co/integrations/rmfg/)
 
 ## RMFG Create Cart
 

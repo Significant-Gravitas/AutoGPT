@@ -215,7 +215,7 @@ def test_the_sync_route_reports_the_dropped_writes_everywhere(
     mocker.patch.object(
         orchestrator_mod,
         "record_phase_cost",
-        AsyncMock(side_effect=lambda ctx, usage: usage),
+        AsyncMock(side_effect=lambda ctx, usage, **_: usage),
     )
     mocker.patch.object(
         orchestrator_mod,

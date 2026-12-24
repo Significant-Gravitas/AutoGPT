@@ -1,7 +1,16 @@
+---
+description: Scrape individual web pages and extract their content with Firecrawl.
+layout:
+  description:
+    visible: false
+---
+
 # Firecrawl Scrape
 <!-- MANUAL: file_description -->
 Blocks for scraping individual web pages and extracting content using Firecrawl.
 <!-- END MANUAL -->
+
+[Firecrawl on AutoGPT](https://agpt.co/integrations/firecrawl/)
 
 ## Firecrawl Scrape
 

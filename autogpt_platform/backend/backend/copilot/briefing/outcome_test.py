@@ -15,6 +15,7 @@ def _execution(
     error: str | None = None,
     schedule_id: str | None = None,
     webhook_id: str | None = None,
+    node_error_count: int = 0,
 ) -> GraphExecutionMeta:
     return GraphExecutionMeta(
         id="run-1",
@@ -32,7 +33,11 @@ def _execution(
         schedule_id=schedule_id,
         webhook_id=webhook_id,
         stats=GraphExecutionMeta.Stats(
-            activity_status=activity_status, error=error, duration=30.0, cost=9
+            activity_status=activity_status,
+            error=error,
+            duration=30.0,
+            cost=9,
+            node_error_count=node_error_count,
         ),
     )
 
@@ -73,7 +78,10 @@ def test_outcome_splits_the_summary_and_carries_stats() -> None:
         9,
     )
     assert item.occurred_at == NOW
-    assert item.link == "/library/agents/lib-1?activeTab=runs&activeItem=run-1"
+    assert item.link == (
+        "/library/agents/lib-1?organizationId=__personal__&teamId=__org_home__"
+        "&activeTab=runs&activeItem=run-1"
+    )
     assert (item.expert_name, item.expert_role) == ("Ana", "Researcher")
 
 
@@ -118,6 +126,19 @@ def test_a_failure_without_an_error_gets_a_next_step_detail() -> None:
     assert item.detail == (
         "Open the run to inspect the failure and choose the next step."
     )
+
+
+def test_a_negative_step_error_count_reads_as_none() -> None:
+    item = compose_run_outcome(
+        _execution(node_error_count=-1),
+        agent_name="Inbox triage",
+        library_agent_id=None,
+        expert=None,
+    )
+
+    assert item.status == "COMPLETED"
+    assert item.failed_step_count == 0
+    assert item.detail == "Completed successfully."
 
 
 def test_split_summary_uses_fallbacks_for_empty_input() -> None:
@@ -165,7 +186,8 @@ def test_split_summary_splits_on_the_first_sentence() -> None:
 def test_run_link_needs_a_library_agent() -> None:
     assert run_link(None, "execution") is None
     assert run_link("library agent", "exec-1") == (
-        "/library/agents/library%20agent?activeTab=runs&activeItem=exec-1"
+        "/library/agents/library%20agent?organizationId=__personal__"
+        "&teamId=__org_home__&activeTab=runs&activeItem=exec-1"
     )
 
 
@@ -173,7 +195,8 @@ def test_run_link_keeps_each_id_a_single_url_component() -> None:
     """`quote` keeps `/` by default; an id carrying one would otherwise move
     the boundary between the path and the route it addresses."""
     assert run_link("lib/1", "exec/1") == (
-        "/library/agents/lib%2F1?activeTab=runs&activeItem=exec%2F1"
+        "/library/agents/lib%2F1?organizationId=__personal__"
+        "&teamId=__org_home__&activeTab=runs&activeItem=exec%2F1"
     )
 
 

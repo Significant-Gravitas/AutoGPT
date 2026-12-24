@@ -1,7 +1,16 @@
+---
+description: Read a Notion page by its ID and return its raw JSON data.
+layout:
+  description:
+    visible: false
+---
+
 # Notion Read Page
 <!-- MANUAL: file_description -->
 Blocks for reading Notion pages and retrieving their raw JSON data.
 <!-- END MANUAL -->
+
+[Notion on AutoGPT](https://agpt.co/integrations/notion/)
 
 ## Notion Read Page
 

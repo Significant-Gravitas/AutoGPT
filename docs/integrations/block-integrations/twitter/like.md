@@ -1,7 +1,16 @@
+---
+description: Like and unlike tweets on Twitter/X, and get a user's liked tweets or the users who liked a tweet.
+layout:
+  description:
+    visible: false
+---
+
 # Twitter Like
 <!-- MANUAL: file_description -->
 Blocks for liking tweets and retrieving liked tweets on Twitter/X.
 <!-- END MANUAL -->
+
+[X (Twitter) on AutoGPT](https://agpt.co/integrations/x/)
 
 ## Twitter Get Liked Tweets
 

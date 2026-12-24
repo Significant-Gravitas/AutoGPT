@@ -25,7 +25,6 @@ from ._auth import (
 logger = logging.getLogger(__name__)
 
 
-# --8<-- [start:GithubTriggerExample]
 class GitHubTriggerBase:
     class Input(BlockSchemaInput):
         credentials: GithubCredentialsInput = GithubCredentialsField("repo")
@@ -37,9 +36,7 @@ class GitHubTriggerBase:
             ),
             placeholder="{owner}/{repo}",
         )
-        # --8<-- [start:example-payload-field]
         payload: dict = SchemaField(hidden=True, default_factory=dict)
-        # --8<-- [end:example-payload-field]
 
     class Output(BlockSchemaOutput):
         payload: dict = SchemaField(
@@ -64,7 +61,6 @@ class GithubPullRequestTriggerBlock(GitHubTriggerBase, Block):
         Path(__file__).parent / "example_payloads" / "pull_request.synchronize.json"
     )
 
-    # --8<-- [start:example-event-filter]
     class Input(GitHubTriggerBase.Input):
         class EventsFilter(BaseModel):
             """
@@ -96,7 +92,6 @@ class GithubPullRequestTriggerBlock(GitHubTriggerBase, Block):
         events: EventsFilter = SchemaField(
             title="Events", description="The events to subscribe to"
         )
-        # --8<-- [end:example-event-filter]
 
     class Output(GitHubTriggerBase.Output):
         event: str = SchemaField(
@@ -123,7 +118,6 @@ class GithubPullRequestTriggerBlock(GitHubTriggerBase, Block):
             categories={BlockCategory.DEVELOPER_TOOLS, BlockCategory.INPUT},
             input_schema=GithubPullRequestTriggerBlock.Input,
             output_schema=GithubPullRequestTriggerBlock.Output,
-            # --8<-- [start:example-webhook_config]
             webhook_config=BlockWebhookConfig(
                 provider=ProviderName.GITHUB,
                 webhook_type=GithubWebhookType.REPO,
@@ -131,7 +125,6 @@ class GithubPullRequestTriggerBlock(GitHubTriggerBase, Block):
                 event_filter_input="events",
                 event_format="pull_request.{event}",
             ),
-            # --8<-- [end:example-webhook_config]
             test_input={
                 "repo": "Significant-Gravitas/AutoGPT",
                 "events": {"opened": True, "synchronize": True},
@@ -156,9 +149,6 @@ class GithubPullRequestTriggerBlock(GitHubTriggerBase, Block):
         yield "number", input_data.payload["number"]
         yield "pull_request", input_data.payload["pull_request"]
         yield "pull_request_url", input_data.payload["pull_request"]["html_url"]
-
-
-# --8<-- [end:GithubTriggerExample]
 
 
 class GithubStarTriggerBlock(GitHubTriggerBase, Block):

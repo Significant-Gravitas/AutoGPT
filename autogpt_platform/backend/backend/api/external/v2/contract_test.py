@@ -43,9 +43,15 @@ from backend.api.features.graph_executions.review.model import PendingHumanRevie
 from backend.api.features.library.exceptions import (
     LibraryAgentInAnotherOrganizationError,
 )
+from backend.api.utils.exceptions import REQUEST_SLOT_RETRY_AFTER_SECONDS
 from backend.api.utils.rate_limit import RateLimiter
 from backend.data.auth.base import APIAuthorizationInfo
-from backend.util.exceptions import NotAuthorizedError, NotFoundError
+from backend.data.human_review import ProcessedReviews
+from backend.util.exceptions import (
+    NotAuthorizedError,
+    NotFoundError,
+    RequestSlotUnavailableError,
+)
 
 TEST_USER_ID = "test-user-id"
 
@@ -372,10 +378,8 @@ async def test_an_auto_approved_review_records_the_node_and_ignores_edits(
     )
     mocker.patch.object(
         review_service,
-        "get_node_executions",
-        new=mock.AsyncMock(
-            return_value=[mock.Mock(node_exec_id="node-a", node_id="node-def-1")]
-        ),
+        "get_node_ids_by_node_exec_id",
+        new=mock.AsyncMock(return_value={"node-a": "node-def-1"}),
     )
     record = mocker.patch.object(
         review_service, "create_auto_approval_record", new=mock.AsyncMock()
@@ -682,6 +686,17 @@ def test_a_paywalled_request_is_not_logged_as_a_server_warning(caplog):
     assert not caplog.records
 
 
+def test_a_request_refused_a_slot_is_a_503_to_retry(caplog):
+    with caplog.at_level(logging.WARNING, logger="backend.api.external.v2.errors"):
+        response = _error_client(RequestSlotUnavailableError("no slot")).get("/boom")
+
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == str(REQUEST_SLOT_RETRY_AFTER_SECONDS)
+    assert response.json()["error"]["code"] == "service_unavailable"
+    # A warning, not an error Sentry would file for every refused request.
+    assert [record.levelno for record in caplog.records] == [logging.WARNING]
+
+
 def test_http_exception_headers_are_forwarded():
     response = _error_client(
         HTTPException(
@@ -888,10 +903,15 @@ def _mock_review_db(
         "get_graph_execution_meta",
         new=mock.AsyncMock(return_value=mock.Mock(status=ExecutionStatus.REVIEW)),
     )
+    # The transaction that answers the reviews decides whether the run resumes.
     mocker.patch.object(
         review_service,
         "process_all_reviews_for_execution",
-        new=mock.AsyncMock(return_value=processed),
+        new=mock.AsyncMock(
+            return_value=ProcessedReviews(
+                processed, should_resume=bool(processed) and not still_pending
+            )
+        ),
     )
     mocker.patch.object(
         review_service,

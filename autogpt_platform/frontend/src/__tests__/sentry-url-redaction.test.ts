@@ -1,6 +1,11 @@
+import { getV2GetSharedChat } from "@/app/api/__generated__/endpoints/chat/chat";
+import { resetClientRequestFailureLog } from "@/app/api/mutators/request-failure-log";
+import { server } from "@/mocks/mock-server";
 import * as Sentry from "@sentry/nextjs";
+import { http, HttpResponse } from "msw";
 import {
   afterAll,
+  afterEach,
   beforeAll,
   beforeEach,
   describe,
@@ -21,6 +26,7 @@ const LINK_MARKER = "marker-l-9a2e";
 const RESET_PAGE = `/reset-password?token=${RESET_MARKER}`;
 const LINK_PAGE = `/link/${LINK_MARKER}?platform=discord`;
 const LINK_INFO_CALL = `/api/proxy/api/platform-linking/tokens/${LINK_MARKER}/info`;
+const SHARE_MARKER = "5a7e0c1d-9b2f-4e8a-a6d3-0f1e2d3c4b5a";
 
 const sent: Sentry.Event[] = [];
 type SentSpan = { attributes: Record<string, { value: unknown }> };
@@ -119,6 +125,58 @@ describe("a browser error report", () => {
     expect(event.breadcrumbs?.map((crumb) => crumb.data)).toContainEqual({
       from: "/library/agents/a-1",
       to: "/marketplace",
+    });
+  });
+});
+
+describe("a failed request the request logger reports", () => {
+  afterEach(() => resetClientRequestFailureLog());
+
+  it("sends no share token from a shared chat's failed read", async () => {
+    history.replaceState({}, "", `/share/chat/${SHARE_MARKER}`);
+    server.use(
+      http.get("*/api/proxy/api/public/shared/chats/:token", () =>
+        HttpResponse.json({ detail: "Bad gateway" }, { status: 502 }),
+      ),
+    );
+
+    await expect(getV2GetSharedChat(SHARE_MARKER)).rejects.toThrow();
+    await Sentry.flush(2000);
+
+    const failure = sent.find((event) => event.contexts?.request_failure);
+    expect(failure?.contexts?.request_failure).toMatchObject({
+      method: "GET",
+      path: `/api/public/shared/chats/${R}`,
+      status: 502,
+    });
+    expect(JSON.stringify(sent)).not.toContain(SHARE_MARKER);
+  });
+
+  it("masks a page or call another context names", async () => {
+    Sentry.captureMessage("boom", {
+      contexts: {
+        custom: {
+          page: `${location.origin}/share/${SHARE_MARKER}`,
+          nested: { call: `/api/proxy/api/public/shared/${SHARE_MARKER}` },
+          note: `opened /link/${LINK_MARKER}?platform=discord`,
+          link: `opened '/link/${LINK_MARKER}'`,
+          json: JSON.stringify({
+            href: `${location.origin}/share/chat/${SHARE_MARKER}#access_token=${RESET_MARKER}`,
+          }),
+        },
+      },
+    });
+    await Sentry.flush(2000);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].contexts?.custom).toEqual({
+      page: `${location.origin}/share/${R}`,
+      nested: { call: `/api/proxy/api/public/shared/${R}` },
+      note: `opened /link/${R}?platform=${R}`,
+      link: `opened '/link/${R}'`,
+      json: JSON.stringify({
+        href: `${location.origin}/share/chat/${R}#access_token=${R}`,
+      }),
     });
   });
 });

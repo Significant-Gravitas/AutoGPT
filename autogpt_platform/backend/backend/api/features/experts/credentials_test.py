@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import AsyncMock
 
 import prisma.models
@@ -167,6 +168,7 @@ async def test_derivation_reports_incomplete_when_a_workflow_fails(
     mocker.patch("backend.data.graph.get_graph", side_effect=RuntimeError("db is down"))
     expert = SimpleNamespace(
         id="expert-1",
+        organizationId="expert-org",
         Workflows=[
             SimpleNamespace(
                 id="wf-1",
@@ -190,6 +192,7 @@ async def test_a_workflow_whose_graph_is_gone_still_counts_as_complete(
     mocker.patch("backend.data.graph.get_graph", return_value=None)
     expert = SimpleNamespace(
         id="expert-1",
+        organizationId="expert-org",
         Workflows=[
             SimpleNamespace(
                 id="wf-1",
@@ -201,6 +204,47 @@ async def test_a_workflow_whose_graph_is_gone_still_counts_as_complete(
     derived, is_complete = await _derive_from_workflows("user-1", expert)  # type: ignore[arg-type]
 
     assert derived == {}
+    assert is_complete is True
+
+
+@pytest.mark.asyncio
+async def test_derivation_reads_each_graph_in_the_experts_organization(
+    mocker: pytest_mock.MockFixture,
+):
+    """The hire installs a marketplace workflow in the expert's organization,
+    and a read outside it finds no graph: that seeded nothing and stamped the
+    seed complete, so the expert never got the keys its workflows match."""
+    graph = SimpleNamespace(nodes=[], sub_graphs=[])
+
+    async def get_graph(*_args, organization_id: str | None = None, **_kwargs):
+        return graph if organization_id == "expert-org" else None
+
+    mocker.patch("backend.data.graph.get_graph", new=get_graph)
+    mocker.patch(
+        "backend.copilot.tools.utils.match_user_credentials_to_graph",
+        AsyncMock(
+            return_value=(
+                {"notion": SimpleNamespace(id="cred-notion", provider="notion")},
+                {},
+            )
+        ),
+    )
+    expert = SimpleNamespace(
+        id="expert-1",
+        organizationId="expert-org",
+        Workflows=[
+            SimpleNamespace(
+                id="wf-1",
+                LibraryAgent=SimpleNamespace(agentGraphId="g1", agentGraphVersion=1),
+            )
+        ],
+    )
+
+    derived, is_complete = await _derive_from_workflows(
+        "user-1", cast(prisma.models.Expert, expert)
+    )
+
+    assert derived == {"cred-notion": "notion"}
     assert is_complete is True
 
 
@@ -330,6 +374,7 @@ async def test_derivation_includes_picker_credentials_the_user_owns(
     )
     expert = SimpleNamespace(
         id="expert-1",
+        organizationId="expert-org",
         Workflows=[
             SimpleNamespace(
                 id="wf-1",
@@ -375,6 +420,7 @@ async def test_a_failed_credential_read_leaves_the_seed_pending(
     )
     expert = SimpleNamespace(
         id="expert-1",
+        organizationId="expert-org",
         Workflows=[
             SimpleNamespace(
                 id="wf-1",

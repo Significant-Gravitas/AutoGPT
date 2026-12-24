@@ -56,6 +56,8 @@ async def test_a_platform_sandbox_run_is_charged_its_walltime(cli_stdout: str):
     db_client = MagicMock()
     db_client.spend_credits = AsyncMock(return_value=500)
     with (
+        # Nothing is charged where credits are off.
+        patch("backend.executor.billing.settings.config.enable_credit", True),
         patch(
             "backend.executor.billing.get_database_manager_async_client",
             return_value=db_client,
@@ -99,6 +101,14 @@ async def _run_block(block: ClaudeCodeBlock, inputs: dict, cli_stdout: str) -> N
 
     box.commands.run = AsyncMock(side_effect=run)
     with (
+        patch(
+            "backend.blocks.claude_code.relay_base_url",
+            return_value="https://platform.example/api/anthropic-relay",
+        ),
+        patch(
+            "backend.blocks.claude_code.mint_relay_token", AsyncMock(return_value="t")
+        ),
+        patch("backend.blocks.claude_code.revoke_relay_token", AsyncMock()),
         patch("backend.blocks.claude_code.create_sandbox", AsyncMock(return_value=box)),
         patch("backend.blocks.claude_code.kill_sandbox", AsyncMock()),
         patch(
