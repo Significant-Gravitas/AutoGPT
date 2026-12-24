@@ -32,8 +32,9 @@ settings = Settings()
 GOOGLE_SHEETS_DISABLED = not GOOGLE_OAUTH_IS_CONFIGURED
 
 
-# A quoted sheet name and its "!"; an apostrophe in the name is written twice.
-_QUOTED_SHEET_PREFIX_RE = re.compile(r"('(?:[^']|'')*')!")
+# A quoted sheet name, and its "!" if cells follow; an apostrophe in the name is
+# written twice.
+_QUOTED_SHEET_PREFIX_RE = re.compile(r"\s*('(?:[^']|'')*')\s*(?:!|$)")
 
 
 def parse_a1_notation(a1: str) -> tuple[str | None, str]:
@@ -52,6 +53,8 @@ def parse_a1_notation(a1: str) -> tuple[str | None, str]:
     ("'Q1!Plan'", "A1:B2")
     >>> parse_a1_notation("Bob's Sheet!A1")
     ("Bob's Sheet", "A1")
+    >>> parse_a1_notation("'Q1!Plan'")
+    ("'Q1!Plan'", "")
     """
 
     if quoted := _QUOTED_SHEET_PREFIX_RE.match(a1):
@@ -120,6 +123,27 @@ def unquote_sheet_name(sheet_name: str) -> str:
     if len(sheet_name) >= 2 and sheet_name[0] == sheet_name[-1] == "'":
         return sheet_name[1:-1].replace("''", "'")
     return sheet_name
+
+
+def clean_a1_range(a1_range: str) -> tuple[str | None, str]:
+    """The sheet title a typed range names, if any, and the range to send.
+
+    Accepts what people type for a sheet name that needs quotes: none at all
+    (``Bob's Sheet!A1``), double ones (``"My Sheet"!A1``) or stray spaces.
+    """
+    sheet, cells = parse_a1_notation(a1_range)
+    if sheet is None:
+        return None, a1_range
+    title = sheet.strip()
+    title = unquote_sheet_name(title) if title.startswith("'") else title.strip('"')
+    if not title:
+        raise ValueError("Sheet name cannot be empty")
+    if cells := cells.strip():
+        return title, f"{format_sheet_name(title)}!{cells}"
+    if a1_range.rstrip().endswith("!"):
+        return title, f"{format_sheet_name(title)}!A:Z"
+    # The name alone is the whole sheet, and only quoted is it surely a name.
+    return title, quote_sheet_name(title)
 
 
 def _first_sheet_meta(service, spreadsheet_id: str) -> tuple[str, int]:
@@ -392,22 +416,7 @@ class GoogleSheetsReadBlock(Block):
 
     def _read_sheet(self, service, spreadsheet_id: str, range: str) -> list[list[str]]:
         sheet = service.spreadsheets()
-        range_to_use = range or "A:Z"
-        sheet_name, cell_range = parse_a1_notation(range_to_use)
-        if sheet_name:
-            cleaned_sheet = sheet_name.strip()
-            if cleaned_sheet.startswith("'"):
-                cleaned_sheet = unquote_sheet_name(cleaned_sheet)
-            else:
-                # Not A1 notation, but people quote names this way too
-                cleaned_sheet = cleaned_sheet.strip('"')
-            formatted_sheet = format_sheet_name(cleaned_sheet)
-            cell_part = cell_range.strip() if cell_range else ""
-            if cell_part:
-                range_to_use = f"{formatted_sheet}!{cell_part}"
-            else:
-                range_to_use = f"{formatted_sheet}!A:Z"
-        # If no sheet name, keep the original range (e.g., "A1:B2" or "B:B")
+        _, range_to_use = clean_a1_range(range or "A:Z")
         result = (
             sheet.values()
             .get(spreadsheetId=spreadsheet_id, range=range_to_use)
@@ -1596,7 +1605,7 @@ class GoogleSheetsFindBlock(Block):
                     break
         else:
             # Search specific range
-            sheet_name, cell_range = parse_a1_notation(search_range)
+            sheet_name, search_range = clean_a1_range(search_range)
             if not sheet_name:
                 # Get first sheet name if not specified
                 meta = (

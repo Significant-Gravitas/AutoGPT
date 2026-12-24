@@ -67,6 +67,10 @@ def test_parse_a1_notation_unquoted_name_starting_with_an_apostrophe():
         (" Sheet1 !A1", "Sheet1!A1"),
         ("Sheet1!", "Sheet1!A:Z"),
         ("A1:B2", "A1:B2"),
+        ("'Bob''s Sheet' !A1", "'Bob''s Sheet'!A1"),
+        # A name alone is the whole sheet, not its columns A to Z
+        ("'Q1!Plan'", "'Q1!Plan'"),
+        ("'Sheet 1'", "'Sheet 1'"),
     ],
 )
 def test_read_sheet_range_sent_to_google(range_: str, sent: str) -> None:
@@ -114,7 +118,15 @@ def test_blocks_that_take_a_sheet_name_quote_it(title: str, quoted: str) -> None
 
 @pytest.mark.parametrize(
     ("search_range", "sent"),
-    [("", "'Bob''s Sheet'"), ("A1:B2", "'Bob''s Sheet'!A1:B2")],
+    [
+        ("", "'Bob''s Sheet'"),
+        ("A1:B2", "'Bob''s Sheet'!A1:B2"),
+        ("Bob's Sheet!A1:B2", "'Bob''s Sheet'!A1:B2"),
+        ("'Bob''s Sheet'!A1:B2", "'Bob''s Sheet'!A1:B2"),
+        ("'Bob''s Sheet' !A1:B2", "'Bob''s Sheet'!A1:B2"),
+        ('"Bob\'s Sheet"!A1:B2', "'Bob''s Sheet'!A1:B2"),
+        ("'Bob''s Sheet'", "'Bob''s Sheet'"),
+    ],
 )
 def test_find_quotes_the_sheet_name(search_range: str, sent: str) -> None:
     service = _service_with_sheet("Bob's Sheet")
@@ -125,7 +137,32 @@ def test_find_quotes_the_sheet_name(search_range: str, sent: str) -> None:
 
     get = service.spreadsheets.return_value.values.return_value.get
     assert get.call_args.kwargs["range"] == sent
-    assert result["count"] == 1
+    assert [(found["sheet"], found["address"]) for found in result["locations"]] == [
+        ("Bob's Sheet", "A1")
+    ]
+
+
+def test_find_places_a_match_on_a_sheet_whose_title_looks_like_a_range() -> None:
+    service = _service_with_sheet("Q1!C5:D7")
+
+    result = GoogleSheetsFindBlock()._find_text(
+        service, "id", "cell", -1, False, False, True, ""
+    )
+
+    assert [found["address"] for found in result["locations"]] == ["A1"]
+
+
+@pytest.mark.parametrize("range_", ["''!A1", "''", '""!A1', " !A1"])
+def test_read_and_find_reject_an_empty_sheet_name(range_: str) -> None:
+    service = _service_with_sheet("Sheet1")
+
+    with pytest.raises(ValueError, match="Sheet name cannot be empty"):
+        GoogleSheetsReadBlock()._read_sheet(service, "id", range_)
+    with pytest.raises(ValueError, match="Sheet name cannot be empty"):
+        GoogleSheetsFindBlock()._find_text(
+            service, "id", "cell", -1, False, False, True, range_
+        )
+    service.spreadsheets.return_value.values.return_value.get.assert_not_called()
 
 
 @pytest.mark.parametrize(
