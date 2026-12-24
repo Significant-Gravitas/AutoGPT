@@ -33,8 +33,10 @@ async def test_a_permanent_delete_takes_the_workflow_off_the_expert(
     elsewhere = await _company(user_id)
     expert_id = await _expert(user_id, place)
     deleted, kept = [await _entry(user_id, place) for _ in range(2)]
+    # A version of the deleted workflow saved in another organization stays.
+    await _version(deleted.agentGraphId, 2, user_id, elsewhere)
     other_expert_id = await _expert(user_id, elsewhere)
-    other = await _entry(user_id, elsewhere)
+    other = await _entry(user_id, elsewhere, deleted.agentGraphId, version=2)
     await _install(expert_id, deleted)
     kept_row = await _install(expert_id, kept)
     other_row = await _install(other_expert_id, other)
@@ -75,9 +77,9 @@ async def test_a_version_switch_keeps_the_workflow_on_each_expert(
     graph_id = await _graph(user_id, place, versions=2)
     stays = await _entry(user_id, place, graph_id, version=1)
     gives_way = await _entry(user_id, place, graph_id, version=2)
-    # The same workflow in another of the person's organizations.
+    # The same workflow, on the version switched to, in another organization.
     elsewhere = await _company(user_id)
-    other = await _entry(user_id, elsewhere)
+    other = await _entry(user_id, elsewhere, graph_id, version=2)
     other_expert_id = await _expert(user_id, elsewhere)
     other_row = await _install(other_expert_id, other)
 
@@ -206,16 +208,22 @@ async def _graph(user_id: str | None, organization_id: str, *, versions: int) ->
     """A person's workflow, or the organization's own without a *user_id*."""
     graph_id = str(uuid.uuid4())
     for version in range(1, versions + 1):
-        await prisma.models.AgentGraph.prisma().create(
-            data={
-                "id": graph_id,
-                "version": version,
-                "name": "Sort",
-                "organizationId": organization_id,
-                **({"userId": user_id} if user_id else {"ownerType": OwnerType.ORG}),
-            }
-        )
+        await _version(graph_id, version, user_id, organization_id)
     return graph_id
+
+
+async def _version(
+    graph_id: str, version: int, user_id: str | None, organization_id: str
+) -> None:
+    await prisma.models.AgentGraph.prisma().create(
+        data={
+            "id": graph_id,
+            "version": version,
+            "name": "Sort",
+            "organizationId": organization_id,
+            **({"userId": user_id} if user_id else {"ownerType": OwnerType.ORG}),
+        }
+    )
 
 
 async def _entry(
