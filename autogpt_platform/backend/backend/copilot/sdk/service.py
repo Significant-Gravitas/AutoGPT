@@ -2650,6 +2650,7 @@ async def _do_transient_backoff(
 
     After the wait, the resumed session's earlier memory blocks are checked
     against the user's forgets again: one made since the restore takes them out.
+    One that ends between this check and the resend is missed for this turn.
 
     Extracted from both exception handlers in the retry loop to remove
     near-identical code duplication.

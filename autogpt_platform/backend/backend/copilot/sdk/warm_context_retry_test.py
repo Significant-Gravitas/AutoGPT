@@ -18,6 +18,16 @@ from .retry_scenarios_test import TestFollowUpWarmContextCallSite as _Turn
 _SVC = "backend.copilot.sdk.service"
 _NOTE_REDIS = "backend.copilot.graphiti.forget_marker.get_redis_async"
 _BACKOFF = 7
+
+
+class _Clock(datetime):
+    """Stands still, so a slow run can't age a block past the cache."""
+
+    @classmethod
+    def now(cls, tz=UTC) -> datetime:
+        return datetime(2026, 1, 15, 12, tzinfo=tz)
+
+
 _OLD = "<temporal_context>forgotten before retry</temporal_context>"
 _FRESH = "<temporal_context>current memory</temporal_context>"
 
@@ -80,7 +90,7 @@ async def test_a_forget_during_the_backoff_keeps_earlier_blocks_out_of_the_relau
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     path = Path(cli_session_path("/tmp/test-sdk-cwd", "test-session-id"))
     path.parent.mkdir(parents=True)
-    now = datetime.now(UTC)
+    now = _Clock.now()
     earlier = append_injected_memory_block("an earlier question", _OLD)
     prior = _entry("user", earlier, now - timedelta(seconds=60))
     prior += _entry("assistant", "prior answer", now - timedelta(seconds=30))
@@ -104,6 +114,8 @@ async def test_a_forget_during_the_backoff_keeps_earlier_blocks_out_of_the_relau
             (f"{_SVC}._compute_transient_backoff", dict(return_value=_BACKOFF)),
             (f"{_SVC}.persist_and_record_usage", dict(new=AsyncMock())),
             (_NOTE_REDIS, dict(new=AsyncMock(return_value=record))),
+            ("backend.copilot.session_hints.datetime", dict(new=_Clock)),
+            ("backend.copilot.graphiti.forget_marker.datetime", dict(new=_Clock)),
         ],
     )
 
