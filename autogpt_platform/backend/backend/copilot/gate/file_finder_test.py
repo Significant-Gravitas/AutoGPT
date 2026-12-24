@@ -544,8 +544,10 @@ def test_other_commands_name_nothing(command):
         "node --check *",
         "php -l $X",
         "bash -n {+n,x.sh}",
-        # In quotes it is one word, which may be the `+n` for the script after it.
+        # In quotes it is one word, which may be the `+n` for the script after it, or for
+        # the code that feeds it.
         'bash -n "$X" x.sh',
+        'bash -n "$X" < x.sh',
         # Where the file to check comes out as nothing, the next word may be an option.
         "bash -n $X +o noexec ./x.sh",
         "node --check `f` -r ./hook.js x.js",
@@ -773,11 +775,16 @@ def test_such_a_program_given_by_its_path_is_a_file_that_runs_too(command, paths
         assert program is not None and program.kind == "program"
 
 
-def test_no_number_of_packages_is_too_many_to_judge():
-    """They hold no call, however many places they are looked for in."""
+def test_only_so_many_places_are_looked_in_for_packages():
+    """They hold no call, so the rest are left out. A short command can name thousands,
+    each as long as its folder is deep."""
     runs = [f"cd /a/b/c/d/e/f/{n} && npm test" for n in range(70)]
     targets = run_targets("; ".join(runs))
-    assert len(targets.packages) == 70 and not targets.too_many
+    places = [path for each in targets.packages for path in each.paths + each.then]
+    assert 490 < len(places) <= 500
+    assert not targets.too_many
+    deep = run_targets(f"cd {'/a' * 1_500} && npm test")
+    assert deep.packages == [] and not deep.too_many
 
 
 def test_a_package_is_looked_up_once_for_each_of_its_scripts():

@@ -232,8 +232,7 @@ def _interpreted(
     kinds = {option.kind for option in options}
     files = [file for option in options for file in _loaded(option, program)]
     script = _spelled_out(given[0], program) if given and "inline" not in kinds else []
-    written = command.written[-len(given) :] if given else []
-    if "check" in kinds and _checks_only(given, written, kinds, program):
+    if "check" in kinds and _checks_only(given, command, kinds, program):
         return Run(files=files)
     if "interactive" in kinds:
         return Run(files=files + script + _feeding(command.stdin))
@@ -261,15 +260,16 @@ def _interpreted(
 
 
 def _checks_only(
-    given: list[str], written: list[str], kinds: set[str], program: ProgramOptions
+    given: list[str], command: SimpleCommand, kinds: set[str], program: ProgramOptions
 ) -> bool:
     """Whether a check of a file's syntax runs none of it. Another option of a shell can
     turn that off again (``bash -n +o noexec x.sh``), and what the shell fills in may be
-    one, with a script after it. So the first word has to be a file for certain, or one
-    word with no other after it."""
+    one. So the first word has to be a file for certain, or one word with nothing beside
+    it that would run then: no other word, and no code on stdin."""
     is_file = not given or not FILLED_IN.match(given[0])
-    is_all = len(given) == 1 and _ONE_WORD.fullmatch(written[0]) is not None
-    return (is_file or is_all) and (not program.shell or kinds == {"check"})
+    is_alone = len(given) == 1 and not command.stdin
+    is_one = is_alone and _ONE_WORD.fullmatch(command.written[-1]) is not None
+    return (is_file or is_one) and (not program.shell or kinds == {"check"})
 
 
 def _loaded(option: Option, program: ProgramOptions) -> list[str]:

@@ -133,6 +133,8 @@ class _Finder:
         self.targets: list[Target] = []
         self.packages: list[Target] = []
         self.places: set[str] = set()
+        # Where packages may be, which counts apart: they hold no call.
+        self.package_places = 0
         self.unclear: list[str] = []
         self.chars_left = _MAX_CHARS_READ
         # The files named so far, by the shell they were looked for in and the one that
@@ -235,6 +237,9 @@ class _Finder:
         self.named.add(named)
         follow = Follow(kind="package", scripts=package.scripts, shell=started)
         for path in sorted(paths):
+            self.package_places += 1 if package.folder else path.count("/")
+            if self.package_places > _MAX_PATHS:
+                return  # The rest are left out.
             above = [] if package.folder else _above(path)
             self.packages.append(
                 Target(paths=[path], then=above, nearest=True, follow=follow)
