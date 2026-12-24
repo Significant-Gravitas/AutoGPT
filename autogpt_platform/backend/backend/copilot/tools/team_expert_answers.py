@@ -7,6 +7,7 @@ replaced by words the expert can pass on.
 
 from backend.copilot.context import get_current_sandbox
 from backend.copilot.integration_creds import connections_kept_from_the_shell
+from backend.copilot.tools.credential_gaps import CredentialGap
 from backend.copilot.tools.models import (
     ErrorResponse,
     SetupRequirementsResponse,
@@ -17,18 +18,27 @@ from backend.util.e2b_network import box_pinned, proxy_address
 
 
 async def answer_for_team_expert(result: ToolResponseBase) -> ToolResponseBase:
-    """*result*, unless it is a card asking for a connection in a team's
-    expert's turn: then why there is none, and who can give it one."""
+    """*result*, unless it is a card about a connection in a team's expert's turn:
+    then what is with that connection, and who can change it."""
     if acting_team_expert() is None or not isinstance(
         result, SetupRequirementsResponse
     ):
         return result
-    missing = result.setup_info.user_readiness.missing_credentials
-    if not missing:
+    readiness = result.setup_info.user_readiness
+    missing = readiness.missing_credentials.values()
+    # A card that something else is missing for, an input say, stays as it is. One
+    # that says all is there offers to swap the account.
+    if not missing and not readiness.ready_to_run:
         return result
     names = sorted(
-        {str(e.get("provider_name") or e.get("provider")) for e in missing.values()}
-    )
+        {str(e.get("provider_name") or e.get("provider")) for e in missing}
+    ) or [result.setup_info.agent_name]
+    gaps = [
+        CredentialGap.model_validate(e["credential_gap"])
+        for e in missing
+        if e.get("credential_gap")
+    ]
+    lacking = sorted({scope for gap in gaps for scope in gap.missing_scopes})
     kept = {
         name.lower()
         for name in await connections_kept_from_the_shell(await _behind_proxy())
@@ -37,15 +47,32 @@ async def answer_for_team_expert(result: ToolResponseBase) -> ToolResponseBase:
         "Someone who manages the team's experts can give this expert one of the "
         "team's or the organization's connections."
     )
-    if result.rejection is not None:
+    keepers = (
+        "Whoever manages the team's connections can do that, or an owner or "
+        "admin of the organization for one of its own."
+    )
+    if result.rejection or any(gap.kind == "reconnect_required" for gap in gaps):
         why = (
             f"The team's connection to {_listed(names)} no longer works, so it has to "
             "be reconnected or replaced."
         )
-        who = (
-            "Whoever manages the team's connections can do that, or an owner or "
-            "admin of the organization for one of its own."
+        who = keepers
+    elif not missing:
+        return ErrorResponse(
+            message=(
+                f"This expert already uses the team's connection to {_listed(names)}. "
+                "There is nothing for the user to connect or reconnect, so don't ask "
+                f"them to. If it should use another account: {who[0].lower()}{who[1:]}"
+            ),
+            error="team_connection_in_use",
+            session_id=result.session_id,
         )
+    elif lacking:
+        why = (
+            f"The team's connection to {_listed(names)} lacks the permission this "
+            f"needs: {_listed(lacking)}. It has to be reconnected with it."
+        )
+        who = keepers
     elif kept and all(name.lower() in kept for name in names):
         why = shell_note(names)
     else:
