@@ -52,12 +52,16 @@ async def clear_stop(user_id: str) -> None:
 def recorded_stops(user_ids: list[str]) -> dict[str, str]:
     """Where each of these accounts' erasures last stopped, for those a run
     recorded, read on a client of its own with one short try, so a Redis that
-    can't answer fails it at once. Raises what Redis raises then."""
+    can't answer fails it at once. All of them are read in one batch, so the
+    wait doesn't grow with the number of accounts. Raises what Redis raises
+    then."""
+    if not user_ids:
+        return {}
     redis = connect_once(READ_TIMEOUT_SECONDS)
     try:
-        stops = {
-            user_id: redis.get(f"{STOP_KEY_PREFIX}{user_id}") for user_id in user_ids
-        }
+        stops = redis.mget_nonatomic(
+            [f"{STOP_KEY_PREFIX}{user_id}" for user_id in user_ids]
+        )
     finally:
         redis.close()
-    return {user_id: str(stop) for user_id, stop in stops.items() if stop}
+    return {user_id: str(stop) for user_id, stop in zip(user_ids, stops) if stop}

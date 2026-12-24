@@ -179,6 +179,11 @@ async def test_a_block_priced_on_usage_costs_the_same_from_a_chat_as_in_a_workfl
         f"{pod_output[-6000:]}"
     )
     assert run.status == ExecutionStatus.COMPLETED, how_it_went
+    # A node that fails after its model call leaves the run COMPLETED, and the
+    # call count and the bill below would still add up.
+    assert run.stats is not None, how_it_went
+    assert run.stats.error is None, how_it_went
+    assert run.stats.node_error_count == 0, how_it_went
     # Every run reached the model: three nodes and three chat calls.
     assert openrouter.calls == 2 * RUNS, how_it_went
     assert all(isinstance(reply, BlockOutputResponse) for reply in chat_replies)

@@ -106,6 +106,30 @@ def test_the_page_goes_out_when_redis_cant_say_where_they_stopped(wiring, mocker
     assert message.endswith(f"User IDs: {STALLED}")
 
 
+def test_the_records_are_read_in_one_batch_however_many_stalled(wiring, mocker):
+    """The page waits for one read of the records, so a slow Redis costs it
+    that read's timeout, not one per stalled account."""
+    db, notifications, _ = wiring
+    db.stalled_account_erasures.return_value = [STALLED, ALSO_STALLED]
+    mocker.patch.object(monitor, "recorded_stops", stops_module.recorded_stops)
+    redis = MagicMock()
+    redis.mget_nonatomic.return_value = [STOP, None]
+    redis.get.side_effect = AssertionError("one read per account")
+    mocker.patch.object(stops_module, "connect_once", return_value=redis)
+
+    monitor.report_stalled_account_erasures()
+
+    redis.mget_nonatomic.assert_called_once_with(
+        [
+            f"{stops_module.STOP_KEY_PREFIX}{STALLED}",
+            f"{stops_module.STOP_KEY_PREFIX}{ALSO_STALLED}",
+        ]
+    )
+    redis.close.assert_called_once()
+    message = notifications.discord_system_alert.call_args.args[0]
+    assert message.endswith(f"User IDs: {STALLED} (stopped at {STOP}), {ALSO_STALLED}")
+
+
 def test_the_same_stall_pages_once_a_day_and_a_new_one_pages_again(wiring, mocker):
     db, notifications, sentry = wiring
     clock = mocker.patch.object(monitor, "monotonic", return_value=1000.0)

@@ -195,9 +195,11 @@ async def _run(
         if not subject.request_completed:
             return report
         steps = _repair_steps()
-    elif not dry_run:
+    elif not dry_run and (keepalive is None or await keepalive()):
         # An earlier run's record could name a step this run gets past: if
-        # this one crashes, the page shows no step rather than that one.
+        # this one crashes, the page shows no step rather than that one. A
+        # run that lost the lease leaves it, as it leaves the steps: it may be
+        # the record of the run that took the account over.
         await clear_stop(subject.user_id)
     for name, step in steps:
         if keepalive is not None and not await keepalive():
