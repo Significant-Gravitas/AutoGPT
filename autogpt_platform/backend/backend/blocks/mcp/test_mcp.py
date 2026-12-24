@@ -236,6 +236,32 @@ class TestMCPClient:
         assert send.await_count == 2
 
     @pytest.mark.asyncio(loop_scope="session")
+    @pytest.mark.parametrize(
+        "broken",
+        [
+            "a tool",
+            None,
+            ["b"],
+            {},
+            {"name": None},
+            {"name": ["b"]},
+            {"name": "b", "inputSchema": None},
+            {"name": "b", "description": {"en": "b"}},
+        ],
+    )
+    async def test_what_is_not_a_tool_on_a_later_page_costs_no_other_tool(self, broken):
+        client = MCPClient("https://mcp.example.com")
+        pages = [
+            {"tools": [{"name": "a"}], "nextCursor": "p2"},
+            {"tools": [broken, {"name": "c"}]},
+        ]
+
+        with patch.object(client, "_send_request", side_effect=pages):
+            tools = await client.list_tools()
+
+        assert [t.name for t in tools] == ["a", "c"]
+
+    @pytest.mark.asyncio(loop_scope="session")
     async def test_a_warning_about_a_server_names_only_its_host(self, caplog):
         """An address can carry a secret, in its path as well as its query."""
         client = MCPClient("https://mcp.example.com/s3cret/mcp?key=s3cret")

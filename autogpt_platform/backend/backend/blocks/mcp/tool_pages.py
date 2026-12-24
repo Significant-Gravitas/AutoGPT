@@ -13,12 +13,12 @@ logger = logging.getLogger(__name__)
 MAX_TOOL_PAGES = 100
 MAX_PAGED_TOOLS = 1000
 MAX_PAGED_CHARS = 10_000_000
-# For all pages after the first. Callers give the whole listing 20 s or more.
+# For all pages after the first; keep it below what callers give a listing.
 MAX_PAGING_SECONDS = 10
 
 
 async def collect_tool_pages(
-    send: Callable[[str, dict[str, Any] | None], Awaitable[Any]], server: str = ""
+    send: Callable[[str, dict[str, Any] | None], Awaitable[Any]], server: str
 ) -> list[dict[str, Any]]:
     """Return the raw tool entries from every ``tools/list`` page.
 
@@ -69,23 +69,39 @@ async def _follow(
         page = await send("tools/list", {"cursor": cursor})
         if not isinstance(page, dict) or not isinstance(page.get("tools"), list):
             return "a page has no tools"
-        listed.add(page["tools"])
+        if not listed.add(page["tools"]) and page.get("nextCursor") is not None:
+            return "a page adds no tool"
     return None
 
 
 class _Listed:
-    """The tools of the pages read so far. Exact repeats of an entry are left
-    out: a server that ignores the cursor sends its first page again."""
+    """The tools of the pages read so far, one for each name.
+
+    A name is what a call identifies a tool by, so a second tool of that name
+    can't be called: the first is kept. A server that ignores the cursor sends
+    its first page again. An entry that can't be a tool is left out.
+    """
 
     def __init__(self) -> None:
         self.tools: list[dict[str, Any]] = []
-        self._entries: set[str] = set()
+        self._names: set[str] = set()
         self.chars = 0
 
-    def add(self, page: list[dict[str, Any]]) -> None:
+    def add(self, page: list[Any]) -> bool:
+        """Take in *page*'s tools; whether any was new."""
+        before = len(self.tools)
         for tool in page:
-            entry = json.dumps(tool, sort_keys=True)
-            if entry not in self._entries:
-                self._entries.add(entry)
+            if _is_tool(tool) and tool["name"] not in self._names:
+                self._names.add(tool["name"])
                 self.tools.append(tool)
-                self.chars += len(entry)
+                self.chars += len(json.dumps(tool))
+        return len(self.tools) > before
+
+
+def _is_tool(entry: Any) -> bool:
+    return (
+        isinstance(entry, dict)
+        and isinstance(entry.get("name"), str)
+        and isinstance(entry.get("inputSchema", {}), dict)
+        and isinstance(entry.get("description") or "", str)
+    )

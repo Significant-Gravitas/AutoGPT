@@ -1023,6 +1023,34 @@ class TestModernRequests:
         first_id = transport.sent[1][0]["id"]
         assert transport.sent[-1][0]["id"] != first_id
 
+    async def test_a_later_pages_tool_mirrors_its_headers(self):
+        first = {"name": "first", "inputSchema": {"type": "object"}}
+        regional = {
+            "name": "regional",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"region": {"type": "string", "x-mcp-header": "Region"}},
+            },
+        }
+        client, transport = _modern_client(
+            {
+                "tools/list": [
+                    _FakeResponse(
+                        200, _rpc_result({"tools": [first], "nextCursor": "p2"})
+                    ),
+                    _FakeResponse(200, _rpc_result({"tools": [regional]})),
+                ],
+                "tools/call": [_FakeResponse(200, _rpc_result({"content": []}))],
+            }
+        )
+        await client.initialize()
+
+        listed = await client.list_tools()
+        await client.call_tool("regional", {"region": "eu"})
+
+        assert [t.name for t in listed] == ["first", "regional"]
+        assert transport.sent[-1][1]["Mcp-Param-Region"] == "eu"
+
     async def test_invalid_header_annotation_drops_tool(self):
         tools = [
             {"name": "good", "inputSchema": {"type": "object"}},

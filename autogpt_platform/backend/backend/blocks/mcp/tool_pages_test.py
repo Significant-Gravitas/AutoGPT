@@ -6,6 +6,10 @@ from backend.blocks.mcp import tool_pages
 from backend.blocks.mcp.tool_pages import collect_tool_pages
 from backend.util.request import HTTPClientError
 
+SERVER = "mcp.example.com"
+# Bounds a hang; the wait is expected to finish.
+_HANG_SECONDS = 10
+
 
 def _sender(pages):
     calls = []
@@ -27,7 +31,7 @@ async def test_follows_next_cursor():
         }
     )
 
-    tools = await collect_tool_pages(send)
+    tools = await collect_tool_pages(send, SERVER)
 
     assert [t["name"] for t in tools] == ["a", "b", "c", "d"]
     assert calls == [
@@ -46,14 +50,14 @@ async def test_empty_cursor_is_a_cursor():
         }
     )
 
-    assert [t["name"] for t in await collect_tool_pages(send)] == ["a", "b"]
+    assert [t["name"] for t in await collect_tool_pages(send, SERVER)] == ["a", "b"]
 
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_missing_result_ends_the_list():
     send, _ = _sender({None: None})
 
-    assert await collect_tool_pages(send) == []
+    assert await collect_tool_pages(send, SERVER) == []
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -70,24 +74,45 @@ async def test_a_broken_cursor_keeps_each_tool_read_so_far_once(second_page):
         {None: {"tools": [{"name": "a"}], "nextCursor": "p2"}, "p2": second_page}
     )
 
-    assert [t["name"] for t in await collect_tool_pages(send)] == ["a", "b"]
+    assert [t["name"] for t in await collect_tool_pages(send, SERVER)] == ["a", "b"]
     assert len(calls) == 2
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_repeats_inside_the_first_page_come_once_and_namesakes_stay():
-    first = [{"name": "a"}, {"name": "a"}, {"name": "a", "description": "other"}]
+async def test_the_first_tool_of_a_name_is_the_one_kept():
+    first = {"name": "a", "description": "first"}
     send, _ = _sender(
         {
-            None: {"tools": first, "nextCursor": "p2"},
-            "p2": {"tools": first, "nextCursor": "p2"},
+            None: {"tools": [first, first], "nextCursor": "p2"},
+            "p2": {"tools": [{"name": "a", "description": "later"}, {"name": "b"}]},
         }
     )
 
-    assert await collect_tool_pages(send) == [
-        {"name": "a"},
-        {"name": "a", "description": "other"},
-    ]
+    assert await collect_tool_pages(send, SERVER) == [first, {"name": "b"}]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_page_with_no_new_tool_is_the_last_one_asked_for():
+    """A server can send a fresh cursor each time."""
+    sent = 0
+
+    async def send(method, params=None):
+        nonlocal sent
+        sent += 1
+        return {"tools": [{"name": "a"}], "nextCursor": f"c{sent}"}
+
+    assert await collect_tool_pages(send, SERVER) == [{"name": "a"}]
+    assert sent == 2
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_empty_last_page_is_a_whole_list(caplog):
+    send, _ = _sender(
+        {None: {"tools": [{"name": "a"}], "nextCursor": "p2"}, "p2": {"tools": []}}
+    )
+
+    assert await collect_tool_pages(send, SERVER) == [{"name": "a"}]
+    assert "cut short" not in caplog.text
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -96,7 +121,7 @@ async def test_a_first_page_past_the_size_limit_is_kept_whole_and_the_last(monke
     big = [{"name": "a", "description": "x" * 100}, {"name": "b"}]
     send, calls = _sender({None: {"tools": big, "nextCursor": "p2"}})
 
-    assert await collect_tool_pages(send) == big
+    assert await collect_tool_pages(send, SERVER) == big
     assert len(calls) == 1
 
 
@@ -110,7 +135,7 @@ async def test_a_page_without_tools_keeps_the_ones_before_it(later):
         {None: {"tools": [{"name": "a"}], "nextCursor": "p2"}, "p2": later}
     )
 
-    assert [t["name"] for t in await collect_tool_pages(send)] == ["a"]
+    assert [t["name"] for t in await collect_tool_pages(send, SERVER)] == ["a"]
     assert len(calls) == 2
 
 
@@ -124,10 +149,10 @@ async def test_only_a_failure_on_the_first_page_is_raised(caplog):
     async def down(method, params=None):
         raise ConnectionError("gone")
 
-    assert await collect_tool_pages(send, "mcp.example.com") == [{"name": "a"}]
-    assert "mcp.example.com cut short" in caplog.text
+    assert await collect_tool_pages(send, SERVER) == [{"name": "a"}]
+    assert f"{SERVER} cut short" in caplog.text
     with pytest.raises(ConnectionError):
-        await collect_tool_pages(down)
+        await collect_tool_pages(down, SERVER)
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -140,7 +165,7 @@ async def test_a_refused_later_page_keeps_the_ones_before_it(status):
             return {"tools": [{"name": "a"}], "nextCursor": "p2"}
         raise HTTPClientError("refused", status)
 
-    assert await collect_tool_pages(send) == [{"name": "a"}]
+    assert await collect_tool_pages(send, SERVER) == [{"name": "a"}]
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -152,7 +177,9 @@ async def test_a_page_that_never_answers_keeps_the_ones_before_it(monkeypatch):
             return {"tools": [{"name": "a"}], "nextCursor": "p2"}
         await asyncio.Event().wait()
 
-    assert await collect_tool_pages(send) == [{"name": "a"}]
+    listed = await asyncio.wait_for(collect_tool_pages(send, SERVER), _HANG_SECONDS)
+
+    assert listed == [{"name": "a"}]
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -175,5 +202,5 @@ async def test_a_list_that_never_ends_is_left_at_each_limit(
             "nextCursor": f"c{sent}",
         }
 
-    assert len(await collect_tool_pages(send)) == 2 * pages
+    assert len(await collect_tool_pages(send, SERVER)) == 2 * pages
     assert sent == pages
