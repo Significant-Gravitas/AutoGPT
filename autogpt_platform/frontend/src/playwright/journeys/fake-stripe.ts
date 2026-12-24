@@ -41,10 +41,18 @@ export interface StripeSubscription {
   customer: string;
   status: string;
   cancel_at_period_end: boolean;
-  current_period_start: number;
-  current_period_end: number;
   latest_invoice: string | null;
-  items: { data: { price: { id: string; unit_amount: number } }[] };
+  items: {
+    data: {
+      current_period_end: number;
+      price: { id: string; unit_amount: number };
+    }[];
+  };
+}
+
+/** When the subscription's current period ends, which Stripe keeps on its items. */
+export function periodEndOf(subscription: StripeSubscription) {
+  return subscription.items.data[0].current_period_end;
 }
 
 export interface StripeInvoice {

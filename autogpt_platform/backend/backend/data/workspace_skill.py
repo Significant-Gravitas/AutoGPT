@@ -22,7 +22,12 @@ from backend.data.skill_capacity import (
     skill_origin,
     skill_owner_folder,
 )
-from backend.data.workspace import WorkspaceFile, require_storage_room
+from backend.data.workspace import (
+    WorkspaceFile,
+    _workspace_scope_where,
+    require_storage_room,
+    workspace_scope_key,
+)
 from backend.data.workspace_internal import is_internal_workspace_file
 from backend.util.json import SafeJson
 
@@ -51,6 +56,11 @@ class WorkspaceSkillWrite(BaseModel):
     overwrite: bool
     checksum: str | None = None
     metadata: dict | None = None
+    organization_id: str | None = None
+    team_id: str | None = None
+    session_id: str | None = None
+    execution_id: str | None = None
+    user_global_config: bool = False
     # The rest of the package, swapped in with the root: files that changed,
     # and paths the package no longer has.
     files: list[WorkspaceSkillFile] = Field(default_factory=list)
@@ -100,11 +110,23 @@ async def publish_workspace_skill_file(
     Every blob is stored before this runs, so readers see either the whole
     previous package or the whole new one: a refused or failed publication
     leaves every row as it was.
+
+    The root's ``file_id``, minted by the caller once per publication, keys
+    it: a resend of this call, made when its answer was lost, finds the root
+    its first send published live at the path, and answers "stored" with it,
+    where it would read as a file already there. That answer names no files
+    the first send replaced, whose blobs are then left in storage, as a
+    cleanup that fails leaves them.
     """
     folder = skill_owner_folder(write.path)
     if folder is None:
         raise ValueError("Skill publication requires a canonical SKILL.md path")
     _require_package_paths(write)
+    scope = _workspace_scope_where(
+        write.organization_id,
+        write.team_id,
+        user_global_config=write.user_global_config,
+    )
     async with _publication_transaction(write.workspace_id, folder) as tx:
         # Live rows only: since paths are unique among live files, a path holds
         # at most one, and retired roots left behind at it are history rather
@@ -114,8 +136,19 @@ async def publish_workspace_skill_file(
                 "workspaceId": write.workspace_id,
                 "path": write.path,
                 "isDeleted": False,
+                **scope,
             }
         )
+        if (
+            existing is not None
+            and existing.id == write.file_id
+            and existing.storagePath == write.storage_path
+        ):
+            # This publication's own root, published by an earlier send of
+            # it: the answer that send gave.
+            return WorkspaceSkillPublication(
+                status="stored", file=WorkspaceFile.from_db(existing)
+            )
         if existing and not write.overwrite:
             return WorkspaceSkillPublication(status="exists")
         origin = skill_origin(write.metadata) or SKILL_ORIGIN_USER
@@ -132,7 +165,15 @@ async def publish_workspace_skill_file(
         ):
             return WorkspaceSkillPublication(status="owned")
         if _takes_a_slot(existing, origin) and (
-            await _root_count(tx, write.workspace_id, folder, origin)
+            await _root_count(
+                tx,
+                write.workspace_id,
+                folder,
+                origin,
+                write.organization_id,
+                write.team_id,
+                write.user_global_config,
+            )
             >= MAX_SKILLS_PER_EXPERT
         ):
             return WorkspaceSkillPublication(status="capacity")
@@ -146,6 +187,7 @@ async def publish_workspace_skill_file(
                 *(f.path for f in write.files),
                 *write.removed_paths,
             ],
+            replacing_scope=scope,
         )
         retired = await _swap_package_files(tx, write)
         record = (
@@ -162,7 +204,14 @@ async def publish_workspace_skill_file(
         )
 
 
-async def skill_root_has_room(workspace_id: str, path: str, origin: str) -> bool:
+async def skill_root_has_room(
+    workspace_id: str,
+    path: str,
+    origin: str,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    user_global_config: bool = False,
+) -> bool:
     """Whether a root at ``path`` would fit the owner's budget for ``origin``:
     the capacity decision :func:`publish_workspace_skill_file` makes, read
     without taking its lock, so a concurrent write can still win the slot."""
@@ -170,12 +219,27 @@ async def skill_root_has_room(workspace_id: str, path: str, origin: str) -> bool
     if folder is None:
         raise ValueError("Skill capacity is counted for canonical SKILL.md paths")
     existing = await UserWorkspaceFile.prisma().find_first(
-        where={"workspaceId": workspace_id, "path": path, "isDeleted": False}
+        where={
+            "workspaceId": workspace_id,
+            "path": path,
+            "isDeleted": False,
+            **_workspace_scope_where(
+                organization_id, team_id, user_global_config=user_global_config
+            ),
+        }
     )
     if not _takes_a_slot(existing, origin):
         return True
     return (
-        await _root_count(db.prisma, workspace_id, folder, origin)
+        await _root_count(
+            db.prisma,
+            workspace_id,
+            folder,
+            origin,
+            organization_id,
+            team_id,
+            user_global_config,
+        )
         < MAX_SKILLS_PER_EXPERT
     )
 
@@ -211,7 +275,16 @@ async def _swap_package_files(
     retired: list[RetiredSkillFile] = []
     for path in [f.path for f in write.files] + write.removed_paths:
         live = await tx.userworkspacefile.find_first(
-            where={"workspaceId": write.workspace_id, "path": path, "isDeleted": False}
+            where={
+                "workspaceId": write.workspace_id,
+                "path": path,
+                "isDeleted": False,
+                **_workspace_scope_where(
+                    write.organization_id,
+                    write.team_id,
+                    user_global_config=write.user_global_config,
+                ),
+            }
         )
         if live is None:
             continue
@@ -232,6 +305,17 @@ async def _swap_package_files(
                 "sizeBytes": file.size_bytes,
                 "checksum": file.checksum,
                 "metadata": SafeJson(file.metadata or {}),
+                "organizationId": write.organization_id,
+                "teamId": write.team_id,
+                "sessionId": write.session_id,
+                "executionId": write.execution_id,
+                "scopeKey": workspace_scope_key(
+                    write.organization_id,
+                    write.team_id,
+                    user_global_config=write.user_global_config,
+                ),
+                "scopeResolved": True,
+                "isUserGlobalConfig": write.user_global_config,
                 "isInternal": is_internal_workspace_file(
                     name=file.name, path=file.path, metadata=file.metadata
                 ),
@@ -254,11 +338,24 @@ async def _publication_transaction(
 
 
 async def rename_workspace_skill_file(
-    file_id: str, workspace_id: str, name: str, folder: str
+    file_id: str,
+    workspace_id: str,
+    name: str,
+    folder: str,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    user_global_config: bool = False,
 ) -> WorkspaceFile | None:
     async with _publication_transaction(workspace_id, folder) as tx:
         file = await tx.userworkspacefile.find_first(
-            where={"id": file_id, "workspaceId": workspace_id, "isDeleted": False}
+            where={
+                "id": file_id,
+                "workspaceId": workspace_id,
+                "isDeleted": False,
+                **_workspace_scope_where(
+                    organization_id, team_id, user_global_config=user_global_config
+                ),
+            }
         )
         if file is None:
             return None
@@ -269,7 +366,15 @@ async def rename_workspace_skill_file(
                 or SKILL_ORIGIN_USER
             )
             if (
-                await _root_count(tx, workspace_id, folder, origin)
+                await _root_count(
+                    tx,
+                    workspace_id,
+                    folder,
+                    origin,
+                    organization_id,
+                    team_id,
+                    user_global_config,
+                )
                 >= MAX_SKILLS_PER_EXPERT
             ):
                 raise SkillLimitError(
@@ -282,17 +387,31 @@ async def rename_workspace_skill_file(
         return WorkspaceFile.from_db(updated) if updated else None
 
 
-async def _root_count(tx: Prisma, workspace_id: str, folder: str, origin: str) -> int:
+async def _root_count(
+    tx: Prisma,
+    workspace_id: str,
+    folder: str,
+    origin: str,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    user_global_config: bool = False,
+) -> int:
     rows = await tx.query_raw(
         'SELECT COUNT(*)::int AS count FROM "UserWorkspaceFile" '
         'WHERE "workspaceId" = $1 AND NOT "isDeleted" AND path ~ $2 '
-        "AND CASE WHEN metadata->>$3 = $4 THEN $4 ELSE $5 END = $6",
+        "AND CASE WHEN metadata->>$3 = $4 THEN $4 ELSE $5 END = $6 "
+        'AND "organizationId" IS NOT DISTINCT FROM $7 '
+        'AND "teamId" IS NOT DISTINCT FROM $8 '
+        'AND "isUserGlobalConfig" = $9 AND "scopeResolved" = true',
         workspace_id,
         rf"^{re.escape(folder)}/[^/]+/SKILL\.md$",
         SKILL_ORIGIN_METADATA_KEY,
         SKILL_ORIGIN_MARKETPLACE,
         SKILL_ORIGIN_USER,
         origin,
+        organization_id,
+        team_id,
+        user_global_config,
     )
     return rows[0]["count"]
 
@@ -309,6 +428,17 @@ async def _create_root(tx: Prisma, write: WorkspaceSkillWrite) -> UserWorkspaceF
             "sizeBytes": write.size_bytes,
             "checksum": write.checksum,
             "metadata": SafeJson(write.metadata or {}),
+            "organizationId": write.organization_id,
+            "teamId": write.team_id,
+            "sessionId": write.session_id,
+            "executionId": write.execution_id,
+            "scopeKey": workspace_scope_key(
+                write.organization_id,
+                write.team_id,
+                user_global_config=write.user_global_config,
+            ),
+            "scopeResolved": True,
+            "isUserGlobalConfig": write.user_global_config,
             "isInternal": is_internal_workspace_file(
                 name=write.name, path=write.path, metadata=write.metadata
             ),

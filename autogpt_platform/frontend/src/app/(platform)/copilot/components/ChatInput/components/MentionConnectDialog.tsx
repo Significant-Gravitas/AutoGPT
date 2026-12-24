@@ -3,8 +3,10 @@
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import { ConnectServiceDialog } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/ConnectServiceDialog";
 import { useToast } from "@/components/molecules/Toast/use-toast";
+import { useOrgConnectionScope } from "@/services/credentials/useOrgConnectionScope";
 import { grantToExpert } from "@/services/experts/grant-to-expert";
 import { useQueryClient } from "@tanstack/react-query";
+import { useCopilotTenantScope } from "../../../CopilotTenantScopeContext";
 import type { ActiveMention } from "../useChatMentions";
 
 interface Props {
@@ -30,11 +32,21 @@ export function MentionConnectDialog({
 }: Props) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const tenantScope = useCopilotTenantScope();
+  const credentialsScope = useOrgConnectionScope(
+    "credentials",
+    tenantScope.organizationId,
+  );
 
   async function handleConnected(credential: CredentialsMetaResponse) {
     if (!request) return;
     if (expertId) {
-      const ok = await grantToExpert(queryClient, expertId, credential.id);
+      const ok = await grantToExpert(
+        queryClient,
+        expertId,
+        credential.id,
+        credentialsScope.request,
+      );
       if (!ok) {
         toast({
           title: `Connected, but could not give ${expertName ?? "this expert"} access`,

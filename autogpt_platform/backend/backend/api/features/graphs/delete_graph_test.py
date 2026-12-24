@@ -22,7 +22,7 @@ from backend.blocks.basic import StoreValueBlock
 from backend.data.graph import Graph, Node
 from backend.data.user import DEFAULT_USER_ID
 from backend.usecases.sample import create_test_user
-from backend.util.test import SpinTestServer
+from backend.util.test import SpinTestServer, join_test_org
 
 
 async def _create_graph(server: SpinTestServer):
@@ -48,8 +48,10 @@ async def _library_rows(graph_id: str, user_id: str) -> int:
 
 
 async def _create_preset(created, user_id: str):
+    await join_test_org(user_id)
     return await prisma.models.AgentPreset.prisma().create(
         data={
+            "organizationId": "org-test",
             "name": "Delete test preset",
             "description": "",
             "userId": user_id,
@@ -91,6 +93,7 @@ async def test_delete_created_graph(server: SpinTestServer):
     # cascades on AgentGraph).
     run = await prisma.models.AgentGraphExecution.prisma().create(
         data={
+            "organizationId": "org-test",
             "agentGraphId": created.id,
             "agentGraphVersion": created.version,
             "userId": DEFAULT_USER_ID,
@@ -182,7 +185,15 @@ async def test_delete_graph_keeps_versions_saved_under_another_org(
     server: SpinTestServer,
 ):
     created = await _create_graph(server)
-    # The owner saved a later version while another org was active.
+    # The owner saved a later version while another org, where they are an
+    # active member, was active.
+    suffix = uuid4().hex[:8]
+    other_org = await prisma.models.Organization.prisma().create(
+        data={"name": f"Other org {suffix}", "slug": f"other-org-{suffix}"}
+    )
+    await prisma.models.OrgMember.prisma().create(
+        data={"orgId": other_org.id, "userId": DEFAULT_USER_ID, "status": "ACTIVE"}
+    )
     other_org_version = await prisma.models.AgentGraph.prisma().create(
         data={
             "id": created.id,
@@ -190,11 +201,13 @@ async def test_delete_graph_keeps_versions_saved_under_another_org(
             "name": created.name,
             "isActive": False,
             "userId": DEFAULT_USER_ID,
-            "organizationId": f"other-org-{uuid4()}",
+            "organizationId": other_org.id,
         }
     )
+    await join_test_org(DEFAULT_USER_ID)
     other_org_preset = await prisma.models.AgentPreset.prisma().create(
         data={
+            "organizationId": "org-test",
             "name": "Other org preset",
             "description": "",
             "userId": DEFAULT_USER_ID,
@@ -222,6 +235,9 @@ async def test_delete_graph_keeps_versions_saved_under_another_org(
         await prisma.models.AgentGraph.prisma().delete_many(
             where={"id": created.id, "version": other_org_version.version}
         )
+        await prisma.models.Organization.prisma().delete_many(
+            where={"id": other_org.id}
+        )
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -243,8 +259,10 @@ async def test_delete_graph_after_library_soft_delete(server: SpinTestServer):
 
 
 async def _add_other_users_library_entry(created, user_id: str) -> None:
+    await join_test_org(user_id)
     await prisma.models.LibraryAgent.prisma().create(
         data={
+            "organizationId": "org-test",
             "userId": user_id,
             "agentGraphId": created.id,
             "agentGraphVersion": created.version,
@@ -255,6 +273,7 @@ async def _add_other_users_library_entry(created, user_id: str) -> None:
 async def _add_other_users_run(created, user_id: str) -> None:
     await prisma.models.AgentGraphExecution.prisma().create(
         data={
+            "organizationId": "org-test",
             "agentGraphId": created.id,
             "agentGraphVersion": created.version,
             "userId": user_id,

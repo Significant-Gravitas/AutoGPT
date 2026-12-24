@@ -88,6 +88,27 @@ async def test_local_mode_validation_failure(tool, session):
 
 
 @pytest.mark.asyncio
+async def test_a_capped_validation_reports_its_count_as_a_floor(tool, session):
+    """Past the cap the run stopped, so the reported count is a lower bound and
+    leaves out the summary line the cap appended."""
+    agent_json = _agent({"block_id": "bad-block", "metadata": {}})
+    errors = [f"Error {i}" for i in range(200)]
+    errors.append("More than 200 errors found; the rest are not listed.")
+
+    with _patched_pipeline(agent_json, errors=errors, truncated=True):
+        result = await tool._execute(
+            user_id=_TEST_USER_ID,
+            session=session,
+            agent_json=agent_json,
+        )
+
+    assert isinstance(result, ErrorResponse)
+    assert result.message == "Validation failed with at least 200 errors."
+    assert result.details is not None
+    assert len(result.details["errors"]) == 201
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("is_hidden", [True, False])
 async def test_is_hidden_passes_through_to_pipeline(tool, session, is_hidden):
     """The is_hidden param on create_agent must reach
@@ -197,9 +218,15 @@ def _agent(nodes_extra: dict | None = None, **fields) -> dict:
 
 
 @contextmanager
-def _patched_pipeline(fixed_agent: dict, errors: list[str] | None = None):
+def _patched_pipeline(
+    fixed_agent: dict, errors: list[str] | None = None, truncated: bool = False
+):
     """The pipeline's fixer returns fixed_agent with no fixes; its validator
-    passes unless given errors."""
+    passes unless given errors.
+
+    ``truncated`` makes the last of ``errors`` the cap's own summary line, as a
+    capped run leaves it.
+    """
     errors = errors or []
     fixer = MagicMock()
     fixer.apply_all_fixes.return_value = fixed_agent
@@ -207,6 +234,8 @@ def _patched_pipeline(fixed_agent: dict, errors: list[str] | None = None):
     validator = MagicMock()
     validator.validate.return_value = (False, errors[0]) if errors else (True, None)
     validator.errors = errors
+    validator.truncated = truncated
+    validator.listed_error_count = len(errors) - int(truncated)
     with (
         patch(f"{_PIPELINE}.get_blocks_as_dicts", return_value=[]),
         patch(f"{_PIPELINE}.AgentFixer", return_value=fixer),
