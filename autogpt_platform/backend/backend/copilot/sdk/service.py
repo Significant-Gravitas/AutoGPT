@@ -4834,6 +4834,14 @@ async def _restore_cli_session_for_turn(
     """
     result = _RestoreResult()
 
+    if len(session.messages) <= 1 and sdk_cwd:
+        # A chat's first turn has nothing of its own here yet, and the CLI refuses
+        # an id it already has a transcript for. The turn holds the chat's lock,
+        # so no other one is using the folder.
+        await asyncio.to_thread(
+            cleanup_stale_project_dirs, encode_cwd_for_cli(sdk_cwd), older_than=0
+        )
+
     if not (config.claude_agent_use_resume and user_id and len(session.messages) > 1):
         return result
 

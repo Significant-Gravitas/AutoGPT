@@ -541,8 +541,10 @@ _STALE_PROJECT_DIR_SECONDS = 12 * 3600  # 12 hours — matches max session lifet
 _MAX_PROJECT_DIRS_TO_SWEEP = 50  # limit per sweep to avoid long pauses
 
 
-def cleanup_stale_project_dirs(encoded_cwd: str | None = None) -> int:
-    """Remove CLI project directories older than ``_STALE_PROJECT_DIR_SECONDS``.
+def cleanup_stale_project_dirs(
+    encoded_cwd: str | None = None, *, older_than: int = _STALE_PROJECT_DIR_SECONDS
+) -> int:
+    """Remove CLI project directories unused for *older_than* seconds.
 
     Each CoPilot SDK turn creates a unique ``~/.claude/projects/<encoded-cwd>/``
     directory.  These are intentionally kept across turns so the model can read
@@ -555,6 +557,9 @@ def cleanup_stale_project_dirs(encoded_cwd: str | None = None) -> int:
     multiple copilot sessions share the same host.  Without it the function
     falls back to sweeping directories matching the configured workspace prefix,
     which is only safe for single-tenant deployments.
+
+    *older_than* applies to the scoped sweep; ``0`` removes that directory
+    whatever its age.
 
     Returns the number of directories removed.
     """
@@ -580,12 +585,12 @@ def cleanup_stale_project_dirs(encoded_cwd: str | None = None) -> int:
             # st_mtime is used as a proxy for session activity. Claude CLI writes
             # its JSONL transcript into this directory during each turn, so mtime
             # advances on every turn. A directory whose mtime is older than
-            # _STALE_PROJECT_DIR_SECONDS has not had an active turn in that window
+            # *older_than* has not had an active turn in that window
             # and is safe to remove (the session cannot --resume after cleanup).
             age = now - target.stat().st_mtime
         except OSError:
             return 0
-        if age < _STALE_PROJECT_DIR_SECONDS:
+        if older_than and age < older_than:
             return 0
         try:
             shutil.rmtree(target, ignore_errors=True)
@@ -597,7 +602,7 @@ def cleanup_stale_project_dirs(encoded_cwd: str | None = None) -> int:
                 "[Transcript] Swept stale CLI project dir %s (age %ds > %ds)",
                 target.name,
                 int(age),
-                _STALE_PROJECT_DIR_SECONDS,
+                older_than,
             )
         return removed
 
