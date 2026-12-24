@@ -65,11 +65,16 @@ async def test_only_an_approved_subject_card_sets_a_rule(redis, status, keys):
     assert redis.data == {}
 
 
-async def test_a_failed_chat_lookup_costs_only_the_wider_rule(redis):
+@pytest.mark.parametrize(
+    "lookup",
+    [AsyncMock(side_effect=OSError), AsyncMock(return_value=None)],
+    ids=["fails", "finds nothing"],
+)
+async def test_an_unknown_chat_is_looked_up_once_and_costs_only_the_wider_rules(
+    redis, lookup
+):
     approved = _row(ReviewStatus.APPROVED)
-    with patch.object(
-        chat_rules, "get_chat_session_metadata", AsyncMock(side_effect=OSError)
-    ):
+    with patch.object(chat_rules, "get_chat_session_metadata", lookup):
         await chat_rules.set_answer_rules(
             "s",
             "u",
@@ -78,6 +83,7 @@ async def test_a_failed_chat_lookup_costs_only_the_wider_rule(redis):
             {"a": "mcp:h/t", "b": "bash_exec"},
             {"a": "expert", "b": "expert"},
         )
+    lookup.assert_awaited_once()
     assert await _rule("s", "mcp:h/t") == "allow"
     assert await _rule("s", "bash_exec") == "judge"
     assert await _rule("other-chat", "mcp:h/t") is None

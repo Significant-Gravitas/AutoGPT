@@ -128,10 +128,10 @@ async def test_a_participants_decline_takes_back_their_expert_rule(rows, redis):
     )
     with (
         patch(f"{_MODEL}.chat_db") as chats,
-        patch(f"{_MODEL}.chat_participants_db") as people,
+        patch(f"{_MODEL}.chat_participants_db") as participants,
     ):
         chats.return_value.get_chat_session_metadata = AsyncMock(return_value=chat)
-        people.return_value.is_chat_participant = AsyncMock(return_value=True)
+        participants.return_value.is_chat_participant = AsyncMock(return_value=True)
         await workflow.finish_step_cards("user-1", [_card(ReviewStatus.REJECTED)])
 
     async def in_another_chat(person: str) -> str | None:

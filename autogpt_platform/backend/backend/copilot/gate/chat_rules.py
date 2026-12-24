@@ -140,6 +140,7 @@ async def set_answer_rules(
     """
     scopes = scopes or {}
     chat: ChatSessionInfo | None = None
+    looked_up = False
     for review_id, rule in rules.items():
         row = answered.get(review_id)
         key = subject_keys.get(review_id)
@@ -153,14 +154,16 @@ async def set_answer_rules(
             await set_scoped_rule("team", user_id, None, key, rule)
         elif scope == "expert":
             try:
-                chat = chat or await get_chat_session_metadata(
-                    session_id, user_id, participants=True
-                )
+                if not looked_up:
+                    looked_up = True
+                    chat = await get_chat_session_metadata(
+                        session_id, user_id, participants=True
+                    )
             except Exception:
                 # The answers are already given: this costs only the wider rule.
                 logger.warning(
-                    f"Gate could not read whose chat {session_id} is; its rule "
-                    "holds in that chat only",
+                    f"Gate could not read whose chat {session_id} is; its rules "
+                    "hold in that chat only",
                     exc_info=True,
                 )
             # An unknown chat must not rule for Otto's chats instead.
