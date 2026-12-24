@@ -41,6 +41,7 @@ from backend.copilot.scheduled_chats.service_fixtures import (
 from backend.copilot.scheduled_chats.service_fixtures import (
     watch_scheduler_lock_fixture as watch_scheduler_lock_fixture,
 )
+from backend.data.redis_client import get_redis_async
 from backend.util.exceptions import NotFoundError, ScheduledChatBusyError
 from backend.util.test import SpinTestServer
 
@@ -488,6 +489,75 @@ async def test_a_run_that_lost_its_lock_leaves_no_job_behind(
 
         assert active == {"job-a", "job-b"}
         assert await list_paused_scheduled_chats(user_id) == []
+    finally:
+        await _cleanup(user_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_no_run_pauses_a_chat_while_a_late_one_puts_its_jobs_back(
+    server: SpinTestServer, scheduler: MagicMock, watch_scheduler_lock
+):
+    """A run that lost its lock finds the chat resumed, and resumes what it
+    paused. A pause in the middle of that would leave out the job still to be
+    resumed. It would then fire in a paused chat, and its next good run would
+    end the pause with the other job stopped."""
+    active = {"job-a", "job-b"}
+    late_pauses, let_it_go_on = asyncio.Event(), asyncio.Event()
+    late_resumes, let_it_finish = asyncio.Event(), asyncio.Event()
+
+    async def pause(schedule_id: str, *, user_id: str) -> bool:
+        if schedule_id not in active:
+            return False
+        active.remove(schedule_id)
+        if not late_pauses.is_set():
+            late_pauses.set()
+            await let_it_go_on.wait()
+        return True
+
+    async def resume(schedule_id: str, *, user_id: str) -> bool:
+        if let_it_go_on.is_set() and schedule_id == "job-b":
+            late_resumes.set()
+            await let_it_finish.wait()
+        active.add(schedule_id)
+        return True
+
+    async def run_late() -> None:
+        with pytest.raises(ScheduledChatBusyError):
+            await record_scheduled_run(run)
+
+    scheduler.pause_schedule.side_effect = pause
+    scheduler.resume_schedule.side_effect = resume
+    user_id, session_id = await _owner()
+    try:
+        routine = await _routine(user_id)
+        run = _routine_run(user_id, session_id, routine, "job-a")
+        for _ in range(2):
+            await record_scheduled_run(run)
+
+        async with asyncio.timeout(30), asyncio.TaskGroup() as tasks:
+            tasks.create_task(run_late())
+            await late_pauses.wait()
+            redis = await get_redis_async()
+            assert await redis.delete(service._lock_key(user_id, routine.id)) == 1
+            # Another run pauses the chat. Resumed, it fails twice more.
+            await record_scheduled_run(run)
+            assert await resume_scheduled_chat(user_id, routine.id) is True
+            for _ in range(2):
+                await record_scheduled_run(run)
+            let_it_go_on.set()
+            await late_resumes.wait()
+
+            contention = watch_scheduler_lock(user_id, routine.id)
+            waits = tasks.create_task(contention.wait())
+            third = tasks.create_task(record_scheduled_run(run))
+            await asyncio.wait({waits, third}, return_when=asyncio.FIRST_COMPLETED)
+            # The third failure waits, and pauses both jobs once they are back.
+            assert active == {"job-a"}
+            let_it_finish.set()
+
+        assert active == set()
+        assert await resume_scheduled_chat(user_id, routine.id) is True
+        assert active == {"job-a", "job-b"}
     finally:
         await _cleanup(user_id)
 

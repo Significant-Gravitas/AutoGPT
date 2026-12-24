@@ -80,9 +80,22 @@ class PausedScheduledChat(BaseModel):
     routine: bool = False
 
 
+class _LatePause(Exception):
+    """A run paused jobs for a streak that is paused or gone by the time it
+    saves: it lost the lock while the scheduler worked, and another writer came
+    first."""
+
+    def __init__(self, paused_ids: list[str]) -> None:
+        super().__init__(paused_ids)
+        self.paused_ids = paused_ids
+
+
 async def record_scheduled_run(run: ScheduledRun) -> None:
-    async with _scheduled_chat_write_lock(run.user_id, run.schedule_key):
-        await _record_scheduled_run(run)
+    try:
+        async with _scheduled_chat_write_lock(run.user_id, run.schedule_key):
+            await _record_scheduled_run(run)
+    except _LatePause as late:
+        await _settle_late_pause(run, late.paused_ids)
 
 
 async def _record_scheduled_run(run: ScheduledRun) -> None:
@@ -128,6 +141,8 @@ async def _record_scheduled_run(run: ScheduledRun) -> None:
             told=told,
             saw_pause=saw_pause,
         )
+    except _LatePause:
+        raise
     except Exception:
         # A pause with no row behind it is never listed or resumed: the chat
         # would stop without a word. Put the jobs back; the next run retries.
@@ -136,8 +151,7 @@ async def _record_scheduled_run(run: ScheduledRun) -> None:
         raise
     if row is None:
         # Another run of this chat paused it after this one read the streak,
-        # and told the owner. That pause stands, and has the jobs this one
-        # paused.
+        # and told the owner. That pause stands.
         return
     if withdraw:
         # A new failure replaced the streak the owner was told about, or the
@@ -235,11 +249,14 @@ async def _scheduled_chat_write_lock(
     user_id: str, schedule_key: str
 ) -> AsyncIterator[None]:
     """Serialize the read and scheduler transition for a chat on any replica."""
-    key = f"copilot:scheduled_chat_lock:{len(user_id)}:{user_id}:{schedule_key}"
-    async with scheduler_write_lock(key) as held:
+    async with scheduler_write_lock(_lock_key(user_id, schedule_key)) as held:
         if not held:
             raise ScheduledChatBusyError("Could not acquire scheduled chat write lock")
         yield
+
+
+def _lock_key(user_id: str, schedule_key: str) -> str:
+    return f"copilot:scheduled_chat_lock:{len(user_id)}:{user_id}:{schedule_key}"
 
 
 async def _resume_and_clear(user_id: str, row: ScheduledChatStreak) -> None:
@@ -357,7 +374,7 @@ async def _save(
     pause never overwrites that pause: its jobs are paused, and a row that
     says otherwise could never be resumed. Only a run that saw the pause
     (*saw_pause*), and found the jobs firing again, replaces it. Returns None
-    when the pause stands, *paused_ids* added to it."""
+    when the pause stands, and raises if this run paused jobs for it too."""
     now = datetime.now(tz=timezone.utc)
     fields = {
         "scheduleIds": paused_ids,
@@ -390,8 +407,7 @@ async def _save(
                 where=_key(run.user_id, run.schedule_key)
             )
         if paused_ids:
-            await _join_pause(run, paused_ids)
-            return None
+            raise _LatePause(paused_ids)
     await ScheduledChatStreak.prisma().delete_many(where=where)
     try:
         return await ScheduledChatStreak.prisma().create(
@@ -407,21 +423,41 @@ async def _save(
         return None
 
 
-async def _join_pause(run: ScheduledRun, paused_ids: list[str]) -> None:
-    """The streak a run read is paused or gone by the time it saves its own
-    pause. If a pause stands, add the jobs this run paused, so Resume starts
-    them too. If none does, the chat was resumed or worked since, and a pause
-    saved now would stop it again: raise, so the caller puts the jobs back and
-    the run is sent again."""
-    if not await ScheduledChatStreak.prisma().update_many(
-        where={
-            "userId": run.user_id,
-            "scheduleKey": run.schedule_key,
-            "NOT": [{"pausedAt": None}],
-        },
-        data={"scheduleIds": {"push": paused_ids}},
-    ):
+async def _settle_late_pause(run: ScheduledRun, paused_ids: list[str]) -> None:
+    """Add the jobs of a late pause to the one that stands, so Resume starts
+    them too. If none stands, the chat was resumed or worked since, and a pause
+    saved now would stop it again: put the jobs back, and raise, so the run is
+    sent again.
+
+    It takes the lock again first, if it can. A pause made while a job is being
+    put back would leave that job out, as paused already. It would then fire in
+    a paused chat, and its next good run would end the pause with the rest
+    still stopped."""
+    async with scheduler_write_lock(_lock_key(run.user_id, run.schedule_key)):
+        joined = False
+        try:
+            joined = await _join_pause(run, paused_ids)
+        finally:
+            # Also without the lock or an answer from the database: a pause
+            # with no row behind it is never listed or resumed.
+            if not joined:
+                await unpause(run.user_id, paused_ids)
+    if not joined:
         raise ScheduledChatBusyError("The streak ended while its chat was being paused")
+
+
+async def _join_pause(run: ScheduledRun, paused_ids: list[str]) -> bool:
+    """Add jobs to the chat's pause, and say whether one stands."""
+    return bool(
+        await ScheduledChatStreak.prisma().update_many(
+            where={
+                "userId": run.user_id,
+                "scheduleKey": run.schedule_key,
+                "NOT": [{"pausedAt": None}],
+            },
+            data={"scheduleIds": {"push": paused_ids}},
+        )
+    )
 
 
 async def _raise_paused(

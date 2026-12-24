@@ -194,14 +194,31 @@ async def test_concurrent_pause_writes_while_the_lease_is_held_or_expired(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "locked_again, joined, error",
+    [
+        pytest.param(True, 0, "streak ended", id="locked-again"),
+        pytest.param(False, 0, "streak ended", id="lock-out-of-reach"),
+        pytest.param(True, RuntimeError("down"), "down", id="database-down"),
+    ],
+)
 async def test_a_pause_whose_streak_is_gone_is_put_back(
-    scheduler: MagicMock, mocker: MockerFixture
+    scheduler: MagicMock,
+    mocker: MockerFixture,
+    locked_again: bool,
+    joined: int | Exception,
+    error: str,
 ):
     """The chat was resumed or worked since the run read it. A pause saved now
-    would stop it again, so the run's job is resumed and the run sent again."""
-    mocker.patch.object(
-        scheduler_write_lock, "get_redis_async", return_value=FakeAtResetRedis()
-    )
+    would stop it again, so the run's job is resumed, even if the lock can't be
+    taken again or the database doesn't answer."""
+    lock_results = iter([True, locked_again])
+
+    @asynccontextmanager
+    async def acquire(_key: str) -> AsyncIterator[bool]:
+        yield next(lock_results)
+
+    lock = mocker.patch.object(service, "scheduler_write_lock", side_effect=acquire)
     row = ScheduledChatStreak.model_construct(
         id="streak-1",
         scheduleIds=[],
@@ -216,12 +233,12 @@ async def test_a_pause_whose_streak_is_gone_is_put_back(
     )
     rows = MagicMock(
         find_unique=AsyncMock(return_value=row),
-        update_many=AsyncMock(return_value=0),
+        update_many=AsyncMock(side_effect=[0, joined]),
         create=AsyncMock(),
     )
     mocker.patch.object(ScheduledChatStreak, "prisma", return_value=rows)
 
-    with pytest.raises(ScheduledChatBusyError, match="streak ended"):
+    with pytest.raises((RuntimeError, ScheduledChatBusyError), match=error):
         await record_scheduled_run(
             scheduled_run(
                 "owner",
@@ -230,6 +247,7 @@ async def test_a_pause_whose_streak_is_gone_is_put_back(
             )
         )
 
+    assert lock.call_count == 2
     scheduler.pause_schedule.assert_awaited_once_with("sched-1", user_id="owner")
     scheduler.resume_schedule.assert_awaited_once_with("sched-1", user_id="owner")
     rows.create.assert_not_awaited()
