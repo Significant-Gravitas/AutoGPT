@@ -2,6 +2,8 @@
 blocklist's entries, and which redirect URIs make a verified client's
 registration."""
 
+import json
+
 import pytest
 from pydantic import ValidationError
 
@@ -123,6 +125,16 @@ def test_only_antigravitys_remote_callback_is_listed_out_of_the_box():
 def test_a_verified_callback_client_no_registration_could_match_stops_startup(
     monkeypatch: pytest.MonkeyPatch, clients: dict[str, list[str]]
 ):
-    monkeypatch.delenv("OAUTH_VERIFIED_CALLBACK_CLIENTS", raising=False)
+    # The environment outranks a .env file, which outranks Config's arguments.
+    monkeypatch.setenv("OAUTH_VERIFIED_CALLBACK_CLIENTS", json.dumps(clients))
     with pytest.raises(ValidationError, match="oauth_verified_callback_clients"):
-        Config(oauth_verified_callback_clients=clients)
+        Config()
+
+
+def test_the_default_verified_callback_clients_are_accepted(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    default = Config.model_fields["oauth_verified_callback_clients"].default
+    monkeypatch.setenv("OAUTH_VERIFIED_CALLBACK_CLIENTS", json.dumps(default))
+
+    assert Config().oauth_verified_callback_clients == default
