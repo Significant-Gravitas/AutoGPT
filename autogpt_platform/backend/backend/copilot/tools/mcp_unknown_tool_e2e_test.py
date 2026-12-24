@@ -119,6 +119,27 @@ async def test_an_unknown_tool_on_a_server_whose_names_are_all_too_long(
     )
 
 
+@pytest.mark.parametrize("shape", ["isError result"], scope="module")
+@pytest.mark.parametrize("era", ERAS)
+async def test_an_unknown_tool_hint_says_which_tools_it_leaves_out(
+    account: Account, shape: str, era: str
+):
+    server = account.servers[era]
+    server.serve([*numbered_tools(2), tool("get_item_".ljust(150, "x"), "Item.")])
+
+    message = json.loads(await _run(account, server, "list_invoices"))["message"]
+
+    assert message == (
+        "MCP tool 'list_invoices' returned an error: Unknown tool: list_invoices No "
+        "tool named 'list_invoices' exists on this server. Available tools: "
+        "get_item_0000, get_item_0001. Search them with describe_capability("
+        f"id='{server.url}', query='<what you need>'). 1 of its 3 tools are "
+        "outside the names and search (past the first 1000, or a name over 128 "
+        "characters); describe_capability with tool='<exact name>' and "
+        "run_capability still reach them."
+    )
+
+
 async def _run(account: Account, server: Server, name: str) -> str:
     return await executed(
         RunCapabilityTool(),

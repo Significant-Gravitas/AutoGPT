@@ -164,9 +164,11 @@ def unknown_tool_message(
     total: int,
     capability_id: str,
     partial: bool,
+    outside: str,
 ) -> str:
     """The hint for a call to a name the server doesn't list: the closest
-    names, else its first names, with a pointer to search."""
+    names, else its first names, with a pointer to search and, beside any
+    names, *outside*: what the names and search leave out."""
     missing = (
         f" No tool named '{tool_name}' is in the part of this server's tool list "
         "that was read"
@@ -178,7 +180,7 @@ def unknown_tool_message(
     if closest:
         return (
             f"{missing}. Closest names: {', '.join(closest)}. Search its tools "
-            f"with {search}.{note}"
+            f"with {search}.{outside}{note}"
         )
     if not total:
         return f"{missing}.{note}" if partial else f"{missing}; it lists no tools."
@@ -189,10 +191,13 @@ def unknown_tool_message(
         )
     names = ", ".join(first_names)
     if searchable <= len(first_names):
-        return f"{missing}. Available tools: {names}. Search them with {search}.{note}"
+        return (
+            f"{missing}. Available tools: {names}. Search them with "
+            f"{search}.{outside}{note}"
+        )
     return (
         f"{missing}. Search its tools with {search}. The first "
-        f"{len(first_names)} of its {total} tools: {names}.{note}"
+        f"{len(first_names)} of its {total} tools: {names}.{outside}{note}"
     )
 
 

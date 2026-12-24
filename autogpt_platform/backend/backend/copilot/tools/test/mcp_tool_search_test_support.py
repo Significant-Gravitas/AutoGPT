@@ -15,7 +15,6 @@ import httpx
 import prisma.models
 import pytest
 from aiohttp import web
-from autogpt_libs.auth import get_user_id
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -23,10 +22,10 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from prisma.enums import ReviewStatus
 from pydantic import BaseModel, ConfigDict
 
+from backend.api.credential_scope import credential_user_id
 from backend.api.features.mcp.routes import router as mcp_routes
 from backend.blocks.mcp.test_server import create_test_mcp_app
 from backend.copilot.model import ChatSession
-from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.copilot.tools._test_data import _ensure_db_connected
 from backend.copilot.tools.base import BaseTool
 from backend.copilot.tools.describe_capability import DescribeCapabilityTool
@@ -34,6 +33,7 @@ from backend.copilot.tools.models import ReviewRequiredResponse, ToolResponseBas
 from backend.copilot.tools.resume_capability import ResumeCapabilityTool
 from backend.copilot.tools.run_capability import RunCapabilityTool
 from backend.data.db_accessors import review_db
+from backend.data.entitlement import enforce_payment_paywall
 from backend.data.user import get_or_create_user
 from backend.util.request_test_helpers import trust_endpoints
 
@@ -188,7 +188,7 @@ async def _server(
 
 
 async def _store_token(user_id: str, server_url: str) -> None:
-    _token_routes.dependency_overrides[get_user_id] = lambda: user_id
+    _token_routes.dependency_overrides[credential_user_id] = lambda: user_id
     transport = httpx.ASGITransport(app=_token_routes)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         response = await client.post(

@@ -7,6 +7,7 @@ import prisma.models
 import pytest
 import pytest_asyncio
 
+from backend.api.features.orgs.db import get_user_default_team
 from backend.blocks.basic import StoreValueBlock
 from backend.copilot.context import set_execution_context
 from backend.copilot.permissions import MCP_GATE, CopilotPermissions
@@ -22,9 +23,10 @@ from backend.copilot.tools.test.mcp_tool_search_test_support import (
 )
 
 from ._test_data import make_session
+from .base import _LARGE_OUTPUT_THRESHOLD
 from .describe_capability import DescribeCapabilityTool
 from .mcp_discovery import (
-    EXPANDED_SCHEMA_MAX_CHARS,
+    EXPANDED_REPLY_MAX_CHARS,
     NAME_INDEX_MAX_CHARS,
     NAME_MAX_CHARS,
     ONE_TOOL_DESCRIPTION_MAX_CHARS,
@@ -134,12 +136,15 @@ async def account() -> AsyncIterator[Account]:
 
 @pytest_asyncio.fixture(scope="module")
 async def expert_id(account: Account) -> AsyncIterator[str]:
+    organization_id, team_id = await get_user_default_team(account.user_id)
     expert = await prisma.models.Expert.prisma().create(
         data={
             "name": "Sweep expert",
             "role": "Operations",
             "identity": "You are an expert.",
             "ownerUserId": account.user_id,
+            "organizationId": organization_id,
+            "teamId": team_id,
             "credentialsSeededAt": datetime.now(UTC),
         }
     )
@@ -309,9 +314,14 @@ async def test_a_hostile_schema_is_cut_to_its_cap(
 
     assert isinstance(response, MCPToolsDiscoveredResponse)
     [info] = response.tools
-    cap = EXPANDED_SCHEMA_MAX_CHARS if expand else ONE_TOOL_SCHEMA_MAX_CHARS
+    cap = (
+        EXPANDED_REPLY_MAX_CHARS - len(info.description)
+        if expand
+        else ONE_TOOL_SCHEMA_MAX_CHARS
+    )
     assert info.input_schema is not None
     assert len(json.dumps(info.input_schema)) <= cap
+    assert len(response.model_dump_json(exclude_none=True)) <= _LARGE_OUTPUT_THRESHOLD
     assert response.message.endswith(STILL_SHORTENED if expand else MORE_OF_IT)
     assert server.calls == []
 

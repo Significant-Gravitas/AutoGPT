@@ -56,7 +56,10 @@ RUN_NAME_INDEX_MAX_CHARS = 6_000
 ONE_TOOL_DESCRIPTION_MAX_CHARS = 2000
 ONE_TOOL_SCHEMA_MAX_CHARS = 8000
 EXPANDED_DESCRIPTION_MAX_CHARS = 8000
-EXPANDED_SCHEMA_MAX_CHARS = 60_000
+# With expand=true the description and the schema share this, which keeps the
+# reply under the tool base's 45,000 characters, past which Otto gets a cut
+# preview and a file.
+EXPANDED_REPLY_MAX_CHARS = 43_000
 CLOSEST_NAMES = 10
 UNKNOWN_TOOL_LISTED_NAMES = 40
 
@@ -98,8 +101,18 @@ def unknown_tool_hint(
     searchable = _searchable(tools)
     closest = _closest_names(searchable, tool_name)
     first = [t.name for t in searchable[:UNKNOWN_TOOL_LISTED_NAMES]]
+    outside = outside_note(
+        len(tools), len(searchable), SEARCH_MAX_TOOLS, NAME_MAX_CHARS
+    )
     hint = unknown_tool_message(
-        tool_name, closest, first, len(searchable), len(tools), capability_id, partial
+        tool_name,
+        closest,
+        first,
+        len(searchable),
+        len(tools),
+        capability_id,
+        partial,
+        outside,
     )
     return hint, ", ".join(closest or first)
 
@@ -202,18 +215,12 @@ async def _one_tool(
         return await asyncio.to_thread(
             _no_such_tool, tools, lookup.tool, name, capability_id, session_id, partial
         )
-    description_cap, schema_cap = (
-        (EXPANDED_DESCRIPTION_MAX_CHARS, EXPANDED_SCHEMA_MAX_CHARS)
-        if lookup.expand
-        else (ONE_TOOL_DESCRIPTION_MAX_CHARS, ONE_TOOL_SCHEMA_MAX_CHARS)
-    )
+    description, schema_cap = _one_tool_caps(match.description, lookup.expand)
     schema, input_schema = await asyncio.to_thread(
         _parsed_schema, match.input_schema, schema_cap
     )
     info = MCPToolInfo(
-        name=match.name,
-        description=match.description[:description_cap],
-        input_schema=input_schema,
+        name=match.name, description=description, input_schema=input_schema
     )
     message = one_tool_message(lookup.tool, name, capability_id) + query_set_aside(
         lookup.query
@@ -222,7 +229,7 @@ async def _one_tool(
         message += shortened_note(
             lookup.expand,
             len(match.description) <= EXPANDED_DESCRIPTION_MAX_CHARS
-            and schema.full_length <= EXPANDED_SCHEMA_MAX_CHARS,
+            and len(match.description) + schema.full_length <= EXPANDED_REPLY_MAX_CHARS,
         )
     return MCPToolsDiscoveredResponse(
         message=message,
@@ -231,6 +238,14 @@ async def _one_tool(
         session_id=session_id,
         listing="tool",
     ).from_outside(info)
+
+
+def _one_tool_caps(description: str, expand: bool) -> tuple[str, int]:
+    """The description as sent and the schema's cap."""
+    if not expand:
+        return description[:ONE_TOOL_DESCRIPTION_MAX_CHARS], ONE_TOOL_SCHEMA_MAX_CHARS
+    kept = description[:EXPANDED_DESCRIPTION_MAX_CHARS]
+    return kept, EXPANDED_REPLY_MAX_CHARS - len(kept)
 
 
 def _no_such_tool(

@@ -88,7 +88,7 @@ def _catalog_tool(name: str, index: int, fillers: int) -> dict[str, Any]:
             "type": "array",
             "items": {
                 "type": "object",
-                "properties": {f"setting_{n}": setting for n in range(270)},
+                "properties": {f"setting_{n}": setting for n in range(247)},
             },
         }
     return tool(
