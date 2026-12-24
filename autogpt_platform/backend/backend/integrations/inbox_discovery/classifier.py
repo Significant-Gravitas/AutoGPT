@@ -157,9 +157,11 @@ _STRIPE_RECEIPT_RE = re.compile(
 )
 
 # The notice a Zendesk agent gets for a ticket ("[Acme] Assignment: Printer
-# down", "Ticket #88 assigned to you").
+# down", "Ticket #88 assigned to you"). "Assignment:" counts only where
+# Zendesk puts it, first after the account tag, so a reply about a customer's
+# own assignment ("[Acme] Re: Assignment: essay feedback") does not.
 _ZENDESK_AGENT_RE = re.compile(
-    r"\bassignment\s*:|\bassigned\s+to\s+(?:you|your\s+group)\b",
+    r"^(?:\[[^\]]+\]\s*)?assignment\s*:|\bassigned\s+to\s+(?:you|your\s+group)\b",
     re.IGNORECASE,
 )
 
@@ -251,11 +253,16 @@ def _classify_message(
     # ("Zendesk Support", "Verify your email address for Zendesk access") and
     # an agent's ("Sign in to Zendesk", "[Acme] Assignment: ...") name Zendesk
     # or the assignment.
+    is_zendesk_assignment = bool(
+        supported is not None
+        and supported.slug == "zendesk"
+        and _ZENDESK_AGENT_RE.search(subject)
+    )
     if supported is not None and supported.slug == "zendesk":
         if not (
             "zendesk" in from_name.lower()
             or "zendesk" in subject.lower()
-            or _ZENDESK_AGENT_RE.search(subject)
+            or is_zendesk_assignment
         ):
             return None, None, None
 
@@ -280,11 +287,7 @@ def _classify_message(
     has_security = bool(_SECURITY_PROOF_RE.search(subject))
     # A Zendesk assignment notice is workspace proof too: it reaches only an
     # agent, and Graph never says whether it carried List-Unsubscribe.
-    has_workspace = bool(_WORKSPACE_PROOF_RE.search(subject)) or bool(
-        supported is not None
-        and supported.slug == "zendesk"
-        and _ZENDESK_AGENT_RE.search(subject)
-    )
+    has_workspace = bool(_WORKSPACE_PROOF_RE.search(subject)) or is_zendesk_assignment
     is_automated_local = bool(_AUTOMATED_LOCAL_RE.search(local_part))
     is_reply = bool(_REPLY_PREFIX_RE.match(subject))
     is_named_sender = bool(from_name and _NAMED_SENDER_RE.match(from_name))

@@ -1,8 +1,11 @@
 """Tests for the provider-agnostic inbox header precision classifier."""
 
+import re
+from pathlib import Path
+
 import pytest
 
-from backend.integrations.inbox_discovery import catalog
+from backend.integrations.inbox_discovery import catalog, classifier
 from backend.integrations.inbox_discovery.classifier import classify_inbox_headers
 from backend.integrations.inbox_discovery.models import (
     InboxMessageHeader,
@@ -309,27 +312,38 @@ def test_filters_via_relays_stripe_merchant_receipts_and_human_replies():
 
 
 def test_a_help_desk_s_mail_to_its_customer_is_not_zendesk_usage():
-    # Billing words would make this high-confidence Zendesk without the rule:
-    # it is only Acme's help desk answering one of its customers.
-    customer = classify_inbox_headers(
-        [
-            InboxMessageHeader(
-                from_name="Acme Support",
-                from_email="support@acme.zendesk.com",
-                subject="[Acme] Invoice #1042 is wrong",
-            )
-        ],
-        source="google",
-        user_email="dana@example.com",
-    )
-    assert customer.detected_tools == []
-    assert customer.unsupported_tools == []
+    # Acme's help desk answering one of its customers: billing words would
+    # make the first high-confidence Zendesk without the rule, and the second
+    # is the customer's own assignment, not a Zendesk one.
+    for subject in (
+        "[Acme] Invoice #1042 is wrong",
+        "[Acme] Re: Assignment: essay feedback",
+    ):
+        customer = classify_inbox_headers(
+            [
+                InboxMessageHeader(
+                    from_name="Acme Support",
+                    from_email="support@acme.zendesk.com",
+                    subject=subject,
+                )
+            ],
+            source="google",
+            user_email="dana@example.com",
+        )
+        assert customer.detected_tools == [], subject
+        assert customer.unsupported_tools == [], subject
 
-    # Zendesk's own mail and an agent's assignment notice still count.
+    # Zendesk named by the sender alone, by the subject alone, or an agent's
+    # assignment notice: each still counts.
     for header in (
         InboxMessageHeader(
-            from_name="Zendesk",
-            from_email="support@support.zendesk.com",
+            from_name="Zendesk Support",
+            from_email="sponsored_accounts@zendesk.com",
+            subject="Your invoice is ready",
+        ),
+        InboxMessageHeader(
+            from_name="Auto-GPT",
+            from_email="support@d3v-autogpt.zendesk.com",
             subject="Verify your email address for Zendesk access",
         ),
         InboxMessageHeader(
@@ -402,15 +416,19 @@ def test_turbotax_mail_and_a_business_s_invoice_are_not_quickbooks_usage():
     assert result.detected_tools == []
     assert result.unsupported_tools == []
 
-    # QuickBooks' and Intuit's own billing mail to the user still counts.
-    for subject in (
-        "Your QuickBooks Online subscription invoice",
-        "Your receipt from Intuit",
+    # QuickBooks' and Intuit's own billing mail to the user still counts,
+    # whether QuickBooks is named by both, by the sender alone or by the
+    # subject alone.
+    for from_name, subject in (
+        ("QuickBooks", "Your QuickBooks Online subscription invoice"),
+        ("QuickBooks", "Your receipt from Intuit"),
+        ("QuickBooks", "Your subscription renewal"),
+        ("Intuit", "Your QuickBooks Online invoice"),
     ):
         own = classify_inbox_headers(
             [
                 InboxMessageHeader(
-                    from_name="QuickBooks",
+                    from_name=from_name,
                     from_email="quickbooks@notification.intuit.com",
                     subject=subject,
                 )
@@ -419,6 +437,16 @@ def test_turbotax_mail_and_a_business_s_invoice_are_not_quickbooks_usage():
             user_email="dana@example.com",
         )
         assert [t.slug for t in own.detected_tools] == ["quickbooks"], subject
+
+
+def test_every_slug_a_classifier_rule_names_is_in_the_supported_catalog():
+    # A per-tool rule is keyed on its catalog slug, so renaming the slug
+    # would switch the rule off without an error.
+    source = Path(classifier.__file__).read_text(encoding="utf-8")
+    named = set(re.findall(r'supported\.slug == "([a-z0-9_]+)"', source))
+
+    assert {"stripe", "zendesk", "quickbooks"} <= named
+    assert named <= {entry.slug for entry in catalog.SUPPORTED_TOOL_CATALOG}
 
 
 def test_detects_supported_and_unsupported_roadmap_demand_without_leaking_unknowns():

@@ -97,6 +97,6 @@ def test_quickbooks_and_zendesk_mail_matches_their_native_providers():
     assert quickbooks is not None and quickbooks.native_provider == "quickbooks"
     assert match_supported_domain("quickbooks.com") is quickbooks
 
-    # Supported tools are no longer counted as roadmap demand.
+    # A supported tool's domain never counts as unsupported roadmap demand.
     assert match_unsupported_domain("acme.zendesk.com") is None
     assert match_unsupported_domain("notification.intuit.com") is None
