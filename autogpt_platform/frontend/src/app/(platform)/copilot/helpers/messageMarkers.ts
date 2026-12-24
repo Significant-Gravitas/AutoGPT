@@ -4,6 +4,8 @@
 const COPILOT_ERROR_PREFIX = "[__COPILOT_ERROR_f7a1__]";
 const COPILOT_RETRYABLE_ERROR_PREFIX = "[__COPILOT_RETRYABLE_ERROR_a9c2__]";
 const COPILOT_SYSTEM_PREFIX = "[__COPILOT_SYSTEM_e3b0__]";
+// What every prefix above starts with.
+const MARKER_START = "[__COPILOT_";
 
 export type MarkerType = "error" | "retryable_error" | "system" | null;
 
@@ -60,4 +62,12 @@ export function parseSpecialMarkers(text: string): {
   }
 
   return { markerType: null, markerText: "", cleanText: text };
+}
+
+/** Whether the text is a marker. Plain text, which the replay check meets on
+ *  every streamed delta, skips the regexes. */
+export function hasSpecialMarker(text: string): boolean {
+  return (
+    text.includes(MARKER_START) && parseSpecialMarkers(text).markerType !== null
+  );
 }
