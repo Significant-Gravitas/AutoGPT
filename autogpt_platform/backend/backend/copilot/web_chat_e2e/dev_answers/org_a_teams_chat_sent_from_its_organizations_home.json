@@ -1,0 +1,171 @@
+{
+  "answer": {
+    "headers": {
+      "cache-control": "no-cache, no-store, no-cache, must-revalidate, private",
+      "connection": "keep-alive",
+      "content-type": "text/event-stream; charset=utf-8",
+      "expires": "0",
+      "pragma": "no-cache",
+      "referrer-policy": "strict-origin-when-cross-origin",
+      "x-accel-buffering": "no",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "x-vercel-ai-ui-message-stream": "v1",
+      "x-xss-protection": "1; mode=block"
+    },
+    "status": 200,
+    "stream": [
+      {
+        "data": {
+          "data": {
+            "message": "Message received…"
+          },
+          "type": "data-status"
+        },
+        "id": "<id 1>:<stream id>"
+      }
+    ]
+  },
+  "chat": {
+    "queued_follow_ups": {
+      "body": {
+        "count": 0,
+        "messages": []
+      },
+      "headers": {
+        "cache-control": "no-store, no-cache, must-revalidate, private",
+        "content-type": "application/json",
+        "expires": "0",
+        "pragma": "no-cache",
+        "referrer-policy": "strict-origin-when-cross-origin",
+        "x-content-type-options": "nosniff",
+        "x-frame-options": "DENY",
+        "x-xss-protection": "1; mode=block"
+      },
+      "status": 200
+    },
+    "session": {
+      "body": {
+        "active_stream": {
+          "checkpoint": null,
+          "last_message_id": "<stream id>",
+          "started_at": "<time>",
+          "turn_id": "<id 1>"
+        },
+        "background_outcome": null,
+        "background_pending": false,
+        "chat_status": "running",
+        "created_at": "<time>",
+        "expert_id": null,
+        "has_more_messages": false,
+        "id": "<chat>",
+        "is_multiplayer": false,
+        "messages": [
+          {
+            "author_user_id": "<you>",
+            "content": "Plan my week",
+            "created_at": "<time>",
+            "duration_ms": null,
+            "function_call": null,
+            "id": "<id 2>",
+            "llm_auth_provider": null,
+            "llm_credential_id": null,
+            "metadata": null,
+            "model": null,
+            "name": null,
+            "refusal": null,
+            "role": "user",
+            "sequence": 0,
+            "session_id": "<chat>",
+            "tool_call_id": null,
+            "tool_calls": null
+          }
+        ],
+        "metadata": {
+          "autopilot_mode": null,
+          "builder_graph_id": null,
+          "delegated_by_expert_id": null,
+          "delegated_by_session_id": null,
+          "dream_pass_id": null,
+          "dry_run": false,
+          "execution_target": {
+            "kind": "cloud"
+          },
+          "handed_off_from_expert_id": null,
+          "kind": "normal",
+          "llm_auth_provider": "platform",
+          "llm_credential_id": null,
+          "llm_provider_session_ids": {},
+          "onboarding_interview_ending": null,
+          "onboarding_interview_first_task": null,
+          "onboarding_interview_stage": null,
+          "origin": "interactive",
+          "pending_question": null,
+          "purpose": null,
+          "source_platform": null
+        },
+        "oldest_sequence": 0,
+        "organization_id": "<team organization>",
+        "team_id": "<team>",
+        "total_completion_tokens": 0,
+        "total_prompt_tokens": 0,
+        "updated_at": "<time>",
+        "user_id": "<you>"
+      },
+      "headers": {
+        "cache-control": "no-store, no-cache, must-revalidate, private",
+        "content-type": "application/json",
+        "expires": "0",
+        "pragma": "no-cache",
+        "referrer-policy": "strict-origin-when-cross-origin",
+        "x-content-type-options": "nosniff",
+        "x-frame-options": "DENY",
+        "x-xss-protection": "1; mode=block"
+      },
+      "status": 200
+    }
+  },
+  "turns": [
+    {
+      "context": null,
+      "cost_context": {
+        "generation": null,
+        "team_org_id": "<team organization>",
+        "trial_id": null,
+        "user_id": "<you>"
+      },
+      "credential_pins": {},
+      "enqueued_at": "<time>",
+      "envelope": {
+        "ai_parent_span_id": null,
+        "ai_trace_id": null,
+        "deadline_at": null,
+        "depth": 0,
+        "own_team_only": false,
+        "spend_session_id": "<chat>",
+        "tainted": false,
+        "tools": null,
+        "tree_id": "<id 1>"
+      },
+      "file_ids": null,
+      "impersonated": false,
+      "is_user_message": true,
+      "llm_auth_provider": "platform",
+      "llm_credential_id": null,
+      "message": "Plan my week",
+      "message_metadata": null,
+      "model": null,
+      "organization_id": "<team organization>",
+      "permissions": null,
+      "request_arrival_at": "<time>",
+      "scheduled": null,
+      "session_id": "<chat>",
+      "team_id": "<team>",
+      "tool_name": "chat",
+      "trace_headers": "<not recorded>",
+      "turn_id": "<id 1>",
+      "unattended": false,
+      "user_id": "<you>"
+    }
+  ]
+}
