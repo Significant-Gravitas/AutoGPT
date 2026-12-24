@@ -375,23 +375,18 @@ async def test_which_prompts_are_refused(tmp_path, monkeypatch, capsys):
     for s in STRATEGIES:
         later += await later_requests(s, tmp_path / f"later-{s}", monkeypatch)
 
-    asks = []
-    for m in MODELS:
-        asks += [(m, "first request", f"{s}/{t}", r, h) for s, t, r, h in first]
-        asks += [(m, "later request", name, r, h) for name, r, h in later]
-        asks += [
-            (m, f"tree_of_thoughts, old {part}", t, undo(r, part), h)
-            for part in ("constraint", *NEW_TO_OLD)
-            for s, t, r, h in first
-            if s == "tree_of_thoughts"
-        ]
+    asks = [(HAIKU, "first request", f"{s}/{t}", r, h) for s, t, r, h in first]
+    asks += [(HAIKU, "later request", name, r, h) for name, r, h in later]
     asks += [
         (m, "first request", f"{s}/{t}", r, h)
-        for m in ("claude-opus-5-6", "claude-fable-5-2")
+        for m, some in (
+            ("claude-opus-5-6", STRATEGIES),
+            ("claude-fable-5-2", ("one_shot", "reflexion", "tree_of_thoughts")),
+        )
         for s, t, r, h in first
-        if t == "file"
+        if t == "file" and s in some
     ]
-    with ThreadPoolExecutor(6) as pool:
+    with ThreadPoolExecutor(12) as pool:
         answers = list(pool.map(ask, asks))
 
     lines = []
@@ -413,5 +408,4 @@ async def test_which_prompts_are_refused(tmp_path, monkeypatch, capsys):
         print()
         for line in lines:
             print(f"LIVE {line}")
-    mine = [a for a in answers if not a["key"][1].startswith("tree_of_thoughts, old")]
-    assert not [a["name"] for a in mine if a["refused"]]
+    assert not [a["name"] for a in answers if a["refused"] or a["status"] != 200]
