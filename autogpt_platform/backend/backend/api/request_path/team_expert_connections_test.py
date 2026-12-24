@@ -1139,7 +1139,15 @@ async def test_a_connection_given_while_the_expert_is_archived_goes_with_it(
         assert await waiting_on([lock]) == lock
         write.set()
     assert archiving.result().status_code == 204, archiving.result().text
+    # It was given. The answer lists what the expert has, and finds no expert when
+    # the archive gets there first.
     assert giving.result().status_code in (200, 404), giving.result().text
+    assert await prisma.auditlog.count(
+        where={
+            "entityId": scene.expert_id,
+            "action": "TEAM_EXPERT_CONNECTION_GRANTED",
+        }
+    )
     assert not await prisma.expertcredential.count(where={"expertId": scene.expert_id})
 
 
