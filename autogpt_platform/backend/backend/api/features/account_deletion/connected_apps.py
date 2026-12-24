@@ -46,24 +46,27 @@ async def revoke_connected_apps(user_id: str) -> None:
     all. An error listing the credentials or from the managed cleanup
     propagates, so the account stays open.
     """
-    for organization_id in await organizations_with_credentials(user_id):
-        with credential_scope(organization_id):
-            await _revoke_here(user_id)
-    await cleanup_user_managed_credentials(user_id)
-
-
-async def _revoke_here(user_id: str) -> None:
-    """`revoke_connected_apps` in the organization the scope names."""
-    credentials = await creds_manager.store.get_all_creds(user_id)
+    # Every list before the first revoke: one that can't be read leaves the
+    # account open with all its apps, not with some of them gone.
+    connected = [
+        (organization_id, credentials)
+        for organization_id in await organizations_with_credentials(user_id)
+        for credentials in await creds_manager.store.scoped(
+            organization_id
+        ).get_all_creds(user_id)
+        if _is_user_connected(credentials)
+    ]
     # At most a few provider calls at once: someone with many connected apps
     # shouldn't burst the HTTP pool or trip a provider's rate limit.
     slots = asyncio.Semaphore(MAX_CONCURRENT_REVOKES)
 
-    async def revoke(creds: Credentials) -> None:
+    async def revoke(organization_id: str, creds: Credentials) -> None:
         async with slots:
-            await _revoke_one(user_id, creds)
+            with credential_scope(organization_id):
+                await _revoke_one(user_id, creds)
 
-    await asyncio.gather(*(revoke(c) for c in credentials if _is_user_connected(c)))
+    await asyncio.gather(*(revoke(*one) for one in connected))
+    await cleanup_user_managed_credentials(user_id)
 
 
 def _is_user_connected(creds: Credentials) -> bool:

@@ -160,6 +160,7 @@ def posthog(mocker: MockerFixture) -> MagicMock:
 @pytest.fixture
 def edges(mocker: MockerFixture, account: Account, posthog: MagicMock) -> Edges:
     creds_manager = mocker.patch(f"{PACKAGE}.connected_apps.creds_manager")
+    creds_manager.store.scoped.return_value = creds_manager.store
     creds_manager.store.get_all_creds = AsyncMock(return_value=_credentials())
     mocker.patch(
         f"{PACKAGE}.connected_apps.organizations_with_credentials",
