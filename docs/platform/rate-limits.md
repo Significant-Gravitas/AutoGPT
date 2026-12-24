@@ -377,14 +377,17 @@ Running one block directly, through v1's `POST /blocks/{block_id}/execute` or th
 
 MCP clients [register themselves to sign in](integrating/mcp-server.md#sign-in-with-oauth) at `POST /api/oauth/register`, unless an install sets `OAUTH_DYNAMIC_CLIENT_REGISTRATION=false`. Registrations there are limited:
 
-| Limit                     | Counted per       |
-| ------------------------- | ----------------- |
-| 10 registrations an hour  | IP address        |
-| 500 registrations an hour | everyone together |
+| Limit                     | Counted per                                   |
+| ------------------------- | --------------------------------------------- |
+| 10 registrations an hour  | IP address                                    |
+| 500 registrations an hour | everyone together                             |
+| 100 registrations an hour | IP address, for a verified client's callbacks |
+| 500 registrations an hour | verified client                               |
 
+- A registration whose redirect URIs are all one verified client's callbacks (`OAUTH_VERIFIED_CALLBACK_CLIENTS`, by default Google Antigravity's Remote Agents) counts only against the last two. Such a client registers from its own servers, for many people behind a few addresses. Its registrations can't use up anyone else's, nor one verified client's another's. A redirect URI must equal a listed one exactly: another path, a subdomain, plain http, or a mix of two clients' callbacks keeps the first two limits.
 - Each hour starts on the clock hour. A request counts whether or not it registers a client, so one refused for its client metadata counts too.
-- **What you see:** `429`, with "Rate limit exceeded (10 requests per 3600s). Try again shortly." (500 for the shared limit) and a `Retry-After` header.
-- A client registers by calling the backend directly, so its IP address is the one [the backend](client-ip.md#the-backend) reads. Neither limit is configurable.
+- **What you see:** `429`, with "Rate limit exceeded (10 requests per 3600s). Try again shortly." (500 for the shared limit, 100 or 500 for a verified client's) and a `Retry-After` header.
+- A client registers by calling the backend directly, so its IP address is the one [the backend](client-ip.md#the-backend) reads. None of these limits is configurable.
 
 ### MCP clients identified by a metadata document
 

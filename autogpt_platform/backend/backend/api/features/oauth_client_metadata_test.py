@@ -12,7 +12,11 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import HTTPException
 
-from backend.api.features import oauth_client_metadata, oauth_registration
+from backend.api.features import (
+    oauth_client_metadata,
+    oauth_client_policy,
+    oauth_registration,
+)
 from backend.api.features.oauth_client_metadata import (
     ClientMetadataDocument,
     client_host,
@@ -21,6 +25,7 @@ from backend.api.features.oauth_client_metadata import (
     is_verified_client_host,
     is_verified_client_id,
     open_client_refusal,
+    shown_identity,
 )
 from backend.api.features.oauth_client_metadata_test_helpers import (
     CHATGPT_CLIENT_ID,
@@ -446,3 +451,45 @@ def test_an_app_with_an_owner_has_no_client_host_whatever_its_id():
     """Only a client a document identifies is shown by its host."""
     assert client_host(oauth_app(owner_id=None)) == "agents.example"
     assert client_host(oauth_app(owner_id="owner")) is None
+
+
+ANTIGRAVITY_CALLBACK = "https://antigravity.google.com/oauth/callback"
+ANTIGRAVITY_OTHER_CALLBACK = "https://antigravity.google/oauth/remote-callback"
+
+
+def test_a_document_client_listing_a_verified_callback_keeps_its_own_identity():
+    """Only a registration is named after a verified client's callbacks: a
+    metadata-document client is its document's, whatever it lists."""
+    app = oauth_app(owner_id=None).model_copy(
+        update={"redirect_uris": [ANTIGRAVITY_CALLBACK]}
+    )
+
+    identity = shown_identity(app, ANTIGRAVITY_CALLBACK)
+
+    assert (identity.name, identity.host, identity.verified) == (
+        "Agents",
+        "agents.example",
+        False,
+    )
+
+
+def test_without_a_redirect_uri_a_verified_registration_shows_its_first_callback(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    callbacks = [ANTIGRAVITY_CALLBACK, ANTIGRAVITY_OTHER_CALLBACK]
+    monkeypatch.setattr(
+        oauth_client_policy.settings.config,
+        "oauth_verified_callback_clients",
+        {"Google Antigravity": callbacks},
+    )
+    app = oauth_app(owner_id=None, client_id="agpt_client_abc").model_copy(
+        update={"redirect_uris": callbacks}
+    )
+
+    identity = shown_identity(app, None)
+
+    assert (identity.name, identity.host, identity.verified) == (
+        "Google Antigravity",
+        "antigravity.google.com",
+        True,
+    )
