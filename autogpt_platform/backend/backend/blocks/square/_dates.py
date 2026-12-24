@@ -17,6 +17,11 @@ def day_after(day: date, zone: ZoneInfo) -> datetime:
     return day_start(day + timedelta(days=1), zone)
 
 
+def counted_until(day: date, zone: ZoneInfo) -> datetime:
+    """The moment `day` ends, or this second while it is still under way."""
+    return min(day_after(day, zone), utc_now().replace(microsecond=0))
+
+
 def rfc3339(moment: datetime) -> str:
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 

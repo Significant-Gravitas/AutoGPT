@@ -260,6 +260,21 @@ async def test_publishing_sends_the_draft_as_it_was_last_saved(square):
     assert result["invoice"]["owed"] == "450.00"
 
 
+async def test_a_draft_changed_after_it_was_looked_over_is_not_sent(square):
+    square.on(ONE, {"invoice": invoice()}, {"invoice": invoice(version=4)})
+    square.on("GET /v2/orders/ORDER-1", {"order": {}})
+    square.on(PUBLISH, {"invoice": invoice(status="UNPAID")})
+    seen = (await run(SquareGetInvoiceBlock(), invoice_id="inv:0-1"))["invoice"]
+
+    publish = SquarePublishInvoiceBlock()
+    with pytest.raises(Exception, match="changed since version 3 .* now version 4"):
+        await run(publish, invoice_id="inv:0-1", reviewed_version=seen["version"])
+    assert square.sent(PUBLISH) == []
+
+    await run(publish, invoice_id="inv:0-1", reviewed_version=4)
+    assert len(square.sent(PUBLISH)) == 1
+
+
 async def test_a_lost_reply_does_not_send_the_invoice_twice(square):
     square.on(ONE, {"invoice": invoice()})
     square.on(PUBLISH, TimeoutError(), {"invoice": invoice(status="UNPAID")})

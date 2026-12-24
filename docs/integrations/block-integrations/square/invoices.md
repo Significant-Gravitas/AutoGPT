@@ -92,7 +92,7 @@ Publish a draft Square invoice. Square then sends it to the customer to pay, unl
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Reads the draft, then publishes it as it stands at that moment. Square emails it to the customer, or sends it later if the draft is scheduled. A draft set to `share_link` is not sent to anyone: `sent_by_square` is false, and `payment_url` is yours to send. An invoice that is not a draft is refused, so nothing is sent twice, and so is one set up to charge a saved card or bank account, which has to be published in Square. If Square does not answer, the request is repeated under the same idempotency key; if it never answers, the error says to check Square first.
+Reads the draft, then publishes it as it stands at that moment. When someone looked it over first, pass the `version` they saw as `reviewed_version`: if the draft has been changed since, nothing is sent. Square emails it to the customer, or sends it later if the draft is scheduled. A draft set to `share_link` is not sent to anyone: `sent_by_square` is false, and `payment_url` is yours to send. An invoice that is not a draft is refused, so nothing is sent twice, and so is one set up to charge a saved card or bank account, which has to be published in Square. If Square does not answer, the request is repeated under the same idempotency key; if it never answers, the error says to check Square first.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -100,6 +100,7 @@ Reads the draft, then publishes it as it stands at that moment. Square emails it
 | Input | Description | Type | Required |
 |-------|-------------|------|----------|
 | invoice_id | The invoice's ID, from Find Square Invoices; not its number | str | Yes |
+| reviewed_version | The invoice's version when it was looked over, from Get or Create Square Invoice. If the draft has changed since, nothing is sent | int | No |
 
 ### Outputs
 
@@ -113,7 +114,7 @@ Reads the draft, then publishes it as it stands at that moment. Square emails it
 
 ### Possible use case
 <!-- MANUAL: use_case -->
-**Send After Approval**: Publish a draft once the owner has looked it over.
+**Send After Approval**: Publish a draft once the owner has looked it over, passing the `version` they saw so that a later change is not sent unseen.
 
 **Same-Day Billing**: Send the invoice as soon as a job is marked done.
 

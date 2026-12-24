@@ -219,7 +219,14 @@ class SquarePublishInvoiceBlock(Block):
     """Publish a draft, which sends it to the customer."""
 
     class Input(InvoiceInput):
-        pass
+        reviewed_version: int | None = SchemaField(
+            default=None,
+            ge=0,
+            description=(
+                "The invoice's version when it was looked over, from Get or Create "
+                "Square Invoice. If the draft has changed since, nothing is sent"
+            ),
+        )
 
     class Output(BlockSchemaOutput):
         invoice: SquareInvoice = SchemaField(description="The invoice as published")
@@ -258,21 +265,27 @@ class SquarePublishInvoiceBlock(Block):
                 ("sent_by_square", True),
                 ("payment_url", TEST_SENT.payment_url),
             ],
-            test_mock={"publish": lambda credentials, invoice_id, run_id: TEST_SENT},
+            test_mock={"publish": lambda credentials, data, run_id: TEST_SENT},
             effect=BlockEffect.EXTERNAL,
             display_name="Publish Square Invoice",
         )
 
     @staticmethod
     async def publish(
-        credentials: SquareCredentials, invoice_id: str, run_id: str
+        credentials: SquareCredentials, data: Input, run_id: str
     ) -> SquareInvoice:
         api = SquareAPI(credentials)
-        draft = await get_invoice(api, invoice_id)
+        draft = await get_invoice(api, data.invoice_id)
         if draft.status != "DRAFT":
             raise ValueError(
                 f"This invoice is not a draft: its status is already {draft.status}. "
                 "Nothing was sent."
+            )
+        if data.reviewed_version not in (None, draft.version):
+            raise ValueError(
+                f"This draft has changed since version {data.reviewed_version} was "
+                f"looked over: it is now version {draft.version}. Nothing was sent. "
+                "Look it over again first."
             )
         if draft.charges_automatically:
             raise ValueError(
@@ -295,7 +308,7 @@ class SquarePublishInvoiceBlock(Block):
         node_exec_id: str = "",
         **kwargs,
     ) -> BlockOutput:
-        invoice = await self.publish(credentials, input_data.invoice_id, node_exec_id)
+        invoice = await self.publish(credentials, input_data, node_exec_id)
         yield "invoice", invoice
         yield "status", invoice.status
         yield "sent_by_square", invoice.delivery_method in {"EMAIL", "SMS"}

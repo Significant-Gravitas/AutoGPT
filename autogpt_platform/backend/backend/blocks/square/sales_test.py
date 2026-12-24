@@ -258,14 +258,19 @@ async def test_a_day_is_the_locations_own_and_its_edges_are_exact(square):
     assert call["params"]["end_time"] == "2026-11-03T06:00:00Z"
 
 
-async def test_a_day_still_under_way_is_added_up_to_now(square):
-    square.on(PAYMENTS, {})
+async def test_a_day_still_under_way_is_added_up_to_one_moment(square):
+    """A sale refunded while the lists are read must not count as a refund alone."""
+    later = "2026-11-20T18:00:01Z"
+    earlier = "2026-11-20T17:59:59Z"
+    square.on(PAYMENTS, {"payments": [payment(created_at=earlier)]})
+    square.on(REFUNDS, {"refunds": [refund(created_at=later)]})
 
     totals = await summary(start_date="2026-11-20")
 
-    (call,) = square.sent(PAYMENTS)
-    assert "end_time" not in call["params"]
-    assert (totals["gross"], totals["net"]) == ("0.00", "0.00")
+    for route in (PAYMENTS, REFUNDS):
+        (call,) = square.sent(route)
+        assert call["params"]["end_time"] == "2026-11-20T18:00:00Z"
+    assert (totals["gross"], totals["refunds"]) == ("50.00", "0.00")
 
 
 async def test_yen_has_no_decimals(square):
@@ -288,7 +293,7 @@ async def test_too_many_payments_gives_no_total_at_all(square):
     square.on(PAYMENTS, {"payments": [payment()], "cursor": "more"})
 
     with patch.object(sales, "MAX_SUMMARY_PAGES", 3):
-        with pytest.raises(Exception, match="more than 300 payments .* fewer days"):
+        with pytest.raises(Exception, match="more payments or refunds .* fewer days"):
             await summary(end_date="2026-11-10")
 
     assert len(square.sent(PAYMENTS)) == 3

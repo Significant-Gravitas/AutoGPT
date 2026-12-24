@@ -121,6 +121,7 @@ class SquareInvoice(BaseModel):
     location_id: str = ""
     order_id: str = ""
     created_at: str = ""
+    version: int = Field(default=0, description="Goes up each time it is changed")
 
     @classmethod
     def from_record(cls, record: InvoiceRecord, now: datetime) -> "SquareInvoice":
@@ -152,6 +153,7 @@ class SquareInvoice(BaseModel):
             location_id=record.location_id or "",
             order_id=record.order_id or "",
             created_at=record.created_at or "",
+            version=record.version,
         )
 
 

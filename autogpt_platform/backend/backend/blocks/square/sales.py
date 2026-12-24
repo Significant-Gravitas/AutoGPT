@@ -24,7 +24,7 @@ from ._config import (
     SquareCredentialsInput,
     square_credentials_field,
 )
-from ._dates import day_after, day_start, payment_range
+from ._dates import counted_until, day_start, payment_range, rfc3339
 from ._locations import SquareLocation, find_location, location_field
 from ._money import Money, show, units
 from ._paging import MAX_PAGE_SIZE, Page
@@ -137,11 +137,13 @@ class SquareSalesSummaryBlock(Block):
         place = await find_location(api, location)
         params = {
             "location_id": place.id,
-            # Oldest first, so sales made meanwhile land after the pages read.
             "sort_order": "ASC",
             **payment_range(start, end, place.zone),
         }
-        first, last = day_start(start, place.zone), day_after(end, place.zone)
+        # One end for both lists, or a sale made and refunded between reading
+        # them would count as a refund alone.
+        first, last = day_start(start, place.zone), counted_until(end, place.zone)
+        params["end_time"] = rfc3339(last)
 
         def in_range(moment: datetime) -> bool:
             return first <= moment < last
@@ -186,9 +188,8 @@ async def _every(
         if not cursor:
             return
     raise ValueError(
-        f"These days hold more than {MAX_SUMMARY_PAGES * MAX_PAGE_SIZE:,} payments "
-        "or refunds, the most one summary adds up, so there is no total. Use fewer "
-        "days at a time."
+        "These days hold more payments or refunds than one summary can add up, so "
+        "there is no total. Use fewer days at a time."
     )
 
 

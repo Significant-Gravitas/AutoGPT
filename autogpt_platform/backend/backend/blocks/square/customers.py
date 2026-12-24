@@ -288,7 +288,8 @@ def _details(data: SquareCreateCustomerBlock.Input) -> dict[str, str]:
         "given_name": data.first_name.strip(),
         "family_name": data.last_name.strip(),
         "company_name": data.company_name.strip(),
-        "email_address": data.email.strip(),
+        # One spelling, because Square refuses a repeated key with a changed body.
+        "email_address": data.email.strip().lower(),
         "phone_number": data.phone.strip(),
     }
     return {field: value for field, value in details.items() if value}

@@ -83,10 +83,14 @@ def same_number(phone: str, other: str) -> bool:
     """Whether two numbers match when only one may have its country code or
     leading zero: "+44 20 7946 0958" is "020 7946 0958"."""
     given, stored = digits(phone).lstrip("0"), digits(other).lstrip("0")
-    if phone.strip().startswith("+") and other.strip().startswith("+"):
+    if _has_country_code(phone) and _has_country_code(other):
         return given == stored
     shorter, longer = sorted((given, stored), key=len)
     return len(shorter) >= _NATIONAL_DIGITS and longer.endswith(shorter)
+
+
+def _has_country_code(phone: str) -> bool:
+    return phone.strip().startswith(("+", "00"))
 
 
 def digits(phone: str) -> str:

@@ -139,16 +139,20 @@ async def test_a_second_run_in_the_same_minute_does_not_add_a_duplicate(square):
     square.on(CREATE, {"customer": earlier})
 
     first = await add_sam("run-1", email="sam@example.com")
-    second = await add_sam("run-2", email="SAM@example.com", phone="+1 555 010 0100")
+    second = await add_sam("run-2", email=" SAM@example.com")
 
-    keys = {call["json"]["idempotency_key"] for call in square.sent(CREATE)}
-    assert len(keys) == 1
+    # Square refuses a repeated key unless the rest is the same too.
+    one, again = (call["json"] for call in square.sent(CREATE))
+    assert one == again
     assert first["customer_id"] == second["customer_id"]
     assert second["created"] is False
 
 
-@pytest.mark.parametrize("phones", [("", "555 010 0100"), ("555 010 0100", "")])
-async def test_an_email_is_one_customer_with_or_without_the_phone(square, phones):
+@pytest.mark.parametrize(
+    "phones",
+    [("", "555 010 0100"), ("555 010 0100", ""), ("555 010 0100", "+15550100100")],
+)
+async def test_an_email_is_one_customer_whatever_the_phone(square, phones):
     """Square refuses a repeated key whose details differ, so the second run
     asks to be run again instead of adding the person twice."""
     square.on(SEARCH, {})
@@ -215,6 +219,8 @@ async def test_a_customer_nobody_could_recognise_later_is_refused(
         ("+44 20 7946 0958", "020 7946 0958", True),
         ("06 12 34 56 78", "+33612345678", True),
         ("+15550100100", "+445550100100", False),
+        ("0015550100100", "+15550100100", True),
+        ("0015550100100", "+915550100100", False),
         ("555-010-0100", "555-010-0101", False),
         ("0100", "0100", False),
         ("5550100100", "", False),
