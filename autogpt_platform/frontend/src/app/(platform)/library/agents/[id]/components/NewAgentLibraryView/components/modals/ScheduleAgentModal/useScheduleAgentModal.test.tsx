@@ -1,12 +1,14 @@
 import { getPostV1CreateExecutionScheduleMockHandler } from "@/app/api/__generated__/endpoints/schedules/schedules.msw";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import * as invalidateSchedules from "@/services/schedules/invalidate-schedules";
 import { act, renderHook, waitFor } from "@/tests/integrations/test-utils";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { validateSchedule } from "./components/ModalScheduleSection/helpers";
 import { useScheduleAgentModal } from "./useScheduleAgentModal";
 
 function wrapper({ children }: { children: ReactNode }) {
@@ -36,6 +38,17 @@ const agent = {
   recommended_schedule_cron: null,
 } as unknown as LibraryAgent;
 
+beforeEach(() => {
+  window.localStorage.clear();
+  useOrgTeamStore.setState({
+    activeOrgID: "org-1",
+    activeTeamID: null,
+    orgs: [],
+    teams: [],
+    isLoaded: true,
+  });
+});
+
 afterEach(() => {
   toastMock.mockClear();
   vi.restoreAllMocks();
@@ -43,6 +56,26 @@ afterEach(() => {
 });
 
 describe("useScheduleAgentModal", () => {
+  test.each([
+    ["196-character", "w".repeat(196), `Run ${"w".repeat(196)}`],
+    ["197-character", "w".repeat(197), `Run ${"w".repeat(195)}…`],
+    ["500-character", "w".repeat(500), `Run ${"w".repeat(195)}…`],
+    ["196-emoji", "😀".repeat(196), `Run ${"😀".repeat(196)}`],
+  ])(
+    "a %s workflow name gets a default schedule name the form accepts",
+    (_, name, expected) => {
+      const { result } = renderHook(
+        () => useScheduleAgentModal({ ...agent, name }, {}, {}),
+        { wrapper },
+      );
+
+      expect(result.current.scheduleName).toBe(expected);
+      expect(
+        validateSchedule({ scheduleName: result.current.scheduleName }),
+      ).toEqual({});
+    },
+  );
+
   test("create schedule invalidates ALL schedule queries on success so unified page + briefing pill refresh", async () => {
     server.use(getPostV1CreateExecutionScheduleMockHandler());
     const invalidateSpy = vi.spyOn(

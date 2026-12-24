@@ -10,10 +10,9 @@ from backend.api.features.integrations.router import (
 from backend.data.model import Credentials, is_sdk_default
 from backend.data.user import cleanup_user_managed_credentials
 from backend.integrations.credentials_store import (
-    canonical_provider,
     is_system_credential,
 )
-from backend.integrations.providers import ProviderName
+from backend.integrations.providers import ProviderName, canonical_provider
 
 logger = logging.getLogger(__name__)
 

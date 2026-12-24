@@ -10,6 +10,12 @@ import { getPostHogBaseProperties } from "@/services/analytics/posthog-base-prop
 import { capturePostHogEvent } from "@/services/analytics/posthog-capture";
 import { PageEvent } from "@/services/analytics/posthog-events";
 import { markImpersonatedEvent } from "@/services/analytics/posthog-request-context";
+import { maskRecordedAttribute } from "@/services/analytics/posthog-replay-masking";
+import {
+  maskStoredLandingBeforeFlags,
+  maskStoredLandingOnCapture,
+  scrubURLSecrets,
+} from "@/services/analytics/posthog-url-secrets";
 import { useConsent } from "@/services/consent/useConsent";
 import { environment } from "@/services/environment";
 import { PostHogProvider as PHProvider } from "@posthog/react";
@@ -23,6 +29,7 @@ import {
   getConsentGatedConfig,
 } from "./posthog-consent";
 import { getPostHogClientHosts } from "./posthog-proxy";
+import { maskCapturedNetworkRequest } from "./posthog-replay";
 
 export function PostHogProvider({ children }: { children: ReactNode }) {
   const isPostHogEnabled = environment.isPostHogEnabled();
@@ -51,7 +58,20 @@ export function PostHogProvider({ children }: { children: ReactNode }) {
           bootstrap: { distinctID: anonymousID, isIdentifiedID: false },
         }),
         ...getConsentGatedConfig(),
-        before_send: [dropWithoutConsent, markImpersonatedEvent],
+        loaded: maskStoredLandingBeforeFlags,
+        session_recording: {
+          maskCapturedNetworkRequestFn: maskCapturedNetworkRequest,
+          maskAttributeFn: maskRecordedAttribute,
+          // A custom mask takes the place of PostHog's own body scrubbing,
+          // so bodies stay off whatever the project's capture setting says.
+          recordBody: false,
+        },
+        before_send: [
+          maskStoredLandingOnCapture(posthog),
+          dropWithoutConsent,
+          scrubURLSecrets,
+          markImpersonatedEvent,
+        ],
       });
       posthog.register(getPostHogBaseProperties());
       unfollowConsent = followAnalyticsConsent();

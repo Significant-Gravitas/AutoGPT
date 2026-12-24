@@ -1,3 +1,10 @@
+---
+description: Every AutoGPT Platform rate limit, from chat allowances to workflow runs, sign-ins and API calls, with when each resets and any self-hosted setting for it.
+layout:
+  description:
+    visible: false
+---
+
 # Rate Limits
 
 ## Overview
@@ -28,11 +35,11 @@ Every message you send to Otto or an Expert uses part of your chat allowance, me
 - **Counted per:** account.
 - **On AutoGPT Cloud**, each plan has its own allowance, which can change without a new release. The **Usage limits** popover in the chat shows how much of each window you have used and when it resets.
 - **Free trial:** a trial has one allowance for the whole trial instead, to use at any pace. It doesn't reset, and it can't be reset with credits.
-- **What counts:** chat messages, tasks you continue, replies read aloud in voice mode, and messages to Otto from chat apps you've linked, such as Telegram or Discord. Messages answered through your own connected ChatGPT or Microsoft 365 Copilot account don't count.
-- **What you see:** the chat says you've reached your daily or weekly usage limit and when it resets, and your message isn't sent. You can have a paused task resume, or a message send, when the allowance comes back. The API answers `429`, with the window and its reset time in the response body.
+- **What counts:** chat messages, tasks you continue, replies read aloud in voice mode, messages to Otto from chat apps you've linked, such as Telegram or Discord, and starting a computer's desktop from a chat or an Expert's page, which counts the running time it gives the computer, at about $0.08 an hour. Messages answered through your own connected ChatGPT or Microsoft 365 Copilot account don't count.
+- **What you see:** the chat says you've reached your daily or weekly usage limit and when it resets, and your message isn't sent. You can have a paused task resume, or a message send, when the allowance comes back. The API answers `429`, with the window and its reset time in the response body. Starting a computer's desktop is refused with `429` and the same message.
 - **Reset with credits:** when the daily window is used up and the weekly one isn't, you can spend $5.00 of credits to reset the daily window, up to 5 times per UTC day. A sixth attempt is refused with `429`.
 
-**Self-hosting:** set `CHAT_DAILY_COST_LIMIT_MICRODOLLARS` and `CHAT_WEEKLY_COST_LIMIT_MICRODOLLARS` on the backend, in microdollars (1 USD = `1000000`). The defaults are `2500000` and `5000000`. A negative value such as `-1` removes that window's limit, and `0` allows nothing. The [single-container image](single-container.md#autopilot-spend-caps) sets both to `-1`. Resets with credits need the credit system on (`ENABLE_CREDIT=true`). `CHAT_RATE_LIMIT_RESET_COST` sets the price of a reset in cents (`500`; `0` turns resets off), and `CHAT_MAX_DAILY_RESETS` the number per UTC day (`5`; `0` means no limit).
+**Self-hosting:** set `CHAT_DAILY_COST_LIMIT_MICRODOLLARS` and `CHAT_WEEKLY_COST_LIMIT_MICRODOLLARS` on the backend, in microdollars (1 USD = `1000000`). The defaults are `2500000` and `5000000`. A negative value such as `-1` removes that window's limit, and `0` allows nothing. The [single-container image](single-container.md#autopilot-spend-caps) sets both to `-1`. Resets with credits need the credit system on (`ENABLE_CREDIT=true`). `CHAT_RATE_LIMIT_RESET_COST` sets the price of a reset in cents (`500`; `0` turns resets off), and `CHAT_MAX_DAILY_RESETS` the number per UTC day (`5`; `0` means no limit). `CHAT_E2B_DESKTOP_USD_PER_HOUR` sets what a desktop's running time counts at (`0.08`; `0` counts none).
 
 ### Tasks running at once
 
@@ -63,9 +70,18 @@ In one chat, Otto can run each workflow up to 30 times and set up to 30 schedule
 Each Expert you hire has a weekly budget for the work it runs on its own: its schedules, its triggers, and the workflows it runs for you. The default is $5.00 a week per Expert, and you can change it for each Expert or turn it off. The week starts on Monday at 00:00 UTC.
 
 - At 80% of the budget, the Expert posts a warning in its chat.
-- At the budget, the Expert pauses its schedules and says so in its chat. Its scheduled and triggered runs are skipped, and starting one of its runs by hand is refused with `409 Conflict`. The pause doesn't lift when the week ends: resume the Expert's schedules to continue, which also starts its count for the week over.
+- At the budget, the Expert pauses its schedules and says so in its chat. Its scheduled and triggered runs are skipped, and starting one of its runs by hand is refused with `409 Conflict`. The pause doesn't lift when the week ends: resume the Expert's schedules to continue, which also starts its counts over, for the week and for its daily and 5-hour limits (below).
+- The Expert's page shows what the week has used, with a Reset button that starts the week's count over and, if the budget paused the Expert, resumes it. Its daily and 5-hour counts stay as they are.
 
 **Self-hosting:** `EXPERT_WEEKLY_CREDIT_BUDGET_DEFAULT` sets the default budget, in credits (100 credits = $1; default `500`; `0` turns it off).
+
+### Daily and 5-hour limits per Expert
+
+You can also give an Expert a daily limit, a 5-hour limit, or both. Neither is set unless you set it, and both count the same spend as the weekly budget.
+
+- When one is used up, the Expert says so in its chat, and its new runs are skipped until that limit resets; starting one of its runs by hand is refused with `409 Conflict`. A run that has already started isn't held up, so one waiting for your review or approval goes ahead as soon as you approve it. Its schedules aren't paused, so they carry on by themselves after the reset. If the weekly budget is used up as well, the Expert pauses as for the weekly budget, and you resume it to continue.
+- The daily limit resets at 00:00 UTC. The 5-hour limit resets every five hours, counted from 00:00 UTC on 1 January 1970, so its reset times move through the day. The Expert's page shows when each one resets.
+- The Expert's page shows what each limit has used, with a Reset button that starts its count over at once.
 
 ### Approving further spending
 
@@ -101,12 +117,30 @@ Sub-workflows, the workflows a run starts as one of its steps, count toward the 
 
 - **Self-hosting:** `MAX_GRAPH_WORKERS_PER_USER` (default `5`), `NUM_GRAPH_WORKERS` (default `10`) and `GRAPH_RUN_REQUEUE_DELAY_SECONDS` (default `30`). Keep `MAX_GRAPH_WORKERS_PER_USER` at most `NUM_GRAPH_WORKERS` minus 5, so that one account's runs never hold every worker.
 
+### Sub-workflows one workflow can load
+
+A workflow can run other workflows as its steps, and those can run others again, so reading one reads its whole tree. One workflow loads at most 200 sub-workflows, holding at most 10,000 blocks and connections together and 10 MB of block settings and connection names.
+
+- **Counted per:** workflow, over its sub-workflows at every nesting level, and over each version on its own. A sub-workflow the tree reaches twice is counted once.
+- **What you see:** saving a workflow whose tree would pass the limit is refused with `400` and "This workflow's sub-workflows are too large to load together: at most 200 sub-workflows, 10,000 blocks and connections, and 10 MB of block settings and connection names." Nothing is saved, so you keep the version you had. A workflow stored before this limit existed, or whose sub-workflows have grown past it since, fails to open with the same `400`, because opening one reads its sub-workflows, and starting a run, a schedule or a trigger on it fails the same way; it is left out of a card grid, and of its own version history, rather than emptying either.
+- Not configurable.
+
 ### Schedules
 
 You can have up to 200 schedules, paused ones included. A new one past that is refused with a message saying you have reached the most one account can have; delete one to add another. If creating a schedule from a workflow's schedule dialog, in the library or the builder, gets no answer, trying again with the same details in the same tab returns the schedule the first try made instead of counting a second one. If your browser blocks site storage, that holds only until the page reloads.
 
+Each schedule stores at most 1 MiB of inputs, measured as JSON (for a follow-up Otto set up, its message), and at most 10,000 items in them, where every list item, object field and plain value counts as one. A larger one is refused when it is created or edited, with a message saying it is too large or has too many items. Your schedules and your organization's may also store at most 64 MiB together, each string counted at the size the server holds it in and every other value as 64 bytes; a new schedule or an edit that would go past that is refused with a message saying how much they would store.
+
+- **Counted per:** account for the number of schedules; schedule for its size; account and its organization together for what they store.
+- **Self-hosting:** `MAX_SCHEDULES_PER_USER` (default `200`), `MAX_SCHEDULE_PAYLOAD_BYTES` (default `1048576`), `MAX_SCHEDULE_PAYLOAD_VALUES` (default `10000`) and `MAX_SCHEDULE_STORAGE_BYTES` (default `67108864`).
+
+### Library folders
+
+You can have up to 1,000 folders in your library, nested at most 32 levels deep. Deleted folders don't count. A new folder past either limit is refused, and so is a move that would put any folder deeper than 32 levels. Deleting folders you no longer need makes room for another.
+
 - **Counted per:** account.
-- **Self-hosting:** `MAX_SCHEDULES_PER_USER` (default `200`).
+- **What you see:** `400` and "You can have at most 1,000 folders. Delete the ones you no longer need to make room." or "Folders cannot be nested more than 32 levels deep".
+- Not configurable.
 
 ### Generated workflow images
 
@@ -181,6 +215,20 @@ When you tell the Platform about yourself during onboarding, by voice or typing,
 - **What you see:** `429`, with "You have made several personalization attempts. Your progress is saved; please try again later." and a `Retry-After` header.
 - Not configurable, and off on a self-hosted install.
 
+### Interview with Otto
+
+When onboarding offers an interview with Otto, typed or as a voice call, the interview has limits of its own, separate from your plan's chat allowance. On AutoGPT Cloud they apply to every account, whatever its plan, and they are off on a self-hosted install.
+
+- **Typed messages:** 20 an hour and 32 a day, counting Otto's greeting and each message that starts a reply. Over the limit you see `429`, with "You have sent a lot of messages in a short time. Your progress is saved; please try again later." and a `Retry-After` header.
+- **Calls:** a voice budget of $0.50 per account for the interview, configurable with `VOICE_INTERVIEW_USER_BUDGET_USD`. What each call costs counts against it, and so does turning the call into a transcript afterwards. It doesn't come back with time. A call starts while at least $0.10 of it is left, and a call in progress ends when the budget runs out.
+- **Starting calls:** 10 starts an hour and 30 a day, counted at each start, whether or not the call connects. Configurable with `VOICE_INTERVIEW_HOURLY_STARTS` and `VOICE_INTERVIEW_DAILY_STARTS`. A new start ends your earlier one if its call never began.
+- **What you see once the voice budget is spent:** `429`, with "You have used your voice time with Otto. Your progress is saved; you can type instead." and no `Retry-After` header, since waiting doesn't bring it back. The app offers typing instead.
+- **What you see over the start limit:** `429`, with "You have started several voice calls. Your progress is saved; you can type instead, or call again later." and a `Retry-After` header. The app says when you can call again.
+- **Counted per:** account. For typed messages and call starts, the hour starts on the clock hour, and the day at 00:00 UTC. The voice budget has no window: it counts everything the account has spent on calls, and resets only after a year with no calls.
+- **Correcting the interview from the profile card:** what you change on the profile card at the end can correct Otto's take on the interview up to 3 times per interview, typed or a call. Each correction runs your plan again and counts as one of the [personalization attempts](#personalizing-your-account). Editing stops after the third, and for a typed interview also once 24 hours have passed since it last changed: a later finish answers with the take as it stands and costs nothing. Not configurable.
+
+Across all accounts, the Platform also limits live calls at once (`VOICE_INTERVIEW_MAX_CONCURRENT`, 25 by default) and what calls may cost in a day (`VOICE_INTERVIEW_DAILY_BUDGET_USD`, $25 by default). Past either, a call is refused with `503` and a `Retry-After` header: "All voice lines are busy. Please try again shortly." or "Voice calls are paused until tomorrow. You can type instead." These apply on a self-hosted install too.
+
 ## Connecting integrations
 
 ### Sign-in with a code
@@ -191,6 +239,16 @@ Some integrations connect by showing a code to enter on the provider's site.
 - **Checking for approval:** at most as often as the provider asks, every 5 seconds unless it says otherwise. A sooner check isn't refused: the answer is `slow_down`, as the provider would give.
 
 Neither is configurable.
+
+## Notifications
+
+### Phones that get notifications
+
+Up to 10 phones can be signed up for push notifications on one account. Signing in again on a phone already signed up doesn't count again.
+
+- **Counted per:** account. Signing out of the app on a phone frees its place. A phone whose sign-in has ended, for example a lost phone whose session expired, stops counting the next time any of your phones signs up.
+- **What you see:** a new phone past the limit gets no notifications, and signing it up is refused with `400` and "Device limit of 10 per user reached".
+- Not configurable.
 
 ## Signing in and account emails
 
@@ -204,7 +262,7 @@ When the Platform requires new accounts to verify their email address:
 | 1 verification email per 10 minutes, from signing up or signing in                                  | email address | No new email is sent; use the one you already have                |
 | 1 set-password email per 10 minutes, when you sign up again with an address that isn't verified yet | email address | No new email is sent; use the one you already have                |
 
-The 10-minute windows for the first row start on the clock: at :00, :10, :20 and so on. **Resend email** isn't held to the per-address limit; it waits 60 seconds between clicks instead. None of these are configurable. A self-hosted install requires verification only with `AUTH_REQUIRE_EMAIL_VERIFICATION=true` on the frontend.
+The 10-minute windows for the first row start on the clock: at :00, :10, :20 and so on. **Resend email**, and **Verify email address** on an invitation, aren't held to the per-address limit; they wait 60 seconds between clicks instead. None of these are configurable. A self-hosted install requires verification only with `AUTH_REQUIRE_EMAIL_VERIFICATION=true` on the frontend.
 
 ### Signing in and resetting a password
 
@@ -221,17 +279,46 @@ The 10-minute windows for the first row start on the clock: at :00, :10, :20 and
 - **What you see:** `429`, with "Too many attempts. Please try again in 3 minutes." — the wait named in seconds under a minute — and an `X-Retry-After` header in seconds.
 - Where the Platform has no IP address for the caller, only the per-address limits apply; see [Client IP Addresses](client-ip.md#signing-in). None of these are configurable.
 
+### Confirming a sign-in with an emailed code
+
+When you continue with a sign-in provider such as Google or Microsoft, and an account already uses your email address, the Platform may email you a 6-digit code before that provider joins the account. It doesn't when the provider runs your mailbox (Gmail through Google, Outlook.com through Microsoft). You type the code into the login page that asked for it.
+
+| Limit                                                                      | Counted per   | What you see                                                                                              |
+| -------------------------------------------------------------------------- | ------------- | --------------------------------------------------------------------------------------------------------- |
+| 5 codes in each clock hour, from sign-ins and **Send a new code** together | email address | The login page says several codes have already gone to the address, and no new one is sent                |
+| 20 wrong codes in a 30-day window                                          | email address | The sign-in ends, and no code goes to the address until the window ends: log in the way you usually do    |
+| **Send a new code** once a minute                                          | sign-in       | `429` and "Wait a moment before asking for another code."                                                 |
+| 5 tries per code                                                           | sign-in       | After the fifth wrong code the sign-in ends: sign in again for a new code                                 |
+| 10 code checks a minute                                                    | IP address    | `429`, with "Too many attempts. Please try again in 1 minute." — the wait named in seconds under a minute |
+
+- A code expires after 10 minutes, works once, and only in the browser that started the sign-in. A code that couldn't be sent doesn't count toward the five an hour.
+- The hour and the minute start on the clock, and the 30-day windows are fixed too, not rolling. None of these are configurable.
+
+### Account emails in total
+
+Every email the Platform sends to sign you in or to confirm a change to your sign-in (verification, set-password, password reset, email change, sign-in codes, and the note that a sign-in method was added) also counts toward two limits, whichever page or action asked for it:
+
+| Limit               | Counted per       |
+| ------------------- | ----------------- |
+| 20 emails an hour   | email address     |
+| 300 emails a minute | everyone together |
+
+- The hour and the minute start on the clock. Normal use stays well under both.
+- **What you see:** past either limit, the email isn't sent. Neither limit is configurable.
+
 ### The authentication API
 
 Requests to the authentication API under `/api/auth/` are limited per IP address and path:
 
-| Paths                                                 | Limit              |
-| ----------------------------------------------------- | ------------------ |
-| `/sign-in/*`, `/sign-up/*`, `/change-email`           | 3 per 10 seconds   |
-| `/request-password-reset`, `/send-verification-email` | 3 per 60 seconds   |
-| Every other path                                      | 100 per 10 seconds |
+| Paths                                                          | Limit              |
+| -------------------------------------------------------------- | ------------------ |
+| `/sign-in/*`, `/sign-in-code/*`, `/sign-up/*`, `/change-email` | 3 per 10 seconds   |
+| `/request-password-reset`, `/send-verification-email`          | 3 per 60 seconds   |
+| Every other path                                               | 100 per 10 seconds |
 
 Each path counts on its own. A path allows that many requests in a row, and starts counting again once a whole window has passed since the last request it let through. Past the limit, the answer is `429` with `{"message":"Too many requests. Please try again later."}` and an `X-Retry-After` header in seconds.
+
+Opening an admin page reads your role from your signed session cookie and counts toward none of these. Once that cookie has expired (it lasts five minutes), the frontend asks `/get-session` on your behalf, and that request is counted the same way as your own, by your IP address, when the authentication API can tell it. Where it can't (behind a proxy not listed in `TRUSTED_PROXIES`, or on a direct install whose browsers send no `X-Forwarded-For`), every visitor's lookups share one count; see [Client IP Addresses](client-ip.md). If that lookup is refused, for example past this limit, the admin page sends you to Home until a lookup is allowed again.
 
 These limits apply to production builds of the frontend and aren't configurable. On a self-hosted install behind a reverse proxy, see [Client IP Addresses](client-ip.md).
 
@@ -276,7 +363,34 @@ The deprecated v1 has no limit across all calls. Instead, its endpoints share tw
 
 ### Running a block on its own
 
-Running one block directly, through v1's `POST /blocks/{block_id}/execute` or the same path in the Platform's own API, allows 4 runs at once per account on each of the Platform's servers. A fifth is refused with `429` and "You already have 4 blocks running. Wait for one to finish, then try again." Not configurable.
+Running one block directly, through v1's `POST /blocks/{block_id}/execute` or the same path in the Platform's own API, allows 4 runs at once per account on each of the Platform's servers. A fifth is refused with `429` and "You already have 4 blocks running. Wait for one to finish, then try again." Each server runs at most 32 such runs at once, from all accounts; past that, a run is refused with `503` and "Block execution is temporarily unavailable; please try again later." A run may take 300 seconds, or longer for a block whose own work takes longer: 30 minutes for the AI text, music and video blocks, Claude Code, code execution, Replicate and crawls, and for blocks that wait on longer work, the time they allow themselves (up to 3 hours 5 minutes for Exa, 6 hours 5 minutes for AutoPilot). It gets `504` after that. A run may also use 1 GB of memory and return 32 MB of output (`400` past either). Not configurable.
+
+### MCP clients registering themselves
+
+MCP clients [register themselves to sign in](integrating/mcp-server.md#sign-in-with-oauth) at `POST /api/oauth/register`, unless an install sets `OAUTH_DYNAMIC_CLIENT_REGISTRATION=false`. Registrations there are limited:
+
+| Limit                     | Counted per       |
+| ------------------------- | ----------------- |
+| 10 registrations an hour  | IP address        |
+| 500 registrations an hour | everyone together |
+
+- Each hour starts on the clock hour. A request counts whether or not it registers a client, so one refused for its client metadata counts too.
+- **What you see:** `429`, with "Rate limit exceeded (10 requests per 3600s). Try again shortly." (500 for the shared limit) and a `Retry-After` header.
+- A client registers by calling the backend directly, so its IP address is the one [the backend](client-ip.md#the-backend) reads. Neither limit is configurable.
+
+### MCP clients identified by a metadata document
+
+When a client identifies itself with a [Client ID Metadata Document](integrating/oauth-guide.md), unless an install sets `OAUTH_CLIENT_ID_METADATA_DOCUMENTS=false`, a client ID this server hasn't seen before is fetched from the client's site and stored, and those are limited:
+
+| Limit                   | Counted per                                  |
+| ----------------------- | -------------------------------------------- |
+| 10 new clients an hour  | signed-in user                               |
+| 500 new clients an hour | everyone together, except on a verified host |
+
+- A client ID on a verified host (`OAUTH_VERIFIED_CLIENT_HOSTS`, by default claude.ai and chatgpt.com) counts only against its user. Only that host can publish a document there, so accounts working together can't use up the shared limit to keep Claude or ChatGPT out.
+- Each hour starts on the clock hour. A new client ID counts whether or not its document can be used, so one that fails counts too. Fetching a stored client's document again, once its copy is stale, doesn't count. When a new client's host can't be reached, the same answer comes back for a minute without counting again.
+- The count happens when the consent page or the setup wizard opens, or when the user authorizes. When it can't be made, because Redis is unavailable, the new client is refused with `503`.
+- **What you see:** `429`, with "Rate limit exceeded (10 requests per 3600s). Try again shortly." (500 for the shared limit) and a `Retry-After` header. Neither limit is configurable.
 
 ## Not on this page
 

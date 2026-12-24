@@ -1,13 +1,24 @@
 """Workspace management API routes (nested under /api/orgs/{org_id}/workspaces)."""
 
-from typing import Annotated
+import functools
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from typing import Annotated, Literal, ParamSpec, TypeVar
 
 from autogpt_libs.auth import get_request_context, requires_org_permission
 from autogpt_libs.auth.models import RequestContext
 from autogpt_libs.auth.permissions import OrgAction, check_org_permission
-from fastapi import APIRouter, HTTPException, Security
+from fastapi import APIRouter, HTTPException, Query, Security
 
+from backend.api.live_auth import require_live_org_role
+from backend.api.org_rollout import org_rollout_cleanup
+from backend.data.tenancy import live_org_context_barrier
+from backend.util.exceptions import NotAuthorizedError, NotFoundError
+
+from . import db as org_db
+from . import member_removal
 from . import team_db as team_db
+from .rollout import org_collaboration_enabled, require_org_collaboration
 from .team_model import (
     AddTeamMemberRequest,
     CreateTeamRequest,
@@ -18,6 +29,49 @@ from .team_model import (
 )
 
 router = APIRouter()
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _rejects_as_400(
+    handler: Callable[_P, Awaitable[_R]],
+) -> Callable[_P, Awaitable[_R]]:
+    """Surface team_db's user-triggerable rejections as HTTP 400s.
+
+    team_db raises ValueError for rejections the caller can fix (changing the
+    default team's join policy, deleting/leaving the default team, removing the
+    last admin, adding a non-org-member, self-joining a non-OPEN team). Without
+    translation these reach the client as 500s. Applied only to the mutating
+    handlers whose db calls raise ValueError, so a genuine bug elsewhere still
+    surfaces as a 500 rather than being masked as a 400.
+
+    NotFoundError/NotAuthorizedError subclass ValueError but carry their own
+    404/403 mappings, so they are re-raised untouched rather than flattened.
+    """
+
+    @functools.wraps(handler)
+    async def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        try:
+            return await handler(*args, **kwargs)
+        except (NotFoundError, NotAuthorizedError):
+            raise
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+
+    return wrapper
+
+
+@asynccontextmanager
+async def _live_org_view(
+    ctx: RequestContext,
+    org_id: str,
+    action: OrgAction = OrgAction.VIEW_RESOURCES,
+) -> AsyncIterator[RequestContext]:
+    if ctx.org_id != org_id:
+        raise HTTPException(403, detail="Not a member of this organization")
+    async with live_org_context_barrier(ctx.user_id, org_id) as live_ctx:
+        yield require_live_org_role(live_ctx, action)
 
 
 async def _authorize_team_management(
@@ -54,6 +108,7 @@ async def create_team(
         Security(requires_org_permission(OrgAction.CREATE_WORKSPACES)),
     ],
 ) -> TeamResponse:
+    await require_org_collaboration(ctx.user_id)
     if ctx.org_id != org_id:
         raise HTTPException(403, detail="Not a member of this organization")
     return await team_db.create_team(
@@ -62,6 +117,7 @@ async def create_team(
         user_id=ctx.user_id,
         description=request.description,
         join_policy=request.join_policy,
+        require_live_permission=True,
     )
 
 
@@ -73,10 +129,37 @@ async def create_team(
 async def list_teams(
     org_id: str,
     ctx: Annotated[RequestContext, Security(get_request_context)],
+    detail: Annotated[
+        Literal["full"] | None,
+        Query(
+            description=(
+                "full: also each workspace's workflow count and, for org admins, "
+                "its admins"
+            )
+        ),
+    ] = None,
 ) -> list[TeamResponse]:
-    if ctx.org_id != org_id:
-        raise HTTPException(403, detail="Not a member of this organization")
-    return await team_db.list_teams(org_id, ctx.user_id)
+    if not await org_collaboration_enabled(ctx.user_id):
+        # Organizations off: the default team as before, without the details.
+        personal_org_id, default_team_id = await org_db.get_user_default_team(
+            ctx.user_id
+        )
+        if org_id != personal_org_id:
+            raise HTTPException(
+                403, detail="Organization collaboration is not enabled for this account"
+            )
+        async with _live_org_view(ctx, org_id, OrgAction.VIEW_ORG):
+            teams = await team_db.list_teams(org_id, ctx.user_id)
+            return [team for team in teams if team.id == default_team_id]
+    async with _live_org_view(ctx, org_id, OrgAction.VIEW_ORG) as live_ctx:
+        return await team_db.list_teams(
+            org_id,
+            ctx.user_id,
+            can_manage_workspaces=check_org_permission(
+                live_ctx, OrgAction.MANAGE_WORKSPACES
+            ),
+            detail_for=live_ctx if detail == "full" else None,
+        )
 
 
 @router.get(
@@ -89,9 +172,16 @@ async def get_team(
     ws_id: str,
     ctx: Annotated[RequestContext, Security(get_request_context)],
 ) -> TeamResponse:
-    if ctx.org_id != org_id:
-        raise HTTPException(403, detail="Not a member of this organization")
-    return await team_db.get_team(ws_id, expected_org_id=org_id)
+    await require_org_collaboration(ctx.user_id)
+    async with _live_org_view(ctx, org_id) as live_ctx:
+        return await team_db.get_team_for_viewer(
+            ws_id,
+            org_id,
+            ctx.user_id,
+            can_manage_workspaces=check_org_permission(
+                live_ctx, OrgAction.MANAGE_WORKSPACES
+            ),
+        )
 
 
 @router.patch(
@@ -99,12 +189,16 @@ async def get_team(
     summary="Update workspace",
     tags=["orgs", "workspaces"],
 )
+@_rejects_as_400
 async def update_team(
     org_id: str,
     ws_id: str,
     request: UpdateTeamRequest,
     ctx: Annotated[RequestContext, Security(get_request_context)],
 ) -> TeamResponse:
+    await require_org_collaboration(ctx.user_id)
+    if ctx.org_id != org_id:
+        raise HTTPException(403, detail="Not a member of this organization")
     await _authorize_team_management(ctx, org_id, ws_id)
     return await team_db.update_team(
         ws_id,
@@ -113,6 +207,8 @@ async def update_team(
             "description": request.description,
             "joinPolicy": request.join_policy,
         },
+        org_id=org_id,
+        actor_user_id=ctx.user_id,
     )
 
 
@@ -122,6 +218,8 @@ async def update_team(
     tags=["orgs", "workspaces"],
     status_code=204,
 )
+@org_rollout_cleanup
+@_rejects_as_400
 async def delete_team(
     org_id: str,
     ws_id: str,
@@ -140,8 +238,11 @@ async def delete_team(
     # the workspace is in the path org). Mirror every sibling route.
     if ctx.org_id != org_id:
         raise HTTPException(403, detail="Not a member of this organization")
-    await team_db.get_team(ws_id, expected_org_id=org_id)
-    await team_db.delete_team(ws_id)
+    await team_db.delete_team(
+        ws_id,
+        org_id=org_id,
+        actor_user_id=ctx.user_id,
+    )
 
 
 @router.post(
@@ -149,11 +250,13 @@ async def delete_team(
     summary="Self-join open workspace",
     tags=["orgs", "workspaces"],
 )
+@_rejects_as_400
 async def join_team(
     org_id: str,
     ws_id: str,
     ctx: Annotated[RequestContext, Security(get_request_context)],
 ) -> TeamResponse:
+    await require_org_collaboration(ctx.user_id)
     if ctx.org_id != org_id:
         raise HTTPException(403, detail="Not a member of this organization")
     return await team_db.join_team(ws_id, ctx.user_id, org_id)
@@ -165,6 +268,8 @@ async def join_team(
     tags=["orgs", "workspaces"],
     status_code=204,
 )
+@org_rollout_cleanup
+@_rejects_as_400
 async def leave_team(
     org_id: str,
     ws_id: str,
@@ -172,7 +277,7 @@ async def leave_team(
 ) -> None:
     if ctx.org_id != org_id:
         raise HTTPException(403, detail="Not a member of this organization")
-    await team_db.leave_team(ws_id, ctx.user_id)
+    await member_removal.leave_team(ws_id, ctx.user_id, org_id)
 
 
 # --- Members ---
@@ -188,10 +293,19 @@ async def list_members(
     ws_id: str,
     ctx: Annotated[RequestContext, Security(get_request_context)],
 ) -> list[TeamMemberResponse]:
-    if ctx.org_id != org_id:
-        raise HTTPException(403, detail="Not a member of this organization")
-    await team_db.get_team(ws_id, expected_org_id=org_id)
-    return await team_db.list_team_members(ws_id)
+    await require_org_collaboration(ctx.user_id)
+    async with _live_org_view(ctx, org_id) as live_ctx:
+        team = await team_db.get_team_for_viewer(
+            ws_id,
+            org_id,
+            ctx.user_id,
+            can_manage_workspaces=check_org_permission(
+                live_ctx, OrgAction.MANAGE_WORKSPACES
+            ),
+        )
+        if team.join_policy != "OPEN" and not team.is_member:
+            raise HTTPException(403, detail="Join this workspace to view its members")
+        return await team_db.list_team_members(ws_id)
 
 
 @router.post(
@@ -199,12 +313,19 @@ async def list_members(
     summary="Add member to workspace",
     tags=["orgs", "workspaces"],
 )
+@_rejects_as_400
 async def add_member(
     org_id: str,
     ws_id: str,
     request: AddTeamMemberRequest,
     ctx: Annotated[RequestContext, Security(get_request_context)],
 ) -> TeamMemberResponse:
+    await require_org_collaboration(ctx.user_id)
+    await require_org_collaboration(request.user_id)
+    if request.user_id == ctx.user_id:
+        raise HTTPException(400, detail="Use the workspace join action to add yourself")
+    if ctx.org_id != org_id:
+        raise HTTPException(403, detail="Not a member of this organization")
     await _authorize_team_management(ctx, org_id, ws_id)
     return await team_db.add_team_member(
         ws_id=ws_id,
@@ -221,6 +342,7 @@ async def add_member(
     summary="Update workspace member role",
     tags=["orgs", "workspaces"],
 )
+@_rejects_as_400
 async def update_member(
     org_id: str,
     ws_id: str,
@@ -228,12 +350,19 @@ async def update_member(
     request: UpdateTeamMemberRequest,
     ctx: Annotated[RequestContext, Security(get_request_context)],
 ) -> TeamMemberResponse:
+    await require_org_collaboration(ctx.user_id)
+    if uid == ctx.user_id:
+        raise HTTPException(400, detail="You cannot change your own workspace role")
+    if ctx.org_id != org_id:
+        raise HTTPException(403, detail="Not a member of this organization")
     await _authorize_team_management(ctx, org_id, ws_id)
     return await team_db.update_team_member(
         ws_id=ws_id,
         user_id=uid,
         is_admin=request.is_admin,
         is_billing_manager=request.is_billing_manager,
+        org_id=org_id,
+        requesting_user_id=ctx.user_id,
     )
 
 
@@ -243,6 +372,8 @@ async def update_member(
     tags=["orgs", "workspaces"],
     status_code=204,
 )
+@org_rollout_cleanup
+@_rejects_as_400
 async def remove_member(
     org_id: str,
     ws_id: str,
@@ -250,4 +381,13 @@ async def remove_member(
     ctx: Annotated[RequestContext, Security(get_request_context)],
 ) -> None:
     await _authorize_team_management(ctx, org_id, ws_id)
-    await team_db.remove_team_member(ws_id, uid)
+    if uid == ctx.user_id:
+        raise HTTPException(400, detail="Use the workspace leave action")
+    if ctx.org_id != org_id:
+        raise HTTPException(403, detail="Not a member of this organization")
+    await member_removal.remove_team_member(
+        ws_id,
+        uid,
+        org_id=org_id,
+        requesting_user_id=ctx.user_id,
+    )

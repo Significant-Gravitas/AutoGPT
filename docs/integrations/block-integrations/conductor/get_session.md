@@ -1,7 +1,16 @@
+---
+description: Read a Conductor agent session, including its details, whether the agent is idle, working or errored, and recent transcript messages.
+layout:
+  description:
+    visible: false
+---
+
 # Conductor Get Session
 <!-- MANUAL: file_description -->
 Reads a Conductor agent session: details, whether the agent is idle, working or errored, and recent transcript messages. Requires your own Conductor API key, created at [app.conductor.build/users/api-keys](https://app.conductor.build/users/api-keys) and added through AutoGPT’s credentials UI. Select that credential for each Conductor block; no server-wide default key is used.
 <!-- END MANUAL -->
+
+[Conductor on AutoGPT](https://agpt.co/integrations/conductor/)
 
 ## Conductor Get Session
 

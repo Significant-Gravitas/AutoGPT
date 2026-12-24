@@ -81,6 +81,33 @@ describe("MessageResponse links", () => {
     vi.restoreAllMocks();
   });
 
+  it.each([
+    "/\t/other.example/a",
+    "/\n/other.example/a",
+    "/\r/other.example/a",
+    "\\\\other.example/a",
+    "/\\other.example/a",
+    "//other.example/a",
+  ])("asks before following %j, which leads to another site", (href) => {
+    render(<MessageLink href={href}>Go</MessageLink>);
+    const link = screen.getByText("Go");
+    expect(link.tagName).toBe("BUTTON");
+    expect(CLICKS.some(([, click]) => leavesToBrowser(link, click))).toBe(
+      false,
+    );
+    expect(screen.getByRole("dialog").textContent).toContain(
+      `${window.location.protocol}//other.example/a`,
+    );
+  });
+
+  it.each(["/library/agents/1", "/a//b", "#part", "?tab=1"])(
+    "follows %j, a path here, as a link",
+    (href) => {
+      render(<MessageLink href={href}>Go</MessageLink>);
+      expect(screen.getByText("Go").getAttribute("href")).toBe(href);
+    },
+  );
+
   it("turns a bare app path into a same-site link", async () => {
     const container = await renderReply(
       `You can [open it in your library](library/agents/${AGENT_ID}) to run it yourself.`,
@@ -173,7 +200,8 @@ describe("MessageResponse links", () => {
 
     await userEvent.keyboard("{Enter}");
 
-    expect(await screen.findByText("https://docs.agpt.co/guide")).toBeTruthy();
+    const url = await screen.findByText("https://docs.agpt.co/guide");
+    expect(url.closest(".ph-no-capture")).not.toBeNull();
     expect(window.open).not.toHaveBeenCalled();
   });
 
