@@ -14,8 +14,9 @@ from .program_options import ITEMS, Unclear
 # Options that name the folder of the package, each of them with one dash or two.
 _FOLDER = frozenset({"prefix", "C"})
 # Options that run it for another package, or for several: the shortest forms npm takes
-# for `--prefix`, and a workspace.
-_ELSEWHERE = frozenset({"prefi", "workspace", "workspaces"})
+# for `--prefix`, and a workspace. And the one that has a program of its choosing run
+# the scripts.
+_ELSEWHERE = frozenset({"prefi", "workspace", "workspaces", "script-shell"})
 # Its options of one letter, which may be given together: `-sC app`. Those of `C` and `w`
 # are the ones above.
 _LETTERS = frozenset("acfgLlmpCSBDEOP?Hhvwydqsn")

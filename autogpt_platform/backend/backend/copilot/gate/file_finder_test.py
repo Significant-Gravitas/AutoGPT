@@ -280,6 +280,12 @@ def test_a_run_inside_a_block_or_a_substitution_is_found(command):
         ("ls | xargs -0r python3 x.py", [f"{_HOME}/x.py"]),
         ("ls | sudo xargs --max-args=1 sh -c 'cd a && ./x.sh' _", [f"{_HOME}/a/x.sh"]),
         ("ls | xargs timeout -k 1 5 ./x.sh", [f"{_HOME}/x.sh"]),
+        # Its words are the shell's own, under sudo too: this is no home of root's.
+        ("ls | sudo xargs ~/x.sh", [f"{_HOME}/x.sh"]),
+        (
+            "sudo find ~/a -exec ~/x.sh {} + -execdir ~/y.sh \\;",
+            [f"{_HOME}/x.sh", f"{_HOME}/y.sh"],
+        ),
         # With a mark for them, they stand where it is.
         ("ls | xargs -I{} sh -c 'echo {}; ./x.sh'", [f"{_HOME}/x.sh"]),
         ("ls | xargs -I % ./x.sh --name %", [f"{_HOME}/x.sh"]),
@@ -532,6 +538,10 @@ def test_other_commands_name_nothing(command):
         "npm -ws test",
         "npm --prefix $DIR run build",
         "ls | xargs npm run",
+        # A shell that sudo starts through one of them has root's home.
+        "ls | sudo xargs sh -c 'cd && ./x.sh'",
+        "sudo find . -exec sh -c '~/x.sh' \\;",
+        "sudo find . -execdir sh -c '~/x.sh' \\;",
         # The shell works out the code, or a part of it that is a program.
         'eval "$CMD"',
         "eval bash $DIR/x.sh",
@@ -715,6 +725,10 @@ def test_such_a_program_given_by_its_path_is_a_file_that_runs_too(command, paths
     targets = run_targets(command)
     assert [target.paths[0] for target in targets.targets] == paths
     assert targets.unclear == []
+    # And is read on, like any program, if a shell runs it.
+    if len(paths) > 1:
+        program = targets.targets[0].follow
+        assert program is not None and program.kind == "program"
 
 
 def test_the_folders_above_a_package_count_as_places_to_look_in():

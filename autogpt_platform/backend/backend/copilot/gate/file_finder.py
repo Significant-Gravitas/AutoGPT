@@ -11,8 +11,9 @@ is found by reading it on as the code it is (``run_files.py``), which holds no c
 Not found is one through ``make``, ``npx``, another package manager, a test runner's own
 search, ``trap`` or a quoted subscript (``let 'a[$(./x.sh)]'``), or a wrapper not listed
 here; one that a script runs in a way its text does not tell, or more than a few scripts
-on; the scripts of the packages ``npm`` installs, or of a workspace's other packages; a
-program run by its name alone (``deploy``); and code an interpreter or ``eval`` reads
+on; the scripts of the packages ``npm`` installs, or of a workspace's other packages, and
+a shell that its settings (``.npmrc``) have run them; a program run by its name alone
+(``deploy``); and code an interpreter or ``eval`` reads
 from a pipe, a heredoc, a substitution or a redirect outside its command, or loads as a
 module, by its name (``python3 -m x``), or for a variable (``BASH_ENV``, ``PS4``). Nor
 is what an item that ``xargs`` or ``find`` puts into such code runs
@@ -150,7 +151,7 @@ class _Finder:
         on_path = _on_path(found.assigned, found.shell)
         for placed in found.commands:
             if self.too_many:
-                break
+                return found
             changes = {"folders": placed.folders, "on_path": on_path}
             here = found.shell.model_copy(update=changes)
             try:
@@ -161,15 +162,20 @@ class _Finder:
             self.unclear.append(_shown(code))
         return found
 
-    def _follow(self, command: SimpleCommand, shell: Shell, depth: int = 0) -> None:
-        """Names what a command runs, and reads the code and the commands it is given."""
+    def _follow(
+        self, command: SimpleCommand, shell: Shell, sudo: bool = False, depth: int = 0
+    ) -> None:
+        """Names what a command runs, and reads the code and the commands it is given.
+        With ``sudo``, it is given by a command that runs as root."""
         if depth > _MAX_GIVEN:
             raise Unclear(command.words[0])
         run = run_of(command)
         named = self._name(run, shell)
         if not (named or run.code is not None or run.commands or run.elsewhere):
             return
-        started = _started_by(command.words, shell)
+        # Its own words are this shell's, but in a shell it starts as root, `~` is root's.
+        sudo = sudo or "sudo" in map(posixpath.basename, command.words)
+        started = shell.model_copy(update={"new_home": True}) if sudo else shell
         if run.reads:
             follow = Follow(kind=run.reads, scripts=run.scripts, shell=started)
             for target in named:
@@ -178,10 +184,10 @@ class _Finder:
         if run.in_this_shell and found is not None and moves_its_shell(found):
             raise Unclear(command.words[0])
         for given in run.commands:
-            self._follow(given, started, depth + 1)
+            self._follow(given, shell, sudo, depth + 1)
         for given in run.elsewhere:
-            nowhere = started.model_copy(update={"folders": None})
-            self._follow(given, nowhere, depth + 1)
+            nowhere = shell.model_copy(update={"folders": None})
+            self._follow(given, nowhere, sudo, depth + 1)
 
     def _name(self, run: Run, shell: Shell) -> list[Target]:
         """Names every place a run's files may be, until there are too many. Returns
@@ -247,13 +253,6 @@ def _on_path(assigned: list[str], shell: Shell) -> tuple[str, ...] | None:
         resolve_path(root, folder, shell.new_home) for folder in added
     )
     return folders if known else None
-
-
-def _started_by(words: list[str], shell: Shell) -> Shell:
-    """The shell that ``words`` start in ``shell``: under sudo, ``~`` is root's."""
-    if "sudo" not in map(posixpath.basename, words):
-        return shell
-    return shell.model_copy(update={"new_home": True})
 
 
 def _shown(run: str) -> str:

@@ -85,6 +85,9 @@ def test_npm_told_the_folder_of_the_package_runs_that_ones_scripts(words, folder
         "-ws=false test",
         "--prefix",
         "--prefix= test",
+        # A shell of its choosing runs the scripts.
+        "run build --script-shell=./x.sh",
+        "--script-shell ./x.sh test",
         f"run {ITEMS}",
     ],
 )

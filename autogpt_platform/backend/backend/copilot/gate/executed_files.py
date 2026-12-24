@@ -122,7 +122,7 @@ def run_of(command: SimpleCommand) -> Run:
         if _BIN.sub("", words[0]) == name:
             return _GIVEN[name](given)
         # From any other folder, it is a file that runs as well as that program.
-        return Run(files=words[:1], commands=[given])
+        return Run(files=words[:1], reads="program", commands=[given])
     # Sudo takes more options after a variable it sets, and in `timeout $OPTIONS 5 x`
     # a variable stands where the number should.
     if words[0].startswith("-") or _NUMBER.fullmatch(words[0]):
