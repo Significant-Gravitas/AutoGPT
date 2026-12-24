@@ -26,12 +26,17 @@ async def collect_tool_pages(
     a missing ``nextCursor`` ends the list (MCP pagination spec). An error on
     the first page is the caller's. When a later page fails, or the paging is
     broken or goes on too long, the tools read so far are returned, and logged
-    as partial with *server*: they can still be used.
+    as partial with *server*: they can still be used. That goes for a later
+    page refused for a credential or a rate limit too: the server took the same
+    credential for the first page.
     """
     result = await send("tools/list", None)
     if not result or "tools" not in result:
         return []
-    listed = _Listed(result["tools"])
+    if result.get("nextCursor") is None:
+        return result["tools"]
+    listed = _Listed()
+    listed.add(result["tools"])
     try:
         async with asyncio.timeout(MAX_PAGING_SECONDS):
             stopped = await _follow(send, result, listed)
@@ -69,17 +74,15 @@ async def _follow(
 
 
 class _Listed:
-    """The tools of the pages read so far. A page's repeats of earlier entries
-    are left out: a server that ignores the cursor sends its first page again."""
+    """The tools of the pages read so far. Exact repeats of an entry are left
+    out: a server that ignores the cursor sends its first page again."""
 
-    def __init__(self, first_page: list[dict[str, Any]]) -> None:
-        self.tools = list(first_page)
-        self._entries: set[str] | None = None
+    def __init__(self) -> None:
+        self.tools: list[dict[str, Any]] = []
+        self._entries: set[str] = set()
         self.chars = 0
 
     def add(self, page: list[dict[str, Any]]) -> None:
-        if self._entries is None:
-            self._entries = {json.dumps(tool, sort_keys=True) for tool in self.tools}
         for tool in page:
             entry = json.dumps(tool, sort_keys=True)
             if entry not in self._entries:

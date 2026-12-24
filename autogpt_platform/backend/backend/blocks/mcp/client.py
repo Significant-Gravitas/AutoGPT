@@ -855,7 +855,7 @@ class MCPClient:
                     logger.warning(
                         "Dropping MCP tool %r from %s: invalid x-mcp-header (%s)",
                         name,
-                        self.server_url,
+                        server_host(self.server_url),
                         e,
                     )
                     self._header_params.pop(name, None)
@@ -888,7 +888,7 @@ class MCPClient:
                 logger.warning(
                     "MCP server %s returned a %s content item, not an object; "
                     "treating it as text",
-                    self.server_url,
+                    server_host(self.server_url),
                     type(item).__name__,
                 )
                 blocks.append({"type": "text", "text": str(item)})

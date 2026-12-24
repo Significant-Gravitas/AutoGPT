@@ -236,6 +236,28 @@ class TestMCPClient:
         assert send.await_count == 2
 
     @pytest.mark.asyncio(loop_scope="session")
+    async def test_a_warning_about_a_server_names_only_its_host(self, caplog):
+        """An address can carry a secret, in its path as well as its query."""
+        client = MCPClient("https://mcp.example.com/s3cret/mcp?key=s3cret")
+        client.era = MCPProtocolEra.MODERN
+        bad = {"properties": {"n": {"type": "number", "x-mcp-header": "N"}}}
+        pages = [
+            {"tools": [{"name": "good"}], "nextCursor": "p2"},
+            {"tools": [{"name": "bad", "inputSchema": bad}], "nextCursor": "p2"},
+        ]
+
+        with patch.object(client, "_send_request", side_effect=pages):
+            tools = await client.list_tools()
+        with patch.object(client, "_send_request", return_value={"content": ["hi"]}):
+            await client.call_tool("good", {})
+
+        assert [t.name for t in tools] == ["good"]
+        warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+        assert len(warnings) == 3, warnings
+        assert all("mcp.example.com" in warning for warning in warnings)
+        assert "s3cret" not in caplog.text
+
+    @pytest.mark.asyncio(loop_scope="session")
     async def test_call_tool_success(self):
         client = MCPClient("https://mcp.example.com")
 

@@ -4,6 +4,7 @@ import pytest
 
 from backend.blocks.mcp import tool_pages
 from backend.blocks.mcp.tool_pages import collect_tool_pages
+from backend.util.request import HTTPClientError
 
 
 def _sender(pages):
@@ -74,6 +75,32 @@ async def test_a_broken_cursor_keeps_each_tool_read_so_far_once(second_page):
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_repeats_inside_the_first_page_come_once_and_namesakes_stay():
+    first = [{"name": "a"}, {"name": "a"}, {"name": "a", "description": "other"}]
+    send, _ = _sender(
+        {
+            None: {"tools": first, "nextCursor": "p2"},
+            "p2": {"tools": first, "nextCursor": "p2"},
+        }
+    )
+
+    assert await collect_tool_pages(send) == [
+        {"name": "a"},
+        {"name": "a", "description": "other"},
+    ]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_first_page_past_the_size_limit_is_kept_whole_and_the_last(monkeypatch):
+    monkeypatch.setattr(tool_pages, "MAX_PAGED_CHARS", 100)
+    big = [{"name": "a", "description": "x" * 100}, {"name": "b"}]
+    send, calls = _sender({None: {"tools": big, "nextCursor": "p2"}})
+
+    assert await collect_tool_pages(send) == big
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize(
     "later",
     [{"nextCursor": "p3"}, {"tools": None}, {"tools": {"name": "b"}}, None],
@@ -104,6 +131,19 @@ async def test_only_a_failure_on_the_first_page_is_raised(caplog):
 
 
 @pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("status", [401, 403, 429])
+async def test_a_refused_later_page_keeps_the_ones_before_it(status):
+    """A server that lists its first page works today, whatever its next says."""
+
+    async def send(method, params=None):
+        if params is None:
+            return {"tools": [{"name": "a"}], "nextCursor": "p2"}
+        raise HTTPClientError("refused", status)
+
+    assert await collect_tool_pages(send) == [{"name": "a"}]
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_a_page_that_never_answers_keeps_the_ones_before_it(monkeypatch):
     monkeypatch.setattr(tool_pages, "MAX_PAGING_SECONDS", 0)
 
@@ -118,7 +158,7 @@ async def test_a_page_that_never_answers_keeps_the_ones_before_it(monkeypatch):
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize(
     "limit, value, pages",
-    [("MAX_TOOL_PAGES", 3, 3), ("MAX_PAGED_TOOLS", 4, 2), ("MAX_PAGED_CHARS", 30, 2)],
+    [("MAX_TOOL_PAGES", 3, 3), ("MAX_PAGED_TOOLS", 4, 2), ("MAX_PAGED_CHARS", 31, 2)],
 )
 async def test_a_list_that_never_ends_is_left_at_each_limit(
     monkeypatch, limit, value, pages
