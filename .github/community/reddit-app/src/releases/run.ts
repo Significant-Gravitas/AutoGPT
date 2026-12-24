@@ -97,7 +97,8 @@ export async function putBack(run: Run, postId: string, held: boolean): Promise<
   const post = await reddit.readPost(postId);
   if (!post.removed) return { result: "up", restored: false, post };
   if (held || heldByFilter(post)) return { result: "held", restored: false, post };
-  if (post.removedBy !== "moderator") return { result: "removed", restored: false, post };
+  // Reddit calls the app's own removal "author", since the app wrote the post.
+  if (post.removedBy !== "moderator" && post.removedBy !== "author") return { result: "removed", restored: false, post };
   await reddit.approve(postId);
   return { result: "up", restored: true, post };
 }

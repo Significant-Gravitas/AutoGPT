@@ -8,7 +8,7 @@ export interface PostState {
   // Removed by anyone, held by a filter, or marked as spam.
   removed: boolean;
   // Who removed it, as Reddit's removedByCategory names it, such as
-  // "moderator" or "automod_filtered".
+  // "moderator", "author" (the app, removing its own post) or "automod_filtered".
   removedBy?: string;
   permalink: string;
 }

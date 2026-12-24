@@ -148,7 +148,7 @@ describe("a posted release", () => {
     expect((await record())?.missing).toBe(1);
 
     await tick(world);
-    expect(post).toMatchObject({ removed: true, removedBy: "moderator" });
+    expect(post).toMatchObject({ removed: true, removedBy: "author" });
     expect(world.reddit.highlights).toEqual([]);
     expect(await record()).toMatchObject({ status: "gone", highlighted: false });
     expect(world.reddit.notes).toEqual([]);

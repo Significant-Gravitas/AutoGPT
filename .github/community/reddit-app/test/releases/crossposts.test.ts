@@ -93,7 +93,7 @@ describe("a crosspost", () => {
 
     original.removed = true;
     await tick(world);
-    expect(crosspost).toMatchObject({ removed: true, removedBy: "moderator" });
+    expect(crosspost).toMatchObject({ removed: true, removedBy: "author" });
     expect(await status(original)).toBe("hidden");
 
     original.removed = false;

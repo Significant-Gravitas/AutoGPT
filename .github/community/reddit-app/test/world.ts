@@ -244,7 +244,8 @@ export class FakeReddit implements RedditApi {
     this.#step("remove");
     const post = this.post(postId);
     post.removed = true;
-    post.removedBy = "moderator";
+    // As on Reddit: every post the app removes is one it wrote.
+    post.removedBy = "author";
   }
 
   async highlightedPostIds(): Promise<string[]> {
