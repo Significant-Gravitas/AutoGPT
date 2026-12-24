@@ -128,7 +128,11 @@ async def test_a_participants_decline_takes_back_their_expert_rule(rows, redis):
     for person in ("user-1", "creator"):
         await chat_rules.set_scoped_rule("expert", person, "frankie", key, "allow")
     chat = SimpleNamespace(
-        session_id="chat-1", user_id="creator", expert_id="frankie", is_multiplayer=True
+        session_id="chat-1",
+        user_id="creator",
+        expert_id="frankie",
+        is_multiplayer=True,
+        metadata=SimpleNamespace(team_expert=False),
     )
     with (
         patch(f"{_MODEL}.chat_db") as chats,

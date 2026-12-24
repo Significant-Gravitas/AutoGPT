@@ -70,8 +70,7 @@ _NEEDS_NO_LOOK = {
     "blocks/autopilot.py",
     # The chat the call is made in.
     "copilot/tools/expert_proposal.py",
-    # The interview at sign-up, and a test recording.
-    "copilot/onboarding_interview.py",
+    # A test recording.
     "copilot/stream_drift/recording.py",
     # The readers themselves (`copilot/db.py` only defines them).
     "copilot/model.py",
