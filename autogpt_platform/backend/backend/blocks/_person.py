@@ -10,13 +10,18 @@ Only what is written there counts at run time. Whether it is true is checked by
 `architecture_block_person_test.py`, which reads the blocks' source.
 """
 
+import logging
 from enum import Enum
+from functools import cache
 from typing import TYPE_CHECKING, Any
 
 from ._person_unaware import UNAWARE
 
 if TYPE_CHECKING:
     from backend.blocks._base import Block
+
+
+logger = logging.getLogger(__name__)
 
 
 class PersonUse(Enum):
@@ -50,8 +55,19 @@ def refusal_for_a_teams_expert(block: "Block[Any, Any]") -> str | None:
         case PersonUse.THEIR_ACCOUNT:
             why = "it works with one person's own account"
         case None:
+            _log_undeclared(type(block).__module__, type(block).__name__)
             why = "it doesn't say yet whether it works with one person's own account"
     return (
         f'An expert a team owns can\'t use the "{block.display_name}" step, because '
         f"{why}."
+    )
+
+
+@cache
+def _log_undeclared(module: str, name: str) -> None:
+    """Once for each block, so that a forgotten line shows before anybody asks."""
+    logger.warning(
+        "Block %s (%s) sets no `person_use`, so experts that a team owns are refused it",
+        name,
+        module,
     )
