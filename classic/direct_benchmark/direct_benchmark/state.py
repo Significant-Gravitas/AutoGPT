@@ -240,6 +240,7 @@ class StateManager:
             if state.presets.get(preset.name) != str(preset):
                 count += self.reset_matching(model=preset.name)
                 state.presets[preset.name] = str(preset)
+                self.save()
         return count
 
     def list_configs(self) -> set[str]:
