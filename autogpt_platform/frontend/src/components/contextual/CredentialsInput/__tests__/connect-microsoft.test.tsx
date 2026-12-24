@@ -192,6 +192,36 @@ describe("Connecting Microsoft for a block", () => {
     expect(onConnected).not.toHaveBeenCalled();
   });
 
+  it("waits for a repeated check before accepting the account", async () => {
+    serveMicrosoft(["oauth2", "device_code"], [account]);
+    renderDialog();
+    const done = await screen.findByRole("button", { name: "Done" });
+    await waitFor(() => expect(done.hasAttribute("disabled")).toBe(false));
+
+    let answer = () => {};
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    server.use(
+      http.post("*/api/integrations/microsoft/check", async () => {
+        await answered;
+        return HttpResponse.json({ detail: "Try later" }, { status: 503 });
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+
+    await waitFor(() => expect(done.hasAttribute("disabled")).toBe(true));
+    answer();
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("button", { name: "Check again" })
+          .hasAttribute("disabled"),
+      ).toBe(false),
+    );
+    expect(done.hasAttribute("disabled")).toBe(true);
+  });
+
   it("does not accept an account that could not be checked", async () => {
     serveMicrosoft(["oauth2", "device_code"], [account]);
     server.use(

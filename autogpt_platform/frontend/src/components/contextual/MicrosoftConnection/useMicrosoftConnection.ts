@@ -114,7 +114,7 @@ export function useMicrosoftConnection({
     credential,
     isMissingScopes: !credential || !allowsAll(credential, requiredScopes),
     check,
-    isChecked: access.isSuccess && Boolean(check),
+    isChecked: access.isSuccess && !access.isFetching && Boolean(check),
     checking: access.isFetching,
     checkFailure,
     isLoading: saved.isLoading,
