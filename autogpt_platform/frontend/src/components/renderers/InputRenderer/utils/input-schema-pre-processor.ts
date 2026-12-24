@@ -1,5 +1,7 @@
 import { RJSFSchema } from "@rjsf/utils";
 
+import { withNewEntryDefault } from "./new-entry-default";
+
 /**
  * Pre-processes the input schema to ensure all properties have a type defined.
  * If a property doesn't have a type, it assigns a union of all supported JSON Schema types.
@@ -75,7 +77,8 @@ export function preprocessInputSchema(schema: RJSFSchema): RJSFSchema {
           }
         }
 
-        processedSchema.properties[key] = processedProperty;
+        processedSchema.properties[key] =
+          withNewEntryDefault(processedProperty);
       }
     }
   }
@@ -90,7 +93,7 @@ export function preprocessInputSchema(schema: RJSFSchema): RJSFSchema {
   processedSchema.title = ""; // Otherwise our form creator will show the title of the schema in the input field
   processedSchema.description = ""; // Otherwise our form creator will show the description of the schema in the input field
 
-  return processedSchema;
+  return withNewEntryDefault(processedSchema);
 }
 
 /**
