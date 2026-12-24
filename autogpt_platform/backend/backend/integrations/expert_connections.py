@@ -23,7 +23,7 @@ from backend.data.db_accessors import (
     experts_db,
     team_expert_connections_db,
 )
-from backend.data.model import Credentials, OAuth2Credentials
+from backend.data.model import Credentials, OAuth2Credentials, is_sdk_default
 from backend.data.shared_credentials import SharedCredential
 from backend.data.team_expert_connections import ChatTeamExpert
 from backend.integrations.credential_lease import CredentialLease
@@ -32,7 +32,10 @@ from backend.integrations.credential_scope import (
     TeamExpertActor,
     acting_team_expert,
 )
-from backend.integrations.credentials_store import IntegrationCredentialsStore
+from backend.integrations.credentials_store import (
+    IntegrationCredentialsStore,
+    is_system_credential,
+)
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.integrations.shared_credentials_store import SharedCredentialsStore
 from backend.util.cache import cached
@@ -266,7 +269,8 @@ class TeamExpertConnections(IntegrationCredentialsManager):
         _check_starter(self._actor, user_id)
         granted = await self.granted(credentials_id)
         if granted is None:
-            # One of the platform's keys, or nothing.
+            if not _is_the_platforms(credentials_id):
+                return None
             return await super().get(user_id, credentials_id, lock, allow_sdk_default)
         return await self._if_still_granted(
             credentials_id,
@@ -284,6 +288,10 @@ class TeamExpertConnections(IntegrationCredentialsManager):
         _check_starter(self._actor, user_id)
         granted = await self.granted(credentials_id)
         if granted is None:
+            # Not left to the lookup below: it would lease a connection given a
+            # moment later under this person's lock instead of its owner's.
+            if not _is_the_platforms(credentials_id):
+                raise ValueError(f"Credentials #{credentials_id} not found")
             return await super().acquire_lease(
                 user_id, credentials_id, allow_sdk_default, refresh=refresh
             )
@@ -359,6 +367,11 @@ class TeamExpertConnections(IntegrationCredentialsManager):
 
     def _owners(self) -> IntegrationCredentialsManager:
         return IntegrationCredentialsManager().shared(self._actor.organization_id)
+
+
+def _is_the_platforms(credentials_id: str) -> bool:
+    # A default key that may not be used included, which is refused by name.
+    return is_system_credential(credentials_id) or is_sdk_default(credentials_id)
 
 
 def _check_starter(actor: TeamExpertActor, user_id: str) -> None:

@@ -25,7 +25,12 @@ from prisma.enums import CredentialOwnerType, OwnerType, ResourceVisibility
 from pydantic import BaseModel, SecretStr
 
 from backend.api.features.experts import team_expert_grants
-from backend.api.request_path.conftest import Account, Accounts, waiting_on
+from backend.api.request_path.conftest import (
+    Account,
+    Accounts,
+    held_exclusively,
+    waiting_on,
+)
 from backend.blocks.mcp.helpers import (
     auto_lookup_mcp_credential,
     invalidate_mcp_credential,
@@ -724,6 +729,34 @@ async def test_a_grant_taken_while_a_lease_waits_gives_nothing(
             await cancel_left_running(waiting)
 
 
+@pytest.mark.parametrize("way", ["acquire_lease", "get"])
+async def test_a_connection_given_a_moment_late_isnt_leased_as_the_persons(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    """Given between the look for its owner and the next: nothing this time, and
+    from then on under its owner's lock."""
+    real = expert_connections.TeamExpertConnections.granted
+
+    async def late(self: Any, credentials_id: str) -> Any:
+        found = await real(self, credentials_id)
+        if found is None:
+            await _grant(scene, credentials_id)
+        return found
+
+    monkeypatch.setattr(expert_connections.TeamExpertConnections, "granted", late)
+    person = scene.member.user_id
+    with _acting(await scene.actor(), scene):
+        theirs = expert_connections.turn_connections()
+        if way == "get":
+            assert await theirs.get(person, scene.github) is None
+            assert await theirs.get(person, scene.github)
+            return
+        with pytest.raises(ValueError, match="not found"):
+            await theirs.acquire_lease(person, scene.github)
+        lease = await theirs.acquire_lease(person, scene.github)
+        await lease.release()
+
+
 async def test_a_worker_reads_the_same_through_the_database_manager(
     scene: Scene, opened: Opened, worker: list[str]
 ) -> None:
@@ -1146,6 +1179,23 @@ async def test_a_connection_given_while_the_expert_is_archived_goes_with_it(
     assert not await prisma.expertcredential.count(where={"expertId": scene.expert_id})
 
 
+async def test_a_connection_is_taken_away_only_between_other_changes(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    """So one that was given again after an archive and a new hire isn't taken by
+    a request that looked before."""
+    await _grant(scene, scene.github)
+    lock = f"team-experts:{scene.squad}"
+    taking = scene.path(f"/connections/{scene.github}")
+    lead = scene.headers(scene.lead)
+    async with asyncio.timeout(60), asyncio.TaskGroup() as both:
+        async with held_exclusively(lock) as commit:
+            taken = both.create_task(api.delete(taking, headers=lead))
+            assert await waiting_on([lock]) == lock
+            await commit()
+    assert taken.result().status_code == 204, taken.result().text
+
+
 @pytest.mark.parametrize("box", ["the expert's", "the chat's"])
 async def test_the_proxy_swaps_in_the_teams_key_and_no_persons(
     scene: Scene, opened: Opened, box: str
@@ -1350,6 +1400,7 @@ async def test_a_missing_connection_is_said_plainly_with_no_card(
         ("has to be reconnected", "no longer works", "The shell"),
         ("in use", "already uses the team's connection to Notion", "no longer"),
         ("in use, but refused", "no longer works", "already uses"),
+        ("picked for a file, and refused", "connection to Google this", "Notion"),
     ],
 )
 async def test_a_card_about_the_teams_own_connection_asks_nobody_to_reconnect(
@@ -1357,6 +1408,7 @@ async def test_a_card_about_the_teams_own_connection_asks_nobody_to_reconnect(
 ) -> None:
     await _grant(scene, scene.github)
     in_use = card.startswith("in use")
+    named = not in_use and "picked" not in card
     gap = CredentialGap(
         kind="missing_scopes" if "permission" in card else "reconnect_required",
         credential_id=scene.github,
@@ -1370,12 +1422,12 @@ async def test_a_card_about_the_teams_own_connection_asks_nobody_to_reconnect(
             agent_name="Notion",
             user_readiness=UserReadiness(
                 has_all_credentials=in_use,
-                missing_credentials={} if in_use else {"github": missing},
+                missing_credentials={"github": missing} if named else {},
                 ready_to_run=in_use,
             ),
         ),
         rejection=(
-            CredentialRejection(provider="mcp", detail="Refused")
+            CredentialRejection(provider="google", detail="Refused")
             if "refused" in card
             else None
         ),
@@ -1390,6 +1442,7 @@ async def test_a_card_about_the_teams_own_connection_asks_nobody_to_reconnect(
     assert await team_expert_answers.answer_for_team_expert(shown) is shown
     for_input = shown.model_copy(deep=True)
     for_input.setup_info.user_readiness = UserReadiness(has_all_credentials=True)
+    for_input.rejection = None
     with _acting(await scene.actor(), scene):
         kept = await team_expert_answers.answer_for_team_expert(for_input)
     assert kept is for_input

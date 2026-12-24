@@ -27,12 +27,14 @@ async def answer_for_team_expert(result: ToolResponseBase) -> ToolResponseBase:
     readiness = result.setup_info.user_readiness
     missing = readiness.missing_credentials.values()
     # A card that something else is missing for, an input say, stays as it is. One
-    # that says all is there offers to swap the account.
-    if not missing and not readiness.ready_to_run:
+    # that says all is there offers to swap the account, and so does one about a
+    # login its service refused, which may name no field when a file picker chose it.
+    if not missing and not readiness.ready_to_run and not result.rejection:
         return result
-    names = sorted(
-        {str(e.get("provider_name") or e.get("provider")) for e in missing}
-    ) or [result.setup_info.agent_name]
+    names = sorted({str(e.get("provider_name") or e.get("provider")) for e in missing})
+    if not names and result.rejection and not readiness.ready_to_run:
+        names = [result.rejection.provider.replace("_", " ").title()]
+    names = names or [result.setup_info.agent_name]
     gaps = [
         CredentialGap.model_validate(e["credential_gap"])
         for e in missing
