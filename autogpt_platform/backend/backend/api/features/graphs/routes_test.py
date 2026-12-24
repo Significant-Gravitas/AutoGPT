@@ -1075,13 +1075,18 @@ def test_create_new_graph_reassigns_ids_and_persists_in_order(
     -error test above pins from the failure side. Reassignment matters because
     a submitted id would otherwise let a caller collide with someone else's."""
     calls: list[str] = []
+
+    def save(graph, **_):
+        calls.append("graph")
+        return graph
+
     mocker.patch(
         "backend.api.features.graphs.routes.before_graph_activate",
         new=AsyncMock(side_effect=lambda g, **_: g),
     )
     mocker.patch(
         "backend.api.features.graphs.routes.graph_db.create_graph",
-        new=AsyncMock(side_effect=lambda *a, **k: calls.append("graph")),
+        new=AsyncMock(side_effect=save),
     )
     mocker.patch(
         "backend.api.features.graphs.routes.library_db.create_library_agent",

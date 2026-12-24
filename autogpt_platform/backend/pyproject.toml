@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "autogpt-platform-backend"
-version = "0.12.6"
+version = "0.12.17"
 description = "A platform for building AI-powered agentic workflows"
 authors = ["AutoGPT <info@agpt.co>"]
 readme = "README.md"
@@ -84,7 +84,7 @@ sentry-sdk = {extras = ["anthropic", "fastapi", "openai", "sqlalchemy"], version
 slack-sdk = "^3.41.0"
 sqlalchemy = "^2.0.40"
 strenum = "^0.4.9"
-stripe = "^11.5.0"
+stripe = "^17.1.0"
 tenacity = "^9.1.4"
 todoist-api-python = "^4.0.0"
 tweepy = "^4.16.0"

@@ -239,7 +239,7 @@ def _accepting_a_billing_invitation(mocker, inviter) -> tuple[MagicMock, AsyncMo
     # (`owner_only_roles_db_test.py` runs that check for real).
     mocker.patch.object(
         invitation_routes,
-        "get_user_email_verification",
+        "has_proven_email",
         AsyncMock(return_value=True),
     )
     return client, client.orgmember.upsert

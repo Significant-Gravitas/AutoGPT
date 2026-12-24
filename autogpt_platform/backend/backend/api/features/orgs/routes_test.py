@@ -248,6 +248,7 @@ def _make_workspace(
     m.description = description
     m.isDefault = isDefault
     m.joinPolicy = joinPolicy
+    m.expertManagers = "ADMINS"
     m.orgId = orgId
     m.createdAt = createdAt
     m.archivedAt = archivedAt
@@ -355,8 +356,10 @@ class TestOrgDbCreateOrg:
         self.prisma.organizationprofile.create = AsyncMock()
         self.prisma.organizationseatassignment.create = AsyncMock()
         self.prisma.orgbalance.create = AsyncMock()
-        # The creator holds no admin's grant, so nothing switches the org on.
+        # The creator holds no admin's grant, so nothing switches the org on,
+        # and no setup waits for them.
         self.prisma.orgaccessgrant.find_unique = AsyncMock(return_value=None)
+        self.prisma.query_raw = AsyncMock(return_value=[])
         mocker.patch("backend.api.features.orgs.db.prisma", self.prisma)
         mocker.patch(
             "backend.api.features.orgs.db.transaction",
@@ -1660,7 +1663,13 @@ class TestWorkspaceDbDelete:
         tx.__aexit__ = AsyncMock(return_value=False)
         self.prisma.tx.return_value = tx
         self.prisma.execute_raw = AsyncMock(return_value=1)
-        for name in ("teammember", "teaminvite", "apikey", "integrationcredential"):
+        for name in (
+            "teammember",
+            "teaminvite",
+            "apikey",
+            "integrationcredential",
+            "expertcredential",
+        ):
             getattr(self.prisma, name).delete_many = AsyncMock(return_value=0)
         self.prisma.apikey.update_many = AsyncMock(return_value=0)
         self.prisma.teammember.find_many = AsyncMock(return_value=[])
@@ -1682,6 +1691,7 @@ class TestWorkspaceDbDelete:
         ws = _make_workspace(name="Research", isDefault=False)
         self.prisma.team.find_unique = AsyncMock(return_value=ws)
         self.prisma.team.update = AsyncMock()
+        self.prisma.expert.find_many = AsyncMock(return_value=[])
 
         await delete_team(WS_ID)
 
@@ -2122,7 +2132,7 @@ class TestInvitationAcceptance:
         # An admin or billing invitation takes an account that has proved its
         # address (`owner_only_roles_db_test.py` runs that check for real).
         mocker.patch(
-            "backend.api.features.orgs.invitation_routes.get_user_email_verification",
+            "backend.api.features.orgs.invitation_routes.has_proven_email",
             new_callable=AsyncMock,
             return_value=True,
         )
@@ -2515,9 +2525,9 @@ class TestInvitationListPending:
         mocker.patch("backend.api.features.orgs.invitation_routes.prisma", self.prisma)
         self.prisma.user.find_first = AsyncMock(return_value=None)
         self.prisma.orgmember.find_unique = AsyncMock(return_value=None)
-        self.prisma.orginvitation.find_first = AsyncMock(return_value=None)
+        self.prisma.orginvitation.find_many = AsyncMock(return_value=[])
         self.proven = mocker.patch(
-            "backend.api.features.orgs.invitation_routes.get_user_email_verification",
+            "backend.api.features.orgs.invitation_routes.has_proven_email",
             AsyncMock(return_value=True),
         )
 
@@ -2609,7 +2619,7 @@ class TestInvitationListPending:
 
         assert resp.status_code == 200
         assert resp.json() == []
-        self.proven.assert_awaited_once_with(test_user_id)
+        self.proven.assert_awaited_once_with(test_user_id, "test@example.com")
         self.prisma.orginvitation.find_many.assert_not_awaited()
 
 
@@ -4148,6 +4158,7 @@ class TestPRReviewBugs:
         self.prisma.organizationseatassignment.create = AsyncMock()
         self.prisma.orgbalance.create = AsyncMock()
         self.prisma.orgaccessgrant.find_unique = AsyncMock(return_value=None)
+        self.prisma.query_raw = AsyncMock(return_value=[])
 
         await create_org(name="Test", slug="test", user_id=USER_ID)
 
@@ -4349,7 +4360,7 @@ class TestInvitationSeeding:
         )
         self.prisma.user.find_first = AsyncMock(return_value=None)
         self.prisma.orgmember.find_unique = AsyncMock(return_value=None)
-        self.prisma.orginvitation.find_first = AsyncMock(return_value=None)
+        self.prisma.orginvitation.find_many = AsyncMock(return_value=[])
 
     @pytest.mark.asyncio
     async def test_a_personal_organization_cannot_invite(self):
@@ -4625,6 +4636,7 @@ class TestPersonalOrgBootstrapOnDemand:
             description=None,
             isDefault=True,
             joinPolicy="OPEN",
+            expertManagers="ADMINS",
             orgId=org_id,
             createdAt=datetime(2026, 12, 1, tzinfo=timezone.utc),
             # Active members, none with a use recorded yet (no TeamMemberUse).

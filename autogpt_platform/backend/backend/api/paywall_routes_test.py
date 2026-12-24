@@ -121,7 +121,9 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/orgs/{org_id}/members",
     "DELETE /api/orgs/{org_id}/members/{uid}",
     "PATCH /api/orgs/{org_id}/members/{uid}",
-    # The banner that says the plan has ended, so it reads while refused.
+    # The Billing page says a plan is missing or has ended, so it reads while
+    # refused, as does the banner.
+    "GET /api/orgs/{org_id}/plan",
     "GET /api/orgs/{org_id}/plan-status",
     "POST /api/orgs/{org_id}/transfer-ownership",
     "GET /api/orgs/{org_id}/workspaces",
@@ -137,6 +139,19 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/orgs/{org_id}/workspaces/{ws_id}/members",
     "DELETE /api/orgs/{org_id}/workspaces/{ws_id}/members/{uid}",
     "PATCH /api/orgs/{org_id}/workspaces/{ws_id}/members/{uid}",
+    # A team sees, changes and stops the experts it has. Hiring, raising,
+    # adding a workflow or a connection and resuming check the
+    # organization's plan.
+    "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts",
+    "DELETE /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}",
+    "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}",
+    "PATCH /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/avatar",
+    "PATCH /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/budget",
+    "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/connections",
+    "DELETE /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/connections/{credential_id}",
+    "POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/pause",
+    "PATCH /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/profile",
+    "DELETE /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/workflows/{workflow_id}",
     "GET /api/platform-linking/links",
     "DELETE /api/platform-linking/links/{link_id}",
     "GET /api/platform-linking/platforms",

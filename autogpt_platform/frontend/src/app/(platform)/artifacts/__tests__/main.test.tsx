@@ -387,7 +387,10 @@ describe("ArtifactsPage - new menu", () => {
     });
 
     await waitFor(() =>
-      expect(uploadFileDirectMock).toHaveBeenCalledWith(file),
+      expect(uploadFileDirectMock).toHaveBeenCalledWith(file, undefined, {
+        organizationId: null,
+        teamId: null,
+      }),
     );
     await waitFor(() => expect(listCalls).toBeGreaterThan(1));
   });
@@ -496,7 +499,7 @@ describe("ArtifactsPage - previews", () => {
       .getByTestId("artifacts-thumbnail")
       .querySelector("img");
     expect(thumbnail?.getAttribute("src")).toContain(
-      "/api/proxy/api/workspace/files/img1/preview?w=96",
+      "/api/workspace/files/img1/preview?w=96",
     );
 
     await openHoverPreview();

@@ -1,7 +1,7 @@
 import { getGetV2ListChatConnectionsMockHandler200 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
 import type { AIConnectionOffer } from "@/app/api/__generated__/models/aIConnectionOffer";
 import { server } from "@/mocks/mock-server";
-import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import { render, screen } from "@/tests/integrations/test-utils";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { useCopilotUIStore } from "../../../../store";
@@ -46,7 +46,7 @@ beforeEach(() => {
 });
 
 describe("a stored tier the server has locked", () => {
-  it("falls back to Balanced, in the store and in storage, so sends stop being refused", async () => {
+  it("shows Balanced and keeps the saved choice for when Advanced is back", async () => {
     useCopilotUIStore.getState().setCopilotLlmModel("advanced");
     server.use(
       getGetV2ListChatConnectionsMockHandler200({
@@ -56,13 +56,11 @@ describe("a stored tier the server has locked", () => {
 
     render(<ConnectionPicker />);
 
-    await waitFor(() =>
-      expect(useCopilotUIStore.getState().copilotLlmModel).toBe("standard"),
-    );
-    expect(window.localStorage.getItem("copilot-model")).toBe("standard");
     expect(
-      await screen.findByRole("button", { name: /Balanced/ }),
+      await screen.findByRole("button", { name: /^Model tier Balanced/ }),
     ).toBeDefined();
+    expect(useCopilotUIStore.getState().copilotLlmModel).toBe("advanced");
+    expect(window.localStorage.getItem("copilot-model")).toBe("advanced");
   });
 
   it("keeps Advanced when the server offers it", async () => {
@@ -76,7 +74,7 @@ describe("a stored tier the server has locked", () => {
     render(<ConnectionPicker />);
 
     expect(
-      await screen.findByRole("button", { name: /Advanced/ }),
+      await screen.findByRole("button", { name: /^Model tier Advanced/ }),
     ).toBeDefined();
     expect(useCopilotUIStore.getState().copilotLlmModel).toBe("advanced");
   });
@@ -92,7 +90,7 @@ describe("a stored tier the server has locked", () => {
     render(<ConnectionPicker />);
 
     expect(
-      await screen.findByRole("button", { name: /Balanced/ }),
+      await screen.findByRole("button", { name: /^Model tier Balanced/ }),
     ).toBeDefined();
     expect(useCopilotUIStore.getState().copilotLlmModel).toBe("standard");
     expect(window.localStorage.getItem("copilot-model")).toBe("standard");

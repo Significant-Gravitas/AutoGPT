@@ -145,7 +145,7 @@ def normalize_custom_name(custom_name: str | None) -> str | None:
     return normalized
 
 
-def _marketplace_metadata(
+def marketplace_metadata(
     store_listing_version: prisma.models.StoreListingVersion,
     *,
     custom_name: str | None = None,
@@ -187,7 +187,7 @@ async def restore_existing_library_agent(
     organization tag disagrees with that scope is left alone and
     ``LibraryAgentInAnotherOrganizationError`` raised.
     """
-    marketplace = _marketplace_metadata(store_listing_version, custom_name=custom_name)
+    marketplace = marketplace_metadata(store_listing_version, custom_name=custom_name)
     ag = _require_graph(store_listing_version)
     if organization_id is None:
         organization_id, team_id = await tenancy_for_new_row(user_id, None)
@@ -259,7 +259,7 @@ async def add_graph_to_library(
     atomic with the caller's other writes; catching a uniqueness error inside
     PostgreSQL's transaction would leave that transaction aborted.
     """
-    marketplace = _marketplace_metadata(store_listing_version, custom_name=custom_name)
+    marketplace = marketplace_metadata(store_listing_version, custom_name=custom_name)
     settings_json = SafeJson(GraphSettings().model_dump())
     _include = library_agent_include(
         user_id, include_nodes=False, include_executions=False
