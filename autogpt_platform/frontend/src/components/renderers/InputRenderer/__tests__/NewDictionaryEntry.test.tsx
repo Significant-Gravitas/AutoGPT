@@ -1,6 +1,7 @@
 import type { IChangeEvent } from "@rjsf/core";
 import type { RJSFSchema } from "@rjsf/utils";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it } from "vitest";
 
@@ -28,9 +29,11 @@ function dictionary(values: RJSFSchema, extra: RJSFSchema = {}): RJSFSchema {
 function Form({
   properties,
   initial,
+  definitions = {},
 }: {
   properties: Record<string, RJSFSchema>;
   initial: Data;
+  definitions?: Record<string, RJSFSchema>;
 }) {
   const [data, setData] = useState<Data>(initial);
 
@@ -41,7 +44,7 @@ function Form({
   return (
     <>
       <FormRenderer
-        jsonSchema={{ type: "object", properties }}
+        jsonSchema={{ type: "object", properties, $defs: definitions }}
         handleChange={handleChange}
         uiSchema={{}}
         initialValues={data}
@@ -208,6 +211,50 @@ describe("A new entry in a dictionary of mixed values", () => {
 
     await waitFor(() => {
       expect(stored()).toEqual({ model_inputs: { newKey: "New Value" } });
+    });
+  });
+
+  it("starts as text when the values are a $ref to a union", async () => {
+    render(
+      <Form
+        definitions={{ MixedValue: MIXED_VALUES }}
+        properties={{
+          model_inputs: dictionary({ $ref: "#/$defs/MixedValue" }),
+        }}
+        initial={{ model_inputs: {} }}
+      />,
+    );
+
+    addEntry();
+
+    await waitFor(() => {
+      expect(stored()).toEqual({ model_inputs: { newKey: "New Value" } });
+    });
+  });
+
+  it("keeps an optional dictionary's own default when it is chosen again", async () => {
+    const user = userEvent.setup();
+    render(
+      <Form
+        properties={{
+          model_inputs: {
+            anyOf: [
+              dictionary(MIXED_VALUES, { default: { preset: "keep" } }),
+              { type: "string" },
+              { type: "null" },
+            ],
+          },
+        }}
+        initial={{ model_inputs: "some text" }}
+      />,
+    );
+
+    await user.click(screen.getByRole("combobox"));
+    await user.click(await screen.findByRole("option", { name: "object" }));
+
+    expect(await screen.findByDisplayValue("keep")).toBeDefined();
+    await waitFor(() => {
+      expect(stored()).toEqual({ model_inputs: { preset: "keep" } });
     });
   });
 });

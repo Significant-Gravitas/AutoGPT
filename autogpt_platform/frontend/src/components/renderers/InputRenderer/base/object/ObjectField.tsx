@@ -14,7 +14,9 @@ const { ObjectField: RJSFObjectField } = getDefaultRegistry().fields;
  * it picks, over the value a dictionary's own default gives an entry.
  */
 export function ObjectField(props: FieldProps) {
-  return (
-    <RJSFObjectField {...props} schema={withNewEntryDefault(props.schema)} />
+  const { registry, formData } = props;
+  const schema = withNewEntryDefault(props.schema, (reference) =>
+    registry.schemaUtils.retrieveSchema(reference, formData),
   );
+  return <RJSFObjectField {...props} schema={schema} />;
 }

@@ -17,11 +17,18 @@ import { getDefaultTypeIndex } from "../base/anyof/helpers";
  * The default is the one rjsf gives a new entry of the type the union field
  * shows first, so the field opens on that type with that value. Only
  * `ObjectField` applies it; it says why.
+ *
+ * Values given as a `$ref` are read through `resolve`, as rjsf reads them
+ * when it adds the entry, and the default goes on the definition they name.
  */
-export function withNewEntryDefault(schema: RJSFSchema): RJSFSchema {
-  const values = schema.additionalProperties;
-  if (!values || typeof values !== "object" || values.type) return schema;
-  if ("default" in values || "const" in values) return schema;
+export function withNewEntryDefault(
+  schema: RJSFSchema,
+  resolve: (reference: RJSFSchema) => RJSFSchema,
+): RJSFSchema {
+  const declared = schema.additionalProperties;
+  if (!declared || typeof declared !== "object") return schema;
+  const values = "$ref" in declared ? resolve(declared) : declared;
+  if (values.type || "default" in values || "const" in values) return schema;
   const options = values.anyOf ?? values.oneOf;
   if (!Array.isArray(options) || options.length === 0) return schema;
 
