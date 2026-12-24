@@ -39,6 +39,7 @@ from backend.copilot.tools.models import (
     SetupRequirementsResponse,
 )
 from backend.data.model import (
+    USER_TIMEZONE_NOT_SET,
     APIKeyCredentials,
     CredentialsFieldInfo,
     CredentialsMetaInput,
@@ -892,10 +893,18 @@ async def test_coerce_json_string_to_dict():
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_a_chats_time_block_uses_its_own_timezone_when_the_profile_has_none():
-    users = MagicMock(
-        get_user_by_id=AsyncMock(return_value=MagicMock(timezone="not-set"))
-    )
+@pytest.mark.parametrize(
+    "lookup",
+    [
+        AsyncMock(return_value=MagicMock(timezone=USER_TIMEZONE_NOT_SET)),
+        AsyncMock(side_effect=ValueError("User not found")),
+    ],
+    ids=["none-set", "no-such-user"],
+)
+async def test_a_chats_time_block_uses_its_own_timezone_when_the_profile_has_none(
+    lookup: AsyncMock,
+):
+    users = MagicMock(get_user_by_id=lookup)
     block = GetCurrentTimeBlock()
 
     with (

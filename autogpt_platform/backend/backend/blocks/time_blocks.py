@@ -76,7 +76,12 @@ def _get_timezone(
     user_timezone: str | None,
 ) -> ZoneInfo:
     """
-    Determine which timezone to use based on format settings and user context.
+    Determine which timezone to use based on format settings and user context:
+
+    - the block's own, unless the block asks for the user's;
+    - the block's own too, when the user's profile has none set;
+    - otherwise the user's, or UTC, not the block's, when the stored one isn't
+      a timezone we know.
 
     Args:
         format_type: The format configuration containing timezone settings
@@ -92,9 +97,10 @@ def _get_timezone(
     ):
         try:
             tz = ZoneInfo(user_timezone)
-        except (ZoneInfoNotFoundError, ValueError):
+        # OSError: the name of a folder of zones, or one too long for a file.
+        except (ZoneInfoNotFoundError, ValueError, OSError):
             logger.warning(
-                f"Invalid user timezone '{user_timezone}', falling back to UTC"
+                f"Invalid user timezone {user_timezone[:50]!r}, falling back to UTC"
             )
             tz = ZoneInfo("UTC")
         else:

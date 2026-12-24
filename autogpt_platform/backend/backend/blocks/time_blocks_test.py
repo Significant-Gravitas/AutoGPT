@@ -207,8 +207,8 @@ def test_validate_graph_skips_bound_check_when_field_is_linked():
 
 
 def test_get_timezone_falls_back_to_block_timezone_when_profile_not_set():
-    """A profile that never set a timezone carries the "not-set" sentinel: the block\'s own
-    timezone is used (#16725)."""
+    """A profile that never set a timezone carries the "not-set" sentinel: the
+    block's own timezone is used (#16725)."""
     format_type = SimpleNamespace(timezone="Asia/Tokyo", use_user_timezone=True)
 
     tz = _get_timezone(format_type, USER_TIMEZONE_NOT_SET)
@@ -229,11 +229,20 @@ def test_get_timezone_falls_back_when_user_timezone_missing():
     assert str(_get_timezone(format_type, None)) == "Asia/Tokyo"
 
 
-def test_get_timezone_keeps_utc_fallback_for_unknown_stored_timezone():
+@pytest.mark.parametrize(
+    "stored", ["Mars/Olympus Base", "../etc", "America", "x" * 300]
+)
+def test_get_timezone_keeps_utc_fallback_for_unknown_stored_timezone(stored: str):
     """A stored profile value that is not a valid IANA zone reads as UTC."""
     format_type = SimpleNamespace(timezone="Asia/Tokyo", use_user_timezone=True)
 
-    assert str(_get_timezone(format_type, "Mars/Olympus Base")) == "UTC"
+    assert str(_get_timezone(format_type, stored)) == "UTC"
+
+
+def test_get_timezone_ignores_the_profile_unless_the_block_asks_for_it():
+    format_type = SimpleNamespace(timezone="Asia/Tokyo", use_user_timezone=False)
+
+    assert str(_get_timezone(format_type, "Europe/Paris")) == "Asia/Tokyo"
 
 
 @pytest.mark.asyncio
