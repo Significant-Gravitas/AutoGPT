@@ -10,6 +10,7 @@ from apscheduler.jobstores.memory import MemoryJobStore
 from apscheduler.schedulers.background import BackgroundScheduler
 
 from backend.executor import scheduler as scheduler_module
+from backend.executor.schedule_index import ScheduleIndexEntry
 from backend.executor.schedule_index_test_helpers import _scheduler_with_index
 from backend.executor.scheduler import Jobstores
 
@@ -85,13 +86,25 @@ def test_replayed_create_restores_the_schedule_to_its_own_workspace(
         assert [job.id for job in service.scheduler.get_jobs()] == [schedule_id]
         assert service._schedule_index_ready
         assert listed("user-1", organization_id, *own_teams) == [schedule_id]
-        assert listed("user-2", "org-1", "team-1") == (
-            [schedule_id] if teammate_sees_it else []
-        )
-        # Not in another of its maker's organizations, nor in a team they left.
-        assert listed("user-1", "org-2", "team-2") == []
-        assert listed("user-2", "org-2", "team-2") == []
+        if teammate_sees_it:
+            assert listed("user-2", organization_id, *own_teams) == [schedule_id]
+        # Not in another organization, its maker's or not. They list with the
+        # schedule's own team, so only the organization tells them apart.
+        assert listed("user-1", "org-2", "team-2", *own_teams) == []
+        assert listed("user-2", "org-2", "team-2", *own_teams) == []
+        # Nor for its maker once they have left the team.
         if team_id:
             assert listed("user-1", organization_id) == []
+
+        # A replay leaves the row alone once there is one.
+        index = service._schedule_index
+        assert index is not None
+        index.upsert(
+            ScheduleIndexEntry(
+                job_id=schedule_id, user_id="user-1", kind="graph", graph_id="later"
+            )
+        )
+        service.add_graph_execution_schedule(**request)
+        assert index.candidate_job_ids(graph_id="later") == [schedule_id]
     finally:
         service.scheduler.shutdown()
