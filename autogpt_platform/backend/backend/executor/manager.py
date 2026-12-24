@@ -1771,6 +1771,7 @@ class ExecutionProcessor:
                 db_client=db_client,
                 exec_id=node_exec.node_exec_id,
                 status=ExecutionStatus.RUNNING,
+                execution_data=node_exec.input_to_store,
             )
 
             # Per-block wall-clock cap on `run`. Leaf compute blocks inherit
