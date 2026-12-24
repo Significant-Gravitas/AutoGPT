@@ -228,6 +228,9 @@ class _Pod:
         # that runs what their turn deferred (`_dispatch_after_turn`).
         self._handing_on = 0
         self._handing_on_lock = threading.Lock()
+        # A handoff that raised: a done-callback's error is logged and
+        # dropped, so `_idle` fails on it instead.
+        self._failed_handoffs: list[str] = []
         self._channel = SimpleNamespace(
             is_open=True,
             connection=SimpleNamespace(add_callback_threadsafe=lambda cb: cb()),
@@ -290,6 +293,9 @@ class _Pod:
                 self._handing_on += 1
             try:
                 dispatch(session_id, turn_id, error_msg)
+            except BaseException as e:
+                self._failed_handoffs.append(f"{turn_id}: {e!r}")
+                raise
             finally:
                 with self._handing_on_lock:
                     self._handing_on -= 1
@@ -320,12 +326,16 @@ class _Pod:
                 if t.name.startswith(("after-turn-", "close-rejected-"))
             ]
             if not active and not registered and not handing_on and not busy:
+                # A failed handoff is recorded before it stops counting.
+                if self._failed_handoffs:
+                    pytest.fail(f"After-turn handoffs failed: {self._failed_handoffs}")
                 return
             await asyncio.sleep(0.1)
         # What is still running would carry into the next test.
         pytest.fail(
             f"The executor was still busy 30 s after the test: threads {busy}, "
-            f"turns {registered}, active tasks {active}, handoffs {handing_on}"
+            f"turns {registered}, active tasks {active}, handoffs {handing_on}, "
+            f"failed handoffs {self._failed_handoffs}"
         )
 
 
