@@ -25,6 +25,7 @@ from pydantic_settings import (
 )
 
 from backend.util.data import get_data_path
+from backend.util.text_limits import MAX_URL_LENGTH
 from backend.util.trusted_proxies import parse_trusted_proxies
 
 logger = logging.getLogger(__name__)
@@ -91,6 +92,46 @@ def _is_port(port: str | None) -> bool:
 _DEFAULT_PORTS = {"http": ":80", "https": ":443"}
 _HOST_AND_PORT = re.compile(r"(?P<name>.*?)(?P<port>:\d*)?")
 _MUSE_CHALLENGE_TOKEN = re.compile(r"[A-Za-z0-9._~-]{8,200}")
+_HOST_LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
+# A top-level domain starts with a letter, so 127.1 or 127.0.0.0x1, which a
+# browser reads as an address, can't pass for a name.
+_TOP_LEVEL_LABEL = re.compile(r"[a-z][a-z0-9-]*")
+_EXACT_URL_PATH = re.compile(r"/[A-Za-z0-9._~/-]*")
+
+
+def exact_https_url_problem(url: str) -> str | None:
+    """Why `url` can't be a URL that others are compared with for plain
+    equality, or None. It must read `https://<host><path>` exactly as rebuilt
+    from its parts: a lowercase DNS name, not an address, and a plain path
+    below the root with no dot or empty segments, so no port, user, query,
+    fragment, percent-escape or space, as client IDs and redirect URIs must
+    be."""
+    if len(url) > MAX_URL_LENGTH:
+        return f"is longer than {MAX_URL_LENGTH} characters"
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+    except ValueError:
+        return "isn't a URL"
+    labels = host.split(".")
+    segments = parts.path.split("/")
+    if (
+        url != f"https://{host}{parts.path}"
+        or not _EXACT_URL_PATH.fullmatch(parts.path)
+        or parts.path == "/"
+        or "." in segments
+        or ".." in segments
+        or "" in segments[1:-1]
+        or len(labels) < 2
+        or len(host) > 253
+        or not all(_HOST_LABEL.fullmatch(label) for label in labels)
+        or not _TOP_LEVEL_LABEL.fullmatch(labels[-1])
+    ):
+        return (
+            "must be https://, a lowercase host name and a plain path below "
+            "the root, as clients send it"
+        )
+    return None
 
 
 def host_authority(host: str) -> str:
@@ -925,6 +966,17 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         "clients, not the shared one.",
     )
 
+    oauth_verified_client_ids: List[str] = Field(
+        default=[
+            "https://antigravity.google/oauth/client-metadata.json",
+            "https://muse.ai/oauth/client.json",
+        ],
+        description="Exact Client ID Metadata Document URLs the consent page "
+        "marks as verified, as a JSON list, for clients whose whole host "
+        "shouldn't be vouched for. They count against limits as a verified "
+        "host's clients do.",
+    )
+
     oauth_blocked_client_hosts: List[str] = Field(
         default=[],
         description="Hosts an OAuth client may not send users to, each with its "
@@ -1614,6 +1666,16 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         description="If True, allow execution to continue if AutoMod fails or "
         "times out; if False, the execution fails",
     )
+
+    @field_validator("oauth_verified_client_ids")
+    @classmethod
+    def validate_verified_client_ids(cls, v: List[str]) -> List[str]:
+        """Each is compared with a client ID for plain equality, so one a
+        client could never send is refused at startup."""
+        for url in v:
+            if problem := exact_https_url_problem(url):
+                raise ValueError(f"oauth_verified_client_ids entry {url!r} {problem}")
+        return v
 
     @field_validator("platform_base_url", "frontend_base_url", "mcp_base_url")
     @classmethod

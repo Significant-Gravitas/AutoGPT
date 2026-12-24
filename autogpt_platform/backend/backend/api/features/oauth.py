@@ -60,7 +60,7 @@ from backend.api.features.oauth_client_metadata import (
     find_metadata_document_client,
     is_metadata_document_client_id,
     is_self_registered,
-    is_verified_client_host,
+    is_verified_client_id,
     open_client_refusal,
 )
 from backend.api.features.oauth_client_policy import redirect_host_blocked
@@ -262,7 +262,7 @@ async def get_oauth_app_info(
         scopes=[s.value for s in app.scopes],
         self_registered=is_self_registered(app),
         client_host=(host := client_host(app)),
-        verified=bool(host and is_verified_client_host(host)),
+        verified=bool(host and is_verified_client_id(app.client_id)),
         local_pc=is_local_pc_app(app.client_id),
     )
 
