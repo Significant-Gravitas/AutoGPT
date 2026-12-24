@@ -795,10 +795,12 @@ def generate_summary_md(
 
 
 def load_all_blocks_for_docs() -> list[BlockDoc]:
-    """Load all blocks and extract documentation."""
-    from backend.blocks import load_all_blocks
+    """Load every block and extract documentation. The docs describe each
+    block whatever the machine generating them has configured: an OAuth-only
+    provider's blocks are documented without its client id and secret."""
+    from backend.blocks import load_every_block
 
-    block_classes = load_all_blocks()
+    block_classes = load_every_block()
     blocks = []
 
     for _block_id, block_cls in block_classes.items():

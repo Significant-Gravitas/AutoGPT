@@ -4,11 +4,11 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { blockMenuButtonBase } from "./style";
 import { cn } from "@/lib/utils";
 import Image from "next/image";
-import { isLocalStoreMediaUrl } from "@/lib/store-media";
 import React, { ButtonHTMLAttributes } from "react";
 import { highlightText } from "./helpers";
 import { Loading03Icon, PlusSignIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { shouldBypassImageOptimization } from "@/lib/utils/image";
 import { useImageFallback } from "@/hooks/useImageFallback";
 
 interface Props extends ButtonHTMLAttributes<HTMLButtonElement> {
@@ -51,10 +51,10 @@ export const UGCAgentBlock: UGCAgentBlockComponent = ({
         <div className="relative h-[3.125rem] w-[5.625rem] overflow-hidden rounded-md bg-surface">
           <Image
             src={image_url}
-            unoptimized={isLocalStoreMediaUrl(image_url)}
             alt="integration-icon"
             fill
             sizes="5.625rem"
+            unoptimized={shouldBypassImageOptimization(image_url)}
             className="w-full object-contain group-disabled:opacity-50"
             onError={handleImageError}
           />

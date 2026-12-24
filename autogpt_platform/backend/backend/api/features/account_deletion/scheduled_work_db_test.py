@@ -10,6 +10,7 @@ import pytest_asyncio
 
 from backend.api.features.account_deletion.scheduled_work import stop_user_work
 from backend.data.execution import ExecutionStatus
+from backend.data.user import get_or_create_user, get_user_personal_organization_id
 from backend.util.json import SafeJson
 from backend.util.test import SpinTestServer
 
@@ -20,16 +21,18 @@ async def test_a_closed_accounts_run_waiting_for_review_is_ended(
     server: SpinTestServer, users: list[str]
 ):
     user_id = str(uuid.uuid4())
-    await prisma.models.User.prisma().create(
-        data={"id": user_id, "email": f"account-deletion-{user_id}@example.com"}
+    await get_or_create_user(
+        {"sub": user_id, "email": f"account-deletion-{user_id}@example.com"}
     )
     users.append(user_id)
+    org_id = await get_user_personal_organization_id(user_id)
     graph = await prisma.models.AgentGraph.prisma().create(
         data={
             "id": str(uuid.uuid4()),
             "version": 1,
             "name": "account-deletion",
             "userId": user_id,
+            "organizationId": org_id,
         }
     )
     run = await prisma.models.AgentGraphExecution.prisma().create(
@@ -37,6 +40,7 @@ async def test_a_closed_accounts_run_waiting_for_review_is_ended(
             "agentGraphId": graph.id,
             "agentGraphVersion": 1,
             "userId": user_id,
+            "organizationId": org_id,
             "executionStatus": ExecutionStatus.REVIEW,
             "inputs": SafeJson({}),
         }

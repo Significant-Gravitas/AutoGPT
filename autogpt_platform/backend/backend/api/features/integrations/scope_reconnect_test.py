@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlparse
 import fastapi
 import fastapi.testclient
 import pytest
+from autogpt_libs.auth import get_request_context
 from pydantic import SecretStr
 
 from backend.api.features.integrations import router as router_module
@@ -41,10 +42,11 @@ CLIENT = ("client-id", "client-secret", "https://localhost/callback")
 
 
 @pytest.fixture(autouse=True)
-def setup_auth(mock_jwt_user):
+def setup_auth(mock_jwt_user, personal_request_context):
     from autogpt_libs.auth.jwt_utils import get_jwt_payload
 
     app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
+    app.dependency_overrides[get_request_context] = personal_request_context
     yield
     app.dependency_overrides.clear()
 
