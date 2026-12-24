@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from backend.copilot import active_turns, turn_queue
+from backend.copilot.constants import STREAM_ERROR_MARKER, STREAM_INCOMPLETE_MARKER
 from backend.copilot.legacy_first_turn_memory_test_data import (
     legacy_first_message,
     master_warm,
@@ -975,7 +976,8 @@ class TestGetSubSessionResult:
         tools = "backend.copilot.tools"
         load = AsyncMock(return_value=sub)
         monkeypatch.setattr(f"{tools}.get_sub_session_result.get_chat_session", load)
-        monkeypatch.setattr(f"{tools}.stopped_sub_session.get_chat_session", load)
+        reread = AsyncMock(return_value=sub)
+        monkeypatch.setattr(f"{tools}.stopped_sub_session.get_chat_session", reread)
         registered = MagicMock(status="running") if waits else None
         monkeypatch.setattr(
             f"{tools}.get_sub_session_result.stream_registry.get_session",
@@ -994,6 +996,82 @@ class TestGetSubSessionResult:
         assert ("was stopped" in r.message) is (status == "cancelled")
         assert "COPILOT" not in r.model_dump_json()
         assert mock_waiter.result_mock.await_count == int(waits)
+        # Read again only after a wait: a new message can arrive meanwhile.
+        assert reread.await_count == int(waits)
+
+    @pytest.mark.asyncio
+    async def test_a_stop_after_a_wait_in_the_queue_is_told_as_one(
+        self, monkeypatch, mock_waiter
+    ):
+        """The queue took the sub before its new task was in the chat, which
+        still ended on the answer to the one before."""
+        sub = _session("alice", "inner-queued")
+        sub.chat_status = "queued"
+        sub.messages = [
+            ChatMessage(role="user", content="one"),
+            ChatMessage(role="assistant", content="The first answer"),
+        ]
+
+        async def stopped(**_):
+            sub.messages += [
+                ChatMessage(role="user", content="two"),
+                ChatMessage(role="assistant", content="Half an answer"),
+            ]
+            append_error_marker(sub, CANCELLED_MESSAGE, retryable=False)
+            return "failed", SessionResult()
+
+        tools = "backend.copilot.tools"
+        load = AsyncMock(return_value=sub)
+        monkeypatch.setattr(f"{tools}.get_sub_session_result.get_chat_session", load)
+        monkeypatch.setattr(f"{tools}.stopped_sub_session.get_chat_session", load)
+        monkeypatch.setattr(
+            f"{tools}.get_sub_session_result.wait_for_queued_session", stopped
+        )
+        monkeypatch.setattr(
+            f"{tools}.get_sub_session_result.stream_registry.get_session",
+            AsyncMock(return_value=None),
+        )
+
+        r = await GetSubSessionResultTool()._execute(
+            user_id="alice",
+            session=_session("alice"),
+            sub_session_id="inner-queued",
+            wait_if_running=30,
+        )
+
+        assert isinstance(r, SubSessionStatusResponse)
+        assert (r.status, r.response) == ("cancelled", "Half an answer")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("notice", [STREAM_ERROR_MARKER, STREAM_INCOMPLETE_MARKER])
+    async def test_a_sub_whose_stream_broke_off_is_not_completed(
+        self, notice, monkeypatch, mock_waiter
+    ):
+        sub = _session("alice", "inner-broken")
+        sub.messages = [
+            ChatMessage(role="user", content="look into Nova"),
+            ChatMessage(role="assistant", content="Looking"),
+            ChatMessage(role="assistant", content=notice),
+        ]
+        tool = "backend.copilot.tools.get_sub_session_result"
+        monkeypatch.setattr(f"{tool}.get_chat_session", AsyncMock(return_value=sub))
+        monkeypatch.setattr(
+            f"{tool}.stopped_while_waiting", AsyncMock(return_value=None)
+        )
+        monkeypatch.setattr(
+            f"{tool}.stream_registry.get_session", AsyncMock(return_value=None)
+        )
+
+        r = await GetSubSessionResultTool()._execute(
+            user_id="alice",
+            session=_session("alice"),
+            sub_session_id="inner-broken",
+            wait_if_running=30,
+        )
+
+        assert isinstance(r, SubSessionStatusResponse)
+        assert (r.status, r.response) == ("error", None)
+        assert notice not in r.message
 
     @pytest.mark.asyncio
     async def test_a_background_sub_that_ran_out_of_time_is_not_called_stopped(

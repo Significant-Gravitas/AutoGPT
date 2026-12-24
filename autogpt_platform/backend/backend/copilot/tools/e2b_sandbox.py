@@ -78,9 +78,9 @@ import json
 import logging
 import math
 from asyncio import sleep
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from time import time
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from e2b import (
     AsyncSandbox,
@@ -212,6 +212,8 @@ _SANDBOX_ID_TTL = SESSION_SANDBOX_TTL
 # every use and E2B metadata recovers it after expiry, so this is only a cache
 # TTL — not a lifetime.
 _EXPERT_ID_TTL = 30 * 24 * 3600
+# Keys read per call when counting many owners' boxes.
+_RECORD_BATCH = 500
 
 # Leak guard for the per-expert active-turn counter: a turn that dies without
 # releasing its slot stops blocking the pause after this long.  A turn may
@@ -599,6 +601,35 @@ class SandboxLookupError(Exception):
     Distinct from "none": for an expert the box *is* the state, so a failed
     lookup must not be read as "no box" and answered with a fresh one.
     """
+
+
+async def forget_ended_box(sandbox_id: str, metadata: Mapping[str, str]) -> None:
+    """Drop what is kept about a box that is gone: its proxy credential, its place
+    among the running ones, and the record of its chat or expert, found by the
+    box's own stamp, unless that names another box by now."""
+    await forget_sandbox(sandbox_id)
+    stamped = SandboxMetadata.parse(metadata)
+    kind, _, owner_id = stamped.owner.partition(":") if stamped else ("", "", "")
+    if kind == "session":
+        owner = SandboxOwner(kind="session", id=owner_id)
+    elif kind == "expert":
+        owner = SandboxOwner(kind="expert", id=owner_id)
+    else:
+        return
+    redis = await get_redis_async()
+    await cast(Any, redis.eval(_FORGET_SCRIPT, 1, owner.key(), sandbox_id))
+
+
+async def count_recorded_boxes(owners: Sequence[SandboxOwner]) -> int:
+    """How many of *owners* have a box on record in Redis, where an entry outlives
+    the box's last use by 30 days. Asks E2B nothing."""
+    redis = await get_redis_async()
+    recorded = 0
+    for start in range(0, len(owners), _RECORD_BATCH):
+        batch = owners[start : start + _RECORD_BATCH]
+        ids = await redis.mget_nonatomic([owner.key() for owner in batch])
+        recorded += sum(1 for sandbox_id in ids if sandbox_id)
+    return recorded
 
 
 async def list_owned_sandboxes(
