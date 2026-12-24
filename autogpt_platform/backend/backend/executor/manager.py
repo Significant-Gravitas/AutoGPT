@@ -1807,8 +1807,13 @@ class ExecutionProcessor:
                 # credential the provider refused for good was reported once
                 # when refused; until the user reconnects it, each run fails
                 # here without contacting the provider.
+                # An input the node can't use is logged without its value.
+                cause = e.__cause__
+                shown = (
+                    cause.log_message if isinstance(cause, InputMismatchError) else e
+                )
                 log_metadata.info(
-                    f"Expected failure on node execution {node_exec.node_exec_id}: {type(e).__name__} - {e}"
+                    f"Expected failure on node execution {node_exec.node_exec_id}: {type(e).__name__} - {shown}"
                 )
                 status = ExecutionStatus.FAILED
             elif isinstance(e, Exception):

@@ -140,7 +140,7 @@ def __convert_num(value: Any, num_type: Type[NUM]) -> NUM:
             if isinstance(value, str):
                 raise ConversionError(
                     f"Cannot convert {_shortened(repr(value))} to {num_type.__name__}"
-                ) from e
+                ) from None  # The parser's own error quotes the whole value.
             if isinstance(e, OverflowError):
                 raise
             return num_type(0)  # Fallback conversion

@@ -4,6 +4,7 @@ Before, the executor left such a node unqueued with only a log line, and the
 run still finished COMPLETED without saying which block was skipped or why.
 """
 
+import logging
 import threading
 from contextlib import asynccontextmanager
 from typing import Any
@@ -682,6 +683,63 @@ async def test_a_dry_run_skips_a_required_input_that_arrives_as_none(pin: str):
     )
 
     assert queued == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "b, status, output",
+    [
+        (2, ExecutionStatus.FAILED, "Input `a` can't take the value 'my secret'"),
+        # A None that was sent skips the node instead.
+        (None, ExecutionStatus.COMPLETED, "Input data missing or mismatch"),
+    ],
+    ids=["fails", "skipped"],
+)
+async def test_running_a_node_logs_a_malformed_number_without_its_value(
+    caplog: pytest.LogCaptureFixture,
+    b: int | None,
+    status: ExecutionStatus,
+    output: str,
+):
+    """The person who sent it gets the value back in the step's error."""
+    db = MagicMock()
+    db.get_node = AsyncMock(return_value=_calculator_node())
+    db.upsert_execution_output = AsyncMock()
+    db.get_node_execution = AsyncMock(return_value=None)
+    db.has_live_resource_access = AsyncMock(return_value=True)
+    entry = _entry({"operation": Operation.ADD.value, "a": "my secret", "b": b})
+    entry = entry.model_copy(
+        update={"node_id": "calc-node", "block_id": CalculatorBlock().id}
+    )
+    written = AsyncMock()
+    processor = ExecutionProcessor()
+    processor.creds_manager = MagicMock()
+
+    with (
+        caplog.at_level(logging.DEBUG),
+        patch(f"{_MOD}.get_db_async_client", return_value=db),
+        patch(f"{_MOD}.async_update_node_execution_status", new=written),
+        patch(f"{_MOD}.async_update_graph_execution_state", new=AsyncMock()),
+        patch(f"{_MOD}.log_system_credential_cost", new=AsyncMock()),
+        patch(f"{_MOD}.activity_events.log_node_integration_activity", new=AsyncMock()),
+        patch(
+            f"{_MOD}.billing.charge_reconciled_usage",
+            new=AsyncMock(return_value=(0, 0)),
+        ),
+    ):
+        await processor.on_node_execution(
+            node_exec=entry,
+            node_exec_progress=NodeExecutionProgress(),
+            nodes_input_masks=None,
+            graph_stats_pair=(GraphExecutionStats(), threading.Lock()),
+        )
+
+    assert written.await_args is not None
+    assert written.await_args.kwargs["status"] == status
+    shown = db.upsert_execution_output.await_args.kwargs
+    assert shown["output_name"] == "error" and output in shown["output_data"]
+    assert "`a`" in caplog.text
+    assert "my secret" not in caplog.text
 
 
 @pytest.mark.asyncio

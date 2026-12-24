@@ -106,9 +106,12 @@ def test_the_error_and_its_causes_quote_little_of_a_long_value(target):
         convert(value, target)
 
     error: BaseException | None = raised.value
-    while isinstance(error, ConversionError):
+    while error is not None:
         assert len(str(error)) < 200
-        error = error.__cause__
+        # What a traceback shows next.
+        error = error.__cause__ or (
+            None if error.__suppress_context__ else error.__context__
+        )
 
 
 @pytest.mark.parametrize(

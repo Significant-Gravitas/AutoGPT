@@ -590,6 +590,7 @@ def validate_exec(
     # A required input that arrived as None is skipped, as before, not failed:
     # None is sometimes sent on purpose. A dry run's credential placeholders
     # didn't arrive, so they don't count.
+    asked_to_raise = raise_on_mismatch
     raise_on_mismatch = raise_on_mismatch and not any(
         data.get(name, "") is None
         for name in schema.get_required_fields()
@@ -604,7 +605,8 @@ def validate_exec(
         if raise_on_mismatch:
             raise InputMismatchError(error_message, data, log_message)
         logger.warning(log_message)
-        return None, error_message
+        # The executor, which asks for a raise, logs the message it gets here.
+        return None, log_message if asked_to_raise else error_message
 
     # Last validation: Validate the input values against the schema.
     # Skip for dry runs — simulate_block doesn't use real inputs, and sentinel
