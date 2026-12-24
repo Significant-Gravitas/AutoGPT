@@ -62,6 +62,7 @@ from backend.copilot.budget_signal import build_turn_budget_block
 from backend.copilot.sandbox_status import build_sandbox_replaced_notice
 from backend.copilot.continuation import as_model_prompt
 from backend.copilot.expert_check import forget_expert_checks
+from backend.copilot.expert_reach import own_team_only
 from backend.copilot.cli_session_entry import rewrite_user_entry
 from backend.copilot.legacy_first_turn_memory import without_stored_first_turn_memory
 from backend.copilot.graphiti.context import fetch_warm_context
@@ -5825,6 +5826,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     session.messages,
                     organization_id=session.organization_id,
                     team_id=session.team_id,
+                    others_read=own_team_only(session, envelope),
                 ),
             )
 
@@ -6518,6 +6520,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     expert_id=session.expert_id,
                     organization_id=session.organization_id,
                     team_id=session.team_id,
+                    others_read=own_team_only(session, envelope),
                     expert_blocks=expert_blocks,
                 )
                 if prefixed_message is not None:
