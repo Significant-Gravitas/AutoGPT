@@ -1,6 +1,7 @@
 """The files a command runs are read where they are looked for, and no further."""
 
 import asyncio
+import posixpath
 
 import pytest
 
@@ -19,7 +20,7 @@ class _Box:
 
     async def read(self, path: str) -> bytes | None:
         self.asked.append(path)
-        content = self.files.get(path)
+        content = self.files.get(posixpath.normpath(path))
         if isinstance(content, Exception):
             raise content
         return content
@@ -72,6 +73,28 @@ async def test_a_place_on_path_that_cannot_be_read_holds_the_call():
     box = _Box({"/usr/local/bin/x.sh": PermissionError(), "/usr/bin/x.sh": b"date\n"})
     files = await read_run_files("bash x.sh", box.read)
     assert files.unreadable == ["x.sh"]
+
+
+async def test_the_package_npm_is_in_is_read_and_none_above_it():
+    package = b'{"scripts": {"build": "tsc"}}'
+    box = _Box({f"{_HOME}/app/package.json": package, f"{_HOME}/package.json": b"{}"})
+    files = await read_run_files("cd app && npm run build", box.read)
+    assert files.texts == {f"{_HOME}/app/package.json": package.decode()}
+    assert box.asked == [f"{_HOME}/app/package.json"]
+
+
+async def test_npm_in_a_folder_with_no_package_is_read_from_those_above():
+    package = b'{"scripts": {"test": "jest"}}'
+    box = _Box({f"{_HOME}/app/package.json": package})
+    files = await read_run_files("cd app/src/ui && npm test", box.read)
+    assert files.texts == {f"{_HOME}/app/src/ui/../../package.json": package.decode()}
+    assert len(box.asked) == 6
+
+
+async def test_a_package_that_cannot_be_read_holds_the_call():
+    box = _Box({f"{_HOME}/package.json": PermissionError()})
+    files = await read_run_files("npm install", box.read)
+    assert files.unreadable == ["package.json"]
 
 
 async def test_no_place_is_read_twice():

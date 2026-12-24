@@ -201,7 +201,7 @@ XARGS = _opts(
     inline="--help --version",
 )
 # What is known here by its name, unless the command makes a function of it.
-BY_NAME = frozenset({*INTERPRETERS, *PREFIXES, "eval", "find", "xargs"})
+BY_NAME = frozenset({*INTERPRETERS, *PREFIXES, "eval", "find", "npm", "xargs"})
 # A long option with its value attached takes no other word, but these run the rest in
 # another folder, or run something else.
 _ELSEWHERE = frozenset(

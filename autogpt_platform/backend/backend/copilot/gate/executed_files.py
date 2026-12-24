@@ -8,6 +8,7 @@ from itertools import dropwhile
 from pydantic import BaseModel
 
 from .given_commands import after_xargs, find_execs
+from .package_scripts import npm_package
 from .program_options import (
     INTERPRETERS,
     PREFIXES,
@@ -50,6 +51,7 @@ FILLED_IN = re.compile(r"[$`{*?]|\[.")
 _MODULE_PATH = re.compile(r"[./~$`]|file:")
 # Settings of PHP, each a file to run with the one it is given.
 _PHP_FILES = re.compile(r"\s*auto_(ap|pre)pend_file\s*=")
+_PACKAGE_FILE = "package.json"
 # A folder, by its slash: the runner looks for the tests in it, as it does when nothing
 # is named.
 _TEST_FOLDER = re.compile(r"[^$`*?\[{]*/|\.{1,2}", re.DOTALL)
@@ -79,6 +81,9 @@ class Run(BaseModel):
     # `bash` when it is not in its folder, `source` before it looks there.
     on_path: str = ""
     path_first: bool = False
+    # They are looked for in each folder above their own too, when they are not there: a
+    # package's `package.json`.
+    above: bool = False
     # Shell code given in the command, read for the files it runs in turn. `eval` runs it
     # in the shell it is in, which a `cd` in it then moves.
     code: str | None = None
@@ -100,10 +105,15 @@ def run_of(command: SimpleCommand) -> Run:
     if program is not None:
         return _interpreted(words[1:], program, command)
     if name in _GIVEN:
-        as_code = command.as_code[-len(words) :]
-        return _GIVEN[name](
-            command.model_copy(update={"words": words, "as_code": as_code})
-        )
+        update = {
+            "words": [name, *words[1:]],
+            "as_code": command.as_code[-len(words) :],
+        }
+        given = command.model_copy(update=update)
+        if _BIN.sub("", words[0]) == name:
+            return _GIVEN[name](given)
+        # From any other folder, it is a file that runs as well as that program.
+        return Run(files=words[:1], commands=[given])
     # Sudo takes more options after a variable it sets, and in `timeout $OPTIONS 5 x`
     # a variable stands where the number should.
     if words[0].startswith("-") or _NUMBER.fullmatch(words[0]):
@@ -134,8 +144,23 @@ def _evaled(command: SimpleCommand) -> Run:
     return Run(code=" ".join(code), in_this_shell=True)
 
 
-# What each of these runs is in the words it is given.
-_GIVEN = {"xargs": _after_xargs, "find": _find_execs, "eval": _evaled}
+def _of_package(command: SimpleCommand) -> Run:
+    """The ``package.json`` whose scripts ``npm`` runs."""
+    package = npm_package(command.words[1:])
+    if package is None:
+        return Run()
+    if package.folder is None:
+        return Run(files=[_PACKAGE_FILE], above=True)
+    return Run(files=[posixpath.join(package.folder, _PACKAGE_FILE)])
+
+
+# What each of these runs is in the words it is given, or in a file they stand for.
+_GIVEN = {
+    "xargs": _after_xargs,
+    "find": _find_execs,
+    "eval": _evaled,
+    "npm": _of_package,
+}
 
 
 def assignments(words: list[str], functions: set[str]) -> list[str]:

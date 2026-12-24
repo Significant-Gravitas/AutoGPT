@@ -166,6 +166,8 @@ def test_a_script_given_to_both_is_looked_for_as_each_does():
     assert set(by_source.paths) == {*by_bash.paths, *by_bash.then}
     by_python, by_bash = run_targets("python3 x.sh; bash x.sh").targets
     assert by_bash.then and not by_python.then
+    by_node, by_npm = run_targets("node package.json; npm test").targets
+    assert by_npm.then and not by_node.then
 
 
 def test_only_the_script_given_by_its_name_alone_is_looked_for_on_path():
@@ -376,6 +378,10 @@ def test_a_line_joined_by_a_backslash_hides_nothing(command):
         "eval echo $VAR",
         "eval",
         "eval --",
+        # Given no command, npm runs no script; `npx` runs none of the package's own.
+        "npm -v",
+        "npm --help",
+        "npx tsc --noEmit",
     ],
 )
 def test_other_commands_name_nothing(command):
@@ -506,6 +512,11 @@ def test_other_commands_name_nothing(command):
         "find . -execdir ./x.sh {} \\;",
         "find . -okdir bash x.sh \\;",
         "find . -execdir sh -c ./x.sh \\;",
+        # Another package's scripts, or one whose folder the shell works out.
+        "npm run build -w app",
+        "npm -ws test",
+        "npm --prefix $DIR run build",
+        "ls | xargs npm run",
         # The shell works out the code, or a part of it that is a program.
         'eval "$CMD"',
         "eval bash $DIR/x.sh",
@@ -644,7 +655,79 @@ def test_one_unclear_run_hides_no_other():
 
 
 @pytest.mark.parametrize(
-    "name", ["cd", "exit", "bash", "python3", "env", "builtin", "eval", "find", "xargs"]
+    "command, folders",
+    [
+        ("npm run build", [_HOME]),
+        ("cd app && npm test -- --watch", [f"{_HOME}/app"]),
+        ("cd app; sudo npm i", [f"{_HOME}/app", _HOME]),
+        ("ls | xargs -n1 npm run build --", [_HOME]),
+    ],
+)
+def test_npm_runs_the_scripts_of_the_package_it_is_in_or_the_nearest_above(
+    command, folders
+):
+    """So its `package.json` is read where npm looks for it: above only if it is
+    missing."""
+    (target,) = run_targets(command).targets
+    assert target.paths == [f"{folder}/package.json" for folder in folders]
+    assert (
+        target.then[:3]
+        == [
+            f"{folders[0]}/../package.json",
+            f"{folders[0]}/../../package.json",
+            *([f"{folders[0]}/../../../package.json"] if folders[0] != _HOME else []),
+            *([f"{_HOME}/../package.json"] if len(folders) > 1 else []),
+        ][:3]
+    )
+    assert len(target.then) == sum(folder.count("/") for folder in folders)
+
+
+@pytest.mark.parametrize(
+    "command, paths",
+    [
+        (
+            "~/node/bin/npm run build",
+            [f"{_HOME}/node/bin/npm", f"{_HOME}/package.json"],
+        ),
+        ("ls | ./xargs ./x.sh", [f"{_HOME}/xargs", f"{_HOME}/x.sh"]),
+        ("/opt/find . -exec ./x.sh \\;", ["/opt/find", f"{_HOME}/x.sh"]),
+        # Not one that comes with the system.
+        ("/usr/bin/npm run build", [f"{_HOME}/package.json"]),
+        ("ls | /usr/bin/xargs -I{} /bin/find {} -exec ./x.sh \\;", [f"{_HOME}/x.sh"]),
+    ],
+)
+def test_such_a_program_given_by_its_path_is_a_file_that_runs_too(command, paths):
+    targets = run_targets(command)
+    assert [target.paths[0] for target in targets.targets] == paths
+    assert targets.unclear == []
+
+
+def test_the_folders_above_a_package_count_as_places_to_look_in():
+    """Each may be read, so there can be too many of them."""
+    runs = [f"cd /a/b/c/d/e/f/{n} && npm test" for n in range(70)]
+    assert run_targets("; ".join(runs[:60])).too_many is False
+    assert run_targets("; ".join(runs)).too_many is True
+
+
+def test_no_folder_is_above_the_first():
+    assert run_targets("cd / && npm test").targets == [Target(paths=["/package.json"])]
+
+
+@pytest.mark.parametrize(
+    "command, path",
+    [
+        ("npm --prefix app run build", f"{_HOME}/app/package.json"),
+        ("cd app && npm test -C=../other", f"{_HOME}/app/../other/package.json"),
+        ("npm -C ~/app i", f"{_HOME}/app/package.json"),
+    ],
+)
+def test_npm_told_the_folder_of_its_package_looks_nowhere_else(command, path):
+    assert run_targets(command).targets == [Target(paths=[path])]
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["cd", "exit", "bash", "python3", "env", "builtin", "eval", "find", "npm", "xargs"],
 )
 @pytest.mark.parametrize("body", ["{ echo; }", "( echo )"])
 def test_a_function_that_takes_a_name_read_here_is_unclear(name, body):

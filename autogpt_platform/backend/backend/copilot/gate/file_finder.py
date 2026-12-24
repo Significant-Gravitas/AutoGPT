@@ -4,14 +4,16 @@ than by the line that starts it. A run whose file cannot be told for certain is
 reported as unclear, never guessed.
 
 A command that a program is given to run is read like any other: what follows ``xargs``,
-each ``-exec`` of ``find``, and the code that ``eval`` or ``bash -c`` is given.
+each ``-exec`` of ``find``, and the code that ``eval`` or ``bash -c`` is given. For
+``npm``, the file is the ``package.json`` whose scripts it runs.
 
-Not found is one through ``make``, a test runner's own search, ``trap`` or a quoted
-subscript (``let 'a[$(./x.sh)]'``), a wrapper not listed here or another script; a
-program run by its name alone (``deploy``); and code an interpreter or ``eval`` reads
-from a pipe, a heredoc, a substitution or a redirect outside its command, or loads as a
-module, by its name (``python3 -m x``), or for a variable (``BASH_ENV``, ``PS4``). Nor
-is what an item that ``xargs`` or ``find`` puts into such code runs
+Not found is one through ``make``, ``npx``, another package manager, a test runner's own
+search, ``trap`` or a quoted subscript (``let 'a[$(./x.sh)]'``), a wrapper not listed here
+or another script; the scripts of the packages ``npm`` installs, or of a workspace's
+other packages; a program run by its name alone (``deploy``); and code an interpreter or
+``eval`` reads from a pipe, a heredoc, a substitution or a redirect outside its command,
+or loads as a module, by its name (``python3 -m x``), or for a variable (``BASH_ENV``,
+``PS4``). Nor is what an item that ``xargs`` or ``find`` puts into such code runs
 (``xargs -I{} sh -c 'ls {}'``). Code for ``sh`` is read as bash reads it, so what only
 ``sh`` runs (``sh -c '((./x.sh))'``) is not found either. Nor is one that runs because
 a value comes out empty (``env -u $X A ./x.sh``).
@@ -134,7 +136,7 @@ class _Finder:
         self.chars_left = _MAX_CHARS_READ
         # The files named so far, by the shell they were looked for in and how: a
         # command can run one script thousands of times.
-        self.named: set[tuple[Shell, tuple[str, ...], str, bool]] = set()
+        self.named: set[tuple[Shell, tuple[str, ...], str, bool, bool]] = set()
 
     @property
     def too_many(self) -> bool:
@@ -185,7 +187,7 @@ class _Finder:
         searched = shell.on_path if run.on_path else ()
         if searched is None:
             raise Unclear("PATH")
-        named = (shell, tuple(run.files), run.on_path, run.path_first)
+        named = (shell, tuple(run.files), run.on_path, run.path_first, run.above)
         if named in self.named:
             return
         # A quoted `~` can still be the home folder: to `exec`, and to `bash --rcfile`.
@@ -201,6 +203,9 @@ class _Finder:
                     if run.path_first
                     else Target(paths=target.paths, then=on_path)
                 )
+            if run.above:
+                target.then = [place for path in target.paths for place in _above(path)]
+                self.places.update(target.then)
             self.targets.append(target)
             if self.too_many:
                 return
@@ -212,6 +217,14 @@ class _Finder:
             raise Unclear(file)
         self.places |= paths
         return sorted(paths)
+
+
+def _above(path: str) -> list[str]:
+    """The file of that name in each folder above its own. By ``..``, as a folder that is
+    a link has other folders above it than its name says."""
+    folder, name = posixpath.split(path)
+    levels = range(1, folder.strip("/").count("/") + 2) if folder.strip("/") else ()
+    return [f"{folder}{'/..' * up}/{name}" for up in levels]
 
 
 def _moves_its_shell(found: ShellCommands) -> bool:
