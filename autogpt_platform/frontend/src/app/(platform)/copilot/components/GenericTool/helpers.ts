@@ -213,6 +213,7 @@ export function truncate(text: string, maxLen: number): string {
 
 /** *text* cut for the hover, ellipsis included, so it never passes the cap. */
 export function truncateForHover(text: string): string {
+  if (text.length <= MAX_HOVER_CHARS) return text;
   return truncate(text, MAX_HOVER_CHARS - 1);
 }
 

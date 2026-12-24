@@ -8,9 +8,24 @@ import {
   formatToolName,
   getToolCategory,
   truncate,
+  truncateForHover,
+  MAX_HOVER_CHARS,
   humanizeFileName,
   getAnimationText,
 } from "../helpers";
+
+describe("truncateForHover", () => {
+  it("keeps a line that is exactly as long as the cap", () => {
+    const line = "x".repeat(MAX_HOVER_CHARS);
+    expect(truncateForHover(line)).toBe(line);
+  });
+
+  it("stays within the cap, ellipsis included, when the line is longer", () => {
+    const cut = truncateForHover("x".repeat(MAX_HOVER_CHARS + 1));
+    expect(cut).toHaveLength(MAX_HOVER_CHARS);
+    expect(cut.endsWith("\u2026")).toBe(true);
+  });
+});
 
 describe("extractToolName", () => {
   it("strips the tool- prefix from part.type", () => {
