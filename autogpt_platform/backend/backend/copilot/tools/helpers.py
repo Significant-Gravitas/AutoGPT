@@ -72,6 +72,7 @@ from backend.integrations.credentials_store import (
     provider_matches,
 )
 from backend.integrations.creds_manager import IntegrationCredentialsManager
+from backend.integrations.expert_connections import turn_connections
 from backend.integrations.oauth.refresh_failure import CredentialsNeedReconnectError
 from backend.integrations.providers import ProviderName
 from backend.util.exceptions import (
@@ -462,7 +463,9 @@ async def execute_block(
         }
 
         # Inject credentials
-        creds_manager = IntegrationCredentialsManager().scoped(organization_id)
+        creds_manager = turn_connections(IntegrationCredentialsManager()).scoped(
+            organization_id
+        )
         credential_leases: dict[str, CredentialLease] = {}
         credential_field_name = "credentials"
         # A file from the picker names the login the block runs with, so that

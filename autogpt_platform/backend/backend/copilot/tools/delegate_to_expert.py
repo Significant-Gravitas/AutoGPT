@@ -35,7 +35,7 @@ from typing import Any
 from backend.api.features.experts.models import Expert
 from backend.copilot.active_turns import spawn_limit_message
 from backend.copilot.budget_signal import build_spawn_state_note
-from backend.copilot.context import get_current_permissions
+from backend.copilot.context import get_current_envelope, get_current_permissions
 from backend.copilot.expert_reach import reaches_expert, still_reaches
 from backend.copilot.gate import child_autopilot_mode
 from backend.copilot.model import (
@@ -49,7 +49,7 @@ from backend.copilot.sdk.session_waiter import (
     TurnNotDispatched,
     run_copilot_turn_via_queue,
 )
-from backend.copilot.tree import SpawnRequest
+from backend.copilot.tree import TREE_KEY, SpawnRequest
 from backend.data.db_accessors import experts_db
 from backend.data.tenancy import ResourceAccess
 
@@ -326,6 +326,8 @@ async def run_delegated_turn(
     expert's first turn ever, in any chat (see ``_FIRST_TASK_NOTE``).
     """
     caller = await _caller_name(user_id, session.expert_id, session)
+    # The task's turn joins this turn's tree.
+    envelope = get_current_envelope()
     started_at = time.monotonic()
     try:
         outcome, result = await run_copilot_turn_via_queue(
@@ -348,6 +350,7 @@ async def run_delegated_turn(
             message_metadata={
                 **sent_from_metadata(session, caller),
                 DELEGATED_TASK_KEY: True,
+                **({TREE_KEY: envelope.tree_id} if envelope is not None else {}),
             },
         )
     except TurnNotDispatched:

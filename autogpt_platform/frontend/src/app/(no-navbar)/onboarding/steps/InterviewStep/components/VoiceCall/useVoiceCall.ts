@@ -209,6 +209,9 @@ export function useVoiceCall(args: Args) {
   // type instead while it goes on.
   const [isPastWindow, setIsPastWindow] = useState(false);
   const [isHangingUp, setIsHangingUp] = useState(false);
+  // The person left the call for the typed interview, which opens once the
+  // call has ended.
+  const [isSwitchingToTyping, setIsSwitchingToTyping] = useState(false);
   const [startFailure, setStartFailure] = useState<CallStartFailure | null>(
     null,
   );
@@ -1228,8 +1231,10 @@ export function useVoiceCall(args: Args) {
       }
       dropCall();
       forgetTicket();
+      setIsSwitchingToTyping(true);
       setPhase("ending_call");
       await endCall(call.callId);
+      setIsSwitchingToTyping(false);
       if (attempt !== conn.attempt) return;
     } else if (conn.lostCall) {
       // Lost before its words had an answer: reported with what the reads
@@ -1755,6 +1760,7 @@ export function useVoiceCall(args: Args) {
       now - resumedAt < RESUMED_NOTICE_MS,
     isAudioReconnecting: callRoom.isAudioReconnecting,
     isHangingUp,
+    isSwitchingToTyping,
     // The person is heard on a live call: their microphone carries sound
     // while Otto is quiet.
     isHearing: phase === "live" && isHearing,
