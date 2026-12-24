@@ -6,10 +6,15 @@ import {
   withAuthTracking,
 } from "@/lib/auth-redirect";
 import {
+  ACCOUNT_CLOSED_PATH,
+  isAccountClosedError,
+} from "@/lib/auth/closed-account";
+import {
   EMAIL_VERIFICATION_NOTICE_PARAM,
   type EmailVerificationNotice,
   hasMarketingOptOutParam,
 } from "@/lib/auth/email-verification";
+import { isPageLoad, NOT_A_PAGE_LOAD_HEADERS } from "@/lib/auth/page-loads";
 import { getServerSession } from "@/lib/auth/server/getServerSession";
 import { recordSignupConsent } from "@/lib/auth/server/recordSignupConsent";
 import { rollbackSession } from "@/lib/auth/server/rollbackSession";
@@ -20,6 +25,7 @@ import {
   wasAccountCreated,
 } from "@/services/analytics/datafast-server";
 import { takeMarketingOptOutFlag } from "@/services/analytics/marketing-opt-out-server";
+import { getRequestCookieConsentReport } from "@/services/consent/consent-server";
 import { revalidatePath } from "next/cache";
 import { NextResponse } from "next/server";
 
@@ -48,7 +54,8 @@ function getPublicOrigin(requestOrigin: string) {
 }
 
 function getSignupMethod(searchParams: URLSearchParams): SignupMethod {
-  return searchParams.get("method") === "email" ? "email" : "google";
+  if (searchParams.get("method") === "email") return "email";
+  return searchParams.get("provider") === "microsoft" ? "microsoft" : "google";
 }
 
 // Better Auth redirects here without a session when the link is expired,
@@ -68,6 +75,15 @@ function getEmailVerificationLoginPath(searchParams: URLSearchParams) {
 }
 
 export async function GET(request: Request) {
+  // Only ever reached as a page: a redirect from Better Auth, or our own
+  // login page sending the browser here.
+  if (!isPageLoad(request.headers)) {
+    return NextResponse.json(
+      { error: "Open this link in your browser." },
+      { status: 403, headers: NOT_A_PAGE_LOAD_HEADERS },
+    );
+  }
+
   const { searchParams, origin: requestOrigin } = new URL(request.url);
   const publicOrigin = getPublicOrigin(requestOrigin);
   const signupMethod = getSignupMethod(searchParams);
@@ -78,7 +94,9 @@ export async function GET(request: Request) {
 
   if (session?.user) {
     try {
-      const createUserResponse = await postV1GetOrCreateUser();
+      const createUserResponse = await postV1GetOrCreateUser(
+        await getRequestCookieConsentReport(),
+      );
       // Consumed once the user exists, new or returning, so it applies to
       // this sign-in only. Not taken before provisioning succeeds: a failure
       // redirects to /error and the retry must still carry the refusal.
@@ -124,6 +142,11 @@ export async function GET(request: Request) {
       // A cache tag is the path alone; a query would make this a no-op.
       revalidatePath(next.split(/[?#]/)[0], "layout");
     } catch (createUserError) {
+      // An account its owner deleted: signing in is how they keep it, so the
+      // session stays and they see when it will be erased.
+      if (isAccountClosedError(createUserError)) {
+        return NextResponse.redirect(`${publicOrigin}${ACCOUNT_CLOSED_PATH}`);
+      }
       console.error("Error creating user:", createUserError);
 
       // Better Auth already set the session cookie before redirecting here, so

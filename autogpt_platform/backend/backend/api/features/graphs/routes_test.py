@@ -1,6 +1,7 @@
 """Tests for the graph routes."""
 
 import json
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -9,12 +10,16 @@ import fastapi
 import fastapi.testclient
 import pytest
 import pytest_mock
+from autogpt_libs.auth.dependencies import get_request_context
+from autogpt_libs.auth.models import RequestContext
+from autogpt_libs.auth.permissions import OrgAction, TeamAction
 from fastapi.routing import APIRoute
 from pytest_snapshot.plugin import Snapshot
 
 from backend.api.features.graphs.routes import router
 from backend.api.rest_api import app as real_app
 from backend.api.utils.exceptions import add_exception_handlers
+from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.basic import StoreValueBlock
 from backend.blocks.generic_webhook.triggers import GenericWebhookTriggerBlock
 from backend.blocks.google.sheets import GoogleSheetsReadBlock
@@ -23,9 +28,13 @@ from backend.blocks.mcp.block import MCPToolBlock
 from backend.blocks.sql_query_block import SQLQueryBlock
 from backend.data import execution as execution_db
 from backend.data.execution import ExecutionStatus
-from backend.data.graph import GraphModel, NodeModel
+from backend.data.graph import SUB_WORKFLOW_RUNS_ITSELF, GraphModel, NodeModel
 from backend.data.onboarding import OnboardingStep
-from backend.util.exceptions import GraphInUseError, GraphValidationError
+from backend.util.exceptions import (
+    GraphInUseError,
+    GraphValidationError,
+    NotAuthorizedError,
+)
 
 app = fastapi.FastAPI()
 app.include_router(router)
@@ -68,10 +77,84 @@ def setup_app_auth(mock_jwt_user, test_user_id):
 
 
 @pytest.fixture(autouse=True)
-def caller_owns_every_graph_id(mocker: pytest_mock.MockFixture, test_user_id):
+def allow_live_scope(mocker: pytest_mock.MockFixture):
+    """The live tenancy barriers read memberships, and the graph attachment
+    barriers take advisory locks, in the database; these tests pin the
+    routes, not the barriers, so the scope is held open and unlocked. A view
+    that locks reads the caller's teams once for its reads; here they have
+    none."""
+
+    @asynccontextmanager
+    async def allowed(*_args, **_kwargs):
+        yield True
+
+    @asynccontextmanager
+    async def unlocked(*_args, **_kwargs):
+        yield
+
+    routes = "backend.api.features.graphs.routes"
+    mocker.patch("backend.api.live_auth.live_resource_permission_barrier", allowed)
+    mocker.patch(f"{routes}.live_resource_access_barrier", allowed)
+    mocker.patch(f"{routes}.agent_graph_attachment_barrier", unlocked)
+    mocker.patch(f"{routes}.agent_graph_attachment_barriers", unlocked)
+    mocker.patch(f"{routes}.get_user_team_ids", new=AsyncMock(return_value=[]))
+
+
+@pytest.fixture(autouse=True)
+def caller_owns_every_graph_id(mocker: pytest_mock.MockFixture):
     mocker.patch(
-        "backend.api.features.graphs.routes.graph_db.graph_owner_id",
-        new=AsyncMock(return_value=test_user_id),
+        "backend.api.features.graphs.routes.graph_db.is_others_graph",
+        new=AsyncMock(return_value=False),
+    )
+    # A person's graph, not a team's or organization's.
+    mocker.patch(
+        "backend.api.features.graphs.routes.graph_db.shared_graph_placement",
+        new=AsyncMock(return_value=None),
+    )
+
+
+@pytest.fixture(autouse=True)
+def role_where_versions_live(mocker: pytest_mock.MockFixture) -> AsyncMock:
+    """The role check against a workflow's own org and team reads membership
+    rows; it allows everything unless a test makes it refuse."""
+    mocker.patch(
+        "backend.api.features.graphs.routes.graph_db.owned_graph_scopes",
+        new=AsyncMock(return_value={("test-org", None)}),
+    )
+    return mocker.patch(
+        "backend.api.features.graphs.routes.require_role_where_resource_lives",
+        new=AsyncMock(),
+    )
+
+
+@pytest.fixture(autouse=True)
+def workflow_visible_in_the_request_org(mocker: pytest_mock.MockFixture) -> None:
+    """The run route looks the workflow up in the request's org before it runs
+    it; here every workflow is found."""
+    mocker.patch(
+        "backend.api.features.graphs.routes.graph_db.get_graph",
+        new=AsyncMock(return_value=Mock()),
+    )
+
+
+@pytest.fixture(autouse=True)
+def workflow_in_the_callers_library(mocker: pytest_mock.MockFixture) -> None:
+    """Before they act, the write and delete routes read the workflow's
+    versions in the request's org, and the run route its library entry there,
+    from the database; here each workflow has one active version in the org's
+    home, in the caller's library. A test that needs other answers patches
+    its own."""
+    mocker.patch(
+        "backend.api.features.graphs.routes.graph_db.get_graph_all_versions",
+        new=AsyncMock(return_value=[Mock(is_active=True, team_id=None)]),
+    )
+
+    async def entry_in_the_requested_scope(**kwargs: Any) -> Mock:
+        return Mock(team_id=kwargs.get("team_id_restriction"))
+
+    mocker.patch(
+        "backend.api.features.graphs.routes.library_db.get_library_agent_by_graph_id",
+        new=AsyncMock(side_effect=entry_in_the_requested_scope),
     )
 
 
@@ -103,6 +186,7 @@ EXPECTED_OPERATIONS = {
     ("post", "/api/graphs/{graph_id}/execute/{graph_version}"): (
         "postV1Execute graph agent"
     ),
+    ("post", "/api/graphs/{graph_id}/give-to-team"): "postV1Give a graph to its team",
 }
 
 
@@ -168,6 +252,7 @@ def test_graph_surface_has_no_other_operations():
             "backend.api.features.graphs.routes",
         ),
         ("/api/graphs/{graph_id}/settings", "backend.api.features.graphs.routes"),
+        ("/api/graphs/{graph_id}/give-to-team", "backend.api.features.graphs.routes"),
         ("/api/graphs/{graph_id}/versions", "backend.api.features.graphs.routes"),
         (
             "/api/graphs/{graph_id}/versions/active",
@@ -442,7 +527,7 @@ def test_get_graph_all_versions_exports_only_the_versions_someone_else_owns(
     assert teammates["user_id"] == ""
     assert teammates["nodes"][0]["webhook_id"] is None
     assert "secret_token" not in teammates["nodes"][0]["input_default"]
-    assert "host" not in teammates["sub_graphs"][0]["nodes"][0]["input_default"]
+    assert "sub_graphs" not in own and "sub_graphs" not in teammates
 
 
 def test_get_graph_not_found(
@@ -458,6 +543,18 @@ def test_get_graph_not_found(
 
     assert response.status_code == 404
     assert "not found" in response.json()["detail"]
+
+
+def _deletable_graph(owner_id: str) -> GraphModel:
+    return GraphModel(
+        id="graph-123",
+        version=1,
+        is_active=True,
+        name="Test Graph",
+        description="A test graph",
+        user_id=owner_id,
+        created_at=datetime(2025, 9, 4, 13, 37),
+    )
 
 
 def test_delete_graph(
@@ -480,6 +577,10 @@ def test_delete_graph(
     mocker.patch(
         "backend.api.features.graphs.routes.graph_db.get_graph",
         return_value=mock_graph,
+    )
+    mocker.patch(
+        "backend.api.features.graphs.routes.graph_db.get_graph_all_versions",
+        return_value=[mock_graph],
     )
     mocker.patch(
         "backend.api.features.graphs.routes.graph_db.user_owns_graph",
@@ -508,7 +609,9 @@ def test_delete_graph(
     response_data = response.json()
     assert response_data["version_counts"] == 3
     deactivate.assert_awaited_once_with(mock_graph, user_id=test_user_id)
-    cleanup.assert_awaited_once_with("graph-123", test_user_id)
+    cleanup.assert_awaited_once_with(
+        "graph-123", test_user_id, organization_id=None, team_id=None
+    )
 
     snapshot.snapshot_dir = "snapshots"
     snapshot.assert_match(
@@ -519,9 +622,14 @@ def test_delete_graph(
 
 def test_delete_graph_in_use_returns_409_and_keeps_triggers(
     mocker: pytest_mock.MockFixture,
+    test_user_id: str,
 ) -> None:
     """A graph other users or a store listing reference is refused with 409
     (not a 500 FK violation), before its triggers are deactivated."""
+    mocker.patch(
+        "backend.api.features.graphs.routes.graph_db.get_graph_all_versions",
+        return_value=[_deletable_graph(test_user_id)],
+    )
     mocker.patch(
         "backend.api.features.graphs.routes.graph_db.user_owns_graph",
         return_value=True,
@@ -555,7 +663,12 @@ def test_delete_graph_by_non_owner_returns_200_with_zero_count(
     """A non-owner's delete keeps the pre-#15637 behaviour: 200 with
     version_counts 0, without the in-use check (whose 409 would wrongly say
     "in use by other users" and confirm the graph exists), deactivation or
-    any cleanup."""
+    any cleanup. Here the caller sees the graph through a team grant, so the
+    live delete check finds it."""
+    mocker.patch(
+        "backend.api.features.graphs.routes.graph_db.get_graph_all_versions",
+        return_value=[_deletable_graph("someone-else")],
+    )
     owns = mocker.patch(
         "backend.api.features.graphs.routes.graph_db.user_owns_graph",
         return_value=False,
@@ -681,6 +794,54 @@ def test_update_graph_returns_400_and_persists_nothing_on_activation_error(
     activate_mock.assert_awaited_once()
     create_graph_mock.assert_not_awaited()
     update_lib_agent_mock.assert_not_awaited()
+
+
+def test_create_new_graph_refuses_a_workflow_that_runs_itself(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """Its sub-workflow node names the id the workflow was sent with, which
+    saving rewrites to the new workflow's own id. The builder gets the node
+    marked under the id it sent, and nothing is saved."""
+    activate_mock = mocker.patch(
+        "backend.api.features.graphs.routes.before_graph_activate", new=AsyncMock()
+    )
+    create_graph_mock = mocker.patch(
+        "backend.api.features.graphs.routes.graph_db.create_graph", new=AsyncMock()
+    )
+    runs_itself = {
+        "id": "runs-itself",
+        "block_id": AgentExecutorBlock().id,
+        "input_default": {
+            "user_id": "",
+            "graph_id": "as-sent",
+            "graph_version": 1,
+            "inputs": {},
+            "input_schema": {},
+            "output_schema": {},
+        },
+    }
+
+    response = client.post(
+        "/graphs",
+        json={
+            "graph": {
+                "id": "as-sent",
+                "name": "Runs itself",
+                "description": "",
+                "nodes": [runs_itself],
+                "links": [],
+            }
+        },
+    )
+
+    assert response.status_code == 400
+    detail = response.json()["detail"]
+    assert detail["message"] == SUB_WORKFLOW_RUNS_ITSELF
+    assert detail["node_errors"] == {
+        "runs-itself": {"graph_id": SUB_WORKFLOW_RUNS_ITSELF}
+    }
+    activate_mock.assert_not_awaited()
+    create_graph_mock.assert_not_awaited()
 
 
 def test_get_graph_all_versions_returns_404_when_empty(
@@ -914,13 +1075,18 @@ def test_create_new_graph_reassigns_ids_and_persists_in_order(
     -error test above pins from the failure side. Reassignment matters because
     a submitted id would otherwise let a caller collide with someone else's."""
     calls: list[str] = []
+
+    def save(graph, **_):
+        calls.append("graph")
+        return graph
+
     mocker.patch(
         "backend.api.features.graphs.routes.before_graph_activate",
         new=AsyncMock(side_effect=lambda g, **_: g),
     )
     mocker.patch(
         "backend.api.features.graphs.routes.graph_db.create_graph",
-        new=AsyncMock(side_effect=lambda *a, **k: calls.append("graph")),
+        new=AsyncMock(side_effect=save),
     )
     mocker.patch(
         "backend.api.features.graphs.routes.library_db.create_library_agent",
@@ -1335,9 +1501,18 @@ def test_execute_graph_refuses_an_input_nested_too_deep(
         AsyncMock(return_value=credit_model),
     )
     mocker.patch(
-        "backend.executor.utils.is_user_paywalled", AsyncMock(return_value=False)
+        "backend.executor.utils.require_entitlement", AsyncMock(return_value=None)
     )
-    mocker.patch("backend.executor.utils.is_user_banned", AsyncMock(return_value=False))
+    # The workflow is in the caller's library in this workspace, and the
+    # caller belongs to it, so the run reaches the input validation.
+    mocker.patch(
+        "backend.api.features.graphs.routes.library_db.get_library_agent_by_graph_id",
+        AsyncMock(return_value=Mock(team_id=None)),
+    )
+    mocker.patch("backend.executor.utils._refuse_unless_runner_belongs", AsyncMock())
+    mocker.patch(
+        "backend.executor.utils.is_user_refused", AsyncMock(return_value=False)
+    )
     created = mocker.patch(
         "backend.executor.utils.execution_db.create_graph_execution", AsyncMock()
     )
@@ -1355,3 +1530,175 @@ def test_execute_graph_refuses_an_input_nested_too_deep(
     assert detail["type"] == "validation_error"
     assert "shift_tags" in detail["message"]
     created.assert_not_awaited()
+
+
+def _team_viewer_context():
+    """Someone who may only look at team-1, an org admin outside it: their one
+    role there is the viewer's, whatever flags the context carries."""
+    return RequestContext(
+        user_id="viewer",
+        org_id="test-org",
+        team_id="team-1",
+        is_org_owner=False,
+        is_org_admin=True,
+        is_org_billing_manager=True,
+        is_team_admin=False,
+        is_team_billing_manager=True,
+        seat_status="ACTIVE",
+        team_view_only=True,
+    )
+
+
+# The workflow routes that do more than look at a workflow.
+GRAPH_WRITE_CALLS = [
+    ("post", "/graphs", {"graph": {"name": "W", "description": "", "nodes": []}}),
+    ("put", "/graphs/graph-1", {"name": "W", "description": "", "nodes": []}),
+    ("delete", "/graphs/graph-1", None),
+    ("put", "/graphs/graph-1/versions/active", {"active_graph_version": 2}),
+    ("patch", "/graphs/graph-1/settings", {}),
+    ("post", "/graphs/graph-1/execute/1", {"inputs": {}}),
+]
+
+
+@pytest.mark.parametrize(
+    "method,path,body",
+    GRAPH_WRITE_CALLS,
+    ids=[f"{m} {p}" for m, p, _ in GRAPH_WRITE_CALLS],
+)
+def test_someone_who_only_views_the_team_changes_or_runs_none_of_its_workflows(
+    mocker: pytest_mock.MockFixture,
+    method: str,
+    path: str,
+    body: dict | None,
+) -> None:
+    """The team role is checked before anything is read or written. A billing manager is a member like any other there (`resource_roles_db_test.py`)."""
+
+    async def viewer():
+        return _team_viewer_context()
+
+    app.dependency_overrides[get_request_context] = viewer
+    reads = [
+        mocker.patch(f"backend.api.features.graphs.routes.graph_db.{name}")
+        for name in (
+            "list_graphs_paginated",
+            "get_graph",
+            "get_graph_all_versions",
+            "create_graph",
+            "user_owns_graph",
+        )
+    ]
+    run = mocker.patch(
+        "backend.api.features.graphs.routes.execution_utils.add_graph_execution"
+    )
+
+    response = client.request(method, path, json=body)
+
+    assert response.status_code == 403, response.text
+    for read in [*reads, run]:
+        read.assert_not_called()
+
+
+def test_delete_graph_checks_the_role_where_each_version_lives(
+    mocker: pytest_mock.MockFixture,
+    role_where_versions_live: AsyncMock,
+    test_user_id: str,
+) -> None:
+    """A version can live in a team the request doesn't name, so dropping the
+    team header must not get a delete past the role there."""
+    mocker.patch(
+        "backend.api.features.graphs.routes.graph_db.user_owns_graph",
+        return_value=True,
+    )
+    mocker.patch(
+        "backend.api.features.graphs.routes.graph_db.owned_graph_scopes",
+        new=AsyncMock(return_value={("test-org", "team-1")}),
+    )
+    role_where_versions_live.side_effect = NotAuthorizedError("no")
+    deletable = mocker.patch(
+        "backend.api.features.graphs.routes.graph_db.assert_graph_deletable"
+    )
+    delete = mocker.patch(
+        "backend.api.features.graphs.routes.graph_db.delete_graph_permanently"
+    )
+
+    response = client.delete("/graphs/graph-123")
+
+    assert response.status_code == 403
+    role_where_versions_live.assert_awaited_once_with(
+        test_user_id,
+        "test-org",
+        "team-1",
+        OrgAction.CREATE_RESOURCES,
+        TeamAction.CREATE_AGENTS,
+    )
+    deletable.assert_not_called()
+    delete.assert_not_called()
+
+
+def test_update_graph_checks_the_role_where_the_existing_versions_live(
+    mocker: pytest_mock.MockFixture,
+    role_where_versions_live: AsyncMock,
+    test_user_id: str,
+) -> None:
+    mocker.patch(
+        "backend.api.features.graphs.routes.graph_db.get_graph_all_versions",
+        new=AsyncMock(
+            return_value=[
+                Mock(version=1, is_active=True, organization_id="o", team_id="t1"),
+                Mock(version=2, is_active=False, organization_id="o", team_id=None),
+            ]
+        ),
+    )
+    role_where_versions_live.side_effect = [None, NotAuthorizedError("no")]
+    create_graph = mocker.patch(
+        "backend.api.features.graphs.routes.graph_db.create_graph", new=AsyncMock()
+    )
+
+    response = client.put(
+        "/graphs/graph-123",
+        json={
+            "id": "graph-123",
+            "name": "W",
+            "description": "",
+            "nodes": [],
+            "links": [],
+        },
+    )
+
+    assert response.status_code == 403
+    checked = {call.args[1:3] for call in role_where_versions_live.await_args_list}
+    assert checked == {("o", "t1"), ("o", None)}
+    assert {call.args[0] for call in role_where_versions_live.await_args_list} == {
+        test_user_id
+    }
+    create_graph.assert_not_awaited()
+
+
+def test_set_active_version_checks_the_role_where_both_versions_live(
+    mocker: pytest_mock.MockFixture,
+    role_where_versions_live: AsyncMock,
+) -> None:
+    versions = {
+        2: Mock(version=2, organization_id="o", team_id="t1"),
+        None: Mock(version=1, organization_id="o", team_id="t2"),
+    }
+    mocker.patch(
+        "backend.api.features.graphs.routes.graph_db.get_graph",
+        new=AsyncMock(
+            side_effect=lambda graph_id, version=None, **_: versions[version]
+        ),
+    )
+    role_where_versions_live.side_effect = NotAuthorizedError("no")
+    activate = mocker.patch(
+        "backend.api.features.graphs.routes.graph_db.set_graph_active_version",
+        AsyncMock(),
+    )
+
+    response = client.put(
+        "/graphs/graph-1/versions/active", json={"active_graph_version": 2}
+    )
+
+    assert response.status_code == 403
+    assert role_where_versions_live.await_args.args[1] == "o"
+    assert role_where_versions_live.await_args.args[2] in {"t1", "t2"}
+    activate.assert_not_awaited()

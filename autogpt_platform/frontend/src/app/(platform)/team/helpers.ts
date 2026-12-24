@@ -14,7 +14,7 @@ import { ExpertWorkflowRef } from "@/app/api/__generated__/models/expertWorkflow
 import { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import { CopilotSkillInfo } from "@/app/api/__generated__/models/copilotSkillInfo";
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
-import { formatDistanceToNow } from "date-fns";
+import { creditsToUsdLabel } from "@/lib/credits";
 
 /** Section headings sit outside the cards, so they need the cards' own content
  *  inset (1px border-box padding + p-4, matching AutopilotCard's p-5) to line
@@ -150,20 +150,104 @@ export function groupExpertsByPods(
   };
 }
 
-export function getLastRunLabel(expert: Expert) {
+export function getLastRun(expert: Expert) {
   if (!expert.last_run_at) return null;
-  const when = formatDistanceToNow(new Date(expert.last_run_at), {
-    addSuffix: true,
-  });
+  const at = expert.last_run_at;
   if (expert.last_run_status === "COMPLETED")
-    return `Last run succeeded ${when}`;
-  if (expert.last_run_status === "FAILED") return `Last run failed ${when}`;
-  return `Last run ${when}`;
+    return { label: "Last run succeeded", at };
+  if (expert.last_run_status === "FAILED")
+    return { label: "Last run failed", at };
+  return { label: "Last run", at };
 }
 
 export function getWeeklySpend(expert: Expert) {
   if (expert.weekly_budget == null || expert.weekly_budget <= 0) return null;
   return { spent: expert.weekly_spend ?? 0, budget: expert.weekly_budget };
+}
+
+/** What the card says about this week's spend. With a budget it is "spent /
+ *  budget"; without one the spend still shows ("$2 this week, no cap") so a
+ *  missing or switched-off limit never hides what an expert costs. */
+export function getWeeklySpendLabel(expert: Expert) {
+  const budgeted = getWeeklySpend(expert);
+  if (budgeted) {
+    return `${creditsToUsdLabel(budgeted.spent)} / ${creditsToUsdLabel(budgeted.budget)}`;
+  }
+  const spent = expert.weekly_spend ?? 0;
+  if (spent > 0) return `${creditsToUsdLabel(spent)} this week, no cap`;
+  return "No budget";
+}
+
+export type ShortSpendWindow = "day" | "fivehour";
+
+/** Each window an owner can restart the count of with its Reset button. */
+export type SpendWindow = "week" | ShortSpendWindow;
+
+// The optional daily and 5-hour caps. Null when the cap is not set (the
+// backend treats a null or 0 cap as no limit).
+export function getShortWindowSpend(expert: Expert, window: ShortSpendWindow) {
+  const isDay = window === "day";
+  const budget = isDay ? expert.daily_budget : expert.five_hour_budget;
+  if (budget == null || budget <= 0) return null;
+  return {
+    spent: (isDay ? expert.daily_spend : expert.five_hour_spend) ?? 0,
+    budget,
+    resetsAt:
+      (isDay ? expert.daily_resets_at : expert.five_hour_resets_at) ?? null,
+  };
+}
+
+/** A window's reset time as the owner's clock shows it. The generated client
+ *  types the timestamp as `Date`, but the JSON body keeps it as an ISO string;
+ *  `new Date()` accepts either. Null once the time has passed: the page is
+ *  then showing a window that rolled over since it loaded, and says nothing
+ *  rather than something stale. */
+export function formatResetTime(
+  resetsAt: Date | string | null | undefined,
+  now = Date.now(),
+) {
+  if (!resetsAt) return null;
+  const at = new Date(resetsAt).getTime();
+  if (Number.isNaN(at) || at <= now) return null;
+  return new Date(at).toLocaleTimeString([], {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+// Read the expert again this long after a window rolls over, so the server's
+// clock has passed the reset too.
+const LIMIT_RESET_REFETCH_DELAY_MS = 1_000;
+// The longest the page waits to read again while it still shows a window
+// that has ended.
+const LIMIT_RESET_RETRY_MAX_MS = 60_000;
+
+/** How long until the page should read the expert again for a daily or
+ *  5-hour limit it has set, so the meter starts the new window without a
+ *  reload: just after the soonest reset. A window already over when its read
+ *  arrived (taken just before the reset, or by a server whose clock is behind
+ *  the browser's) is read again after as long as it has been over, from a
+ *  second up to a minute. False when no such limit is set. */
+export function msUntilLimitReset(
+  expert: Expert | null | undefined,
+  now = Date.now(),
+) {
+  if (!expert) return false;
+  const waits = (["day", "fivehour"] as const).flatMap((window) => {
+    const resetsAt = getShortWindowSpend(expert, window)?.resetsAt;
+    if (!resetsAt) return [];
+    const wait = new Date(resetsAt).getTime() - now;
+    if (Number.isNaN(wait)) return [];
+    if (wait > 0) return [wait + LIMIT_RESET_REFETCH_DELAY_MS];
+    return [
+      Math.min(
+        Math.max(-wait, LIMIT_RESET_REFETCH_DELAY_MS),
+        LIMIT_RESET_RETRY_MAX_MS,
+      ),
+    ];
+  });
+  if (waits.length === 0) return false;
+  return Math.min(...waits);
 }
 
 export type ExpertRosterStatus = "idle" | "working" | "needs-you";
@@ -425,11 +509,11 @@ export function chunkLibraryAgentIDs(workflows: ExpertWorkflowRef[]) {
 
 // The expert and Otto pages' tabs: a segmented control with a white pill
 // that slides to the active tab (TabsLine's indicator, restyled). The list
-// sets no z-index, so its grey track paints first, the pill (z-10) over it
-// and the labels (z-20) on top.
+// sets no z-index, so its grey track paints first, the pill (z-raised) over it
+// and the labels (z-sticky) on top.
 export const PROFILE_TABS_LIST_CLASS =
-  "relative w-full gap-0.5 overflow-x-auto rounded-full border-b-0 bg-surface-hover/80 p-1 [&>button]:flex-1";
+  "relative w-full gap-0.5 overflow-x-auto rounded-pill border-b-0 bg-surface-hover/80 p-1 [&>button]:flex-1";
 export const PROFILE_TABS_INDICATOR_CLASS =
-  "pointer-events-none z-10 bottom-1 top-1 h-auto rounded-full bg-surface shadow-sm ring-1 ring-border-base/70";
+  "pointer-events-none z-raised bottom-1 top-1 h-auto rounded-pill bg-surface shadow-sm ring-1 ring-border-base/70";
 export const PROFILE_TABS_TRIGGER_CLASS =
-  "z-20 rounded-full px-3.5 py-1.5 text-body-md leading-inherit max-sm:px-2 text-foreground-tertiary transition-colors hover:text-foreground-strong data-[state=active]:text-foreground-strong [&_svg]:!size-4";
+  "z-sticky rounded-pill px-3.5 py-1.5 text-body-md leading-inherit max-sm:px-2 text-foreground-tertiary transition-colors hover:text-foreground-strong data-[state=active]:text-foreground-strong [&_svg]:!size-4";

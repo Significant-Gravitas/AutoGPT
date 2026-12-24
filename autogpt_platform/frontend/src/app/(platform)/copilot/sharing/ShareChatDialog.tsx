@@ -13,12 +13,25 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 
 type Props = {
   sessionId: string;
+  organizationId?: string | null;
+  teamId?: string | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 };
 
-export function ShareChatDialog({ sessionId, open, onOpenChange }: Props) {
-  const state = useShareChatDialog({ sessionId, open });
+export function ShareChatDialog({
+  sessionId,
+  organizationId = null,
+  teamId = null,
+  open,
+  onOpenChange,
+}: Props) {
+  const state = useShareChatDialog({
+    sessionId,
+    organizationId,
+    teamId,
+    open,
+  });
 
   return (
     <Dialog
@@ -47,7 +60,7 @@ export function ShareChatDialog({ sessionId, open, onOpenChange }: Props) {
             // enable (so they can audit what the public viewer sees
             // right now).
             <div className="rounded-md border border-border-base bg-surface-muted p-3">
-              <Text variant="small-medium" tone="primary">
+              <Text variant="small" weight="medium" tone="primary">
                 {state.isShared ? "Currently sharing" : "About to share"}
               </Text>
               <ul className="mt-1 list-disc pl-5 text-caption text-foreground-body">
@@ -75,7 +88,7 @@ export function ShareChatDialog({ sessionId, open, onOpenChange }: Props) {
               state always matches what the viewer sees. */}
           <div className="flex items-center justify-between gap-3 rounded border border-border-base px-3 py-2.5">
             <div className="min-w-0">
-              <Text variant="body-medium">
+              <Text variant="body" weight="medium">
                 Share workflow runs in this chat
               </Text>
               <Text variant="small" tone="muted">
@@ -93,7 +106,9 @@ export function ShareChatDialog({ sessionId, open, onOpenChange }: Props) {
 
           {state.isShared && state.shareUrl && (
             <div className="space-y-2">
-              <Text variant="small-medium">Share link</Text>
+              <Text variant="small" weight="medium">
+                Share link
+              </Text>
               <div className="flex items-center gap-2">
                 <input
                   readOnly
@@ -118,8 +133,22 @@ export function ShareChatDialog({ sessionId, open, onOpenChange }: Props) {
             </div>
           )}
         </div>
+        {state.isShared && state.hasReadFailed && (
+          <Text variant="small" tone="muted" role="status" className="mt-4">
+            We couldn&apos;t check this chat&apos;s sharing. Try again to stop
+            it.
+          </Text>
+        )}
         <Dialog.Footer>
-          {state.isShared ? (
+          {state.isShared && state.hasReadFailed ? (
+            <Button
+              variant="secondary"
+              onClick={state.readAgain}
+              loading={state.isReading}
+            >
+              Try again
+            </Button>
+          ) : state.isShared ? (
             // Two-step destructive confirmation.  First click flips
             // confirmingStop so the button copy reads "Confirm stop";
             // second click fires the DELETE.  A "Cancel" affordance
@@ -134,6 +163,7 @@ export function ShareChatDialog({ sessionId, open, onOpenChange }: Props) {
                 variant="destructive"
                 onClick={state.requestStop}
                 loading={state.isDisabling}
+                disabled={!state.canStop}
               >
                 {state.confirmingStop ? "Confirm stop sharing" : "Stop sharing"}
               </Button>

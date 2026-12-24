@@ -65,7 +65,8 @@ class MatchTextPatternBlock(Block):
         )
 
     async def run(self, input_data: Input, **kwargs) -> BlockOutput:
-        output = input_data.data or input_data.text
+        # Falsy data (0, False, "", [], {}) is forwarded as-is
+        output = input_data.text if input_data.data is None else input_data.data
         flags = 0
         if not input_data.case_sensitive:
             flags = flags | re.IGNORECASE
@@ -84,13 +85,14 @@ class MatchTextPatternBlock(Block):
             )
 
         try:
-            matched = compile_user_regex(input_data.match, flags).search(
-                text, timeout=REGEX_TIMEOUT_SECONDS
-            )
+            pattern = compile_user_regex(input_data.match, flags)
+        except (regex.error, ValueError) as error:
+            raise ValueError(f"Invalid regex pattern: {error}") from error
+
+        try:
+            matched = pattern.search(text, timeout=REGEX_TIMEOUT_SECONDS)
         except TimeoutError as error:
             raise ValueError("Regex evaluation timed out.") from error
-        except regex.error as error:
-            raise ValueError(f"Invalid regex pattern: {error}") from error
 
         if matched:
             yield "positive", output
@@ -186,43 +188,46 @@ class ExtractTextInformationBlock(Block):
         if len(txt) > MAX_REGEX_TEXT_LENGTH:
             txt = txt[:MAX_REGEX_TEXT_LENGTH]
 
+        # A pattern that is invalid or too large to evaluate is an error,
+        # never "no match"
         try:
             pattern = compile_user_regex(input_data.pattern, flags)
-            matches = []
-            match_count = 0
+        except (regex.error, ValueError) as error:
+            raise ValueError(f"Invalid regex pattern: {error}") from error
 
+        matches = []
+        match_count = 0
+        try:
             # Every pattern runs with a timeout, which covers the whole
             # iteration; a timeout ends up in the empty result below
             for match in pattern.finditer(txt, timeout=REGEX_TIMEOUT_SECONDS):
-                if input_data.group <= len(match.groups()):
-                    match_text = match.group(input_data.group)
-                    # Limit match length to prevent memory exhaustion
-                    if len(match_text) > MAX_MATCH_LENGTH:
-                        match_text = match_text[:MAX_MATCH_LENGTH]
-                    matches.append(match_text)
-                    match_count += 1
-                    # Stop before the next match is searched for
-                    if not input_data.find_all or match_count >= MAX_MATCHES:
-                        break
+                if not 0 <= input_data.group <= len(match.groups()):
+                    continue
+                match_text = match.group(input_data.group)
+                # An optional group can sit out a match: (a)|(b) on "b"
+                if match_text is None:
+                    continue
+                # Limit match length to prevent memory exhaustion
+                if len(match_text) > MAX_MATCH_LENGTH:
+                    match_text = match_text[:MAX_MATCH_LENGTH]
+                matches.append(match_text)
+                match_count += 1
+                # Stop before the next match is searched for
+                if not input_data.find_all or match_count >= MAX_MATCHES:
+                    break
+        except TimeoutError:
+            matches = []
 
-            if not input_data.find_all:
-                matches = matches[:1]
+        if not input_data.find_all:
+            matches = matches[:1]
 
-            for match in matches:
-                yield "positive", match
-            if not matches:
-                yield "negative", input_data.text
-
-            yield "matched_results", matches
-            yield "matched_count", len(matches)
-        except ValueError:
-            # A pattern too large to evaluate is an error, never "no match".
-            raise
-        except Exception:
-            # Return empty results on any regex error
+        for match in matches:
+            yield "positive", match
+        if not matches:
             yield "negative", input_data.text
-            yield "matched_results", []
-            yield "matched_count", 0
+
+        yield "matched_results", matches
+        yield "matched_count", len(matches)
 
 
 class FillTextTemplateBlock(Block):
@@ -389,13 +394,18 @@ class TextReplaceBlock(Block):
         yield "output", text.replace(old, new)
 
 
+# As many as Step Through Items takes: each row is an output of its own, which the
+# steps after this one run on.
+MAX_FILE_ROWS = 10_000
+
+
 class FileReadBlock(Block):
     class Input(BlockSchemaInput):
         file_input: MediaFileType = SchemaField(
             description="The file to read from (URL, data URI, or local path)"
         )
         delimiter: str = SchemaField(
-            description="Delimiter to split the content into rows/chunks (e.g., '\\n' for lines)",
+            description="Delimiter to split the content into rows (e.g., '\\n' for lines). Each row is a separate output, up to 10,000",
             default="",
             advanced=True,
         )
@@ -481,6 +491,10 @@ class FileReadBlock(Block):
         items = (
             content.split(input_data.delimiter) if input_data.delimiter else [content]
         )
+        # A delimiter that ends the file, as a final newline does, ends its last
+        # row rather than starting an empty one.
+        if input_data.delimiter and len(items) > 1 and not items[-1]:
+            items.pop()
 
         # Apply skip_rows (item-level skip)
         if input_data.skip_rows > 0:
@@ -503,15 +517,22 @@ class FileReadBlock(Block):
                     chunks.append(chunk)
             return chunks
 
-        # Yield each selected row separately. Joining the rows again would
-        # defeat delimiter-based chunking and could split across row boundaries.
         if not items:
             yield "content", ""
             return
+        if not input_data.delimiter:
+            for chunk in create_chunks(items[0], input_data.size_limit):
+                yield "content", chunk
+            return
 
+        # One output per row, each cut to size_limit on its own.
+        if len(items) > MAX_FILE_ROWS:
+            raise ValueError(
+                f"The file has {len(items):,} rows to output, over the limit of "
+                f"{MAX_FILE_ROWS:,}. Set a row limit to read it in parts."
+            )
         for item in items:
-            # A blank row still gets its own (empty) output so every selected
-            # row produces at least one event.
+            # A blank row is still a row, with an empty output.
             for chunk in create_chunks(item, input_data.size_limit) or [""]:
                 yield "content", chunk
 

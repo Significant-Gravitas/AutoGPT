@@ -4,6 +4,8 @@ import {
   getGetBrainDumpStatusMockHandler200,
   getUploadBrainDumpPartMockHandler200,
 } from "@/app/api/__generated__/endpoints/brain-dump/brain-dump.msw";
+import type { FinalizeResponseOttoReplyKind } from "@/app/api/__generated__/models/finalizeResponseOttoReplyKind";
+import { resetClientRequestFailureLog } from "@/app/api/mutators/request-failure-log";
 import openapi from "@/app/api/openapi.json";
 import { server } from "@/mocks/mock-server";
 import {
@@ -15,6 +17,7 @@ import {
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import * as Sentry from "@sentry/nextjs";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import posthog from "posthog-js";
@@ -127,6 +130,12 @@ vi.mock("posthog-js", () => ({
   default: { capture: vi.fn() },
 }));
 
+vi.mock("@sentry/nextjs", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@sentry/nextjs")>()),
+  addBreadcrumb: vi.fn(),
+  captureMessage: vi.fn(),
+}));
+
 // AnimatePresence can retain the outgoing timer in happy-dom even after the
 // recovery controls render. These flow tests assert the current headline and
 // actions independently of the decorative exit animation.
@@ -226,6 +235,7 @@ vi.mock("@/services/feature-flags/use-get-flag", () => ({
   useFlagStatus: (flag: string) => ({
     enabled: mockFlags[flag] ?? false,
     ready: true,
+    answered: true,
   }),
 }));
 
@@ -233,6 +243,7 @@ const STEP_STORAGE_KEY = "autogpt:onboarding-highest-step";
 const INTRO_PATH_KEY = "autogpt:onboarding-intro-path";
 const PILLBOX_HEADING = "What's eating your time?";
 const DUMP_HEADLINE = "Talk to me about your work";
+const OFF_YOUR_PLATE = "What do you want off your plate?";
 const TYPING_HEADLINE = "Write to me about your work";
 const REST_GUIDANCE =
   "Tell me what you do and what eats up your week. Otto uses it to pick your experts and plan your first week. A minute is plenty, and you can type instead.";
@@ -371,6 +382,8 @@ function recordBrainDumpTraffic() {
 function finalizeReturns(response: {
   status: "completed" | "failed";
   error_code?: string;
+  transcript_preview?: string;
+  otto_reply_kind?: FinalizeResponseOttoReplyKind;
 }) {
   const bodies: unknown[] = [];
   server.use(
@@ -438,6 +451,9 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  // A refusal the request log saw opens a 10 s window; clear it so no timer
+  // outlives the file.
+  resetClientRequestFailureLog();
 });
 
 describe("onboarding brain dump", () => {
@@ -956,6 +972,224 @@ describe("onboarding brain dump — finishing a take", () => {
   });
 });
 
+const PART_REFUSED =
+  "Request failed on client: POST /api/onboarding/brain-dump/parts 409";
+const TAKE_DISCARDED_WHILE_RECORDING =
+  "Brain dump part refused: its take was discarded while being recorded";
+const DISCARDED_DETAIL = "This recording was discarded";
+
+function partRefusalsReported() {
+  return vi
+    .mocked(Sentry.captureMessage)
+    .mock.calls.map(([message]) => message)
+    .filter(
+      (message) =>
+        message === PART_REFUSED || message === TAKE_DISCARDED_WHILE_RECORDING,
+    );
+}
+
+function partRefusalsLeftAsBreadcrumbs() {
+  return vi
+    .mocked(Sentry.addBreadcrumb)
+    .mock.calls.filter(([breadcrumb]) => breadcrumb.message === PART_REFUSED);
+}
+
+// The first part stays on the wire until `refuse()`, then gets the server's
+// answer for a part of a take it has dropped. Later parts are accepted, and
+// the take each belongs to is kept in `accepted`.
+function holdFirstPartThenRefuseIt() {
+  const parts = { held: false, accepted: [] as string[], refuse: () => {} };
+  const refusal = new Promise<void>((resolve) => {
+    parts.refuse = resolve;
+  });
+  onTestFinished(() => parts.refuse());
+  server.use(
+    http.post(
+      "/api/proxy/api/onboarding/brain-dump/parts",
+      async ({ request }) => {
+        const recordingId = String(
+          (await request.formData()).get("recording_id"),
+        );
+        if (!parts.held) {
+          parts.held = true;
+          await refusal;
+          return HttpResponse.json(
+            { detail: DISCARDED_DETAIL },
+            { status: 409 },
+          );
+        }
+        parts.accepted.push(recordingId);
+        return HttpResponse.json({
+          recording_id: recordingId,
+          part_index: 0,
+          received_bytes: 9,
+          total_bytes: 9,
+        });
+      },
+    ),
+  );
+  return parts;
+}
+
+function recordDiscardedTakes() {
+  const discarded: string[] = [];
+  server.use(
+    getDiscardBrainDumpMockHandler200((info) => {
+      discarded.push(
+        new URL(info.request.url).searchParams.get("recording_id") ?? "",
+      );
+      return { status: null };
+    }),
+  );
+  return discarded;
+}
+
+async function pressTalk() {
+  landOnPainPointsStep();
+  render(<OnboardingPage />);
+  await screen.findByText(DUMP_HEADLINE);
+  await userEvent.click(screen.getByRole("button", { name: "Talk" }));
+}
+
+// BUILDER-9A6. A take's last part can still be on its way when the person
+// throws the take away. The server drops the take first and refuses the part.
+describe("onboarding brain dump — a part still on its way when the take is thrown away", () => {
+  beforeEach(() => {
+    resetClientRequestFailureLog();
+    vi.mocked(Sentry.captureMessage).mockClear();
+    vi.mocked(Sentry.addBreadcrumb).mockClear();
+  });
+
+  it("sends the fresh take after Retry recording, and reports nothing", async () => {
+    const parts = holdFirstPartThenRefuseIt();
+    const discarded = recordDiscardedTakes();
+    const finalized = finalizeReturns({ status: "completed" });
+    await pressTalk();
+    await waitFor(() => expect(parts.held).toBe(true));
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Retry recording" }),
+    );
+    await waitFor(() => expect(discarded).toHaveLength(1));
+    parts.refuse();
+    await waitFor(() =>
+      expect(partRefusalsLeftAsBreadcrumbs()).toHaveLength(1),
+    );
+    await waitFor(() => expect(parts.accepted).toHaveLength(1));
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("button", { name: "Send recording" })
+          .getAttribute("aria-disabled"),
+      ).toBe("false"),
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Send recording" }),
+    );
+
+    expect(await screen.findByTestId("step-plan")).toBeDefined();
+    const sent = (finalized[0] as { recording_id: string }).recording_id;
+    expect(sent).not.toBe(discarded[0]);
+    expect(parts.accepted).toEqual([sent]);
+    expect(partRefusalsReported()).toEqual([]);
+  });
+
+  it("goes back to Talk after Discard recording, and reports nothing", async () => {
+    const parts = holdFirstPartThenRefuseIt();
+    const discarded = recordDiscardedTakes();
+    await pressTalk();
+    await waitFor(() => expect(parts.held).toBe(true));
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Cancel recording" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Discard recording" }),
+    );
+    await waitFor(() => expect(discarded).toHaveLength(1));
+    parts.refuse();
+
+    expect(await screen.findByRole("button", { name: "Talk" })).toBeDefined();
+    await waitFor(() =>
+      expect(partRefusalsLeftAsBreadcrumbs()).toHaveLength(1),
+    );
+    expect(partRefusalsReported()).toEqual([]);
+  });
+
+  // Back unmounts the step while its part uploads; coming forward offers the
+  // take back, and Start over throws it away under the part still on its way.
+  it("goes back to Talk after Back and Start over, and reports nothing", async () => {
+    const parts = holdFirstPartThenRefuseIt();
+    const discarded = recordDiscardedTakes();
+    await pressTalk();
+    await waitFor(() => expect(parts.held).toBe(true));
+
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+    await screen.findByTestId("step-role");
+    act(() => useOnboardingWizardStore.getState().nextStep());
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Start over" }),
+    );
+    await waitFor(() => expect(discarded).toHaveLength(1));
+    parts.refuse();
+
+    expect(await screen.findByRole("button", { name: "Talk" })).toBeDefined();
+    await waitFor(() =>
+      expect(partRefusalsLeftAsBreadcrumbs()).toHaveLength(1),
+    );
+    expect(partRefusalsReported()).toEqual([]);
+  });
+
+  // Nothing here threw the take away: something else did, such as a second
+  // tab's recovery prompt, while the person was still talking into it.
+  it("reports a take refused while it is being recorded, once, and says the recording didn't reach us", async () => {
+    const attempts: string[] = [];
+    server.use(
+      http.post(
+        "/api/proxy/api/onboarding/brain-dump/parts",
+        async ({ request }) => {
+          attempts.push(String((await request.formData()).get("recording_id")));
+          return HttpResponse.json(
+            { detail: DISCARDED_DETAIL },
+            { status: 409 },
+          );
+        },
+      ),
+    );
+    await pressTalk();
+    await waitFor(() =>
+      expect(partRefusalsReported()).toEqual([TAKE_DISCARDED_WHILE_RECORDING]),
+    );
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Send recording" }),
+    );
+
+    expect(
+      await screen.findByText("Part of your recording didn't reach us."),
+    ).toBeDefined();
+    // Sending tried the part again; the take is still reported once.
+    expect(attempts.length).toBeGreaterThan(1);
+    expect(partRefusalsReported()).toEqual([TAKE_DISCARDED_WHILE_RECORDING]);
+  });
+
+  it("reports another 409 on a part as a failed request, not as a discarded take", async () => {
+    server.use(
+      http.post("/api/proxy/api/onboarding/brain-dump/parts", () =>
+        HttpResponse.json(
+          { detail: "Another conflict on this part" },
+          { status: 409 },
+        ),
+      ),
+    );
+    await pressTalk();
+    await waitFor(() => expect(partRefusalsReported()).toContain(PART_REFUSED));
+    expect(partRefusalsReported()).not.toContain(
+      TAKE_DISCARDED_WHILE_RECORDING,
+    );
+  });
+});
+
 describe("onboarding brain dump — recovery", () => {
   it("offers to pick up an unfinalized recording that still has parts", async () => {
     recordingStoreState.meta = {
@@ -1159,18 +1393,31 @@ describe("onboarding brain dump — insufficient content", () => {
     );
   }
 
-  it("shows the recovery choices without advancing or losing the take", async () => {
-    finalizeReturns({ status: "failed", error_code: "insufficient_content" });
+  it("shows what Otto heard and his question without advancing or losing the take", async () => {
+    finalizeReturns({
+      status: "failed",
+      error_code: "insufficient_content",
+      transcript_preview: "Um, okay. Hi. Is this working?",
+    });
 
     await recordAndSend();
 
     expect(
-      await screen.findByText("We didn't catch enough of that."),
+      await screen.findByRole("heading", { name: OFF_YOUR_PLATE }),
     ).toBeDefined();
-    // Its own copy, not the transcription-failure screen's.
+    expect(screen.getByText("Um, okay. Hi. Is this working?")).toBeDefined();
+    expect(screen.getByText("Got it. So tell me,")).toBeDefined();
+    // The progress fixture's role.
+    expect(
+      screen.getByText(
+        `“${BRAIN_DUMP_PROMPT_SETS.Engineering.offYourPlateExample}”`,
+      ),
+    ).toBeDefined();
+    // Its own screen, not the transcription-failure one.
     expect(screen.queryByText("That didn't go through.")).toBeNull();
-    expect(screen.getByRole("button", { name: "Record again" })).toBeDefined();
-    expect(screen.getByRole("button", { name: "Type instead" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Talk" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Write" })).toBeDefined();
     expect(
       screen.getByRole("button", { name: "Continue without it" }),
     ).toBeDefined();
@@ -1179,6 +1426,26 @@ describe("onboarding brain dump — insufficient content", () => {
     expect(window.sessionStorage.getItem(INTRO_PATH_KEY)).toBeNull();
     // ...and the local parts survive until the user picks a next move.
     expect(recordingStoreState.parts).toHaveLength(1);
+  });
+
+  it("answers what was said with the line picked for it", async () => {
+    finalizeReturns({
+      status: "failed",
+      error_code: "insufficient_content",
+      transcript_preview: "I don't want to do this.",
+      otto_reply_kind: "reluctant",
+    });
+
+    await recordAndSend();
+
+    expect(
+      await screen.findByRole("heading", { name: OFF_YOUR_PLATE }),
+    ).toBeDefined();
+    expect(screen.getByText("I don't want to do this.")).toBeDefined();
+    expect(
+      screen.getByText("No worries, we'll keep it quick. So tell me,"),
+    ).toBeDefined();
+    expect(screen.queryByText("Got it. So tell me,")).toBeNull();
   });
 
   it("offers a retry of the same take when the quality check was unavailable", async () => {
@@ -1191,7 +1458,7 @@ describe("onboarding brain dump — insufficient content", () => {
 
     expect(await screen.findByText("That didn't go through.")).toBeDefined();
     expect(screen.getByRole("button", { name: "Try again" })).toBeDefined();
-    expect(screen.queryByText("We didn't catch enough of that.")).toBeNull();
+    expect(screen.queryByText(OFF_YOUR_PLATE)).toBeNull();
     expect(recordingStoreState.parts).toHaveLength(1);
   });
 
@@ -1199,7 +1466,7 @@ describe("onboarding brain dump — insufficient content", () => {
     const skip = holdSkipRecord();
 
     await recordAndSend();
-    await screen.findByText("We didn't catch enough of that.");
+    await screen.findByRole("heading", { name: OFF_YOUR_PLATE });
     await userEvent.click(
       screen.getByRole("button", { name: "Continue without it" }),
     );
@@ -1256,19 +1523,105 @@ describe("onboarding brain dump — insufficient content", () => {
     );
   });
 
-  it("opens the typed composer from the recovery screen", async () => {
+  it("writes after the screen with Otto's question as the headline", async () => {
     finalizeReturns({ status: "failed", error_code: "no_usable_speech" });
 
     await recordAndSend();
-    await screen.findByText("We didn't catch enough of that.");
+    expect(await screen.findByText("No words came through")).toBeDefined();
+    expect(
+      screen.getByText(
+        "I couldn't hear any words. Check that your mic is on, then tell me,",
+      ),
+    ).toBeDefined();
 
-    await userEvent.click(screen.getByRole("button", { name: "Type instead" }));
+    await userEvent.click(screen.getByRole("button", { name: "Write" }));
 
     expect(
       await screen.findByPlaceholderText(
-        "What repeats every week? What would you hand off first?",
+        `Like: ${BRAIN_DUMP_PROMPT_SETS.Engineering.offYourPlateExample}`,
       ),
     ).toBeDefined();
+    expect(screen.getByRole("heading", { name: OFF_YOUR_PLATE })).toBeDefined();
+    expect(screen.getByText("A few sentences is plenty.")).toBeDefined();
+  });
+
+  it("keeps Otto's question in view while talking after the screen", async () => {
+    finalizeReturns({
+      status: "failed",
+      error_code: "insufficient_content",
+      transcript_preview: "Hello?",
+    });
+
+    await recordAndSend();
+    await screen.findByRole("heading", { name: OFF_YOUR_PLATE });
+    expect(screen.queryByTestId("otto-question-card")).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Talk" }));
+
+    const card = await screen.findByTestId("otto-question-card");
+    expect(within(card).getByText(OFF_YOUR_PLATE)).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "Send recording" }),
+    ).toBeDefined();
+  });
+
+  it("tabs through Back, Skip for now, Talk, Write and Continue without it", async () => {
+    finalizeReturns({
+      status: "failed",
+      error_code: "insufficient_content",
+      transcript_preview: "Hello?",
+    });
+
+    await recordAndSend();
+    await screen.findByRole("heading", { name: OFF_YOUR_PLATE });
+    (document.activeElement as HTMLElement | null)?.blur();
+
+    const order: string[] = [];
+    for (let i = 0; i < 5; i += 1) {
+      await userEvent.tab();
+      order.push(document.activeElement?.textContent?.trim() ?? "");
+    }
+
+    expect(order).toEqual([
+      "Back",
+      "Skip for now",
+      "Talk",
+      "Write",
+      "Continue without it",
+    ]);
+  });
+
+  it("sends what the screen shows and what the person does next", async () => {
+    vi.mocked(posthog.capture).mockClear();
+    finalizeReturns({
+      status: "failed",
+      error_code: "insufficient_content",
+      transcript_preview: "Hello?",
+    });
+
+    await recordAndSend();
+    await screen.findByRole("heading", { name: OFF_YOUR_PLATE });
+    await userEvent.click(screen.getByRole("button", { name: "Write" }));
+    await screen.findByText("A few sentences is plenty.");
+
+    expect(vi.mocked(posthog.capture)).toHaveBeenCalledWith(
+      "brain_dump_insufficient_shown",
+      {
+        mode: "voice",
+        error_code: "insufficient_content",
+        heard: true,
+        reply_kind: null,
+        prompt_set: "Engineering",
+      },
+    );
+    expect(vi.mocked(posthog.capture)).toHaveBeenCalledWith(
+      "brain_dump_typed_fallback",
+      {
+        reason: "chose_to_type",
+        prompt_set: "Engineering",
+        from: "insufficient",
+      },
+    );
   });
 });
 

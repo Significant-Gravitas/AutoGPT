@@ -11,20 +11,37 @@ import subprocess
 import sys
 import threading
 import types
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from functools import update_wrapper
 from multiprocessing.connection import Connection
+from operator import index
 from typing import Any
 
-from jinja2 import BaseLoader, Template
+from jinja2 import (
+    BaseLoader,
+    Environment,
+    Template,
+    pass_environment,
+    pass_eval_context,
+)
 from jinja2.exceptions import TemplateError
+from jinja2.filters import (
+    do_batch,
+    do_center,
+    do_indent,
+    do_wordwrap,
+    make_attrgetter,
+    sync_do_join,
+    sync_do_slice,
+)
+from jinja2.nodes import EvalContext
 from jinja2.sandbox import (
     SandboxedEnvironment,
     SandboxedEscapeFormatter,
     SandboxedFormatter,
 )
-from markupsafe import Markup
+from markupsafe import Markup, escape, soft_str
 
 if sys.platform != "win32":
     import resource
@@ -50,11 +67,11 @@ REMOVED_FILTERS = frozenset({"pprint", "tojson", "urlize", "xmlattr"})
 # width and a precision that are digits or "*", a length modifier and the
 # conversion type, e.g. "-12.4f" -> ("12", "4", "f"); "*d" -> ("*", "", "d")
 _PERCENT_CONVERSION = re.compile(r"[-+ #0]*(\*|\d*)(?:\.(\*|\d*))?[hlL]?([\s\S])")
-# The size fields of one str.format() spec, with any fill character, e.g.
-# "<12.4f" -> ("12", "4"). A type's own spec language (a datetime's "%Y")
-# doesn't match and isn't checked.
+# Match the size fields with any fill character and any single trailing type
+# character, e.g. "<12.4f" -> ("12", "4"). Custom specs such as a datetime's
+# "%Y-%m-%d" are interpreted by the value's own formatter.
 _FORMAT_SPEC_SIZES = re.compile(
-    r"^(?:[\s\S]?[<>=^])?[-+ ]?z?#?0?(\d*)[,_]?(?:\.(\d+))?[a-zA-Z%]?$"
+    r"^(?:[\s\S]?[<>=^])?[-+ ]?z?#?0?(\d*)[,_]?(?:\.(\d+))?[\s\S]?\Z"
 )
 
 
@@ -128,6 +145,143 @@ def _check_field_size(width: str | int | None, precision: str | int | None) -> N
         raise OverflowError(
             f"Format field too large (max {MAX_FORMAT_FIELD_SIZE} characters)"
         )
+
+
+def _check_repeat_size(size: int) -> None:
+    if size > MAX_SEQUENCE_REPEAT:
+        raise OverflowError(
+            f"Sequence repeat too large (max {MAX_SEQUENCE_REPEAT} items)"
+        )
+
+
+def _check_filter_growth(name: str, characters: int) -> None:
+    if characters > MAX_RENDER_OUTPUT:
+        raise OverflowError(
+            f"{name} insertion too large ({characters} characters, max {MAX_RENDER_OUTPUT})"
+        )
+
+
+def _checked_center(value: str, width: int = 80) -> str:
+    """Jinja do_center with a bounded field width."""
+    width = index(width)
+    _check_field_size(max(width, 0), None)
+    return do_center(value, width)
+
+
+def _checked_indent(
+    s: str, width: int | str = 4, first: bool = False, blank: bool = False
+) -> str:
+    """Jinja do_indent with bounded width and total indentation."""
+    width = width if isinstance(width, str) else index(width)
+    size = len(width) if isinstance(width, str) else max(width, 0)
+    _check_field_size(size, None)
+    if size * (len(s) + 1) > MAX_RENDER_OUTPUT:
+        # Jinja appends a newline before splitlines, including for a trailing CR.
+        lines = iter((s + "\n").splitlines())
+        next(lines)
+        padded = int(bool(first)) + sum(1 for line in lines if blank or line)
+        _check_filter_growth("indent", size * padded)
+    return do_indent(s, width, first, blank)
+
+
+def _checked_batch(
+    value: Iterable[Any], linecount: int, fill_with: Any = None
+) -> Iterator[list[Any]]:
+    """Jinja do_batch with bounded padding of the last row."""
+    for row in do_batch(value, linecount):
+        if fill_with is not None and len(row) < linecount:
+            _check_repeat_size(linecount)
+            row.extend([fill_with] * (linecount - len(row)))
+        yield row
+
+
+def _checked_slice(
+    value: Sequence[Any], slices: int, fill_with: Any = None
+) -> Iterator[list[Any]]:
+    """Jinja do_slice with a bounded slice count."""
+    if slices > MAX_SEQUENCE_REPEAT:
+        raise OverflowError(f"slice count too large (max {MAX_SEQUENCE_REPEAT})")
+    return sync_do_slice(value, slices, fill_with)
+
+
+@pass_environment
+def _checked_wordwrap(
+    environment: Environment,
+    s: str,
+    width: int = 79,
+    break_long_words: bool = True,
+    wrapstring: str | None = None,
+    break_on_hyphens: bool = True,
+) -> str:
+    """Jinja do_wordwrap with bounded wrap-string insertions."""
+    # Newlines only occur at wrap boundaries in do_wordwrap's result.
+    wrapped = do_wordwrap(
+        environment, s, width, break_long_words, "\n", break_on_hyphens
+    )
+    separator = environment.newline_sequence if wrapstring is None else wrapstring
+    if type(separator) is str and separator == "\n":
+        # Each newline contributes one separator character. Count them only
+        # when the whole string is large enough to exceed the budget.
+        if len(wrapped) > MAX_RENDER_OUTPUT:
+            _check_filter_growth("wordwrap", wrapped.count("\n"))
+        return wrapped
+    _check_filter_growth("wordwrap", len(separator) * wrapped.count("\n"))
+    return separator.join(wrapped.split("\n"))
+
+
+@pass_eval_context
+def _checked_join(
+    eval_ctx: EvalContext,
+    value: Iterable[Any],
+    d: str = "",
+    attribute: str | int | None = None,
+) -> str:
+    """Jinja do_join with bounded delimiter insertions."""
+    delimiter_width = len(soft_str(d))
+    if not delimiter_width:
+        return sync_do_join(eval_ctx, value, d, attribute)
+    if attribute is not None:
+        value = map(make_attrgetter(eval_ctx.environment, attribute), value)
+
+    def items() -> Iterator[Any]:
+        width = delimiter_width
+        # Jinja escapes a plain delimiter if any projected item is HTML-safe.
+        may_escape = eval_ctx.autoescape and not hasattr(d, "__html__")
+        for separators, item in enumerate(value):
+            if may_escape and hasattr(item, "__html__"):
+                width = len(escape(d))
+                may_escape = False
+            _check_filter_growth("join", width * separators)
+            yield item
+
+    return sync_do_join(eval_ctx, items(), d)
+
+
+@pass_eval_context
+def _checked_replace(
+    eval_ctx: EvalContext, s: str, old: str, new: str, count: int | None = None
+) -> str:
+    """Jinja do_replace with bounded replacement growth."""
+    if eval_ctx.autoescape:
+        if hasattr(old, "__html__") or (
+            hasattr(new, "__html__") and not hasattr(s, "__html__")
+        ):
+            s = escape(s)
+        else:
+            s = soft_str(s)
+        old, new = soft_str(old), soft_str(new)
+        if isinstance(s, Markup):
+            # Markup.replace searches for old literally and escapes new.
+            new = s.escape(new)
+    else:
+        s, old, new = str(s), str(old), str(new)
+    count = -1 if count is None else index(count)
+    growth = len(new) - len(old)
+    max_matches = len(s) + 1 if count < 0 else count
+    if growth > 0 and growth * max_matches > MAX_RENDER_OUTPUT:
+        matches = min(max_matches, str.count(s, old))
+        _check_filter_growth("replace", growth * matches)
+    return s.replace(old, new, count)
 
 
 class TextFormatter:
@@ -440,7 +594,16 @@ def _build_environment(autoescape: bool) -> "_RestrictedEnvironment":
     for name in REMOVED_FILTERS:
         env.filters.pop(name, None)
 
-    env.filters["format"] = format_filter_for_jinja2
+    env.filters.update(
+        format=format_filter_for_jinja2,
+        center=_checked_center,
+        indent=_checked_indent,
+        batch=_checked_batch,
+        slice=_checked_slice,
+        join=_checked_join,
+        replace=_checked_replace,
+        wordwrap=_checked_wordwrap,
+    )
     return env
 
 
@@ -523,6 +686,15 @@ class _RestrictedEnvironment(SandboxedEnvironment):
         *args,
         **kwargs,
     ):
+        if (
+            args
+            and isinstance(__obj, (types.MethodType, types.BuiltinMethodType))
+            and isinstance(__obj.__self__, (str, bytes, bytearray))
+            and __obj.__name__ in ("ljust", "rjust", "center", "zfill")
+        ):
+            width = index(args[0])
+            _check_field_size(max(width, 0), None)
+            args = (width, *args[1:])
         # Intercept pow() to cap the exponent
         if __obj is pow and len(args) >= 2:
             base, exp = args[0], args[1]
@@ -548,18 +720,10 @@ class _RestrictedEnvironment(SandboxedEnvironment):
                 raise OverflowError(
                     f"Base too large for exponentiation (max {MAX_EXPONENT})"
                 )
-        # Intercept sequence repetition via * (strings, lists, tuples)
         if operator == "*":
-            if isinstance(left, (str, list, tuple)) and isinstance(right, int):
-                if len(left) * right > MAX_SEQUENCE_REPEAT:
-                    raise OverflowError(
-                        f"Sequence repeat too large (max {MAX_SEQUENCE_REPEAT} items)"
-                    )
-            if isinstance(right, (str, list, tuple)) and isinstance(left, int):
-                if len(right) * left > MAX_SEQUENCE_REPEAT:
-                    raise OverflowError(
-                        f"Sequence repeat too large (max {MAX_SEQUENCE_REPEAT} items)"
-                    )
+            sequence, count = (right, left) if isinstance(left, int) else (left, right)
+            if isinstance(count, int) and isinstance(sequence, Sequence):
+                _check_repeat_size(len(sequence) * count)
         return super().call_binop(context, operator, left, right)
 
 
@@ -595,6 +759,7 @@ _CAMELCASE_EXCEPTIONS: dict[str, str] = {
     "Tik Tok": "TikTok",
     "All Quiet": "AllQuiet",
     "Any Search": "AnySearch",
+    "Hey Gen": "HeyGen",
 }
 
 _CAMELCASE_EXCEPTION_RE = re.compile(

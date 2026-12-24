@@ -4,7 +4,10 @@ Preview environments start from an empty database, so their store has nothing
 to browse. This puts a small marketplace there the way real listings arrive:
 each creator gets a profile and a saved workflow, submits it, and an admin
 approves it; then reviews land and the store's materialized views refresh.
-Skills go through the same submit-and-approve path.
+Skills go through the same submit-and-approve path. It also registers the
+Local PC companion's public OAuth app, owned by the seed's admin, so a computer
+can be linked to the preview (see
+:mod:`backend.api.features.local_executor.oauth_app`).
 
 Identities come from the content (uuid5), so every run addresses the same
 rows. A run creates what is missing, approves a submission an earlier run left
@@ -26,6 +29,9 @@ import prisma.enums
 import prisma.models
 from pydantic import BaseModel, ConfigDict
 
+from backend.api.features.local_executor.oauth_app import (
+    ensure_local_executor_oauth_app,
+)
 from backend.api.features.orgs.db import get_user_default_team
 from backend.blocks.io import (
     AgentLongTextInputBlock,
@@ -98,6 +104,8 @@ class SeedSummary(BaseModel):
     skills: dict[str, str] = {}
     # Reviews this run added; one that already exists is never rewritten.
     reviews: int = 0
+    # Per OAuth app the preview needs: "created" or "existing".
+    oauth_apps: dict[str, str] = {}
     failed: dict[str, str] = {}
 
 
@@ -123,6 +131,11 @@ def seed_graph_id(listing: SeedListing) -> str:
 
 def all_users() -> tuple[SeedUser, ...]:
     return (*CREATORS, *REVIEWERS, ADMIN)
+
+
+def creator_username(listing: SeedListing) -> str:
+    """The marketplace username a listing is published under."""
+    return next(user.username for user in CREATORS if user.key == listing.creator)
 
 
 def reviewer_keys(listing: SeedListing) -> list[str]:
@@ -163,6 +176,16 @@ async def seed_marketplace() -> SeedSummary:
     summary.users = len(users)
     admin_id = users[ADMIN.key].id
 
+    # A preview links a Local PC through the companion's public OAuth app,
+    # which the fixture lacks and the API can't register.
+    try:
+        summary.oauth_apps["local-executor"] = await ensure_local_executor_oauth_app(
+            admin_id
+        )
+    except Exception as e:
+        logger.exception("Could not register the Local PC companion's OAuth app")
+        summary.failed["oauth_app:local-executor"] = str(e)
+
     for listing in LISTINGS:
         try:
             outcome, live_version_id = await _ensure_listing(
@@ -182,7 +205,7 @@ async def seed_marketplace() -> SeedSummary:
     for skill in SKILLS:
         try:
             summary.skills[skill.slug] = await _ensure_skill(
-                skill, users[skill.creator].id, admin_id
+                skill, users[skill.creator], admin_id
             )
         except Exception as e:
             logger.exception(f"Could not seed skill '{skill.slug}'")
@@ -221,6 +244,8 @@ async def _ensure_user(user: SeedUser) -> _SeededUser:
                 "alertsEnabled": False,
                 "notifyOnStoreVerdict": False,
                 "maxEmailsPerDay": 0,
+                # Seeded, not signed up: never reported as a sign-up.
+                "signupReported": True,
             },
             "update": {},
         },
@@ -238,10 +263,9 @@ async def _ensure_user(user: SeedUser) -> _SeededUser:
                 links=list(user.links),
             ),
         )
-    # update_profile leaves a new profile's avatar NULL, but the Creator view's
-    # avatar_url is non-null, so one NULL fails the whole creators list. One
-    # write finishes the profile: a run that stopped before it finishes it next
-    # time, and a profile it already finished keeps any later edit.
+    # update_profile leaves a new profile's avatar NULL. One write finishes the
+    # profile: a run that stopped before it finishes it next time, and a
+    # profile it already finished keeps any later edit.
     await prisma.models.Profile.prisma().update_many(
         where={"userId": user_id, "avatarUrl": None},
         data={"avatarUrl": "", "isFeatured": user.featured},
@@ -506,6 +530,8 @@ async def _ensure_reviews(
         )
         await store_db.create_store_review(
             user_id=reviewer_id,
+            username=creator_username(listing),
+            agent_name=listing.slug,
             store_listing_version_id=review.store_listing_version_id,
             score=review.score,
             comments=review.comments,
@@ -529,13 +555,13 @@ def parse_seed_skill(skill: SeedSkill) -> ParsedSkill:
     return parsed
 
 
-async def _ensure_skill(skill: SeedSkill, owner_id: str, admin_id: str) -> str:
+async def _ensure_skill(skill: SeedSkill, owner: _SeededUser, admin_id: str) -> str:
     existing = await prisma.models.SkillListing.prisma().find_unique(
         where={"slug": skill.slug}, include={"Versions": True}
     )
     if existing is None:
         submission = await skill_submission_db.submit_skill_package(
-            owner_id,
+            owner.id,
             skill_model.SkillSubmissionRequest(
                 skill_name=skill.slug,
                 categories=list(skill.categories),
@@ -543,12 +569,13 @@ async def _ensure_skill(skill: SeedSkill, owner_id: str, admin_id: str) -> str:
             ),
             parse_seed_skill(skill),
             files=[],
+            organization_id=owner.org_id,
         )
         version_id, outcome = submission.skill_listing_version_id, "created"
     else:
         pending = _unreviewed_pending(existing.Versions or [])
         if (
-            existing.owningUserId != owner_id
+            existing.owningUserId != owner.id
             or existing.isDeleted
             or existing.hasApprovedVersion
             or pending is None

@@ -2,9 +2,8 @@
 
 Nothing outside the server can name an engine, so the decision is one
 chain: the SDK kill switch, then a Claude Code subscription, then the
-``COPILOT_SDK`` flag, then the config default. The tests import the real
-production helper from ``processor.py`` so that chain has meaningful
-coverage.
+config default. The tests import the real production helper from
+``processor.py`` so that chain has meaningful coverage.
 """
 
 import asyncio
@@ -14,8 +13,9 @@ import threading
 import time
 from collections.abc import Iterator
 from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
@@ -30,11 +30,13 @@ from backend.api.features.experts.models import (
 from backend.copilot import after_turn, budget_gate
 from backend.copilot.ai_spans import current_span_id
 from backend.copilot.background_task import BACKGROUND_TIMEOUT_MESSAGE
+from backend.copilot.constants import EMPTY_COMPLETION_NOTICE, STREAM_INCOMPLETE_MARKER
 from backend.copilot.engine import resolve_use_sdk
 from backend.copilot.executor.processor import (
     _CODEX_CREDENTIAL_ACQUIRE_TIMEOUT_SECONDS,
     CoPilotProcessor,
     _closing_at_model_output,
+    _guard_stream_with_live_access,
     _normalize_private_expert_session_tenancy,
     _wait_for_expert_setup,
     sync_fail_close_session,
@@ -55,7 +57,8 @@ from backend.copilot.llm_attribution import (
     is_turn_impersonated,
     turn_trace_id,
 )
-from backend.copilot.model import ChatSession
+from backend.copilot.model import ChatDeletedError, ChatMessage, ChatSession
+from backend.copilot.prompting import VOICE_TURN_PREFIX
 from backend.copilot.rate_limit import (
     SubscriptionTier,
     UserPaywalledError,
@@ -63,16 +66,21 @@ from backend.copilot.rate_limit import (
 )
 from backend.copilot.response_model import (
     StreamError,
+    StreamReasoningDelta,
     StreamStatus,
     StreamTextDelta,
     StreamToolInputAvailable,
+    StreamToolInputStart,
 )
+from backend.copilot.service import format_user_context_prefix
 from backend.copilot.tree import TurnEnvelope
 from backend.copilot.trial_cost_context import get_trial_cost_context
 from backend.copilot.trial_reads import SharedTrialReads, trial_reads_shared
 from backend.copilot.turn_pause import TurnPause
 from backend.copilot.turn_tracing import TurnTrace
 from backend.copilot.usage_activation import get_ready_usage_state
+from backend.data import db_accessors, tenancy
+from backend.data.acting_for import ACTING_FOR_HEADER, ActingFor, acting_for_headers
 from backend.data.model import OAuth2Credentials
 from backend.data.pro_activation import UsageActivationState
 from backend.integrations.codex.transport import (
@@ -101,6 +109,18 @@ def no_trial_attribution(mocker):
 
 
 @pytest.fixture(autouse=True)
+def live_workspace_access(mocker):
+    """Every turn starts after a check of its user's access to its session's
+    workspace and streams under checks of it, both through ``credit_db``. Both
+    are granted here, so a test of something else never reaches the
+    DatabaseManager these tests don't run; the access tests patch their own."""
+    mocker.patch(
+        "backend.copilot.executor.processor.credit_db",
+        return_value=_make_credit_store(),
+    )
+
+
+@pytest.fixture(autouse=True)
 def allowance_admits_every_turn(mocker):
     """The pickup budget gate has its own tests (processor_budget_gate_test)."""
     mocker.patch(
@@ -116,106 +136,48 @@ def allowance_admits_every_turn(mocker):
 class TestResolveUseSdk:
     """Which engine runs a turn — entirely the server's call."""
 
-    @pytest.mark.asyncio
-    async def test_subscription_override_routes_to_sdk(self):
-        with patch(
-            "backend.copilot.engine.is_feature_enabled",
-            new=AsyncMock(return_value=False),
-        ):
-            assert (
-                await resolve_use_sdk(
-                    "user-1",
-                    use_claude_code_subscription=True,
-                    config_default=False,
-                )
-                is True
+    def test_subscription_override_routes_to_sdk(self):
+        assert (
+            resolve_use_sdk(
+                use_claude_code_subscription=True,
+                config_default=False,
             )
+            is True
+        )
 
-    @pytest.mark.asyncio
-    async def test_feature_flag_routes_to_sdk(self):
-        with patch(
-            "backend.copilot.engine.is_feature_enabled",
-            new=AsyncMock(return_value=True),
-        ):
-            assert (
-                await resolve_use_sdk(
-                    "user-1",
-                    use_claude_code_subscription=False,
-                    config_default=False,
-                )
-                is True
+    def test_config_default_routes_to_sdk(self):
+        assert (
+            resolve_use_sdk(
+                use_claude_code_subscription=False,
+                config_default=True,
             )
+            is True
+        )
 
-    @pytest.mark.asyncio
-    async def test_config_default_is_the_flag_fallback(self):
-        captured: dict[str, object] = {}
-
-        async def _flag(_flag_name, _user, default=False):
-            captured["default"] = default
-            return default
-
-        with patch("backend.copilot.engine.is_feature_enabled", new=_flag):
-            assert (
-                await resolve_use_sdk(
-                    "user-1",
-                    use_claude_code_subscription=False,
-                    config_default=True,
-                )
-                is True
+    def test_everything_disabled_routes_to_baseline(self):
+        assert (
+            resolve_use_sdk(
+                use_claude_code_subscription=False,
+                config_default=False,
             )
-        assert captured["default"] is True
+            is False
+        )
 
-    @pytest.mark.asyncio
-    async def test_everything_disabled_routes_to_baseline(self):
-        with patch(
-            "backend.copilot.engine.is_feature_enabled",
-            new=AsyncMock(return_value=False),
-        ):
-            assert (
-                await resolve_use_sdk(
-                    "user-1",
-                    use_claude_code_subscription=False,
-                    config_default=False,
-                )
-                is False
-            )
-
-    @pytest.mark.asyncio
-    async def test_thinking_unavailable_forces_baseline(self):
-        """The kill switch wins over subscription and flag alike.
+    def test_thinking_unavailable_forces_baseline(self):
+        """The kill switch wins over subscription and config alike.
 
         Set where the SDK transport simply cannot run — today
         ``CHAT_USE_LOCAL=true``, since Ollama does not speak Anthropic's
         wire protocol.
         """
-        with patch(
-            "backend.copilot.engine.is_feature_enabled",
-            new=AsyncMock(return_value=True),
-        ):
-            assert (
-                await resolve_use_sdk(
-                    "user-1",
-                    use_claude_code_subscription=True,
-                    config_default=True,
-                    thinking_available=False,
-                )
-                is False
+        assert (
+            resolve_use_sdk(
+                use_claude_code_subscription=True,
+                config_default=True,
+                thinking_available=False,
             )
-
-    @pytest.mark.asyncio
-    async def test_anonymous_user_is_routable(self):
-        with patch(
-            "backend.copilot.engine.is_feature_enabled",
-            new=AsyncMock(return_value=False),
-        ):
-            assert (
-                await resolve_use_sdk(
-                    None,
-                    use_claude_code_subscription=False,
-                    config_default=False,
-                )
-                is False
-            )
+            is False
+        )
 
 
 class _TrackedStream:
@@ -298,6 +260,12 @@ def _make_log() -> CoPilotLogMetadata:
     return CoPilotLogMetadata(logger=logging.getLogger("test-copilot"))
 
 
+def _make_credit_store() -> MagicMock:
+    store = MagicMock()
+    store.has_live_resource_access = AsyncMock(return_value=True)
+    return store
+
+
 class TestExecuteAsyncScheduledTurnContext:
     """The executor hands a scheduled turn's ``unattended`` flag and
     credential pins to the tools through per-turn contextvars (SECRT-2804).
@@ -373,6 +341,54 @@ class TestExecuteAsyncScheduledTurnContext:
             "span_id": "turn-1",
             "turn_id": "turn-1",
         }
+
+    @pytest.mark.asyncio
+    async def test_a_turn_whose_user_has_lost_access_never_starts(self, mocker) -> None:
+        """Checked before the turn starts: without its user's access to the
+        session's workspace, no model is asked, and the turn ends with an
+        error the client is sent as its last event. Its writes are checked
+        again as each is made."""
+        store = _make_credit_store()
+        store.has_live_resource_access = AsyncMock(return_value=False)
+        mocker.patch("backend.copilot.executor.processor.credit_db", return_value=store)
+        stream = MagicMock()
+        completed = AsyncMock()
+
+        with (
+            patch(
+                "backend.copilot.executor.processor.ChatConfig",
+                return_value=MagicMock(test_mode=True),
+            ),
+            patch(
+                "backend.copilot.executor.processor.stream_chat_completion_dummy",
+                side_effect=stream,
+            ),
+            patch(
+                "backend.copilot.executor.processor.stream_registry.mark_session_completed",
+                new=completed,
+            ),
+            patch(
+                "backend.copilot.model.get_chat_session",
+                new=AsyncMock(return_value=ChatSession.new("user-1", dry_run=False)),
+            ),
+            pytest.raises(RuntimeError, match="workspace_access_revoked"),
+        ):
+            await asyncio.create_task(
+                CoPilotProcessor()._execute_async(
+                    _make_entry(), threading.Event(), MagicMock(), _make_log()
+                )
+            )
+
+        store.has_live_resource_access.assert_awaited_once_with(
+            "user-1", None, None, "execute"
+        )
+        stream.assert_not_called()
+        ended = completed.await_args
+        assert ended is not None
+        assert {
+            "error": ended.kwargs["error_message"],
+            "published": not ended.kwargs["skip_error_publish"],
+        } == {"error": "workspace_access_revoked", "published": True}
 
     @pytest.mark.asyncio
     async def test_a_typed_turn_is_watched_and_has_no_pins(self) -> None:
@@ -550,7 +566,7 @@ async def test_a_turn_held_for_a_hires_setup_is_charged_to_the_plan_after_it() -
     )
     expert_store.expert_setup_status = AsyncMock(side_effect=setup_status)
 
-    async def allowance_gate(user_id: str) -> None:
+    async def allowance_gate(user_id: str, _org_id: str | None) -> None:
         await get_ready_usage_state(user_id)
 
     charged_to: list[str | None] = []
@@ -560,6 +576,10 @@ async def test_a_turn_held_for_a_hires_setup_is_charged_to_the_plan_after_it() -
         charged_to.append(context.trial_id if context else "nothing")
         yield StreamTextDelta(id="text-1", delta="Hi")
 
+    # The expert's turn was queued in its private workspace.
+    entry = _make_entry().model_copy(
+        update={"organization_id": "personal-org", "team_id": "personal-team"}
+    )
     with (
         patch(
             "backend.copilot.executor.processor.ChatConfig",
@@ -606,7 +626,7 @@ async def test_a_turn_held_for_a_hires_setup_is_charged_to_the_plan_after_it() -
     ):
         await asyncio.create_task(
             CoPilotProcessor()._execute_async(
-                _make_entry(), threading.Event(), MagicMock(), _make_log()
+                entry, threading.Event(), MagicMock(), _make_log()
             )
         )
 
@@ -640,6 +660,18 @@ class TestExecuteAsyncAclose:
     when the loop exits naturally and when ``cancel`` is set mid-stream —
     otherwise ``stream_chat_completion_sdk`` stays suspended and keeps
     holding the per-session Redis lock until GC."""
+
+    @pytest.fixture
+    def turn_clock(self, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+        now = SimpleNamespace(monotonic=100.0, wall=1000.0)
+        monkeypatch.setattr(
+            "backend.copilot.turn_tracing.time",
+            SimpleNamespace(
+                monotonic=lambda: now.monotonic,
+                time=lambda: now.wall,
+            ),
+        )
+        return now
 
     def _patches(self, published_stream: _TrackedStream):
         """Shared mock context: patches every dependency ``_execute_async``
@@ -731,13 +763,13 @@ class TestExecuteAsyncAclose:
 
     @pytest.mark.asyncio
     async def test_a_turn_is_one_transaction_in_the_dispatchers_trace(
-        self, sentry_transactions
+        self, sentry_transactions, turn_clock
     ) -> None:
         trace_id, parent_span_id = "a" * 32, "b" * 16
         entry = _make_entry().model_copy(
             update={
                 "trace_headers": {"sentry-trace": f"{trace_id}-{parent_span_id}-1"},
-                "enqueued_at": time.time() - 2,
+                "enqueued_at": turn_clock.wall - 2,
             }
         )
         published = _TrackedStream(
@@ -765,17 +797,289 @@ class TestExecuteAsyncAclose:
             "copilot.llm_auth_provider": "platform",
             "copilot.model_tier": "default",
             "copilot.turn.origin": "chat",
+            "copilot.turn.first": "true",
+            "copilot.expert": "false",
             "copilot.engine": "dummy",
             "copilot.turn.outcome": "completed",
+            "copilot.turn.shape": "text_first",
         }
         data = trace["data"]
         assert data["copilot.session_id"] == "sess-1"
         assert data["copilot.turn_id"] == "turn-1"
-        assert data["copilot.turn.queue_wait_ms"] >= 2000
+        assert data["copilot.turn.queue_wait_ms"] == 2000
         assert 0 <= data["copilot.turn.setup_ms"] <= data["copilot.turn.ttft_ms"]
-        assert data["copilot.turn.ttft_ms"] <= data["copilot.turn.duration_ms"]
+        assert data["copilot.turn.ttft_ms"] <= data["copilot.turn.first_text_ms"]
+        assert data["copilot.turn.first_text_ms"] <= data["copilot.turn.duration_ms"]
         assert data["copilot.turn.chunk_count"] == 3
         assert data["copilot.turn.tool_call_count"] == 1
+
+    @pytest.mark.asyncio
+    async def test_a_turn_times_its_first_token_and_text_from_the_request(
+        self, sentry_transactions, turn_clock
+    ) -> None:
+        class TimedStream(_TrackedStream):
+            async def __anext__(self):
+                event = await super().__anext__()
+                elapsed = 0.5 if isinstance(event, StreamReasoningDelta) else 4.5
+                turn_clock.monotonic += elapsed
+                turn_clock.wall += elapsed
+                return event
+
+        entry = _make_entry().model_copy(
+            update={"request_arrival_at": turn_clock.wall - 3}
+        )
+        published = TimedStream(
+            events=[
+                StreamReasoningDelta(id="r", delta="thinking"),
+                StreamTextDelta(id="t", delta="hi"),
+            ]
+        )
+
+        patches = self._patches(published)
+        with patches[0], patches[1], patches[2], patches[3], patches[4]:
+            await CoPilotProcessor()._execute_async(
+                entry, threading.Event(), MagicMock(), _make_log()
+            )
+
+        [turn] = sentry_transactions
+        data = turn["contexts"]["trace"]["data"]
+        assert turn["tags"]["copilot.turn.waited"] == "false"
+        assert data["copilot.turn.ttft_ms"] == 500
+        assert data["copilot.turn.first_text_ms"] == 5000
+        assert data["copilot.turn.request_to_ttft_ms"] == 3500
+        assert data["copilot.turn.request_to_first_text_ms"] == 8000
+
+    @pytest.mark.asyncio
+    async def test_a_turn_that_waited_for_its_start_is_not_timed_from_the_request(
+        self, sentry_transactions, turn_clock
+    ) -> None:
+        """Queued behind another turn, held at a limit or redelivered: the
+        request is hours old, and timing from it would count the wait."""
+        entry = _make_entry().model_copy(
+            update={"request_arrival_at": turn_clock.wall - 2 * 3600}
+        )
+        published = _TrackedStream(events=[StreamTextDelta(id="t", delta="hi")])
+
+        patches = self._patches(published)
+        with patches[0], patches[1], patches[2], patches[3], patches[4]:
+            await CoPilotProcessor()._execute_async(
+                entry, threading.Event(), MagicMock(), _make_log()
+            )
+
+        [turn] = sentry_transactions
+        data = turn["contexts"]["trace"]["data"]
+        assert turn["tags"]["copilot.turn.waited"] == "true"
+        assert "copilot.turn.first_text_ms" in data
+        assert "copilot.turn.request_to_ttft_ms" not in data
+        assert "copilot.turn.request_to_first_text_ms" not in data
+
+    @pytest.mark.asyncio
+    async def test_a_turn_dispatched_without_a_request_has_no_request_timings(
+        self, sentry_transactions
+    ) -> None:
+        published = _TrackedStream(events=[StreamTextDelta(id="t", delta="hi")])
+
+        patches = self._patches(published)
+        with patches[0], patches[1], patches[2], patches[3], patches[4]:
+            await CoPilotProcessor()._execute_async(
+                _make_entry(), threading.Event(), MagicMock(), _make_log()
+            )
+
+        [turn] = sentry_transactions
+        data = turn["contexts"]["trace"]["data"]
+        assert "copilot.turn.first_text_ms" in data
+        assert "copilot.turn.waited" not in turn["tags"]
+        assert "copilot.turn.request_to_ttft_ms" not in data
+        assert "copilot.turn.request_to_first_text_ms" not in data
+
+    @pytest.mark.parametrize(
+        "events, shape, answered",
+        [
+            (
+                [
+                    StreamToolInputStart(toolCallId="c", toolName="run_block"),
+                    StreamToolInputAvailable(toolCallId="c", toolName="run_block"),
+                    StreamTextDelta(id="t", delta="done"),
+                ],
+                "tool_first",
+                True,
+            ),
+            (
+                [
+                    StreamReasoningDelta(id="r", delta="thinking"),
+                    StreamToolInputStart(toolCallId="c", toolName="run_block"),
+                ],
+                "tool_first",
+                False,
+            ),
+            # Whitespace on its own shows nothing: the tool call came first,
+            # and the answer starts with the text after it.
+            (
+                [
+                    StreamTextDelta(id="t", delta="\n\n"),
+                    StreamToolInputStart(toolCallId="c", toolName="run_block"),
+                    StreamToolInputAvailable(toolCallId="c", toolName="run_block"),
+                    StreamTextDelta(id="t", delta="done"),
+                ],
+                "tool_first",
+                True,
+            ),
+            ([StreamTextDelta(id="t", delta=" \n")], "none", False),
+            ([StreamReasoningDelta(id="r", delta="thinking")], "none", False),
+            ([StreamStatus(message="Thinking…")], "none", False),
+            # A turn that ends without an answer streams a notice in its place.
+            (
+                [
+                    StreamReasoningDelta(id="r", delta="thinking"),
+                    StreamTextDelta(id="n", delta=EMPTY_COMPLETION_NOTICE),
+                ],
+                "none",
+                False,
+            ),
+            ([StreamTextDelta(id="n", delta=STREAM_INCOMPLETE_MARKER)], "none", False),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_a_turn_is_shaped_by_whether_text_or_a_tool_came_first(
+        self, sentry_transactions, turn_clock, events, shape, answered
+    ) -> None:
+        entry = _make_entry().model_copy(update={"request_arrival_at": turn_clock.wall})
+
+        patches = self._patches(_TrackedStream(events=events))
+        with patches[0], patches[1], patches[2], patches[3], patches[4]:
+            await CoPilotProcessor()._execute_async(
+                entry, threading.Event(), MagicMock(), _make_log()
+            )
+
+        [turn] = sentry_transactions
+        data = turn["contexts"]["trace"]["data"]
+        assert turn["tags"]["copilot.turn.shape"] == shape
+        assert ("copilot.turn.first_text_ms" in data) is answered
+        assert ("copilot.turn.request_to_first_text_ms" in data) is answered
+
+    @pytest.mark.parametrize(
+        "history, message, is_user_message, first",
+        [
+            # A follow-up the chat route saved before dispatching it.
+            (
+                [("user", "hi"), ("assistant", "hello"), ("user", "next")],
+                "next",
+                True,
+                "false",
+            ),
+            # The chat's first message, saved by the chat route.
+            ([("user", "hi")], "hi", True, "true"),
+            # An expert's greeting before the chat's first user message.
+            ([("assistant", "Welcome!"), ("user", "hi")], "hi", True, "true"),
+            # A sub-session's first turn: nothing saved yet, the engine saves
+            # the message when the turn starts.
+            ([], "do this", True, "true"),
+            # A sub-session's follow-up, dispatched without saving its message.
+            ([("user", "hi"), ("assistant", "hello")], "do this", True, "false"),
+            # Files sent with no text: an empty message, which nothing saves.
+            ([], "", True, "true"),
+            ([("user", "hi"), ("assistant", "hello")], "", True, "false"),
+            # A first turn redelivered after it saved a tool call: the engine
+            # saves its message again and resumes the chat.
+            ([("user", "brief me"), ("assistant", "done")], "brief me", True, "false"),
+            # A redelivered turn whose message the engine saved with its
+            # server tags stripped: the same message, not a second one.
+            (
+                [("user", "do this")],
+                "<user_context>x</user_context>do this",
+                True,
+                "true",
+            ),
+            # A voice chat's first message: the route saves and dispatches it
+            # behind the voice instructions, which the turn's copy drops.
+            (
+                [("user", VOICE_TURN_PREFIX + "hi")],
+                VOICE_TURN_PREFIX + "hi",
+                True,
+                "true",
+            ),
+            (
+                [
+                    ("user", VOICE_TURN_PREFIX + "hi"),
+                    ("assistant", "hello"),
+                    ("user", VOICE_TURN_PREFIX + "next"),
+                ],
+                VOICE_TURN_PREFIX + "next",
+                True,
+                "false",
+            ),
+            # A first turn redelivered after the engine saved its message
+            # behind the user's context block, before anything answered it.
+            ([("user", format_user_context_prefix("ctx") + "hi")], "hi", True, "true"),
+            # The same, for a message that starts with a blank line: stripping
+            # the block also takes the whitespace after it.
+            (
+                [("user", format_user_context_prefix("ctx") + "\n  hi")],
+                "\n  hi",
+                True,
+                "true",
+            ),
+            # Scheduled follow-ups the scheduler stores as the model's, like a
+            # recurring routine sending its prompt into its chat again.
+            ([("user", "brief me"), ("assistant", "done")], "brief me", False, "false"),
+            ([("user", "hi"), ("assistant", "hello")], "do this", False, "false"),
+            # Keep going on a chat's first turn.
+            ([("user", "hi"), ("assistant", "partly")], "continue", False, "false"),
+            # A scheduled turn into a chat nobody has written to yet.
+            ([], "do this", False, "true"),
+            # A kickoff the platform posts as the chat's first message.
+            ([("assistant", "kickoff")], "", False, "true"),
+        ],
+    )
+    @pytest.mark.parametrize("expert_id", [None, "expert-1"])
+    @pytest.mark.asyncio
+    async def test_a_turn_is_tagged_with_the_kind_of_chat_it_is_in(
+        self, sentry_transactions, history, message, is_user_message, first, expert_id
+    ) -> None:
+        session = ChatSession.new(
+            "user-1",
+            dry_run=False,
+            organization_id="personal-org",
+            team_id="personal-team",
+            expert_id=expert_id,
+        )
+        session.session_id = "sess-1"
+        session.messages = [
+            ChatMessage(role=role, content=content) for role, content in history
+        ]
+        entry = _make_entry().model_copy(
+            update={
+                "message": message,
+                "is_user_message": is_user_message,
+                "organization_id": "personal-org",
+                "team_id": "personal-team",
+            }
+        )
+        expert_store = MagicMock()
+        expert_store.check_private_expert = AsyncMock(
+            return_value=_checked_expert("personal-org", "personal-team")
+        )
+        expert_store.expert_setup_status = AsyncMock(return_value="ready")
+
+        patches = self._patches(_TrackedStream(events=[]))
+        with (
+            patches[0],
+            patches[1],
+            patches[2],
+            patches[3],
+            patch(
+                "backend.copilot.model.get_chat_session",
+                new=AsyncMock(return_value=session),
+            ),
+            _expert_reads(expert_store),
+        ):
+            await CoPilotProcessor()._execute_async(
+                entry, threading.Event(), MagicMock(), _make_log()
+            )
+
+        [turn] = sentry_transactions
+        assert turn["tags"]["copilot.turn.first"] == first
+        assert turn["tags"]["copilot.expert"] == ("true" if expert_id else "false")
 
     @pytest.mark.asyncio
     async def test_a_turn_that_streams_an_error_is_failed(
@@ -843,10 +1147,11 @@ class TestExecuteAsyncAclose:
             return value
 
         upsert = AsyncMock(side_effect=persist)
+        credit_store = _make_credit_store()
         entry = _make_entry().model_copy(
             update={
-                "organization_id": "forged-org",
-                "team_id": "forged-team",
+                "organization_id": "current-personal-org",
+                "team_id": "current-personal-team",
             }
         )
         with (
@@ -863,6 +1168,10 @@ class TestExecuteAsyncAclose:
                 return_value=published,
             ),
             patch(
+                "backend.copilot.executor.processor.stream_registry.publish_chunk",
+                new=AsyncMock(),
+            ),
+            patch(
                 "backend.copilot.executor.processor.stream_registry.mark_session_completed",
                 new=AsyncMock(),
             ),
@@ -872,6 +1181,10 @@ class TestExecuteAsyncAclose:
             ) as get_session_mock,
             _expert_reads(expert_store),
             patch("backend.copilot.model.upsert_chat_session", new=upsert),
+            patch(
+                "backend.copilot.executor.processor.credit_db",
+                return_value=credit_store,
+            ),
         ):
             await CoPilotProcessor()._execute_async(
                 entry,
@@ -880,7 +1193,7 @@ class TestExecuteAsyncAclose:
                 _make_log(),
             )
 
-        get_session_mock.assert_awaited_once_with("sess-1", "user-1")
+        get_session_mock.assert_awaited_once_with("sess-1", "user-1", participants=True)
         expert_store.check_private_expert.assert_awaited_once_with("user-1", "expert-1")
         upsert.assert_awaited_once_with(session, persist_tenancy=True)
         assert lifecycle == ["persist", "stream"]
@@ -891,6 +1204,180 @@ class TestExecuteAsyncAclose:
         assert session.credentials == {}
         assert stream_fn.call_args.kwargs["organization_id"] == "current-personal-org"
         assert stream_fn.call_args.kwargs["team_id"] == "current-personal-team"
+
+
+@pytest.mark.asyncio
+async def test_guarded_driver_stream_stops_before_advancing_once_access_goes(
+    monkeypatch, mocker
+) -> None:
+    """A turn holds no locks while it waits on the model and its tools; its
+    access is checked once a second instead. Once a check finds it gone, the
+    stream stops without asking the provider for another event."""
+    live = True
+    checks = 0
+    provider_advanced_after_first_yield = False
+    provider_closed = False
+
+    async def has_access(*_args):
+        nonlocal checks
+        checks += 1
+        return live
+
+    scope_db = MagicMock(has_live_resource_access=AsyncMock(side_effect=has_access))
+    mocker.patch("backend.copilot.executor.processor.credit_db", return_value=scope_db)
+    monkeypatch.setattr(db_accessors.LiveResourceAccessGuard, "check_interval", 0.01)
+
+    async def provider_stream():
+        nonlocal provider_advanced_after_first_yield, provider_closed
+        try:
+            yield MagicMock()
+            provider_advanced_after_first_yield = True
+            yield MagicMock()
+        finally:
+            provider_closed = True
+
+    guarded = _guard_stream_with_live_access(
+        provider_stream(),
+        "user-1",
+        "org-1",
+        "team-1",
+    )
+
+    await anext(guarded)
+    live = False
+    checked_before = checks
+    for _ in range(500):
+        if checks > checked_before:
+            break
+        await asyncio.sleep(0.01)
+    with pytest.raises(
+        db_accessors.LiveResourceAccessRevoked, match="workspace_access_revoked"
+    ):
+        await anext(guarded)
+
+    assert checks > checked_before
+    assert provider_advanced_after_first_yield is False
+    assert provider_closed is True
+
+
+@pytest.mark.asyncio
+async def test_guarded_driver_stream_never_asks_the_provider_once_access_is_gone(
+    mocker,
+) -> None:
+    """A turn whose user may no longer run things in its workspace stops
+    before its first event: the provider is never asked for one."""
+    provider_started = False
+    scope_db = MagicMock(has_live_resource_access=AsyncMock(return_value=False))
+    mocker.patch("backend.copilot.executor.processor.credit_db", return_value=scope_db)
+
+    async def provider_stream():
+        nonlocal provider_started
+        provider_started = True
+        yield MagicMock()
+
+    guarded = _guard_stream_with_live_access(
+        provider_stream(),
+        "user-1",
+        "org-1",
+        "team-1",
+    )
+
+    with pytest.raises(
+        db_accessors.LiveResourceAccessRevoked, match="workspace_access_revoked"
+    ):
+        await anext(guarded)
+
+    assert provider_started is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("organization_id", "team_id"),
+    [(None, None), ("org-1", None), ("org-1", "team-1")],
+)
+async def test_guarded_driver_stream_does_not_leak_callers_live_scopes_into_provider_tasks(
+    mocker,
+    organization_id: str | None,
+    team_id: str | None,
+) -> None:
+    """The provider runs without the scopes its caller holds, so a barrier it
+    enters takes its own locks rather than reusing ones from outside the turn,
+    and what it sets in its own context lasts from one event to the next."""
+    scope_db = MagicMock(has_live_resource_access=AsyncMock(return_value=True))
+    mocker.patch("backend.copilot.executor.processor.credit_db", return_value=scope_db)
+    inherited_contexts = []
+    provider_state = ContextVar("provider_state", default="unset")
+    observed_provider_state = []
+
+    async def provider_stream():
+        inherited_contexts.append(tenancy._active_live_scopes.get())
+        observed_provider_state.append(provider_state.get())
+        provider_state.set("preserved")
+        yield MagicMock()
+        inherited_contexts.append(tenancy._active_live_scopes.get())
+        observed_provider_state.append(provider_state.get())
+        yield MagicMock()
+
+    token = tenancy._active_live_scopes.set(
+        MappingProxyType({("caller", "org", "team"): tenancy._HeldRead(None)})
+    )
+    try:
+        guarded = _guard_stream_with_live_access(
+            provider_stream(),
+            "user-1",
+            organization_id,
+            team_id,
+        )
+        await anext(guarded)
+        await anext(guarded)
+        await guarded.aclose()
+    finally:
+        tenancy._active_live_scopes.reset(token)
+
+    assert inherited_contexts == [{}, {}]
+    assert observed_provider_state == ["unset", "preserved"]
+
+
+@pytest.mark.asyncio
+async def test_the_stream_acts_for_its_user_in_its_steps_and_its_clean_up(
+    mocker,
+) -> None:
+    """Each write the turn makes is checked in the call that makes it: the
+    provider's steps run acting for the user in the session's scope, and so
+    does its clean-up when the stream is closed early, which saves what it
+    has. The caller's own context keeps no scope."""
+    scope_db = MagicMock(has_live_resource_access=AsyncMock(return_value=True))
+    mocker.patch("backend.copilot.executor.processor.credit_db", return_value=scope_db)
+    seen: list[tuple[str, dict[str, str]]] = []
+
+    async def provider_stream():
+        try:
+            seen.append(("step", acting_for_headers()))
+            yield MagicMock()
+            seen.append(("step", acting_for_headers()))
+            yield MagicMock()
+        finally:
+            seen.append(("clean-up", acting_for_headers()))
+
+    guarded = _guard_stream_with_live_access(
+        provider_stream(), "user-1", "org-1", "team-1"
+    )
+    await anext(guarded)
+    await anext(guarded)
+    await guarded.aclose()
+
+    scope = {
+        ACTING_FOR_HEADER: ActingFor(
+            user_id="user-1",
+            organization_id="org-1",
+            team_id="team-1",
+            access="execute",
+        ).model_dump_json()
+    }
+    assert (seen, acting_for_headers()) == (
+        [("step", scope), ("step", scope), ("clean-up", scope)],
+        {},
+    )
 
 
 @pytest.mark.asyncio
@@ -912,7 +1399,9 @@ async def test_failed_expert_rehome_reloads_db_before_retrying_engine() -> None:
     lifecycle: list[str] = []
     save_attempts = 0
 
-    async def get_session(_session_id: str, _user_id: str | None = None):
+    async def get_session(
+        _session_id: str, _user_id: str | None = None, *, participants: bool = False
+    ):
         source = "cache" if state["cache"] is not None else "db"
         reads.append(source)
         loaded = state[source]
@@ -955,6 +1444,7 @@ async def test_failed_expert_rehome_reloads_db_before_retrying_engine() -> None:
     expert_store.expert_setup_status = AsyncMock(return_value="ready")
     session_db = MagicMock()
     session_db.get_next_sequence = AsyncMock(return_value=1)
+    credit_store = _make_credit_store()
     session_db.get_chat_session_metadata = AsyncMock(return_value=None)
     published = _TrackedStream(events=[])
 
@@ -972,6 +1462,10 @@ async def test_failed_expert_rehome_reloads_db_before_retrying_engine() -> None:
             return_value=published,
         ),
         patch(
+            "backend.copilot.executor.processor.stream_registry.publish_chunk",
+            new=AsyncMock(),
+        ),
+        patch(
             "backend.copilot.executor.processor.stream_registry.mark_session_completed",
             new=AsyncMock(),
         ),
@@ -986,10 +1480,22 @@ async def test_failed_expert_rehome_reloads_db_before_retrying_engine() -> None:
             "backend.copilot.model.invalidate_session_cache",
             new=invalidate_cache,
         ),
+        patch(
+            "backend.copilot.executor.processor.credit_db",
+            return_value=credit_store,
+        ),
     ):
         with pytest.raises(DatabaseError, match="Failed to persist chat session"):
             await CoPilotProcessor()._execute_async(
-                _make_entry(), threading.Event(), MagicMock(), _make_log()
+                _make_entry().model_copy(
+                    update={
+                        "organization_id": "current-personal-org",
+                        "team_id": "current-personal-team",
+                    }
+                ),
+                threading.Event(),
+                MagicMock(),
+                _make_log(),
             )
 
         stream_fn.assert_not_called()
@@ -997,7 +1503,15 @@ async def test_failed_expert_rehome_reloads_db_before_retrying_engine() -> None:
         assert lifecycle == ["evict"]
 
         await CoPilotProcessor()._execute_async(
-            _make_entry(), threading.Event(), MagicMock(), _make_log()
+            _make_entry().model_copy(
+                update={
+                    "organization_id": "current-personal-org",
+                    "team_id": "current-personal-team",
+                }
+            ),
+            threading.Event(),
+            MagicMock(),
+            _make_log(),
         )
 
     assert reads == ["cache", "db"]
@@ -1009,6 +1523,26 @@ async def test_failed_expert_rehome_reloads_db_before_retrying_engine() -> None:
     assert persisted.organization_id == "current-personal-org"
     assert persisted.team_id == "current-personal-team"
     assert persisted.credentials == {}
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_chats_turn_ends_where_its_scope_would_change() -> None:
+    """The live access check after it asks about the workspace, not the chat."""
+    session = ChatSession.new(
+        "user-1", dry_run=False, organization_id="old-org", expert_id="expert-1"
+    )
+    expert_store = MagicMock()
+    expert_store.check_private_expert = AsyncMock(
+        return_value=_checked_expert("personal-org", "personal-team")
+    )
+    upsert = AsyncMock(side_effect=ChatDeletedError(session.session_id))
+
+    with (
+        _expert_reads(expert_store),
+        patch("backend.copilot.model.upsert_chat_session", new=upsert),
+        pytest.raises(RuntimeError, match="copilot_session_not_found"),
+    ):
+        await _normalize_private_expert_session_tenancy(session)
 
 
 @pytest.mark.asyncio
@@ -1085,9 +1619,10 @@ async def test_autopilot_session_skips_expert_tenancy_normalization() -> None:
     expert_store.check_private_expert = AsyncMock()
     expert_store.expert_setup_status = AsyncMock()
     upsert = AsyncMock()
+    credit_store = _make_credit_store()
     stream_fn = MagicMock(return_value=MagicMock())
     entry = _make_entry().model_copy(
-        update={"organization_id": "entry-org", "team_id": "entry-team"}
+        update={"organization_id": "session-org", "team_id": "session-team"}
     )
 
     with (
@@ -1121,6 +1656,10 @@ async def test_autopilot_session_skips_expert_tenancy_normalization() -> None:
         ),
         _expert_reads(expert_store),
         patch("backend.copilot.model.upsert_chat_session", new=upsert),
+        patch(
+            "backend.copilot.executor.processor.credit_db",
+            return_value=credit_store,
+        ),
     ):
         await CoPilotProcessor()._execute_async(
             entry,
@@ -1138,12 +1677,22 @@ async def test_autopilot_session_skips_expert_tenancy_normalization() -> None:
     expert_store.expert_setup_status.assert_not_awaited()
     upsert.assert_not_awaited()
     assert stream_fn.call_args.kwargs["session"] is session
-    assert stream_fn.call_args.kwargs["organization_id"] == "entry-org"
-    assert stream_fn.call_args.kwargs["team_id"] == "entry-team"
+    assert stream_fn.call_args.kwargs["organization_id"] == "session-org"
+    assert stream_fn.call_args.kwargs["team_id"] == "session-team"
 
 
 @pytest.mark.asyncio
-async def test_a_banned_owners_turn_ends_before_anything_runs() -> None:
+@pytest.mark.parametrize(
+    "refusal, message, code",
+    [
+        ("banned", "This account has been banned.", "account_banned"),
+        # Kept within 14 days, the chat must not say the account is banned.
+        ("closed", "This account is closed.", "account_closed"),
+    ],
+)
+async def test_a_refused_owners_turn_ends_before_anything_runs(
+    refusal: str, message: str, code: str
+) -> None:
     """Every copilot turn reaches the executor, whatever queued it: schedules,
     the AutoPilot block, approval wakes, sub-sessions and chat bots."""
     entry = _make_entry().model_copy(
@@ -1154,8 +1703,8 @@ async def test_a_banned_owners_turn_ends_before_anything_runs() -> None:
 
     with (
         patch(
-            "backend.copilot.executor.processor.is_user_banned",
-            new=AsyncMock(return_value=True),
+            "backend.copilot.executor.processor.account_refusal",
+            new=AsyncMock(return_value=refusal),
         ),
         patch("backend.copilot.model.get_chat_session", new=get_session),
         patch(
@@ -1173,10 +1722,11 @@ async def test_a_banned_owners_turn_ends_before_anything_runs() -> None:
     get_session.assert_not_awaited()
     mark_completed.assert_awaited_once_with(
         "sess-1",
-        error_message="This account has been banned.",
-        error_code="account_banned",
+        error_message=message,
+        error_code=code,
         turn_id="turn-1",
         skip_error_publish=False,
+        turn_origin="scheduled",
     )
     alert.assert_not_called()
 
@@ -1243,6 +1793,7 @@ async def test_unowned_expert_session_fails_before_engine_work() -> None:
         error_code=None,
         turn_id="turn-1",
         skip_error_publish=False,
+        turn_origin="chat",
     )
 
 
@@ -1318,6 +1869,7 @@ async def test_expert_tenancy_errors_publish_actionable_copy(
         error_code=None,
         turn_id="turn-1",
         skip_error_publish=False,
+        turn_origin="chat",
     )
 
 
@@ -1338,6 +1890,13 @@ class TestExpertTurnsCheckTheirExpert:
         )
         session.session_id = "sess-1"
         return session
+
+    @staticmethod
+    def _entry() -> CoPilotExecutionEntry:
+        """The turn, queued in the chat's workspace."""
+        return _make_entry().model_copy(
+            update={"organization_id": "personal-org", "team_id": "personal-team"}
+        )
 
     @staticmethod
     def _store(check) -> MagicMock:
@@ -1396,8 +1955,15 @@ class TestExpertTurnsCheckTheirExpert:
             patch("backend.copilot.expert_context.experts_db", return_value=store),
             patch("backend.copilot.executor.processor.EXPERT_SETUP_POLL_SECONDS", 0),
         ):
+            # The turn was queued in the chat's workspace.
+            entry = _make_entry().model_copy(
+                update={
+                    "organization_id": session.organization_id,
+                    "team_id": session.team_id,
+                }
+            )
             await CoPilotProcessor()._execute_async(
-                _make_entry(), threading.Event(), MagicMock(), _make_log()
+                entry, threading.Event(), MagicMock(), _make_log()
             )
 
     @pytest.mark.asyncio
@@ -1452,8 +2018,14 @@ class TestExpertTurnsCheckTheirExpert:
                 ),
             ]
         )
-        store.expert_setup_status = AsyncMock(side_effect=["installing", "ready"])
         identities: list[str] = []
+        statuses = iter(["installing", "ready"])
+
+        async def setup_status(*args):
+            assert identities == []
+            return next(statuses)
+
+        store.expert_setup_status = AsyncMock(side_effect=setup_status)
         await self._run_turn(self._session(), store, identities)
 
         assert store.expert_setup_status.await_count == 2
@@ -1500,7 +2072,9 @@ class TestExpertTurnsCheckTheirExpert:
         billing_events: list[str] = []
         billed_turns: list[object] = []
         pause = TurnPause(reason="daily", started=False)
-        credit_turn = MagicMock(refusal=pause, cap_credits=5, budget=None)
+        credit_turn = MagicMock(
+            refusal=pause, cap_credits=5, budget=None, release=AsyncMock()
+        )
         allowance_check = AsyncMock(return_value=pause)
         credit_check = AsyncMock(return_value=credit_turn)
 
@@ -1584,7 +2158,7 @@ class TestExpertTurnsCheckTheirExpert:
             ),
         ):
             await CoPilotProcessor()._execute_async(
-                _make_entry(), threading.Event(), MagicMock(), _make_log()
+                self._entry(), threading.Event(), MagicMock(), _make_log()
             )
 
         assert store.check_private_expert.await_args_list == [
@@ -1596,6 +2170,7 @@ class TestExpertTurnsCheckTheirExpert:
         assert outputs == ["hi"]
         assert billing_events == ["opened", "charged"]
         assert billed_turns == [credit_turn]
+        credit_turn.release.assert_awaited()
         assert boundary_events == [
             "reauthorized",
             "billing opened",
@@ -1603,7 +2178,7 @@ class TestExpertTurnsCheckTheirExpert:
             "output",
             "billing charged",
         ]
-        allowance_check.assert_awaited_once_with("user-1")
+        allowance_check.assert_awaited_once_with("user-1", "personal-org")
         credit_check.assert_awaited_once()
         assert credit_check.await_args.kwargs["organization_id"] == "personal-org"
         assert credit_check.await_args.kwargs["team_id"] == "personal-team"
@@ -1670,7 +2245,9 @@ class TestExpertTurnsCheckTheirExpert:
         identities: list[str] = []
         billing_events: list[str] = []
         pause = TurnPause(reason="daily", started=False)
-        credit_turn = MagicMock(refusal=pause, cap_credits=5, budget=None)
+        credit_turn = MagicMock(
+            refusal=pause, cap_credits=5, budget=None, release=AsyncMock()
+        )
         allowance_check = AsyncMock(return_value=pause)
         credit_check = AsyncMock(return_value=credit_turn)
 
@@ -1746,7 +2323,7 @@ class TestExpertTurnsCheckTheirExpert:
         ):
             try:
                 await CoPilotProcessor()._execute_async(
-                    _make_entry(), threading.Event(), MagicMock(), _make_log()
+                    self._entry(), threading.Event(), MagicMock(), _make_log()
                 )
             except ExpertSessionUnavailableError as error:
                 refused = error
@@ -1763,7 +2340,7 @@ class TestExpertTurnsCheckTheirExpert:
             [],
         ), change
         assert store.check_private_expert.await_count == 2
-        allowance_check.assert_awaited_once_with("user-1")
+        allowance_check.assert_awaited_once_with("user-1", "personal-org")
         credit_check.assert_awaited_once()
 
 
@@ -2004,6 +2581,7 @@ async def test_codex_release_failure_does_not_fail_successful_turn():
         error_code=None,
         turn_id="turn-codex",
         skip_error_publish=False,
+        turn_origin="chat",
     )
 
 
@@ -2060,6 +2638,7 @@ async def test_codex_checkpoint_failure_fails_closed_after_successful_turn():
         error_code=None,
         turn_id="turn-codex",
         skip_error_publish=False,
+        turn_origin="chat",
     )
 
 
@@ -2097,6 +2676,7 @@ async def test_codex_queue_route_mismatch_fails_before_credential_acquire():
         error_code=None,
         turn_id="turn-codex",
         skip_error_publish=False,
+        turn_origin="chat",
     )
 
 
@@ -2141,6 +2721,7 @@ async def test_codex_entitlement_is_checked_before_credential_acquire():
         error_code=None,
         turn_id="turn-codex",
         skip_error_publish=False,
+        turn_origin="chat",
     )
 
 
@@ -2191,6 +2772,7 @@ async def test_codex_busy_credential_fails_closed_without_platform_fallback():
         error_code=None,
         turn_id="turn-codex",
         skip_error_publish=False,
+        turn_origin="chat",
     )
 
 
@@ -2218,7 +2800,9 @@ class TestSyncFailCloseSession:
     ``execution_loop`` (cross-thread submit) and must swallow Redis
     failures so a transient outage doesn't propagate out of the finally."""
 
-    @pytest.mark.parametrize("failure", ["deadline", "cancel", "work", "cleanup"])
+    @pytest.mark.parametrize(
+        "failure", ["deadline", "cancel", "work", "cleanup", "slow-cleanup"]
+    )
     def test_background_deadline_is_acknowledged_but_execution_errors_are_rejected(
         self, exec_loop, failure: str
     ) -> None:
@@ -2237,15 +2821,28 @@ class TestSyncFailCloseSession:
             }
         )
         cluster_lock = MagicMock()
-        cluster_lock.refresh.side_effect = AssertionError(
-            "The worker polled a completed deadline error instead of exiting"
-        )
+        polled_at = [time.monotonic()]
+
+        def refresh() -> None:
+            # Each 1 s poll of a running turn refreshes its lock, and a turn on
+            # a slow runner can outlast a poll. A refresh within half a poll of
+            # the last one means the worker polled a turn that had already failed.
+            now = time.monotonic()
+            if now - polled_at[-1] < 0.5:  # pragma: no cover
+                raise AssertionError(
+                    "The worker polled a completed deadline error instead of exiting"
+                )
+            if len(polled_at) > 20:  # pragma: no cover
+                raise AssertionError("The turn never ended")
+            polled_at.append(now)
+
+        cluster_lock.refresh.side_effect = refresh
         mark_completed = AsyncMock()
         finish_background = AsyncMock()
         error = TimeoutError(f"{failure} request timed out")
         cancel = threading.Event()
 
-        async def work(*_args):
+        async def work(*_args, **_kwargs):
             if failure == "work":
                 raise error
             if failure == "cancel":
@@ -2253,6 +2850,14 @@ class TestSyncFailCloseSession:
                 raise asyncio.CancelledError
             await asyncio.sleep(0.3)
             pytest.fail("The background deadline did not stop the turn")
+
+        async def close_browser_daemon(*_args):
+            if failure == "slow-cleanup":
+                # Outlasts the worker's 1 s wait, so it polls the running turn.
+                await asyncio.sleep(1.2)
+            if failure in ("cleanup", "slow-cleanup"):
+                raise error
+            return False
 
         with (
             patch(
@@ -2274,10 +2879,7 @@ class TestSyncFailCloseSession:
             ),
             patch(
                 "backend.copilot.executor.processor.close_browser_daemon",
-                AsyncMock(
-                    return_value=False,
-                    side_effect=error if failure == "cleanup" else None,
-                ),
+                close_browser_daemon,
             ),
             patch(
                 "backend.copilot.executor.processor.stream_registry.mark_session_completed",
@@ -2286,7 +2888,7 @@ class TestSyncFailCloseSession:
             concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool,
         ):
             future = pool.submit(proc.execute, entry, cancel, cluster_lock)
-            exception = future.exception(timeout=5)
+            exception = future.exception(timeout=30)
 
         if failure in ("deadline", "cancel"):
             assert exception is None
@@ -2300,14 +2902,13 @@ class TestSyncFailCloseSession:
         assert mark_completed.await_args_list[0].kwargs["error_message"] == reason
         assert mark_completed.await_args_list[0].kwargs["turn_id"] == entry.turn_id
 
-        cluster_lock.refresh.assert_not_called()
         manager = CoPilotExecutor()
         manager._executor = MagicMock()
         manager._executor.submit.return_value = future
         cluster_lock.try_acquire.return_value = manager.executor_id
         channel = MagicMock()
-        channel.connection.add_callback_threadsafe.side_effect = (
-            lambda callback: callback()
+        channel.connection.add_callback_threadsafe.side_effect = lambda callback: (
+            callback()
         )
         with (
             patch(
@@ -2347,13 +2948,17 @@ class TestSyncFailCloseSession:
             "backend.copilot.executor.processor.stream_registry.mark_session_completed",
             new=mock_mark,
         ):
-            sync_fail_close_session("sess-1", "turn-1", _make_log(), exec_loop)
+            sync_fail_close_session(
+                "sess-1", "turn-1", _make_log(), exec_loop, "scheduled"
+            )
 
         mock_mark.assert_awaited_once()
         assert mock_mark.await_args is not None
         assert mock_mark.await_args.args[0] == "sess-1"
         assert "shut down" in mock_mark.await_args.kwargs["error_message"].lower()
         assert mock_mark.await_args.kwargs["turn_id"] == "turn-1"
+        # A turn nobody sent stays off the phone when the worker shuts down.
+        assert mock_mark.await_args.kwargs["turn_origin"] == "scheduled"
 
     def test_swallows_redis_error(self, exec_loop) -> None:
         # Raising from the mock ensures the helper catches the exception
@@ -2652,6 +3257,36 @@ class TestExecuteSafetyNet:
             pool.shutdown(wait=True)
 
 
+class TestLocalPCPinsSdk:
+    """Only the SDK engine is bound to the user's machine. A Local PC chat
+    must never run on the baseline engine, whose tools use a cloud sandbox."""
+
+    @pytest.mark.parametrize(
+        ("kind", "use_sdk", "thinking_available", "expected"),
+        [
+            ("local", False, True, True),
+            ("local", True, True, True),
+            # No SDK transport: stays on baseline, which refuses the turn.
+            ("local", False, False, False),
+            ("cloud", False, True, False),
+        ],
+    )
+    def test_a_local_pc_chat_runs_on_the_sdk_engine(
+        self, kind: str, use_sdk: bool, thinking_available: bool, expected: bool
+    ):
+        from backend.copilot.executor.processor import _pin_local_pc_to_sdk
+
+        session = MagicMock()
+        session.metadata.execution_target.kind = kind
+
+        assert (
+            _pin_local_pc_to_sdk(
+                session, use_sdk, thinking_available=thinking_available
+            )
+            is expected
+        )
+
+
 class TestBuildingModeForcesSdk:
     """Engine pinning: a session whose history shows building mode must run
     on the SDK engine even when the request asked for Fast."""
@@ -2779,7 +3414,7 @@ class TestExecuteAsyncLoadTestAccounts:
             ),
             patch(
                 "backend.copilot.executor.processor.resolve_use_sdk",
-                AsyncMock(return_value=True),
+                MagicMock(return_value=True),
             ),
             patch(
                 "backend.copilot.executor.processor.stream_chat_completion_dummy",
@@ -2852,8 +3487,8 @@ class TestExecuteAsyncLoadTestAccounts:
     async def test_a_banned_load_test_accounts_turn_is_still_tagged(self) -> None:
         with (
             patch(
-                "backend.copilot.executor.processor.is_user_banned",
-                new=AsyncMock(return_value=True),
+                "backend.copilot.executor.processor.account_refusal",
+                new=AsyncMock(return_value="banned"),
             ),
             patch.object(TurnTrace, "load_test_account", autospec=True) as tagged,
         ):

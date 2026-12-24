@@ -6,11 +6,13 @@ flip, keyed by the trial's notification revision.
 """
 
 from datetime import UTC, datetime
+from typing import Literal
 
 import stripe
 
 from backend.data.credit import sync_subscription_from_stripe
-from backend.data.stripe_client import stripe_call
+from backend.data.feedback_prompts import TrialCancelReason
+from backend.data.stripe_client import stripe_call, stripe_dict
 from backend.data.subscription_checkout import (
     ANOTHER_PLAN_LIVE,
     SubscriptionCheckoutUnavailable,
@@ -27,16 +29,36 @@ TRIAL_BUSY = "Your trial is already being updated. Please retry."
 CARD_NEEDED = "Update your card under Payment method, then resume your trial."
 
 
+# Stripe's own list of reasons, so the cancellation reads the same in its
+# dashboard and churn reports as in ours.
+_STRIPE_FEEDBACK: dict[
+    TrialCancelReason,
+    Literal["too_expensive", "low_quality", "missing_features", "unused", "other"],
+] = {
+    "too_expensive": "too_expensive",
+    "no_results_yet": "low_quality",
+    "missing_something": "missing_features",
+    "only_trying": "unused",
+    "other": "other",
+}
+
+
 class TrialChangeRefused(ValueError):
     """The live trial cannot take this change; the message is safe to show."""
 
 
-async def schedule_trial_cancellation(trial: TrialState) -> None:
+async def schedule_trial_cancellation(
+    trial: TrialState,
+    reason: TrialCancelReason | None = None,
+    comment: str | None = None,
+) -> None:
     """Under the checkout lock, so it never lands on the paid plan that
-    subscribing now converts the trial into."""
+    subscribing now converts the trial into. The optional *reason* and
+    *comment* reach Stripe as the subscription's ``cancellation_details``."""
+    details = _cancellation_details(reason, comment)
     try:
         async with subscription_checkout_lock(trial.user_id):
-            await _schedule_locked(trial)
+            await _schedule_locked(trial, details)
     except SubscriptionCheckoutUnavailable as exc:
         raise TrialChangeRefused(TRIAL_BUSY) from exc
 
@@ -56,20 +78,36 @@ async def resume_trial_subscription(trial: TrialState | None) -> None:
         raise TrialChangeRefused(TRIAL_BUSY) from exc
 
 
-async def _schedule_locked(trial: TrialState) -> None:
+async def _schedule_locked(
+    trial: TrialState,
+    details: stripe.params.SubscriptionModifyParamsCancellationDetails | None,
+) -> None:
     subscription = await _live_trial_subscription(trial)
-    if not subscription.get("cancel_at_period_end"):
-        subscription = await _change_live_trial(
-            subscription, {"cancel_at_period_end": True}
-        )
-    await sync_subscription_from_stripe(dict(subscription))
+    if not stripe_dict(subscription).get("cancel_at_period_end"):
+        change: stripe.params.SubscriptionModifyParams = {"cancel_at_period_end": True}
+        if details:
+            change["cancellation_details"] = details
+        subscription = await _change_live_trial(subscription, change)
+    await sync_subscription_from_stripe(stripe_dict(subscription))
+
+
+def _cancellation_details(
+    reason: TrialCancelReason | None, comment: str | None
+) -> stripe.params.SubscriptionModifyParamsCancellationDetails | None:
+    details: stripe.params.SubscriptionModifyParamsCancellationDetails = {}
+    if reason is not None:
+        details["feedback"] = _STRIPE_FEEDBACK[reason]
+    if comment:
+        details["comment"] = comment
+    return details or None
 
 
 async def _resume_locked(trial: TrialState) -> None:
     subscription = await _live_trial_subscription(trial)
-    if (subscription.get("trial_end") or 0) <= datetime.now(UTC).timestamp():
+    fields = stripe_dict(subscription)
+    if (fields.get("trial_end") or 0) <= datetime.now(UTC).timestamp():
         raise await _synced_refusal(subscription, TRIAL_ENDED)
-    if not subscription.get("cancel_at_period_end"):
+    if not fields.get("cancel_at_period_end"):
         raise await _synced_refusal(subscription, NOTHING_TO_RESUME)
     # Only a cancel-pending trial keeps access without a card Stripe can charge;
     # resuming without one would end the access it still has.
@@ -87,7 +125,7 @@ async def _resume_locked(trial: TrialState) -> None:
     subscription = await _change_live_trial(
         subscription, {"cancel_at_period_end": False}
     )
-    await sync_subscription_from_stripe(dict(subscription))
+    await sync_subscription_from_stripe(stripe_dict(subscription))
 
 
 async def _live_trial_subscription(trial: TrialState) -> stripe.Subscription:
@@ -96,14 +134,15 @@ async def _live_trial_subscription(trial: TrialState) -> stripe.Subscription:
     subscription = await stripe_call(
         stripe.Subscription.retrieve_async, trial.subscription_id
     )
-    metadata = subscription.get("metadata") or {}
+    fields = stripe_dict(subscription)
+    metadata = fields.get("metadata") or {}
     if (
-        subscription.get("customer") != trial.customer_id
+        fields.get("customer") != trial.customer_id
         or metadata.get("trial_enrollment_id") != trial.id
         or metadata.get("user_id") != trial.user_id
     ):
         raise TrialChangeRefused(TRIAL_ENDED)
-    if subscription.get("status") != "trialing":
+    if fields.get("status") != "trialing":
         raise await _synced_refusal(subscription, TRIAL_ENDED)
     return subscription
 
@@ -113,12 +152,12 @@ async def _synced_refusal(
 ) -> TrialChangeRefused:
     """Stripe moved on before its webhook landed: save its state first, so the
     status the person reloads shows why the change was refused."""
-    await sync_subscription_from_stripe(dict(subscription))
+    await sync_subscription_from_stripe(stripe_dict(subscription))
     return TrialChangeRefused(message)
 
 
 async def _change_live_trial(
-    subscription: stripe.Subscription, change: stripe.Subscription.ModifyParams
+    subscription: stripe.Subscription, change: stripe.params.SubscriptionModifyParams
 ) -> stripe.Subscription:
     try:
         return await stripe_call(
@@ -128,6 +167,6 @@ async def _change_live_trial(
         # Stripe rejects the update once the trial has ended between our read
         # and the write; anything else stays a retryable failure.
         latest = await stripe_call(stripe.Subscription.retrieve_async, subscription.id)
-        if latest.get("status") != "canceled":
+        if stripe_dict(latest).get("status") != "canceled":
             raise
         raise await _synced_refusal(latest, TRIAL_ENDED) from exc

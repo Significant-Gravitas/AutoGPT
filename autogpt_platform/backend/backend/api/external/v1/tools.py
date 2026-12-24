@@ -7,6 +7,7 @@ with zeroed counters. Both routes use rate_limit.EXECUTION_LIMIT to share the
 per-user execution budget with the other v1 write operations.
 """
 
+import json
 import logging
 from typing import Any
 
@@ -14,12 +15,16 @@ from fastapi import APIRouter, Security
 from prisma.enums import APIKeyPermission
 from pydantic import BaseModel, Field
 
-from backend.api.external.middleware import require_permission
+from backend.api.external.middleware import (
+    require_permission,
+    require_permission_in_organization,
+)
 from backend.api.external.rate_limit import EXECUTION_LIMIT
 from backend.copilot.model import ChatSession
 from backend.copilot.tools import find_agent_tool, run_agent_tool
 from backend.copilot.tools.models import ToolResponseBase
 from backend.data.auth.base import APIAuthorizationInfo
+from backend.util.timezone_utils import MAX_TIMEZONE_LENGTH
 
 logger = logging.getLogger(__name__)
 
@@ -67,20 +72,23 @@ class RunAgentRequest(BaseModel):
     )
     timezone: str = Field(
         default="UTC",
+        max_length=MAX_TIMEZONE_LENGTH,
         description="IANA timezone (e.g., 'America/New_York', 'UTC')",
     )
 
 
 def _create_ephemeral_session(
-    user_id: str, organization_id: str | None = None
+    user_id: str,
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> ChatSession:
-    """Create an ephemeral session for stateless API requests.
-
-    ``organization_id`` should be the API key's org so tools launched
-    through this session attribute to the key's tenant (mirrors the
-    external ``execute_graph`` route).
-    """
-    return ChatSession.new(user_id, dry_run=False, organization_id=organization_id)
+    """Create an ephemeral session for stateless API requests."""
+    return ChatSession.new(
+        user_id,
+        dry_run=False,
+        organization_id=organization_id,
+        team_id=team_id,
+    )
 
 
 @tools_router.post(
@@ -89,9 +97,7 @@ def _create_ephemeral_session(
 )
 async def find_agent(
     request: FindAgentRequest,
-    auth: APIAuthorizationInfo = Security(
-        require_permission(APIKeyPermission.USE_TOOLS)
-    ),
+    auth: APIAuthorizationInfo = require_permission(APIKeyPermission.USE_TOOLS),
 ) -> dict[str, Any]:
     """
     Search for agents in the marketplace based on capabilities and user needs.
@@ -102,7 +108,11 @@ async def find_agent(
     Returns:
         List of matching agents or no results response
     """
-    session = _create_ephemeral_session(auth.user_id, auth.organization_id)
+    session = _create_ephemeral_session(
+        auth.user_id,
+        auth.organization_id,
+        auth.team_id_restriction,
+    )
     result = await find_agent_tool._execute(
         user_id=auth.user_id,
         session=session,
@@ -118,7 +128,7 @@ async def find_agent(
 async def run_agent(
     request: RunAgentRequest,
     auth: APIAuthorizationInfo = Security(
-        require_permission(APIKeyPermission.USE_TOOLS)
+        require_permission_in_organization(APIKeyPermission.USE_TOOLS)
     ),
 ) -> dict[str, Any]:
     """
@@ -140,13 +150,19 @@ async def run_agent(
 
     Returns:
         - setup_requirements: If inputs or credentials are missing
-        - execution_started: If agent was run or scheduled successfully
+        - execution_started: If agent was run successfully
+        - schedule_created: If agent was scheduled, or already was
         - error: If something went wrong
     """
-    session = _create_ephemeral_session(auth.user_id, auth.organization_id)
-    result = await run_agent_tool._execute(
+    session = _create_ephemeral_session(
+        auth.user_id,
+        auth.organization_id,
+        auth.team_id_restriction,
+    )
+    result = await run_agent_tool.execute(
         user_id=auth.user_id,
         session=session,
+        tool_call_id=f"external:{session.session_id}",
         username_agent_slug=request.username_agent_slug,
         inputs=request.inputs,
         use_defaults=request.use_defaults,
@@ -154,7 +170,12 @@ async def run_agent(
         cron=request.cron or "",
         timezone=request.timezone,
     )
-    return _response_to_dict(result)
+    if isinstance(result.output, dict):
+        return result.output
+    parsed = json.loads(result.output)
+    if not isinstance(parsed, dict):
+        raise ValueError("Tool response must be a JSON object")
+    return parsed
 
 
 def _response_to_dict(result: ToolResponseBase) -> dict[str, Any]:

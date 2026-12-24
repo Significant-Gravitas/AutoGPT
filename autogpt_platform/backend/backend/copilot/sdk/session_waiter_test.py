@@ -46,6 +46,8 @@ def mock_session_lookup():
     session = MagicMock()
     session.metadata.llm_auth_provider = "platform"
     session.metadata.llm_credential_id = None
+    session.organization_id = None
+    session.team_id = None
     session.metadata.delegated_by_session_id = None
     with (
         patch(
@@ -56,6 +58,14 @@ def mock_session_lookup():
             "backend.copilot.executor.utils.chat_db",
             return_value=MagicMock(
                 record_chat_session_turn=AsyncMock(return_value=True)
+            ),
+        ),
+        # The dispatch checks the user's access to the chat's workspace; no
+        # database manager runs here to answer.
+        patch(
+            "backend.copilot.sdk.session_waiter.credit_db",
+            return_value=MagicMock(
+                has_live_resource_access=AsyncMock(return_value=True)
             ),
         ),
     ):
@@ -109,7 +119,12 @@ async def test_queue_branch_timeout_zero_returns_immediately():
     enqueue.assert_not_awaited()
     wait_result.assert_not_awaited()
     queue_mock.assert_awaited_once_with(
-        session_id="sess-busy", message="follow-up", metadata=None
+        session_id="sess-busy",
+        user_id="u1",
+        organization_id=None,
+        team_id=None,
+        message="follow-up",
+        metadata=None,
     )
 
 
@@ -202,6 +217,54 @@ async def test_queue_branch_positive_timeout_rides_inflight_turn():
     # Subscribed to the session stream (not a new turn_id).
     wait_result.assert_awaited_once()
     assert wait_result.await_args.kwargs["session_id"] == "sess-busy"
+
+
+@pytest.mark.asyncio
+async def test_an_idle_session_whose_user_lost_access_starts_no_turn():
+    """Checked before the turn is scheduled: without the user's access to the
+    chat's workspace, no stream is opened, nothing is enqueued, and the call
+    fails as not dispatched, as the turn would when it started."""
+    create_session = AsyncMock()
+    enqueue = AsyncMock()
+    denied = MagicMock(has_live_resource_access=AsyncMock(return_value=False))
+    # As an idle session admits a turn, so nothing here waits on a database
+    # manager were the check skipped.
+    idle_db = MagicMock(
+        admit_chat_session_turn=AsyncMock(return_value="admitted"),
+        update_chat_session_status=AsyncMock(return_value=True),
+        list_chat_sessions_by_status=AsyncMock(return_value=[]),
+        get_chat_session_status=AsyncMock(return_value="idle"),
+    )
+
+    with (
+        patch(
+            "backend.copilot.sdk.session_waiter.is_turn_in_flight",
+            new=AsyncMock(return_value=False),
+        ),
+        patch(
+            "backend.copilot.turn_queue.count_inflight_turns",
+            new=AsyncMock(return_value=0),
+        ),
+        patch.object(active_turns, "chat_db", return_value=idle_db),
+        patch("backend.copilot.sdk.session_waiter.credit_db", return_value=denied),
+        patch(
+            "backend.copilot.sdk.session_waiter.stream_registry.create_session",
+            new=create_session,
+        ),
+        patch("backend.copilot.executor.utils.enqueue_copilot_turn", new=enqueue),
+        pytest.raises(TurnNotDispatched, match="workspace_access_revoked"),
+    ):
+        await run_copilot_turn_via_queue(
+            session_id="sess-gone",
+            user_id="u1",
+            message="kick off",
+            timeout=0.1,
+            tool_call_id="autopilot_block",
+            tool_name="autopilot_block",
+        )
+
+    create_session.assert_not_awaited()
+    enqueue.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -299,6 +362,9 @@ async def test_slot_race_uses_busy_fallback_without_overwriting_active_turn(
     else:
         queued.assert_awaited_once_with(
             session_id="raced-session",
+            user_id="u1",
+            organization_id=None,
+            team_id=None,
             message="Follow up",
             metadata={"from_session_id": "parent"},
         )
@@ -372,7 +438,9 @@ async def test_a_delegated_turn_leaves_the_users_last_slot_free(
 
 
 @pytest.mark.asyncio
-async def test_idle_session_concurrent_turn_cap_returns_rejected_outcome():
+async def test_idle_session_concurrent_turn_cap_returns_rejected_outcome(
+    chat_blocked_events,
+):
     """Slot-cap rejection in ``schedule_turn`` surfaces as the dedicated
     ``rejected_concurrent_turn_cap`` outcome (not generic ``failed``) so
     callers can render an actionable message instead of pointing at an
@@ -423,6 +491,10 @@ async def test_idle_session_concurrent_turn_cap_returns_rejected_outcome():
     create_session.assert_not_awaited()
     enqueue.assert_not_awaited()
     wait_result.assert_not_awaited()
+    # The AutoPilot block's turn: a workflow block refused at the cap.
+    assert [(e["limit"], e["outcome"], e["surface"]) for e in chat_blocked_events] == [
+        ("concurrency", "refused", "block")
+    ]
 
 
 @pytest.mark.asyncio
@@ -722,7 +794,7 @@ async def test_a_dispatched_turn_with_no_wait_returns_without_reading_its_stream
 
 @pytest.mark.asyncio
 async def test_a_turn_queued_for_a_slot_with_no_wait_returns_without_reading_it(
-    mock_session_lookup,
+    mock_session_lookup, chat_blocked_events
 ):
     """Once queue_spawned_turn has stored the turn it will run when a slot
     frees, so with nothing to wait for a status read can only fail, and a
@@ -758,6 +830,10 @@ async def test_a_turn_queued_for_a_slot_with_no_wait_returns_without_reading_it(
     assert result.queued is True
     queued.assert_awaited_once()
     status_read.assert_not_awaited()
+    # A subtask waiting for a free slot, sent once it is stored.
+    assert [(e["limit"], e["outcome"], e["surface"]) for e in chat_blocked_events] == [
+        ("concurrency", "queued", "background")
+    ]
 
 
 @pytest.mark.asyncio

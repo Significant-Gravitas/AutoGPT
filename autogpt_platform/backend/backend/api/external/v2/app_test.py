@@ -11,6 +11,7 @@ heavy dependencies that are irrelevant for error handling tests.
 """
 
 import json
+from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, Mock
 
@@ -77,11 +78,12 @@ def test_not_found_error_returns_404(
     mocker: pytest_mock.MockFixture,
     snapshot: Snapshot,
 ) -> None:
-    """NotFoundError raised by the DB layer should become a 404 response."""
+    """NotFoundError raised by the DB layer should become a 404 response, in
+    the words the route uses for an entry it can't reach."""
     mocker.patch(
         "backend.api.features.library.db.get_library_agent",
         new_callable=AsyncMock,
-        side_effect=NotFoundError("Agent #nonexistent not found"),
+        side_effect=NotFoundError("Library agent #nonexistent not found"),
     )
 
     response = client.get("/library/agents/nonexistent")
@@ -89,7 +91,7 @@ def test_not_found_error_returns_404(
     assert response.status_code == 404
     body = response.json()
     assert body["error"]["code"] == "not_found"
-    assert body["error"]["message"] == "Agent #nonexistent not found"
+    assert body["error"]["message"] == "Library entry #nonexistent not found"
 
     snapshot.snapshot_dir = "snapshots"
     snapshot.assert_match(
@@ -149,11 +151,6 @@ def test_value_error_returns_400(
         "backend.api.features.library.db.get_library_agent",
         new_callable=AsyncMock,
         return_value=Mock(organization_id=TEST_ORG_ID),
-    )
-    mocker.patch(
-        "backend.api.external.v2.library.agents.writable_organization_ids",
-        new_callable=AsyncMock,
-        return_value=frozenset({TEST_ORG_ID}),
     )
     mocker.patch(
         "backend.api.features.library.db.update_library_agent",
@@ -337,10 +334,20 @@ def test_a_download_that_cannot_read_its_content(
     mocker.patch(
         "backend.api.features.workspace.routes.get_workspace_storage",
         new_callable=AsyncMock,
-        return_value=Mock(retrieve=AsyncMock(side_effect=storage_error)),
+        return_value=Mock(
+            retrieve_stream=Mock(
+                side_effect=lambda _: _stream_failing_with(storage_error)
+            )
+        ),
     )
 
     response = client.get("/files/file-1/download")
 
     assert response.status_code == expected_status
     assert set(response.json()) == {"error"}
+
+
+async def _stream_failing_with(error: Exception) -> AsyncIterator[bytes]:
+    for chunk in ():
+        yield chunk
+    raise error

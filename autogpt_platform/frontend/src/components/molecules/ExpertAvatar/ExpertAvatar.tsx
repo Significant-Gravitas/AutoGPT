@@ -1,3 +1,5 @@
+"use client";
+
 import {
   Avatar,
   AvatarFallback,
@@ -7,10 +9,20 @@ import type { AvatarStatus } from "@/components/molecules/NotionAvatar/status";
 import { StatusDot } from "@/components/molecules/NotionAvatar/StatusDot";
 import { expertPastel } from "./colors";
 import { cn } from "@/lib/utils";
-import type { CSSProperties } from "react";
+import { useContext, type CSSProperties } from "react";
 import { getManagedAvatar, resolveExpertAvatarUrl } from "./helpers";
+import { OutsidePicturesContext } from "@/providers/known-pictures/known-pictures";
 
 import { ManagedExpertImage } from "./components/ManagedExpertImage";
+
+// A hairline around the circle (`outline`), and the same with a ring in the
+// sidebar's colour that cuts it out of avatars it overlaps (`stacked`).
+export const AVATAR_FRAMES = {
+  outline: "rounded-full border border-border-base",
+  stacked: "rounded-full border border-border-base ring-2 ring-surface-muted",
+} as const;
+
+export type AvatarFrame = keyof typeof AVATAR_FRAMES;
 
 interface Props {
   name: string | null;
@@ -18,6 +30,7 @@ interface Props {
   color?: string | null;
   status?: AvatarStatus;
   size?: number;
+  frame?: AvatarFrame;
   className?: string;
   /** Pastel wash behind a custom upload or generated image. A managed
    *  identity ignores it: its opaque studio tile is the artwork. */
@@ -26,16 +39,21 @@ interface Props {
 
 /** An Expert's saved appearance. The image never depends on the name, role,
  *  category or the marketplace filter: a managed identity is served from its
- *  versioned library path, anything else is shown exactly as saved. */
+ *  versioned library path, any other known picture is shown exactly as saved. */
 export function ExpertAvatar({
   name,
   avatarUrl,
   status = "idle",
   size = 40,
-  className,
+  frame,
+  className: callerClassName,
   backgroundColor,
 }: Props) {
-  const src = resolveExpertAvatarUrl(avatarUrl);
+  const className = frame
+    ? cn(AVATAR_FRAMES[frame], callerClassName)
+    : callerClassName;
+  const allowOutside = useContext(OutsidePicturesContext);
+  const src = resolveExpertAvatarUrl(avatarUrl, { allowOutside });
   const managed = getManagedAvatar(src, size);
   if (managed) {
     return (

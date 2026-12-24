@@ -74,6 +74,7 @@ class ExaCreateResearchBlock(Block):
     execution_timeout_seconds: int | None = execution_timeout_for(
         MAX_RESEARCH_WAIT_SECONDS
     )
+    direct_run_timeout_seconds = execution_timeout_for(MAX_RESEARCH_WAIT_SECONDS)
 
     class Input(BlockSchemaInput):
         credentials: CredentialsMetaInput = exa.credentials_field(
@@ -141,7 +142,7 @@ class ExaCreateResearchBlock(Block):
             categories={BlockCategory.SEARCH, BlockCategory.AI},
             input_schema=ExaCreateResearchBlock.Input,
             output_schema=ExaCreateResearchBlock.Output,
-            effect=BlockEffect.READ,
+            effect=BlockEffect.EXTERNAL_JUDGED,
             test_input={
                 "credentials": TEST_CREDENTIALS_INPUT,
                 "instructions": "Find the top 3 AI coding assistants and their pricing",

@@ -18,6 +18,7 @@ from backend.copilot.context import (
     get_sdk_cwd,
     get_workspace_manager,
     is_allowed_local_path,
+    is_local_pc_executor,
     looks_like_sdk_tool_result_path,
     resolve_allowed_local_path,
     sdk_tool_result_redirect_hint,
@@ -41,6 +42,7 @@ from backend.copilot.tools.workdir import (
     validate_ephemeral_path,
 )
 from backend.data.activity_event import ActivityEventDraft
+from backend.data.tenancy import ResourceAccess
 from backend.data.workspace_folder import WorkspaceFolder
 from backend.data.workspace_scope import WorkspaceAccessDeniedError
 from backend.util.sandbox_output import read_sandbox_file
@@ -133,6 +135,8 @@ async def _read_source_path(source_path: str, session_id: str) -> bytes | ErrorR
         if isinstance(remote, ErrorResponse):
             return remote
         try:
+            if is_local_pc_executor(sandbox):
+                return await sandbox.files.read_capped(remote, max_size)
             return await read_sandbox_file(sandbox, remote, max_size)
         except Exception as exc:
             return ErrorResponse(
@@ -190,7 +194,9 @@ async def _resolve_file(
         file_info = await manager.get_file_info(file_id)
         if file_info is None:
             return ErrorResponse(
-                message=f"File not found: {file_id}", session_id=session_id
+                message=f"File not found: {file_id}",
+                error="file_not_found",
+                session_id=session_id,
             )
         return file_id, file_info
 
@@ -198,7 +204,9 @@ async def _resolve_file(
     file_info = await manager.get_file_info_by_path(path)
     if file_info is None:
         return ErrorResponse(
-            message=f"File not found at path: {path}", session_id=session_id
+            message=f"File not found at path: {path}",
+            error="file_not_found",
+            session_id=session_id,
         )
     return file_info.id, file_info
 
@@ -354,6 +362,10 @@ class WorkspaceFileMetadataResponse(ToolResponseBase):
 
 # What write_workspace_file stamps on every file it writes.
 AGENT_CREATED_METADATA = {"origin": "agent-created"}
+# An MCP client names what it saves, so a name Otto reserves for its own
+# working files (build_state.json) is the user's choice there: the purpose
+# keeps the file listed.
+CLIENT_SAVED_METADATA = {**AGENT_CREATED_METADATA, "purpose": "deliverable"}
 
 
 class WorkspaceWriteResponse(ToolResponseBase):
@@ -389,6 +401,8 @@ class WorkspaceDeleteResponse(ToolResponseBase):
 class ListWorkspaceFilesTool(BaseTool):
     """Tool for listing files in user's workspace."""
 
+    echoes_caller_paths = True
+
     @property
     def name(self) -> str:
         return "list_workspace_files"
@@ -405,6 +419,28 @@ class ListWorkspaceFilesTool(BaseTool):
             "uploads sit at the root or in a folder; pass folder_id to list "
             "one, then read a file with read_workspace_file."
         )
+
+    @property
+    def external_description(self) -> str:
+        return (
+            "List the user's files, as the Files page shows them, with the "
+            "folders at that level. Paths start at the workspace root and stay "
+            "the same from call to call. Pass folder_id to list one folder, "
+            "then read a file with read_workspace_file."
+        )
+
+    @property
+    def external_parameters(self) -> dict[str, Any]:
+        # An MCP call has no chat of its own to narrow the list to.
+        params = parameters_without(self.parameters, "include_all_sessions")
+        params["properties"]["folder_id"] = {
+            **params["properties"]["folder_id"],
+            "description": (
+                "Files in this folder. Omit for every file and the folders at "
+                "the workspace root."
+            ),
+        }
+        return params
 
     @property
     def parameters(self) -> dict[str, Any]:
@@ -479,9 +515,22 @@ class ListWorkspaceFilesTool(BaseTool):
                 session_id=session_id,
             )
 
+        # An MCP call works from the workspace root, so it lists what the
+        # Files page does: every file, Otto's own working files aside.
+        external = session.external_caller
         try:
             manager = await get_workspace_manager(user_id, session_id)
-            folders = await manager.list_folders()
+            folders = await manager.list_folders(include_internal=not external)
+            if folder_id and folder_id not in {f.id for f in folders}:
+                # Listed, a folder that isn't there would read as an empty one.
+                return ErrorResponse(
+                    message=(
+                        f"Folder '{folder_id}' not found among the folders "
+                        "this call can see"
+                    ),
+                    error="folder_not_found",
+                    session_id=session_id,
+                )
             descend = folder_id if recursive else None
             subtree, unsearched = (
                 _folder_subtree(folders, descend) if descend else ([], 0)
@@ -493,11 +542,13 @@ class ListWorkspaceFilesTool(BaseTool):
                 path=path_prefix,
                 limit=limit,
                 include_all_sessions=include_all_sessions,
+                include_internal=not external,
                 **list_kwargs,
             )
             total = await manager.get_file_count(
                 path=path_prefix,
                 include_all_sessions=include_all_sessions,
+                include_internal=not external,
                 **list_kwargs,
             )
             file_infos = [
@@ -522,11 +573,12 @@ class ListWorkspaceFilesTool(BaseTool):
             ]
             scope = "all sessions" if include_all_sessions else "current session"
             names = {f.id: f.name for f in folders}
-            where = (
-                f"folder {names.get(folder_id, folder_id)}"
-                if folder_id
-                else f"workspace ({scope})"
-            )
+            if folder_id:
+                where = f"folder {names.get(folder_id, folder_id)}"
+            elif external:
+                where = "the workspace"
+            else:
+                where = f"workspace ({scope})"
             total_size = sum(f.size_bytes for f in file_infos)
 
             # Build a human-readable summary so the agent can relay details.
@@ -548,7 +600,7 @@ class ListWorkspaceFilesTool(BaseTool):
             lines.append(f"Total size: {total_size:,} bytes")
             # A routine or a new chat starts with no files of its own, so an
             # empty current-chat listing reads as "the user's file is gone".
-            if not include_all_sessions and folder_id is None:
+            if not include_all_sessions and folder_id is None and not external:
                 lines.append(
                     "Only this chat's files are listed. For files the user "
                     "uploaded or saved elsewhere, "
@@ -622,6 +674,7 @@ class ReadWorkspaceFileTool(BaseTool):
 
     # ``save_to_path`` copies the file into the sandbox.
     writes_files = True
+    echoes_caller_paths = True
 
     MAX_INLINE_SIZE_BYTES = 32 * 1024
     PREVIEW_SIZE = 500
@@ -647,6 +700,17 @@ class ReadWorkspaceFileTool(BaseTool):
             + "save_to_path copies for processing; offset/length paginate text. "
             "Paths are session-relative; use /sessions/<id>/... or file_id elsewhere. "
             "Expert chats can read their own/delegated conversations and the user's files."
+        )
+
+    @property
+    def external_description(self) -> str:
+        return (
+            "Read a workspace file by file_id or path. Small text comes back "
+            "inline; other files return metadata and a URL. "
+            + IMAGE_READ_DESCRIPTION
+            + "offset/length paginate text. Paths start at the workspace root "
+            "and stay the same from call to call; files from Otto's chats sit "
+            "under /sessions/<id>/."
         )
 
     @property
@@ -1032,6 +1096,7 @@ class WriteWorkspaceFileTool(BaseTool):
     """Tool for writing files to workspace."""
 
     writes_files = True
+    echoes_caller_paths = True
 
     @property
     def name(self) -> str:
@@ -1055,6 +1120,16 @@ class WriteWorkspaceFileTool(BaseTool):
             "Paths scoped to current session; use /sessions/<id>/... for "
             "cross-session access (expert chats are limited to their own "
             "conversations)."
+        )
+
+    @property
+    def external_description(self) -> str:
+        return (
+            "Write a file to the user's workspace, where it stays and shows on "
+            "the Files page. Provide exactly one of: content (text) or "
+            f"content_base64 (binary). Max {_MAX_FILE_SIZE_MB}MB. Paths start at "
+            "the workspace root and stay the same from call to call; set "
+            "overwrite to replace a file."
         )
 
     @property
@@ -1097,6 +1172,10 @@ class WriteWorkspaceFileTool(BaseTool):
     @property
     def requires_auth(self) -> bool:
         return True
+
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "create"
 
     def activity_event(
         self,
@@ -1194,15 +1273,24 @@ class WriteWorkspaceFileTool(BaseTool):
                 session_id=session_id,
             )
 
+        # An MCP client can't see Otto's working files, so a name only one of
+        # them holds is free to it: without overwrite, its write may replace
+        # such a file, never one of the user's own.
+        replace_hidden = session.external_caller and not overwrite
         try:
-            manager = await get_workspace_manager(user_id, session_id)
+            manager = await get_workspace_manager(user_id, session_id, access="create")
             rec = await manager.write_file(
                 content=content_bytes,
                 filename=filename,
                 path=path,
                 mime_type=mime_type,
-                overwrite=overwrite,
-                metadata=AGENT_CREATED_METADATA,
+                overwrite=overwrite or replace_hidden,
+                replace_internal_only=replace_hidden,
+                metadata=(
+                    CLIENT_SAVED_METADATA
+                    if session.external_caller
+                    else AGENT_CREATED_METADATA
+                ),
             )
 
             # Build informative source label and message.
@@ -1295,6 +1383,7 @@ class DeleteWorkspaceFileTool(BaseTool):
     """Tool for deleting files from workspace."""
 
     writes_files = True
+    echoes_caller_paths = True
 
     @property
     def name(self) -> str:
@@ -1307,6 +1396,13 @@ class DeleteWorkspaceFileTool(BaseTool):
     @property
     def description(self) -> str:
         return "Delete a file from persistent workspace. Specify file_id or path. Paths scoped to current session; use /sessions/<id>/... for cross-session access."
+
+    @property
+    def external_description(self) -> str:
+        return (
+            "Delete a file from the user's workspace. Specify file_id or path; "
+            "paths start at the workspace root, as in the other file tools."
+        )
 
     @property
     def parameters(self) -> dict[str, Any]:
@@ -1329,6 +1425,10 @@ class DeleteWorkspaceFileTool(BaseTool):
     @property
     def requires_auth(self) -> bool:
         return True
+
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "create"
 
     def activity_event(
         self,
@@ -1370,7 +1470,7 @@ class DeleteWorkspaceFileTool(BaseTool):
             return ErrorResponse(message=_SKILLS_REGISTRY_ERROR, session_id=session_id)
 
         try:
-            manager = await get_workspace_manager(user_id, session_id)
+            manager = await get_workspace_manager(user_id, session_id, access="create")
             resolved = await _resolve_file(manager, file_id, path, session_id)
             if isinstance(resolved, ErrorResponse):
                 return resolved
@@ -1389,7 +1489,9 @@ class DeleteWorkspaceFileTool(BaseTool):
 
             if not await manager.delete_file(target_file_id):
                 return ErrorResponse(
-                    message=f"File not found: {target_file_id}", session_id=session_id
+                    message=f"File not found: {target_file_id}",
+                    error="file_not_found",
+                    session_id=session_id,
                 )
             return WorkspaceDeleteResponse(
                 file_id=target_file_id,

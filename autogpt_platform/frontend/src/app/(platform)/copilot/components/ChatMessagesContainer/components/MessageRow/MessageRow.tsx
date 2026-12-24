@@ -1,14 +1,22 @@
-import { memo, type ReactNode } from "react";
-import type { UIDataTypes, UIMessage, UITools } from "ai";
+import { memo, type ReactNode, useContext } from "react";
+import type { ToolUIPart, UIDataTypes, UIMessage, UITools } from "ai";
+import { Text } from "@/components/atoms/Text/Text";
 import {
   Message,
   MessageContent,
 } from "@/components/organisms/Message/Message";
 import type { TurnStats } from "../../../../helpers/convertChatSessionToUiMessages";
 import type { SentFrom } from "../../../../sentFrom";
+import { WorkCheckTool } from "../../../FeedbackPrompts/WorkCheckTool";
+import {
+  readFeedbackPrompt,
+  WORK_CHECK_PART_TYPE,
+} from "../../../FeedbackPrompts/helpers";
+import type { ExpertIdentity } from "../../../../useExpertMap";
 import { TurnStatsBar } from "../../../JobStatsBar/TurnStatsBar";
 import { ScheduledChatNoticeCard } from "../../../ScheduledChatNoticeCard/ScheduledChatNoticeCard";
 import { WorkCard } from "../../../WorkCard/WorkCard";
+import { MessageFootersContext } from "../../MessageFootersContext";
 import { ChainMessageParts } from "../ChainMessageParts";
 import { MessageAttachments } from "../MessageAttachments";
 import { MessagePartRenderer } from "../MessagePartRenderer";
@@ -16,7 +24,12 @@ import { SentFromBadge } from "../SentFromBadge";
 import { UserMessageClamp } from "../UserMessageClamp";
 import { AssistantRowActions } from "./components/AssistantRowActions";
 import { UserRowActions } from "./components/UserRowActions";
-import { areMessageRowPropsEqual, getMessageContentClassName } from "./helpers";
+import { getWorkspaceDownloadHref } from "@/services/org-team/workspace";
+import {
+  areMessageRowPropsEqual,
+  getFeedbackCardTarget,
+  getMessageContentClassName,
+} from "./helpers";
 import { useMessageRow } from "./useMessageRow";
 
 type ChatMessage = UIMessage<unknown, UIDataTypes, UITools>;
@@ -31,9 +44,17 @@ interface Props {
   /** The rendered row: a message, or one segment of a turn split at a
    *  mid-turn follow-up. */
   message: ChatMessage;
+  /** The row's key (`TranscriptRow.renderKey`), and the prefix of every key
+   *  inside the row. It stays put when the message id changes, so the cards
+   *  in a turn keep their state as the turn is saved. */
+  renderKey: string;
   /** Last rendered row and an assistant one. Only this row gets `onRetry`
    *  and keeps its actions visible without hover. */
   isLastAssistant: boolean;
+  /** Rendered from the newest message, an assistant one: only its cards
+   *  can send. True for every row a mid-turn follow-up split it into, not
+   *  just the last one. */
+  isLatestAnswer: boolean;
   /** `isLastAssistant` while the chat status is streaming or submitted. */
   isCurrentlyStreaming: boolean;
   /** Assistant row that closes its turn: shows the stats bar and actions. */
@@ -62,8 +83,16 @@ interface Props {
   readOnly: boolean;
   compact: boolean;
   filePattern?: RegExp;
+  /** Defaults to the workspace download in the chat's saved scope. */
   fileUrlBuilder?: (fileId: string) => string;
+  organizationId?: string | null;
+  teamId?: string | null;
   onRetry?: () => void;
+  /** Whose name a work check on this row carries; set on the last row only. */
+  expert?: ExpertIdentity | null;
+  /** Who sent this user message, when it is someone else in a multiplayer
+   *  chat. */
+  authorLabel?: string | null;
 }
 
 // memo-boundary: a transcript row. The transcript re-renders on every
@@ -71,7 +100,9 @@ interface Props {
 // streaming row renders again.
 export const MessageRow = memo(function MessageRow({
   message,
+  renderKey,
   isLastAssistant,
+  isLatestAnswer,
   isCurrentlyStreaming,
   isLastInTurn,
   isLatestTurn,
@@ -88,7 +119,11 @@ export const MessageRow = memo(function MessageRow({
   compact,
   filePattern,
   fileUrlBuilder,
+  organizationId,
+  teamId,
   onRetry,
+  expert,
+  authorLabel,
 }: Props) {
   const {
     runMetadata,
@@ -110,17 +145,18 @@ export const MessageRow = memo(function MessageRow({
     readOnly,
     sessionSentFrom,
   });
+  const scopedFileUrlBuilder =
+    fileUrlBuilder ??
+    ((fileId: string) =>
+      getWorkspaceDownloadHref(fileId, organizationId ?? null, teamId ?? null));
+  const showsFooters = useContext(MessageFootersContext);
 
   // A run-post rides structured metadata — render a compact WorkCard
   // instead of the raw markdown wall (legacy posts have no metadata and
   // fall through to normal rendering).
   if (runMetadata) {
     return (
-      <Message
-        from={message.role}
-        data-message-id={message.id}
-        className="duration-300 animate-in fade-in fill-mode-both slide-in-from-bottom-2"
-      >
+      <Message from={message.role} data-message-id={message.id} entrance="rise">
         <MessageContent className="group-[.is-assistant]:bg-transparent">
           <WorkCard metadata={runMetadata} preview={runPreview} />
         </MessageContent>
@@ -134,11 +170,7 @@ export const MessageRow = memo(function MessageRow({
   if (notice) {
     if (readOnly) return null;
     return (
-      <Message
-        from={message.role}
-        data-message-id={message.id}
-        className="duration-300 animate-in fade-in fill-mode-both slide-in-from-bottom-2"
-      >
+      <Message from={message.role} data-message-id={message.id} entrance="rise">
         <MessageContent className="group-[.is-assistant]:bg-transparent">
           <ScheduledChatNoticeCard notice={notice} sessionID={sessionID} />
         </MessageContent>
@@ -147,30 +179,50 @@ export const MessageRow = memo(function MessageRow({
   }
 
   const isAssistant = message.role === "assistant";
+  const feedbackTarget = getFeedbackCardTarget({
+    isLastAssistant,
+    isCurrentlyStreaming,
+    readOnly,
+    sessionID,
+    message,
+    savedMessageId: turnStat?.savedMessageId,
+  });
+  const workCheckPart = feedbackTarget
+    ? renderableParts.findLast(
+        (part) =>
+          part.type === WORK_CHECK_PART_TYPE &&
+          readFeedbackPrompt(part as ToolUIPart) !== null,
+      )
+    : undefined;
   const showActions =
+    showsFooters &&
     isLastInTurn &&
     !isCurrentlyStreaming &&
     textParts.length > 0 &&
     !hasErrorMarker;
 
   return (
-    <Message
-      from={message.role}
-      data-message-id={message.id}
-      className="duration-300 animate-in fade-in fill-mode-both slide-in-from-bottom-2"
-    >
+    <Message from={message.role} data-message-id={message.id} entrance="rise">
+      {authorLabel && !isAssistant && (
+        <Text variant="small" weight="medium" tone="muted" align="right">
+          {authorLabel}
+        </Text>
+      )}
       <MessageContent className={getMessageContentClassName(compact)}>
         {isAssistant ? (
           <ChainMessageParts
             parts={renderableParts}
-            messageID={message.id}
+            messageID={renderKey}
             isCurrentlyStreaming={isCurrentlyStreaming}
+            canActOnCards={isLastAssistant && !isTurnSettling}
+            isLatestAnswer={isLatestAnswer}
             onRetry={isLastAssistant ? onRetry : undefined}
-            fileUrlBuilder={fileUrlBuilder}
+            fileUrlBuilder={scopedFileUrlBuilder}
             readOnly={readOnly}
             compactionPhase={compactionPhase}
             liveCompactionCallId={liveCompactionCallId}
             liveCompactionStats={liveCompactionStats}
+            feedbackTarget={feedbackTarget}
           />
         ) : (
           <UserMessageClamp
@@ -178,11 +230,11 @@ export const MessageRow = memo(function MessageRow({
           >
             {renderableParts.map((part, i) => (
               <MessagePartRenderer
-                key={`${message.id}-${i}`}
+                key={`${renderKey}-${i}`}
                 part={part}
-                messageID={message.id}
+                messageID={renderKey}
                 partIndex={i}
-                fileUrlBuilder={fileUrlBuilder}
+                fileUrlBuilder={scopedFileUrlBuilder}
                 readOnly={readOnly}
                 compactionPhase={compactionPhase}
                 liveCompactionCallId={liveCompactionCallId}
@@ -192,7 +244,7 @@ export const MessageRow = memo(function MessageRow({
             ))}
           </UserMessageClamp>
         )}
-        {isLastInTurn && !isCurrentlyStreaming && (
+        {showsFooters && isLastInTurn && !isCurrentlyStreaming && (
           <TurnStatsBar
             turnMessages={turnMessages ?? [message]}
             elapsedSeconds={elapsedSeconds}
@@ -209,7 +261,7 @@ export const MessageRow = memo(function MessageRow({
           showQueueBadge={
             !readOnly && isSessionQueued && !!turnStat?.isLatestUserMessage
           }
-          showCopy={textParts.length > 0}
+          showCopy={showsFooters && textParts.length > 0}
           createdAt={turnStat?.createdAt}
           copyText={copyText}
           sessionID={sessionID}
@@ -221,6 +273,9 @@ export const MessageRow = memo(function MessageRow({
           folders={folderParts}
           isUser={message.role === "user"}
           filePattern={filePattern}
+          fileUrlBuilder={scopedFileUrlBuilder}
+          organizationId={organizationId}
+          teamId={teamId}
           readOnly={readOnly}
         />
       )}
@@ -232,6 +287,13 @@ export const MessageRow = memo(function MessageRow({
           copyText={copyText}
           sessionID={sessionID}
           savedMessageId={turnStat?.savedMessageId}
+        />
+      )}
+      {workCheckPart && feedbackTarget && (
+        <WorkCheckTool
+          part={workCheckPart as ToolUIPart}
+          target={feedbackTarget}
+          expert={expert}
         />
       )}
     </Message>

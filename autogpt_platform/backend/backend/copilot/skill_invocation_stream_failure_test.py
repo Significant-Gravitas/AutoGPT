@@ -5,7 +5,9 @@ import pytest
 
 from backend.copilot import stream_registry
 from backend.copilot.baseline import service_unit_test as baseline_tests
-from backend.copilot.executor.processor_error_code_test import _run
+from backend.copilot.executor.processor_error_code_test import (
+    _run,
+)
 from backend.copilot.executor.processor_error_code_test import (
     allowance_admits_every_turn as allowance_admits_every_turn,
 )
@@ -40,10 +42,6 @@ async def test_command_persistence_failure_completes_the_turn_with_stream_error(
     with (
         patch.object(module, entrypoint, new=capture),
         patch(
-            "backend.copilot.skill_invocation.is_skills_feature_enabled",
-            AsyncMock(return_value=True),
-        ),
-        patch(
             "backend.copilot.skill_invocation.resolve_invocable_skill",
             AsyncMock(return_value=found),
         ),
@@ -75,17 +73,11 @@ async def test_command_persistence_failure_completes_the_turn_with_stream_error(
     if errors:
         assert errors[0].code == "sdk_error"
 
-    class FailedTurn:
-        def __aiter__(self):
-            return self.events()
-
-        async def events(self):
-            for event in captured:
-                yield event
-            raise raised.value
-
-        async def aclose(self):
-            pass
+    # The published stream is an async generator, as stream_and_publish's is.
+    async def failed_turn():
+        for event in captured:
+            yield event
+        raise raised.value
 
     published = AsyncMock()
     completed = AsyncMock(wraps=stream_registry.mark_session_completed)
@@ -100,8 +92,8 @@ async def test_command_persistence_failure_completes_the_turn_with_stream_error(
         ),
         patch.object(stream_registry, "publish_chunk", published),
         patch(
-            "backend.copilot.executor.processor.is_user_banned",
-            AsyncMock(return_value=False),
+            "backend.copilot.executor.processor.account_refusal",
+            AsyncMock(return_value=None),
         ),
     ):
         expectation = (
@@ -110,7 +102,7 @@ async def test_command_persistence_failure_completes_the_turn_with_stream_error(
             else nullcontext()
         )
         with expectation:
-            await _run(FailedTurn(), completed)
+            await _run(failed_turn(), completed)
 
     events = [call.args[1] for call in published.await_args_list]
     assert any(

@@ -1,4 +1,5 @@
 import type { FileUIPart } from "ai";
+import { OverflowText } from "@/components/atoms/OverflowText/OverflowText";
 import {
   globalRegistry,
   OutputItem,
@@ -40,10 +41,17 @@ interface Props {
   /** Read-only mode — forwarded to ``ArtifactCard`` so clicks
    *  download instead of trying to open a panel that isn't mounted. */
   readOnly?: boolean;
+  fileUrlBuilder?: (fileId: string) => string;
+  organizationId?: string | null;
+  teamId?: string | null;
 }
 
-function renderFileContent(file: FileUIPart): React.ReactNode | null {
-  if (!file.url) return null;
+function renderFileContent(
+  file: FileUIPart,
+  sourceUrl: string,
+  organizationId?: string | null,
+  teamId?: string | null,
+): React.ReactNode | null {
   const metadata: OutputMetadata = {
     mimeType: file.mediaType,
     filename: file.filename,
@@ -52,11 +60,13 @@ function renderFileContent(file: FileUIPart): React.ReactNode | null {
       : file.mediaType?.startsWith("video/")
         ? "video"
         : undefined,
+    organizationId,
+    teamId,
   };
-  const renderer = globalRegistry.getRenderer(file.url, metadata);
+  const renderer = globalRegistry.getRenderer(sourceUrl, metadata);
   if (!renderer) return null;
   return (
-    <OutputItem value={file.url} metadata={metadata} renderer={renderer} />
+    <OutputItem value={sourceUrl} metadata={metadata} renderer={renderer} />
   );
 }
 
@@ -66,10 +76,18 @@ export function MessageAttachments({
   isUser,
   filePattern,
   readOnly,
+  fileUrlBuilder,
+  organizationId,
+  teamId,
 }: Props) {
   if (files.length === 0 && folders.length === 0) return null;
 
-  const { images, otherFiles } = splitUserImages(files, isUser, filePattern);
+  const { images, otherFiles } = splitUserImages(
+    files,
+    isUser,
+    filePattern,
+    fileUrlBuilder,
+  );
 
   return (
     <div className="mt-2 flex flex-col gap-2">
@@ -96,6 +114,7 @@ export function MessageAttachments({
           file,
           isUser ? "user-upload" : "agent",
           filePattern,
+          fileUrlBuilder,
         );
         if (artifactRef) {
           return (
@@ -106,7 +125,10 @@ export function MessageAttachments({
             />
           );
         }
-        const rendered = renderFileContent(file);
+        const sourceUrl = file.url ?? "";
+        const rendered = sourceUrl
+          ? renderFileContent(file, sourceUrl, organizationId, teamId)
+          : null;
         return rendered ? (
           <div
             key={`${file.filename}-${i}`}
@@ -124,10 +146,14 @@ export function MessageAttachments({
                   : "text-foreground-tertiary"
               }`}
             >
-              <span className="truncate">{file.filename || "file"}</span>
-              {file.url && (
+              <OverflowText
+                value={file.filename || "file"}
+                inherit
+                overflow="middle"
+              />
+              {sourceUrl && (
                 <a
-                  href={file.url}
+                  href={sourceUrl}
                   download
                   aria-label="Download file"
                   className="ml-auto shrink-0 opacity-50 hover:opacity-100"
@@ -150,15 +176,18 @@ export function MessageAttachments({
                   className="h-5 w-5 shrink-0"
                 />
                 <div className="min-w-0">
-                  <Text
-                    variant="body-medium-tight"
+                  <OverflowText
+                    value={file.filename || "file"}
+                    variant="body"
+                    weight="medium"
+                    leading="5"
                     tone="emphasis"
-                    className="truncate"
-                  >
-                    {file.filename || "file"}
-                  </Text>
+                    overflow="middle"
+                  />
                   <Text
-                    variant="small-mono-tight"
+                    variant="small"
+                    mono
+                    leading="4"
                     as="p"
                     tone="emphasis"
                     className="mt-0.5 truncate"
@@ -167,9 +196,9 @@ export function MessageAttachments({
                   </Text>
                 </div>
               </div>
-              {file.url && (
+              {sourceUrl && (
                 <a
-                  href={file.url}
+                  href={sourceUrl}
                   download
                   aria-label="Download file"
                   className="shrink-0 text-brand hover:text-brand-hover"
@@ -183,9 +212,9 @@ export function MessageAttachments({
           <ContentCard key={`${file.filename}-${i}`}>
             <ContentCardHeader
               action={
-                file.url ? (
+                sourceUrl ? (
                   <a
-                    href={file.url}
+                    href={sourceUrl}
                     download
                     aria-label="Download file"
                     className="shrink-0 text-foreground-subtle hover:text-foreground-secondary"
@@ -221,13 +250,19 @@ function splitUserImages(
   files: FileUIPart[],
   isUser: boolean | undefined,
   filePattern: RegExp | undefined,
+  fileUrlBuilder: ((fileId: string) => string) | undefined,
 ) {
   const images: ArtifactRef[] = [];
   const otherFiles: FileUIPart[] = [];
   for (const file of files) {
     const ref =
       isUser && isPreviewableImage(file.mediaType)
-        ? filePartToArtifactRef(file, "user-upload", filePattern)
+        ? filePartToArtifactRef(
+            file,
+            "user-upload",
+            filePattern,
+            fileUrlBuilder,
+          )
         : null;
     if (ref) images.push(ref);
     else otherFiles.push(file);
@@ -247,14 +282,16 @@ function FolderAttachmentCard({
       <Icon icon={Folder01Icon} size={20} tone="body" className="shrink-0" />
       <div className="flex min-w-0 flex-1 flex-col">
         <Text
-          variant="body-medium-tight"
+          variant="body"
+          weight="medium"
+          leading="5"
           as="span"
           tone="emphasis"
           className="truncate"
         >
           {folder.name}
         </Text>
-        <Text variant="small-tight" as="span" tone="secondary">
+        <Text variant="small" leading="4" as="span" tone="secondary">
           {/* The part counts direct files only, so zero is not "Empty". */}
           {folder.fileCount > 0
             ? `Folder · ${folderSummary(folder.fileCount, 0)}`

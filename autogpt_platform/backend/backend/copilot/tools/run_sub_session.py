@@ -48,7 +48,9 @@ from backend.copilot.sdk.session_waiter import (
 )
 from backend.copilot.sdk.stream_accumulator import ToolCallEntry
 from backend.copilot.tree import SpawnRequest, TreeRefusal
+from backend.data.tenancy import ResourceAccess
 from backend.data.workspace_internal import is_internal_workspace_file
+from backend.util.tenancy_urls import copilot_path
 
 from .base import BaseTool
 from .expert_delegation import sent_from_metadata
@@ -59,6 +61,8 @@ from .models import (
     ToolResponseBase,
     WorkspaceFileInfoData,
 )
+from .render_ui import without_render_ui
+from .stopped_sub_session import stopped_response, stopped_while_waiting
 from .workspace_files import AGENT_CREATED_METADATA
 
 logger = logging.getLogger(__name__)
@@ -84,6 +88,13 @@ class RunSubSessionTool(BaseTool):
     @property
     def requires_auth(self) -> bool:
         return True
+
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "create"
+
+    def additional_resource_accesses(self, **kwargs) -> tuple[ResourceAccess, ...]:
+        return ("execute",)
 
     @property
     def description(self) -> str:
@@ -194,7 +205,9 @@ class RunSubSessionTool(BaseTool):
                 ),
                 sub_session_id=task.child_session_id,
                 sub_autopilot_session_id=task.child_session_id,
-                sub_autopilot_session_link=_sub_session_link(task.child_session_id),
+                sub_autopilot_session_link=_sub_session_link(
+                    task.child_session_id, session.organization_id, session.team_id
+                ),
                 background_task_id=task.id,
                 message=(
                     "Subtask accepted in the background. You can finish this reply now; "
@@ -221,7 +234,15 @@ class RunSubSessionTool(BaseTool):
                     ),
                     session_id=session.session_id,
                 ).from_outside()
-            if owned.expert_id != session.expert_id:
+            if (
+                owned.organization_id,
+                owned.team_id,
+                owned.expert_id,
+            ) != (
+                session.organization_id,
+                session.team_id,
+                session.expert_id,
+            ):
                 return ErrorResponse(
                     message=(
                         f"sub_autopilot_session_id {sub_session_param} is not "
@@ -307,6 +328,8 @@ class RunSubSessionTool(BaseTool):
                 # origin would put the staffing tools one hop away from the
                 # gate that refuses them directly.
                 origin="automation",
+                # The parent receives only the sub's final text.
+                text_only_result=True,
                 # It starts in the mode the parent's gate enforces.
                 inherited_autopilot_mode=child_autopilot_mode(session, None),
             )
@@ -324,7 +347,9 @@ class RunSubSessionTool(BaseTool):
             user_id=user_id,
             message=effective_prompt,
             timeout=cap,
-            permissions=get_current_permissions(),
+            # The parent keeps only the sub's final text, cards included, and
+            # a resumed sub may predate ``text_only_result``.
+            permissions=without_render_ui(get_current_permissions()),
             tool_call_id=(f"sub:{session.session_id}" if session.session_id else "sub"),
             tool_name="run_sub_session",
             # An isolate shares its spawner's memory namespace, so it must not
@@ -342,13 +367,26 @@ class RunSubSessionTool(BaseTool):
             if outcome == "completed"
             else None
         )
-        outcome_response = response_from_outcome(
-            outcome=outcome,
-            result=result,
-            inner_session_id=inner_session_id,
-            parent_session_id=session.session_id,
-            elapsed=elapsed,
-            workspace_files=workspace_files,
+        stopped = await stopped_while_waiting(outcome, inner_session_id)
+        outcome_response = (
+            stopped_response(
+                stopped,
+                parent_session_id=session.session_id,
+                actor="Subtask",
+                borrowed=False,
+                elapsed=elapsed,
+            )
+            if stopped is not None
+            else response_from_outcome(
+                outcome=outcome,
+                result=result,
+                inner_session_id=inner_session_id,
+                parent_session_id=session.session_id,
+                elapsed=elapsed,
+                workspace_files=workspace_files,
+                organization_id=session.organization_id,
+                team_id=session.team_id,
+            )
         )
         outcome_response.message += await build_spawn_state_note()
         if discarded:
@@ -371,7 +409,11 @@ def apply_delegated_expert(
     return response.model_copy(update={"expert": expert})
 
 
-def _sub_session_link(inner_session_id: str | None) -> str | None:
+def _sub_session_link(
+    inner_session_id: str | None,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+) -> str | None:
     """Build the CoPilot UI URL for a sub-Otto session.
 
     Kept in one place so the format stays consistent across the
@@ -380,7 +422,7 @@ def _sub_session_link(inner_session_id: str | None) -> str | None:
     """
     if not inner_session_id:
         return None
-    return f"/copilot?sessionId={inner_session_id}"
+    return copilot_path(inner_session_id, organization_id, team_id)
 
 
 async def list_sub_workspace_files(
@@ -551,6 +593,8 @@ def response_from_outcome(
     elapsed: float,
     workspace_files: list[WorkspaceFileInfoData] | None = None,
     actor: str = "Subtask",
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> SubSessionStatusResponse:
     """Translate a ``(SessionOutcome, SessionResult)`` tuple into the
     ``SubSessionStatusResponse`` contract the LLM sees.
@@ -571,7 +615,7 @@ def response_from_outcome(
     message was appended to its pending buffer and will be processed by
     the existing turn on its next drain.
     """
-    link = _sub_session_link(inner_session_id)
+    link = _sub_session_link(inner_session_id, organization_id, team_id)
     if outcome == "queued":
         return SubSessionStatusResponse(
             message=(

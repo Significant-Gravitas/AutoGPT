@@ -3,7 +3,7 @@ from backend.blocks.reddit import GetRedditPostsBlock, PostRedditCommentBlock
 from backend.blocks.text import FillTextTemplateBlock, MatchTextPatternBlock
 from backend.data.graph import Graph, Link, Node, create_graph
 from backend.data.model import User
-from backend.data.user import get_or_create_user
+from backend.data.user import get_or_create_user, mark_signup_reported
 from backend.util.test import SpinTestServer, wait_execution
 
 
@@ -147,6 +147,7 @@ async def create_test_user() -> User:
         "name": "Test User",
     }
     user = await get_or_create_user(test_user_data)
+    await mark_signup_reported(user.id)
     return user
 
 

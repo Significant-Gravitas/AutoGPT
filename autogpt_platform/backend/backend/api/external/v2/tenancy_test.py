@@ -21,6 +21,7 @@ from fastapi import HTTPException, Response
 from fastapi.routing import APIRoute
 from prisma.enums import APIKeyPermission
 
+from backend.api.org_rollout import CredentialScope
 from backend.data.auth.base import APIAuthorizationInfo
 from backend.data.execution import ExecutionStatus, GraphExecutionMeta
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
@@ -28,13 +29,24 @@ from backend.util.exceptions import NotAuthorizedError, NotFoundError
 from . import runs, tenancy
 from .pagination import PageRequest
 from .routes import v2_router
-from .tenancy import TenantContext, resolve_tenant
+from .tenancy import TenantContext, reaches, resolve_tenant
 
 USER_ID = "user-1"
 ORG_A = "org-a"
 ORG_B = "org-b"
 TEAM_A = "team-a"
 PERSONAL_ORG = "personal-org"
+
+
+@pytest.fixture(autouse=True)
+def _org_a_is_the_callers_personal_org(mocker: pytest_mock.MockFixture) -> AsyncMock:
+    """A credential naming its owner's personal org but no team acts in that
+    org's default team, where personal rows live (`credential_scope`)."""
+    return mocker.patch(
+        "backend.api.org_rollout.get_user_default_team",
+        new_callable=AsyncMock,
+        return_value=(ORG_A, TEAM_A),
+    )
 
 
 # ============================================================================
@@ -199,24 +211,252 @@ async def test_marketplace_submissions_are_scoped_to_the_key_org(
 
 
 @pytest.mark.asyncio
-async def test_graph_read_from_an_org_home_key_is_not_team_filtered(
-    mocker: pytest_mock.MockFixture,
+@pytest.mark.parametrize("team_id", [None, TEAM_A], ids=["home", "header"])
+async def test_graph_read_from_an_unpinned_key_is_not_team_filtered(
+    mocker: pytest_mock.MockFixture, team_id: str | None
 ) -> None:
     """`get_graph` treats a team as an exact-match filter, so v2 read paths
-    pass none at all: with one, a key stops finding org-home graphs."""
+    pass none for a key that isn't pinned to a team, whatever team the request
+    selects: with one, a key stops finding org-home graphs."""
     from .graphs import get_graph
 
-    graph_db = mocker.patch(
-        "backend.data.graph.get_graph",
-        new_callable=AsyncMock,
-        return_value=None,
-    )
+    lookups = _mock_graph_lookups(mocker)
 
     with pytest.raises(HTTPException):
-        await get_graph(graph_id="graph-1", version=None, auth=_key_for(ORG_A))
+        await get_graph(
+            graph_id="graph-1", version=None, auth=_key_for(ORG_A, team_id=team_id)
+        )
 
-    assert graph_db.await_args.kwargs["organization_id"] == ORG_A
-    assert "team_id" not in graph_db.await_args.kwargs
+    for lookup in lookups:
+        assert lookup.await_args.kwargs["organization_id"] == ORG_A
+        assert lookup.await_args.kwargs.get("team_id") is None
+
+
+@pytest.mark.asyncio
+async def test_graph_read_from_a_pinned_key_is_held_to_its_team(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    from .graphs import get_graph
+
+    lookups = _mock_graph_lookups(mocker)
+
+    with pytest.raises(HTTPException):
+        await get_graph(graph_id="graph-1", version=None, auth=_pinned(ORG_A, TEAM_A))
+
+    for lookup in lookups:
+        assert lookup.await_args.kwargs["organization_id"] == ORG_A
+        assert lookup.await_args.kwargs["team_id"] == TEAM_A
+
+
+# Each listing, the query under it and what that query returns when empty, and
+# the arguments that hold it to a team: their values for a pinned key, and for
+# one that isn't.
+_PAGE = Mock(total_items=0)
+_LISTINGS = {
+    "runs": (
+        "backend.data.execution.get_graph_executions_paginated",
+        Mock(executions=[], pagination=_PAGE),
+        {"team_id_restriction": (TEAM_A, None)},
+    ),
+    "reviews": (
+        "backend.data.human_review.get_reviews",
+        ([], _PAGE),
+        {"team_id_restriction": (TEAM_A, None)},
+    ),
+    "library": (
+        "backend.api.features.library.db.list_library_agents",
+        Mock(agents=[], pagination=_PAGE),
+        {"team_id_restriction": (TEAM_A, None)},
+    ),
+    "presets": (
+        "backend.api.features.library.db.list_presets",
+        Mock(presets=[], pagination=_PAGE),
+        {"team_id": (TEAM_A, None), "enforce_team_scope": (True, False)},
+    ),
+    "submissions": (
+        "backend.api.features.store.db.get_store_submissions",
+        Mock(submissions=[], pagination=_PAGE),
+        {"team_id_restriction": (TEAM_A, None)},
+    ),
+    "cost_summary": (
+        "backend.api.external.v2.credits.get_user_cost_summary",
+        Mock(),
+        {"team_id_restriction": (TEAM_A, None)},
+    ),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pinned", [True, False], ids=["pinned", "unpinned"])
+@pytest.mark.parametrize("listing", list(_LISTINGS))
+async def test_a_listing_passes_a_pinned_keys_team_to_its_query(
+    mocker: pytest_mock.MockFixture, listing: str, pinned: bool
+) -> None:
+    """So its pages and counts hold that team's rows; a key that isn't
+    pinned passes no team, and lists what it did."""
+    from .credits import get_cost_summary
+    from .library.agents import list_library_agents
+    from .library.presets import list_presets
+    from .marketplace import list_submissions
+    from .runs import list_reviews, list_runs
+
+    target, empty, held = _LISTINGS[listing]
+    query = mocker.patch(target, new_callable=AsyncMock, return_value=empty)
+    mocker.patch(
+        "backend.api.external.v2.models.AutomationCostSummary.from_internal",
+        side_effect=lambda summary: summary,
+    )
+    auth = _pinned(ORG_A, TEAM_A) if pinned else _key_for(ORG_A, team_id=TEAM_A)
+    page = _page()
+    call = {
+        "runs": lambda: list_runs(graph_id=None, page=page, auth=auth),
+        "reviews": lambda: list_reviews(
+            run_id=None, review_status=None, page=page, auth=auth
+        ),
+        "library": lambda: list_library_agents(
+            published=None, favorite=None, page=page, auth=auth
+        ),
+        "presets": lambda: list_presets(graph_id=None, page=page, auth=auth),
+        "submissions": lambda: list_submissions(page=page, auth=auth),
+        "cost_summary": lambda: get_cost_summary(
+            since=None, until=None, top_runs_limit=10, auth=auth
+        ),
+    }[listing]
+
+    await call()
+
+    passed = query.await_args.kwargs
+    assert passed["organization_id"] == ORG_A
+    for name, (for_pinned, for_unpinned) in held.items():
+        assert passed.get(name) == (for_pinned if pinned else for_unpinned)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pinned", [True, False], ids=["pinned", "unpinned"])
+async def test_the_graph_listing_holds_a_pinned_key_to_what_it_opens(
+    mocker: pytest_mock.MockFixture, pinned: bool
+) -> None:
+    """A key pinned to a team lists what it opens by id there: its team's
+    workflows, and those in the team's library or shared with the team. A key
+    that isn't pinned lists every workflow it sees in the organization."""
+    from .graphs import list_graphs
+
+    held = mocker.patch(
+        "backend.data.team_graph_listing.list_team_graphs_paginated",
+        new_callable=AsyncMock,
+        return_value=([], _PAGE),
+    )
+    organization_wide = mocker.patch(
+        "backend.data.graph.list_graphs_paginated",
+        new_callable=AsyncMock,
+        return_value=([], _PAGE),
+    )
+    auth = _pinned(ORG_A, TEAM_A) if pinned else _key_for(ORG_A, team_id=TEAM_A)
+
+    await list_graphs(page=_page(), auth=auth)
+
+    if pinned:
+        organization_wide.assert_not_awaited()
+        passed = held.await_args.kwargs
+        assert (passed["organization_id"], passed["team_id"]) == (ORG_A, TEAM_A)
+    else:
+        held.assert_not_awaited()
+        passed = organization_wide.await_args.kwargs
+        assert passed["organization_id"] == ORG_A
+        assert passed.get("team_id_restriction") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pinned", [True, False], ids=["pinned", "picked"])
+async def test_a_submission_is_made_for_the_workflow_of_the_requests_team(
+    mocker: pytest_mock.MockFixture, pinned: bool
+) -> None:
+    """A new submission is for the workflow in the team the request acts in:
+    the team a key is pinned to, or the one a key that isn't pinned picks
+    with `X-Team-Id`, as in the app with that team selected."""
+    from . import marketplace
+
+    query = mocker.patch(
+        "backend.api.features.store.db.create_store_submission",
+        new_callable=AsyncMock,
+    )
+    mocker.patch(
+        "backend.api.external.v2.models.MarketplaceAgentSubmission.from_internal",
+        side_effect=lambda submission: submission,
+    )
+    auth = _pinned(ORG_A, TEAM_A) if pinned else _key_for(ORG_A, team_id=TEAM_A)
+
+    await marketplace.create_submission(request=Mock(changes_summary=None), auth=auth)
+
+    assert query.await_args.kwargs["organization_id"] == ORG_A
+    assert query.await_args.kwargs["team_id_restriction"] == TEAM_A
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pinned", [True, False], ids=["pinned", "unpinned"])
+@pytest.mark.parametrize(
+    "write", ["edit_store_submission", "delete_store_submission_or_raise"]
+)
+async def test_a_submission_write_is_held_to_a_pinned_keys_team(
+    mocker: pytest_mock.MockFixture, write: str, pinned: bool
+) -> None:
+    """A submission changed or withdrawn by id must be the team's, as in the
+    app with that team selected."""
+    from . import marketplace
+
+    query = mocker.patch(
+        f"backend.api.features.store.db.{write}", new_callable=AsyncMock
+    )
+    mocker.patch(
+        "backend.api.external.v2.models.MarketplaceAgentSubmission.from_internal",
+        side_effect=lambda submission: submission,
+    )
+    auth = _pinned(ORG_A, TEAM_A) if pinned else _key_for(ORG_A, team_id=TEAM_A)
+    call = {
+        "edit_store_submission": lambda: marketplace.edit_submission(
+            request=Mock(), version_id="v-1", auth=auth
+        ),
+        "delete_store_submission_or_raise": lambda: marketplace.delete_submission(
+            version_id="v-1", auth=auth
+        ),
+    }[write]
+
+    await call()
+
+    assert query.await_args.kwargs["organization_id"] == ORG_A
+    assert query.await_args.kwargs["team_id_restriction"] == (
+        TEAM_A if pinned else None
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_pinned_key_replays_only_its_teams_run(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """An `Idempotency-Key` claim answers with the run it started, held to the
+    key's team like any other read of a run."""
+    from .idempotency import replayed_run
+
+    lookup = mocker.patch(
+        "backend.data.execution.get_graph_execution",
+        new_callable=AsyncMock,
+        return_value=_run().model_copy(update={"team_id": "team-other"}),
+    )
+
+    with pytest.raises(NotFoundError):
+        await replayed_run(Mock(existing_run_id="run-1"), _pinned(ORG_A, TEAM_A))
+
+    assert lookup.await_args.kwargs["team_id_restriction"] == TEAM_A
+
+
+def _mock_graph_lookups(mocker: pytest_mock.MockFixture) -> list[AsyncMock]:
+    """The active version's lookup and the graph's, finding nothing."""
+    return [
+        mocker.patch(
+            f"backend.data.graph.{name}", new_callable=AsyncMock, return_value=None
+        )
+        for name in ("get_active_graph_version", "get_graph")
+    ]
 
 
 # ============================================================================
@@ -225,20 +465,48 @@ async def test_graph_read_from_an_org_home_key_is_not_team_filtered(
 
 
 @pytest.mark.asyncio
-async def test_org_key_resolves_to_its_own_org(
+async def test_org_key_resolves_to_its_own_orgs_default_team(
     mocker: pytest_mock.MockFixture,
 ) -> None:
     _mock_membership(mocker, org_id=ORG_A)
 
     tenant = await resolve_tenant(_credential(organization_id=ORG_A))
 
-    assert (tenant.organization_id, tenant.team_id) == (ORG_A, None)
+    assert (tenant.organization_id, tenant.team_id) == (ORG_A, TEAM_A)
+
+
+@pytest.mark.asyncio
+async def test_a_team_organizations_key_acts_at_its_home(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    _mock_membership(mocker, org_id=ORG_B)
+
+    tenant = await resolve_tenant(_credential(organization_id=ORG_B))
+
+    assert (tenant.organization_id, tenant.team_id) == (ORG_B, None)
+
+
+@pytest.mark.asyncio
+async def test_a_team_header_selects_another_team_its_owner_is_in(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    _mock_membership(mocker, org_id=ORG_A)
+
+    tenant = await resolve_tenant(
+        _credential(organization_id=ORG_A), requested_team="team-other"
+    )
+
+    assert (tenant.organization_id, tenant.team_id) == (ORG_A, "team-other")
 
 
 @pytest.mark.asyncio
 async def test_team_pinned_key_resolves_to_its_team(
     mocker: pytest_mock.MockFixture,
+    _org_a_is_the_callers_personal_org: AsyncMock,
 ) -> None:
+    """In a company organization, and is restricted to it: the team is what
+    it reaches, not only where it writes."""
+    _org_a_is_the_callers_personal_org.return_value = (PERSONAL_ORG, "personal-team")
     _mock_membership(mocker, org_id=ORG_A)
 
     tenant = await resolve_tenant(
@@ -246,6 +514,85 @@ async def test_team_pinned_key_resolves_to_its_team(
     )
 
     assert (tenant.organization_id, tenant.team_id) == (ORG_A, TEAM_A)
+    assert tenant.team_id_restriction == TEAM_A
+
+
+@pytest.mark.asyncio
+async def test_a_key_pinned_to_its_owners_personal_team_is_not_restricted(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """The app stores every key made in a personal organization pinned to its
+    default team. It acts there, and reaches everything its owner has in the
+    personal organization, rows from before organizations existed included."""
+    _mock_membership(mocker, org_id=ORG_A)
+
+    tenant = await resolve_tenant(
+        _credential(organization_id=ORG_A, team_id_restriction=TEAM_A)
+    )
+
+    assert (tenant.organization_id, tenant.team_id) == (ORG_A, TEAM_A)
+    assert tenant.team_id_restriction is None
+
+
+@pytest.mark.asyncio
+async def test_a_team_header_does_not_restrict_an_unpinned_key(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """The header picks where the request writes; what it reads is the
+    whole organization's."""
+    _mock_membership(mocker, org_id=ORG_A)
+
+    tenant = await resolve_tenant(
+        _credential(organization_id=ORG_A), requested_team="team-other"
+    )
+
+    assert (tenant.team_id, tenant.team_id_restriction) == ("team-other", None)
+
+
+@pytest.mark.asyncio
+async def test_a_pinned_key_that_resolves_to_another_team_is_refused(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """Rather than acting unrestricted: its reads would reach every team."""
+    _mock_membership(mocker, org_id=ORG_A)
+    mocker.patch(
+        "backend.api.external.v2.tenancy.resolve_credential_scope",
+        new_callable=AsyncMock,
+        return_value=CredentialScope(
+            organization_id=ORG_A, team_id=None, in_owners_personal_scope=False
+        ),
+    )
+
+    with pytest.raises(NotAuthorizedError):
+        await resolve_tenant(
+            _credential(organization_id=ORG_A, team_id_restriction=TEAM_A)
+        )
+
+
+@pytest.mark.parametrize(
+    "organization_id, team_id, unpinned, pinned",
+    [
+        (ORG_A, TEAM_A, True, True),
+        (ORG_A, None, True, False),
+        (ORG_A, "team-other", True, False),
+        (None, None, True, False),
+        ("", None, True, False),
+        (ORG_B, TEAM_A, False, False),
+        (ORG_B, None, False, False),
+    ],
+    ids=["its-team", "org-home", "other-team", "untagged", "untagged-schedule"]
+    + ["other-org-same-team-id", "other-org"],
+)
+def test_what_a_key_reaches(
+    organization_id: str | None, team_id: str | None, unpinned: bool, pinned: bool
+) -> None:
+    """A key that isn't pinned reaches its organization and untagged rows; one
+    pinned to a team reaches that team's rows only."""
+    assert reaches(_key_for(ORG_A), organization_id, team_id) is unpinned
+    assert reaches(_key_for(ORG_A, team_id=TEAM_A), organization_id, team_id) is (
+        unpinned
+    )
+    assert reaches(_pinned(ORG_A, TEAM_A), organization_id, team_id) is pinned
 
 
 @pytest.mark.asyncio
@@ -253,10 +600,14 @@ async def test_team_pinned_key_resolves_to_its_team(
     "team_member",
     [
         None,
-        Mock(status="INACTIVE", Team=Mock(orgId=ORG_A)),
-        Mock(status="ACTIVE", Team=Mock(orgId=ORG_B)),
+        Mock(status="INACTIVE", Team=Mock(orgId=ORG_A, archivedAt=None)),
+        Mock(status="ACTIVE", Team=Mock(orgId=ORG_B, archivedAt=None)),
+        Mock(
+            status="ACTIVE",
+            Team=Mock(orgId=ORG_A, archivedAt=datetime.now(tz=timezone.utc)),
+        ),
     ],
-    ids=["removed", "inactive", "team-moved-orgs"],
+    ids=["removed", "inactive", "team-moved-orgs", "team-deleted"],
 )
 async def test_team_pinned_key_is_rejected_once_its_team_membership_ends(
     mocker: pytest_mock.MockFixture, team_member: Mock | None
@@ -272,20 +623,17 @@ async def test_team_pinned_key_is_rejected_once_its_team_membership_ends(
 
 
 @pytest.mark.asyncio
-async def test_key_without_org_falls_back_to_the_personal_org_at_org_home(
+async def test_key_without_org_acts_in_the_personal_default_team(
     mocker: pytest_mock.MockFixture,
+    _org_a_is_the_callers_personal_org: AsyncMock,
 ) -> None:
-    """Org-home, never the default team: a team is an exact-match read filter,
-    so a team here would hide graphs a pre-org key could read yesterday."""
-    mocker.patch(
-        "backend.api.features.orgs.db.get_user_default_team",
-        new_callable=AsyncMock,
-        return_value=(PERSONAL_ORG, "personal-team"),
-    )
+    """Where a personal organization's rows live: a team is an exact-match
+    read filter, and migration 20261104140000 moved org-home rows there."""
+    _org_a_is_the_callers_personal_org.return_value = (PERSONAL_ORG, "personal-team")
 
     tenant = await resolve_tenant(_credential())
 
-    assert (tenant.organization_id, tenant.team_id) == (PERSONAL_ORG, None)
+    assert (tenant.organization_id, tenant.team_id) == (PERSONAL_ORG, "personal-team")
 
 
 @pytest.mark.asyncio
@@ -315,7 +663,7 @@ async def test_team_header_selects_a_team_the_caller_belongs_to(
 ) -> None:
     prisma = _mock_membership(mocker, org_id=ORG_A)
     prisma.teammember.find_unique = AsyncMock(
-        return_value=Mock(status="ACTIVE", Team=Mock(orgId=ORG_A))
+        return_value=Mock(status="ACTIVE", Team=Mock(orgId=ORG_A, archivedAt=None))
     )
 
     tenant = await resolve_tenant(
@@ -344,7 +692,7 @@ async def test_team_header_cannot_reach_another_orgs_team(
 ) -> None:
     prisma = _mock_membership(mocker, org_id=ORG_A)
     prisma.teammember.find_unique = AsyncMock(
-        return_value=Mock(status="ACTIVE", Team=Mock(orgId=ORG_B))
+        return_value=Mock(status="ACTIVE", Team=Mock(orgId=ORG_B, archivedAt=None))
     )
 
     with pytest.raises(NotAuthorizedError):
@@ -355,15 +703,11 @@ async def test_team_header_cannot_reach_another_orgs_team(
 
 @pytest.mark.asyncio
 async def test_account_without_a_personal_org_is_rejected(
-    mocker: pytest_mock.MockFixture,
+    _org_a_is_the_callers_personal_org: AsyncMock,
 ) -> None:
-    mocker.patch(
-        "backend.api.features.orgs.db.get_user_default_team",
-        new_callable=AsyncMock,
-        return_value=(None, None),
-    )
+    _org_a_is_the_callers_personal_org.return_value = (None, None)
 
-    with pytest.raises(NotAuthorizedError):
+    with pytest.raises(NotAuthorizedError, match="No organization context"):
         await resolve_tenant(_credential())
 
 
@@ -387,6 +731,93 @@ async def test_org_a_key_cannot_read_an_org_b_library_agent(
 
     with pytest.raises(NotFoundError):
         await get_library_agent(agent_id="la-1", auth=_key_for(ORG_A))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pinned", [False, True], ids=["unpinned", "pinned"])
+async def test_a_trigger_is_set_up_where_the_request_acts(
+    mocker: pytest_mock.MockFixture, pinned: bool
+) -> None:
+    """In the team the request acts in, with its workflow's expert found
+    there too, as the internal route sets one up: a key pinned to the team,
+    or one that selected it."""
+    from .library.presets import setup_trigger
+    from .models import AgentTriggerSetupRequest
+
+    mocker.patch(
+        "backend.api.external.v2.library.presets._graph_in_tenant",
+        new_callable=AsyncMock,
+    )
+    expert = mocker.patch(
+        "backend.api.features.experts.experts_db.resolve_expert_for_graph",
+        new_callable=AsyncMock,
+        return_value=None,
+    )
+    setup = mocker.patch(
+        "backend.api.features.library.triggers.setup_triggered_preset",
+        new_callable=AsyncMock,
+    )
+    mocker.patch("backend.api.external.v2.library.presets.AgentPreset.from_internal")
+    auth = _pinned(ORG_A, TEAM_A) if pinned else _key_for(ORG_A, team_id=TEAM_A)
+
+    await setup_trigger(
+        request=AgentTriggerSetupRequest(
+            name="On a message",
+            description="",
+            graph_id="graph-1",
+            graph_version=1,
+            trigger_config={},
+            inputs={},
+            credentials_inputs={},
+        ),
+        auth=auth,
+    )
+
+    made = setup.await_args.kwargs
+    assert (made["organization_id"], made["team_id"]) == (ORG_A, TEAM_A)
+    found = expert.await_args.kwargs
+    assert (found["organization_id"], found["team_id"], found["enforce_scope"]) == (
+        ORG_A,
+        TEAM_A,
+        True,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pinned", [False, True], ids=["unpinned", "pinned"])
+@pytest.mark.parametrize("route", ["read", "fork"])
+async def test_a_library_entry_out_of_reach_answers_as_a_missing_one(
+    mocker: pytest_mock.MockFixture, route: str, pinned: bool
+) -> None:
+    """The same 404 and words for an entry in another organization as for
+    one that doesn't exist, a fork's source included, so the answer doesn't
+    say which."""
+    from .library.agents import fork_library_agent, get_library_agent
+
+    lookup = mocker.patch(
+        "backend.api.features.library.db.get_library_agent", new_callable=AsyncMock
+    )
+    mocker.patch(
+        "backend.api.external.v2.tenancy.resolve_graph_grant",
+        new_callable=AsyncMock,
+        return_value=None,
+    )
+    auth = _pinned(ORG_A, TEAM_A) if pinned else _key_for(ORG_A)
+    call = {
+        "read": lambda: get_library_agent(agent_id="la-1", auth=auth),
+        "fork": lambda: fork_library_agent(agent_id="la-1", auth=auth),
+    }[route]
+
+    lookup.return_value = Mock(
+        organization_id=ORG_B, team_id=None, graph_id="g1", graph_version=1
+    )
+    with pytest.raises(NotFoundError) as elsewhere:
+        await call()
+    lookup.side_effect = NotFoundError("Library agent #la-1 not found")
+    with pytest.raises(NotFoundError) as missing:
+        await call()
+
+    assert str(elsewhere.value) == str(missing.value) == "Library entry #la-1 not found"
 
 
 @pytest.mark.asyncio
@@ -477,7 +908,7 @@ async def test_org_a_key_cannot_execute_an_org_b_preset(
     [
         ("get", None),
         ("update", "update_triggered_preset"),
-        ("delete", "delete_preset_with_webhook_cleanup"),
+        ("delete", "delete_preset_detaching_webhook"),
     ],
 )
 async def test_org_a_key_cannot_reach_an_org_b_preset(
@@ -495,7 +926,7 @@ async def test_org_a_key_cannot_reach_an_org_b_preset(
         name: mocker.patch(
             f"backend.api.features.library.triggers.{name}", new_callable=AsyncMock
         )
-        for name in ("update_triggered_preset", "delete_preset_with_webhook_cleanup")
+        for name in ("update_triggered_preset", "delete_preset_detaching_webhook")
     }
     handler = {
         "get": lambda: presets.get_preset(preset_id="p-1", auth=_key_for(ORG_A)),
@@ -557,9 +988,14 @@ async def test_org_a_key_cannot_delete_an_org_b_folder(
     from .library.folders import delete_folder
 
     mocker.patch(
-        "backend.api.features.library.db.get_folder",
+        "backend.api.features.library.db.get_folder_scope",
         new_callable=AsyncMock,
-        return_value=Mock(organization_id=ORG_B),
+        return_value=(ORG_B, None),
+    )
+    mocker.patch(
+        "backend.api.external.v2.library.helpers.get_user_team_ids",
+        new_callable=AsyncMock,
+        return_value=[],
     )
     delete = mocker.patch(
         "backend.api.features.library.db.delete_folder", new_callable=AsyncMock
@@ -602,6 +1038,7 @@ async def test_org_a_key_cannot_see_or_delete_an_org_b_schedule(
         get_graph_execution_schedules=AsyncMock(
             return_value=[_schedule("s-a", ORG_A), _schedule("s-b", ORG_B)]
         ),
+        get_graph_execution_schedule=AsyncMock(return_value=_schedule("s-b", ORG_B)),
         delete_schedule=AsyncMock(),
     )
     mocker.patch(
@@ -766,6 +1203,13 @@ def _key_for(organization_id: str, team_id: str | None = None) -> TenantContext:
     )
 
 
+def _pinned(organization_id: str, team_id: str) -> TenantContext:
+    """A key pinned to the team, as `resolve_tenant` resolves one."""
+    return _key_for(organization_id, team_id).model_copy(
+        update={"team_id_restriction": team_id}
+    )
+
+
 def _credential(
     organization_id: str | None = None, team_id_restriction: str | None = None
 ) -> APIAuthorizationInfo:
@@ -790,7 +1234,7 @@ def _mock_membership(
         return_value=Mock(status=status, Org=Mock(id=org_id, deletedAt=deleted_at))
     )
     prisma.teammember.find_unique = AsyncMock(
-        return_value=Mock(status="ACTIVE", Team=Mock(orgId=org_id))
+        return_value=Mock(status="ACTIVE", Team=Mock(orgId=org_id, archivedAt=None))
     )
     return prisma
 

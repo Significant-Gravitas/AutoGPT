@@ -7,9 +7,11 @@ import pytest
 from redis.exceptions import RedisClusterException, RedisError
 
 from backend.copilot import rate_limit, usage_activation
+from backend.copilot.limit_tracking import LimitReading
 from backend.copilot.trial_cost_context import TrialCostContext
 from backend.copilot.trial_reads import trial_reads_shared
 from backend.data import pro_activation
+from backend.data.entitlement_limits import build_budget_ctx
 from backend.data.pro_activation import UsageActivationState
 from backend.data.subscription_trial import TrialState
 from backend.util import feature_flag
@@ -35,7 +37,6 @@ from .rate_limit import (
     _weekly_key,
     _weekly_reset_time,
     acquire_reset_lock,
-    build_budget_ctx,
     check_rate_limit,
     get_daily_reset_count,
     get_global_rate_limits,
@@ -274,6 +275,9 @@ class TestCheckRateLimit:
                     _USER, daily_cost_limit=10000, weekly_cost_limit=50000
                 )
             assert exc_info.value.window == "daily"
+        # Where the account stood, in dollars, for chat_blocked.
+        assert exc_info.value.reading == LimitReading(tier="PRO", used=0.01, cap=0.01)
+        assert exc_info.value.refills_at == exc_info.value.resets_at
 
     @pytest.mark.asyncio
     async def test_skip_daily_bypasses_daily_cap_but_still_checks_weekly(self):
@@ -324,6 +328,7 @@ class TestCheckRateLimit:
                     _USER, daily_cost_limit=10000, weekly_cost_limit=50000
                 )
             assert exc_info.value.window == "weekly"
+        assert exc_info.value.reading == LimitReading(tier="PRO", used=0.05, cap=0.05)
 
     @pytest.mark.asyncio
     async def test_both_windows_used_up_names_the_one_that_refills_last(self):
@@ -547,10 +552,12 @@ class TestEnforcePaymentPaywall:
             new=AsyncMock(return_value=SubscriptionTier.NO_TIER),
         )
         set_platform_payment(True)
-        from .rate_limit import UserPaywalledError, enforce_payment_paywall
+        from backend.data.entitlement import enforce_entitlement
+
+        from .rate_limit import UserPaywalledError
 
         with pytest.raises(UserPaywalledError) as exc_info:
-            await enforce_payment_paywall(_USER)
+            await enforce_entitlement(_USER)
         assert "subscription" in str(exc_info.value).lower()
 
     @pytest.mark.asyncio
@@ -560,9 +567,9 @@ class TestEnforcePaymentPaywall:
             "backend.copilot.rate_limit._fetch_user_tier",
             new=AsyncMock(return_value=SubscriptionTier.NO_TIER),
         )
-        from .rate_limit import enforce_payment_paywall
+        from backend.data.entitlement import enforce_entitlement
 
-        await enforce_payment_paywall(_USER)  # must not raise
+        await enforce_entitlement(_USER)  # must not raise
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -584,9 +591,9 @@ class TestEnforcePaymentPaywall:
             new=AsyncMock(return_value=tier),
         )
         set_platform_payment(True)
-        from .rate_limit import enforce_payment_paywall
+        from backend.data.entitlement import enforce_entitlement
 
-        await enforce_payment_paywall(_USER)  # must not raise
+        await enforce_entitlement(_USER)  # must not raise
 
 
 class TestIsUserPaywalled:
@@ -755,10 +762,10 @@ class TestFetchUserTierErrorPropagation:
         mocker.patch("backend.copilot.rate_limit.user_db", return_value=mock_db)
         from fastapi import HTTPException
 
-        from .rate_limit import enforce_payment_paywall
+        from backend.data.entitlement import enforce_entitlement
 
         with pytest.raises(HTTPException) as exc_info:
-            await enforce_payment_paywall(_USER)
+            await enforce_entitlement(_USER)
         assert exc_info.value.status_code == 503  # not 402
         assert exc_info.value.headers.get("Retry-After") == "30"
 
@@ -776,10 +783,12 @@ class TestEnforcePaymentPaywallInline:
             new=AsyncMock(return_value=SubscriptionTier.NO_TIER),
         )
         set_platform_payment(True)
-        from .rate_limit import UserPaywalledError, enforce_payment_paywall
+        from backend.data.entitlement import enforce_entitlement
+
+        from .rate_limit import UserPaywalledError
 
         with pytest.raises(UserPaywalledError):
-            await enforce_payment_paywall(_USER)
+            await enforce_entitlement(_USER)
 
     @pytest.mark.asyncio
     async def test_passes_paid_user(self, mocker):
@@ -787,9 +796,9 @@ class TestEnforcePaymentPaywallInline:
             "backend.copilot.rate_limit._fetch_user_tier",
             new=AsyncMock(return_value=SubscriptionTier.PRO),
         )
-        from .rate_limit import enforce_payment_paywall
+        from backend.data.entitlement import enforce_entitlement
 
-        await enforce_payment_paywall(_USER)  # must not raise
+        await enforce_entitlement(_USER)  # must not raise
 
     @pytest.mark.asyncio
     async def test_db_failure_raises_503(self, mocker):
@@ -802,10 +811,10 @@ class TestEnforcePaymentPaywallInline:
         )
         from fastapi import HTTPException
 
-        from .rate_limit import enforce_payment_paywall
+        from backend.data.entitlement import enforce_entitlement
 
         with pytest.raises(HTTPException) as exc_info:
-            await enforce_payment_paywall(_USER)
+            await enforce_entitlement(_USER)
         assert exc_info.value.status_code == 503
         assert exc_info.value.headers.get("Retry-After") == "30"
 
@@ -829,10 +838,10 @@ class TestEnforcePaymentPaywallContinued:
         set_platform_payment(True)
         from fastapi import HTTPException
 
-        from .rate_limit import enforce_payment_paywall
+        from backend.data.entitlement import enforce_entitlement
 
         with pytest.raises(HTTPException) as exc_info:
-            await enforce_payment_paywall(_USER)
+            await enforce_entitlement(_USER)
         assert exc_info.value.status_code == 503
         assert exc_info.value.headers.get("Retry-After") == "30"
 
@@ -1631,6 +1640,14 @@ class TestSetUserTier:
         """Clear the get_user_tier cache before each test."""
         get_user_tier.cache_clear()  # type: ignore[attr-defined]
 
+    @pytest.fixture(autouse=True)
+    def _no_person_sync(self):
+        """The PostHog person sync it schedules is tested on its own
+        (``posthog_lifecycle_hooks_test``); here it would only run in the
+        background against unmocked boundaries."""
+        with patch("backend.copilot.rate_limit.schedule_posthog_lifecycle_sync"):
+            yield
+
     @pytest.mark.asyncio
     async def test_updates_db_and_invalidates_cache(self):
         """set_user_tier should persist to DB and invalidate the tier cache."""
@@ -1716,7 +1733,7 @@ class TestSetUserTier:
 
         mock_sub = MagicMock()
         mock_sub.id = "sub_abc"
-        mock_sub["items"].data = [MagicMock(price=MagicMock(id="price_mismatch"))]
+        mock_sub.items.data = [MagicMock(price=MagicMock(id="price_mismatch"))]
 
         with (
             patch(
@@ -2775,7 +2792,7 @@ class TestWarnIfStripeSubscriptionDriftsYearly:
 
         mock_sub = MagicMock()
         mock_sub.id = "sub_yearly"
-        mock_sub["items"].data = [MagicMock(price=MagicMock(id="price_pro_yearly"))]
+        mock_sub.items.data = [MagicMock(price=MagicMock(id="price_pro_yearly"))]
 
         async def price_lookup(tier, billing_cycle="monthly"):
             if tier == SubscriptionTier.PRO and billing_cycle == "monthly":
@@ -2819,7 +2836,7 @@ class TestWarnIfStripeSubscriptionDriftsYearly:
 
         mock_sub = MagicMock()
         mock_sub.id = "sub_drift"
-        mock_sub["items"].data = [MagicMock(price=MagicMock(id="price_max_yearly"))]
+        mock_sub.items.data = [MagicMock(price=MagicMock(id="price_max_yearly"))]
 
         async def price_lookup(tier, billing_cycle="monthly"):
             if tier == SubscriptionTier.PRO and billing_cycle == "monthly":
@@ -3148,7 +3165,7 @@ class TestGetStripeSweepRevertWarning:
         items = MagicMock()
         items.data = [item]
         sub = MagicMock(id="sub_1")
-        sub.__getitem__.side_effect = lambda key: {"items": items}[key]
+        sub.items = items
         return sub
 
     @pytest.mark.asyncio

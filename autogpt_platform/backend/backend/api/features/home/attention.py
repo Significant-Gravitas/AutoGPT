@@ -13,6 +13,7 @@ from backend.copilot.gate.review import GATE_NODE_PREFIX, GateReviewPayload
 from backend.copilot.model import ChatSessionInfo, PendingQuestion
 from backend.copilot.scheduled_chats.service import PausedScheduledChat
 from backend.executor.scheduler import CopilotTurnJobInfo, GraphExecutionJobInfo
+from backend.util.tenancy_urls import copilot_path
 
 from .helpers import setup_count, to_home_expert
 from .models import HomeAction, HomeAttentionItem, HomeExpert, HomeHeadline
@@ -96,7 +97,7 @@ def _gate_attention(
         priority=("high" if now - created_at > timedelta(hours=24) else "normal"),
         title=gate.headline.text,
         headline=HomeHeadline(ask=gate.headline.ask, object=gate.headline.object),
-        description=_gate_reason(gate),
+        description=_gate_reason(gate, review),
         why_it_matters="Nothing runs until you approve it.",
         expert=_review_expert(review),
         created_at=created_at,
@@ -133,12 +134,12 @@ def _gate_payload(review: PendingHumanReviewModel) -> GateReviewPayload | None:
         return None
 
 
-def _gate_reason(gate: GateReviewPayload) -> str:
+def _gate_reason(gate: GateReviewPayload, review: PendingHumanReviewModel) -> str:
     if gate.reason_kind == "supervisor" and gate.reason:
         return f"Not sure this is safe: {gate.reason}"
     if gate.reason_kind in ("subject", "rule", "content") and gate.reason:
         return gate.reason
-    return f"{AUTOPILOT_NAME} is waiting for your approval."
+    return f"{review.expert_name or AUTOPILOT_NAME} is waiting for your approval."
 
 
 def _named_value(gate: GateReviewPayload, key: str) -> str | None:
@@ -166,7 +167,7 @@ def _preview_value(value: object) -> str:
 
 def _waiting_on(review: PendingHumanReviewModel) -> str:
     if review.session_id:
-        return AUTOPILOT_NAME
+        return review.expert_name or AUTOPILOT_NAME
     if review.agent_name:
         return f"Workflow “{review.agent_name}”"
     return "A workflow"
@@ -274,7 +275,11 @@ def _question_attention(
         created_at=as_utc(question.asked_at),
         primary_action=HomeAction(
             label="Answer",
-            href=f"/copilot?sessionId={quote(session.session_id)}",
+            href=copilot_path(
+                session.session_id,
+                session.organization_id,
+                session.team_id,
+            ),
         ),
     )
 
@@ -331,7 +336,7 @@ def _clip(text: str) -> str:
     compact = " ".join(text.split())
     if len(compact) <= _PREVIEW_MAX:
         return compact
-    return f"{compact[:_PREVIEW_MAX - 3]}…"
+    return f"{compact[: _PREVIEW_MAX - 3]}…"
 
 
 def _attention_sort_key(item: HomeAttentionItem) -> tuple[int, datetime]:
@@ -342,7 +347,19 @@ def _attention_sort_key(item: HomeAttentionItem) -> tuple[int, datetime]:
 
 def _review_link(review: PendingHumanReviewModel) -> str:
     if review.session_id:
-        return f"/copilot?sessionId={quote(review.session_id)}"
+        return copilot_path(
+            review.session_id,
+            review.organization_id,
+            review.team_id,
+        )
     if review.library_agent_id and review.graph_exec_id:
-        return run_link(review.library_agent_id, review.graph_exec_id) or "/library"
+        return (
+            run_link(
+                review.library_agent_id,
+                review.graph_exec_id,
+                review.organization_id,
+                review.team_id,
+            )
+            or "/library"
+        )
     return "/library"

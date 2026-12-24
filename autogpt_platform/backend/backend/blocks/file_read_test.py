@@ -1,87 +1,81 @@
-"""Regression tests for FileReadBlock delimiter and size-limit chunking."""
+"""File Read's outputs: the whole text without a delimiter, one per row with one."""
 
-from unittest.mock import AsyncMock, patch
+from pathlib import Path
+from typing import Any
 
 import pytest
 
+from backend.blocks import text
 from backend.blocks.text import FileReadBlock
 from backend.data.execution import ExecutionContext
 
 
-@pytest.mark.asyncio
+@pytest.fixture
+def read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Runs the block on a file holding *content* and returns its outputs."""
+    path = tmp_path / "rows.txt"
+
+    async def stored(**_: Any) -> str:
+        return path.name
+
+    monkeypatch.setattr(text, "store_media_file", stored)
+    monkeypatch.setattr(text, "get_exec_file_path", lambda *_: str(path))
+
+    async def run(content: str, **inputs: Any) -> list[str]:
+        path.write_text(content, encoding="utf-8")
+        outputs = [
+            output
+            async for output in FileReadBlock().run(
+                FileReadBlock.Input(file_input="rows.txt", **inputs),
+                execution_context=ExecutionContext(user_id="u", graph_exec_id="g"),
+            )
+        ]
+        assert {name for name, _ in outputs} <= {"content"}
+        return [value for _, value in outputs]
+
+    return run
+
+
 @pytest.mark.parametrize(
-    ("delimiter", "skip_rows", "row_limit", "size_limit", "expected"),
+    "inputs, expected",
     [
-        ("", 0, 0, 0, ["one\ntwo\nthree"]),
-        ("\n", 0, 0, 0, ["one", "two", "three"]),
-        ("\n", 1, 1, 0, ["two"]),
-        ("\n", 0, 0, 2, ["on", "e", "tw", "o", "th", "re", "e"]),
-        ("", 0, 0, 4, ["one\n", "two\n", "thre", "e"]),
-        ("\n", 5, 0, 0, [""]),
+        ({}, ["one", "two", "three"]),
+        ({"skip_rows": 1, "row_limit": 1}, ["two"]),
+        # Rows are cut on their own, never across a row's end.
+        ({"size_limit": 2}, ["on", "e", "tw", "o", "th", "re", "e"]),
+        ({"skip_rows": 5}, [""]),
     ],
 )
-async def test_file_read_chunks_each_row_without_rejoining(
-    tmp_path, delimiter, skip_rows, row_limit, size_limit, expected
+async def test_each_row_is_an_output_of_its_own(read, inputs, expected):
+    assert await read("one\ntwo\nthree", delimiter="\n", **inputs) == expected
+
+
+@pytest.mark.parametrize("size_limit", [0, 5])
+async def test_a_blank_row_is_an_empty_output_but_a_final_newline_is_not_a_row(
+    read, size_limit
 ):
-    file_path = tmp_path / "rows.txt"
-    file_path.write_text("one\ntwo\nthree", encoding="utf-8")
+    rows = await read("one\n\nthree\n", delimiter="\n", size_limit=size_limit)
 
-    block = FileReadBlock()
-    input_data = FileReadBlock.Input(
-        file_input="data:text/plain;base64,b25l",
-        delimiter=delimiter,
-        skip_rows=skip_rows,
-        row_limit=row_limit,
-        size_limit=size_limit,
-    )
-    context = ExecutionContext(user_id="test-user", graph_exec_id="test-exec")
-
-    with (
-        patch(
-            "backend.blocks.text.store_media_file",
-            new_callable=AsyncMock,
-            return_value="rows.txt",
-        ),
-        patch(
-            "backend.blocks.text.get_exec_file_path",
-            return_value=str(file_path),
-        ),
-    ):
-        actual = [
-            item async for item in block.run(input_data, execution_context=context)
-        ]
-
-    assert actual == [("content", chunk) for chunk in expected]
+    assert rows == ["one", "", "three"]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("size_limit", [0, 3])
-async def test_file_read_emits_empty_content_for_blank_rows(tmp_path, size_limit):
-    file_path = tmp_path / "rows.txt"
-    file_path.write_text("one\n\nthree", encoding="utf-8")
+@pytest.mark.parametrize(
+    "content, inputs, expected",
+    [
+        ("one\ntwo\n", {}, ["one\ntwo\n"]),
+        ("one\ntwo", {"size_limit": 4}, ["one\n", "two"]),
+        ("one", {"skip_rows": 1}, [""]),
+        ("", {}, []),
+    ],
+)
+async def test_without_a_delimiter_nothing_changes(read, content, inputs, expected):
+    assert await read(content, **inputs) == expected
 
-    block = FileReadBlock()
-    input_data = FileReadBlock.Input(
-        file_input="data:text/plain;base64,b25l",
-        delimiter="\n",
-        size_limit=size_limit,
-    )
-    context = ExecutionContext(user_id="test-user", graph_exec_id="test-exec")
 
-    with (
-        patch(
-            "backend.blocks.text.store_media_file",
-            new_callable=AsyncMock,
-            return_value="rows.txt",
-        ),
-        patch(
-            "backend.blocks.text.get_exec_file_path",
-            return_value=str(file_path),
-        ),
-    ):
-        actual = [
-            item async for item in block.run(input_data, execution_context=context)
-        ]
+async def test_too_many_rows_are_refused_until_a_row_limit_fits(read, monkeypatch):
+    monkeypatch.setattr(text, "MAX_FILE_ROWS", 3)
+    content = "a\nb\nc\nd\n"
 
-    expected = ["one", "", "three"] if size_limit == 0 else ["one", "", "thr", "ee"]
-    assert actual == [("content", chunk) for chunk in expected]
+    with pytest.raises(ValueError, match="4 rows to output, over the limit of 3"):
+        await read(content, delimiter="\n")
+    assert await read(content, delimiter="\n", row_limit=3) == ["a", "b", "c"]

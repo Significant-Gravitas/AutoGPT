@@ -1,17 +1,38 @@
 """Pydantic models for tool responses."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from enum import Enum
 from typing import Any, Literal, Self
 
-from pydantic import BaseModel, Field, PrivateAttr, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    PrivateAttr,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
 from backend.copilot.graphiti.memory_model import MemoryForgetFailure
 from backend.copilot.tool_image import ImageCarrier
+from backend.copilot.tools.error_codes import declared_error_codes
 from backend.copilot.tools.execution_utils import NodeFailureSummary
+from backend.copilot.tools.external_links import (
+    APP_LINK_FIELDS,
+    FILES_PAGE,
+    pages_in_full,
+)
+from backend.copilot.tools.review_card import preview_input
+from backend.data.feedback_prompts import FeedbackPromptKind
 from backend.data.graph import BaseGraph, GraphTriggerInfo
 from backend.data.model import CredentialsMetaInput
 from backend.integrations.providers import ProviderName
+from backend.util.settings import Config
+
+_config = Config()
 
 
 class ResponseType(str, Enum):
@@ -106,6 +127,7 @@ class ResponseType(str, Enum):
     BROWSER_NAVIGATE = "browser_navigate"
     BROWSER_ACT = "browser_act"
     BROWSER_SCREENSHOT = "browser_screenshot"
+    DESKTOP_BROWSER = "desktop_browser"
 
     # Code execution
     BASH_EXEC = "bash_exec"
@@ -150,9 +172,74 @@ class ResponseType(str, Enum):
     EXPERT_CHAT_LIST = "expert_chat_list"
     EXPERT_CHAT_TRANSCRIPT = "expert_chat_transcript"
     EXPERT_ONBOARDING = "expert_onboarding"
+    UI_BLOCKS = "ui_blocks"
+    FEEDBACK_PROMPT = "feedback_prompt"
     TEAM_CONSULT = "team_consult"
     SESSION_LIST = "session_list"
     SESSION_MESSAGE = "session_message"
+
+    # Onboarding interview
+    INTERVIEW_ENDED = "interview_ended"
+
+
+# Set while a tool runs for an External API client, such as an MCP client.
+# Its session is made for that one call, so its id means nothing to the client,
+# and a path in the app opens only inside the app, so it gets full links.
+# Read when a response is serialized: only what `BaseTool.execute` serializes
+# while the tool runs is changed for the client, and there `model_dump()` does
+# what `model_dump_json()` does. A response serialized afterwards is unchanged.
+_external_caller: ContextVar[bool] = ContextVar("tool_external_caller", default=False)
+# False while a tool runs whose text echoes the caller's own paths (the
+# workspace file tools): a file at /library is a path, not the Library page.
+_text_names_pages: ContextVar[bool] = ContextVar("tool_text_names_pages", default=True)
+# The strings the call sent, while its reply is serialized: a page inside one,
+# such as a search for "search /library", is the caller's text, not a link.
+_caller_strings: ContextVar[tuple[str, ...]] = ContextVar(
+    "tool_caller_strings", default=()
+)
+
+
+@contextmanager
+def answering_external_caller(
+    external: bool,
+    text_names_pages: bool = True,
+    caller_strings: tuple[str, ...] = (),
+) -> Iterator[None]:
+    """While open, a response leaves out its session_id and links to the app in
+    full if `external`; its text's pages too, unless `text_names_pages` is
+    false for a tool whose text echoes the caller's paths. A page inside one of
+    `caller_strings`, the strings the call sent, stays as the caller wrote it."""
+    token = _external_caller.set(external)
+    pages = _text_names_pages.set(text_names_pages)
+    strings = _caller_strings.set(caller_strings)
+    try:
+        yield
+    finally:
+        _caller_strings.reset(strings)
+        _text_names_pages.reset(pages)
+        _external_caller.reset(token)
+
+
+def _for_an_external_caller(data: dict[str, Any]) -> dict[str, Any]:
+    """A serialized response as an External API client gets it: without the
+    session id, and with full links where the chat gets paths in the app."""
+    data.pop("session_id", None)
+    app = (_config.frontend_base_url or _config.platform_base_url).rstrip("/")
+    if not app:
+        return data
+    for field in APP_LINK_FIELDS:
+        if (link := data.get(field)) and link.startswith("/"):
+            data[field] = app + link
+    download_url = data.get("download_url")
+    if download_url and download_url.startswith("workspace://"):
+        data["download_url"] = app + FILES_PAGE
+    if not _text_names_pages.get():
+        return data
+    if message := data.get("message"):
+        data["message"] = pages_in_full(message, app, _caller_strings.get())
+    if suggestions := data.get("suggestions"):
+        data["suggestions"] = [pages_in_full(text, app) for text in suggestions]
+    return data
 
 
 # Base response model
@@ -162,6 +249,14 @@ class ToolResponseBase(ImageCarrier):
     type: ResponseType
     message: str
     session_id: str | None = None
+
+    # No return annotation, on purpose: one would replace every response's
+    # JSON schema, which the OpenAPI document and the frontend's types read.
+    @model_serializer(mode="wrap")
+    def _for_the_caller(self, handler: SerializerFunctionWrapHandler):
+        data = handler(self)
+        return _for_an_external_caller(data) if _external_caller.get() else data
+
     # None until the producer declares it, and the content judge then reads the
     # whole response.
     _outside: tuple[Any, ...] | None = PrivateAttr(default=None)
@@ -184,6 +279,11 @@ class ToolResponseBase(ImageCarrier):
         """Mark this response as carrying what a Google block returned."""
         self._google_data = self._google_data or google_data
         return self
+
+    def failure_reason(self) -> str:
+        """What a failed call is named by in analytics: never its text, which
+        can quote the user's content."""
+        return type(self).__name__
 
     @property
     def holds_google_data(self) -> bool:
@@ -264,19 +364,6 @@ class NoResultsResponse(ToolResponseBase):
     type: ResponseType = ResponseType.NO_RESULTS
     suggestions: list[str] = []
     name: str = "no_results"
-
-
-# Agent details models
-class InputField(BaseModel):
-    """Input field specification."""
-
-    name: str
-    type: str = "string"
-    description: str = ""
-    required: bool = False
-    default: Any | None = None
-    options: list[Any] | None = None
-    format: str | None = None
 
 
 class ExecutionOptions(BaseModel):
@@ -367,7 +454,12 @@ class SetupRequirementsResponse(ToolResponseBase):
 
 # Execution models
 class ExecutionStartedResponse(ToolResponseBase):
-    """Response for run/schedule actions."""
+    """Response for a run that started.
+
+    Chats saved before schedules got their own reply also hold this shape with
+    `status` "SCHEDULED" and the schedule's id in `execution_id`; readers of
+    saved messages still treat those as schedules.
+    """
 
     type: ResponseType = ResponseType.EXECUTION_STARTED
     execution_id: str
@@ -377,6 +469,28 @@ class ExecutionStartedResponse(ToolResponseBase):
     library_agent_link: str | None = None
     status: str = "QUEUED"
     # Set when the run was started with save_as_preset=true.
+    saved_preset_id: str | None = None
+
+
+class ScheduleCreatedResponse(ToolResponseBase):
+    """A schedule set up, or found already set up: a chat follow-up, or a
+    workflow's runs."""
+
+    type: ResponseType = ResponseType.SCHEDULE_CREATED
+    schedule_id: str
+    next_run_time: str
+    is_recurring: bool
+    # True when an identical schedule was already set and nothing was added.
+    already_scheduled: bool = False
+    # A workflow's schedule (run_agent) sets these; a follow-up leaves them out.
+    name: str | None = None
+    cron: str | None = None
+    timezone: str | None = None
+    graph_id: str | None = None
+    graph_name: str | None = None
+    library_agent_id: str | None = None
+    library_agent_link: str | None = None
+    # Set when the schedule was made with save_as_preset=true.
     saved_preset_id: str | None = None
 
 
@@ -395,6 +509,13 @@ class ErrorResponse(ToolResponseBase):
     execution_id: str | None = None
     error: str | None = None
     details: dict[str, Any] | None = None
+
+    def failure_reason(self) -> str:
+        # Only a code a tool declares: ``error`` can hold a failure's own words.
+        code = self.error
+        if code is not None and code in declared_error_codes():
+            return code
+        return super().failure_reason()
 
 
 class SubSessionProgressSnapshot(BaseModel):
@@ -500,7 +621,10 @@ class SubSessionStatusResponse(ToolResponseBase):
     )
     response: str | None = Field(
         default=None,
-        description="Assistant response text when status=completed.",
+        description=(
+            "Assistant response text when status=completed, or the unfinished "
+            "text of a child session that was stopped."
+        ),
     )
     sub_autopilot_session_id: str | None = Field(
         default=None,
@@ -587,6 +711,7 @@ class ExecutionOutputInfo(BaseModel):
     inputs_summary: dict[str, Any] | None = None
     node_executions: list[dict[str, Any]] | None = None
     nodes_failed: list[NodeFailureSummary] | None = None
+    run_error: str | None = None
 
 
 class AgentOutputResponse(ToolResponseBase):
@@ -600,6 +725,8 @@ class AgentOutputResponse(ToolResponseBase):
     execution: ExecutionOutputInfo | None = None
     available_executions: list[dict[str, Any]] | None = None
     total_executions: int = 0
+    # For a run still going: about when looking again is worth it.
+    check_after_seconds: int | None = None
 
 
 # Business understanding models
@@ -662,7 +789,8 @@ class ExpertChangePreview(BaseModel):
 
 
 class ExpertHandoffTask(BaseModel):
-    """The task a hire was proposed for, handed over when the user approves.
+    """The task a hire or new expert was proposed for, handed over when the
+    user approves.
 
     ``title`` is how the user would name it and labels the card's primary
     button; ``brief`` is the task written for the expert, who cannot see the
@@ -674,7 +802,7 @@ class ExpertHandoffTask(BaseModel):
 
 
 class ExpertHandoffOutcome(BaseModel):
-    """Whether the task a hire was approved for reached the new expert.
+    """Whether the task a hire or new expert was approved for reached them.
 
     ``link`` opens the expert's thread, where the work is happening; it is
     unset when the task did not start.
@@ -852,10 +980,10 @@ class ExpertChangeProposedResponse(ToolResponseBase):
     applied: bool = False
     preview: ExpertChangePreview
     confirmation_id: str
-    # Set when the hire was proposed for a task already in the chat: the card
-    # then asks Hire and start (``handoff_confirmation_id``) or Not now; the
-    # plain ``confirmation_id`` is for a user who asks in chat to hire without
-    # starting the task.
+    # Set when the hire or new expert was proposed for a task already in the
+    # chat: the card then asks Hire (or Create) and start
+    # (``handoff_confirmation_id``) or Not now; the plain ``confirmation_id``
+    # is for a user who asks in chat to add them without starting the task.
     handoff: ExpertHandoffTask | None = None
     handoff_confirmation_id: str | None = None
 
@@ -868,7 +996,7 @@ class ExpertChangeAppliedResponse(ToolResponseBase):
     kind: ExpertChangeKind
     expert: ExpertSummary
     failed_workflows: list[str] = Field(default_factory=list)
-    # Only for a hire approved together with its task.
+    # Only for a hire or new expert approved together with its task.
     handoff: ExpertHandoffOutcome | None = None
 
 
@@ -935,6 +1063,15 @@ class ExpertOnboardingResponse(ToolResponseBase):
     expert_id: str
     greeting: str
     steps: list[ExpertOnboardingStep] = Field(default_factory=list)
+
+
+class FeedbackPromptToolResponse(ToolResponseBase):
+    """A work check or mistake card, or the news that none will appear."""
+
+    type: ResponseType = ResponseType.FEEDBACK_PROMPT
+    kind: FeedbackPromptKind
+    prompt_id: str | None = None
+    is_first: bool = False
 
 
 class SuggestedGoalResponse(ToolResponseBase):
@@ -1102,7 +1239,13 @@ class BlockOutputResponse(ToolResponseBase):
 
 
 class ReviewRequiredResponse(ToolResponseBase):
-    """Response when a block requires human review before execution."""
+    """Response when a block requires human review before execution.
+
+    The chat mounts the approval card from this output, and the card reads the
+    input from the review itself, so ``input_data`` is a preview: long values
+    are replaced by their size, which keeps the output short enough that it is
+    never digested into something the chat cannot recognise.
+    """
 
     type: ResponseType = ResponseType.REVIEW_REQUIRED
     block_id: str
@@ -1111,6 +1254,18 @@ class ReviewRequiredResponse(ToolResponseBase):
     input_data: dict[str, Any] = Field(
         description="The input data that requires review"
     )
+    input_preview: bool | None = Field(
+        default=None,
+        description="Set when long input values are shown as their size; the review holds them whole.",
+    )
+
+    @model_validator(mode="after")
+    def stream_a_preview(self) -> "ReviewRequiredResponse":
+        preview = preview_input(self.input_data)
+        if preview != self.input_data:
+            self.input_data = preview
+            self.input_preview = True
+        return self
 
 
 class ApprovalRequiredResponse(ToolResponseBase):
@@ -1176,6 +1331,7 @@ class BashExecResponse(ToolResponseBase):
     stderr: str
     exit_code: int
     timed_out: bool = False
+    output_truncated: bool = False
 
 
 class DesktopStreamToolResponse(ToolResponseBase):
@@ -1286,6 +1442,23 @@ class BrowserScreenshotResponse(ToolResponseBase):
     type: ResponseType = ResponseType.BROWSER_SCREENSHOT
     file_id: str  # Workspace file ID — use read_workspace_file to retrieve
     filename: str
+
+
+class DesktopBrowserResponse(ToolResponseBase):
+    """Response for desktop_browser: one receipt per action, then where the
+    page is and its snapshot, whose refs are valid only with ``ref_scope``."""
+
+    type: ResponseType = ResponseType.DESKTOP_BROWSER
+    # First, so a long response cut short still carries what the next call
+    # needs.
+    ref_scope: str | None = None
+    url: str = ""
+    title: str = ""
+    receipts: list[dict[str, Any]]
+    # What the page put in the way: a dialog, or why it could not be read.
+    page_notes: list[str] = Field(default_factory=list)
+    snapshot: str = ""
+    screenshot_file_id: str | None = None
 
 
 # Agent generation tool response models
@@ -1507,6 +1680,14 @@ class TodoWriteResponse(ToolResponseBase):
 
     type: ResponseType = ResponseType.TODO_WRITE
     todos: list[TodoItem] = Field(default_factory=list)
+
+
+class InterviewEndedResponse(ToolResponseBase):
+    """Response from ``end_interview``: the onboarding interview is closed,
+    and its team starts on ``first_task``."""
+
+    type: ResponseType = ResponseType.INTERVIEW_ENDED
+    first_task: str
 
 
 class PlatformInfoResponse(ToolResponseBase):

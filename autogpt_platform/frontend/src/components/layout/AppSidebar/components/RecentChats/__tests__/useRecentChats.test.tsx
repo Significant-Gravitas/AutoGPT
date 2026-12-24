@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { server } from "@/mocks/mock-server";
 
 import { useRecentChats } from "../useRecentChats";
+import { sidebarBackend } from "./sidebarBackend";
 
 const toastMock = vi.fn();
 vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => {
@@ -35,26 +36,9 @@ function makeWrapper() {
   return Wrapper;
 }
 
-function sessionsHandler() {
-  return http.get("*/api/chat/sessions", () =>
-    HttpResponse.json({
-      sessions: [
-        {
-          id: "s1",
-          title: "Chat one",
-          is_processing: false,
-          created_at: "2026-06-30T00:00:00Z",
-          updated_at: "2026-06-30T00:00:00Z",
-        },
-      ],
-      total: 1,
-    }),
-  );
-}
-
 beforeEach(() => {
   toastMock.mockClear();
-  server.use(sessionsHandler());
+  server.use(...sidebarBackend(() => [{ id: "s1", title: "Chat one" }]));
 });
 
 afterEach(() => {
@@ -143,6 +127,12 @@ describe("useRecentChats — pin", () => {
       wrapper: makeWrapper(),
     });
 
+    await waitFor(() =>
+      expect(
+        result.current.groups.flatMap((group) => group.sessions),
+      ).toHaveLength(1),
+    );
+
     act(() => result.current.togglePin("s1", false));
     await waitFor(() => expect(bodies).toHaveLength(1));
     expect(bodies[0]).toEqual({ is_pinned: true });
@@ -185,6 +175,12 @@ describe("useRecentChats — export", () => {
     const { result } = renderHook(() => useRecentChats(), {
       wrapper: makeWrapper(),
     });
+
+    await waitFor(() =>
+      expect(
+        result.current.groups.flatMap((group) => group.sessions),
+      ).toHaveLength(1),
+    );
 
     await act(async () => {
       await result.current.exportChat("s1", "Chat one");

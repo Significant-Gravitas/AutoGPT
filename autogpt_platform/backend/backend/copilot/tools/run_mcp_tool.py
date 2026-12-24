@@ -13,6 +13,7 @@ from backend.blocks.mcp.helpers import (
     mcp_authorization_header,
     normalize_mcp_url,
     parse_mcp_content,
+    release_mcp_credential_leases,
     server_host,
 )
 from backend.copilot.model import ChatSession
@@ -27,6 +28,10 @@ from backend.copilot.tools.utils import (
 )
 from backend.data.db_accessors import experts_db
 from backend.data.model import OAuth2Credentials
+from backend.integrations.credential_lease import (
+    CredentialLease,
+    run_with_credential_lease_guard,
+)
 from backend.integrations.providers import ProviderName
 from backend.util.request import (
     AUTH_STATUS_CODES,
@@ -225,6 +230,7 @@ class RunMCPToolTool(BaseTool):
 
         # Fast DB lookup — no network call.
         # Normalize for matching because stored credentials use normalized URLs.
+        mcp_leases: list[CredentialLease] = []
         normalized_url = normalize_mcp_url(server_url)
         # Narrow before ranking, not after: an ungranted manual token outranks a
         # granted OAuth row, so checking the single best match would refuse an
@@ -237,7 +243,7 @@ class RunMCPToolTool(BaseTool):
                 )
             )
         creds = await auto_lookup_mcp_credential(
-            user_id, normalized_url, allowed_ids=allowed_ids
+            user_id, normalized_url, mcp_leases, allowed_ids=allowed_ids
         )
         if creds is None and allowed_ids is not None:
             ungranted = await auto_lookup_mcp_credential(user_id, normalized_url)
@@ -275,28 +281,39 @@ class RunMCPToolTool(BaseTool):
         # into showing the Reconnect pill, then 401 on the next real
         # tool call (see the John bug this PR also fixes).  Cheapest
         # verification is ``MCPClient.initialize`` (one round-trip, no
-        # tool listing); on 401/403 we treat the cred as stale, drop the
+        # tool listing); on 401 we treat the cred as stale, drop the
         # dead row, and surface the not-connected card so the user
-        # re-auths in one step.  Other HTTP errors (timeouts, 5xx) are
+        # re-auths in one step.  A 403 leaves the sign-in valid (see the
+        # tool-call path below), so the card stays connected and says
+        # the server refused access.  Other HTTP errors (timeouts, 5xx) are
         # treated as "unknown, optimistically connected" — the next
         # real tool call will self-correct via the same invalidate path.
         if surface_connect_card:
             connected = creds is not None
             rejection: CredentialRejection | None = None
+            refused_message: str | None = None
+            refused_detail: str | None = None
             if client is not None and creds is not None:
                 probe_client = client
                 try:
                     try:
-                        await probe_client.initialize()
+                        await run_with_credential_lease_guard(
+                            probe_client.initialize(),
+                            mcp_leases,
+                        )
                     except HTTPClientError as probe_err:
-                        if probe_err.status_code in AUTH_STATUS_CODES:
+                        if probe_err.status_code in CREDENTIAL_REJECTED_STATUS_CODES:
                             connected = False
-                            if (
-                                probe_err.status_code
-                                in CREDENTIAL_REJECTED_STATUS_CODES
-                            ):
-                                rejection = _rejection(creds, probe_err)
-                                await invalidate_mcp_credential(user_id, creds.id)
+                            rejection = _rejection(creds, probe_err)
+                            await release_mcp_credential_leases(mcp_leases)
+                            await invalidate_mcp_credential(user_id, creds.id)
+                        elif probe_err.status_code in AUTH_STATUS_CODES:
+                            refused_detail = sanitize_provider_message(
+                                str(probe_err), max_chars=400
+                            )
+                            refused_message = _refused_access_message(
+                                server_url, probe_err.status_code, refused_detail
+                            )
                         # Other HTTP statuses (5xx, redirects, etc.) →
                         # leave the cred in place and report
                         # "optimistically connected" — the user can
@@ -326,35 +343,45 @@ class RunMCPToolTool(BaseTool):
                     # ``close`` is best-effort and swallows its own
                     # errors.
                     await probe_client.close()
-            return await self._build_setup_requirements(
+                    await release_mcp_credential_leases(mcp_leases)
+            response = await self._build_setup_requirements(
                 server_url,
                 session_id,
                 connected=connected,
                 rejection=rejection,
                 user_id=user_id,
                 expert_id=session.expert_id,
+                message=refused_message,
             )
+            # The quoted refusal is the server's text, so the read screen
+            # judges it like any other outside content.
+            return response.from_outside(refused_detail) if refused_detail else response
 
         if client is None:
             client = MCPClient(server_url)
 
-        try:
+        async def initialize_and_run_tool():
             await client.initialize()
-
             if not tool_name:
                 # Stage 1: Discover available tools
                 return await self._discover_tools(client, server_url, session_id)
-            else:
-                # Stage 2: Execute the selected tool
-                return await self._execute_tool(
-                    client,
-                    server_url,
-                    tool_name,
-                    resolved_tool_arguments,
-                    session_id,
-                    user_id,
-                    session,
-                )
+
+            # Stage 2: Execute the selected tool
+            return await self._execute_tool(
+                client,
+                server_url,
+                tool_name,
+                resolved_tool_arguments,
+                session_id,
+                user_id,
+                session,
+            )
+
+        try:
+            return await run_with_credential_lease_guard(
+                initialize_and_run_tool(),
+                mcp_leases,
+            )
 
         except HTTPClientError as e:
             if e.status_code in AUTH_STATUS_CODES:
@@ -366,6 +393,7 @@ class RunMCPToolTool(BaseTool):
                     else None
                 )
                 if creds is not None and credential_rejected:
+                    await release_mcp_credential_leases(mcp_leases)
                     await invalidate_mcp_credential(user_id, creds.id)
                 # A 403 over a credential we deliberately kept means "this
                 # token is fine, it just may not call *this* tool". Rendering
@@ -428,6 +456,7 @@ class RunMCPToolTool(BaseTool):
         finally:
             # Release any legacy session; a no-op on stateless servers.
             await client.close()
+            await release_mcp_credential_leases(mcp_leases)
 
     async def _discover_tools(
         self,
@@ -724,6 +753,23 @@ def _rejection(creds: OAuth2Credentials, error: HTTPClientError) -> CredentialRe
         status_code=error.status_code,
         credential_id=creds.id,
         credential_title=creds.title,
+    )
+
+
+def _refused_access_message(server_url: str, status_code: int, detail: str) -> str:
+    """Connect-card message for a 403 over a credential that was kept.
+
+    The status alone does not say why: an account permission and a server or
+    WAF blocking the request look the same, so only the server's own words
+    (*detail*, already sanitized) name a cause.
+    """
+    return (
+        f"You're signed in to {_service_name(server_host(server_url))}, but it "
+        f'refused access (HTTP {status_code}). It said: "{detail}". '
+        "The status alone doesn't say why (the account's permissions or the "
+        "server blocking the request), so don't name a cause the response "
+        "doesn't state. Signing in again with the same credential gets the "
+        "same answer."
     )
 
 

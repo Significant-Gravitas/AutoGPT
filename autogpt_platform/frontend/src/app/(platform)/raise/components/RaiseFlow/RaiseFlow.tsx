@@ -8,7 +8,7 @@ import {
   ArrowRight02Icon,
   RefreshIcon,
 } from "@hugeicons/core-free-icons";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import {
   BEAT_KEYS,
   questionId,
@@ -27,8 +27,12 @@ import { RestartConfirmDialog } from "./components/RestartConfirmDialog";
 const STEP_ANIMATION =
   "duration-500 animate-in fade-in slide-in-from-bottom-2 fill-mode-both motion-reduce:animate-none";
 
-export function RaiseFlow() {
-  const flow = useRaisePage();
+interface Props {
+  userId: string;
+}
+
+export function RaiseFlow({ userId }: Props) {
+  const flow = useRaisePage(userId);
   const {
     hasStarted,
     items,
@@ -48,13 +52,12 @@ export function RaiseFlow() {
   } = flow;
   const { scrollRef, canScrollUp, canScrollDown } = useConversationScroll();
   const [isRestartOpen, setIsRestartOpen] = useState(false);
-  const initialMessageIds = useRef<Set<string> | null>(null);
-  if (initialMessageIds.current === null) {
-    initialMessageIds.current = new Set(
-      items.filter((item) => item.kind === "message").map((item) => item.id),
-    );
-  }
-  const seenMessageIds = initialMessageIds.current;
+  const [seenMessageIds] = useState(
+    () =>
+      new Set(
+        items.filter((item) => item.kind === "message").map((item) => item.id),
+      ),
+  );
 
   function renderItem(item: RaiseFlowItem) {
     if (item.kind === "startButton") {
@@ -109,13 +112,12 @@ export function RaiseFlow() {
           <ScrollFade edge="bottom" isVisible={canScrollDown} />
         </div>
 
-        {/* oxlint-disable-next-line design-system/no-arbitrary-values -- the 40px panel radius has no rounded-* step (4xl is 32px) */}
-        <div className="relative order-1 m-2 overflow-hidden rounded-[2.5rem] bg-surface-hover/40 lg:order-2">
+        <div className="relative order-1 m-2 overflow-hidden rounded-5xl bg-surface-hover/40 lg:order-2">
           <DitheredWaves
             className="absolute inset-0"
             colors={ditherColorsFor(color)}
           />
-          <div className="absolute top-4 left-4 z-10 flex gap-2 sm:top-6 sm:left-6">
+          <div className="absolute top-4 left-4 z-raised flex gap-2 sm:top-6 sm:left-6">
             <Button
               variant="icon"
               size="icon-sm"
