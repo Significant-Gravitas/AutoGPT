@@ -44,12 +44,13 @@ from backend.data.includes import (
 )
 from backend.data.keyed_writes import answering_a_resend, created_once
 from backend.data.model import CredentialsMetaInput, GraphInput
-from backend.data.personal_scope import canonical_personal_scope
+from backend.data.personal_scope import canonical_personal_scope, personal_org_ids
 from backend.data.scoped_writes import checked_writes, refuse_without_access
 from backend.data.tenancy import (
     agent_graph_attachment_barrier,
     agent_graph_view_barrier,
     get_user_team_ids,
+    get_user_team_memberships,
     live_resource_access_barrier,
     organization_filter,
     tenancy_for_new_row,
@@ -287,6 +288,7 @@ async def list_library_agents(
         "isDeleted": False,
         "isArchived": False,
     }
+    memberships: list[prisma.models.TeamMember] = []
     if organization_id is None:
         where_clause["userId"] = user_id
     elif exact_scope:
@@ -294,12 +296,12 @@ async def list_library_agents(
         where_clause["organizationId"] = organization_id
         where_clause["teamId"] = team_id_restriction
     else:
-        team_ids = await get_user_team_ids(user_id, organization_id)
+        memberships = await get_user_team_memberships(user_id, organization_id)
         where_clause["AND"] = [
             visibility_filter(
                 user_id,
                 organization_id,
-                team_ids,
+                [membership.teamId for membership in memberships],
                 team_id_restriction=team_id_restriction,
             )
         ]
@@ -379,9 +381,11 @@ async def list_library_agents(
         list[prisma.models.LibraryAgent],
         dict[LibraryAgentScopeKey, int],
         dict[tuple[str, int], str],
+        dict[str, bool],
     ]:
-        """The page, then its run counts and store versions, beside the total
-        and the schedules: the counts and versions need only the page."""
+        """The page, then its run counts, store versions and what the reader
+        may delete, beside the total and the schedules: those need only the
+        page."""
         agents = await prisma.models.LibraryAgent.prisma().find_many(
             where=where_clause,
             include=library_agent_include(
@@ -393,14 +397,15 @@ async def list_library_agents(
             skip=(page - 1) * page_size,
             take=page_size,
         )
-        execution_counts, store_version_ids = await asyncio.gather(
+        execution_counts, store_version_ids, deletable = await asyncio.gather(
             _fetch_execution_counts(user_id, agents),
             _fetch_matching_store_version_ids(agents),
+            shared_entries.deletable_entries(agents, user_id, memberships),
         )
-        return agents, execution_counts, store_version_ids
+        return agents, execution_counts, store_version_ids, deletable
 
     (
-        (library_agents, execution_counts, store_version_ids),
+        (library_agents, execution_counts, store_version_ids, deletable),
         agent_count,
         schedule_info,
     ) = await asyncio.gather(
@@ -425,6 +430,7 @@ async def list_library_agents(
                 store_listing_version_id=store_version_ids.get(
                     (agent.agentGraphId, agent.agentGraphVersion)
                 ),
+                can_delete=deletable.get(agent.id),
             )
             valid_library_agents.append(library_agent)
         except Exception as e:
@@ -606,10 +612,11 @@ async def _get_checked_library_agent(
     if not library_agent.AgentGraph:
         raise NotFoundError(f"Agent graph for library agent #{candidate.id} not found")
 
-    store_listing, store_version_ids, sub_graphs = await asyncio.gather(
+    store_listing, store_version_ids, sub_graphs, deletable = await asyncio.gather(
         _fetch_store_listing(library_agent.AgentGraph.id),
         _fetch_matching_store_version_ids([library_agent]),
         graph_db.get_sub_graphs(library_agent.AgentGraph),
+        shared_entries.deletable_entries([library_agent], user_id),
     )
 
     def with_schedules(
@@ -623,6 +630,7 @@ async def _get_checked_library_agent(
             store_listing_version_id=store_version_ids.get(
                 (library_agent.agentGraphId, library_agent.agentGraphVersion)
             ),
+            can_delete=deletable.get(library_agent.id),
         )
 
     return with_schedules
@@ -852,8 +860,7 @@ async def get_library_agent_refs_by_graph_ids(
     if organization_id is None:
         where["userId"] = user_id
         if personal_only:
-            where["organizationId"] = None
-            where["teamId"] = None
+            where["organizationId"] = {"in": await personal_org_ids(user_id)}
     else:
         team_ids = await get_user_team_ids(user_id, organization_id)
         where["AND"] = [
@@ -1350,8 +1357,8 @@ async def update_agent_version_in_library(
             entry's tenancy is its version's,
             ``enforce_owned_library_agent_tenancy``). Never another user's
             marketplace version's, whose org an entry mustn't take.
-
-        extra_fields: Other PATCH fields to apply in the version transaction.
+        extra_fields: Other fields of the entry to write in the same
+            transaction, so a refused version leaves them as they were.
 
     Raises:
         DatabaseError: If there's an error with the update.
