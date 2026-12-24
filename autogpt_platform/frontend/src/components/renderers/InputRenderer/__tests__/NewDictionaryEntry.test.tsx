@@ -25,11 +25,17 @@ const MIXED_VALUES: RJSFSchema = {
 function DictionaryForm({
   values,
   entries = {},
+  declared,
 }: {
   values: RJSFSchema;
   entries?: Entries;
+  // The dictionary's own default. The form then starts without the
+  // dictionary, as a new builder node does, and rjsf fills it in.
+  declared?: Record<string, string>;
 }) {
-  const [data, setData] = useState<FormData>({ model_inputs: entries });
+  const [data, setData] = useState<Partial<FormData>>(
+    declared ? {} : { model_inputs: entries },
+  );
   const schema: RJSFSchema = {
     type: "object",
     properties: {
@@ -37,11 +43,12 @@ function DictionaryForm({
         title: "Model Inputs",
         type: "object",
         additionalProperties: values,
+        ...(declared ? { default: declared } : {}),
       },
     },
   };
 
-  function handleChange(event: IChangeEvent<FormData>) {
+  function handleChange(event: IChangeEvent<Partial<FormData>>) {
     if (event.formData) setData(event.formData);
   }
 
@@ -60,7 +67,7 @@ function DictionaryForm({
         }}
       />
       <output aria-label="Stored entries">
-        {JSON.stringify(data.model_inputs)}
+        {JSON.stringify(data.model_inputs ?? {})}
       </output>
     </>
   );
@@ -99,6 +106,21 @@ describe("A new entry in a dictionary of mixed values", () => {
       expect(storedEntries()).toEqual({ ...entries, newKey: "New Value" });
     });
     expect(screen.getByDisplayValue("a cat")).toBeDefined();
+  });
+
+  it("keeps the values the dictionary's own default gives", async () => {
+    render(
+      <DictionaryForm values={MIXED_VALUES} declared={{ preset: "keep" }} />,
+    );
+
+    expect(await screen.findByDisplayValue("keep")).toBeDefined();
+    expect(screen.queryByDisplayValue("New Value")).toBeNull();
+
+    addEntry();
+
+    await waitFor(() => {
+      expect(storedEntries()).toEqual({ preset: "keep", newKey: "New Value" });
+    });
   });
 
   it("starts at 0 when the first option it shows is a number", async () => {

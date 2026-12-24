@@ -15,7 +15,8 @@ import { getDefaultTypeIndex } from "../base/anyof/helpers";
  * Without one, rjsf starts the entry at `{}`. The union field then shows its
  * text box, which displays `{}` as "[object Object]", and the run gets `{}`.
  * The default is the one rjsf gives a new entry of the type the union field
- * shows first, so the field opens on that type with that value.
+ * shows first, so the field opens on that type with that value. Only
+ * `ObjectField` applies it; it says why.
  */
 export function withNewEntryDefault(schema: RJSFSchema): RJSFSchema {
   const values = schema.additionalProperties;
