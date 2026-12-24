@@ -469,7 +469,7 @@ def xlsx_sheet_shape(
     """The number of a read-only sheet's last row with a value, and how many
     values its widest row has, as pandas trims and pads a sheet.
 
-    Refuses a sheet past the caps on rows and listed cells, which bound how long
+    Refuses a sheet past the caps on rows and walked cells, which bound how long
     reading it takes, reporting each refusal to Sentry. Memory is the caller's to
     bound: this keeps nothing of the sheet.
     """
@@ -490,6 +490,10 @@ def _walk_sheet_reporting(
             limit=e.limit,
         )
         raise
+
+
+class XlsxXmlEntityDeclared(ValueError):
+    """A workbook declares an XML entity, which openpyxl's own parser refuses."""
 
 
 class XlsxSheetTooLarge(ValueError):
@@ -593,6 +597,13 @@ def _scan_member_xml(archive: zipfile.ZipFile, member: Any, source: str) -> None
             limit=e.limit,
         )
         raise
+    except XlsxXmlEntityDeclared:
+        _report_xlsx_refusal(
+            "xlsx workbook declares an XML entity",
+            "XLSX_XML_ENTITY_DECLARED",
+            source,
+        )
+        raise
 
 
 def _scan_xml(archive: zipfile.ZipFile, member: Any) -> None:
@@ -610,11 +621,12 @@ def _scan_xml(archive: zipfile.ZipFile, member: Any) -> None:
     parser = expat.ParserCreate(namespace_separator=" ")
     parser.StartElementHandler = cells.start
     parser.EndElementHandler = cells.end
+    parser.EntityDeclHandler = _refuse_entity_declaration
     try:
         for chunk in iter_member(archive, member, max_bytes=MAX_XLSX_MEMBER_BYTES):
             parser.Parse(chunk, False)
         parser.Parse(b"", True)
-    except (XlsxSheetTooLarge, ZipMemberError):
+    except (XlsxSheetTooLarge, XlsxXmlEntityDeclared, ZipMemberError):
         raise  # the caps' own refusals, from a handler or from the member reader
     except (expat.ExpatError, ValueError, LookupError):
         # Not XML, malformed, or declaring an encoding expat refuses (ValueError
@@ -622,11 +634,24 @@ def _scan_xml(archive: zipfile.ZipFile, member: Any) -> None:
         return
 
 
+def _refuse_entity_declaration(*_: Any) -> None:
+    """openpyxl parses a workbook's XML with defusedxml, which refuses an entity
+    declaration, so the scan refuses one in any member too; ECMA-376 declares none."""
+    raise XlsxXmlEntityDeclared(
+        "The workbook declares an XML entity, which this reader does not resolve. "
+        "Re-save the file from a spreadsheet program."
+    )
+
+
 class _SheetCells:
     """Counts cells as openpyxl does: every child of a row is a cell, at the column
     its reference names or else the one after the cell before it."""
 
     def __init__(self, namespace: str):
+        from openpyxl.utils.cell import coordinate_to_tuple
+
+        # Resolved once a member: the scan reads a reference per listed cell.
+        self._coordinate_to_tuple = coordinate_to_tuple
         self.row_tag = f"{namespace} row"
         # Per open element: [cells, column] for a row, None for anything else.
         self.open: list[list[int] | None] = []
@@ -656,7 +681,7 @@ class _SheetCells:
         if row is not None:
             ref = attributes.get("r")
             row[0] += 1
-            row[1] = _ref_column(ref) if ref else row[1] + 1
+            row[1] = self._ref_column(ref) if ref else row[1] + 1
             self.listed += 1
             if max(row) > MAX_XLSX_ROW_CELLS:
                 raise XlsxSheetTooLarge(
@@ -677,15 +702,12 @@ class _SheetCells:
     def end(self, tag: str) -> None:
         self.open.pop()
 
-
-def _ref_column(ref: str) -> int:
-    """The column openpyxl reads from a cell reference; 0 when it can't read one."""
-    from openpyxl.utils.cell import coordinate_to_tuple
-
-    try:
-        return coordinate_to_tuple(ref)[1]
-    except ValueError:
-        return 0
+    def _ref_column(self, ref: str) -> int:
+        """The column openpyxl reads from a cell reference; 0 when it can't read one."""
+        try:
+            return self._coordinate_to_tuple(ref)[1]
+        except ValueError:
+            return 0
 
 
 def _csv_length(value: Any) -> int:

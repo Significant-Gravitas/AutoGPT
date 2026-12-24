@@ -14,6 +14,7 @@ from backend.util import file_content_parser
 from backend.util.file_content_parser import (
     BINARY_FORMATS,
     XlsxSheetTooLarge,
+    XlsxXmlEntityDeclared,
     check_xlsx_sheet_size,
     check_xlsx_sheet_xml,
     infer_format_from_uri,
@@ -836,19 +837,39 @@ class TestXlsxSheetSize:
 
         assert parse_file_content(data, "xlsx") == data
 
-    def test_a_refused_sheet_is_reported_once(self):
+    @pytest.mark.parametrize(
+        "workbook, refusal, message, limit",
+        [
+            (
+                lambda: _sheet({"A1": "Name", "XFD400": "far"}),
+                XlsxSheetTooLarge,
+                "xlsx sheet over size limit",
+                "MAX_XLSX_SHEET_CELLS",
+            ),
+            (
+                lambda: _rewrite(
+                    _sheet({"A1": "Name", "A2": "a"}),
+                    "xl/worksheets/sheet1.xml",
+                    (rb"<worksheet", b'<!DOCTYPE d [<!ENTITY e "x">]><worksheet'),
+                ),
+                XlsxXmlEntityDeclared,
+                "xlsx workbook declares an XML entity",
+                "XLSX_XML_ENTITY_DECLARED",
+            ),
+        ],
+        ids=["a-cap", "an-entity-declaration"],
+    )
+    def test_a_refused_sheet_is_reported_once(self, workbook, refusal, message, limit):
         with (
             patch.object(file_content_parser.sentry_sdk, "capture_message") as report,
-            pytest.raises(XlsxSheetTooLarge),
+            pytest.raises(refusal),
         ):
-            parse_file_content(
-                _sheet({"A1": "Name", "XFD400": "far"}), "xlsx", strict=True
-            )
+            parse_file_content(workbook(), "xlsx", strict=True)
 
         report.assert_called_once()
-        assert report.call_args.args == ("xlsx sheet over size limit",)
+        assert report.call_args.args == (message,)
         assert report.call_args.kwargs["tags"] == {
-            "xlsx_limit": "MAX_XLSX_SHEET_CELLS",
+            "xlsx_limit": limit,
             "xlsx_source": "file_content_parser",
         }
 
@@ -871,6 +892,31 @@ class TestXlsxSheetSize:
 
         with pytest.raises(XlsxSheetTooLarge, match="nests its XML"):
             parse_file_content(data, "xlsx", strict=True)
+
+    @pytest.mark.parametrize(
+        "part",
+        ["xl/worksheets/sheet1.xml", "docProps/app.xml"],
+        ids=["a-sheet", "a-part-openpyxl-never-reads"],
+    )
+    def test_a_member_declaring_an_xml_entity_is_refused_unread(self, part):
+        """openpyxl parses a workbook's XML with defusedxml, which refuses an
+        entity declaration, so the scan refuses one in any member rather than
+        resolve what the reader after it would not."""
+        data = _rewrite(
+            _sheet({"A1": "Name", "A2": "a"}),
+            part,
+            (rb"<(worksheet|Properties)", b'<!DOCTYPE d [<!ENTITY e "x">]><\\1'),
+        )
+
+        with (
+            patch(
+                "pandas.read_excel",
+                side_effect=AssertionError("the workbook was read"),
+            ) as read_excel,
+            pytest.raises(XlsxXmlEntityDeclared, match="declares an XML entity"),
+        ):
+            parse_file_content(data, "xlsx", strict=True)
+        read_excel.assert_not_called()
 
     @pytest.mark.parametrize(
         "encoding",

@@ -32,9 +32,6 @@ logger = logging.getLogger(__name__)
 MAX_ROWS_SIZE = 100_000_000
 ROWS_ITEM_SIZE = 64
 MAX_ROWS_NAMES_SIZE = 10_000_000
-# With max_rows empty, a read past those limits is refused rather than cut to its
-# first page, so a workflow never takes part of a spreadsheet for all of it.
-PAGE_WITHOUT_MAX_ROWS = False
 # Rows of an Excel sheet are converted a few at a time, up to either budget.
 XLSX_CHUNK_CELLS = 50_000
 XLSX_CHUNK_CHARACTERS = 1_000_000
@@ -93,7 +90,7 @@ class ReadSpreadsheetBlock(Block):
             default=False,
         )
         max_rows: int | None = SchemaField(
-            description="The most rows to read after skip_rows. Set it to read a large spreadsheet in pages, starting each page at next_skip_rows; empty reads every row, or fails if they are too large to output at once.",
+            description="The most rows to read after skip_rows. Set it to read a large spreadsheet in pages, starting each page at next_skip_rows; empty reads every row, or fails if they are too large to output at once. An Excel sheet is measured in full for every page, so fewer, larger pages cost less.",
             default=None,
             ge=1,
         )
@@ -346,7 +343,8 @@ def _xlsx_csv_lines(
                     # them, and the row too large to return starts the next page.
                     yield from _flush(chunk, input_data, chunk_holds_first_row)
                     raise SheetReadTooLarge(
-                        "a row of the sheet is too large for this block to read",
+                        "A row of the sheet is too large for this block to read; "
+                        "skip some of its columns.",
                         "MAX_ROWS_SIZE",
                         row_characters,
                         MAX_ROWS_SIZE,
@@ -355,8 +353,10 @@ def _xlsx_csv_lines(
                 if converted > MAX_XLSX_CELLS_CONVERTED:
                     yield from _flush(chunk, input_data, chunk_holds_first_row)
                     raise SheetReadTooLarge(
-                        "the sheet has more cells to convert than one read takes; read it "
-                        "in pages by setting max_rows",
+                        "The sheet has more cells to convert than one read takes. "
+                        "Read it in pages: set max_rows, and pass each read's "
+                        "next_skip_rows as the next read's skip_rows. Use fewer rows "
+                        "a page, or skip some columns, if a page still refuses.",
                         "MAX_XLSX_CELLS_CONVERTED",
                         converted,
                         MAX_XLSX_CELLS_CONVERTED,
@@ -422,7 +422,8 @@ def _refuse_a_header_over_its_budget(values: list[Any]) -> None:
     characters = sum(_utf8_size(str(value)) for value in values)
     if characters > MAX_ROWS_NAMES_SIZE:
         raise SheetReadTooLarge(
-            "the sheet's header is too large for this block to read",
+            "The sheet's header is too large to name the columns of this read. "
+            "Turn off has_header to read that row as data instead.",
             "MAX_ROWS_NAMES_SIZE",
             characters,
             MAX_ROWS_NAMES_SIZE,
@@ -504,7 +505,7 @@ def _collect_rows(
     read = size = names_size = 0
     try:
         for row in reader:
-            if row and len(rows) == max_rows:
+            if row and max_rows is not None and len(rows) >= max_rows:
                 return rows, read
             read += 1
             # csv.reader yields [] for a blank line; don't turn those into {} rows.
@@ -531,7 +532,9 @@ def _collect_rows(
                         counted,
                         limit,
                     )
-                if max_rows is None and not PAGE_WITHOUT_MAX_ROWS:
+                # Without max_rows a read past the limits is refused, not cut to
+                # its first page: never part of a spreadsheet taken for all of it.
+                if max_rows is None:
                     raise RowsTooLarge(
                         "The spreadsheet is too large for this block to output at "
                         "once. Read it in pages: set max_rows, and pass each read's "
@@ -543,7 +546,7 @@ def _collect_rows(
                     )
                 return rows, read - 1
             rows.append(processed)
-            if stop_at_cap and len(rows) == max_rows:
+            if stop_at_cap and max_rows is not None and len(rows) >= max_rows:
                 return rows, read
     except SheetReadTooLarge:
         # What the sheet holds past the page ends the page it falls in; the

@@ -560,7 +560,7 @@ PAGED_CSV = "\n\nid,name\n" + "".join(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("source", ["csv", "excel"])
+@pytest.mark.parametrize("source", ["csv", "csv-file", "excel"])
 @pytest.mark.parametrize("max_rows", [1, 4, 7, 100])
 async def test_reading_in_pages_gives_every_row_once(source, max_rows):
     if source == "excel":
@@ -570,6 +570,11 @@ async def test_reading_in_pages_gives_every_row_once(source, max_rows):
                 cells[f"A{n}"], cells[f"B{n}"] = n, f"n{n}"
         target = save_workbook("pages.xlsx", cells)
         inputs: dict[str, Any] = {"file_input": MediaFileType(target.name)}
+    elif source == "csv-file":
+        # An uploaded file is read as utf-8-sig, so a byte-order mark belongs to
+        # the encoding rather than to the first column's name.
+        target = save_text("pages.csv", "\ufeff" + PAGED_CSV)
+        inputs = {"file_input": MediaFileType(target.name)}
     else:
         inputs = {"contents": PAGED_CSV}
     whole = await read_rows(**inputs)
@@ -788,6 +793,15 @@ async def test_a_row_too_large_in_bytes_is_refused_as_the_sheet_is_read(monkeypa
 
     with pytest.raises(ValueError, match="too large for this block to read"):
         await read_rows(file_input=MediaFileType(target.name), has_header=False)
+
+
+def save_text(name: str, text: str) -> Path:
+    """Write a text file into the block's exec_file directory, as an upload."""
+    base = Path(get_exec_file_path(GRAPH_EXEC_ID, ""))
+    base.mkdir(parents=True, exist_ok=True)
+    target = base / name
+    target.write_text(text, encoding="utf-8")
+    return target
 
 
 def save_workbook_with_raw_sheet(
