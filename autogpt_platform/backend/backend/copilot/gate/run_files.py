@@ -56,7 +56,7 @@ _MAX_TURNS = 5
 # much as is read of a command. The thread that does it cannot be stopped.
 _MAX_CHARS_READ_ON = 64_000
 # The first line of a program that bash, sh or dash runs.
-_SHELL_SCRIPT = re.compile(r"#![ \t]*\S*/bin/(env[ \t]+(-S[ \t]*)?)?(ba|da)?sh\b")
+_SHELL_SCRIPT = re.compile(r"#![ \t]*\S*/bin/(env[ \t]+(-S[ \t]*)?)?(ba|da)?sh(?!\S)")
 
 
 async def read_run_files(command: str, read: Read) -> RunFiles:

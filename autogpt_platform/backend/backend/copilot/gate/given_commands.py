@@ -47,9 +47,9 @@ def _mark(options: list[Option]) -> str | None:
         elif option.name in _BY_LINES:
             mark = None
         elif option.name in _BY_COUNT and mark:
-            if not (option.value or "").isdigit():
+            if not (option.value or "").isdecimal():
                 raise Unclear(option.name)
-            mark = mark if int(option.value or "") == 1 else None
+            mark = mark if _is_one(option) else None
     return mark
 
 
@@ -57,7 +57,11 @@ def _one_at_a_time(options: list[Option]) -> bool:
     """Whether each command is given one item: the last limit counts, and a line can have
     several."""
     limits = [o for o in options if o.name in _BY_LINES | _BY_COUNT]
-    return bool(limits) and limits[-1].name in _BY_COUNT and limits[-1].value == "1"
+    return bool(limits) and limits[-1].name in _BY_COUNT and _is_one(limits[-1])
+
+
+def _is_one(count: Option) -> bool:
+    return (count.value or "").lstrip("0") == "1"
 
 
 def find_execs(

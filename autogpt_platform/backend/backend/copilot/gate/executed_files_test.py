@@ -317,7 +317,7 @@ def test_a_run_that_cannot_be_told_is_unclear(command):
         # The items come after the command's own words, or one of them at a time.
         ("xargs -P 4 ./x.sh a", [["./x.sh", "a", ITEMS]]),
         ("xargs -n1 -P 4 ./x.sh a", [["./x.sh", "a", "{}"]]),
-        ("xargs -L 2 --max-args=1 bash", [["bash", "{}"]]),
+        ("xargs -L 2 --max-args=01 bash", [["bash", "{}"]]),
         ("xargs -n 1 -L 1 bash", [["bash", ITEMS]]),
         ("xargs -n1 -n 2 bash", [["bash", ITEMS]]),
         ("xargs -d '\\n' -E end -s 9 -L 2 bash", [["bash", ITEMS]]),
@@ -358,9 +358,20 @@ def test_a_program_given_a_command_runs_it_in_its_place(command, given):
     assert run == Run(commands=run.commands)
 
 
-def test_a_count_that_cannot_be_told_leaves_the_mark_of_xargs_unclear():
+@pytest.mark.parametrize("count", ["$N", "²", "x", "''"])
+def test_a_count_that_cannot_be_told_leaves_the_mark_of_xargs_unclear(count):
     with pytest.raises(Unclear):
-        run_of(_only_command_in("xargs -I % -n $N ./x.sh %"))
+        run_of(_only_command_in(f"xargs -I % -n {count} ./x.sh %"))
+
+
+def test_a_count_too_long_for_a_number_is_not_one():
+    (given,) = run_of(
+        _only_command_in(f"xargs -I % -n {'1' * 5_000} ./x.sh %")
+    ).commands
+    assert given.words == ["./x.sh", "%", ITEMS]
+
+
+def test_a_count_does_not_matter_where_xargs_has_no_mark():
     (given,) = run_of(_only_command_in("xargs -n $N ./x.sh %")).commands
     assert given.words == ["./x.sh", "%", ITEMS]
 

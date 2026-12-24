@@ -308,7 +308,8 @@ async def test_the_files_that_a_script_runs_in_turn_are_read_too(command, files)
 
 @pytest.mark.parametrize(
     "first_line",
-    ["#!/usr/bin/env python3", "#!/opt/bin/node", "#!/bin/zsh", "#!/bin/bashful"],
+    ["#!/usr/bin/env python3", "#!/opt/bin/node", "#!/bin/zsh", "#!/bin/bashful"]
+    + ["#!/bin/bash-helper", "#!/usr/bin/env sh.exe"],
 )
 async def test_a_program_that_no_shell_runs_is_not_read_on(first_line):
     program = f"{first_line}\n./lib.sh\n".encode()

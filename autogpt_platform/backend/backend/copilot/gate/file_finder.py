@@ -11,16 +11,17 @@ whose scripts ``npm`` runs, and the files that each file runs in turn (``run_fil
 Not found is one through ``make``, ``npx``, another package manager, a test runner's own
 search, ``trap`` or a quoted subscript (``let 'a[$(./x.sh)]'``), or a wrapper not listed
 here; one that a script runs in a way its text does not tell, or more than a few scripts
-on; what ``npm`` runs in a folder the shell works out, of a workspace, of the packages it
-installs or as its settings have it (``.npmrc``), and a shell it is told to run scripts
-with; a program run by its name alone (``deploy``); and code an interpreter or ``eval``
-reads from a pipe, a heredoc, a substitution or a redirect outside its command, or loads
-as a module, by its name (``python3 -m x``), or for a variable (``BASH_ENV``, ``PS4``).
-Nor is what an item that ``xargs`` or ``find`` puts into such code runs
-(``xargs -I{} sh -c 'ls {}'``), or has a program load because it is one of its options
-(``xargs -n1 node --check``). Code for ``sh`` is read as bash reads it, so what only
-``sh`` runs (``sh -c '((./x.sh))'``) is not found either. Nor is one that runs because a
-word that the shell fills in comes out empty (``env -u $X A ./x.sh``), or as an option.
+on; what ``npm`` runs in a folder the shell works out, of a workspace, of the packages
+it installs or as its settings have it (``.npmrc``), and a shell it is told to run
+scripts with; a program run by its name alone (``deploy``); and code an interpreter or
+``eval`` reads from a pipe, a heredoc, a substitution or a redirect outside its command,
+or loads as a module, by its name (``python3 -m x``), or for a variable (``BASH_ENV``,
+``PS4``, ``NODE_OPTIONS``). Nor is what an item that ``xargs`` or ``find`` puts into
+such code runs (``xargs -I{} sh -c 'ls {}'``), or what runs because the item is an
+option and no file (``xargs -n1 node --check``). Code for ``sh`` is read as bash reads
+it, so what only ``sh`` runs (``sh -c '((./x.sh))'``) is not found either. Nor is one
+that runs because a word that the shell fills in comes out empty (``env -u $X A
+./x.sh``), or as an option.
 """
 
 import asyncio
