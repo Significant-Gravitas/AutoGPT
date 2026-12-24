@@ -5192,7 +5192,7 @@
     },
     {
       "slug": "sales-pipeline-review",
-      "tree_sha256": "471f180b3f081b32e1a46451e1dc71920f48f37ae5be077368a5dd8d136fbd39",
+      "tree_sha256": "fc0c65d040141b07b4a7677cd103869157e3a1f7be4ef40b3167274188415255",
       "files": [
         {
           "path": "ATTRIBUTION.md",
@@ -5206,7 +5206,7 @@
         },
         {
           "path": "SKILL.md",
-          "sha256": "094251ad7b5c88cfe667a17178fe244121110c179181ee9225c564e2b897b5f3",
+          "sha256": "7a52fdb72eb3dcf6056510d93f6b14a70c18ca623472b5d2d2c1f4e858d4fab5",
           "executable": false
         }
       ]
