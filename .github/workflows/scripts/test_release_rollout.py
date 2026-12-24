@@ -9,6 +9,7 @@ import datetime
 import importlib.util
 import io
 import json
+import math
 import os
 import pathlib
 import re
@@ -17,6 +18,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import urllib.parse
 from unittest import mock
 
 import yaml
@@ -28,7 +30,16 @@ SCRIPTS = pathlib.Path(__file__).resolve().parent
 REPO = SCRIPTS.parents[2]
 WORKFLOW = SCRIPTS.parent / "platform-release-rollout.yml"
 NOW = datetime.datetime(2026, 12, 10, 10, 0, tzinfo=datetime.timezone.utc)
-KEY = "phx_" + "r" * 40
+# What GitHub gives a job with id-token: write, to ask for its OIDC token.
+OIDC_URL = (
+    "https://pipelines.actions.githubusercontent.com/run1/idtoken/x?api-version=2.0"
+)
+OIDC_REQUEST_TOKEN = "r3qu3st" + "q" * 40
+OIDC_ENV = {
+    "ACTIONS_ID_TOKEN_REQUEST_URL": OIDC_URL,
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN": OIDC_REQUEST_TOKEN,
+}
+POSTHOG_API = "https://eu.posthog.com/api/"
 TOKEN = "W3bh00k" + "t" * 61
 WEBHOOK = f"https://discord.com/api/webhooks/123456789012345678/{TOKEN}"
 EMPLOYEES = 272761
@@ -111,7 +122,13 @@ def audience(raw, config=(), cohorts=PROD):
 
 
 class FakeServices:
-    """PostHog, GitHub and Discord in one transport, recording each request."""
+    """PostHog, GitHub and Discord in one transport, recording each request.
+
+    GitHub's OIDC issuer hands out a new token for each request, and PostHog's
+    token exchange trades each for an access token. Only the newest access
+    token works on PostHog's API, and with *expire_after* set it runs out
+    after that many requests, as a real one does after minutes.
+    """
 
     def __init__(
         self,
@@ -121,6 +138,9 @@ class FakeServices:
         flag_status=200,
         activity_status=200,
         discord=(),
+        exchange=(),
+        expire_after=None,
+        oidc=(),
     ):
         self.flags = list(flags)
         self.activity = list(activity)
@@ -128,11 +148,54 @@ class FakeServices:
         self.flag_status = flag_status
         self.activity_status = activity_status
         self.discord = list(discord)
+        self.exchange = list(exchange)  # answers to give the exchange first
+        self.oidc = list(oidc)  # answers GitHub's OIDC issuer gives first
+        self.expire_after = expire_after
         self.requests: list[tuple[str, str, dict, bytes | None]] = []
         self.posts: list[dict] = []
+        self.oidc_tokens: list[str] = []
+        self.trades: list[dict] = []  # each exchange's form fields
+        self.access_tokens: list[str] = []
+        self.uses = 0  # API requests the newest access token has served
 
     def __call__(self, method, url, headers, body):
         self.requests.append((method, url, dict(headers), body))
+        if url.startswith(OIDC_URL):
+            assert method == "GET", method
+            assert headers["Authorization"] == f"Bearer {OIDC_REQUEST_TOKEN}"
+            if self.oidc:
+                return self.oidc.pop(0)
+            token = f"0idc{len(self.oidc_tokens) + 1}." + "j" * 40
+            self.oidc_tokens.append(token)
+            return rr.Response(200, json.dumps({"count": 1, "value": token}).encode())
+        if url == "https://eu.posthog.com/oauth/token/":
+            assert method == "POST", method
+            self.trades.append(dict(urllib.parse.parse_qsl(body.decode())))
+            # None in the list lets that trade go through.
+            answer = self.exchange.pop(0) if self.exchange else None
+            if answer is not None:
+                return answer
+            token = f"phA{len(self.access_tokens) + 1}_" + "a" * 40
+            self.access_tokens.append(token)
+            self.uses = 0
+            return rr.Response(
+                200,
+                json.dumps(
+                    {
+                        "access_token": token,
+                        "token_type": "Bearer",
+                        "expires_in": 300,
+                        "scope": "feature_flag:read activity_log:read",
+                    }
+                ).encode(),
+            )
+        if url.startswith(POSTHOG_API):
+            newest = self.access_tokens[-1] if self.access_tokens else None
+            self.uses += 1
+            if headers.get("Authorization") != f"Bearer {newest}" or (
+                self.expire_after is not None and self.uses > self.expire_after
+            ):
+                return rr.Response(401, b'{"detail": "someone@example.com"}')
         if url.startswith("https://discord.com/"):
             self.posts.append(json.loads(body))
             if self.discord:
@@ -193,6 +256,12 @@ class FakeServices:
         return [post["content"] for post in self.posts]
 
 
+def workload_token(services, project_id=117338, environment="release-rollout"):
+    return rr.WorkloadToken(
+        OIDC_ENV, project_id, environment, services, lambda _: None, lambda _: None
+    )
+
+
 def run(env, services, sleeps=None):
     lines: list[str] = []
     code = rr.run(
@@ -203,6 +272,36 @@ def run(env, services, sleeps=None):
         out=lines.append,
     )
     return code, lines
+
+
+# --- HTTP ---------------------------------------------------------------------------
+
+
+class TestRetryAfter(unittest.TestCase):
+    def test_retry_after_is_read_in_seconds_and_only_then(self):
+        for headers, expected in (
+            ({"Retry-After": "7"}, 7.0),
+            ({"retry-after": "0.5"}, 0.5),
+            ({"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}, 2.0),
+            ({"Retry-After": "-3"}, 2.0),
+            ({"Retry-After": "nan"}, 2.0),
+            ({}, 2.0),
+        ):
+            with self.subTest(headers=headers):
+                self.assertEqual(
+                    rr.Response(429, b"", headers).retry_after(2.0), expected
+                )
+
+    def test_the_transport_keeps_an_errors_headers(self):
+        opener = mock.Mock()
+        opener.open.side_effect = rr.urllib.error.HTTPError(
+            "https://x", 429, "Too Many Requests", {"Retry-After": "3"}, None
+        )
+        with mock.patch.object(rr.urllib.request, "build_opener", return_value=opener):
+            response = rr.urllib_transport("POST", rr.POSTHOG_TOKEN_URL, {}, b"x")
+
+        self.assertEqual(response.status, 429)
+        self.assertEqual(response.retry_after(2.0), 3.0)
 
 
 # --- Class rules ------------------------------------------------------------------
@@ -434,7 +533,7 @@ class TestPostHogReads(unittest.TestCase):
                 flag(2, "shelved", group(100), active=False, archived=True),
             ]
         )
-        posthog = rr.PostHog(117338, KEY, services, lambda _: None)
+        posthog = rr.PostHog(117338, workload_token(services), services, lambda _: None)
 
         flags = {item.key: item for item in posthog.flags()}
 
@@ -1237,7 +1336,7 @@ class TestMatching(RepoCase):
                 "ROLLOUT_STEP": "report",
                 "ROLLOUT_ENVIRONMENT": "release-rollout",
                 "ROLLOUT_FACTS_PATH": str(self.facts_path),
-                "POSTHOG_FLAGS_READ_KEY": KEY,
+                **OIDC_ENV,
                 "DISCORD_ROLLOUT_WEBHOOK_URL": WEBHOOK,
             },
             services,
@@ -1354,7 +1453,7 @@ class TestSheet(RepoCase):
             "ROLLOUT_STEP": "report",
             "ROLLOUT_ENVIRONMENT": "release-rollout",
             "ROLLOUT_FACTS_PATH": str(self.facts_path),
-            "POSTHOG_FLAGS_READ_KEY": KEY,
+            **OIDC_ENV,
             "DISCORD_ROLLOUT_WEBHOOK_URL": WEBHOOK,
             "GITHUB_REPOSITORY": "Significant-Gravitas/AutoGPT",
             "GITHUB_RUN_ID": "42",
@@ -1363,17 +1462,25 @@ class TestSheet(RepoCase):
         return run(values, services)
 
     def test_the_sheet_says_who_has_each_flag_and_which_prs_touch_it(self):
-        self.collect()
+        _, _, facts = self.collect()
         services = posthog_for_the_fixture()
+        tip = (
+            rr.Git(self.repo.root)
+            .run("rev-parse", "--short=10", "refs/remotes/origin/dev")
+            .strip()
+        )
 
         code, lines = self.report(services)
         text = "\n".join(services.texts)
 
         self.assertEqual(code, 0)
+        # The facts name the commit `to` pointed at, and the sheet shows it.
+        self.assertEqual(facts["to_commit"], tip)
         self.assertEqual(len(services.texts), 1)
         self.assertTrue(
             text.startswith(
-                "```\n[sheet 1/1]\nRollout sheet: autogpt-platform-beta-v0.1.0 .. dev, production, read 2026-12-10 10:00 UTC\n"
+                "```\n[sheet 1/1]\nRollout sheet: autogpt-platform-beta-v0.1.0 .. dev "
+                f"at {tip}, production, read 2026-12-10 10:00 UTC\n"
                 "The production feature flags that are not on for everyone, read from PostHog and the code. "
                 "A change belongs to one of them when its code mentions the flag, and also when it is plainly "
                 "about the feature the flag's description names, even if its code never mentions the flag. "
@@ -1447,6 +1554,21 @@ class TestSheet(RepoCase):
         )
         self.assertEqual(lines[0], f"::add-mask::{TOKEN}")
 
+    def test_a_commit_that_isnt_one_stays_out_of_the_header(self):
+        _, _, facts = self.collect()
+        for value in ("dev`\n@everyone", "ABCDEF1234", None):
+            with self.subTest(value=value):
+                facts["to_commit"] = value
+                self.facts_path.write_text(json.dumps(facts), encoding="utf-8")
+                services = posthog_for_the_fixture()
+
+                self.report(services)
+
+                self.assertIn(
+                    "Rollout sheet: autogpt-platform-beta-v0.1.0 .. dev, production, read",
+                    services.texts[0],
+                )
+
     def test_paging_never_follows_posthogs_next_link(self):
         self.collect()
         services = posthog_for_the_fixture()
@@ -1455,7 +1577,8 @@ class TestSheet(RepoCase):
         urls = [
             url
             for _, url, _, _ in services.requests
-            if not url.startswith("https://discord.com/")
+            if not url.startswith(("https://discord.com/", OIDC_URL))
+            and url != rr.POSTHOG_TOKEN_URL
         ]
 
         self.assertTrue(urls)
@@ -1478,12 +1601,380 @@ class TestSheet(RepoCase):
             "https://eu.posthog.com/api/projects/117338/feature_flags/activity/?limit=100&page=2",
             urls,
         )
-        self.assertTrue(
-            all(
-                headers["Authorization"] == f"Bearer {KEY}"
-                for _, url, headers, _ in services.requests
-                if "posthog" in url
+
+    def test_posthog_is_read_with_a_token_traded_for_the_jobs_oidc_token(self):
+        self.collect()
+        services = posthog_for_the_fixture()
+
+        code, lines = self.report(services)
+
+        self.assertEqual(code, 0)
+        # First GitHub's OIDC token, with PostHog as its audience...
+        method, url, headers, _ = services.requests[0]
+        self.assertEqual(method, "GET")
+        self.assertEqual(url, OIDC_URL + "&audience=https%3A%2F%2Feu.posthog.com")
+        self.assertEqual(headers["Authorization"], f"Bearer {OIDC_REQUEST_TOKEN}")
+        # ...then one trade for a token that reads the production project.
+        method, url, headers, _ = services.requests[1]
+        self.assertEqual((method, url), ("POST", "https://eu.posthog.com/oauth/token/"))
+        self.assertEqual(headers["Content-Type"], "application/x-www-form-urlencoded")
+        self.assertEqual(
+            services.trades,
+            [
+                {
+                    "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+                    "subject_token_type": "urn:ietf:params:oauth:token-type:id_token",
+                    "subject_token": services.oidc_tokens[0],
+                    "resource": "https://eu.posthog.com/api/projects/117338",
+                }
+            ],
+        )
+        api = [
+            headers["Authorization"]
+            for _, url, headers, _ in services.requests
+            if url.startswith(POSTHOG_API)
+        ]
+        self.assertTrue(api)
+        self.assertEqual(set(api), {f"Bearer {services.access_tokens[0]}"})
+        # Both tokens are masked before anything else is done with them.
+        self.assertEqual(
+            [line for line in lines if line.startswith("::add-mask::")],
+            [
+                f"::add-mask::{TOKEN}",
+                f"::add-mask::{services.oidc_tokens[0]}",
+                f"::add-mask::{services.access_tokens[0]}",
+            ],
+        )
+
+    def test_a_token_that_runs_out_is_traded_for_a_new_one(self):
+        self.collect()
+        services = posthog_for_the_fixture()
+        services.expire_after = 2
+
+        code, _ = self.report(services)
+
+        self.assertEqual(code, 0)
+        self.assertIn("- beta-flag | internal: employees only", services.texts[0])
+        # One trade at the start, then one for each 401 and no more: every
+        # token served its two requests before the next was traded.
+        api = [url for _, url, _, _ in services.requests if url.startswith(POSTHOG_API)]
+        renewals = len(services.trades) - 1
+        served = len(api) - renewals
+        self.assertGreater(renewals, 0)
+        self.assertEqual(len(services.trades), math.ceil(served / 2))
+        # Each trade asked GitHub for a fresh OIDC token.
+        self.assertEqual(
+            [trade["subject_token"] for trade in services.trades],
+            services.oidc_tokens,
+        )
+        self.assertEqual(len(set(services.oidc_tokens)), len(services.oidc_tokens))
+
+    def test_a_401_for_a_fresh_token_fails_after_one_more_trade(self):
+        self.collect()
+        services = posthog_for_the_fixture()
+        services.expire_after = 0
+
+        code, _ = self.report(services)
+
+        self.assertEqual(code, 1)
+        self.assertEqual(len(services.trades), 2)
+        self.assertEqual(
+            services.texts,
+            [
+                "```\nThe sheet could not be built: PostHog's flag list: the answer "
+                "was 401. Run: https://github.com/Significant-Gravitas/AutoGPT/actions/runs/42\n```"
+            ],
+        )
+
+    def test_github_is_asked_once_per_attempt_and_only_a_busy_answer_is_retried(self):
+        self.collect()
+        for oidc, code, sleeps, text in (
+            # A server error, then a token: one wait, then on as usual.
+            ([rr.Response(503, b"")], 0, [2.0], None),
+            # A refusal is not worth asking again.
+            (
+                [rr.Response(403, b"")],
+                1,
+                [],
+                "GitHub answered 403 to the OIDC token request.",
+            ),
+            # Busy three times: three requests in all, not three per attempt.
+            (
+                [rr.Response(503, b"")] * 3,
+                1,
+                [2.0, 2.0],
+                "GitHub answered 503 to the OIDC token request.",
+            ),
+        ):
+            with self.subTest(oidc=[answer.status for answer in oidc]):
+                services = posthog_for_the_fixture()
+                services.oidc = list(oidc)
+
+                result, waited = self.report_with_sleeps(services)
+
+                self.assertEqual(result, code)
+                self.assertEqual(waited, sleeps)
+                asked = [
+                    u for _, u, _, _ in services.requests if u.startswith(OIDC_URL)
+                ]
+                self.assertEqual(len(asked), len(oidc) + (code == 0))
+                if text:
+                    self.assertIn(f"could not be built: {text} Run:", services.texts[0])
+
+    def test_a_token_that_isnt_one_line_is_neither_masked_nor_used(self):
+        self.collect()
+        for where, answer, text in (
+            (
+                "oidc",
+                {"value": "0idc." + "j" * 40 + "\nsecond line"},
+                "GitHub's OIDC token answer held no usable token.",
+            ),
+            (
+                "exchange",
+                {"access_token": "phA_" + "a" * 40 + "\nsecond line"},
+                "PostHog's token exchange answer held no usable token.",
+            ),
+        ):
+            with self.subTest(where):
+                services = posthog_for_the_fixture()
+                setattr(
+                    services, where, [rr.Response(200, json.dumps(answer).encode())]
+                )
+
+                code, lines = self.report(services)
+
+                self.assertEqual(code, 1)
+                self.assertIn(f"could not be built: {text} Run:", services.texts[0])
+                self.assertFalse(any("second line" in line for line in lines))
+                self.assertEqual(
+                    [
+                        url
+                        for _, url, _, _ in services.requests
+                        if url.startswith(POSTHOG_API)
+                    ],
+                    [],
+                )
+
+    def test_tokens_that_keep_running_out_stop_the_read(self):
+        self.collect()
+        services = posthog_for_the_fixture()
+        services.flags = [flag(n, f"flag-{n}", group(100)) for n in range(1, 20)]
+        services.expire_after = 1
+
+        code, _ = self.report(services)
+
+        self.assertEqual(code, 1)
+        self.assertEqual(len(services.trades), rr.MAX_TRADES)
+        self.assertEqual(
+            services.texts,
+            [
+                "```\nThe sheet could not be built: Stopped after trading for "
+                f"{rr.MAX_TRADES} PostHog tokens in one run. "
+                "Run: https://github.com/Significant-Gravitas/AutoGPT/actions/runs/42\n```"
+            ],
+        )
+
+    def test_without_the_id_token_permission_it_says_what_is_missing(self):
+        self.collect()
+        for missing in (
+            {"ACTIONS_ID_TOKEN_REQUEST_URL": "", "ACTIONS_ID_TOKEN_REQUEST_TOKEN": ""},
+            {"ACTIONS_ID_TOKEN_REQUEST_TOKEN": ""},
+            # The request token is never sent over plain HTTP.
+            {"ACTIONS_ID_TOKEN_REQUEST_URL": OIDC_URL.replace("https:", "http:")},
+        ):
+            with self.subTest(missing):
+                services = posthog_for_the_fixture()
+
+                code, _ = self.report(services, **missing)
+
+                self.assertEqual(code, 1)
+                # Only the failure's post went out: nothing to GitHub or PostHog.
+                self.assertTrue(services.requests)
+                self.assertTrue(
+                    all(
+                        url.startswith("https://discord.com/")
+                        for _, url, _, _ in services.requests
+                    )
+                )
+                self.assertEqual(
+                    services.texts,
+                    [
+                        "```\nThe sheet could not be built: The job can't ask GitHub for an "
+                        "OIDC token: it needs the id-token: write permission. "
+                        "Run: https://github.com/Significant-Gravitas/AutoGPT/actions/runs/42\n```"
+                    ],
+                )
+
+    def test_a_job_posthog_does_not_trust_is_told_what_to_add(self):
+        self.collect()
+        services = posthog_for_the_fixture()
+        services.exchange = [
+            rr.Response(
+                400,
+                json.dumps(
+                    {
+                        "error": "invalid_grant",
+                        "error_code": "workload_no_matching_policy",
+                        "error_description": "No policy for claims of someone@example.com",
+                    }
+                ).encode(),
             )
+        ]
+
+        code, lines = self.report(services, ROLLOUT_ENVIRONMENT="release-rollout-test")
+
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            services.texts,
+            [
+                "```\nThe sheet could not be built: PostHog doesn't trust this job "
+                "(workload_no_matching_policy): add a trusted workload to project "
+                "281733 for Significant-Gravitas/AutoGPT in the release-rollout-test "
+                "environment. Run: https://github.com/Significant-Gravitas/AutoGPT/actions/runs/42\n```"
+            ],
+        )
+        self.assertNotIn("someone@example.com", "\n".join(lines + services.texts))
+        self.assertEqual(
+            [url for _, url, _, _ in services.requests if url.startswith(POSTHOG_API)],
+            [],
+        )
+
+    def test_a_refusal_keeps_only_a_code_of_the_expected_form(self):
+        self.collect()
+        for answer, expected in (
+            (
+                {
+                    "error_code": "workload_audience_mismatch",
+                    "expected": "x@example.com",
+                },
+                "PostHog refused the job's OIDC token (workload_audience_mismatch).",
+            ),
+            (
+                {"error_code": "workload_<b>someone@example.com</b>"},
+                "PostHog's token exchange: the answer was 400.",
+            ),
+            ("not even an object", "PostHog's token exchange: the answer was 400."),
+        ):
+            with self.subTest(expected=expected):
+                services = posthog_for_the_fixture()
+                services.exchange = [rr.Response(400, json.dumps(answer).encode())]
+
+                code, lines = self.report(services)
+
+                self.assertEqual(code, 1)
+                self.assertIn(f"could not be built: {expected} Run:", services.texts[0])
+                self.assertNotIn("example.com", "\n".join(lines + services.texts))
+
+    def test_a_busy_exchange_is_tried_again(self):
+        self.collect()
+        services = posthog_for_the_fixture()
+        services.exchange = [rr.Response(503, b""), rr.Response(429, b"")]
+        sleeps = []
+
+        code, _ = run(
+            {
+                "ROLLOUT_STEP": "report",
+                "ROLLOUT_ENVIRONMENT": "release-rollout",
+                "ROLLOUT_FACTS_PATH": str(self.facts_path),
+                **OIDC_ENV,
+                "DISCORD_ROLLOUT_WEBHOOK_URL": WEBHOOK,
+            },
+            services,
+            sleeps,
+        )
+
+        self.assertEqual(code, 0)
+        # A 429 without Retry-After waits as long as a server error does.
+        self.assertEqual(sleeps, [2.0, 2.0])
+        # A fresh OIDC token for each offer, in case a refused one is spent.
+        self.assertEqual(
+            [trade["subject_token"] for trade in services.trades],
+            services.oidc_tokens,
+        )
+        self.assertEqual(len(set(services.oidc_tokens)), 3)
+
+    def report_with_sleeps(self, services):
+        sleeps = []
+        code, _ = run(
+            {
+                "ROLLOUT_STEP": "report",
+                "ROLLOUT_ENVIRONMENT": "release-rollout",
+                "ROLLOUT_FACTS_PATH": str(self.facts_path),
+                **OIDC_ENV,
+                "DISCORD_ROLLOUT_WEBHOOK_URL": WEBHOOK,
+                "GITHUB_REPOSITORY": "Significant-Gravitas/AutoGPT",
+                "GITHUB_RUN_ID": "42",
+            },
+            services,
+            sleeps,
+        )
+        return code, sleeps
+
+    def test_a_rate_limited_trade_waits_as_long_as_posthog_asks(self):
+        self.collect()
+        services = posthog_for_the_fixture()
+        services.exchange = [rr.Response(429, b"", {"Retry-After": "7"})]
+
+        code, sleeps = self.report_with_sleeps(services)
+
+        self.assertEqual(code, 0)
+        self.assertEqual(sleeps, [7.0])
+
+    def test_rate_limits_past_a_minute_in_all_fail_instead_of_waiting(self):
+        self.collect()
+        for answers, waited in (
+            # Longer than the whole budget: no point waiting at all.
+            ([rr.Response(429, b"", {"retry-after": "120"})], []),
+            # The second wait would pass the budget.
+            ([rr.Response(429, b"", {"Retry-After": "40"})] * 2, [40.0]),
+        ):
+            with self.subTest(waited=waited):
+                services = posthog_for_the_fixture()
+                services.exchange = list(answers)
+
+                code, sleeps = self.report_with_sleeps(services)
+
+                self.assertEqual(code, 1)
+                self.assertEqual(sleeps, waited)
+                self.assertEqual(
+                    services.texts,
+                    [
+                        "```\nThe sheet could not be built: PostHog's token exchange: "
+                        "the answer was 429. "
+                        "Run: https://github.com/Significant-Gravitas/AutoGPT/actions/runs/42\n```"
+                    ],
+                )
+
+    def test_the_wait_budget_is_one_for_the_run_not_one_per_token(self):
+        self.collect()
+        services = posthog_for_the_fixture()
+        services.expire_after = 2
+        busy = rr.Response(429, b"", {"Retry-After": "40"})
+        # The first trade waits 40 s and goes through. Waiting 40 s more for
+        # the second token would pass a minute in all, so that trade fails.
+        services.exchange = [busy, None, busy]
+        sleeps, lines = [], []
+
+        rr.run(
+            {
+                "ROLLOUT_STEP": "report",
+                "ROLLOUT_ENVIRONMENT": "release-rollout",
+                "ROLLOUT_FACTS_PATH": str(self.facts_path),
+                **OIDC_ENV,
+                "DISCORD_ROLLOUT_WEBHOOK_URL": WEBHOOK,
+            },
+            transport=services,
+            sleep=sleeps.append,
+            now=NOW,
+            out=lines.append,
+        )
+
+        self.assertEqual(sleeps, [40.0])
+        self.assertEqual(len(services.trades), 3)
+        # Whichever read met the 401, the refusal is what it reports.
+        self.assertIn(
+            "PostHog's token exchange: the answer was 429.",
+            "\n".join(lines + services.texts),
         )
 
     def test_a_test_run_reads_the_dev_project_and_says_so(self):
@@ -1492,32 +1983,37 @@ class TestSheet(RepoCase):
 
         self.report(services, ROLLOUT_ENVIRONMENT="release-rollout-test")
 
-        self.assertIn("dev, Dev project, read", services.texts[0])
+        self.assertRegex(
+            services.texts[0], r"\.\. dev at [0-9a-f]{10}, Dev project, read"
+        )
         self.assertIn("- beta-flag | beta: selected users only", services.texts[0])
+        self.assertEqual(
+            [trade["resource"] for trade in services.trades],
+            ["https://eu.posthog.com/api/projects/281733"],
+        )
         self.assertTrue(
             all(
                 "/projects/281733/" in url
                 for _, url, _, _ in services.requests
-                if "posthog" in url
+                if url.startswith(POSTHOG_API)
             )
         )
 
-    def test_without_a_secret_nothing_is_read_or_posted(self):
+    def test_without_the_webhook_nothing_is_read_or_posted(self):
         self.collect()
-        for missing in ("POSTHOG_FLAGS_READ_KEY", "DISCORD_ROLLOUT_WEBHOOK_URL"):
-            with self.subTest(missing):
-                services = posthog_for_the_fixture()
+        services = posthog_for_the_fixture()
 
-                code, lines = self.report(services, **{missing: ""})
+        code, lines = self.report(services, DISCORD_ROLLOUT_WEBHOOK_URL="")
 
-                self.assertEqual(code, 0)
-                self.assertEqual(services.requests, [])
-                self.assertEqual(
-                    lines,
-                    [
-                        f"::notice::release-rollout has no {missing} secret, so nothing was read or posted."
-                    ],
-                )
+        self.assertEqual(code, 0)
+        # Not even GitHub is asked for an OIDC token.
+        self.assertEqual(services.requests, [])
+        self.assertEqual(
+            lines,
+            [
+                "::notice::release-rollout has no DISCORD_ROLLOUT_WEBHOOK_URL secret, so nothing was read or posted."
+            ],
+        )
 
     def test_a_webhook_that_isnt_one_fails_before_any_read(self):
         self.collect()
@@ -1538,7 +2034,8 @@ class TestSheet(RepoCase):
     def test_a_flag_list_failure_posts_one_line_and_fails(self):
         self.collect()
         services = posthog_for_the_fixture()
-        services.flag_status = 401
+        # As when the trusted workload lacks the feature_flag:read scope.
+        services.flag_status = 403
 
         code, lines = self.report(services)
 
@@ -1546,11 +2043,13 @@ class TestSheet(RepoCase):
         self.assertEqual(
             services.texts,
             [
-                "```\nThe sheet could not be built: PostHog's flag list: the answer was 401. "
+                "```\nThe sheet could not be built: PostHog's flag list: the answer was 403. "
                 "Run: https://github.com/Significant-Gravitas/AutoGPT/actions/runs/42\n```"
             ],
         )
         self.assertNotIn("secret detail", "\n".join(lines))
+        # A refusal that isn't a 401 is no reason to trade again.
+        self.assertEqual(len(services.trades), 1)
 
     def test_an_unreadable_trail_still_posts_and_says_so(self):
         self.collect()
@@ -1563,7 +2062,7 @@ class TestSheet(RepoCase):
                 "ROLLOUT_STEP": "report",
                 "ROLLOUT_ENVIRONMENT": "release-rollout",
                 "ROLLOUT_FACTS_PATH": str(self.facts_path),
-                "POSTHOG_FLAGS_READ_KEY": KEY,
+                **OIDC_ENV,
                 "DISCORD_ROLLOUT_WEBHOOK_URL": WEBHOOK,
             },
             services,
@@ -1641,7 +2140,7 @@ class TestSheet(RepoCase):
                 "ROLLOUT_STEP": "report",
                 "ROLLOUT_ENVIRONMENT": "release-rollout",
                 "ROLLOUT_FACTS_PATH": str(self.facts_path),
-                "POSTHOG_FLAGS_READ_KEY": KEY,
+                **OIDC_ENV,
                 "DISCORD_ROLLOUT_WEBHOOK_URL": WEBHOOK,
             },
             services,
@@ -1690,7 +2189,7 @@ class TestDigest(unittest.TestCase):
                 "ROLLOUT_STEP": "report",
                 "ROLLOUT_ENVIRONMENT": "release-rollout",
                 "ROLLOUT_FACTS_PATH": str(self.facts_path),
-                "POSTHOG_FLAGS_READ_KEY": KEY,
+                **OIDC_ENV,
                 "DISCORD_ROLLOUT_WEBHOOK_URL": WEBHOOK,
             },
             services,
@@ -2203,74 +2702,123 @@ def load_workflow() -> dict:
     return document
 
 
+ENVIRONMENT_EXPRESSION = "${{ (github.event_name == 'schedule' || inputs.target == 'production') && 'release-rollout' || 'release-rollout-test' }}"
+
+
+def script_step(job: dict, step: str) -> dict:
+    return next(
+        each for each in job["steps"] if each.get("env", {}).get("ROLLOUT_STEP") == step
+    )
+
+
 class TestWorkflow(unittest.TestCase):
     def test_triggers_and_master_only(self):
         workflow = load_workflow()
-        job = workflow["jobs"]["rollout"]
+        jobs = workflow["jobs"]
 
         self.assertEqual(set(workflow["on"]), {"schedule", "workflow_dispatch"})
         self.assertEqual(workflow["on"]["schedule"], [{"cron": "17 9 * * 4"}])
         self.assertEqual(workflow["permissions"], {})
-        self.assertEqual(job["permissions"], {"contents": "read"})
-        self.assertIn("github.ref == 'refs/heads/master'", job["if"])
-        self.assertIn("github.repository == 'Significant-Gravitas/AutoGPT'", job["if"])
+        self.assertEqual(set(jobs), {"collect", "report"})
+        self.assertEqual(jobs["report"]["needs"], "collect")
+        for job in jobs.values():
+            self.assertIn("github.ref == 'refs/heads/master'", job["if"])
+            self.assertIn(
+                "github.repository == 'Significant-Gravitas/AutoGPT'", job["if"]
+            )
+            # Both run on master's head; a failure must not hold a pull
+            # request opened from that commit.
+            self.assertTrue(check_actions_status.is_advisory({"name": job["name"]}))
+        self.assertEqual(jobs["report"]["environment"], ENVIRONMENT_EXPRESSION)
         self.assertEqual(
-            job["environment"],
-            "${{ (github.event_name == 'schedule' || inputs.target == 'production') && 'release-rollout' || 'release-rollout-test' }}",
-        )
-        self.assertEqual(job["name"], "Build and send the rollout sheet or digest")
-        self.assertTrue(check_actions_status.is_advisory({"name": job["name"]}))
-
-    def test_only_the_report_step_holds_secrets(self):
-        steps = load_workflow()["jobs"]["rollout"]["steps"]
-        collect = next(
-            step
-            for step in steps
-            if step.get("env", {}).get("ROLLOUT_STEP") == "collect"
-        )
-        report = next(
-            step
-            for step in steps
-            if step.get("env", {}).get("ROLLOUT_STEP") == "report"
+            jobs["report"]["name"], "Build and send the rollout sheet or digest"
         )
 
+    def test_only_the_report_job_can_get_a_posthog_token_or_the_webhook(self):
+        jobs = load_workflow()["jobs"]
+        collect, report = jobs["collect"], jobs["report"]
+
+        # The job that reads git history holds a read-only GitHub token only:
+        # no environment, no secret, and no OIDC token to trade.
+        self.assertEqual(collect["permissions"], {"contents": "read"})
+        self.assertNotIn("environment", collect)
         self.assertNotIn("secrets.", json.dumps(collect))
+        # The report job is in the environment PostHog trusts, and keeps no
+        # PostHog key: only the Discord webhook is a secret.
         self.assertEqual(
-            report["env"]["POSTHOG_FLAGS_READ_KEY"],
-            "${{ secrets.POSTHOG_FLAGS_READ_KEY }}",
+            report["permissions"], {"contents": "read", "id-token": "write"}
         )
+        step = script_step(report, "report")
         self.assertEqual(
-            report["env"]["DISCORD_ROLLOUT_WEBHOOK_URL"],
-            "${{ secrets.DISCORD_ROLLOUT_WEBHOOK_URL }}",
+            {name: value for name, value in step["env"].items() if "secrets." in value},
+            {
+                "DISCORD_ROLLOUT_WEBHOOK_URL": "${{ secrets.DISCORD_ROLLOUT_WEBHOOK_URL }}"
+            },
         )
-        self.assertNotIn("GH_TOKEN", report["env"])
-        # Both steps read the environment's name from the job, which sets it
-        # with the very expression that picks the environment.
-        job = load_workflow()["jobs"]["rollout"]
-        self.assertEqual(job["env"], {"ROLLOUT_ENVIRONMENT": job["environment"]})
-        for step in (collect, report):
+        self.assertNotIn("POSTHOG", json.dumps(jobs))
+        self.assertNotIn("GH_TOKEN", step["env"])
+        # Each job reads the environment's name from its own env, set with the
+        # very expression that picks the report job's environment.
+        for job in (collect, report):
+            self.assertEqual(
+                job["env"], {"ROLLOUT_ENVIRONMENT": ENVIRONMENT_EXPRESSION}
+            )
+        for job, name in ((collect, "collect"), (report, "report")):
+            step = script_step(job, name)
             self.assertNotIn("ROLLOUT_ENVIRONMENT", step["env"])
-        for step in (collect, report):
             self.assertEqual(
                 step["run"], "python3 -I .github/workflows/scripts/release_rollout.py"
             )
-        checkout = steps[0]
+
+    def test_the_facts_go_from_one_job_to_the_other_and_nowhere_else(self):
+        jobs = load_workflow()["jobs"]
+        collect, report = jobs["collect"]["steps"], jobs["report"]["steps"]
+
+        checkout = collect[0]
         self.assertRegex(checkout["uses"], r"^actions/checkout@[0-9a-f]{40}$")
         self.assertIs(checkout["with"]["persist-credentials"], False)
         self.assertEqual(checkout["with"]["fetch-depth"], 0)
+        # The report job checks out the script and nothing else: it runs no git.
+        checkout = report[0]
+        self.assertRegex(checkout["uses"], r"^actions/checkout@[0-9a-f]{40}$")
+        self.assertIs(checkout["with"]["persist-credentials"], False)
+        self.assertEqual(
+            checkout["with"]["sparse-checkout"],
+            ".github/workflows/scripts/release_rollout.py",
+        )
+        self.assertIs(checkout["with"]["sparse-checkout-cone-mode"], False)
+        upload = next(s for s in collect if "upload-artifact@" in s.get("uses", ""))
+        download = next(s for s in report if "download-artifact@" in s.get("uses", ""))
+        self.assertRegex(upload["uses"], r"^actions/upload-artifact@[0-9a-f]{40}$")
+        self.assertRegex(download["uses"], r"^actions/download-artifact@[0-9a-f]{40}$")
+        self.assertEqual(upload["with"]["name"], download["with"]["name"])
+        # A week: re-running only a failed report can still read them.
+        self.assertEqual(upload["with"]["retention-days"], 7)
+        # Re-running every job uploads them again into the same run, which
+        # fails unless the new set replaces the old one.
+        self.assertIs(upload["with"]["overwrite"], True)
+        written = script_step(jobs["collect"], "collect")["env"]["ROLLOUT_FACTS_PATH"]
+        read = script_step(jobs["report"], "report")["env"]["ROLLOUT_FACTS_PATH"]
+        self.assertEqual(upload["with"]["path"], written)
+        self.assertEqual(f"{download['with']['path']}/facts.json", read)
+        self.assertEqual(written, read)
 
     def test_runs_that_post_to_one_channel_wait_in_one_queue(self):
-        job = load_workflow()["jobs"]["rollout"]
+        workflow = load_workflow()
 
-        # A scheduled digest and a production sheet share #eng-general.
+        # A scheduled digest and a production sheet share #eng-general. The
+        # whole run waits, so the facts are collected once its turn comes.
         self.assertEqual(
-            job["concurrency"],
+            workflow["concurrency"],
             {
                 "group": "release-rollout-${{ (github.event_name == 'schedule' || inputs.target == 'production') && 'production' || 'test' }}",
                 "cancel-in-progress": False,
                 "queue": "max",
             },
         )
+        # A job-level group of the same name would wait on its own run.
+        for job in workflow["jobs"].values():
+            self.assertNotIn("concurrency", job)
 
     def test_the_week_ends_at_the_schedules_own_time(self):
         minute, hour, _, _, weekday = load_workflow()["on"]["schedule"][0][
@@ -2287,12 +2835,8 @@ class TestWorkflow(unittest.TestCase):
         # A schedule has no inputs, so a mode taken from them would build a
         # sheet with no range and fail every week.
         workflow = load_workflow()
-        job = workflow["jobs"]["rollout"]
-        collect = next(
-            step
-            for step in job["steps"]
-            if step.get("env", {}).get("ROLLOUT_STEP") == "collect"
-        )
+        jobs = workflow["jobs"]
+        collect = script_step(jobs["collect"], "collect")
         inputs = workflow["on"]["workflow_dispatch"]["inputs"]
 
         self.assertEqual(
@@ -2300,7 +2844,10 @@ class TestWorkflow(unittest.TestCase):
             "${{ github.event_name == 'schedule' && 'digest' || inputs.mode }}",
         )
         # Collect picks the branch whose flags it reads by the same target.
-        self.assertEqual(job["env"]["ROLLOUT_ENVIRONMENT"], job["environment"])
+        self.assertEqual(
+            jobs["collect"]["env"]["ROLLOUT_ENVIRONMENT"],
+            jobs["report"]["environment"],
+        )
         self.assertEqual(inputs["mode"]["options"], ["sheet", "digest"])
         self.assertEqual(inputs["mode"]["default"], "sheet")
         self.assertEqual(inputs["target"]["default"], "test")
@@ -2309,15 +2856,42 @@ class TestWorkflow(unittest.TestCase):
 # --- The CI flag check (feature_flag_check.py) reads the same flags ---------------------
 
 
+def load_the_check():
+    spec = importlib.util.spec_from_file_location(
+        "feature_flag_check", SCRIPTS / "feature_flag_check.py"
+    )
+    check = importlib.util.module_from_spec(spec)
+    # Registered only while it loads: no module outlives the test.
+    with mock.patch.dict(sys.modules, {spec.name: check}):
+        spec.loader.exec_module(check)
+    return check
+
+
+class TestSameWorkloadIdentityAsTheCheck(unittest.TestCase):
+    def test_both_scripts_trade_tokens_the_same_way(self):
+        # Each script stands alone for its sparse checkout, so each keeps its
+        # own copy; they must not drift apart.
+        check = load_the_check()
+
+        for name in (
+            "POSTHOG_HOST",
+            "POSTHOG_TOKEN_URL",
+            "TOKEN_EXCHANGE",
+            "ID_TOKEN",
+            "NOT_TRUSTED",
+        ):
+            with self.subTest(name):
+                self.assertEqual(getattr(rr, name), getattr(check, name))
+        for name in ("WORKLOAD_ERROR_RE", "TOKEN_RE"):
+            with self.subTest(name):
+                self.assertEqual(
+                    getattr(rr, name).pattern, getattr(check, name).pattern
+                )
+
+
 class TestSameFlagsAsTheCheck(unittest.TestCase):
     def test_both_readers_find_the_same_keys(self):
-        spec = importlib.util.spec_from_file_location(
-            "feature_flag_check", SCRIPTS / "feature_flag_check.py"
-        )
-        check = importlib.util.module_from_spec(spec)
-        # Registered only while it loads: no module outlives the test.
-        with mock.patch.dict(sys.modules, {spec.name: check}):
-            spec.loader.exec_module(check)
+        check = load_the_check()
 
         # Both read one commit's files, so neither an edit not yet committed
         # nor a commit made meanwhile can set them apart: the rollout reader

@@ -48,7 +48,6 @@ from backend.api.features.onboarding_dump.service_test import (
     storage_mocks,
     transcribe,
 )
-from backend.copilot.active_turns import ConcurrentTurnLimitError
 from backend.copilot.model import (
     INTERVIEW_STAGE_CLOSED,
     INTERVIEW_STAGE_HANDED_OFF,
@@ -2230,10 +2229,13 @@ def opening(mocker: MockerFixture) -> dict[str, MagicMock]:
         "busy": mocker.patch.object(
             interview, "is_turn_in_flight", new=AsyncMock(return_value=False)
         ),
-        "kickoff": mocker.patch.object(
+        "budget": mocker.patch.object(
+            interview, "check_interview_turn_budget", new=AsyncMock()
+        ),
+        "write": mocker.patch.object(
             interview,
-            "kick_off_onboarding_interview",
-            new=AsyncMock(return_value="turn-1"),
+            "open_onboarding_interview",
+            new=AsyncMock(side_effect=lambda session: session),
         ),
         "settle": mocker.patch.object(
             interview, "record_onboarding_interview_turn_started", new=AsyncMock()
@@ -2242,75 +2244,49 @@ def opening(mocker: MockerFixture) -> dict[str, MagicMock]:
 
 
 @pytest.mark.asyncio
-async def test_a_new_interview_is_charged_before_otto_speaks(
+async def test_a_new_interview_opens_on_otto_s_question_and_is_charged_nothing(
     opening: dict[str, MagicMock], allowance: AsyncMock
 ):
+    """The question is written, not asked of a model: no turn runs for it, so
+    there is none to charge or to settle."""
     started = await interview.start_onboarding_interview(USER_ID)
 
-    assert started.turn_id == "turn-1"
-    assert started.session is opening["session"]
+    assert started is opening["session"]
     opening["open"].assert_awaited_once_with(USER_ID)
-    allowance.assert_awaited_once_with(USER_ID)
-    opening["kickoff"].assert_awaited_once_with(opening["session"])
+    opening["write"].assert_awaited_once_with(opening["session"])
+    opening["budget"].assert_awaited_once_with(USER_ID)
+    allowance.assert_not_awaited()
+    opening["settle"].assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_otto_s_first_turn_is_settled_like_every_other(
-    opening: dict[str, MagicMock], allowance: AsyncMock
-):
-    """Otto's end signal can close the interview in any turn it runs, its
-    first included, so the kickoff is settled once it ends too."""
-    await interview.start_onboarding_interview(USER_ID)
-
-    opening["settle"].assert_awaited_once_with(
-        USER_ID, opening["session"].session_id, InterviewTurnPlan(reply=1)
-    )
-
-
-@pytest.mark.asyncio
-async def test_the_kickoff_s_settle_waits_out_otto_s_first_turn(
-    allowance: AsyncMock, mocker: MockerFixture
-):
-    """One background task per dispatched turn, the kickoff's included: it
-    settles the interview once that turn has ended."""
-    fresh = ChatSession.new(USER_ID, dry_run=False)
-    fresh.metadata.kind = ONBOARDING_INTERVIEW_KIND
-    mocker.patch.object(
-        interview,
-        "get_or_create_onboarding_interview_session",
-        new=AsyncMock(return_value=fresh),
-    )
-    mocker.patch.object(
-        interview, "is_turn_in_flight", new=AsyncMock(return_value=False)
-    )
-    mocker.patch.object(
-        interview,
-        "kick_off_onboarding_interview",
-        new=AsyncMock(return_value="turn-1"),
-    )
+async def test_a_dispatched_turn_s_settle_waits_out_the_turn(mocker: MockerFixture):
+    """One background task per dispatched turn: it settles the interview once
+    that turn has ended."""
     spawn = mocker.patch.object(interview, "spawn_background_task")
     close = mocker.patch.object(interview, "close_after_turn", new=AsyncMock())
 
-    await interview.start_onboarding_interview(USER_ID)
+    await interview.record_onboarding_interview_turn_started(
+        USER_ID, "interview-session", InterviewTurnPlan(reply=2)
+    )
 
     spawn.assert_called_once()
     await spawn.call_args.args[0]
-    close.assert_awaited_once_with(USER_ID, fresh.session_id, None)
+    close.assert_awaited_once_with(USER_ID, "interview-session", None)
 
 
 @pytest.mark.asyncio
-async def test_a_spent_turn_budget_is_refused_before_the_greeting(
-    opening: dict[str, MagicMock], allowance: AsyncMock
+async def test_a_spent_turn_budget_is_refused_before_the_opening(
+    opening: dict[str, MagicMock],
 ):
-    """The kickoff and every later turn share one budget, so nobody is
-    greeted and then refused on their first answer."""
-    allowance.side_effect = HTTPException(status_code=429)
+    """Nobody is asked a question and then refused their answer."""
+    opening["budget"].side_effect = HTTPException(status_code=429)
 
     with pytest.raises(HTTPException) as refused:
         await interview.start_onboarding_interview(USER_ID)
 
     assert refused.value.status_code == 429
-    opening["kickoff"].assert_not_awaited()
+    opening["write"].assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -2325,9 +2301,9 @@ async def test_an_interview_under_way_is_reopened_with_nothing_started(
 
     started = await interview.start_onboarding_interview(USER_ID)
 
-    assert started.turn_id is None
+    assert started is opening["session"]
     allowance.assert_not_awaited()
-    opening["kickoff"].assert_not_awaited()
+    opening["write"].assert_not_awaited()
     opening["settle"].assert_not_awaited()
 
 
@@ -2341,9 +2317,8 @@ async def test_a_finished_interview_is_answered_as_it_stands(
 
     started = await interview.start_onboarding_interview(USER_ID)
 
-    assert started.session is opening["session"]
-    assert started.turn_id is None
-    opening["kickoff"].assert_not_awaited()
+    assert started is opening["session"]
+    opening["write"].assert_not_awaited()
     allowance.assert_not_awaited()
     spawn.assert_not_called()
 
@@ -2375,8 +2350,8 @@ async def test_an_ended_interview_not_yet_handed_off_is_handed_off_behind_the_st
 
     started = await interview.start_onboarding_interview(USER_ID)
 
-    assert started.turn_id is None
-    opening["kickoff"].assert_not_awaited()
+    assert started is opening["session"]
+    opening["write"].assert_not_awaited()
     allowance.assert_not_awaited()
     spawn.assert_called_once()
     await spawn.call_args.args[0]
@@ -2384,7 +2359,7 @@ async def test_an_ended_interview_not_yet_handed_off_is_handed_off_behind_the_st
 
 
 @pytest.mark.asyncio
-async def test_a_kickoff_already_running_is_not_started_twice(
+async def test_an_interview_with_a_turn_running_is_not_opened_again(
     opening: dict[str, MagicMock], allowance: AsyncMock
 ):
     opening["busy"].return_value = True
@@ -2394,38 +2369,8 @@ async def test_a_kickoff_already_running_is_not_started_twice(
 
     assert refused.value.status_code == 409
     assert refused.value.detail == "turn_in_progress"
-    opening["kickoff"].assert_not_awaited()
-    # Nothing is dispatched, so nothing is charged.
+    opening["write"].assert_not_awaited()
     allowance.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_a_kickoff_that_lost_the_race_for_the_chat_is_refused(
-    opening: dict[str, MagicMock], allowance: AsyncMock, mocker: MockerFixture
-):
-    opening["kickoff"].return_value = None
-    mocker.patch.object(
-        interview, "get_chat_session", new=AsyncMock(return_value=opening["session"])
-    )
-
-    with pytest.raises(HTTPException) as refused:
-        await interview.start_onboarding_interview(USER_ID)
-
-    assert refused.value.status_code == 409
-    # Nothing was dispatched, so there is no turn to settle.
-    opening["settle"].assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_a_kickoff_past_the_concurrent_turn_cap_is_a_429(
-    opening: dict[str, MagicMock], allowance: AsyncMock
-):
-    opening["kickoff"].side_effect = ConcurrentTurnLimitError("at the cap")
-
-    with pytest.raises(HTTPException) as refused:
-        await interview.start_onboarding_interview(USER_ID)
-
-    assert refused.value.status_code == 429
 
 
 # ---------- the voice interview's hand-off ----------
@@ -2728,7 +2673,7 @@ async def test_the_typed_interview_waits_while_a_voice_call_is_live(
     assert refused.value.status_code == 409
     assert refused.value.detail == {"code": "call_in_progress", "call_id": "call-1"}
     opening["open"].assert_not_awaited()
-    opening["kickoff"].assert_not_awaited()
+    opening["write"].assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -2758,7 +2703,7 @@ async def test_a_call_that_did_not_take_the_interview_leaves_typing_open(
 
     started = await interview.start_onboarding_interview(USER_ID)
 
-    assert started.turn_id == "turn-1"
+    assert started is opening["session"]
 
 
 @pytest.mark.asyncio
@@ -3043,7 +2988,7 @@ async def test_the_typed_start_claims_nothing_over_an_ended_call(
 
     started = await interview.start_onboarding_interview(USER_ID)
 
-    assert started.turn_id == "turn-1"
+    assert started is opening["session"]
     assert await locks.interview_of(voice_calls.redis, "call-1") is None
 
 
@@ -3108,7 +3053,7 @@ async def test_a_call_whose_pod_died_holds_the_typed_interview_back_no_longer(
 
     started = await interview.start_onboarding_interview(USER_ID)
 
-    assert started.turn_id == "turn-1"
+    assert started is opening["session"]
 
 
 # ---------- a lookup's result is never the person's words ----------

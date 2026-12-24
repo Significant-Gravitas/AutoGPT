@@ -3,6 +3,7 @@ fake their semantics, so only here do the Lua, the key counts and the
 cluster slots actually run."""
 
 import uuid
+from unittest.mock import patch
 
 import pytest
 
@@ -39,20 +40,59 @@ async def test_pins_narrow_each_other_and_a_release_drops_only_its_own():
         await redis.delete(_pin_ceilings_key(owner))
 
 
-async def test_a_chats_box_is_forgotten_only_while_it_is_still_the_cached_one():
-    chat_id = f"chat-{uuid.uuid4().hex}"
-    key = SandboxOwner.for_session(chat_id).key()
+@pytest.mark.parametrize(
+    "cached, on_screen, left",
+    [
+        ("box-1", "box-1", (None, None, None)),
+        # The next chat has its own box, then its own screen, by then.
+        ("box-2", "box-1", ("box-2", None, None)),
+        ("box-2", "box-2", ("box-2", "box-2", "password")),
+        ("box-1", "box-2", (None, "box-2", "password")),
+    ],
+)
+async def test_only_what_names_a_deleted_chats_box_is_forgotten(
+    cached, on_screen, left
+):
+    owner = SandboxOwner.for_session(f"chat-{uuid.uuid4().hex}")
+    keys = (owner.key(), owner.display_key(), owner.stream_key())
     redis = await get_redis_async()
     try:
-        await redis.set(key, "box-of-the-next-chat")
-        await forget_chat_sandbox(chat_id, "box-1")
-        assert await cached_chat_sandbox_id(chat_id) == "box-of-the-next-chat"
+        for key, value in zip(keys, (cached, on_screen, "password")):
+            await redis.set(key, value)
+        assert await cached_chat_sandbox_id(owner.id) == cached
 
-        await redis.set(key, "box-1")
-        await forget_chat_sandbox(chat_id, "box-1")
-        assert await cached_chat_sandbox_id(chat_id) is None
+        await forget_chat_sandbox(owner.id, "box-1")
+
+        now = [await redis.get(key) for key in keys]
+        assert tuple(v.decode() if isinstance(v, bytes) else v for v in now) == left
     finally:
-        await redis.delete(key)
+        for key in keys:
+            await redis.delete(key)
+
+
+async def test_a_screen_opened_while_the_old_one_is_forgotten_keeps_its_password():
+    owner = SandboxOwner.for_session(f"chat-{uuid.uuid4().hex}")
+    keys = (owner.key(), owner.display_key(), owner.stream_key())
+    redis = await get_redis_async()
+    run = redis.eval
+
+    async def and_the_next_chats_screen_opens(script, count, key, *args):
+        done = await run(script, count, key, *args)
+        if key == owner.display_key():
+            await redis.set(owner.display_key(), "box-2")
+            await redis.set(owner.stream_key(), "its password")
+        return done
+
+    try:
+        for key, value in zip(keys, ("box-1", "box-1", "password")):
+            await redis.set(key, value)
+        with patch.object(redis, "eval", and_the_next_chats_screen_opens):
+            await forget_chat_sandbox(owner.id, "box-1")
+        assert await redis.get(owner.display_key()) in ("box-2", b"box-2")
+        assert await redis.get(owner.stream_key()) in ("its password", b"its password")
+    finally:
+        for key in keys:
+            await redis.delete(key)
 
 
 async def test_a_grant_is_recorded_with_its_expiry():

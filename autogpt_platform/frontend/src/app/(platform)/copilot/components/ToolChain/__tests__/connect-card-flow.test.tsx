@@ -1021,6 +1021,42 @@ describe("copilot Connect card, already satisfied", () => {
       expect(written).toEqual([{ github: "cred-work" }, { github: "cred-ok" }]);
     });
 
+    it("saves picks made on two cards in the order they were made", async () => {
+      savedCredentials = [...savedCredentials, WORK_ACCOUNT];
+      const firstSaveHeld = Promise.withResolvers<void>();
+      const written = recordPickSaves({
+        hold: { account: "cred-work", until: firstSaveHeld.promise },
+      });
+      const [ask, answer, ...rest] = chatAfterTheStepRan();
+      renderTranscript([
+        ask,
+        answer,
+        { ...ask, id: `${SESSION_ID}-ask-2` },
+        { ...answer, id: `${SESSION_ID}-answer-2` },
+        ...rest,
+      ]);
+      const first = await findAnswer(answer.id);
+      const second = await findAnswer(`${SESSION_ID}-answer-2`);
+
+      try {
+        await pickAccount(first, "Choose account", /^Work/);
+        await waitFor(() => expect(pickSaves.started).toBe(1));
+        // The first card's next pick waits for its save. The second card's
+        // later pick must not go ahead of it.
+        await pickAccount(first, "Change account", /^GitHub/);
+        await pickAccount(second, "Choose account", /^Work/);
+      } finally {
+        firstSaveHeld.resolve();
+      }
+
+      await waitFor(() => expect(pickSaves.answered).toBe(3));
+      expect(written).toEqual([
+        { github: "cred-work" },
+        { github: "cred-ok" },
+        { github: "cred-work" },
+      ]);
+    });
+
     it("keeps saving picks on a card in an earlier answer after a save fails", async () => {
       savedCredentials = [...savedCredentials, WORK_ACCOUNT];
       const written = recordPickSaves({ failing: "cred-work" });
