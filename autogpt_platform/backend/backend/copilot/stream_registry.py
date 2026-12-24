@@ -49,7 +49,7 @@ from backend.data.redis_helpers import (
 from backend.util import tracing
 
 from .config import ChatConfig
-from .constants import STREAM_LOCK_PREFIX
+from .constants import CANCELLED_MESSAGE, STREAM_LOCK_PREFIX
 from .dream_events import StreamDreamOperations
 from .executor.utils import COPILOT_CONSUMER_TIMEOUT_SECONDS, get_session_lock_key
 from .response_model import (
@@ -85,8 +85,6 @@ from .response_model import (
 
 logger = logging.getLogger(__name__)
 
-# The error a turn ends with when the user stopped it.
-CANCELLED_MESSAGE = "Operation cancelled"
 # Set on a running turn's meta by the user's Stop to a unix time: until then the
 # pending-message gate refuses its follow-ups, so a message sent after Stop
 # starts the next turn.

@@ -3,7 +3,16 @@ import logging
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import Annotated, Any, AsyncIterator, Literal, Self, cast
+from typing import (
+    Annotated,
+    Any,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Literal,
+    Self,
+    cast,
+)
 
 from openai.types.chat import (
     ChatCompletionAssistantMessageParam,
@@ -1309,7 +1318,13 @@ async def upsert_chat_session(
     operations (e.g., background title update and main stream handler)
     attempt to upsert the same session simultaneously.
 
+    Creates a chat it has never saved. One deleted since its messages were
+    loaded stays deleted, and *session* comes back unsaved: its reply was told
+    to stop before the delete, and is only cleaning up.
+
     Raises:
+        ChatDeletedError: If the chat was deleted and *persist_tenancy* is set:
+            the turn asking for a new scope has no chat to run in.
         DatabaseError: If the database write fails. Ordinary upserts still update
             the cache as a best-effort optimization. Tenancy-changing upserts
             evict instead, so an uncommitted scope cannot become authoritative,
@@ -1332,6 +1347,12 @@ async def upsert_chat_session(
                 skip_existence_check=existing_message_count > 0,
                 persist_tenancy=persist_tenancy,
             )
+        except ChatDeletedError:
+            logger.warning(f"Not saving session {session.session_id}: it was deleted")
+            await _evict_unsaved_session(session.session_id)
+            if persist_tenancy:
+                raise
+            return session
         except Exception as e:
             logger.error(
                 f"Failed to save session {session.session_id} to database: {e}"
@@ -1340,17 +1361,7 @@ async def upsert_chat_session(
 
         refused = isinstance(db_error, LiveResourceAccessRevoked)
         if db_error is not None and (persist_tenancy or refused):
-            try:
-                await asyncio.wait_for(
-                    invalidate_session_cache(session.session_id),
-                    timeout=_TENANCY_FAILURE_CACHE_EVICTION_TIMEOUT_SECONDS,
-                )
-            except TimeoutError:
-                logger.warning(
-                    "Timed out evicting cache for %s after a failed tenancy "
-                    "update or a refused write",
-                    session.session_id,
-                )
+            await _evict_unsaved_session(session.session_id)
             raise DatabaseError(
                 f"Failed to persist chat session {session.session_id} to database"
             ) from db_error
@@ -1441,6 +1452,25 @@ class ChatSessionSaveFields(BaseModel):
     total_completion_tokens: int
 
 
+async def _evict_unsaved_session(session_id: str) -> None:
+    """Drop the cached copy of a chat whose save went nowhere, in a bounded time."""
+    try:
+        await asyncio.wait_for(
+            invalidate_session_cache(session_id),
+            timeout=_TENANCY_FAILURE_CACHE_EVICTION_TIMEOUT_SECONDS,
+        )
+    except TimeoutError:
+        logger.warning(
+            "Timed out evicting cache for %s after a save that was refused, failed "
+            "to change its tenancy or found it deleted",
+            session_id,
+        )
+
+
+class ChatDeletedError(Exception):
+    """The chat was saved before and is gone: a save must not bring it back."""
+
+
 async def _save_session_to_db(
     session: ChatSession,
     existing_message_count: int,
@@ -1463,6 +1493,10 @@ async def _save_session_to_db(
         existing = await db.get_chat_session_metadata(session.session_id)
 
         if not existing:
+            # Only a save gives a message its sequence, and this read finds a
+            # chat by its id alone, or raises.
+            if any(msg.sequence is not None for msg in session.messages):
+                raise ChatDeletedError(session.session_id)
             # Create new session
             persisted = await db.create_chat_session(
                 session_id=session.session_id,
@@ -1486,11 +1520,9 @@ async def _save_session_to_db(
 
     # Identify unsaved messages.  Two cases:
     #
-    # - Brand-new session (existing_message_count == 0): persist every message,
-    #   regardless of whether it carries a sequence (callers may construct
-    #   ``ChatSession`` from a list of ChatMessage objects that already have
-    #   sequences set, e.g. when re-using a fixture across tests — those still
-    #   need to be saved as new rows).
+    # - No message saved (existing_message_count == 0): persist every message,
+    #   also one that carries a sequence, whose row is gone from a chat that is
+    #   still there. A chat whose own row is gone too was deleted (above).
     # - Existing session: filter by ``sequence is None``.  Slicing by
     #   ``session.messages[existing_message_count:]`` is incorrect for windowed
     #   loads (cap of MAX_LOADED_CHAT_MESSAGES) — a session with 1500 saved
@@ -1768,6 +1800,38 @@ async def append_and_save_message(
             await invalidate_session_cache(session_id)
 
         return session
+
+
+async def extend_saved_session(
+    session_id: str, extend: Callable[[ChatSession], Awaitable[None]]
+) -> None:
+    """Save the messages *extend* appends to a chat, which it gets as saved.
+
+    The read, *extend* and the save hold the chat's lock together: *extend*
+    sees every save made before it, and none made meanwhile is lost from the
+    cache. Without the lock nothing is saved: that could put old data back.
+    """
+    async with _get_session_lock(session_id) as lock_acquired:
+        if not lock_acquired:
+            logger.warning(f"Session {session_id} not extended: no lock")
+            return
+        session = await get_chat_session(session_id)
+        if session is None:
+            return
+        saved = len(session.messages)
+        await extend(session)
+        if len(session.messages) == saved:
+            return
+        await _save_session_to_db(
+            session,
+            await chat_db().get_next_sequence(session_id),
+            skip_existence_check=True,
+        )
+        try:
+            await cache_chat_session(session)
+        except Exception as e:
+            logger.warning(f"Cache write failed for session {session_id}: {e}")
+            await invalidate_session_cache(session_id)
 
 
 def _next_sequence_held(messages: list[ChatMessage]) -> int | None:

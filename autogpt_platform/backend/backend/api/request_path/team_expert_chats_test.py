@@ -319,10 +319,10 @@ async def test_the_persons_otto_doesnt_read_it(
     listed = await told("list_expert_chats")
     assert theirs.session_id in listed
     assert teams.session_id not in listed
-    # The newest is the team's, so a page of one has none to show, and says so.
+    # The newest is the team's, which takes no place on a page.
     first = json.loads(await told("list_expert_chats", limit=1))
-    assert first["next_offset"] == 1 and teams.session_id not in json.dumps(first)
-    assert theirs.session_id in await told("list_expert_chats", limit=1, offset=1)
+    assert [chat["session_id"] for chat in first["chats"]] == [theirs.session_id]
+    assert first["next_offset"] is None
 
     read = await told("read_expert_chat", session_id=theirs.session_id)
     assert f"Said in {theirs.session_id}" in read
@@ -869,7 +869,7 @@ async def test_the_model_is_told_only_what_is_true_in_this_chat(
             scene.member.user_id, scene.expert_id, **place
         )
         context = await build_expert_context(
-            scene.member.user_id, scene.expert_id, **place
+            scene.member.user_id, scene.expert_id, others_read=False, **place
         )
         skills = await skills_context_block(
             scene.member.user_id, scene.expert_id, organization_id=scene.org_id
@@ -1009,6 +1009,7 @@ async def test_nothing_the_person_told_otto_or_taught_it_is_put_in_a_turn(
             expert_id=session.expert_id,
             organization_id=session.organization_id,
             team_id=session.team_id,
+            others_read=False,
         )
         again = await rebuild_first_turn_context(session, person, env_ctx="")
         notice = await build_skills_update_notice(person, session.expert_id)

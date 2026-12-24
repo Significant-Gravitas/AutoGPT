@@ -46,7 +46,7 @@ export function CopilotChatHost(props: Props) {
 
 function AiSdkChatHostBody(props: Props) {
   const page = useCopilotPage();
-  const usage = useUsageExperience(page.usageOrganizationId);
+  const usage = useUsageExperience(page.chatOrganizationId);
   const usageRefresh = useRateLimitRefresh(page.rateLimitMessage, usage.retry);
   return (
     <ChatHostView
@@ -60,7 +60,7 @@ function AiSdkChatHostBody(props: Props) {
 
 function RuntimeChatHostBody(props: Props) {
   const page = useCopilotRuntimePage();
-  const usage = useUsageExperience(page.usageOrganizationId);
+  const usage = useUsageExperience(page.chatOrganizationId);
   const usageRefresh = useRateLimitRefresh(page.rateLimitMessage, usage.retry);
   return (
     <ChatHostView
@@ -88,7 +88,7 @@ function ChatHostView({
   const {
     sessionId,
     sessionOrganizationId,
-    usageOrganizationId,
+    chatOrganizationId,
     isUsageOrganizationPending,
     sessionTeamId,
     messages,
@@ -131,6 +131,7 @@ function ChatHostView({
     sessionAutopilotMode,
     isInterviewSession,
     chatLlmAuthProvider,
+    sessionLlmCredentialId,
     expertIdentity,
     isResolvingExpertIdentity,
     isAdoptingExpertSession,
@@ -154,7 +155,7 @@ function ChatHostView({
   }
 
   return (
-    <ChatUsageOrganizationContext value={usageOrganizationId}>
+    <ChatUsageOrganizationContext value={chatOrganizationId}>
       <CopilotTenantScopeProvider
         organizationId={sessionOrganizationId}
         teamId={sessionTeamId}
@@ -204,6 +205,7 @@ function ChatHostView({
               usage={usage}
               isUsageOrganizationPending={isUsageOrganizationPending}
               chatAuthProvider={chatLlmAuthProvider}
+              chatCredentialId={sessionLlmCredentialId}
               messages={messages}
               status={status}
               error={error}
@@ -215,6 +217,7 @@ function ChatHostView({
               sessionAutopilotMode={sessionAutopilotMode}
               isLoadingSession={isLoadingSession}
               isSessionError={isSessionError}
+              isSessionLoaded={isSessionLoaded}
               isSessionNotFound={isSessionNotFound}
               removedChat={removedChat}
               isCreatingSession={isCreatingSession}

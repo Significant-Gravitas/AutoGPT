@@ -58,6 +58,12 @@ const SESSION_SCOPE = vi.hoisted(() => ({
   teamId: null,
 }));
 
+vi.mock(
+  "../components/ChatInput/components/ConnectionPicker/useChatConnections",
+  () => ({
+    useChatConnections: () => ({ tier: "standard", isTierKnown: true }),
+  }),
+);
 vi.mock("../useChatSession", () => ({
   useChatSession: () => ({
     sessionId: "session-1",

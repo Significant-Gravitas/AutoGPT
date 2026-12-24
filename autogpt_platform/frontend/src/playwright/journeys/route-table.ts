@@ -306,6 +306,11 @@ export const ROUTE_RULES: Record<string, RouteRule> = {
     showsErrorCard: true,
     shows: "Error code: bad_oauth_callback",
   },
+  "/auth/other-account": {
+    reason:
+      "where an emailed link for another account leads: it names the account that's signed in, and once signed out says to open the link again",
+    access: "public",
+  },
 };
 
 /** What a page's tab says when the page doesn't name itself. */

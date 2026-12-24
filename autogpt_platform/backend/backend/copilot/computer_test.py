@@ -130,7 +130,7 @@ class TestDescribeComputer:
         assert info.box.cpu_count == 1 and info.box.memory_mb == 2048
         assert info.screen_on is True
         assert info.mounts[SHARED_PATH].startswith("autogpt-user-")
-        list_mock.assert_awaited_once_with(owner, "k")
+        list_mock.assert_awaited_once_with(owner, "k", user_id=None)
         # Describing must never resume a paused box.
         desktop_cls.assert_not_called()
 

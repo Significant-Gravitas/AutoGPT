@@ -11,6 +11,7 @@ from prisma.enums import AccountDeletionSource
 from backend.copilot.graphiti.scope import MemoryScope
 from backend.data.account_erasure import memory, subscriptions, work
 from backend.data.account_erasure.models import StepStatus, Subject
+from backend.data.account_erasure.sole_orgs import MemberActiveAgainError
 
 USER_ID = "3f0b8c1e-4c2a-4f7e-9a51-0c6f2d8e1a77"
 # Its memory in an organization: a scope of its own, named by the registry.
@@ -163,6 +164,30 @@ async def test_subscriptions_are_cancelled_now_like_closing_does(
         assert call.kwargs["cancellation_comment"] == "autogpt:account_deleted"
         assert call.kwargs["statuses"] == subscriptions._ACCOUNT_DELETION_STATUSES
     assert report.counts == {"subscriptions": 2}
+
+
+@pytest.mark.asyncio
+async def test_no_subscription_is_cancelled_once_a_sole_org_has_another_member(
+    monkeypatch, stripe_configured
+):
+    """The orgs' subscriptions end only while those orgs still go with the
+    account: someone active in one again stops the step before any
+    Checkout is expired or subscription cancelled."""
+    expire, cancel = AsyncMock(), AsyncMock(return_value=1)
+    monkeypatch.setattr(subscriptions, "expire_all_open_checkouts", expire)
+    monkeypatch.setattr(subscriptions, "_cancel_customer_subscriptions", cancel)
+    check = AsyncMock(side_effect=MemberActiveAgainError())
+    monkeypatch.setattr(subscriptions, "check_sole_orgs", check)
+    subject = SUBJECT.model_copy(
+        update={"stripe_customer_ids": ["cus_a", "cus_org"], "sole_org_ids": ["o1"]}
+    )
+
+    with pytest.raises(MemberActiveAgainError):
+        await subscriptions.cancel_subscriptions(subject, dry_run=False)
+
+    check.assert_awaited_once_with(subject)
+    expire.assert_not_awaited()
+    cancel.assert_not_awaited()
 
 
 @pytest.mark.asyncio

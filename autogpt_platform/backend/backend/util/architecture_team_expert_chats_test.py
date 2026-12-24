@@ -23,7 +23,9 @@ _BY_ID = {"get_chat_session", "get_chat_session_metadata"}
 # What a turn can reach with an id the model gives it.
 _TURNS_REACH = ("api/external/", "blocks/", "copilot/tools/")
 
-# Looks at the mark and leaves these chats out.
+_LOOKS = {"team_expert", "chat_in_reach", "reaches_chat"}
+# Looks at the mark and leaves these chats out, by itself or by the rule in
+# `copilot/expert_reach.py`.
 _LEAVES_THEM_OUT = {
     "copilot/dream/fetch.py",
     "copilot/tools/expert_chats.py",
@@ -55,6 +57,8 @@ _NEEDS_NO_LOOK = {
     "copilot/tools/delegate_to_expert.py",
     "copilot/tools/expert_delegation.py",
     "copilot/tools/routines.py",
+    # A child the tool that asks has checked already.
+    "copilot/tools/stopped_sub_session.py",
     # Learns only from a chat of the scope it learns for, and a team's expert has
     # none.
     "copilot/learning/chat_source.py",
@@ -86,7 +90,7 @@ def test_every_reader_of_a_persons_chats_says_what_it_does_with_a_teams_expert()
         ):
             reads.add(path)
             if path in _LEAVES_THEM_OUT:
-                assert "team_expert" in names, f"{path} no longer looks at the mark"
+                assert names & _LOOKS, f"{path} no longer looks at the mark"
             if path in _TELLS_WHAT_CHATS_SAY:
                 assert "is_multiplayer" in names, f"{path} tells it to others"
     known = _LEAVES_THEM_OUT | _NEEDS_NO_LOOK

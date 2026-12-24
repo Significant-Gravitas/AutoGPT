@@ -55,6 +55,9 @@ interface Props {
   droppedFiles?: File[];
   onDroppedFilesConsumed?: () => void;
   isInteractionLocked?: boolean;
+  /** Out of usage, with nothing to wait for: the draft stays editable, and
+   *  nothing sends. */
+  isSendPaused?: boolean;
   isKickoffStarting?: boolean;
   expertName?: string;
   createTeamId: string | null;
@@ -84,6 +87,7 @@ export function EmptySession({
   droppedFiles,
   onDroppedFilesConsumed,
   isInteractionLocked,
+  isSendPaused = false,
   isKickoffStarting,
   expertName,
   createTeamId,
@@ -149,7 +153,7 @@ export function EmptySession({
     selectRecipient,
     // A task starts its own chat only through onStartTask, which the page
     // withholds while it resolves the recipient or the turn is locked.
-    canSend: Boolean(onStartTask) && !isComposerDisabled,
+    canSend: Boolean(onStartTask) && !isComposerDisabled && !isSendPaused,
     isRecipientResolving: isLoadingRecipient,
   });
   const collapse = useCollapsedSuggestions();
@@ -230,7 +234,7 @@ export function EmptySession({
               suggestions={suggestions}
               collapse={collapse}
               transcript={intro.transcript}
-              disabled={isComposerDisabled || !!atReset}
+              disabled={isComposerDisabled || isSendPaused || !!atReset}
             />
           ) : intro.isAwaitingGreeting ? (
             // For as long as the pipeline is still writing, which can be
@@ -283,6 +287,7 @@ export function EmptySession({
                   modeSelector={modeSelector}
                   onSend={onSend}
                   disabled={isComposerDisabled}
+                  sendDisabled={isSendPaused}
                   atReset={atReset}
                   isUploadingFiles={isUploadingFiles}
                   placeholder={getComposerPlaceholder({
@@ -344,7 +349,7 @@ export function EmptySession({
               <SuggestedTasksBlock
                 suggestions={suggestions}
                 collapse={collapse}
-                disabled={isComposerDisabled || !!atReset}
+                disabled={isComposerDisabled || isSendPaused || !!atReset}
                 className="mx-auto mb-6 max-w-[42rem]"
               />
             )}
