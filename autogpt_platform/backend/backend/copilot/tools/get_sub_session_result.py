@@ -50,13 +50,16 @@ from backend.copilot.sdk.session_waiter import (
 )
 from backend.copilot.sdk.stream_accumulator import ToolCallEntry
 from backend.copilot.tools.models import WorkspaceFileInfoData
-from backend.copilot.turn_queue import cancel_queued_turn, queued_turn_refusal
+from backend.copilot.turn_queue import (
+    cancel_queued_turn,
+    is_refusal_note,
+    queued_turn_refusal,
+)
 from backend.data.db_accessors import background_task_db, chat_db, experts_db
 from backend.data.tenancy import ResourceAccess
 
 from .base import BaseTool
 from .delegated_turn import DelegatedTurn, delegated_turn
-from .expert_delegation import delegation_call_id
 from .models import (
     DelegatedExpertInfo,
     ErrorResponse,
@@ -151,13 +154,17 @@ class GetSubSessionResultTool(BaseTool):
         user_id: str | None,
         session: ChatSession,
         *,
-        sub_session_id: str = "",
+        sub_session_id: str | None = "",
+        sub_autopilot_session_id: str | None = "",
         wait_if_running: int = 60,
         cancel: bool = False,
         include_progress: bool = False,
         **kwargs,
     ) -> ToolResponseBase:
-        inner_session_id = sub_session_id.strip()
+        # The description accepts the name run_sub_session returns the id under.
+        inner_session_id = (sub_session_id or "").strip() or (
+            sub_autopilot_session_id or ""
+        ).strip()
         if not inner_session_id:
             return ErrorResponse(
                 message="sub_session_id is required",
@@ -254,23 +261,15 @@ class GetSubSessionResultTool(BaseTool):
         result: SessionResult
         stopped: ChatSession | None = None
         waited = False
-        # In a teammate's own chat, only the turn this chat asked for.
-        asked = (
-            delegated_turn(
-                sub,
-                session.session_id,
-                runs_last=_runs_last(registry_session, sub, session),
-            )
-            if borrowed
-            else None
-        )
+        # In a teammate's own chat, only the task this chat gave it.
+        asked = delegated_turn(sub, session.session_id) if borrowed else None
         # The queue holds a turn whose message isn't in the chat yet. It may be
         # this chat's next task, so an earlier answer is not the one to give.
         unseen = asked is not None and queued and sub.messages[-1].role != "user"
         if asked is not None:
             sub, queued = asked.thread_then(sub), False
             terminal_result = _already_terminal_result(sub)
-            refusal = None if asked.ended else _overtaken(actor)
+            refusal = _no_answer(asked, actor)
         if registry_session is None and _nothing_reached(sub) and asked is None:
             return apply_delegated_expert(
                 _nothing_reached_response(
@@ -322,13 +321,7 @@ class GetSubSessionResultTool(BaseTool):
             # The user can go on there meanwhile, so what was streamed can be the
             # answer to them.
             latest = await get_chat_session(inner_session_id)
-            asked = latest and delegated_turn(
-                latest,
-                session.session_id,
-                runs_last=_runs_last(
-                    await stream_registry.get_session(inner_session_id), latest, session
-                ),
-            )
+            asked = latest and delegated_turn(latest, session.session_id)
             if latest is None:
                 outcome, result = "running", SessionResult()
             elif asked is not None:
@@ -477,32 +470,29 @@ def _recorded_result(
     )
 
 
-def _runs_last(
-    registered: stream_registry.ActiveSession | None,
-    thread: ChatSession,
-    session: ChatSession,
-) -> bool:
-    """Whether the last turn in *thread* is the one *session* delegated. A queued
-    turn runs after the registered one."""
-    return (
-        registered is not None
-        and thread.chat_status != CHAT_STATUS_QUEUED
-        and registered.tool_call_id == delegation_call_id(session.session_id)
-    )
-
-
 def _outcome_of(
     asked: DelegatedTurn, actor: str
 ) -> tuple[SessionOutcome, SessionResult]:
-    if not asked.ended:
-        return "refused", SessionResult(refusal=_overtaken(actor))
+    if refusal := _no_answer(asked, actor):
+        return "refused", SessionResult(refusal=refusal)
     last = asked.messages[-1]
     if is_failure_marker(last):
         return "failed", SessionResult()
     return "completed", SessionResult(response_text=last.content or "")
 
 
-def _overtaken(actor: str) -> str:
+def _no_answer(asked: DelegatedTurn, actor: str) -> str | None:
+    """Why there is no answer to the task to give, if there is none."""
+    if not asked.messages:
+        return (
+            f"This task is too far back in {actor}'s thread to be read from here, "
+            "and what came after it can be the user's own chat. Point them to the "
+            "thread, or ask for what you still need."
+        )
+    if asked.ended:
+        # A task cancelled or refused in the queue ends on the note saying so.
+        last = asked.messages[-1]
+        return last.content if is_refusal_note(last) else None
     return (
         f"The user went on in {actor}'s thread before this task had an answer "
         "there, and what follows can't be told apart from their own chat. Point "

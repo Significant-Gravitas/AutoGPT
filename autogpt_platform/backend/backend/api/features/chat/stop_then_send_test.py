@@ -24,6 +24,9 @@ from backend.copilot import pending_message_helpers
 from backend.copilot import pending_messages as pending_messages_module
 from backend.copilot import stream_registry
 from backend.copilot.active_turns import SessionNotIdle
+from backend.copilot.chats import admission as chat_admission
+from backend.copilot.chats import dispatch as chat_dispatch
+from backend.copilot.chats import send as chat_send
 from backend.copilot.executor.utils import get_session_released_key
 from backend.copilot.pending_message_helpers import queue_user_message, stop_follow_ups
 from backend.copilot.pending_messages import (
@@ -131,7 +134,7 @@ async def test_a_message_held_by_a_stop_never_joins_someone_elses_turn(
         session_id, test_user_id, "chat_stream", "chat", turn_id=stopped_turn
     )
     world = _stub_boundaries(mocker, test_user_id)
-    chat_routes._validate_and_get_writable_session.return_value.is_multiplayer = True
+    chat_send.get_writable_chat.return_value.is_multiplayer = True
     # Past the hold the message would just join the sender's own turn.
     mocker.patch.object(pending_message_helpers, "STOP_HOLD_SECONDS", 60)
     await stop_follow_ups(session_id)
@@ -154,7 +157,7 @@ async def test_a_message_held_by_a_stop_never_joins_someone_elses_turn(
         return True
 
     mocker.patch.object(
-        chat_routes, "wait_for_stopped_turn", new=someone_else_takes_the_chat
+        chat_send, "wait_for_stopped_turn", new=someone_else_takes_the_chat
     )
 
     async with _client() as client:
@@ -279,7 +282,7 @@ async def test_a_send_that_loses_the_slot_with_no_stop_gets_its_409_at_once(
     # Another send's turn holds the slot and has not written its stream yet.
     world.chat_status = "running"
     next_turn = mocker.patch.object(
-        chat_routes, "wait_for_next_turn", new=AsyncMock(return_value=False)
+        chat_dispatch, "wait_for_next_turn", new=AsyncMock(return_value=False)
     )
 
     async with _client() as client:
@@ -679,22 +682,25 @@ def _stub_boundaries(mocker: pytest_mock.MockerFixture, user_id: str) -> _World:
     session.metadata.llm_auth_provider = "platform"
     session.metadata.llm_credential_id = None
 
-    for name in ("_validate_and_get_session", "_validate_and_get_writable_session"):
-        mocker.patch.object(chat_routes, name, new=AsyncMock(return_value=session))
-    for name in (
-        "enforce_model_entitlement",
-        "enforce_platform_allowance",
-        "record_card_decisions",
-        "cancel_background_subtasks",
+    for module, name in (
+        (chat_routes, "get_owned_chat"),
+        (chat_send, "get_writable_chat"),
     ):
-        mocker.patch.object(chat_routes, name, new=AsyncMock())
-    mocker.patch.object(chat_routes, "spawn_background_task")
+        mocker.patch.object(module, name, new=AsyncMock(return_value=session))
+    for module, name in (
+        (chat_admission, "enforce_model_entitlement"),
+        (chat_admission, "enforce_platform_allowance"),
+        (chat_send, "record_card_decisions"),
+        (chat_routes, "cancel_background_subtasks"),
+    ):
+        mocker.patch.object(module, name, new=AsyncMock())
+    mocker.patch.object(chat_send, "spawn_background_task")
     mocker.patch(
         "backend.copilot.briefing.scheduling.ensure_morning_briefing_scheduled",
         new=MagicMock(),
     )
-    mocker.patch.object(chat_routes, "cancel_resume_at_reset_in_background")
-    mocker.patch.object(chat_routes, "resolve_session_permissions")
+    mocker.patch.object(chat_dispatch, "cancel_resume_at_reset_in_background")
+    mocker.patch.object(chat_send, "resolve_session_permissions")
     mocker.patch.object(
         chat_routes,
         "background_task_db",
@@ -706,7 +712,7 @@ def _stub_boundaries(mocker: pytest_mock.MockerFixture, user_id: str) -> _World:
         chat_routes.turn_queue, "cancel_queued_turn", new=AsyncMock(return_value=False)
     )
     mocker.patch.object(chat_routes, "_CANCEL_CONFIRM_POLL_INTERVAL_SECONDS", 0.01)
-    mocker.patch.object(chat_routes, "schedule_chat_turn", new=world.schedule)
+    mocker.patch.object(chat_dispatch, "schedule_chat_turn", new=world.schedule)
     mocker.patch.object(
         chat_routes,
         "enqueue_cancel_task",
