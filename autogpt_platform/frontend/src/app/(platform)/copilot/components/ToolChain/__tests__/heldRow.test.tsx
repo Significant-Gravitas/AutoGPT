@@ -481,7 +481,9 @@ test("a row asking for approval has no line saying the call ran", () => {
 test("a row waiting for approval shows no raw input on hover", async () => {
   vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockReturnValue(600);
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(200);
-  onTestFinished(() => vi.restoreAllMocks());
+  onTestFinished(() => {
+    vi.restoreAllMocks();
+  });
   const waiting = applyHeldOutcome(heldFetchRow(), new Map());
   render(<ChainRowView row={waiting} isLast />);
 

@@ -2,7 +2,6 @@
 
 import React from "react";
 import { ToolUIPart } from "ai";
-import { HIDDEN_FROM_REPLAY } from "@/lib/replay-privacy";
 import { cn } from "@/lib/utils";
 import { MorphingTextAnimation } from "../MorphingTextAnimation/MorphingTextAnimation";
 import { ToolAccordion } from "../ToolAccordion/ToolAccordion";
@@ -859,10 +858,7 @@ export function GenericTool({ part }: Props) {
               <TooltipContent
                 side="top"
                 align="start"
-                className={cn(
-                  "!pointer-events-auto max-h-96 max-w-md overflow-y-auto break-all whitespace-pre-wrap",
-                  HIDDEN_FROM_REPLAY,
-                )}
+                className="ph-no-capture !pointer-events-auto max-h-96 max-w-md overflow-y-auto break-all whitespace-pre-wrap"
                 data-testid="tool-full-text"
               >
                 {truncateForHover(fullText)}

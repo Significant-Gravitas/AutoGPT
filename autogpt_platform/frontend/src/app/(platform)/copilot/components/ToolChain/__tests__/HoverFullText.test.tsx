@@ -1,3 +1,4 @@
+import { HIDDEN_FROM_REPLAY } from "@/lib/replay-privacy";
 import {
   act,
   fireEvent,
@@ -115,7 +116,7 @@ describe("ChainRowView full line on hover", () => {
 
     const tip = await screen.findByTestId("tool-full-text");
     expect(tip.textContent).toContain(url);
-    expect(tip.closest(".ph-no-capture")).not.toBeNull();
+    expect(tip.closest(`.${HIDDEN_FROM_REPLAY}`)).not.toBeNull();
     // Nowhere else, an attribute included: only the hover is hidden.
     tip.remove();
     expect(document.documentElement.outerHTML).not.toContain(url);

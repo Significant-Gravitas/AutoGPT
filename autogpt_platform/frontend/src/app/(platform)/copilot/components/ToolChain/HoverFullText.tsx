@@ -7,8 +7,6 @@ import {
   TooltipPortal,
   TooltipTrigger,
 } from "@/components/atoms/Tooltip/BaseTooltip";
-import { HIDDEN_FROM_REPLAY } from "@/lib/replay-privacy";
-import { cn } from "@/lib/utils";
 import { truncateForHover } from "../GenericTool/helpers";
 
 /** Whether anything inside *el* is wider than its box, i.e. cut by an
@@ -51,10 +49,7 @@ export function HoverFullText({ text, alwaysCut = false, children }: Props) {
         <TooltipContent
           side="top"
           align="start"
-          className={cn(
-            "!pointer-events-auto max-h-96 max-w-md overflow-y-auto break-all whitespace-pre-wrap",
-            HIDDEN_FROM_REPLAY,
-          )}
+          className="ph-no-capture !pointer-events-auto max-h-96 max-w-md overflow-y-auto break-all whitespace-pre-wrap"
           // The row is a button around this; a click here is not one on it.
           onClick={(event) => event.stopPropagation()}
           data-testid="tool-full-text"
