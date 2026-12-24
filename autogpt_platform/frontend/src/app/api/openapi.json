@@ -28516,6 +28516,12 @@
             "anyOf": [{ "type": "boolean" }, { "type": "null" }],
             "title": "Revoked",
             "description": "Indicates whether the credentials were also revoked by their provider. `None`/`null` if not applicable, e.g. when deleting non-revocable credentials such as API keys."
+          },
+          "webhooks_left": {
+            "type": "boolean",
+            "title": "Webhooks Left",
+            "description": "Whether the provider refused to remove a webhook these credentials registered. It starts nothing any more.",
+            "default": false
           }
         },
         "type": "object",

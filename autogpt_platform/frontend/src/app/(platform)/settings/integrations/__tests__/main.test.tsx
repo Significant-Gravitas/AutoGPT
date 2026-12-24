@@ -24,6 +24,14 @@ import type { ProviderMetadata } from "@/app/api/__generated__/models/providerMe
 
 import SettingsIntegrationsPage from "../page";
 
+const toastMock = vi.hoisted(() => vi.fn());
+vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/molecules/Toast/use-toast")
+  >()),
+  toast: toastMock,
+}));
+
 function makeCred(
   overrides: Partial<CredentialsMetaResponse> = {},
 ): CredentialsMetaResponse {
@@ -660,6 +668,38 @@ describe("SettingsIntegrationsPage — force delete", () => {
       expect(screen.queryByText("Personal")).toBeNull();
     });
     expect(deleteCalls).toBe(2);
+  });
+});
+
+describe("SettingsIntegrationsPage — webhook the provider keeps", () => {
+  test("says once it is removed that the provider may still list the webhook", async () => {
+    server.use(
+      getGetV1ListCredentialsMockHandler([
+        makeCred({ id: "g1", provider: "github", title: "Personal" }),
+      ]),
+      getDeleteV1DeleteCredentialsMockHandler({
+        deleted: true,
+        revoked: true,
+        webhooks_left: true,
+      }),
+    );
+
+    render(<SettingsIntegrationsPage />);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: /delete personal/i }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: /^remove$/i }));
+
+    await waitFor(() =>
+      expect(toastMock).toHaveBeenCalledWith({
+        title: "Removed Personal",
+        description:
+          "GitHub didn't let us remove the webhook, so it may still be listed there; it no longer starts anything.",
+        variant: "success",
+      }),
+    );
   });
 });
 

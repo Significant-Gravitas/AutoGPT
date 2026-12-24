@@ -38,6 +38,7 @@ from pydantic import BaseModel, Field, SecretStr
 from backend.data.model import OAuth2Credentials
 from backend.data.org_migration import has_personal_org
 from backend.data.redis_client import get_redis_async
+from backend.integrations.credential_scope import credential_scope
 from backend.integrations.credentials_store import is_system_credential
 from backend.integrations.inbox_discovery.service import (
     credential_has_mail_read_scope,
@@ -337,6 +338,12 @@ async def keep_sign_in_connection(
     on a consent screen) can widen an existing connection, which keeps its
     own refresh token, but can't start one.
     """
+    # It goes to their personal organization: a sign-in is in no other.
+    with credential_scope(None):
+        return await _keep(user_id, credentials)
+
+
+async def _keep(user_id: str, credentials: OAuth2Credentials) -> SignInConnectionResult:
     if credentials.username is None and credentials.provider != ProviderName.MICROSOFT:
         # Nothing names the account, so every sign-in would add another one.
         return "skipped"

@@ -2,6 +2,9 @@
 trigger uses it, from Settings and by closing their account.
 """
 
+import hashlib
+import hmac
+import logging
 import uuid
 from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock
@@ -157,7 +160,11 @@ async def test_their_own_login_is_disconnected_whatever_their_place(
         assert provider.revoked() == [] and await _connected(scene)
         done = await _disconnect(api, scene, force=True)
         assert done.status_code == 200, done.text
-        assert done.json() == {"deleted": True, "revoked": True}
+        assert done.json() == {
+            "deleted": True,
+            "revoked": True,
+            "webhooks_left": False,
+        }
     else:
         await connected_apps.revoke_connected_apps(scene.person.user_id)
 
@@ -167,6 +174,47 @@ async def test_their_own_login_is_disconnected_whatever_their_place(
     # What used it stops. It is still there, for them to give it another login.
     trigger = await prisma.agentpreset.find_unique_or_raise(where={"id": scene.trigger})
     assert (trigger.webhookId, trigger.isDeleted) == (None, False)
+
+
+async def test_a_webhook_its_provider_wont_remove_doesnt_hold_the_login(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    provider: Provider,
+    mocker: MockerFixture,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """They lost their admin rights on the repository, say. GitHub goes on sending
+    events to the webhook that is left: each is acknowledged, and starts and says
+    nothing."""
+    provider.deregister.side_effect = ValueError("Must have admin rights")
+
+    done = await _disconnect(api, scene, force=True)
+
+    assert done.status_code == 200, done.text
+    assert done.json()["webhooks_left"] is True
+    assert provider.revoked() == [scene.login] and not await _connected(scene)
+    trigger = await prisma.agentpreset.find_unique_or_raise(where={"id": scene.trigger})
+    assert trigger.webhookId is None
+
+    published = mocker.patch.object(router, "publish_webhook_event", AsyncMock())
+    body = b'{"ref": "refs/heads/main"}'
+    signed = hmac.new(b"secret", body, hashlib.sha256).hexdigest()
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="backend"):
+        sent = await api.post(
+            f"/api/integrations/github/webhooks/{scene.webhook}/ingress",
+            content=body,
+            headers={
+                "X-Hub-Signature-256": f"sha256={signed}",
+                "X-GitHub-Event": "push",
+                "Content-Type": "application/json",
+            },
+        )
+    assert sent.status_code == 200, sent.text
+    assert [
+        r.getMessage() for r in caplog.records if r.name.startswith("backend")
+    ] == []
+    published.assert_not_awaited()
 
 
 async def test_nobody_else_disconnects_it(

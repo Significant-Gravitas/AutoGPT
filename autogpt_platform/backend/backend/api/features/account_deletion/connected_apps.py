@@ -78,10 +78,8 @@ def _is_user_connected(creds: Credentials) -> bool:
 async def _revoke_one(user_id: str, creds: Credentials) -> None:
     provider = ProviderName(canonical_provider(creds.provider))
     try:
-        revoked = await asyncio.wait_for(
-            delete_and_revoke_credentials(
-                user_id, creds, provider, force=True, skip_failed_prunes=True
-            ),
+        done = await asyncio.wait_for(
+            delete_and_revoke_credentials(user_id, creds, provider, force=True),
             timeout=REVOKE_TIMEOUT_SECONDS,
         )
     except Exception as e:
@@ -94,7 +92,7 @@ async def _revoke_one(user_id: str, creds: Credentials) -> None:
         return
     # None means there was nothing to revoke (an API key); False means the
     # provider refused or has no revoke endpoint, so the grant may be live.
-    if revoked is False:
+    if done.revoked is False:
         logger.warning(
             f"Account deletion deleted credential #{creds.id} but provider "
             f"{provider.value} did not revoke it"

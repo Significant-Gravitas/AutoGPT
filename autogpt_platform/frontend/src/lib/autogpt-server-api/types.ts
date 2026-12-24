@@ -652,6 +652,7 @@ export type CredentialsMetaResponse = {
 export type CredentialsDeleteResponse = {
   deleted: true;
   revoked: boolean | null;
+  webhooks_left?: boolean;
 };
 
 /* Mirror of backend/api/features/integrations/router.py:CredentialsDeletionNeedsConfirmationResponse */

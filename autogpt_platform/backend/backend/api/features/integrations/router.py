@@ -1495,6 +1495,20 @@ class CredentialsDeletionResponse(BaseModel):
         "provider. `None`/`null` if not applicable, e.g. when deleting "
         "non-revocable credentials such as API keys."
     )
+    webhooks_left: bool = Field(
+        default=False,
+        description="Whether the provider refused to remove a webhook these "
+        "credentials registered. It starts nothing any more.",
+    )
+
+
+class Disconnected(BaseModel):
+    """What the provider did as credentials were deleted."""
+
+    # None when there is nothing to revoke, e.g. an API key.
+    revoked: bool | None
+    # It refused to remove a webhook, which it may go on listing.
+    webhooks_left: bool = False
 
 
 class CredentialsDeletionNeedsConfirmationResponse(BaseModel):
@@ -1554,7 +1568,7 @@ async def delete_credentials(
         )
 
     try:
-        tokens_revoked = await delete_and_revoke_credentials(
+        done = await delete_and_revoke_credentials(
             user_id, creds_snapshot, provider, force=force
         )
     except NeedConfirmation as e:
@@ -1562,7 +1576,9 @@ async def delete_credentials(
 
     # CredentialsDeletionResponse always reports deleted=true, so only return it
     # once the stored row is actually gone.
-    return CredentialsDeletionResponse(revoked=tokens_revoked)
+    return CredentialsDeletionResponse(
+        revoked=done.revoked, webhooks_left=done.webhooks_left
+    )
 
 
 async def delete_and_revoke_credentials(
@@ -1571,8 +1587,7 @@ async def delete_and_revoke_credentials(
     provider: ProviderName,
     *,
     force: bool,
-    skip_failed_prunes: bool = False,
-) -> bool | None:
+) -> Disconnected:
     """Delete the user's credentials, then revoke their tokens at the provider.
 
     Shared by the DELETE route, the External API's credential delete and
@@ -1580,8 +1595,7 @@ async def delete_and_revoke_credentials(
     behind. The caller has already checked that the credentials exist, belong
     to `user_id` and are neither SDK-default, system nor AutoGPT-managed.
 
-    Returns whether the provider revoked the tokens, or `None` when there is
-    nothing to revoke (e.g. an API key).
+    A provider that refuses to remove a webhook doesn't keep the login connected.
 
     They are the user's own, so no role is asked for, in no team or organization
     a webhook of theirs reaches, and none can keep the login connected. The
@@ -1593,9 +1607,6 @@ async def delete_and_revoke_credentials(
     Raises:
         NeedConfirmation: webhooks linked to the credentials are still in use
             and `force` is `False`. Nothing is deleted in that case.
-
-    `skip_failed_prunes` is for account deletion only: see
-    `remove_all_webhooks_for_credentials`.
     """
     cred_id = creds.id
     initial_webhooks = await get_all_webhooks_by_creds(
@@ -1640,17 +1651,20 @@ async def delete_and_revoke_credentials(
                     detail="Webhook attachments changed; retry the deletion",
                 )
 
-            async def cleanup_revoke_and_delete() -> bool | None:
-                await remove_all_webhooks_for_credentials(
-                    user_id, current, force, skip_failed_prunes=skip_failed_prunes
+            async def cleanup_revoke_and_delete() -> Disconnected:
+                webhooks_left = await remove_all_webhooks_for_credentials(
+                    user_id, current, force
                 )
                 if provider == ProviderName.CODEX:
                     try:
-                        return await revoke_codex_credentials(
+                        revoked = await revoke_codex_credentials(
                             creds_manager,
                             user_id,
                             cred_id,
                             lease=lease,
+                        )
+                        return Disconnected(
+                            revoked=revoked, webhooks_left=webhooks_left
                         )
                     except ValueError:
                         raise HTTPException(
@@ -1667,7 +1681,7 @@ async def delete_and_revoke_credentials(
 
                 tokens_revoked = await revoke_provider_tokens(provider, current)
                 await lease.delete()
-                return tokens_revoked
+                return Disconnected(revoked=tokens_revoked, webhooks_left=webhooks_left)
 
             return await run_with_credential_lease_guard(
                 cleanup_revoke_and_delete(),
@@ -1788,6 +1802,12 @@ async def webhook_ingress_generic(
         )
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
+    has_triggers = await webhooks_have_triggers([webhook_id])
+    # One its provider wouldn't remove when the login was disconnected. It may
+    # go on sending for months: acknowledged, and nothing is said about it.
+    if webhook.credentials_id and credentials is None and not has_triggers:
+        return
+
     payload, event_type = await webhook_manager.validate_payload(
         webhook, request, credentials
     )
@@ -1805,7 +1825,6 @@ async def webhook_ingress_generic(
         event_type=event_type,
         payload=payload,
     )
-    has_triggers = await webhooks_have_triggers([webhook_id])
     # Each run would refuse a paywalled owner anyway. Stop before publishing and
     # the reward, so a retried delivery after a failed lookup repeats neither.
     if has_triggers and await is_user_paywalled(user_id, webhook.organization_id):
@@ -2481,9 +2500,7 @@ async def remove_all_webhooks_for_credentials(
     user_id: str,
     credentials: Credentials,
     force: bool = False,
-    *,
-    skip_failed_prunes: bool = False,
-) -> None:
+) -> bool:
     """
     Remove and deregister all webhooks that were registered using the given credentials.
 
@@ -2491,10 +2508,10 @@ async def remove_all_webhooks_for_credentials(
         user_id: The ID of the user who owns the credentials and webhooks.
         credentials: The credentials for which to remove the associated webhooks.
         force: Whether to proceed if any of the webhooks are still in use.
-        skip_failed_prunes: Log and skip a webhook the provider fails to
-            deregister instead of raising, so it can't keep the credentials
-            from being deleted. Only account deletion sets it; the Disconnect
-            route keeps raising.
+
+    Returns:
+        bool: Whether the provider failed to deregister any. Such a webhook is
+            logged and left, so it can't keep the credentials from being deleted.
 
     Raises:
         NeedConfirmation: If any of the webhooks are still in use and `force` is `False`
@@ -2504,6 +2521,7 @@ async def remove_all_webhooks_for_credentials(
         raise NeedConfirmation(
             "Some webhooks linked to these credentials are still in use by a workflow"
         )
+    any_left = False
     for webhook in webhooks:
         await unlink_webhook_triggers(webhook.id, user_id)
 
@@ -2514,8 +2532,6 @@ async def remove_all_webhooks_for_credentials(
                 user_id, webhook.id, credentials
             )
         except Exception as e:
-            if not skip_failed_prunes:
-                raise
             # A hook the provider won't delete (repo gone, admin lost, token
             # revoked) answers the same on every retry, so it must not keep
             # the credentials alive. The error type only: its message can
@@ -2523,9 +2539,11 @@ async def remove_all_webhooks_for_credentials(
             logger.warning(
                 f"Webhook #{mask_credential(webhook.id)} failed to prune: {type(e).__name__}"
             )
+            any_left = True
             continue
         if not success:
             logger.warning(f"Webhook #{mask_credential(webhook.id)} failed to prune")
+    return any_left
 
 
 async def _cleanup_orphaned_webhook_for_graph(

@@ -7,6 +7,7 @@ import {
   filterProviders,
   formatMaskedValue,
   formatProviderName,
+  getWebhooksLeftNotice,
   groupCredentialsByProvider,
   type CredentialView,
   type ProviderGroupView,
@@ -292,5 +293,16 @@ describe("filterProviders", () => {
 
   test("returns empty list when nothing matches", () => {
     expect(filterProviders(providers, "no-such-thing")).toEqual([]);
+  });
+});
+
+describe("getWebhooksLeftNotice", () => {
+  test("names one provider, or each of several once", () => {
+    expect(getWebhooksLeftNotice(["github", "github"])).toBe(
+      "GitHub didn't let us remove the webhook, so it may still be listed there; it no longer starts anything.",
+    );
+    expect(getWebhooksLeftNotice(["github", "airtable"])).toBe(
+      "GitHub and Airtable didn't let us remove their webhooks, so they may still be listed there; they no longer start anything.",
+    );
   });
 });

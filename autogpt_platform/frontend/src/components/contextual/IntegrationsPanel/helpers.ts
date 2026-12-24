@@ -283,3 +283,11 @@ export function filterProviders(
   }
   return result;
 }
+
+/** What to add once a login is disconnected and its provider kept a webhook. */
+export function getWebhooksLeftNotice(providers: string[]): string {
+  const names = formatProviderList(providers);
+  return new Set(providers.map(formatProviderName)).size > 1
+    ? `${names} didn't let us remove their webhooks, so they may still be listed there; they no longer start anything.`
+    : `${names} didn't let us remove the webhook, so it may still be listed there; it no longer starts anything.`;
+}
