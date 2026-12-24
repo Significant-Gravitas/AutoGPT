@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from backend.api.external.v2 import mcp_host
 from backend.api.rest_api import app
+from backend.util.settings import _MUSE_CHALLENGE_TOKEN
 
 MCP_BASE_URL = "https://mcp.example.com"
 TOKEN = "mct_3f9a2b7c1d"
@@ -41,6 +42,8 @@ def test_a_head_request_gets_the_same_answer_without_the_body() -> None:
 
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/plain")
+    assert response.headers["content-length"] == str(len(f"muse-challenge={TOKEN}"))
+    assert response.content == b""
 
 
 @pytest.mark.usefixtures("token_listed")
@@ -67,6 +70,33 @@ def test_without_an_mcp_host_no_token_is_answered(
     monkeypatch.setattr(mcp_host.settings.config, "muse_challenge_tokens", [TOKEN])
 
     assert _send("GET", f"{MCP_BASE_URL}{CHALLENGE}").status_code == 404
+
+
+@pytest.mark.parametrize(
+    "mcp_base_url, answered",
+    [("https://mcp.agpt.co", True), (MCP_BASE_URL, False)],
+)
+def test_a_token_issued_for_autogpt_cloud_is_answered_only_there(
+    monkeypatch: pytest.MonkeyPatch, mcp_base_url: str, answered: bool
+) -> None:
+    """Self-hosted copies run the same code, and must not answer the check
+    Meta's portal issued to AutoGPT."""
+    monkeypatch.setattr(mcp_host.settings.config, "mcp_base_url", mcp_base_url)
+    monkeypatch.setattr(mcp_host.settings.config, "muse_challenge_tokens", [])
+    monkeypatch.setattr(
+        mcp_host, "_ISSUED_MUSE_TOKENS", {"https://mcp.agpt.co": frozenset({TOKEN})}
+    )
+
+    response = _send("GET", f"{mcp_base_url}{CHALLENGE}")
+
+    assert response.status_code == (200 if answered else 404)
+
+
+def test_every_issued_token_is_one_plain_path_segment() -> None:
+    for origin, tokens in mcp_host._ISSUED_MUSE_TOKENS.items():
+        assert origin == origin.lower().rstrip("/"), origin
+        for token in tokens:
+            assert _MUSE_CHALLENGE_TOKEN.fullmatch(token), token
 
 
 def _send(method: str, url: str) -> httpx.Response:

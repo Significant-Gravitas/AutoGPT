@@ -48,6 +48,11 @@ _RESOURCE_METADATA = re.compile(rb'resource_metadata="[^"]*"')
 # Where Meta's developer portal checks that whoever lists a connector in
 # Muse's directory runs its MCP server: this path plus the token it issued.
 MUSE_CHALLENGE_PATH = "/.well-known/muse-challenge/"
+# Tokens the portal issued for AutoGPT Cloud, each answered only on the origin
+# it was issued for. In the setting's default they would make every
+# self-hosted MCP host answer AutoGPT's check; a self-hoster lists its own
+# tokens in MUSE_CHALLENGE_TOKENS.
+_ISSUED_MUSE_TOKENS: dict[str, frozenset[str]] = {"https://mcp.agpt.co": frozenset()}
 
 
 def mcp_host_url() -> str | None:
@@ -117,10 +122,11 @@ def _muse_challenge(method: str, path: str) -> PlainTextResponse | None:
     Any other token gets the host's 404: echoing it would let anyone claim the
     server in Meta's portal."""
     token = path.removeprefix(MUSE_CHALLENGE_PATH)
+    issued = _ISSUED_MUSE_TOKENS.get(settings.config.mcp_base_url, frozenset())
     if (
         method not in ("GET", "HEAD")
         or token == path
-        or token not in settings.config.muse_challenge_tokens
+        or (token not in settings.config.muse_challenge_tokens and token not in issued)
     ):
         return None
     # The platform's cache protection marks it no-store, like every answer.

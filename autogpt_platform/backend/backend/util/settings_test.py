@@ -121,5 +121,16 @@ def test_a_muse_token_is_kept_as_issued() -> None:
     assert config.muse_challenge_tokens == [token]
 
 
+def test_muse_tokens_are_read_from_the_environment_as_a_json_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MUSE_CHALLENGE_TOKENS", '["mct_3f9a2b7c1d", "an-older-token"]')
+
+    assert Config(_env_file=None).muse_challenge_tokens == [
+        "mct_3f9a2b7c1d",
+        "an-older-token",
+    ]
+
+
 def test_no_muse_token_is_listed_out_of_the_box() -> None:
     assert Config.model_fields["muse_challenge_tokens"].default == []
