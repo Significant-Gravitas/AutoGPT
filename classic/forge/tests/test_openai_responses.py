@@ -8,6 +8,7 @@ from openai.types.chat import ChatCompletion
 from openai.types.responses import Response
 from pydantic import SecretStr
 
+from forge.llm.providers._openai_responses import to_chat_completion
 from forge.llm.providers.openai import (
     OpenAICredentials,
     OpenAIModelName,
@@ -283,13 +284,41 @@ async def test_an_error_from_openai_is_raised(
     provider: OpenAIProvider, client: MagicMock
 ) -> None:
     client.responses.create.return_value = api_response(
-        status="failed", error={"code": "server_error", "message": "Try again later"}
+        status="failed", error={"code": "invalid_prompt", "message": "Not allowed"}
     )
 
-    with pytest.raises(RuntimeError, match="Try again later"):
+    with pytest.raises(RuntimeError, match="Not allowed"):
         await provider.create_chat_completion(
             [ChatMessage.user("Hello")], OpenAIModelName.GPT6_2_SOL
         )
+
+    client.responses.create.assert_awaited_once()
+
+
+async def test_a_temporary_error_is_retried(
+    provider: OpenAIProvider, client: MagicMock
+) -> None:
+    client.responses.create.side_effect = [
+        api_response(
+            status="failed",
+            error={"code": "server_error", "message": "Try again later"},
+        ),
+        api_response(text("Hi")),
+    ]
+
+    result = await provider.create_chat_completion(
+        [ChatMessage.user("Hello")], OpenAIModelName.GPT6_2_SOL
+    )
+
+    assert result.response.content == "Hi"
+
+
+def test_an_unfinished_reply_says_so() -> None:
+    completion = to_chat_completion(api_response(status="incomplete", usage=None))
+
+    assert completion.choices[0].finish_reason == "length"
+    assert completion.choices[0].message.content is None
+    assert completion.usage is None
 
 
 async def test_azure_deployments_use_the_api_of_their_model(

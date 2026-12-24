@@ -26,8 +26,7 @@ logger = logging.getLogger(__name__)
 class ImageGeneratorConfiguration(BaseModel):
     image_provider: Literal["dalle", "huggingface", "sdwebui"] = "dalle"
     dalle_model: str = "gpt-image-2.6-flare"
-    """OpenAI image model. dall-e-2/3 were removed from the API on 2026-05-12, and
-    gpt-image-1 on 2026-10-23."""
+    """The OpenAI model to use when `image_provider` is `dalle`"""
     huggingface_image_model: str = "CompVis/stable-diffusion-v1-4"
     huggingface_api_token: Optional[SecretStr] = UserConfigurable(
         None, from_env="HUGGINGFACE_API_TOKEN", exclude=True

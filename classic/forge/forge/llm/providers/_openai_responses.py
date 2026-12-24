@@ -7,6 +7,8 @@ and the response lets the provider treat all its models the same.
 
 from typing import Any, Iterator, Mapping
 
+import httpx
+from openai import InternalServerError
 from openai.types import CompletionUsage
 from openai.types.chat import (
     ChatCompletion,
@@ -88,8 +90,14 @@ def _to_input_items(message: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
 
 def to_chat_completion(response: Response) -> ChatCompletion:
     """Convert a response to what Chat Completions would have returned."""
-    if response.error:
-        raise RuntimeError(f"OpenAI could not respond: {response.error.message}")
+    if error := response.error:
+        message = f"OpenAI could not respond: {error.message}"
+        if error.code in ("server_error", "rate_limit_exceeded"):
+            # A status code makes the provider try again, as for Chat Completions
+            request = httpx.Request("POST", "https://api.openai.com/v1/responses")
+            reply = httpx.Response(502, request=request)
+            raise InternalServerError(message, response=reply, body=None)
+        raise RuntimeError(message)
 
     tool_calls = [
         ChatCompletionMessageToolCall(
