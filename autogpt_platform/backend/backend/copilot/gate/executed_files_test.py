@@ -27,6 +27,16 @@ from backend.copilot.gate.shell_syntax import SimpleCommand, read_syntax
         ("ts-node -P tsconfig.json x.ts", ["x.ts"]),
         ("ruby -I lib -rjson x.rb", ["x.rb"]),
         ("perl -Mstrict -w x.pl", ["x.pl"]),
+        # These take only what is in their own word: `-pie` has no `-e`.
+        ("perl -pie x.pl y.txt", ["x.pl"]),
+        ("perl -aFe x.pl y.txt", ["x.pl"]),
+        ("perl -i.bak -x x.pl y.txt", ["x.pl"]),
+        ("perl -D x.pl", ["x.pl"]),
+        # A number is in it too, and more letters may follow.
+        ("perl -0777pie x.pl y.txt", ["x.pl"]),
+        ("perl -l012w x.pl", ["x.pl"]),
+        ("perl -0xFFe x.pl", ["x.pl"]),
+        ("perl -l0x41 x.pl", ["x.pl"]),
         # Ruby's `-v` turns on warnings and still runs the script.
         ("ruby -v x.rb", ["x.rb"]),
         ("php -d display_errors=1 -f x.php", ["x.php"]),
@@ -217,6 +227,10 @@ def test_a_shell_finds_a_script_by_its_name_or_is_given_code(command, run):
         "node --print=1 x.js",
         "perl -lne 'print 1' data.txt",
         "perl -e1 -w x.pl",
+        "perl -0777 -i.bak -pe 's/a/b/' data.txt",
+        "perl -i -0pe 's/a/b/' data.txt",
+        "perl -F: -lane 'print $F[0]' data.txt",
+        "perl -CSD -l012ne 'print 1' data.txt",
         "php -r 'echo 1;' x.php",
         "python -m http.server",
         # What follows a module's name is for the module.
@@ -232,6 +246,9 @@ def test_a_shell_finds_a_script_by_its_name_or_is_given_code(command, run):
         "tsx --version",
         "bash --help x.sh",
         "ruby --version x.rb",
+        "perl --version x.pl",
+        "perl -V:version x.pl",
+        "php --version x.php",
         # Ruby reads letters, and `-e` takes the rest of them.
         "ruby -verbose x.rb",
         # Only the syntax of the file is checked, and the words after it are for it.
@@ -271,6 +288,8 @@ def test_other_commands_run_no_file(command):
         "bash -ez x.sh",
         "node --some-new-flag x.js",
         "perl -e1 -d",
+        "perl -0777z x.pl",
+        "perl -l8 x.pl",
         # These run it in another folder, or run something else.
         "env -C /tmp bash x.sh",
         "env --chdir=/tmp bash x.sh",

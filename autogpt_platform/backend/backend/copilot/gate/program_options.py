@@ -10,6 +10,10 @@ OptionKind = Literal[
     "flag",
     # Take a value: the rest of their word, or else the next one.
     "valued",
+    # Take the rest of their word, but never the next one (``perl -i.bak``).
+    "attached",
+    # Take the number that comes next in their word, if any (``perl -0777ne 1``).
+    "number",
     # So do these, and run it first where it is a file (``node -r ./x.js``).
     "module",
     # So do these, whatever it looks like (``bash --rcfile x -i``).
@@ -38,6 +42,7 @@ OptionKind = Literal[
     "subcommand",
 ]
 _TAKE_A_VALUE = frozenset({"valued", "module", "file", "eval", "script"})
+_TAKE_THE_REST = _TAKE_A_VALUE | {"attached", "inline"}
 _LOADS = frozenset({"module", "file", "script"})
 # Stands after a command for the words it is given that are not in it: the items that
 # `xargs` reads, or files that `find` found. No word a shell reads is this one.
@@ -74,6 +79,8 @@ class ProgramOptions(BaseModel):
 def _opts(
     flags: str = "",
     valued: str = "",
+    attached: str = "",
+    number: str = "",
     module: str = "",
     file: str = "",
     evals: str = "",
@@ -89,7 +96,8 @@ def _opts(
     shell: bool = False,
 ) -> ProgramOptions:
     named: dict[OptionKind, str] = {
-        **{"flag": flags, "valued": valued, "module": module, "file": file},
+        **{"flag": flags, "valued": valued, "attached": attached, "number": number},
+        **{"module": module, "file": file},
         **{"eval": evals, "print": prints, "script": script, "inline": inline},
         **{"code": code, "stdin": stdin, "interactive": interactive, "tests": tests},
         **{"check": check},
@@ -169,9 +177,12 @@ INTERPRETERS = {
         endings=".rb",
     ),
     "perl": _opts(
-        flags="-a -c -i -l -n -p -s -t -T -u -U -v -w -W -X -0",
-        valued="-I -M -m -D",
+        flags="-a -c -f -n -p -s -t -T -u -U -v -w -W -X",
+        valued="-I -M -m",
+        attached="-C -D -F -i -x",
+        number="-0 -l",
         evals="-e -E",
+        inline="-h -V --version --help",
         stdin="-",
     ),
     "php": _opts(
@@ -180,6 +191,7 @@ INTERPRETERS = {
         module="-z --zend-extension",
         evals="-r -R -B -E --run --process-code --process-begin --process-end",
         script="-f -F --file --process-file",
+        inline="--version --help",
         check="-l",
     ),
     # The file comes first, with no options.
@@ -221,6 +233,8 @@ _ELSEWHERE = frozenset(
     "--experimental-config-file --experimental-sea-config".split()
 )
 _PYTHON_NAME = re.compile(r"python(\d+(\.\d+)*)?")
+# In octal. What perl's `-0` takes in hexadecimal goes to its `-x` here, to the same effect.
+_NUMBER = re.compile(r"[0-7]+")
 
 
 def known_as(program: str) -> str:
@@ -287,12 +301,15 @@ def _options_in(word: str, program: ProgramOptions) -> list[Option]:
     if word.startswith("--"):
         raise Unclear(word)
     options: list[Option] = []
-    for end, letter in enumerate(word[1:], start=2):
-        name, rest = word[0] + letter, word[end:]
+    at = 1
+    while at < len(word):
+        name, at = word[0] + word[at], at + 1
         kind = program.kinds.get(name)
         if kind is None:
             raise Unclear(word)
-        if rest and not program.shell and (kind in _TAKE_A_VALUE or kind == "inline"):
-            return [*options, Option(name=name, kind=kind, value=rest)]
+        if kind == "number" and (number := _NUMBER.match(word, at)):
+            at = number.end()
+        if at < len(word) and not program.shell and kind in _TAKE_THE_REST:
+            return [*options, Option(name=name, kind=kind, value=word[at:])]
         options.append(Option(name=name, kind=kind))
     return options
