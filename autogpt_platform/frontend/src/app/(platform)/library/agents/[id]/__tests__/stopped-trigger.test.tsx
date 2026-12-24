@@ -59,7 +59,8 @@ function makeTrigger(overrides: Partial<LibraryAgentPreset> = {}) {
 
 function renderPage(args: {
   trigger: LibraryAgentPreset;
-  logins: ReturnType<typeof login>[];
+  /** Null while they are loading. */
+  logins: ReturnType<typeof login>[] | null;
   selected?: boolean;
 }) {
   const patches: Record<string, unknown>[] = [];
@@ -120,7 +121,7 @@ function renderPage(args: {
           : "activeTab=triggers"
       }
     >
-      <CredentialsProvidersContext.Provider value={{ github }}>
+      <CredentialsProvidersContext.Provider value={args.logins && { github }}>
         <NewAgentLibraryView />
       </CredentialsProvidersContext.Provider>
     </NuqsTestingAdapter>,
@@ -155,6 +156,20 @@ test("while its login is gone, a new name is saved without starting it", async (
 
   const name = await screen.findByDisplayValue("On push");
   await userEvent.type(name, "!");
+  await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+  await waitFor(() => expect(patches).toEqual([{ name: "On push!" }]));
+});
+
+test("until the logins are known, a new name is saved without starting it", async () => {
+  const patches = renderPage({
+    trigger: makeTrigger(),
+    logins: null,
+    selected: true,
+  });
+
+  expect(await screen.findByText("This trigger has stopped.")).toBeDefined();
+  await userEvent.type(await screen.findByDisplayValue("On push"), "!");
   await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
 
   await waitFor(() => expect(patches).toEqual([{ name: "On push!" }]));

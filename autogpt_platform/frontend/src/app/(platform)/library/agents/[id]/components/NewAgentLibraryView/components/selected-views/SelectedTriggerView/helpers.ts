@@ -54,17 +54,22 @@ export function mergePresetInputs({
   return { ...inputs, [maskKey]: triggerConfig };
 }
 
-/** Whether the login a trigger's webhook was registered with is gone. */
+/**
+ * Whether the login a trigger's webhook was registered with is gone; null while
+ * the person's logins are loading.
+ */
 export function hasLostLogin(args: {
   preset: LibraryAgentPreset;
   loginField: string | null | undefined;
   allProviders: CredentialsProvidersContextType | null;
-}): boolean {
+}): boolean | null {
   if (!args.loginField) return false;
   const login = splitPresetInputs(args.preset.inputs).triggerConfig[
     args.loginField
   ] as NonNullable<StoredKeys>[string] | undefined;
-  return !!login && getDeletedKeys({ login }, args.allProviders).length > 0;
+  if (!login) return false;
+  if (!args.allProviders) return null;
+  return getDeletedKeys({ login }, args.allProviders).length > 0;
 }
 
 // A graph input may use the prefix too; only an object under it is the config.

@@ -146,13 +146,13 @@ export function useSelectedTriggerView({ triggerId, agent }: Args) {
     },
   });
 
-  const lostLogin =
-    !!query.data &&
-    hasLostLogin({
-      preset: query.data,
-      loginField: agent.trigger_setup_info?.credentials_input_name,
-      allProviders,
-    });
+  const lostLogin = query.data
+    ? hasLostLogin({
+        preset: query.data,
+        loginField: agent.trigger_setup_info?.credentials_input_name,
+        allProviders,
+      })
+    : null;
 
   function handleSaveChanges() {
     if (!query.data) return;
@@ -206,8 +206,9 @@ export function useSelectedTriggerView({ triggerId, agent }: Args) {
       JSON.stringify(credentials) !==
       JSON.stringify(query.data.credentials || {});
 
-    // One that stopped is set up again from both, unless its login is gone.
-    const restarts = !query.data.webhook_id && !lostLogin;
+    // One that stopped is set up again from both, unless its login is gone, or
+    // may be: with a login that is gone, not even a new name would be saved.
+    const restarts = !query.data.webhook_id && lostLogin === false;
     if (inputsChanged || credentialsChanged || restarts) {
       updateData.inputs = mergedInputs;
       updateData.credentials = credentials;
