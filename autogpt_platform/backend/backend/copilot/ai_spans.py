@@ -15,7 +15,8 @@ backend sends the rest of that trace itself (SECRT-2979):
 No event carries a tool's input or output, or an error's message: those can
 hold Gmail or Drive content, which Google's Limited Use terms keep out of
 analytics. ``$ai_input_state`` and ``$ai_output_state`` are left out for
-that reason, and an error is named by its code or exception type only.
+that reason, and an error is named by its code, response type or exception
+type only.
 
 Like the generations and ``$ai_metric``, these are sent server-side for every
 user, whatever their cookie consent, on the user's distinct id (the platform
@@ -37,7 +38,11 @@ from uuid import uuid4
 from pydantic import BaseModel
 
 from backend.copilot.feedback_db import RATEABLE_ROLES
-from backend.copilot.llm_attribution import is_turn_impersonated, turn_trace_id
+from backend.copilot.llm_attribution import (
+    is_turn_impersonated,
+    turn_prompt,
+    turn_trace_id,
+)
 from backend.util import posthog_client
 from backend.util.posthog_events import PostHogEvent
 
@@ -89,12 +94,14 @@ def current_span_id() -> str | None:
     return _current_span_id.get()
 
 
-def mark_tool_failed() -> None:
+def mark_tool_failed(reason: str) -> None:
     """Mark the running tool call failed: it answered with an error rather
-    than raising one. Outside a tool span it does nothing."""
+    than raising one, named by *reason* (a response's ``failure_reason``).
+    Outside a tool span it does nothing."""
     outcome = _current_outcome.get()
     if outcome is not None:
         outcome.is_error = True
+        outcome.error = reason
 
 
 def mark_tool_raised(error: BaseException) -> None:
@@ -252,6 +259,9 @@ def capture_turn(
     is an error, and *error_code* (a code, never a message) says which.
     *load_test* names the engine of a load-test account's turn
     (``backend/copilot/load_test.py``), so analytics can leave those out.
+    ``$ai_prompt_name`` and ``$ai_prompt_version`` name the system prompt the
+    turn ran on, so PostHog can compare its versions; ``prompt_source`` is
+    ``code`` when the copy in code served it, which has no version.
     *surface* names a chat that is not ordinary chat, such as the onboarding
     interview (``onboarding_interview.analytics_surface``); unset, the event
     carries no ``surface``.
@@ -278,6 +288,9 @@ def capture_turn(
             properties["$ai_error"] = error_code
         if load_test is not None:
             properties["load_test"] = load_test
+        prompt = turn_prompt()
+        if prompt is not None:
+            properties.update(prompt.event_properties())
         if surface is not None:
             properties["surface"] = surface
         if trace_id == entry.turn_id:

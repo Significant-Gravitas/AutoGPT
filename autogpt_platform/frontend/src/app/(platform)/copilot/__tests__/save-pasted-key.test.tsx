@@ -1,5 +1,6 @@
 import { getGetV1ListCredentialsMockHandler } from "@/app/api/__generated__/endpoints/integrations/integrations.msw";
 import { toast } from "@/components/molecules/Toast/use-toast";
+import { HIDDEN_FROM_REPLAY } from "@/lib/replay-privacy";
 import { server } from "@/mocks/mock-server";
 import {
   assistantTextChunks,
@@ -157,6 +158,11 @@ describe("a key pasted into the chat box", () => {
     expect(within(dialog).getByText("OpenAI")).toBeDefined();
     // Enough of the key to recognise it, not the key.
     expect(dialog.textContent).not.toContain(OPENAI_KEY);
+    expect(
+      within(dialog)
+        .getByText(/^sk-proj-…/)
+        .closest(`.${HIDDEN_FROM_REPLAY}`),
+    ).not.toBeNull();
     const name = within(dialog).getByLabelText("Name") as HTMLInputElement;
     expect(name.value).toMatch(NAME);
     await expectTypingKept(name, " work");
@@ -186,6 +192,7 @@ describe("a key pasted into the chat box", () => {
       ),
     );
     expect(composer().textContent).not.toContain(OPENAI_KEY);
+    expect(composer().classList).toContain(HIDDEN_FROM_REPLAY);
     expect(within(notice).queryByText(/looks like/i)).toBeNull();
     // Typing goes on after the name.
     // The caret sits right after the name, not at the end of the message.
@@ -204,6 +211,42 @@ describe("a key pasted into the chat box", () => {
       `Please Use this key: [${savedName}](credential://openai/${CREDENTIAL_ID}) now for invoices`,
     ]);
     expect(requests.streamBodies[0]).not.toContain(OPENAI_KEY);
+  });
+
+  it("leaves the box once saved, before the list of connections has refreshed", async () => {
+    const requests = arrange();
+    let heldRefreshes = 0;
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.get("*/api/integrations/credentials", async () => {
+        if (requests.created.length > 0) {
+          heldRefreshes += 1;
+          await released;
+          heldRefreshes -= 1;
+        }
+        return HttpResponse.json([]);
+      }),
+    );
+    renderHost();
+    const user = await pasteIntoComposer(`Use this key: ${OPENAI_KEY}`);
+    await user.click(
+      await screen.findByRole("button", { name: "Save as a connection" }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Save connection" }),
+    );
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() =>
+      expect(composer().textContent).toMatch(/^Use this key: OpenAI key \(/),
+    );
+    await waitFor(() => expect(heldRefreshes).toBeGreaterThan(0));
+
+    release();
+    await waitFor(() => expect(heldRefreshes).toBe(0));
   });
 
   it("is sent as typed, key included, when the offer is ignored", async () => {

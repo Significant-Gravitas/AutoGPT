@@ -507,7 +507,14 @@ class TestStoreMediaFileExpertScope:
 
         db.resolve_expert_workspace_scope.assert_awaited_once_with("user-1", "expert-a")
         manager_cls.assert_called_once_with(
-            "user-1", "ws-1", "sess-1", scope=scope.with_session("sess-1")
+            "user-1",
+            "ws-1",
+            "sess-1",
+            organization_id=None,
+            team_id=None,
+            execution_id=None,
+            access="execute",
+            scope=scope.with_session("sess-1"),
         )
 
     @pytest.mark.asyncio
@@ -540,7 +547,16 @@ class TestStoreMediaFileExpertScope:
             )
 
         workspace_db.assert_not_called()
-        manager_cls.assert_called_once_with("user-1", "ws-1", None, scope=None)
+        manager_cls.assert_called_once_with(
+            "user-1",
+            "ws-1",
+            None,
+            organization_id=None,
+            team_id=None,
+            execution_id="exec-1",
+            access="execute",
+            scope=None,
+        )
 
     @pytest.mark.asyncio
     async def test_owner_run_keeps_the_full_workspace(self):
@@ -570,4 +586,13 @@ class TestStoreMediaFileExpertScope:
             )
 
         workspace_db.assert_not_called()
-        manager_cls.assert_called_once_with("user-1", "ws-1", "sess-1", scope=None)
+        manager_cls.assert_called_once_with(
+            "user-1",
+            "ws-1",
+            "sess-1",
+            organization_id=None,
+            team_id=None,
+            execution_id=None,
+            access="execute",
+            scope=None,
+        )

@@ -95,15 +95,25 @@ class ResolvedCodexModel(NamedTuple):
     source: CodexRoutingSource
 
 
-_CODEX_PREFERRED_MODELS: dict[tuple[ModelMode, ModelTier], str] = {
+_CODEX_PREFERRED_MODELS: dict[tuple[ModelMode, ModelTier], tuple[str, ...]] = {
     # gpt-6-luna supersedes gpt-5.6-luna as the fast/standard bootstrap
     # default (2026-09); gpt-5.6-luna remains a selectable catalog model,
     # it's just no longer the default fallback here or in catalog.py's
     # routing cell.
-    ("fast", "standard"): LLMModel.GPT6_LUNA.value,
-    ("fast", "advanced"): LLMModel.GPT6_ASTRA.value,
-    ("thinking", "standard"): LLMModel.GPT5_6_TERRA.value,
-    ("thinking", "advanced"): LLMModel.GPT6_ASTRA.value,
+    # Each cell lists models newest first; the first one the account
+    # advertises wins.
+    ("fast", "standard"): (LLMModel.GPT6_LUNA.value,),
+    ("fast", "advanced"): (
+        LLMModel.GPT6_3_ASTRA.value,
+        LLMModel.GPT6_2_ASTRA.value,
+        LLMModel.GPT6_ASTRA.value,
+    ),
+    ("thinking", "standard"): (LLMModel.GPT5_6_TERRA.value,),
+    ("thinking", "advanced"): (
+        LLMModel.GPT6_3_ASTRA.value,
+        LLMModel.GPT6_2_ASTRA.value,
+        LLMModel.GPT6_ASTRA.value,
+    ),
 }
 
 _CODEX_PREFERRED_EFFORTS: dict[tuple[ModelMode, ModelTier], CodexReasoningEffort] = {
@@ -430,14 +440,15 @@ def _codex_preferred_route(
     mode: ModelMode,
     tier: ModelTier,
 ) -> ResolvedCodexModel | None:
-    preferred_slug = _CODEX_PREFERRED_MODELS[(mode, tier)]
-    preferred = next(
-        (model for model in advertised if model.model == preferred_slug),
-        None,
-    )
-    if preferred is None or not _codex_catalog_allows(preferred_slug):
-        return None
-    return _resolved_codex_model(preferred, mode, tier, "preferred")
+    for preferred_slug in _CODEX_PREFERRED_MODELS[(mode, tier)]:
+        preferred = next(
+            (model for model in advertised if model.model == preferred_slug),
+            None,
+        )
+        if preferred is None or not _codex_catalog_allows(preferred_slug):
+            continue
+        return _resolved_codex_model(preferred, mode, tier, "preferred")
+    return None
 
 
 def _codex_account_route(

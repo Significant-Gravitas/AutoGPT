@@ -41,6 +41,7 @@ const LIVE_EVENT_NAMES = [
   "detected_tool_dismissed",
   "dictation_rejected",
   "dictation_rerecorded",
+  "dom_call_skipped",
   "ending_action",
   "ending_shown",
   "expert_profile_opened",
