@@ -7,6 +7,7 @@ changes it. It sits in no folder, folders being a person's. Every other entry
 is a person's own.
 """
 
+import logging
 from collections.abc import Iterable, Mapping
 
 import prisma
@@ -19,6 +20,8 @@ from backend.data import ownership
 from backend.data.tenancy import roles_already_read
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
 from backend.util.json import SafeJson
+
+logger = logging.getLogger(__name__)
 
 SHARED_ENTRY_IN_FOLDER = (
     "A workflow your team or organization owns can't go in a personal folder"
@@ -47,19 +50,21 @@ async def may_use_entry(
     return True
 
 
-async def deletable_entry_ids(
+async def deletable_entries(
     entries: list[LibraryAgent],
     user_id: str,
     memberships: Iterable[TeamMember] = (),
-) -> set[str]:
-    """Which of *entries* *user_id* may delete, by the rules deleting one asks:
+) -> dict[str, bool]:
+    """Whether *user_id* may delete each of *entries*, by the rules deleting one asks:
     the entry is theirs, or shared where their role deletes it
     (`may_use_entry`), and in a team, whoever owns the entry, they are the
     team's admin (`live_resource_access_barrier`).
 
     The roles come from what the request has read already: its own scope's, and
     the caller's live team *memberships* when the page read them. Only places
-    neither covers are read, together, in one query."""
+    neither covers are read, together, in one query. If that read fails, the
+    entries that needed it are left out: not checked, which is no reason to
+    fail reading them."""
     places: set[ownership.Place] = {
         (entry.organizationId, entry.teamId)
         for entry in entries
@@ -76,16 +81,23 @@ async def deletable_entry_ids(
         elif ownership.may_delete(context):
             allowed.add(place)
     if unread:
-        allowed |= await ownership.deletable_places(user_id, unread)
-    return {
-        entry.id
-        for entry in entries
-        if (ownership.is_shared(entry.ownerType) or entry.userId == user_id)
-        and (
-            (entry.organizationId, entry.teamId) in allowed
-            or (entry.teamId is None and not ownership.is_shared(entry.ownerType))
-        )
-    }
+        try:
+            allowed |= await ownership.deletable_places(user_id, unread)
+            unread = set()
+        except Exception:
+            logger.exception(
+                f"Could not check whether user #{user_id} may delete library entries"
+            )
+    deletable: dict[str, bool] = {}
+    for entry in entries:
+        place = (entry.organizationId, entry.teamId)
+        if not ownership.is_shared(entry.ownerType) and (
+            entry.userId != user_id or entry.teamId is None
+        ):
+            deletable[entry.id] = entry.userId == user_id
+        elif place not in unread:
+            deletable[entry.id] = place in allowed
+    return deletable
 
 
 def _roles_in(

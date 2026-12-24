@@ -111,7 +111,6 @@ function cutOffByTheShell(controls: RegExp) {
 // than their classes, so a restyle doesn't break it: `\S*` stands for any
 // selector.
 const ADMIN_CUT_OFF = 17502;
-const HOME_COMPOSER_WIDE = 17517;
 
 // The admin pages' filters, and their tables' row actions in every state a
 // row can be in, with the pager. Which ones a page loses depends on its data.
@@ -133,17 +132,6 @@ export const KNOWN_BUGS: KnownBug[] = [
       atPhoneWidth: true,
     }),
   ),
-  {
-    route: "/home",
-    issue: HOME_COMPOSER_WIDE,
-    who: "user",
-    what: "on a phone, the composer runs past Home's chat pane and its left edge is cut off",
-    // The pane is the box Otto's greeting ("Hey, <name>…") is in.
-    problem: phoneProblem(
-      /its (textarea\S* "Chat message input"|button\S* "Add files and more") is cut off on the left, by div\S* "Hey, [^"]*": it spans /,
-    ),
-    atPhoneWidth: true,
-  },
 ];
 
 /** Whether the page has a known bug pinned for `who`: that visit is crawled
@@ -317,6 +305,11 @@ export const ROUTE_RULES: Record<string, RouteRule> = {
       "/auth/auth-code-error#error=server_error&error_code=bad_oauth_callback&error_description=The+sign-in+could+not+be+finished",
     showsErrorCard: true,
     shows: "Error code: bad_oauth_callback",
+  },
+  "/auth/other-account": {
+    reason:
+      "where an emailed link for another account leads: it names the account that's signed in, and once signed out says to open the link again",
+    access: "public",
   },
 };
 

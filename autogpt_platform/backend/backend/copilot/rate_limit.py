@@ -56,9 +56,10 @@ boundary above is the contract.
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from enum import Enum
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, TypeVar
 
 from prisma.models import User as PrismaUser
 from pydantic import BaseModel, Field
@@ -571,6 +572,30 @@ class RateLimitExceeded(Exception):
 RateLimitUnavailable = UsageActivationUnavailable
 
 
+class PlanChangedDuringRead(RateLimitUnavailable):
+    """The plan the limits were read for isn't the user's any more: it changed
+    between the two reads. Nothing is broken, so reading both again answers."""
+
+    def __init__(self):
+        super().__init__("Subscription changed while resolving usage limits")
+
+
+_USAGE_READ_ATTEMPTS = 3
+_Reading = TypeVar("_Reading")
+
+
+async def read_under_one_plan(read: Callable[[], Awaitable[_Reading]]) -> _Reading:
+    """What *read* finds, limits and usage both, read again when the plan
+    changes between the two. Raises ``PlanChangedDuringRead`` if it keeps
+    changing."""
+    for _ in range(_USAGE_READ_ATTEMPTS - 1):
+        try:
+            return await read()
+        except PlanChangedDuringRead:
+            continue
+    return await read()
+
+
 async def get_usage_status(
     user_id: str,
     daily_cost_limit: int,
@@ -607,6 +632,8 @@ async def get_usage_status(
     # their personal plan, its activation and their trial don't come in.
     state = None if team_org_id else await get_ready_usage_state(user_id)
     generation = state.generation if state is not None else None
+    if state is not None and await _effective_usage_tier(user_id, state.tier) != tier:
+        raise PlanChangedDuringRead()
     if daily_cost_limit == 0 and weekly_cost_limit == 0:
         # No plan, or the trial is over: nothing can be spent, so the
         # counters don't matter. An ended trial still has its stale TRIAL
@@ -616,8 +643,6 @@ async def get_usage_status(
             tier,
             trial_ended=state is not None and state.tier == SubscriptionTier.TRIAL,
         )
-    if state is not None and await _effective_usage_tier(user_id, state.tier) != tier:
-        raise RateLimitUnavailable("Subscription changed while resolving usage limits")
     d_key, w_key = usage_keys(user_id, generation, now, team_org_id)
     daily_used = 0
     weekly_used = 0
@@ -753,7 +778,7 @@ async def get_remaining_usd_budget(
         and expected_tier is not None
         and await _effective_usage_tier(user_id, state.tier) != expected_tier
     ):
-        raise RateLimitUnavailable("Subscription changed while resolving usage limits")
+        raise PlanChangedDuringRead()
     trial = None
     if state is not None and state.tier == SubscriptionTier.TRIAL:
         trial = await _subscription_trial(user_id)
@@ -978,9 +1003,7 @@ async def check_rate_limit(
             expected_tier is not None
             and await _effective_usage_tier(user_id, state.tier) != expected_tier
         ):
-            raise RateLimitUnavailable(
-                "Subscription changed while resolving usage limits"
-            )
+            raise PlanChangedDuringRead()
         d_key, w_key = usage_keys(user_id, state.generation, now)
         tier = state.tier.value
         if state.tier == SubscriptionTier.TRIAL:
@@ -1469,7 +1492,7 @@ async def _warn_if_stripe_subscription_drifts(
         sub = await _get_active_subscription(user.stripe_customer_id)
         if sub is None:
             return
-        items = sub["items"].data
+        items = sub.items.data
         if not items:
             return
         price = items[0].price
@@ -1577,7 +1600,7 @@ async def get_stripe_sweep_revert_warning(
 
 
 def _subscription_price_id(sub: "stripe.Subscription") -> str:
-    items = sub["items"].data
+    items = sub.items.data
     if not items:
         return ""
     price = items[0].price

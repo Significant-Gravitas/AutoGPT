@@ -7,19 +7,11 @@ import {
   refreshFlags,
 } from "./scoped-queries";
 import { insistOnHome } from "./insist-on-home";
+import { startPendingOpen } from "./pending-open";
 import { useOrgTeamStore } from "./store";
 import { whenOrganizationOpens } from "./when-organization-opens";
 
-// The last open anyone asked for, from whichever screen: an earlier one still
-// waiting gives way to it.
-let latestOpen: symbol | null = null;
-
-const HOME_PATH = "/home";
-
-/** The person went to another page: an open still waiting is dropped. */
-export function dropPendingOpen() {
-  latestOpen = null;
-}
+export const HOME_PATH = "/home";
 
 export function useOrganizationNavigation() {
   const router = useRouter();
@@ -65,9 +57,7 @@ export function useOrganizationNavigation() {
 // for no other, haven't left the page (`dropPendingOpen`) and are still
 // signed in.
 function startOpen() {
-  const open = Symbol();
-  latestOpen = open;
+  const isLatest = startPendingOpen();
   const userID = useAuthStore.getState().user?.id;
-  return () =>
-    latestOpen === open && useAuthStore.getState().user?.id === userID;
+  return () => isLatest() && useAuthStore.getState().user?.id === userID;
 }

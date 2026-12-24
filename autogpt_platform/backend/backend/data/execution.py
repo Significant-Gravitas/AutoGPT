@@ -20,7 +20,7 @@ from typing import (
 )
 
 from prisma import Json
-from prisma.enums import AgentExecutionStatus, ResourceVisibility, SharedVia
+from prisma.enums import AgentExecutionStatus, SharedVia
 from prisma.errors import ForeignKeyViolationError, UniqueViolationError
 from prisma.models import (
     AgentGraph,
@@ -53,6 +53,7 @@ from pydantic.fields import Field
 from backend.blocks import get_block, get_io_block_ids, get_webhook_block_ids
 from backend.blocks._base import BlockType
 from backend.data.alerts import resolve_alert_conditions_for_source_execution
+from backend.data.expert_access import owner_access_where
 from backend.data.expert_run_output import reconstruct_run_outputs
 from backend.data.expert_spend import SpendReceipt
 from backend.data.keyed_writes import created_once, inserted_once
@@ -1407,10 +1408,8 @@ async def _create_graph_execution_locked(
         expert = await Expert.prisma().find_first(
             where={
                 "id": expert_id,
-                "ownerUserId": user_id,
-                "isTemplate": False,
+                **owner_access_where(user_id),
                 "isArchived": False,
-                "visibility": ResourceVisibility.PRIVATE,
             }
         )
         if expert is None:

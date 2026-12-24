@@ -20,6 +20,7 @@ import { useOrgTeamStore } from "@/services/org-team/store";
 import { Key, storage } from "@/services/storage/local-storage";
 import {
   fireEvent,
+  cleanup,
   render,
   screen,
   waitFor,
@@ -36,6 +37,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import { TEAM_PLAN_REFRESH_MS } from "@/app/(platform)/PaywallGate/useWaitingTeamPlan";
 import OnboardingPage from "../page";
 import { useOnboardingWizardStore } from "../store";
 import { landDraftSave, type StoredDraft } from "./draft-save-rule";
@@ -178,11 +180,20 @@ let completedSteps: OnboardingStep[];
 
 const PERSONAL_ORG = "personal-org";
 const COMPANY_ORG = "company-org";
+let readsOfTheAccount = 0;
 
 // Someone with no plan of their own, and the organization whose plan covers
 // them, as their personal organization's answer names it. Their personal
 // organization is the one this browser has open.
-function serveAccount({ covered }: { covered: boolean }) {
+function serveAccount({
+  covered,
+  teamPlanWaiting = false,
+  teamPlanName = null,
+}: {
+  covered: boolean;
+  teamPlanWaiting?: boolean | null;
+  teamPlanName?: string | null;
+}) {
   server.use(
     getGetSubscriptionStatusMockHandler200(
       getGetSubscriptionStatusResponseMock200({
@@ -192,15 +203,18 @@ function serveAccount({ covered }: { covered: boolean }) {
         pending_billing_cycle: null,
       }),
     ),
-    http.get("*/api/orgs/default", () =>
-      HttpResponse.json(
+    http.get("*/api/orgs/default", () => {
+      readsOfTheAccount += 1;
+      return HttpResponse.json(
         getGetV2GetPersonalOrganizationContextResponseMock({
           id: PERSONAL_ORG,
           is_personal: true,
           covering_org_id: covered ? COMPANY_ORG : null,
+          team_plan_waiting: teamPlanWaiting,
+          team_plan_organization_name: teamPlanName,
         }),
-      ),
-    ),
+      );
+    }),
   );
   useOrgTeamStore.setState({ activeOrgID: PERSONAL_ORG, isLoaded: true });
 }
@@ -313,6 +327,134 @@ describe("onboarding for someone a team organization's plan covers", () => {
     await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/home"));
     expect(completedSteps).toContain(OnboardingStep.ONBOARDING_COMPLETE);
     expect(shownPlanSteps).toEqual([]);
+  });
+
+  it("asks a buyer whose team plan waits to create their organization, before any step and never to pay", async () => {
+    serveAccount({ covered: false, teamPlanWaiting: true });
+    render(<OnboardingPage />);
+
+    expect(
+      await screen.findByRole("heading", { name: "Your team plan is ready" }),
+    ).toBeDefined();
+    expect(screen.queryByTestId("step-team")).toBeNull();
+    let created: unknown = null;
+    server.use(
+      http.post("*/api/orgs", async ({ request }) => {
+        created = await request.json();
+        serveAccount({ covered: true });
+        return HttpResponse.json({
+          id: COMPANY_ORG,
+          name: "Acme",
+          slug: "acme",
+          avatar_url: null,
+          description: null,
+          is_personal: false,
+          member_count: 1,
+          created_at: "2026-12-22T10:00:00Z",
+        });
+      }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Create your organization" }),
+    );
+    fireEvent.change(await screen.findByLabelText("Name"), {
+      target: { value: "Acme" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Create organization" }),
+    );
+
+    await waitFor(() =>
+      expect(created).toMatchObject({ name: "Acme", for_team_plan: true }),
+    );
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/home"));
+    // Home sends them back to onboarding, now in the covered organization.
+    cleanup();
+    render(<OnboardingPage />);
+    expect(await screen.findByTestId("step-team")).toBeDefined();
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(COMPANY_ORG);
+    expect(shownPlanSteps).toEqual([]);
+  });
+
+  it("follows the plan while they wait: a new name, a look that fails, then no plan, which lays out the wizard", async () => {
+    serveAccount({ covered: false, teamPlanWaiting: true });
+    render(<OnboardingPage />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Create your organization" }),
+    );
+    fireEvent.change(await screen.findByLabelText("Name"), {
+      target: { value: "Acme" },
+    });
+    function refuse(next: Parameters<typeof serveAccount>[0]) {
+      server.use(
+        http.post("*/api/orgs", () => {
+          serveAccount(next);
+          return HttpResponse.json({ detail: "Not ready" }, { status: 409 });
+        }),
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "Create organization" }),
+      );
+    }
+
+    refuse({ covered: false, teamPlanWaiting: true, teamPlanName: "Globex" });
+    expect(await screen.findByText(/^Create Globex to start\./)).toBeDefined();
+    await waitFor(() =>
+      expect(screen.getByLabelText("Name")).toHaveProperty("value", "Globex"),
+    );
+
+    const looks = readsOfTheAccount;
+    refuse({ covered: false, teamPlanWaiting: null });
+    await waitFor(() => expect(readsOfTheAccount).toBeGreaterThan(looks));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Create organization" }),
+      ).toHaveProperty("disabled", false),
+    );
+    expect(screen.getByText(/^Create Globex to start\./)).toBeDefined();
+
+    refuse({ covered: false });
+    expect(await screen.findByTestId("step-team")).toBeDefined();
+    expect(screen.queryByText("Your team plan is ready")).toBeNull();
+  });
+
+  it("shows a team plan set up during onboarding in place of the personal checkout, and cuts no step before it short", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    const ready = { name: "Your team plan is ready" };
+    serveAccount({ covered: false, teamPlanWaiting: null });
+    render(<OnboardingPage />);
+    expect(await screen.findByTestId("step-team")).toBeDefined();
+
+    serveAccount({ covered: false, teamPlanWaiting: true });
+    const looks = readsOfTheAccount;
+    await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
+    await waitFor(() => expect(readsOfTheAccount).toBeGreaterThan(looks));
+    await walkToThePlanStepsPlace();
+    expect(await screen.findByRole("heading", ready)).toBeDefined();
+  });
+
+  it("follows a team plan that is set up, then canceled, while they are at the personal checkout", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    stoppedAtThePlanStep();
+    serveAccount({ covered: false });
+    render(<OnboardingPage />);
+    expect(await screen.findByTestId("step-subscription")).toBeDefined();
+
+    serveAccount({
+      covered: false,
+      teamPlanWaiting: true,
+      teamPlanName: "Acme",
+    });
+    await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
+    expect(await screen.findByText(/^Create Acme to start\./)).toBeDefined();
+    expect(screen.queryByTestId("step-subscription")).toBeNull();
+
+    serveAccount({ covered: false });
+    await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
+    expect(await screen.findByTestId("step-subscription")).toBeDefined();
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG);
   });
 
   it("takes someone who stopped at the paywall before past it, to connecting their tools", async () => {

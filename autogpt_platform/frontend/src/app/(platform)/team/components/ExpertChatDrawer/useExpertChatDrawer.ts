@@ -8,7 +8,7 @@ import {
   withKickoffLock,
 } from "@/app/(platform)/copilot/expertKickoff";
 import { describeChatError } from "@/app/(platform)/copilot/chatErrorGuidance";
-import { convertChatSessionMessagesToUiMessages } from "@/app/(platform)/copilot/helpers/convertChatSessionToUiMessages";
+import { useHydratedChatSession } from "@/hooks/useHydratedChatSession";
 import { queueFollowUpMessage } from "@/app/(platform)/copilot/helpers/queueFollowUpMessage";
 import {
   hasAttachments,
@@ -23,21 +23,25 @@ import { latestExpertSessionParams } from "@/app/(platform)/copilot/expertSessio
 import { usePendingOnboardingSession } from "@/app/(platform)/copilot/components/ExpertOnboardingCard/usePendingOnboardingSession";
 import { useCopilotPendingChips } from "@/app/(platform)/copilot/useCopilotPendingChips";
 import { useCopilotStream } from "@/app/(platform)/copilot/useCopilotStream";
+import { useCopilotTenantScope } from "@/app/(platform)/copilot/CopilotTenantScopeContext";
 import {
+  getGetV2GetSessionQueryKey,
+  getGetV2ListSessionsQueryKey,
   useGetV2GetSession,
   useGetV2ListSessions,
   usePostV2CreateSession,
 } from "@/app/api/__generated__/endpoints/chat/chat";
+import {
+  getTeamScopedQueryKey,
+  getTenantRequestInit,
+} from "@/components/contextual/TeamPicker/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import * as Sentry from "@sentry/nextjs";
-import type { UIDataTypes, UIMessage, UITools } from "ai";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { textMessage, type ChatTarget } from "./helpers";
 import { recoverUnsentMessage, useExpertChatSend } from "./useExpertChatSend";
 import type { UploadTenantScope } from "@/lib/direct-upload";
-
-type UiMessages = UIMessage<unknown, UIDataTypes, UITools>[];
 
 class SessionStartingError extends Error {}
 
@@ -106,14 +110,40 @@ export function useExpertChatDrawer({
 
   const { mutateAsync: createSession } = usePostV2CreateSession();
 
+  // The server finds a chat only in its own organization, which is the
+  // expert's, whichever one is open. An Otto chat starts in the open one.
+  const openScope = useCopilotTenantScope();
+  const newChatScope = target?.organizationId
+    ? {
+        organizationId: target.organizationId,
+        teamId: target.teamId ?? null,
+      }
+    : openScope;
+  const chatScope =
+    (sessionId ? sessionScopes.current.get(sessionId) : undefined) ??
+    (sessionId ? { ...newChatScope, teamId: null } : newChatScope);
+  // Chats are looked up in the organization alone. Naming a team hides those
+  // from before the expert joined it, and one that has moved out of it since.
+  const latestParams = latestExpertSessionParams(expertId);
+  const latestQueryKey = getTeamScopedQueryKey(
+    getGetV2ListSessionsQueryKey(latestParams),
+    newChatScope.organizationId,
+    null,
+  );
+  const latestRequest = getTenantRequestInit(newChatScope.organizationId, null);
+
   // Otto threads carry no expert id to look up by, so they always
   // start fresh; expert threads resume the latest one.
   const wantsLatest =
     isOpen && resumeLatest && !!expertId && !sessionId && !skipLatest;
-  const latestQuery = useGetV2ListSessions(
-    latestExpertSessionParams(expertId),
-    { query: { enabled: wantsLatest, refetchOnWindowFocus: false } },
-  );
+  const latestQuery = useGetV2ListSessions(latestParams, {
+    query: {
+      enabled: wantsLatest,
+      queryKey: latestQueryKey,
+      refetchOnWindowFocus: false,
+    },
+    request: latestRequest,
+  });
 
   useEffect(() => {
     if (!wantsLatest || latestQuery.data?.status !== 200) return;
@@ -132,10 +162,14 @@ export function useExpertChatDrawer({
     !isCreating &&
     kickoffCheckedFor !== expertId &&
     getKickoffStatus(userId, expertId) === "idle";
-  const kickoffCheckQuery = useGetV2ListSessions(
-    latestExpertSessionParams(expertId),
-    { query: { enabled: wantsKickoff, refetchOnWindowFocus: false } },
-  );
+  const kickoffCheckQuery = useGetV2ListSessions(latestParams, {
+    query: {
+      enabled: wantsKickoff,
+      queryKey: latestQueryKey,
+      refetchOnWindowFocus: false,
+    },
+    request: latestRequest,
+  });
 
   const startKickoffRef = useRef(startKickoff);
   startKickoffRef.current = startKickoff;
@@ -181,8 +215,14 @@ export function useExpertChatDrawer({
   ]);
 
   const sessionQuery = useGetV2GetSession(sessionId ?? "", undefined, {
+    request: getTenantRequestInit(chatScope.organizationId, null),
     query: {
       enabled: !!sessionId,
+      queryKey: getTeamScopedQueryKey(
+        getGetV2GetSessionQueryKey(sessionId ?? ""),
+        chatScope.organizationId,
+        null,
+      ),
       // Another tab (or a turn that finished while this chat was closed) may
       // have saved messages this cache has never seen, so a cached thread is
       // never trusted: it shows at once, then catches up on open, on regaining
@@ -193,37 +233,24 @@ export function useExpertChatDrawer({
       refetchOnReconnect: true,
     },
   });
-  const activeStream =
-    sessionQuery.data?.status === 200
-      ? sessionQuery.data.data.active_stream
-      : null;
-  const hasActiveStream = !!activeStream;
-  // A turn the backend started without a user row (Keep going, a switch to
-  // building mode) is told apart from the answer above it only by when it
-  // started. Without that, the two draw one bubble, and resuming the turn
-  // removes the answer with it.
-  const activeStreamStartedAt = activeStream?.started_at ?? null;
+  // The stats carry each saved turn's own duration, so a turn this tab did
+  // not stream is not labelled with the time of the last one it did.
+  const { hydration, stats } = useHydratedChatSession(
+    sessionQuery.data,
+    sessionId,
+  );
+  const { hasActiveStream } = hydration;
+  // A chat never changes organization, so the first one recorded is kept. Its
+  // team can change: a turn moves it to where its expert is now.
   if (sessionQuery.data?.status === 200 && sessionId) {
+    const known = sessionScopes.current.get(sessionId);
     sessionScopes.current.set(sessionId, {
-      organizationId: sessionQuery.data.data.organization_id ?? null,
+      organizationId: known
+        ? known.organizationId
+        : (sessionQuery.data.data.organization_id ?? null),
       teamId: sessionQuery.data.data.team_id ?? null,
     });
   }
-
-  // The stats carry each saved turn's own duration, so a turn this tab did
-  // not stream is not labelled with the time of the last one it did.
-  const hydrated = useMemo(() => {
-    if (sessionQuery.data?.status !== 200 || !sessionId) return undefined;
-    return convertChatSessionMessagesToUiMessages(
-      sessionId,
-      sessionQuery.data.data.messages ?? [],
-      {
-        isComplete: !hasActiveStream,
-        activeTurnStartedAt: activeStreamStartedAt,
-      },
-    );
-  }, [sessionQuery.data, sessionId, hasActiveStream, activeStreamStartedAt]);
-  const hydratedMessages = hydrated?.messages as UiMessages | undefined;
 
   const {
     messages,
@@ -234,16 +261,14 @@ export function useExpertChatDrawer({
     error,
     isReconnecting,
     isFinishProbing,
+    followBackendTurn,
   } = useCopilotStream({
     sessionTenantScope: sessionId
       ? sessionScopes.current.get(sessionId)
       : undefined,
     userId,
     sessionId,
-    hydratedMessages,
-    activeTurnStartMessageId: hydrated?.activeTurnStartId ?? null,
-    activeTurnStartedAt: activeStreamStartedAt,
-    hasActiveStream,
+    ...hydration,
     refetchSession: sessionQuery.refetch,
     copilotModel: undefined,
   });
@@ -595,14 +620,16 @@ export function useExpertChatDrawer({
 
   return {
     sessionId,
+    chatScope,
     startNewThread,
     messages,
-    turnStats: hydrated?.stats,
+    turnStats: stats,
     status,
     error,
     stop,
     onSend,
     onActionSend,
+    followBackendTurn,
     queuedMessages,
     isResolvingSession,
     isCreating,
