@@ -88,7 +88,9 @@ class _Task(BaseModel):
             self._note_opened(row.content or "")
             return True
         if is_refusal_note(row):
-            return metadata.get(TREE_KEY) == self.tree
+            # The gate can't name the tree of a card whose envelope was lost.
+            tree = metadata.get(TREE_KEY)
+            return tree == self.tree or (tree is None and bool(self.cards))
         # A follow-up has both, a note that there is none only the first.
         if subtask := metadata.get(BACKGROUND_NOTICE_KEY) or metadata.get(
             BACKGROUND_TASK_KEY

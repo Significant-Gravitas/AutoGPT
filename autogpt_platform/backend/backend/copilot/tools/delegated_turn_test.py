@@ -240,6 +240,9 @@ _BEFORE = [_user("mine"), _held("r0"), _tool(_launched("t0")), _WAITING]
         pytest.param([_woken(_M)], id="the user's card was held again"),
         pytest.param([_late("r0", _M)], id="a turn took up the result of their card"),
         pytest.param([_note("No credits", _M)], id="their card's turn was refused"),
+        pytest.param(
+            [_note("Limits lost")], id="a card's turn was, nobody knows whose"
+        ),
         pytest.param([_followup("t0", _M)], id="their background work came back"),
         pytest.param(
             [_followup("t0", _T)], id="their background work ran in the task's tree"
@@ -312,6 +315,7 @@ def test_nothing_is_read_from_the_first_row_that_is_not_the_tasks(own, ended, we
         pytest.param([_followup("t0")], id="background work of the user's came back"),
         pytest.param([_late("r1", _M)], id="a card of the user's with the same id"),
         pytest.param([_late("rA")], id="a turn took up the result of another task's"),
+        pytest.param([_note("No credits", _M)], id="their card's turn was refused"),
     ],
 )
 @pytest.mark.parametrize(
@@ -335,11 +339,19 @@ def test_a_task_that_still_waited_has_no_answer(waits_for, went_on):
     assert len(turn.messages) == len(waits_for) + 2
 
 
-def test_a_refused_turn_of_the_tasks_card_is_told_after_the_user_went_on():
+@pytest.mark.parametrize(
+    "refused",
+    [
+        pytest.param([_woken(_T), _note("No credits", _T)], id="named"),
+        # Without its envelope the card's turn is refused before there is a wake.
+        pytest.param([_note("No credits")], id="unnamed"),
+    ],
+)
+def test_a_refused_turn_of_the_tasks_card_is_told_after_the_user_went_on(refused):
     """Its card is still open then, for the next turn."""
-    refused = [_ASKED, _held("r1"), _WAITING, _woken(_T), _note("No credits", _T)]
+    rows = [_ASKED, _held("r1"), _WAITING, *refused, _user("mine"), _PRIVATE]
 
-    turn = delegated_turn(_loaded_from(0, [*refused, _user("mine")]), "delegator")
+    turn = delegated_turn(_loaded_from(0, rows), "delegator")
 
     assert turn is not None and turn.ended
     assert turn.messages[-1].content == "No credits"
