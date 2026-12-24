@@ -58,8 +58,10 @@ SNAPSHOT_VERSION = 1
 STAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 # PostHog is read once a day; two days leaves room for a late or failed read.
 SNAPSHOT_MAX_AGE = datetime.timedelta(hours=48)
-# A final look comes after the wait for a fresh read, within the job's 10
-# minutes, so a snapshot the first look could use, the final look still can.
+# A final look that follows a first look comes after the wait for a fresh
+# read, within the job's 10 minutes, so a snapshot the first look could use,
+# the final look still can. The snapshot workflow's own check had no first
+# look, so it gets none.
 FINAL_LOOK_GRACE = datetime.timedelta(minutes=15)
 # Runner clocks differ by seconds; a snapshot dated further ahead is bad.
 CLOCK_SKEW = datetime.timedelta(minutes=5)
@@ -754,7 +756,16 @@ def check(
 ) -> int:
     code = declared_flags(root)
     final = env.get("FLAG_CHECK_FINAL") == "1"
-    max_age = SNAPSHOT_MAX_AGE + (FINAL_LOOK_GRACE if final else datetime.timedelta())
+    # What became of the fresh read flag_snapshot_check.sh asked for; a value
+    # this doesn't know says only that a read may not have arrived. Anything
+    # but "own" means this final look follows a first look.
+    read = env.get("FLAG_CHECK_READ", "own")
+    if read not in READ_OUTCOMES:
+        read = "pending"
+    after_first_look = final and read != "own"
+    max_age = SNAPSHOT_MAX_AGE + (
+        FINAL_LOOK_GRACE if after_first_look else datetime.timedelta()
+    )
     projects, why = load_snapshot(env.get("FLAG_SNAPSHOT_PATH", ""), now, max_age)
     if not final and not code.errors and projects:
         # A first look. When a fresh read might settle it, say so and stop
@@ -799,10 +810,6 @@ def check(
                 "or client-only flag; recreate it as a standard flag the server can evaluate.",
             )
         )
-    # A value this doesn't know says only that a read may not have arrived.
-    read = env.get("FLAG_CHECK_READ", "own")
-    if read not in READ_OUTCOMES:
-        read = "pending"
     if missing:
         for line in _missing_message(missing, read):
             out(line)

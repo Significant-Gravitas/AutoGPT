@@ -113,9 +113,12 @@ class TempTree(unittest.TestCase):
         self.addCleanup(self._dir.cleanup)
         self.root = pathlib.Path(self._dir.name)
 
-    def check(self, snapshot: dict | None, final: bool = True) -> Run:
+    def check(
+        self, snapshot: dict | None, final: bool = True, read: str | None = None
+    ) -> Run:
         """A check against *snapshot*: the final one by default, the answer
-        that counts; with final=False, the first look before a fresh read."""
+        that counts; with final=False, the first look before a fresh read.
+        *read* is FLAG_CHECK_READ, which only the script's final look sets."""
         path = self.root / "snapshot.json"
         if snapshot is not None:
             path.write_text(json.dumps(snapshot), encoding="utf-8")
@@ -126,6 +129,8 @@ class TempTree(unittest.TestCase):
         }
         if final:
             env["FLAG_CHECK_FINAL"] = "1"
+        if read is not None:
+            env["FLAG_CHECK_READ"] = read
         return Run(env)
 
 
@@ -566,7 +571,8 @@ class TestCheck(TempTree):
     def test_the_final_look_can_use_the_snapshot_the_first_look_used(self):
         # Just under two days old when the check began, just over by the end
         # of its wait: a missing flag still fails rather than passing on a
-        # warning. Another quarter of an hour on, it is too old.
+        # warning. Another quarter of an hour on, it is too old. The snapshot
+        # workflow's own check had no first look, so it gets no extra time.
         def aged(minutes: int) -> dict:
             return snapshot_doc(
                 self.all_keys - {"b-flag"},
@@ -574,9 +580,11 @@ class TestCheck(TempTree):
                 read_at=NOW - datetime.timedelta(hours=48, minutes=minutes),
             )
 
-        final = self.check(aged(7))
+        final = self.check(aged(7), read="pending")
         first = self.check(aged(7), final=False)
-        later = self.check(aged(16))
+        later = self.check(aged(16), read="pending")
+        own = self.check(aged(7), read="own")
+        unset = self.check(aged(7))
 
         self.assertEqual(final.code, 1)
         self.assertIn(
@@ -586,6 +594,9 @@ class TestCheck(TempTree):
         self.assertIn("more than 48 hours old", first.lines[-1])
         self.assertEqual(later.code, 0)
         self.assertIn("more than 48 hours old", later.lines[-1])
+        for run in (own, unset):
+            self.assertEqual(run.code, 0)
+            self.assertIn("more than 48 hours old", run.lines[-1])
 
     def test_a_snapshot_a_day_and_a_half_old_still_counts(self):
         # Daily reads leave a snapshot up to a day old, more when one is late.
@@ -1551,7 +1562,10 @@ def find_bash() -> str | None:
 # run 900 goes: `no-run`, it never shows up; `queued-900`, it never starts;
 # `cancel-900`, it ends cancelled; `replace-900`, it ends cancelled and run
 # 901 takes its place. A run marked `late-<id>` reads PostHog only once it is
-# looked at, as a run still in progress does.
+# looked at, as a run still in progress does. A run marked `fails-later-<id>`
+# downloads once, then fails, as a download that runs out of time does. Runs
+# in `lagging.json` are listed only once a fresh read has been asked for, as
+# GitHub can be a few seconds late to list a run.
 FAKE_GH = r"""#!/usr/bin/env bash
 set -euo pipefail
 args=("$@")
@@ -1636,6 +1650,13 @@ case "$1 $2" in
       echo "no artifact matches any of the names or patterns provided" >&2
       exit 1
     fi
+    if [ -f "$FAKE/fails-later-$3" ]; then
+      if [ -f "$FAKE/downloaded-$3" ]; then
+        echo "error downloading artifact: timed out" >&2
+        exit 1
+      fi
+      : > "$FAKE/downloaded-$3"
+    fi
     cp "$FAKE/snapshot-$3.json" "$dir/posthog-flag-keys.json"
     ;;
   "workflow run")
@@ -1644,6 +1665,11 @@ case "$1 $2" in
       exit 1
     fi
     echo "${args[*]}" >> "$FAKE/dispatched"
+    if [ -f "$FAKE/lagging.json" ]; then
+      jq -s '.[0] + .[1]' "$FAKE/lagging.json" "$FAKE/dispatches.json" > "$FAKE/tmp" \
+        && mv "$FAKE/tmp" "$FAKE/dispatches.json"
+      rm "$FAKE/lagging.json"
+    fi
     [ -f "$FAKE/no-run" ] || add_run 900
     ;;
   "run view")
@@ -1933,6 +1959,23 @@ class TestSnapshotCheckScript(unittest.TestCase):
         self.assertEqual(self.lines("checks"), ["0:", "1:fresh"])
         self.assertIn("PostHog does not define the flag.", result.stdout)
 
+    def test_the_final_look_never_swaps_in_an_older_snapshot(self):
+        # The first look used run 2's read. In the final lookup, run 2's
+        # download fails and only run 1's older read arrives: run 2's stays.
+        runs, artifacts, reads = self.schedule(1, 2)
+        self.github(runs, artifacts, reads, marks=["no-read", "fails-later-2"])
+
+        result = self.run_script(flag_created=now_stamp(minutes_ago=1))
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.lines("tried"), ["2", "1", "2", "1"])
+        self.assertEqual(self.used(), at(2))
+        self.assertIn(
+            f"No newer snapshot was found; keeping the one PostHog was read for at {at(2)}.",
+            result.stdout,
+        )
+        self.assertEqual(self.lines("checks"), ["0:", "1:pending"])
+
     def test_a_fresh_read_that_writes_nothing_leaves_the_newest_snapshot(self):
         # PostHog doesn't trust the snapshot job yet, so run 900 reads nothing.
         self.github(*self.schedule(1), marks=["no-read"])
@@ -1957,6 +2000,27 @@ class TestSnapshotCheckScript(unittest.TestCase):
         self.assertEqual(self.lines("viewed"), ["800"])
         self.assertEqual(result.returncode, 1)
         self.assertIn("in the last 10 minutes (run 800)", result.stdout)
+
+    def test_a_read_asked_for_elsewhere_that_came_before_this_check_is_fresh(self):
+        # Run 800 was asked for 4 minutes ago and read PostHog 3 minutes ago,
+        # before this check began, and the flag is newer than that read. The
+        # read came after the request this check relies on, so it is fresh: a
+        # re-run within 10 minutes would rely on the same one.
+        three_ago = now_stamp(minutes_ago=3)
+        self.github(
+            [snapshot_run(800, "dev", "workflow_dispatch", three_ago)],
+            [snapshot_artifact(800, three_ago)],
+            {800: three_ago},
+        )
+        (self.fake / "dispatches.json").write_text(
+            json.dumps([dispatch(800, minutes_ago=4)]), encoding="utf-8"
+        )
+
+        result = self.run_script(flag_created=now_stamp(minutes_ago=2))
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.lines("dispatched"), [])
+        self.assertEqual(self.lines("checks"), ["0:", "1:fresh"])
 
     def test_a_read_asked_for_earlier_than_10_minutes_ago_is_asked_for_again(self):
         self.github(*self.schedule(1))
@@ -2018,26 +2082,28 @@ class TestSnapshotCheckScript(unittest.TestCase):
         self.assertEqual(self.lines("viewed"), ["900"])
 
     def test_a_read_that_never_starts_ends_the_wait_at_the_deadline(self):
+        # Six seconds leaves time to sleep even where each look at GitHub,
+        # a few processes, takes a second or two, as on Windows.
         self.github(*self.schedule(1), marks=["queued-900", "real-sleep"])
 
-        result = self.run_script(flag_created=now_stamp(minutes_ago=1), wait="2")
+        result = self.run_script(flag_created=now_stamp(minutes_ago=1), wait="6")
 
         self.assertEqual(result.returncode, 1)
         self.assertEqual(self.lines("checks"), ["0:", "1:pending"])
         self.assertIn("No read newer than the snapshot arrived in time", result.stdout)
         self.assertEqual(self.lines("viewed")[0], "900")
-        self.assert_waited_within(2)
+        self.assert_waited_within(6)
 
     def test_a_read_that_never_shows_up_ends_the_wait_at_the_deadline(self):
         self.github(*self.schedule(1), marks=["no-run", "real-sleep"])
 
-        result = self.run_script(flag_created=now_stamp(minutes_ago=1), wait="2")
+        result = self.run_script(flag_created=now_stamp(minutes_ago=1), wait="6")
 
         self.assertEqual(result.returncode, 1)
         self.assertNotEqual(self.lines("dispatched"), [])
         self.assertEqual(self.lines("viewed"), [])
         self.assertEqual(self.lines("checks"), ["0:", "1:pending"])
-        self.assert_waited_within(2)
+        self.assert_waited_within(6)
 
     def assert_waited_within(self, budget: int) -> None:
         """Every sleep fit in what was left of *budget*, and so did all of them."""
@@ -2169,6 +2235,30 @@ class TestSnapshotCheckScript(unittest.TestCase):
         result = self.run_script(flag_created="9999-01-01T00:00:00Z", wait="2")
 
         self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.lines("checks"), ["0:", "1:pending"])
+
+    def test_a_read_asked_for_just_before_this_checks_own_is_not_fresh_before_it(self):
+        # Run 899 was asked for just before this check asked, and read PostHog
+        # a second later, still before this check's request. GitHub lists it
+        # only after this check asks, and this check's own run never shows
+        # up. The wait finds 899, but its read is not fresh for this check.
+        just_before = now_stamp(minutes_ago=1 / 60)
+        runs = [snapshot_run(899, "dev", "workflow_dispatch", just_before)]
+        self.github(
+            runs,
+            [snapshot_artifact(899, just_before)],
+            {899: just_before},
+            marks=["no-run"],
+        )
+        (self.fake / "lagging.json").write_text(
+            json.dumps([dispatch(899, minutes_ago=2 / 60)]), encoding="utf-8"
+        )
+
+        result = self.run_script(flag_created="9999-01-01T00:00:00Z", wait="5")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.lines("dispatched")[:1], ["workflow"])
+        self.assertEqual(self.lines("viewed"), ["899"])
         self.assertEqual(self.lines("checks"), ["0:", "1:pending"])
 
     def test_the_checker_never_sees_the_github_token(self):

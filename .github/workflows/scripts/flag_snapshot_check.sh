@@ -36,11 +36,13 @@ best_read=""
 # runs are compared instead. Each download goes into a folder of its own,
 # since gh never overwrites a file, and a read time that isn't a plain UTC
 # timestamp is passed over. Each call to GitHub has a time limit; one that
-# runs out counts as failed.
+# runs out counts as failed. $1, when given, is when PostHog was read for the
+# snapshot already in place: only a newer one replaces it, so a download that
+# fails can't leave an older snapshot in its place.
 download_newest() {
-  local eligible listed candidates run_id attempt read_at best=""
+  local kept="${1:-}" eligible listed candidates run_id attempt read_at best=""
   lookup=$((lookup + 1))
-  best_read=""
+  best_read="$kept"
   eligible=$(timeout 60 gh run list --repo "$GITHUB_REPOSITORY" \
     --workflow "$workflow" --status completed --limit 200 \
     --json databaseId,headBranch,event,startedAt \
@@ -70,6 +72,9 @@ download_newest() {
   if [ -n "$best" ] && mkdir -p "$snapshot_dir" \
     && mv -f "$best/posthog-flag-keys.json" "$snapshot_dir/"; then
     echo "Using the snapshot PostHog was read for at $best_read."
+  elif [ -n "$kept" ]; then
+    best_read="$kept"
+    echo "No newer snapshot was found; keeping the one PostHog was read for at $kept."
   else
     best_read=""
     echo "No snapshot could be downloaded."
@@ -109,6 +114,7 @@ pause() {
 }
 
 download_newest
+first_read="$best_read"
 first=0
 check_flags || first=$?
 # 3: the snapshot lacks a declared flag, so a fresh read might settle it.
@@ -118,18 +124,22 @@ if [ "$first" -ne 3 ]; then
 fi
 
 # $window: reads asked for since then count. $since: when the read this check
-# relies on was asked for; a read newer than that is the fresh one.
+# relies on was asked for; a read newer than that is the fresh one. $floor:
+# when this check asked for a read itself, a fresh read is one from after
+# that request, whichever run it waits on.
 now=$(date -u +%s)
 read -r refresh asked_at <<< "$(asked_since $((now - 600)))" || true
 if [ -n "$refresh" ]; then
   window=$((now - 600))
   since="$asked_at"
+  floor=0
   echo "A fresh read was asked for in the last 10 minutes (run $refresh); using that one."
 elif timeout 60 gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref dev; then
-  # 30 seconds' allowance for finding the new run; a fresh read is still
-  # one from after the request.
+  # 30 seconds' allowance for finding the new run, which may turn up a run
+  # asked for just before this one.
   window=$((now - 30))
   since="$now"
+  floor="$now"
   echo "Asked the snapshot workflow for a fresh read."
 else
   since=""
@@ -154,7 +164,7 @@ if [ -n "$since" ]; then
       pause 10
       continue
     fi
-    since="$asked_at"
+    since=$((asked_at > floor ? asked_at : floor))
     echo "Waiting for run $refresh to read PostHog."
     state=""
     while [ "$SECONDS" -lt "$deadline" ]; do
@@ -170,7 +180,7 @@ if [ -n "$since" ]; then
       break
     fi
   done
-  download_newest
+  download_newest "$first_read"
   if [ -n "$best_read" ] \
     && [ "$(jq -rn --arg at "$best_read" '$at | fromdateiso8601')" -ge "$since" ]; then
     read_state="fresh"
