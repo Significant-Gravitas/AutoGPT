@@ -25,6 +25,7 @@ from typing import Any, NoReturn
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from backend.blocks.mcp.helpers import server_host
 from backend.blocks.mcp.protocol import (
     CLIENT_INFO,
     ERROR_HEADER_MISMATCH,
@@ -842,7 +843,9 @@ class MCPClient:
         Follows ``nextCursor`` across pages.
         """
         tools = []
-        for tool_data in await collect_tool_pages(self._send_request):
+        for tool_data in await collect_tool_pages(
+            self._send_request, server_host(self.server_url)
+        ):
             name = tool_data.get("name", "")
             input_schema = tool_data.get("inputSchema", {})
             if self.era is MCPProtocolEra.MODERN:

@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 
 from backend.blocks.mcp import tool_pages
@@ -72,12 +74,13 @@ async def test_a_broken_cursor_keeps_each_tool_read_so_far_once(second_page):
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_a_page_without_tools_keeps_the_ones_before_it():
+@pytest.mark.parametrize(
+    "later",
+    [{"nextCursor": "p3"}, {"tools": None}, {"tools": {"name": "b"}}, None],
+)
+async def test_a_page_without_tools_keeps_the_ones_before_it(later):
     send, calls = _sender(
-        {
-            None: {"tools": [{"name": "a"}], "nextCursor": "p2"},
-            "p2": {"nextCursor": "p3"},
-        }
+        {None: {"tools": [{"name": "a"}], "nextCursor": "p2"}, "p2": later}
     )
 
     assert [t["name"] for t in await collect_tool_pages(send)] == ["a"]
@@ -85,32 +88,52 @@ async def test_a_page_without_tools_keeps_the_ones_before_it():
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_only_a_failure_on_the_first_page_is_raised(caplog):
+    async def send(method, params=None):
+        if params is None:
+            return {"tools": [{"name": "a"}], "nextCursor": "p2"}
+        raise ConnectionError("gone")
+
+    async def down(method, params=None):
+        raise ConnectionError("gone")
+
+    assert await collect_tool_pages(send, "mcp.example.com") == [{"name": "a"}]
+    assert "mcp.example.com cut short" in caplog.text
+    with pytest.raises(ConnectionError):
+        await collect_tool_pages(down)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_page_that_never_answers_keeps_the_ones_before_it(monkeypatch):
+    monkeypatch.setattr(tool_pages, "MAX_PAGING_SECONDS", 0)
+
+    async def send(method, params=None):
+        if params is None:
+            return {"tools": [{"name": "a"}], "nextCursor": "p2"}
+        await asyncio.Event().wait()
+
+    assert await collect_tool_pages(send) == [{"name": "a"}]
+
+
+@pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize(
     "limit, value, pages",
-    [
-        ("MAX_TOOL_PAGES", 3, 3),
-        ("MAX_PAGED_TOOLS", 4, 2),
-        ("MAX_PAGING_SECONDS", 25, 4),
-    ],
+    [("MAX_TOOL_PAGES", 3, 3), ("MAX_PAGED_TOOLS", 4, 2), ("MAX_PAGED_CHARS", 30, 2)],
 )
 async def test_a_list_that_never_ends_is_left_at_each_limit(
     monkeypatch, limit, value, pages
 ):
-    """Two tools and ten seconds a page."""
+    """Two tools a page."""
     monkeypatch.setattr(tool_pages, limit, value)
-    now = 0
     sent = 0
 
     async def send(method, params=None):
-        nonlocal now, sent
-        now += 10
+        nonlocal sent
         sent += 1
         return {
             "tools": [{"name": f"{sent}-1"}, {"name": f"{sent}-2"}],
             "nextCursor": f"c{sent}",
         }
-
-    monkeypatch.setattr(tool_pages, "monotonic", lambda: now)
 
     assert len(await collect_tool_pages(send)) == 2 * pages
     assert sent == pages
