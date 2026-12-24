@@ -14,6 +14,7 @@ The generic `database.png` and `generic_webhook.png` icons are rendered from `Da
 | `billy.png` | [Billy site icon](https://billyforinsurance.com/wp-content/uploads/2021/12/cropped-billy-icon-180x180.png), linked from [billyforinsurance.com](https://billyforinsurance.com); resized to 128x128 to match the other logos |
 | `buffer.png` | [Buffer site icon](https://buffer.com/icons/apple-touch-icon.png), linked from [buffer.com](https://buffer.com); resized to 128x128 and rounded to match the other logos |
 | `cal_com.png` | [Cal.com site icon](https://cal.com/icon.png?cee0b79088731b46), linked from [cal.com](https://cal.com); resized to 128x128 and rounded to match the other logos |
+| `claude.png`      | [Claude by Anthropic app icon](https://apps.apple.com/app/id6473753684), 256x256 from the App Store                                                                              |
 | `clickup.png`     | [ClickUp app icon](https://clickup.com/favicons/apple-touch-icon.png), rounded and resized to match the other logos                                                              |
 | `cloudflare.png`  | [Cloudflare developer docs favicon](https://developers.cloudflare.com/favicon.png), linked from [developers.cloudflare.com](https://developers.cloudflare.com)                   |
 | `compass.png`     | [Fieldy app icon](https://www.fieldy.ai/apple-touch-icon.png); the former Compass Wearable domain redirects to Fieldy                                                            |
