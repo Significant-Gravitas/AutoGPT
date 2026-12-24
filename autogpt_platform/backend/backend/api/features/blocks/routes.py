@@ -1,13 +1,10 @@
 import base64
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Annotated
 
-from autogpt_libs.auth import (
-    get_request_context,
-    get_user_id,
-    requires_resource_permission,
-    requires_user,
-)
+from autogpt_libs.auth import get_user_id, requires_user
 from autogpt_libs.auth.models import RequestContext
 from autogpt_libs.auth.permissions import OrgAction, TeamAction
 from fastapi import (
@@ -29,13 +26,17 @@ from starlette.status import (
     HTTP_504_GATEWAY_TIMEOUT,
 )
 
+from backend.api.live_auth import (
+    requires_live_resource_permission as requires_resource_permission,
+)
 from backend.api.model import CloudStorageUploadResponse
 from backend.api.utils.json_body import json_body_response
 from backend.blocks import get_block, get_blocks
 from backend.blocks._base import AnyBlockSchema
-from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.data.block import BlockInput, CompletedBlockOutput
+from backend.data.entitlement import enforce_payment_paywall
 from backend.data.execution import ExecutionContext
+from backend.data.tenancy import live_resource_permission_barrier
 from backend.data.user import get_user_by_id
 from backend.executor import utils as execution_utils
 from backend.executor.direct_block_execution import (
@@ -66,12 +67,29 @@ router = APIRouter(dependencies=[Security(requires_user)])
 # takes the same role pair as a workflow run (graphs/routes.py GraphRunContext).
 BlockRunContext = Annotated[
     RequestContext,
-    Security(
-        requires_resource_permission(
-            OrgAction.EXECUTE_RESOURCES, TeamAction.EXECUTE_AGENTS
-        )
+    requires_resource_permission(
+        OrgAction.EXECUTE_RESOURCES, TeamAction.EXECUTE_AGENTS, hold_until_return=False
     ),
 ]
+
+
+@asynccontextmanager
+async def _live_resource_action(
+    user_id: str,
+    ctx: RequestContext,
+    org_action: OrgAction,
+    team_action: TeamAction,
+) -> AsyncIterator[None]:
+    async with live_resource_permission_barrier(
+        user_id,
+        ctx.org_id,
+        ctx.team_id,
+        org_action,
+        team_action,
+    ) as allowed:
+        if not allowed:
+            raise HTTPException(status_code=403, detail="Resource scope is inactive")
+        yield
 
 
 def _compute_blocks_sync() -> str:
@@ -181,7 +199,7 @@ async def execute_graph_block(
         ) from e
 
     with slot:
-        return await _run_direct_block(obj, data, user_id, user.timezone, response)
+        return await _run_direct_block(obj, data, user_id, user.timezone, ctx, response)
 
 
 async def _run_direct_block(
@@ -189,22 +207,32 @@ async def _run_direct_block(
     data: BlockInput,
     user_id: str,
     user_timezone: str,
+    ctx: RequestContext,
     response: Response,
 ) -> Response:
-    try:
-        await execution_utils.charge_for_direct_block_execution(
-            user_id=user_id, block=obj, input_data=data, source="internal"
-        )
-    except InsufficientBalanceError as e:
-        raise HTTPException(status_code=HTTP_402_PAYMENT_REQUIRED, detail=str(e)) from e
-
-    # Direct block execution has no graph; build a minimal ExecutionContext
-    # carrying the caller's identity + timezone so blocks that depend on
-    # those (e.g. time blocks) get correct data.
+    # Direct block execution has no graph: one minimal ExecutionContext, from
+    # the organization and team this request was admitted in, is what the run
+    # is charged to and what the block runs under (with the caller's identity
+    # and timezone, which blocks such as the time blocks read).
     execution_context = ExecutionContext(
         user_id=user_id,
         user_timezone=get_user_timezone_or_utc(user_timezone),
+        organization_id=ctx.org_id,
+        team_id=ctx.team_id,
     )
+    try:
+        async with _live_resource_action(
+            user_id, ctx, OrgAction.EXECUTE_RESOURCES, TeamAction.EXECUTE_AGENTS
+        ):
+            await execution_utils.charge_for_direct_block_execution(
+                user_id=user_id,
+                block=obj,
+                input_data=data,
+                source="internal",
+                execution_context=execution_context,
+            )
+    except InsufficientBalanceError as e:
+        raise HTTPException(status_code=HTTP_402_PAYMENT_REQUIRED, detail=str(e)) from e
 
     start_time = time.time()
     try:
@@ -219,7 +247,10 @@ async def _run_direct_block(
             block_type=block_type, status="success", duration=duration
         )
 
-        return json_body_response(output, response)
+        async with _live_resource_action(
+            user_id, ctx, OrgAction.EXECUTE_RESOURCES, TeamAction.EXECUTE_AGENTS
+        ):
+            return json_body_response(output, response)
     except DirectBlockExecutionTimeoutError as e:
         duration = time.time() - start_time
         block_type = obj.__class__.__name__
@@ -248,7 +279,14 @@ async def _run_direct_block(
 )
 async def upload_file(
     user_id: Annotated[str, Security(get_user_id)],
-    ctx: Annotated[RequestContext, Security(get_request_context)],
+    ctx: Annotated[
+        RequestContext,
+        requires_resource_permission(
+            OrgAction.CREATE_RESOURCES,
+            TeamAction.CREATE_AGENTS,
+            hold_until_return=False,
+        ),
+    ],
     file: UploadFile = File(...),
     expiration_hours: int = 24,
 ) -> CloudStorageUploadResponse:
@@ -293,6 +331,10 @@ async def upload_file(
     await scan_content_safe(content, filename=file_name)
 
     # Check if cloud storage is configured
+    async with _live_resource_action(
+        user_id, ctx, OrgAction.CREATE_RESOURCES, TeamAction.CREATE_AGENTS
+    ):
+        pass
     cloud_storage = await get_cloud_storage_handler()
     if not cloud_storage.config.gcs_bucket_name:
         # Fallback to base64 data URI when GCS is not configured
@@ -315,13 +357,16 @@ async def upload_file(
         user_id=user_id,
     )
 
-    return CloudStorageUploadResponse(
-        file_uri=storage_path,
-        file_name=file_name,
-        size=content_size,
-        content_type=content_type,
-        expires_in_hours=expiration_hours,
-    )
+    async with _live_resource_action(
+        user_id, ctx, OrgAction.CREATE_RESOURCES, TeamAction.CREATE_AGENTS
+    ):
+        return CloudStorageUploadResponse(
+            file_uri=storage_path,
+            file_name=file_name,
+            size=content_size,
+            content_type=content_type,
+            expires_in_hours=expiration_hours,
+        )
 
 
 def _create_file_size_error(size_bytes: int, max_size_mb: int) -> HTTPException:

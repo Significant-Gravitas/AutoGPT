@@ -117,6 +117,7 @@ it("keeps the plan to pick when the trial status of an account with no plan fail
   server.use(
     failing("credits/trial", 500),
     plan("NO_TIER"),
+    answer("chat/usage", 200, { tier: "NO_TIER" }),
     answer("credits/invoices", 200, []),
   );
   await openBillingFor(WINDOW_MS);

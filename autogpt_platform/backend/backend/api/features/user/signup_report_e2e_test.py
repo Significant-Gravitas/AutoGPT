@@ -4,12 +4,13 @@ real database, to the journeys stack's fake PostHog (conftest.py): one
 Cookiebot answer, one set of account properties, one lifecycle sync, and the
 created header the browser counts its sign-up by, on that response only.
 
-`User.signupReported` holds whether the report is owed. An account that owes
-it (false) is reported by `POST /api/auth/user` alone, whichever request set
-the account up first: a write that needs its tenancy, the self-heal, the
-timezone lookup, or another tab. A row from before the column (NULL) keeps
-the old rule: the call that made the row or its personal organization
-reports. A seeded account is never reported.
+`User.signupReported` holds whether the report is owed. A new account owes it
+(false, the column's default), and `POST /api/auth/user` alone reports it,
+whichever request set the account up first: a write that needs its tenancy,
+the self-heal, the timezone lookup, the sweep for orphaned identities, or
+another tab. A row from before the column (NULL) keeps the old rule: the
+call that made the row or its personal organization reports. A seeded
+account is never reported.
 """
 
 import asyncio
@@ -33,9 +34,11 @@ from backend.data.org_migration import ensure_personal_org
 from backend.data.user import (
     create_default_user,
     get_or_create_user,
+    get_or_create_user_with_status,
     mark_signup_reported,
 )
 from backend.util.test import SpinTestServer
+from backend.util.testing import wait_for_background_tasks
 
 T = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
 ACCEPTED = {"marketing": True, "answered_at": T.isoformat()}
@@ -184,6 +187,32 @@ async def test_a_sign_up_with_no_platform_row_yet_is_reported_once(
     _assert_one_report(fake_posthog, account, signed_up, True)
 
 
+async def test_a_sign_up_the_orphan_sweep_set_up_is_reported_by_its_sign_in(
+    server: SpinTestServer, client: httpx.AsyncClient, fake_posthog: str
+):
+    """An identity whose platform row never landed is set up by the sweep for
+    orphaned identities, which reports nothing: the person's next sign-in
+    does, with that browser's answer."""
+    account = Account(label="signup-report")
+    await _identity(account)
+    # The call `heal_orphaned_auth_identities` makes for each orphan.
+    healed = await _settled(
+        get_or_create_user_with_status(
+            {
+                "sub": account.user_id,
+                "email": account.email,
+                "user_metadata": {"name": "Signup"},
+            }
+        )
+    )
+    assert healed.was_created and not healed.signup_reported
+    assert _signups(fake_posthog, account) == []
+
+    signed_up = await _settled(post_as(client, account, "/api/auth/user", ACCEPTED))
+
+    _assert_one_report(fake_posthog, account, signed_up, True)
+
+
 async def test_an_account_from_before_the_mark_set_up_reports_nothing(
     server: SpinTestServer, client: httpx.AsyncClient, fake_posthog: str
 ):
@@ -234,28 +263,32 @@ async def test_a_seeded_account_reports_nothing(
 
 async def _signed_up() -> Account:
     """An email sign-up as Better Auth leaves it: its identity and account,
-    and the bare platform row its hook inserts (provision-platform-user.ts),
-    with no personal organization yet. The row owes its report (false), as
-    every new row will once the column defaults to false."""
-    return await _with_row(signup_reported=False)
+    and the bare platform row its hook inserts, with the hook's own statement
+    (provision-platform-user.ts), and no personal organization yet. The
+    column's default makes the row owe its report."""
+    account = Account(label="signup-report")
+    await _identity(account)
+    await execute_raw_with_schema(
+        'INSERT INTO {schema_prefix}"User" (id, email, name, "updatedAt") '
+        "VALUES ($1, $2, $3, NOW()) ON CONFLICT (id) DO NOTHING",
+        account.user_id,
+        account.email,
+        "Signup",
+    )
+    return account
 
 
 async def _from_before_the_mark() -> Account:
     """A sign-up whose row is from before ``signupReported`` (NULL)."""
-    return await _with_row(signup_reported=None)
-
-
-async def _with_row(signup_reported: bool | None) -> Account:
     account = Account(label="signup-report")
     await _identity(account)
     await execute_raw_with_schema(
         'INSERT INTO {schema_prefix}"User" (id, email, name, "updatedAt", '
-        '"signupReported") VALUES ($1, $2, $3, NOW(), $4) '
+        '"signupReported") VALUES ($1, $2, $3, NOW(), NULL) '
         "ON CONFLICT (id) DO NOTHING",
         account.user_id,
         account.email,
         "Signup",
-        signup_reported,
     )
     return account
 
@@ -279,11 +312,7 @@ async def _settled(request):
     """*request*'s answer, once the lifecycle syncs it scheduled have sent
     theirs: they run in the background, after the request has answered."""
     answer = await request
-    while posthog_lifecycle_sync._background_tasks:
-        await asyncio.wait_for(
-            asyncio.gather(*list(posthog_lifecycle_sync._background_tasks)),
-            timeout=60,
-        )
+    await wait_for_background_tasks(posthog_lifecycle_sync._background_tasks)
     return answer
 
 

@@ -38,6 +38,11 @@ import {
 } from "./library-organization";
 
 test.describe("Library organization journey", () => {
+  // Each test opens the Library afresh up to four times, and each time it
+  // waits for the workspace before it lists anything: the first test takes
+  // 85-100 s in CI, past the journeys' default 90 s.
+  test.describe.configure({ timeout: 180_000 });
+
   test("a folder holds the workflows moved into it, keeps its new name and colour through a reload and a new session, and hands them back when it is deleted", async ({
     page,
     journeyUser,

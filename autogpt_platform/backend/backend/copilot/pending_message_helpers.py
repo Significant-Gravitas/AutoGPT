@@ -53,14 +53,24 @@ from backend.copilot.service import EmptyUserMessage, normalise_user_message
 from backend.copilot.stream_registry import STOP_HOLD_FIELD, ActiveSession
 from backend.copilot.stream_registry import get_session as get_active_session_meta
 from backend.copilot.stream_registry import get_session_meta_key
-from backend.data.db_accessors import chat_db
+from backend.data.db_accessors import (
+    LiveResourceAccessRevoked,
+    chat_db,
+    credit_db,
+    require_exact_chat_session_scope,
+)
 from backend.data.redis_client import get_redis_async
 from backend.data.redis_helpers import (
+    RedisHashNotTheSenders,
     RedisListCapacityExceeded,
     as_str,
     incr_with_ttl,
 )
-from backend.data.workspace import build_files_block, resolve_attachable_workspace_files
+from backend.data.workspace import (
+    build_files_block,
+    resolve_attachable_workspace_files,
+    resolve_workspace_files,
+)
 from backend.data.workspace_folder import resolve_attachable_workspace_folders
 from backend.data.workspace_scope import WorkspaceAccessDeniedError
 
@@ -90,6 +100,18 @@ class StreamRegistryUnavailable(Exception):
     maps any Redis brown-out to the same polished 503 + ``Retry-After``
     response, regardless of which step tripped first.
     """
+
+
+class SomeoneElsesTurnError(HTTPException):
+    """In a multiplayer chat a message joins only its own sender's running
+    turn: each turn runs as the person who sent it."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=409,
+            detail="Otto is still answering someone else in this chat. "
+            "Send this again once that reply finishes.",
+        )
 
 
 async def is_turn_in_flight(session_id: str) -> bool:
@@ -268,12 +290,16 @@ class QueuePendingMessageResponse(BaseModel):
 async def queue_user_message(
     *,
     session_id: str,
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
     message: str,
     context: PendingMessageContext | None = None,
     file_ids: list[str] | None = None,
     require_turn_in_flight: bool = False,
     metadata: dict[str, Any] | None = None,
     message_id: str | None = None,
+    own_turn_only: bool = False,
 ) -> QueuePendingMessageResponse:
     """Push *message* into the per-session pending buffer.
 
@@ -286,15 +312,45 @@ async def queue_user_message(
     for internal senders only (a session messaging another session); the
     HTTP path never passes it.
 
+    ``own_turn_only`` goes with ``require_turn_in_flight``: the running turn
+    must run as ``user_id``, or ``RedisHashNotTheSenders`` is raised. Alone it
+    is a ``ValueError``: only that push checks the sender.
+
     The text gets the same input normalisation as a message that starts a
     turn: server-only blocks are stripped here, because a queued message
     reaches the model through the drain, after the engines' own entry
     sanitising has run. A message with nothing left once normalised raises
     :class:`~backend.copilot.service.EmptyUserMessage` and queues nothing.
     """
+    if own_turn_only and not require_turn_in_flight:
+        raise ValueError("own_turn_only needs require_turn_in_flight")
+    message = normalise_user_message(message)
+    # Checked here: the message goes to Redis, and the drain writes its row
+    # acting for the user, which the database manager checks in its call
+    # where the drain writes through it, as Otto's executor does.
+    if not await credit_db().has_live_resource_access(
+        user_id, organization_id, team_id, "execute"
+    ):
+        raise LiveResourceAccessRevoked("workspace_access_revoked")
+    # Its sender may be anyone in a multiplayer chat; the chat route
+    # only queues a message onto its own sender's running turn.
+    await require_exact_chat_session_scope(
+        session_id, user_id, organization_id, team_id, participants=True
+    )
+
+    resolved_file_ids: list[str] = []
+    if file_ids:
+        resolved = await resolve_workspace_files(
+            user_id,
+            file_ids,
+            organization_id,
+            team_id,
+        )
+        resolved_file_ids = [file.id for file in resolved]
+
     pending = PendingMessage(
-        content=normalise_user_message(message),
-        file_ids=file_ids or [],
+        content=message,
+        file_ids=resolved_file_ids,
         context=context,
         metadata=metadata or None,
     )
@@ -307,6 +363,7 @@ async def queue_user_message(
             session_meta_key=get_session_meta_key(session_id),
             hold_field=STOP_HOLD_FIELD,
             deduplicate=message_id is not None,
+            sender_id=user_id if own_turn_only else None,
         )
         return QueuePendingMessageResponse(
             buffer_length=new_len or 0,
@@ -328,12 +385,19 @@ async def resolve_attachments_for_http(
     *,
     session_id: str,
     expert_id: str | None,
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> list["UserWorkspaceFile"]:
     """Resolve attachment IDs for an HTTP request, mapping an expert-scope
     violation to a 400 so the stream and pending routes answer alike."""
     try:
         return await resolve_attachable_workspace_files(
-            user_id, file_ids, session_id=session_id, expert_id=expert_id
+            user_id,
+            file_ids,
+            session_id=session_id,
+            expert_id=expert_id,
+            organization_id=organization_id,
+            team_id=team_id,
         )
     except WorkspaceAccessDeniedError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -343,6 +407,8 @@ async def queue_pending_for_http(
     *,
     session_id: str,
     user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
     message: str,
     context: dict[str, str] | None,
     file_ids: list[str] | None,
@@ -384,12 +450,21 @@ async def queue_pending_for_http(
     sanitized_file_ids: list[str] | None = None
     if file_ids:
         files = await resolve_attachments_for_http(
-            user_id, file_ids, session_id=session_id, expert_id=expert_id
+            user_id,
+            file_ids,
+            session_id=session_id,
+            expert_id=expert_id,
+            organization_id=organization_id,
+            team_id=team_id,
         )
         sanitized_file_ids = [wf.id for wf in files] or None
     if folder_ids:
         folders = await resolve_attachable_workspace_folders(
-            user_id, folder_ids, expert_id=expert_id
+            user_id,
+            folder_ids,
+            expert_id=expert_id,
+            organization_id=organization_id,
+            team_id=team_id,
         )
         message += build_files_block([], folders)
     # Refused before any claim or push, so a refused message changes nothing.
@@ -428,11 +503,15 @@ async def queue_pending_for_http(
     push = asyncio.ensure_future(
         queue_user_message(
             session_id=session_id,
+            user_id=user_id,
+            organization_id=organization_id,
+            team_id=team_id,
             message=message,
             context=queue_context,
             file_ids=sanitized_file_ids,
             require_turn_in_flight=True,
             message_id=client_message_id,
+            own_turn_only=True,
         )
     )
     try:
@@ -450,6 +529,14 @@ async def queue_pending_for_http(
                 )
             )
         raise
+    except LiveResourceAccessRevoked as exc:
+        if client_message_id is not None:
+            await release_client_message(session_id, client_message_id, claim_owner)
+        raise HTTPException(status_code=404, detail="Session not found") from exc
+    except RedisHashNotTheSenders as exc:
+        if client_message_id is not None:
+            await release_client_message(session_id, client_message_id, claim_owner)
+        raise SomeoneElsesTurnError() from exc
     except RedisListCapacityExceeded as exc:
         if client_message_id is not None:
             await release_client_message(session_id, client_message_id, claim_owner)

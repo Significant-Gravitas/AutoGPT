@@ -1,5 +1,6 @@
 """The billing-manager role is given or taken only by a holder of MANAGE_BILLING."""
 
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 
@@ -11,7 +12,7 @@ from autogpt_libs.auth.models import RequestContext
 
 from . import db as orgs_db
 from . import invitation_routes, routes
-from .model import OrgMemberResponse
+from .model import InvitationCreateResponse, OrgMemberResponse
 
 ORG_ID = "org-1"
 CALLER_ID = "caller-1"
@@ -67,6 +68,28 @@ def app(mocker):
     )
     client.orginvitation.create = AsyncMock(side_effect=_stored_invitation)
     mocker.patch.object(invitation_routes, "prisma", client)
+
+    async def create_locked(org_id, request, user_id):
+        return InvitationCreateResponse.from_db(
+            _stored_invitation(
+                data={
+                    "orgId": org_id,
+                    "email": request.email,
+                    "isAdmin": request.is_admin,
+                    "isBillingManager": request.is_billing_manager,
+                    "expiresAt": NOW + timedelta(days=3650),
+                    "invitedByUserId": user_id,
+                    "teamIds": request.team_ids,
+                }
+            )
+        )
+
+    mocker.patch.object(
+        invitation_routes,
+        "_create_invitation_locked",
+        AsyncMock(side_effect=create_locked),
+    )
+    mocker.patch.object(invitation_routes, "check_invitation_rate", AsyncMock())
     return app
 
 
@@ -127,7 +150,7 @@ def test_an_invitation_carries_the_role_only_from_a_billing_holder(
     )
 
     assert response.status_code == status
-    assert invitation_routes.prisma.orginvitation.create.await_count == (
+    assert invitation_routes._create_invitation_locked.await_count == (
         1 if status == 200 else 0
     )
 
@@ -148,7 +171,7 @@ async def test_accepting_grants_the_role_while_the_inviter_holds_billing(
 
     await invitation_routes.accept_invitation("tok-1", user_id=MEMBER_ID)
 
-    assert add.await_args.kwargs["is_billing_manager"] is True
+    assert add.await_args.kwargs["data"]["create"]["isBillingManager"] is True
     assert client.orgmember.find_first.await_args.kwargs["where"] == {
         "orgId": ORG_ID,
         "userId": CALLER_ID,
@@ -196,7 +219,30 @@ def _accepting_a_billing_invitation(mocker, inviter) -> tuple[MagicMock, AsyncMo
     client.user.find_unique = AsyncMock(return_value=MagicMock(email="new@example.com"))
     client.orgmember.find_first = AsyncMock(return_value=inviter)
     mocker.patch.object(invitation_routes, "prisma", client)
-    return client, mocker.patch.object(orgs_db, "add_org_member", AsyncMock())
+    client.organization.find_first = AsyncMock(
+        return_value=MagicMock(deletedAt=None, isPersonal=False)
+    )
+    client.orgmember.find_unique = AsyncMock(return_value=None)
+    client.orgmember.upsert = AsyncMock()
+    client.team.find_many = AsyncMock(return_value=[])
+    client.orginvitation.update_many = AsyncMock(return_value=1)
+
+    @asynccontextmanager
+    async def transaction():
+        yield client
+
+    mocker.patch.object(invitation_routes, "transaction", transaction)
+    mocker.patch.object(invitation_routes, "check_membership_count", AsyncMock())
+    mocker.patch.object(invitation_routes, "lock_org_membership", AsyncMock())
+    mocker.patch.object(invitation_routes, "assert_free_seat", AsyncMock())
+    # A billing invitation takes an account that has proved its address
+    # (`owner_only_roles_db_test.py` runs that check for real).
+    mocker.patch.object(
+        invitation_routes,
+        "has_proven_email",
+        AsyncMock(return_value=True),
+    )
+    return client, client.orgmember.upsert
 
 
 def _stored_invitation(data: dict) -> MagicMock:

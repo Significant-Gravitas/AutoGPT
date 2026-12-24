@@ -262,7 +262,7 @@ When the Platform requires new accounts to verify their email address:
 | 1 verification email per 10 minutes, from signing up or signing in                                  | email address | No new email is sent; use the one you already have                |
 | 1 set-password email per 10 minutes, when you sign up again with an address that isn't verified yet | email address | No new email is sent; use the one you already have                |
 
-The 10-minute windows for the first row start on the clock: at :00, :10, :20 and so on. **Resend email** isn't held to the per-address limit; it waits 60 seconds between clicks instead. None of these are configurable. A self-hosted install requires verification only with `AUTH_REQUIRE_EMAIL_VERIFICATION=true` on the frontend.
+The 10-minute windows for the first row start on the clock: at :00, :10, :20 and so on. **Resend email**, and **Verify email address** on an invitation, aren't held to the per-address limit; they wait 60 seconds between clicks instead. None of these are configurable. A self-hosted install requires verification only with `AUTH_REQUIRE_EMAIL_VERIFICATION=true` on the frontend.
 
 ### Signing in and resetting a password
 

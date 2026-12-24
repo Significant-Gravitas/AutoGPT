@@ -638,15 +638,6 @@ PLAYWRIGHT_BASE_URL=https://autogpt-pr-<N>.vercel.app \
   listings, which stay on that stack. The role is taken back at teardown, but
   tokens already issued keep it until they expire, within an hour
   (`admin-role.ts`). Without the variable, that journey skips.
-- The organizations journey makes its team organizations in the stack's
-  database too, because creating one through the app is refused while
-  organizations are off for the account (`organizations.ts`). It turns them
-  on with an admin's grant, as for a customer, so it also makes a temporary
-  admin. `hosted-flags.json` must never set `SHOW_ORG_SETTINGS`: a forced
-  value, false included, decides for every account before any grant is read.
-  Without `PLAYWRIGHT_JOURNEY_DATABASE_URL` (or `DATABASE_URL`), its
-  switching, members, links and team-organization-while-off tests skip; the
-  test that checks creating one is refused still runs.
 
 ## In CI
 
@@ -719,6 +710,20 @@ allows. Flag values live in `hosted-flags.json`, read by both sides:
   (`services/feature-flags/pw-flag-overrides.ts`). That lets both legs share
   one cached frontend image; build-time `NEXT_PUBLIC_FORCE_FLAG_*` would mean
   a second, uncached Next.js build on every run.
+
+Organizations stay off for every journey user, as in production, and
+`hosted-flags.json` leaves `SHOW_ORG_SETTINGS` out on purpose: any
+`FORCE_FLAG_SHOW_ORG_SETTINGS`, `false` included, decides for every account
+and switches off the admin grants. The organizations journey turns them on
+for its own people with a grant through the admin API, as an admin does for a
+customer, plus a `SHOW_ORG_SETTINGS` flag override for their browsers
+(`organizations.ts`). The same admin then sets an active plan for each team
+organization the journey makes (`setTeamPlan`), as for a customer who bought
+one: without it, saving a workflow there is refused (402) and nobody can be
+invited. Without `PLAYWRIGHT_JOURNEY_DATABASE_URL` it can't make the admin,
+so those tests skip; the test that checks organizations stay off still runs,
+unless the backend already has them on for the account (an existing
+`PLAYWRIGHT_JOURNEY_EMAIL` account's grant), when it skips too.
 
 Differences from hosted that are still open:
 

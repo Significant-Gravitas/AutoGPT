@@ -24,6 +24,7 @@ import {
 } from "react";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { useChatUsageOrganization } from "../../ChatUsageOrganizationContext";
 import { toastSendFailure } from "../../helpers/sendFailureToast";
 import { useCopilotChatActions } from "../CopilotChatActionsProvider/useCopilotChatActions";
 import { AnsweredQuestions } from "../AnsweredQuestions/AnsweredQuestions";
@@ -137,6 +138,7 @@ export function ToolChain({
   const heldOutcomes = useContext(HeldOutcomesContext);
   const heldAnswers = useHeldAnswersStore((state) => state.answers);
   const { onSend } = useCopilotChatActions();
+  const organizationId = useChatUsageOrganization();
   // The ref latches against a double effect run; the state re-renders Proceed.
   const autoSentRef = useRef(false);
   const sendingRef = useRef(false);
@@ -238,6 +240,7 @@ export function ToolChain({
         recovery: "it is still in the thread, use Retry to send it again",
         paywallRecovery:
           "it is still in the thread, use Retry once you have a plan",
+        organizationId,
       }),
     );
   }
