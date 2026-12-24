@@ -517,16 +517,17 @@ class FileReadBlock(Block):
                     chunks.append(chunk)
             return chunks
 
-        if not items:
-            yield "content", ""
-            return
         if not input_data.delimiter:
+            if not items:
+                yield "content", ""
+                return
             for chunk in create_chunks(items[0], input_data.size_limit):
                 yield "content", chunk
             return
 
-        # An empty file has no rows, and as without a delimiter, no output.
-        if not content:
+        # No rows, no output: an empty file, or one with every row skipped, must
+        # not run the next step on nothing.
+        if not content or not items:
             return
 
         # One output per row, each cut to size_limit on its own. A blank row is
@@ -534,10 +535,13 @@ class FileReadBlock(Block):
         size = max(input_data.size_limit, 0)
         count = sum(-(-len(item) // size) or 1 if size else 1 for item in items)
         if count > MAX_ROW_OUTPUTS:
-            raise ValueError(
+            message = (
                 f"The file would give {count:,} outputs, over the limit of "
-                f"{MAX_ROW_OUTPUTS:,}. Set a row limit to read it in parts."
+                f"{MAX_ROW_OUTPUTS:,}. Set a row limit to read it in parts"
             )
+            if size:
+                message += ", or raise the size limit so each row is cut less"
+            raise ValueError(f"{message}.")
         for item in items:
             for chunk in create_chunks(item, input_data.size_limit) or [""]:
                 yield "content", chunk
