@@ -111,41 +111,32 @@ describe("reportCredentialPicks", () => {
     expect(savedAccounts()).toEqual(["a", "c", "b"]);
   });
 
-  it("sends a waiting pick to the organization it was made in", async () => {
+  it.each([
+    [
+      "the organization it was made in",
+      { activeOrgID: "org-1", activeTeamID: "team-1" },
+      { "X-Org-Id": "org-1", "X-Team-Id": "team-1" },
+    ],
+    [
+      "the person's own space when no organization was open",
+      { activeOrgID: null, activeTeamID: null },
+      { "X-Org-Id": "", "X-Team-Id": "" },
+    ],
+  ])("sends a waiting pick to %s", async (_place, open, headers) => {
     const firstSave = Promise.withResolvers<never>();
     record.mockReturnValueOnce(firstSave.promise);
-    useOrgTeamStore.setState({ activeOrgID: "org-1", activeTeamID: "team-1" });
+    useOrgTeamStore.setState(open);
 
-    const saves = [pick("chat-of-org-1", "a"), pick("chat-of-org-1", "b")];
+    const saves = [pick("chat-left-open", "a"), pick("chat-left-open", "b")];
     // The person opens another organization while the second pick waits.
-    useOrgTeamStore.setState({ activeOrgID: "org-2", activeTeamID: null });
+    useOrgTeamStore.setState({ activeOrgID: "org-2", activeTeamID: "team-2" });
     firstSave.reject(new Error("network"));
     await Promise.all(saves);
 
     expect(record.mock.calls.map(([, , options]) => options?.headers)).toEqual([
-      { "X-Org-Id": "org-1", "X-Team-Id": "team-1" },
-      { "X-Org-Id": "org-1", "X-Team-Id": "team-1" },
+      headers,
+      headers,
     ]);
-  });
-
-  it("gives up on a save that hangs, so later picks still go out", async () => {
-    const timeout = new AbortController();
-    vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(timeout.signal);
-    record.mockImplementationOnce(
-      (_session, _picks, options) =>
-        new Promise((_resolve, reject) => {
-          options?.signal?.addEventListener("abort", () =>
-            reject(options.signal?.reason),
-          );
-        }),
-    );
-
-    const saves = [pick("chat-that-hangs", "a"), pick("chat-that-hangs", "b")];
-    await vi.waitFor(() => expect(savedAccounts()).toEqual(["a"]));
-    timeout.abort();
-    await Promise.all(saves);
-
-    expect(savedAccounts()).toEqual(["a", "b"]);
   });
 });
 

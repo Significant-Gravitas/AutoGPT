@@ -385,9 +385,9 @@ export function buildCredentialSelections(
 
 // The last save queued for each chat. The backend keeps whichever pick it
 // writes last, so a chat's saves go out one at a time, whichever card made them.
+// None is given up on here: the backend could still write it after a later one.
+// The proxy answers for a stalled backend, so a save can't hold the queue long.
 const lastPickSaves = new Map<string, Promise<void>>();
-// A save that hangs must not hold back the chat's later picks, or its replies.
-const PICK_SAVE_TIMEOUT_MS = 15_000;
 
 /**
  * Tell the backend which accounts were chosen, before the reply that re-runs
@@ -423,7 +423,7 @@ export async function reportCredentialPicks(
         await putV2RecordCredentialPicksForThisChat(
           sessionID,
           { selections },
-          { headers, signal: AbortSignal.timeout(PICK_SAVE_TIMEOUT_MS) },
+          { headers },
         );
       } catch {
         // See above.
