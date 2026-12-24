@@ -181,9 +181,7 @@ async def _run_with(
                 ),
                 e2b_credentials=e2b,
                 anthropic_credentials=anthropic,
-                execution_context=ExecutionContext(
-                    user_id="user-a", organization_id="org-1"
-                ),
+                execution_context=ExecutionContext(user_id="user-a"),
             )
         ]
     return outputs, execute
@@ -541,7 +539,9 @@ async def _outputs_of_a_run(setup_commands: list[str] | None = None) -> list:
             ),
             e2b_credentials=TEST_E2B_CREDENTIALS,
             anthropic_credentials=TEST_ANTHROPIC_CREDENTIALS,
-            execution_context=ExecutionContext(user_id="user-a"),
+            execution_context=ExecutionContext(
+                user_id="user-a", organization_id="org-1"
+            ),
         )
     ]
 
