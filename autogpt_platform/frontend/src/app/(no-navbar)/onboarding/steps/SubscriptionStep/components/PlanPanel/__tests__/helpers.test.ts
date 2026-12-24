@@ -53,7 +53,7 @@ describe("roleHeard", () => {
     ["HR/People", "HR / People", "a people lead"],
   ])("names a skipped %s dump's role and noun", (role, label, noun) => {
     expect(roleHeard({ role, skippedDump: true })).toBe(
-      `${label}. You skipped the brain dump, so this is a first plan for ${noun}. ${SHARPEN_BUSINESS}`,
+      `${label}. You skipped telling us about your work, so this is a first plan for ${noun}. ${SHARPEN_BUSINESS}`,
     );
   });
 
@@ -61,7 +61,7 @@ describe("roleHeard", () => {
     "falls back to a role-free line for the %j role",
     (role) => {
       expect(roleHeard({ role, skippedDump: true })).toBe(
-        `You skipped the brain dump, so this is a first plan to get going. ${SHARPEN_WORK}`,
+        `You skipped telling us about your work, so this is a first plan to get going. ${SHARPEN_WORK}`,
       );
     },
   );

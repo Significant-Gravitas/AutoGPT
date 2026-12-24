@@ -34,6 +34,8 @@ interface Props {
   onBlur?: () => void;
   onInputReady?: (input: MentionInput) => void;
   onMultilineChange?: (multiline: boolean) => void;
+  /** Enter submits on a touch device too. */
+  submitOnTouchEnter?: boolean;
   disabled?: boolean;
   placeholder?: string;
   className?: string;
@@ -64,6 +66,7 @@ export function CredentialMentionEditor({
   onBlur,
   onInputReady,
   onMultilineChange,
+  submitOnTouchEnter = false,
   disabled,
   placeholder,
   className,
@@ -136,9 +139,9 @@ export function CredentialMentionEditor({
     if (event.defaultPrevented || !isKey(event, "Enter")) return;
     event.preventDefault();
     // Like the plain textarea: on a phone Enter adds a line and the send
-    // button sends.
-    if (event.shiftKey || isTouchDevice())
-      document.execCommand("insertText", false, "\n");
+    // button sends, unless the host asked for Enter to send.
+    const addsLine = isTouchDevice() ? !submitOnTouchEnter : event.shiftKey;
+    if (addsLine) document.execCommand("insertText", false, "\n");
     else event.currentTarget.closest("form")?.requestSubmit();
   }
 
@@ -166,6 +169,7 @@ export function CredentialMentionEditor({
         onFocus={handleFocus}
         onBlur={handleBlur}
         onMultilineChange={onMultilineChange}
+        submitOnTouchEnter={submitOnTouchEnter}
         disabled={disabled}
         placeholder={placeholder}
         className={cn("text-left", className)}
@@ -191,6 +195,7 @@ export function CredentialMentionEditor({
         aria-disabled={disabled}
         data-slot="input-group-control"
         data-placeholder={placeholder}
+        enterKeyHint={submitOnTouchEnter ? "send" : undefined}
         contentEditable={!disabled}
         suppressContentEditableWarning
         onInput={handleInput}

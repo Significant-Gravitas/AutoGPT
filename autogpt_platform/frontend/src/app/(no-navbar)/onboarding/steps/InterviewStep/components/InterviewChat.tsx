@@ -31,6 +31,9 @@ interface Props {
   canFinishEarly: boolean;
   isLeaving: boolean;
   finishFailure: StartFailure | null;
+  // A phone or small tablet, where an on-screen keyboard takes half the
+  // height: what Otto asked sits right above the text box.
+  isNarrow: boolean;
   // Above the text box on a narrow screen while the interview runs: the
   // topics covered.
   meter: string[] | null;
@@ -63,6 +66,7 @@ export function InterviewChat({
   canFinishEarly,
   isLeaving,
   finishFailure,
+  isNarrow,
   meter,
   isDetailsPending,
   startOver,
@@ -96,7 +100,9 @@ export function InterviewChat({
         role="region"
         aria-label="Interview with Otto"
         className={cn(
-          "flex h-[calc(100dvh-12rem)] max-h-[40rem] min-h-[20rem] w-full flex-col overflow-hidden rounded-xl border border-border-base bg-surface lg:h-[60vh]",
+          // The least height gives way too once a keyboard has shrunk the
+          // page, so the text box and its Send stay above the keyboard.
+          "flex h-[calc(100dvh-12rem)] max-h-[40rem] min-h-[min(20rem,calc(100dvh-5rem))] w-full flex-col overflow-hidden rounded-xl border border-border-base bg-surface lg:h-[60vh]",
           HIDDEN_FROM_REPLAY,
         )}
       >
@@ -120,6 +126,7 @@ export function InterviewChat({
                 // The step's heading names Otto; a chip floating over the top
                 // of a card this small would cover the transcript's first line.
                 showThreadHeader={false}
+                alignBottom={isNarrow}
               />
             </MessageFootersContext>
           </InterviewSurfaceContext>
@@ -166,6 +173,7 @@ export function InterviewChat({
                   hasSession={true}
                   variant="compact"
                   textOnly
+                  submitOnTouchEnter
                 />
               </div>
               {!meter && finishButton}

@@ -11,6 +11,13 @@ export function isEditableElement(el: Element | null): boolean {
   );
 }
 
+/** True on an Android phone. Android tablets leave "Mobile" out of their user
+ *  agent. */
+export function isAndroidPhone(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /Android.*Mobile/.test(navigator.userAgent);
+}
+
 export const COARSE_POINTER_QUERY = "(pointer: coarse)";
 
 /** True when the primary input is a finger (phones, tablets). */

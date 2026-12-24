@@ -45,7 +45,15 @@ import {
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse, type JsonBodyType, ws } from "msw";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import OnboardingPage from "../page";
 import { reportCallStart } from "../steps/InterviewStep/components/VoiceCall/callTimings";
 import { FINISH_WAIT_MS } from "../steps/InterviewStep/helpers";
@@ -70,6 +78,8 @@ const TICKET = "resume-ticket";
 const INTRO_PATH_KEY = "autogpt:onboarding-intro-path";
 const TICKET_KEY = `autogpt:onboarding-voice-call:${USER_ID}`;
 const GREETING = "Hi, I'm Otto, an AI. What do you do?";
+const ANDROID_PHONE =
+  "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36";
 // Any stage of the wait after a call.
 const FINISHING_LINE =
   /^(Saving what you said|Reading it back|Building your plan)$/;
@@ -851,6 +861,29 @@ describe("onboarding interview by voice: opening", () => {
     await userEvent
       .setup()
       .click(await screen.findByRole("button", { name: "Type instead" }));
+
+    expect(await screen.findByText(GREETING)).toBeDefined();
+    expect(mints).toBe(0);
+  });
+
+  it("leads with typing on an Android phone, with the call second", async () => {
+    const userAgent = vi
+      .spyOn(navigator, "userAgent", "get")
+      .mockReturnValue(ANDROID_PHONE);
+    onTestFinished(() => userAgent.mockRestore());
+    render(<OnboardingPage />);
+
+    const type = await screen.findByRole("button", { name: "Type my answers" });
+    const talk = screen.getByRole("button", { name: "Talk to Otto" });
+    expect(type.className).toContain("bg-action");
+    expect(talk.className).not.toContain("bg-action");
+    expect(
+      type.compareDocumentPosition(talk) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Type instead" })).toBeNull();
+    expect(screen.getByText(/^Type your answers, or talk it/)).toBeDefined();
+
+    await userEvent.setup().click(type);
 
     expect(await screen.findByText(GREETING)).toBeDefined();
     expect(mints).toBe(0);

@@ -869,6 +869,7 @@ export function useInterviewStep() {
       sessionTenantScope?.teamId ?? null,
     ]),
     mode,
+    isNarrow,
     voice,
     callProgress: {
       panel: isCallPanel ? callProgress : null,

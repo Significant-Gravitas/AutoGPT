@@ -537,6 +537,16 @@ textarea,
   vertical-align: baseline;
 }
 
+/* Safari on iPhone zooms the page in when a field with text under 16px takes
+   focus, and leaves it zoomed in on every page the app moves to after that.
+   Only iOS supports -webkit-touch-callout. */
+@supports (-webkit-touch-callout: none) {
+  [data-slot="input-control"],
+  [data-slot="input-group-control"] {
+    font-size: 1rem;
+  }
+}
+
 input[type="number"]::-webkit-outer-spin-button,
 input[type="number"]::-webkit-inner-spin-button {
   -webkit-appearance: none;
