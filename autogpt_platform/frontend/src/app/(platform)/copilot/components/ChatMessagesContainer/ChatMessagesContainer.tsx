@@ -143,6 +143,10 @@ interface Props {
   /** Hosts that already name the thread (e.g. the expert chat drawer)
    *  turn the floating identity chip off. */
   showThreadHeader?: boolean;
+  /** A thread shorter than its box sits at the bottom, against the composer,
+   *  with no room kept below the newest turn: on a phone, what is asked stays
+   *  in view beside the keyboard. */
+  alignBottom?: boolean;
   /** Who wrote what, in a multiplayer chat: names other people's messages. */
   authors?: ChatAuthors | null;
 }
@@ -315,6 +319,7 @@ export function ChatMessagesContainer({
   floatingControls,
   variant = "default",
   showThreadHeader = true,
+  alignBottom = false,
   authors = null,
 }: Props) {
   const surroundingScope = useCopilotTenantScope();
@@ -603,6 +608,7 @@ export function ChatMessagesContainer({
             isCompact && "gap-4 px-4 pt-4",
             showThreadHeader && floatingControls && "max-lg:pt-20",
             !showThreadHeader && "pt-4",
+            alignBottom && "justify-end",
           )}
           style={
             bottomContentPadding
@@ -724,7 +730,7 @@ export function ChatMessagesContainer({
             />
           )}
           <TailSpacer
-            messageID={lastUserMessageID}
+            messageID={alignBottom ? null : lastUserMessageID}
             bottomInset={bottomContentPadding ?? 0}
           />
         </ConversationContent>
