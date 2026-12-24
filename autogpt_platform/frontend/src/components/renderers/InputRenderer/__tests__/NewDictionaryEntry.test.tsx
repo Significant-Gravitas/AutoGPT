@@ -207,6 +207,21 @@ describe("A new entry in a dictionary of mixed values", () => {
       -1,
     ],
     [
+      "at a whole number above an integer's fractional minimum",
+      { anyOf: [{ type: "integer", minimum: 0.5 }, { type: "boolean" }] },
+      1,
+    ],
+    [
+      "at a whole number below an integer's fractional maximum",
+      { anyOf: [{ type: "integer", maximum: -1.5 }, { type: "boolean" }] },
+      -2,
+    ],
+    [
+      "at a number's own fractional minimum",
+      { anyOf: [{ type: "number", minimum: 0.5 }, { type: "boolean" }] },
+      0.5,
+    ],
+    [
       "empty, as before, for object values",
       {
         anyOf: [

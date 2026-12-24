@@ -56,8 +56,9 @@ function newEntryValue(option: StrictRJSFSchema): RJSFSchema["default"] {
     case "string":
       return englishStringTranslator(TranslatableString.NewStringDefault);
     case "number":
+      return numberWithinBounds(option, false);
     case "integer":
-      return numberWithinBounds(option);
+      return numberWithinBounds(option, true);
     case "boolean":
       return false;
     case "array":
@@ -68,14 +69,22 @@ function newEntryValue(option: StrictRJSFSchema): RJSFSchema["default"] {
   }
 }
 
-/** 0, or the nearest whole number the option's bounds allow. */
-function numberWithinBounds(option: StrictRJSFSchema): number {
+/**
+ * 0, or, when the option's bounds leave 0 out, the bound itself (rounded
+ * inward when the option takes only whole numbers) or the next whole number
+ * past an exclusive bound.
+ */
+function numberWithinBounds(option: StrictRJSFSchema, whole: boolean): number {
   const { minimum, maximum, exclusiveMinimum, exclusiveMaximum } = option;
-  if (typeof minimum === "number" && minimum > 0) return minimum;
+  if (typeof minimum === "number" && minimum > 0) {
+    return whole ? Math.ceil(minimum) : minimum;
+  }
   if (typeof exclusiveMinimum === "number" && exclusiveMinimum >= 0) {
     return Math.floor(exclusiveMinimum) + 1;
   }
-  if (typeof maximum === "number" && maximum < 0) return maximum;
+  if (typeof maximum === "number" && maximum < 0) {
+    return whole ? Math.floor(maximum) : maximum;
+  }
   if (typeof exclusiveMaximum === "number" && exclusiveMaximum <= 0) {
     return Math.ceil(exclusiveMaximum) - 1;
   }
