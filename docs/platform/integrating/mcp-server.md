@@ -203,7 +203,7 @@ A client that does neither needs the client ID and secret of a [registered OAuth
 * the redirect URI the client listens on. Claude Code uses `http://localhost:<port>/callback`, with the port you give it as `--callback-port`.
 * every permission the server's tools need: Read Credits, Read Files, Read Library, Read Run, Read Schedule, Run Agent, Share Run, Write Files, Write Graph, Write Library and Write Schedule. A client asks for all of them, and the consent page refuses an application that isn't allowed one.
 
-When an update gives the tools a new permission, as Share Run came with `share_run` and `unshare_run`, an application registered before it can't sign in until an admin allows it that permission under Admin › OAuth Apps. Clients that registered themselves, or that use a metadata document, are updated with the release.
+When an update gives the tools a new permission, as Share Run came with `share_run` and `unshare_run`, an application registered before it can't sign in until an admin allows it that permission under Admin › OAuth Apps. A client that registered itself with every permission the tools needed until then is updated with the release; one that registered with fewer keeps them, and registers again to get the new permission. A client that uses a metadata document is updated with the release too, or at the latest when its document is next fetched, within a day.
 
 To use one with Claude Code:
 

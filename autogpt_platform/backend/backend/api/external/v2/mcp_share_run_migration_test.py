@@ -52,6 +52,10 @@ BEFORE = [
     APIKeyPermission.WRITE_LIBRARY,
     APIKeyPermission.WRITE_SCHEDULE,
 ]
+# What such a client asks for once the server lists Share Run. Named here, not
+# read from mcp_scopes(): a permission a later release adds comes with its own
+# migration, and must not fail these sign-ins.
+AFTER = [*BEFORE, APIKeyPermission.SHARE_RUN]
 CLIENT_NAME = "MCP client from before Share Run"
 
 
@@ -203,6 +207,7 @@ def _client_metadata() -> OAuthClientMetadata:
         redirect_uris=[REDIRECT_URI],
         token_endpoint_auth_method="none",
         client_name=CLIENT_NAME,
+        scope=" ".join(p.value for p in AFTER),
     )
 
 
@@ -211,5 +216,6 @@ def _assert_signed_in_with_share_run(storage: Storage, client_id: str) -> None:
     assert storage.client_info.client_id == client_id
     assert storage.tokens is not None
     granted = set((storage.tokens.scope or "").split())
-    assert APIKeyPermission.SHARE_RUN.value in granted
-    assert granted == set(mcp_scopes())
+    assert granted == {p.value for p in AFTER}
+    # Every one of them is still a permission the server's tools ask for.
+    assert granted <= set(mcp_scopes())
