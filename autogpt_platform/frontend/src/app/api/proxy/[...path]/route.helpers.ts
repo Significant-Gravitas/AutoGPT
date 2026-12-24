@@ -10,6 +10,21 @@ const SINGLE_BYTE_RANGE_RE =
 // it so every video response stays buffered.
 export const PRIVATE_MEDIA_RANGE_CHUNK_BYTES = 4 * 1024 * 1024;
 
+// NextRequest.url is Next's normalized copy, which turns the first 127.x.x.x,
+// [::1] or localhost anywhere in the URL, query included, into "localhost": a
+// sign-in's redirect_uri on 127.0.0.1 reached the backend as localhost and no
+// longer matched the one the app registered. The Request underneath keeps
+// the URL as it was received.
+const receivedURLOf = Object.getOwnPropertyDescriptor(
+  Request.prototype,
+  "url",
+)?.get;
+
+export function getReceivedQueryString(req: Request): string {
+  const received: unknown = receivedURLOf?.call(req);
+  return new URL(typeof received === "string" ? received : req.url).search;
+}
+
 export function isPrivateStoreMediaRequest(path: string[]): boolean {
   return (
     path.length === 7 &&
