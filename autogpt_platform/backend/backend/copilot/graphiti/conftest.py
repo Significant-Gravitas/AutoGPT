@@ -228,6 +228,16 @@ def falkordb_available() -> bool:
     return True
 
 
+@pytest.fixture
+def patient_connects(falkordb_available: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Gives a live test longer to open a connection than production allows.
+
+    Ingestion opens several at once, and on a busy CI runner one can take
+    longer than the 1-second default. A test about that deadline sets its own.
+    """
+    monkeypatch.setattr(graphiti_config, "falkordb_socket_connect_timeout", 10.0)
+
+
 def _new_test_group_id() -> str:
     """Mint a unique group_id for the current test.
 
@@ -254,7 +264,7 @@ async def _drop_database(driver: AutoGPTFalkorDriver) -> None:
 
 @pytest_asyncio.fixture(loop_scope="function")
 async def clean_graph(
-    falkordb_available: bool,
+    patient_connects: None,
 ) -> AsyncIterator[tuple[AutoGPTFalkorDriver, str]]:
     """A per-test FalkorDB driver scoped to a fresh group_id.
 
@@ -290,7 +300,7 @@ async def clean_graph(
 
 @pytest_asyncio.fixture(loop_scope="function")
 async def scope_graph(
-    falkordb_available: bool,
+    patient_connects: None,
     live_lock: Redis,
 ) -> AsyncIterator[tuple[AutoGPTFalkorDriver, MemoryScope]]:
     """A fresh account scope and a driver on that scope's own database.
