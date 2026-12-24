@@ -363,9 +363,10 @@ class GetSubSessionResultTool(BaseTool):
             return apply_delegated_expert(
                 SubSessionStatusResponse(
                     message=(
-                        f"{actor} still running after {elapsed:.0f}s."
-                        f"{f' Watch live at {link}.' if link else ''} "
-                        "Call again to keep waiting, or cancel=true to abort."
+                        f"{actor} still running after {elapsed:.0f}s. "
+                        "Call again to keep waiting, or cancel=true to abort, "
+                        "and report the result in this chat yourself."
+                        f"{f' If the user wants to watch, it is at {link}.' if link else ''}"
                     ),
                     session_id=session.session_id,
                     status="running",

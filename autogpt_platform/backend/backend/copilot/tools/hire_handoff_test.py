@@ -294,10 +294,16 @@ class TestHireAndHandOffInOneApproval:
         # Nothing pushes a delegated result back to this chat: Otto reads it
         # with get_sub_session_result, and must not wait for it (Pwuts).
         assert "comes back here" not in resp.message
-        assert "Nothing sends their result back to this chat" in resp.message
+        assert "Nothing sends the result to you on its own" in resp.message
         assert "tool:get_sub_session_result (sub_session_id: thread-1)" in (
             resp.message
         )
+        # Otto reports the result here itself; the user is never sent to the
+        # expert's chat to fetch it (SECRT-3419).
+        assert "follow along" not in resp.message
+        assert "you'll report the result here when they next write" in resp.message
+        assert "report it here in your own words" in resp.message
+        assert "Never send them to James's chat to get it" in resp.message
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_a_hire_with_no_task_points_at_the_chat_button(self):

@@ -1085,6 +1085,8 @@ class TestGetSubSessionResult:
 
         assert isinstance(r, SubSessionStatusResponse)
         assert r.status == "running" and r.progress is not None
+        assert "report the result in this chat yourself" in (r.message or "")
+        assert "Watch live at" not in (r.message or "")
         assert r.progress.last_messages == [
             {"role": "user", "content": "look into Nova"}
         ]
@@ -1867,6 +1869,27 @@ def test_a_sub_waiting_for_a_slot_is_reported_queued_with_its_handle():
     )
     assert (r.status, r.sub_session_id) == ("queued", "inner-1")
     assert "starts on its own when one frees" in (r.message or "")
+
+
+@pytest.mark.parametrize("outcome", ["running", "queued_for_slot"])
+def test_unfinished_work_is_reported_here_not_handed_over_as_a_link(outcome):
+    """SECRT-3419: the subtask's link is for a user who wants to watch, never
+    where Otto sends them for the result."""
+    r = response_from_outcome(
+        outcome=outcome,
+        result=SessionResult(queued=outcome == "queued_for_slot"),
+        inner_session_id="inner-1",
+        parent_session_id="parent-1",
+        elapsed=1.0,
+        actor="Bea",
+    )
+    message = r.message or ""
+    assert "report the result in this chat yourself" in message
+    assert "If the user wants to watch, it is at /copilot?sessionId=inner-1" in (
+        message
+    )
+    assert "Watch live at" not in message
+    assert "or watch at" not in message
 
 
 class TestActorParameter:

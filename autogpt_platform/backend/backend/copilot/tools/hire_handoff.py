@@ -228,10 +228,12 @@ def _sent_message(
     )
     return (
         f"{name} is {joined} and {state}. Tell the user in one short line that "
-        f"it is with {name} and where to follow along. Don't ask whether to hand "
-        "it over: they chose that on the card. Nothing sends their result back "
-        "to this chat: read it with tool:get_sub_session_result "
-        f"(sub_session_id: {thread}) when you need it.{installing}"
+        f"it is with {name} and that you'll report the result here when they "
+        "next write or ask. Don't ask whether to hand it over: they chose that "
+        "on the card. Nothing sends the result to you on its own: when the user "
+        "next writes, read it with tool:get_sub_session_result "
+        f"(sub_session_id: {thread}) and report it here in your own words. "
+        f"Never send them to {name}'s chat to get it.{installing}"
     )
 
 

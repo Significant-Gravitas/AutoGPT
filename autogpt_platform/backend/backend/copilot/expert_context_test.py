@@ -763,6 +763,10 @@ class TestBuildExpertContextPlainSession:
         # A new expert has no thread yet; Otto must not send the user to
         # one (SECRT-3401).
         assert "suggest their thread" not in result
+        # A delegated result comes back through Otto; a direct chat is only
+        # for ongoing work, never instead of the report (SECRT-3419).
+        assert "report what they find in this chat yourself" in result
+        assert "only for long-running, ongoing work" in result
 
     @pytest.mark.asyncio
     async def test_team_context_is_byte_identical_regardless_of_metrics(self):

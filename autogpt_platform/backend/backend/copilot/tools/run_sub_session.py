@@ -638,8 +638,9 @@ def response_from_outcome(
             message=(
                 f"{actor} is queued: the user's task slots for sub-work are all "
                 "taken, and it starts on its own when one frees. Call "
-                "tool:get_sub_session_result to wait for it or check on it"
-                f"{f', or watch at {link}' if link else ''}."
+                "tool:get_sub_session_result to wait for it or check on it, "
+                "and report the result in this chat yourself."
+                f"{f' If the user wants to watch, it is at {link}.' if link else ''}"
             ),
             session_id=parent_session_id,
             status="queued",
@@ -652,10 +653,11 @@ def response_from_outcome(
     if outcome == "running":
         return SubSessionStatusResponse(
             message=(
-                f"{actor} is still running after {elapsed:.0f}s."
-                f"{f' Watch live at {link}.' if link else ''} "
+                f"{actor} is still running after {elapsed:.0f}s. "
                 "Call tool:get_sub_session_result (optionally with "
-                "include_progress=true) to wait, poll, or inspect progress."
+                "include_progress=true) to wait, poll, or inspect progress, "
+                "and report the result in this chat yourself."
+                f"{f' If the user wants to watch, it is at {link}.' if link else ''}"
             ),
             session_id=parent_session_id,
             status="running",

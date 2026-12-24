@@ -306,6 +306,17 @@ class TestTeamBuildingSupplement:
         assert "Building the team" not in result
         assert "hire_expert" not in result
 
+    def test_a_teammates_result_is_reported_here_not_fetched_by_the_user(self):
+        """SECRT-3419: Otto relays the expert's result itself instead of
+        sending the user to the expert's chat to find it."""
+        result = prompting.get_delegation_supplement()
+
+        assert (
+            "When you have the expert's result, report it in this chat in your "
+            "own words" in result
+        )
+        assert "never tell the user to check the expert's chat to get it" in result
+
 
 class TestChatPlatformSupplement:
     """The silence rule belongs to sessions a chat bot opened, and to no
