@@ -145,7 +145,7 @@ class GustoListPayrollsBlock(Block):
         )
         page: int = SchemaField(default=1, ge=1, description="Page number to retrieve.")
         per_page: int = SchemaField(
-            default=25, ge=1, le=100, description="Number of payrolls per page."
+            default=100, ge=1, le=100, description="Number of payrolls per page."
         )
 
     class Output(BlockSchemaOutput):

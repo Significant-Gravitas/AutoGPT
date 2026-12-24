@@ -46,7 +46,7 @@ List upcoming and past payrolls at the connected Gusto company: pay periods, che
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Reads one page of regular and off-cycle payrolls (25 by default, up to 100) with their pay period, check date, submission deadline and whether they were processed; it returns no pay amounts or employee details. With no dates set it covers from 183 days before the end date to 60 days from today. An end date more than 89 days ahead, or a range over 365 days, is refused before Gusto is called, so set `end_date` too when `start_date` is more than about ten months ago. A `company_id` other than the connected company's is also refused.
+Reads one page of regular and off-cycle payrolls (100 by default, which is also the most) with their pay period, check date, submission deadline and whether they were processed; it returns no pay amounts or employee details. With no dates set it covers from 183 days before the end date to 60 days from today. An end date more than 89 days ahead, or a range over 365 days, is refused before Gusto is called, so set `end_date` too when `start_date` is more than about ten months ago. A `company_id` other than the connected company's is also refused.
 <!-- END MANUAL -->
 
 ### Inputs

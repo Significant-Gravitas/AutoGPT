@@ -1,5 +1,5 @@
 import json
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 from urllib.parse import parse_qs, urlsplit
 
@@ -185,6 +185,8 @@ async def test_upcoming_payrolls_by_default_and_empty_final_page(http: AsyncMock
     # Ahead of today, so upcoming payrolls show, but inside Gusto's 3-month cap.
     assert timedelta(days=30) < end - date.today() < timedelta(days=90)
     assert timedelta(days=150) < end - start <= timedelta(days=365)
+    # A company that pays weekly fits on the first page, upcoming payrolls too.
+    assert params["per"] > (end - start).days / 7
 
 
 @pytest.mark.parametrize(
@@ -276,6 +278,26 @@ async def test_reject_bad_input_before_request(http, inputs):
     with pytest.raises(BlockInputError):
         await execute(payrolls.GustoListPayrollsBlock(), connected(), **inputs)
     http.assert_not_awaited()
+
+
+async def test_the_latest_end_date_is_accepted_and_the_day_after_is_not(http):
+    http.return_value = response([], pages=1)
+    latest = datetime.now(timezone.utc).date() + timedelta(days=payrolls.MAX_AHEAD_DAYS)
+    block = payrolls.GustoListPayrollsBlock()
+
+    await execute(block, connected(), end_date=latest.isoformat())
+    http.assert_awaited_once()
+
+    after = (latest + timedelta(days=1)).isoformat()
+    with pytest.raises(BlockInputError, match="three months"):
+        await execute(block, connected(), end_date=after)
+    http.assert_awaited_once()
+
+
+async def test_a_refresh_never_takes_another_companys_token(http):
+    http.return_value = response({**TOKEN, "resource_uuid": OTHER})
+    with pytest.raises(ValueError, match="different company"):
+        await handler().refresh_tokens(connected())
 
 
 @pytest.mark.parametrize("use_demo", ["false", "", "no"])
