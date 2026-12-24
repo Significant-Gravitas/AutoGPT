@@ -36,7 +36,7 @@ from backend.api.features.chat.removed_chat import (
     CHAT_REMOVED_RESPONSE,
     chat_removed_error,
 )
-from backend.api.features.experts import experts_db
+from backend.api.features.experts import experts_db, team_experts
 from backend.api.features.experts.models import Expert
 from backend.api.features.local_executor.gating import is_local_executor_enabled
 from backend.api.features.onboarding_dump.interview import (
@@ -254,6 +254,7 @@ from backend.copilot.transports import (
     is_deployment_chat_available,
     save_default_chat_route,
 )
+from backend.copilot.tree import without_trees
 from backend.copilot.trial_reads import sharing_trial_reads
 from backend.data.credit import UsageTransactionMetadata, get_user_credit_model
 from backend.data.db_accessors import (
@@ -642,19 +643,22 @@ router = APIRouter(
 
 
 def _strip_injected_context(message: dict) -> dict:
-    """Hide server-injected context blocks from the API response.
+    """Hide what only the server reads from the API response.
 
-    Returns a **shallow copy** of *message* with all server-injected XML
-    blocks removed from ``content`` (if applicable).  The original dict is
+    Returns a **shallow copy** of *message* without the trees in its
+    ``metadata``, and with all server-injected XML blocks removed from
+    ``content`` (if applicable).  The original dict is
     never mutated, so callers can safely pass live session dicts without
     risking side-effects.
 
     Handles all three injected block types — ``<memory_context>``,
     ``<env_context>``, and ``<user_context>`` — regardless of the order they
     appear at the start of the message.  Only ``user``-role messages with
-    string content are touched; assistant / multimodal blocks pass through
-    unchanged.
+    string content have them removed; assistant / multimodal content passes
+    through unchanged.
     """
+    if message.get("metadata"):
+        message = {**message, "metadata": without_trees(message["metadata"])}
     if message.get("role") == "user" and isinstance(message.get("content"), str):
         result = message.copy()
         result["content"] = strip_injected_context_for_display(message["content"])
@@ -1670,6 +1674,15 @@ async def create_session(
     if isinstance(expert, BaseException):
         raise expert
     if expert_id is not None and (expert is None or expert.is_archived):
+        # Asked only for an id that isn't one of their own experts: it may be
+        # a team's, which has no chats yet, and the refusal says so.
+        refusal = (
+            await team_experts.chat_refusal(user_id, expert_id)
+            if expert is None
+            else None
+        )
+        if refusal is not None:
+            raise HTTPException(status_code=409, detail=refusal)
         raise HTTPException(status_code=404, detail="Expert not found")
     if isinstance(route, BaseException):
         raise route
