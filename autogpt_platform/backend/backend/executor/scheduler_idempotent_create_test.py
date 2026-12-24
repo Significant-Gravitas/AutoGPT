@@ -28,7 +28,7 @@ from backend.api.features.schedules.routes import create_graph_execution_schedul
 from backend.api.model import CreateGraph
 from backend.blocks.allquiet.incidents import AllQuietCreateIncidentBlock
 from backend.blocks.io import AgentInputBlock
-from backend.data.graph import Graph, GraphModel, Link, Node
+from backend.data.graph import Graph, GraphModel, Link, Node, get_graph
 from backend.data.model import APIKeyCredentials, CredentialsMetaInput, User
 from backend.executor import schedule_events
 from backend.executor import scheduler as scheduler_module
@@ -578,6 +578,8 @@ def scheduler(
 
 
 def _add(scheduler: Scheduler, key: str, **change: Any) -> GraphExecutionJobInfo:
+    """A create as the schedules route sends it: in the organization and team
+    it was made from."""
     create: dict[str, Any] = {
         "user_id": "user-1",
         "graph_id": "graph-1",
@@ -587,6 +589,8 @@ def _add(scheduler: Scheduler, key: str, **change: Any) -> GraphExecutionJobInfo
         "input_credentials": {},
         "name": "Morning run",
         "user_timezone": "UTC",
+        "organization_id": "org-1",
+        "team_id": "team-1",
     }
     return scheduler.add_graph_execution_schedule(**(create | change), schedule_id=key)
 
@@ -600,9 +604,14 @@ def _job_ids(scheduler: Scheduler) -> list[str]:
 async def _new_graph(
     server: SpinTestServer, user: User, graph: Graph | None = None
 ) -> GraphModel:
-    return await server.agent_server.test_create_graph(
+    """A workflow the user saved, read back with the organization and team it
+    was saved in."""
+    created = await server.agent_server.test_create_graph(
         create_graph=CreateGraph(graph=graph or create_test_graph()), user_id=user.id
     )
+    saved = await get_graph(created.id, created.version, user_id=user.id)
+    assert saved is not None
+    return saved
 
 
 def _graph_needing_a_key() -> Graph:
@@ -643,7 +652,8 @@ async def _an_api_key(user: User) -> AsyncIterator[APIKeyCredentials]:
 async def _create(
     user: User, graph: GraphModel, key: uuid.UUID, **change: Any
 ) -> GraphExecutionJobInfo:
-    """POST /graphs/{graph_id}/schedules, as the schedule dialogs send it."""
+    """POST /graphs/{graph_id}/schedules, as the schedule dialogs send it from
+    the workspace the workflow is saved in."""
     body: dict[str, Any] = {
         "name": "Morning run",
         "cron": "0 9 * * *",
@@ -652,13 +662,13 @@ async def _create(
         "timezone": "UTC",
         "schedule_id": key,
     }
+    assert graph.organization_id is not None
     return await create_graph_execution_schedule(
         user_id=user.id,
         ctx=RequestContext(
             user_id=user.id,
-            # The org `test_create_graph` puts the workflow in.
-            org_id=f"test-org-{user.id}",
-            team_id=None,
+            org_id=graph.organization_id,
+            team_id=graph.team_id,
             is_org_owner=True,
             is_org_admin=True,
             is_org_billing_manager=True,

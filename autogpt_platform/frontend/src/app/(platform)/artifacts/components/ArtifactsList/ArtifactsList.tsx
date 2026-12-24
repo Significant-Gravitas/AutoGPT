@@ -74,6 +74,7 @@ export function ArtifactsList({
             emptyState={emptyState}
             compactEmpty={compactEmpty}
             listKey={listKey}
+            currentFolderId={folderParentId}
             onOpen={setOpenFile}
           />
         </div>

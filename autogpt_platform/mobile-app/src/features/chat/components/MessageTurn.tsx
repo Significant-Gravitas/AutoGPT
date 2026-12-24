@@ -21,6 +21,8 @@ interface Props {
   status: ChatStatus;
   onSend: (text: string) => boolean;
   onToast: (toast: ToastState) => void;
+  /** Opens a message's words to select a part to quote. */
+  onSelectText?: (text: string) => void;
   onLayout?: (event: LayoutChangeEvent) => void;
 }
 
@@ -32,6 +34,7 @@ export function MessageTurn({
   status,
   onSend,
   onToast,
+  onSelectText,
   onLayout,
 }: Props) {
   const styles = useStyles();
@@ -64,7 +67,7 @@ export function MessageTurn({
             : FadeIn.duration(220);
 
         function handleLongPress() {
-          void openMessageActions(messageText(message));
+          void openMessageActions(messageText(message), onSelectText);
         }
 
         return (
