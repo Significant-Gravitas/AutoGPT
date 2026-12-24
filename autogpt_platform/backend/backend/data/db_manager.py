@@ -1095,6 +1095,7 @@ class DatabaseManager(AppService):
     # tool-pair boundary expansion + visibility guarantees apply uniformly
     # across the LLM-context and UI scroll paths.
     get_chat_session_metadata = _(chat_db.get_chat_session_metadata)
+    existing_chat_ids = _(chat_db.existing_chat_ids)
     is_chat_participant = _(chat_participants_db.is_chat_participant)
     list_chat_participants = _(chat_participants_db.list_chat_participants)
     get_chat_messages_paginated = _(chat_db.get_chat_messages_paginated)
@@ -1221,6 +1222,9 @@ class DatabaseManagerClient(AppServiceClient):
     update_graph_execution_start_time = _(d.update_graph_execution_start_time)
     update_graph_execution_stats = _(d.update_graph_execution_stats)
     upsert_execution_output = _(d.upsert_execution_output)
+
+    # Chats
+    existing_chat_ids = _(d.existing_chat_ids)
 
     # Graphs
     get_graph_metadata = _(d.get_graph_metadata)

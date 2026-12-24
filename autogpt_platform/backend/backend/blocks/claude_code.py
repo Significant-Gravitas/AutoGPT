@@ -376,7 +376,7 @@ class ClaudeCodeBlock(Block):
 
         try:
             anthropic_env, token = await _anthropic_access(
-                anthropic_credentials, execution_context.user_id, timeout
+                anthropic_credentials, execution_context, timeout
             )
             # Either reconnect to existing sandbox or create a new one
             if existing_sandbox_id:
@@ -660,18 +660,21 @@ class ClaudeCodeBlock(Block):
 
 
 async def _anthropic_access(
-    credentials: APIKeyCredentials, user_id: str | None, timeout: int
+    credentials: APIKeyCredentials,
+    execution_context: "ExecutionContext",
+    timeout: int,
 ) -> tuple[dict[str, str], str]:
     """The sandbox's Anthropic settings, and the relay token to revoke when the
     run ends ("" when there is none)."""
     if Settings().config.claude_code_key_in_sandbox:
         return {"ANTHROPIC_API_KEY": credentials.api_key.get_secret_value()}, ""
     base_url = relay_base_url()
-    if not user_id:
+    if not execution_context.user_id:
         raise ValueError("Claude Code runs only for a signed-in user")
     token = await mint_relay_token(
-        user_id,
+        execution_context.user_id,
         credentials.id,
         ttl_seconds=max(timeout, 0) + _RELAY_TOKEN_GRACE_SECONDS,
+        organization_id=execution_context.organization_id,
     )
     return {"ANTHROPIC_BASE_URL": base_url, "ANTHROPIC_API_KEY": token}, token

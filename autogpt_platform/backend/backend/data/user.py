@@ -1117,6 +1117,26 @@ async def cleanup_user_managed_credentials(
 
     if store is None:
         store = IntegrationCredentialsStore()
+    for organization_id in await organizations_with_credentials(user_id):
+        await cleanup_managed_credentials(user_id, store.scoped(organization_id))
+
+
+async def connected_credential_ids(user_id: str, ids: list[str]) -> set[str]:
+    """Those of *ids* that are *user_id*'s own credentials, in any organization."""
+    rows = await prisma.integrationcredential.find_many(
+        where={
+            "id": {"in": ids},
+            "ownerType": CredentialOwnerType.USER,
+            "ownerId": user_id,
+            "status": "active",
+        }
+    )
+    return {row.id for row in rows}
+
+
+async def organizations_with_credentials(user_id: str) -> list[str]:
+    """The organizations *user_id* has credentials of their own in, the
+    personal one among them."""
     rows = await prisma.integrationcredential.find_many(
         where={
             "ownerType": CredentialOwnerType.USER,
@@ -1124,8 +1144,7 @@ async def cleanup_user_managed_credentials(
             "status": "active",
         }
     )
-    for organization_id in {row.organizationId for row in rows}:
-        await cleanup_managed_credentials(user_id, store.scoped(organization_id))
+    return sorted({row.organizationId for row in rows})
 
 
 # Strong refs to fire-and-forget tasks — the event loop only keeps weak

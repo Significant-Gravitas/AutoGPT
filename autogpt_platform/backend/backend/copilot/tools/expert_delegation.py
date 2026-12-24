@@ -22,6 +22,7 @@ from backend.copilot.expert_reach import (
     OWN_TEAM_ONLY_KEY,
     own_team_only,
     reaches_expert,
+    why_own_team_only,
 )
 from backend.copilot.model import ChatSession, get_chat_session, get_user_sessions
 from backend.copilot.tree import MAX_DEPTH
@@ -193,10 +194,14 @@ async def unknown_target_message(
     refused by both delegation tools, so naming one here would just buy
     another failed call.
     """
-    fallback = (
-        f"No active expert matching {reference!r} you can work with here. Pick a "
-        "teammate from your team context."
-    )
+    unknown = f"No active expert matching {reference!r} you can work with here."
+    if why := why_own_team_only(session):
+        unknown += (
+            f" This chat can only work with its own team's experts, because {why}. "
+            "If the user has such an expert elsewhere, they can ask it in a chat of "
+            "their own in the AutoGPT app."
+        )
+    fallback = f"{unknown} Pick a teammate from your team context."
     try:
         experts = await experts_db().list_experts(
             user_id, with_metrics=False, organization_id=session.organization_id
@@ -219,10 +224,7 @@ async def unknown_target_message(
     if not teammates:
         return fallback
     roster = "; ".join(f"{e.name} (expert_id: {e.id})" for e in teammates)
-    return (
-        f"No active expert matching {reference!r} you can work with here. "
-        f"Use one of these expert_ids: {roster}."
-    )
+    return f"{unknown} Use one of these expert_ids: {roster}."
 
 
 async def _which_one(user_id: str, name: str, twins: list[Expert]) -> str:

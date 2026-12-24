@@ -5,6 +5,7 @@ be theirs, and a team's expert uses only what its team gave it, so the card is
 replaced by words the expert can pass on.
 """
 
+from backend.copilot.context import get_current_sandbox
 from backend.copilot.integration_creds import connections_kept_from_the_shell
 from backend.copilot.tools.models import (
     ErrorResponse,
@@ -12,6 +13,7 @@ from backend.copilot.tools.models import (
     ToolResponseBase,
 )
 from backend.integrations.credential_scope import acting_team_expert
+from backend.util.e2b_network import box_pinned, proxy_address
 
 
 async def answer_for_team_expert(result: ToolResponseBase) -> ToolResponseBase:
@@ -27,7 +29,10 @@ async def answer_for_team_expert(result: ToolResponseBase) -> ToolResponseBase:
     names = sorted(
         {str(e.get("provider_name") or e.get("provider")) for e in missing.values()}
     )
-    kept = {name.lower() for name in await connections_kept_from_the_shell()}
+    kept = {
+        name.lower()
+        for name in await connections_kept_from_the_shell(await _behind_proxy())
+    }
     who = (
         "Someone who manages the team's experts can give this expert one of the "
         "team's or the organization's connections."
@@ -58,12 +63,19 @@ async def answer_for_team_expert(result: ToolResponseBase) -> ToolResponseBase:
     )
 
 
+async def _behind_proxy() -> bool:
+    """Whether this turn's shell is: its box may not be although others are. The
+    installation's setting where the turn has no box."""
+    if (sandbox := get_current_sandbox()) is not None:
+        return await box_pinned(sandbox.sandbox_id)
+    return proxy_address() is not None
+
+
 def shell_note(names: list[str]) -> str:
     """Why a command found no connection to *names*."""
     return (
-        f"The shell can't use this expert's connection to {_listed(names)} on this "
-        "installation, because it would have to hold the real key. Blocks can "
-        "still use it."
+        f"The shell can't use this expert's connection to {_listed(names)}, "
+        "because it would have to hold the real key. Blocks can still use it."
     )
 
 

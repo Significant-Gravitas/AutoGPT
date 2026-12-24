@@ -738,6 +738,10 @@ class TestChatSessionUserIdIsolation:
             # The user may work in their personal org, where the chat goes.
             yield True
 
+        @asynccontextmanager
+        async def a_transaction():
+            yield AsyncMock()
+
         with (
             patch(
                 "backend.copilot.db.PrismaChatSession.prisma",
@@ -747,6 +751,8 @@ class TestChatSessionUserIdIsolation:
                 "backend.copilot.db.live_resource_access_barrier",
                 their_own_workspace,
             ),
+            patch("backend.copilot.db.db.transaction", a_transaction),
+            patch("backend.copilot.db.empty_for_new_chat", AsyncMock()),
         ):
             from backend.copilot.db import create_chat_session
 

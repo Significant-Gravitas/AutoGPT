@@ -169,6 +169,11 @@ class TeamExpertConnectionsStore(SharedCredentialsStore):
         self._organization_id = actor.organization_id
         self._scope_bound = True
 
+    def scoped(self, organization_id: str | None) -> IntegrationCredentialsStore:
+        if organization_id != self._actor.organization_id:
+            raise PersonalConnectionsClosedError()
+        return self
+
     async def _get_persisted_user_creds_unlocked(
         self, user_id: str
     ) -> list[Credentials]:

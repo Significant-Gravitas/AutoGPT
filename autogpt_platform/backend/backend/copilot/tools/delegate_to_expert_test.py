@@ -11,23 +11,43 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from backend.copilot.active_turns import spawn_limit_message
+from backend.copilot.background_task import BACKGROUND_STAGE_KEY, BACKGROUND_TASK_KEY
 from backend.copilot.executor.utils import TurnPublishUnconfirmed
+from backend.copilot.gate import refusal_message
+from backend.copilot.gate.held import (
+    _WAKE_KEY,
+    WAKE_MESSAGE,
+    HeldCall,
+    _result_row,
+)
 from backend.copilot.markers import append_error_marker
 from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.sdk.session_waiter import SessionResult, TurnNotDispatched
 from backend.copilot.stream_registry import CANCELLED_MESSAGE
+from backend.copilot.tree import (
+    HELD_IN_TREES_KEY,
+    TREE_KEY,
+    derive_child_envelope,
+    root_envelope,
+)
+from backend.copilot.turn_queue import TURN_CANCELLED, _refusal
 
-from . import get_sub_session_result
+from . import delegate_to_expert, get_sub_session_result
 from .delegate_to_expert import DelegateToExpertTool
 from .expert_delegation import CALLER_NAME_LIMIT, DELEGATED_TASK_KEY, sent_from_metadata
 from .get_sub_session_result import GetSubSessionResultTool
-from .models import ErrorResponse, SubSessionStatusResponse, ToolResponseBase
+from .models import (
+    ApprovalRequiredResponse,
+    ErrorResponse,
+    SubSessionStatusResponse,
+    ToolResponseBase,
+)
 
 
 def _session(
@@ -387,14 +407,17 @@ class TestTheUserGoesOnInTheThread:
             thread.messages.append(answer)
 
         async def streams(**_):
+            # Saved meanwhile: the poll has to read the chat again to see it.
+            rows = [*thread.messages]
             if registered == "the delegated":
-                thread.messages.append(answer)
-            thread.messages += [
+                rows.append(answer)
+            rows += [
                 ChatMessage(
                     role="user", content="between us", created_at=datetime.now(UTC)
                 ),
                 ChatMessage(role="assistant", content="Private"),
             ]
+            mock_sessions[:] = [thread.model_copy(update={"messages": rows})]
             return "completed", SessionResult(response_text="Private")
 
         turn = MagicMock(
@@ -413,6 +436,191 @@ class TestTheUserGoesOnInTheThread:
             "completed",
             "The answer you asked for",
         )
+        assert "Private" not in polled.model_dump_json()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("waits", [False, True])
+    async def test_a_task_cancelled_in_the_queue_is_not_completed(
+        self, waits, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        """The queue leaves a note in its place, and the user went on after it."""
+        parent, thread = await _delegate(mock_sessions)
+        note = ChatMessage(
+            role="assistant", content=TURN_CANCELLED, metadata=_refusal(_TREE)
+        )
+        rest = [
+            note,
+            ChatMessage(role="user", content="between us"),
+            ChatMessage(role="assistant", content="Private"),
+        ]
+        thread.messages = [_task_from(parent), *([] if waits else rest)]
+
+        async def streams(**_):
+            rows = [*thread.messages, *rest]
+            mock_sessions[:] = [thread.model_copy(update={"messages": rows})]
+            return "completed", SessionResult(response_text="Private")
+
+        polled = await _poll(parent, thread, monkeypatch, wait=streams)
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert (polled.status, polled.response) == ("error", None)
+        assert polled.message == TURN_CANCELLED
+
+    @pytest.mark.asyncio
+    async def test_work_it_was_allowed_to_start_in_the_background_ends_the_task(
+        self, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        """Its subtask waited for approval, so the launch is told only in the
+        late result the gate writes."""
+        parent, thread = await _delegate(mock_sessions)
+        launched = SubSessionStatusResponse(
+            message="Subtask accepted in the background.",
+            status="queued",
+            sub_session_id="child",
+            background_task_id="task-1",
+        )
+        held = HeldCall(
+            review_id="review-1",
+            tool_name="run_sub_session",
+            tool_call_id="sdk-1",
+            args={},
+            envelope=root_envelope(_TREE),
+        )
+        late = _result_row(held, launched.model_dump_json(), "approved")
+        thread.messages = [
+            _task_from(parent),
+            ChatMessage(role="assistant", content="", tool_calls=[{"id": "toolu-1"}]),
+            _held("review-1"),
+            ChatMessage(role="assistant", content="Waiting for your approval"),
+            _wake(_TREE),
+            ChatMessage(role="user", content=late.content, metadata=late.metadata),
+            ChatMessage(role="assistant", content="Started it in the background"),
+            ChatMessage(
+                role="user",
+                content="Background subtask completed",
+                metadata={
+                    BACKGROUND_TASK_KEY: "task-1",
+                    BACKGROUND_STAGE_KEY: "followup",
+                },
+            ),
+            ChatMessage(role="assistant", content="The answer you asked for"),
+            ChatMessage(role="user", content="between us", created_at=_ASKED_AT),
+            ChatMessage(role="assistant", content="Private"),
+        ]
+
+        polled = await _poll(parent, thread, monkeypatch)
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert (polled.status, polled.response) == (
+            "completed",
+            "The answer you asked for",
+        )
+
+    @pytest.mark.asyncio
+    async def test_an_approval_that_could_not_run_is_told_with_its_reason(
+        self, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        """What the task said while it waited is not its answer."""
+        parent, thread = await _delegate(mock_sessions)
+        thread.messages = [
+            _task_from(parent),
+            _held("review-1"),
+            ChatMessage(role="assistant", content="Waiting for your approval"),
+            _wake(_TREE),
+            ChatMessage(
+                role="assistant",
+                content="You are out of credits.",
+                metadata=_refusal(_TREE),
+            ),
+        ]
+
+        polled = await _poll(parent, thread, monkeypatch)
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert (polled.status, polled.response) == ("error", None)
+        assert polled.message == "You are out of credits."
+
+    @pytest.mark.asyncio
+    async def test_a_task_that_goes_on_after_the_user_has_no_answer(
+        self, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        """Its card is answered after a turn of the user's. What it says then can be
+        about their message too."""
+        parent, thread = await _delegate(mock_sessions)
+        thread.messages = [
+            _task_from(parent),
+            _held("review-1"),
+            ChatMessage(role="assistant", content="Waiting for your approval"),
+            ChatMessage(role="user", content="between us"),
+            ChatMessage(role="assistant", content="Private"),
+            _wake(_TREE),
+            ChatMessage(role="assistant", content="Private too"),
+        ]
+
+        polled = await _poll(parent, thread, monkeypatch)
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert (polled.status, polled.response) == ("error", None)
+        assert "went on in Bea's thread" in (polled.message or "")
+        assert polled.sub_autopilot_session_link
+        assert "Private" not in polled.model_dump_json()
+
+    @pytest.mark.asyncio
+    async def test_the_files_end_where_the_users_card_was_answered(
+        self, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        parent, thread = await _delegate(mock_sessions)
+        later = _ASKED_AT + timedelta(hours=1)
+        thread.messages = [
+            _task_from(parent),
+            ChatMessage(role="assistant", content="The answer you asked for"),
+            _wake("users-tree").model_copy(update={"created_at": later}),
+            ChatMessage(role="assistant", content="Private"),
+        ]
+
+        polled = await _poll(parent, thread, monkeypatch)
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert (polled.status, polled.response) == (
+            "completed",
+            "The answer you asked for",
+        )
+        files = get_sub_session_result.list_sub_workspace_files
+        assert isinstance(files, AsyncMock)
+        files.assert_awaited_once()
+        assert files.await_args and files.await_args.kwargs == {
+            "written_from": _ASKED_AT,
+            "written_until": later,
+        }
+
+    @pytest.mark.asyncio
+    async def test_the_task_and_its_turn_name_the_same_tree(
+        self, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        spawner = root_envelope("asking-turn")
+        monkeypatch.setattr(delegate_to_expert, "get_current_envelope", lambda: spawner)
+
+        await _delegate(mock_sessions)
+
+        sent = mock_turn.await_args.kwargs
+        child = derive_child_envelope(spawner, sent["spawn"])
+        assert sent["message_metadata"][TREE_KEY] == child.tree_id
+
+    @pytest.mark.asyncio
+    async def test_a_task_too_far_back_says_so(
+        self, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        parent, thread = await _delegate(mock_sessions)
+        thread.messages = [
+            ChatMessage(role="user", content="between us", sequence=1400),
+            ChatMessage(role="assistant", content="Private", sequence=1401),
+        ]
+
+        polled = await _poll(parent, thread, monkeypatch)
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert (polled.status, polled.response) == ("error", None)
+        assert "too far back in Bea's thread" in (polled.message or "")
         assert "Private" not in polled.model_dump_json()
 
     @pytest.mark.asyncio
@@ -440,16 +648,17 @@ class TestTheUserGoesOnInTheThread:
         assert "went on in Bea's thread" in (polled.message or "")
 
     @pytest.mark.asyncio
-    async def test_a_message_the_delegated_turn_read_is_part_of_it(
+    async def test_an_answer_that_is_for_the_user_too_is_not_given(
         self, roster, mock_turn, mock_sessions, monkeypatch
     ):
+        """They wrote while the delegated turn ran, and it took that up."""
         parent, thread = await _delegate(mock_sessions)
         thread.messages = [
             _task_from(parent),
             ChatMessage(role="assistant", content="", tool_calls=[{"id": "a"}]),
             ChatMessage(role="tool", content="{}", tool_call_id="a"),
             ChatMessage(role="user", content="and Friday"),
-            ChatMessage(role="assistant", content="Both days are free"),
+            ChatMessage(role="assistant", content="Private"),
         ]
         delegated = MagicMock(
             status="completed",
@@ -459,11 +668,36 @@ class TestTheUserGoesOnInTheThread:
         polled = await _poll(parent, thread, monkeypatch, registered=delegated)
 
         assert isinstance(polled, SubSessionStatusResponse)
-        assert (polled.status, polled.response) == ("completed", "Both days are free")
+        assert (polled.status, polled.response) == ("error", None)
+        assert "went on in Bea's thread" in (polled.message or "")
 
 
 _POLL = "backend.copilot.tools.get_sub_session_result"
 _ASKED_AT = datetime(2026, 12, 22, tzinfo=UTC)
+
+
+_TREE = "task-tree"
+
+
+def _wake(*trees: str) -> ChatMessage:
+    return ChatMessage(
+        role="user",
+        content=WAKE_MESSAGE,
+        metadata={_WAKE_KEY: True, HELD_IN_TREES_KEY: [*trees]},
+    )
+
+
+def _held(review_id: str) -> ChatMessage:
+    """What a call held for approval leaves as its result."""
+    stub = ApprovalRequiredResponse(
+        message=refusal_message("It asks first.", review_id),
+        tool_name="run_sub_session",
+        reason="It asks first.",
+        review_id=review_id,
+    )
+    return ChatMessage(
+        role="tool", content=stub.model_dump_json(), tool_call_id="toolu-1"
+    )
 
 
 async def _delegate(sessions: list) -> tuple[MagicMock, ChatSession]:
@@ -489,7 +723,11 @@ def _task_from(parent: MagicMock) -> ChatMessage:
     return ChatMessage(
         role="user",
         content="do it",
-        metadata={**sent_from_metadata(parent), DELEGATED_TASK_KEY: True},
+        metadata={
+            **sent_from_metadata(parent),
+            DELEGATED_TASK_KEY: True,
+            TREE_KEY: _TREE,
+        },
         created_at=_ASKED_AT,
     )
 

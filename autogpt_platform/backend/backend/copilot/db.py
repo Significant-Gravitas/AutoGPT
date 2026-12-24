@@ -59,6 +59,7 @@ from .model import (
 )
 from .model import get_chat_session as get_chat_session_cached
 from .model import invalidate_session_cache
+from .pending_messages import empty_for_new_chat
 from .transports import resolve_default_chat_route
 
 logger = logging.getLogger(__name__)
@@ -478,9 +479,9 @@ async def _create_chat_session_locked(
     expert_id: str | None = None,
     title: str | None = None,
 ) -> ChatSessionInfo:
-    requested_expert_id = expert_id
-    if requested_expert_id:
-        async with db.transaction() as tx:
+    async with db.transaction() as tx:
+        if expert_id:
+            requested_expert_id = expert_id
             if metadata is not None and metadata.team_expert:
                 expert_id = await resolve_attributable_team_expert(
                     tx, user_id, requested_expert_id
@@ -499,30 +500,20 @@ async def _create_chat_session_locked(
                 # land the chat in Otto memory scope — the opposite of
                 # what the caller asked for.
                 raise ExpertNotFoundError(requested_expert_id)
-            prisma_session = await PrismaChatSession.prisma(tx).create(
-                data=_chat_session_create_input(
-                    session_id=session_id,
-                    user_id=user_id,
-                    organization_id=organization_id,
-                    team_id=team_id,
-                    metadata=metadata,
-                    expert_id=expert_id,
-                    title=title,
-                )
+        prisma_session = await PrismaChatSession.prisma(tx).create(
+            data=_chat_session_create_input(
+                session_id=session_id,
+                user_id=user_id,
+                organization_id=organization_id,
+                team_id=team_id,
+                metadata=metadata,
+                expert_id=expert_id or None,
+                title=title,
             )
-        return ChatSessionInfo.from_db(prisma_session)
-
-    prisma_session = await PrismaChatSession.prisma().create(
-        data=_chat_session_create_input(
-            session_id=session_id,
-            user_id=user_id,
-            organization_id=organization_id,
-            team_id=team_id,
-            metadata=metadata,
-            expert_id=None,
-            title=title,
         )
-    )
+        # After the insert, which fails while another chat has the id, and before
+        # the commit, from when on the new chat can be opened.
+        await empty_for_new_chat(session_id)
     return ChatSessionInfo.from_db(prisma_session)
 
 
@@ -1171,7 +1162,7 @@ async def get_user_chat_sessions(
     experts_only: bool = False,
     pinned_first: bool = True,
     pinned: bool | None = None,
-    experts_elsewhere: dict[str, str] | None = None,
+    experts_elsewhere: dict[str, str | None] | None = None,
     without_team_experts: bool = False,
 ) -> list[ChatSessionInfo]:
     """Get chat sessions for a user, ordered by most recent.
@@ -1200,8 +1191,9 @@ async def get_user_chat_sessions(
     ``pinned`` keeps only pinned (``True``) or only unpinned (``False``)
     sessions; ``None`` keeps both.
 
-    ``experts_elsewhere``, expert id to team id, adds to those of ``team_id`` the
-    user's own private sessions with these experts, each in its expert's team.
+    ``experts_elsewhere``, expert id to team id or None, adds to those of
+    ``team_id`` the user's own private sessions with these experts, each in its
+    expert's team, or in no team with its expert.
 
     ``without_team_experts`` leaves out those with an expert a team owns, also
     once that is gone.
@@ -1366,7 +1358,7 @@ def _visible_sessions_where(
     autopilot_only: bool = False,
     experts_only: bool = False,
     pinned: bool | None = None,
-    experts_elsewhere: dict[str, str] | None = None,
+    experts_elsewhere: dict[str, str | None] | None = None,
     without_team_experts: bool = False,
 ) -> tuple[str, list[Any]]:
     """The WHERE clause, and its parameters, for the sessions a user sees in
@@ -1409,12 +1401,12 @@ def _visible_sessions_where(
                 params.append(team_id)
                 in_team = f'"teamId" = ${len(params)}'
             if experts_elsewhere:
-                params.extend(
-                    (list(experts_elsewhere), list(experts_elsewhere.values()))
-                )
+                # A missing team as "": NULL is IN nothing.
+                teams = [team or "" for team in experts_elsewhere.values()]
+                params.extend((list(experts_elsewhere), teams))
                 in_team = (
                     f'({in_team} OR ("userId" = $1 AND NOT "isMultiplayer" '
-                    'AND ("expertId", "teamId") IN (SELECT * FROM '
+                    'AND ("expertId", COALESCE("teamId", \'\')) IN (SELECT * FROM '
                     f"unnest(${len(params) - 1}::text[], ${len(params)}::text[]))))"
                 )
             conditions.append(in_team)
@@ -1693,6 +1685,19 @@ async def get_session_titles(
         where={"id": {"in": session_ids}, "userId": user_id}
     )
     return {row.id: row.title for row in rows}
+
+
+async def existing_chat_ids(chat_ids: list[str]) -> list[str]:
+    """Those of *chat_ids* that still have a chat, whoever owns it.
+
+    For the servers' own clean-up, which works for no user: never answer a
+    person with it. Keep it on the primary database: what it leaves out is
+    removed, and a replica may not have a new chat yet."""
+    rows = await db.query_raw_with_schema(
+        'SELECT "id" FROM {schema_prefix}"ChatSession" WHERE "id" = ANY($1::text[])',
+        chat_ids,
+    )
+    return [row["id"] for row in rows]
 
 
 async def delete_chat_session(
@@ -2218,7 +2223,7 @@ async def list_recent_chat_sessions(
     status: str | None = None,
     limit: int = 50,
     skip: int = 0,
-    experts_elsewhere: dict[str, str] | None = None,
+    experts_elsewhere: dict[str, str | None] | None = None,
 ) -> list[ChatSessionInfo]:
     """The user's most recently active sessions, newest first.
 
@@ -2233,8 +2238,8 @@ async def list_recent_chat_sessions(
     the caller past rows it has already looked at, for the one filter that
     cannot move into the query (``task`` reads the metadata JSON). Only the
     exact organization and team are listed, with the private sessions with
-    ``experts_elsewhere`` (expert id to team id), each in its expert's team: a chat
-    reaches no others of another workspace.
+    ``experts_elsewhere`` (expert id to team id or None), each in its expert's team
+    or in none with it: a chat reaches no others of another workspace.
     """
     where: ChatSessionWhereInput = {
         "userId": user_id,
