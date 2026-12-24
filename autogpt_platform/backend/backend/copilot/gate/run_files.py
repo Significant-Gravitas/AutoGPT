@@ -7,9 +7,13 @@ alone is read from its folder, and from PATH only when it is not there.
 The scripts that ``npm`` runs, and the files that each file runs in turn, are read too,
 where that takes no one's answer: within a limit of time and of size, and each turn whole
 or not at all. Without them, the supervisor still reads what starts them.
+
+All are read as they are before the command runs. What it writes or moves first is in the
+command itself.
 """
 
 import asyncio
+import json
 import logging
 import posixpath
 import re
@@ -40,8 +44,9 @@ MAX_SCRIPTS_READ = 50
 SCRIPTS_READ_SECONDS = 10.0
 # The files that those run in turn are read for this long, from the start: half of what
 # all of a call's inputs have in shadow mode, where a call that takes longer is not
-# judged. And only while the command and all its files come to no more than this, a
-# third of what the supervisor takes whole: in bytes, as that is counted.
+# judged. And they are shown only where the command and all its files take no more than
+# this of a judge's prompt: half of what the supervisor's has room for, and two thirds of
+# the smallest, so that the user's request has the rest.
 FURTHER_SECONDS = 0.75
 FURTHER_BYTES = 12_000
 # How many times over a file is read on: `npm run a` runs `npm run b`, which runs a
@@ -70,8 +75,7 @@ async def read_run_files(command: str, read: Read) -> RunFiles:
         return files  # Held, whatever else it runs.
     try:
         async with asyncio.timeout_at(started + FURTHER_SECONDS):
-            room = FURTHER_BYTES - len(command.encode(errors="replace"))
-            await _read_in_turn(found, reading, files, room)
+            await _read_in_turn(command, found, reading, files)
     except TimeoutError:
         pass
     except Exception as error:
@@ -81,18 +85,26 @@ async def read_run_files(command: str, read: Read) -> RunFiles:
     return files
 
 
+def all_that_fit(command: str, files: RunFiles) -> RunFiles:
+    """``files``, less the ones that are read in turn where not all of them fit. So every
+    judge is shown the same, however much more it has room for."""
+    if _fit(command, files.shown):
+        return files
+    return files.model_copy(update={"further": {}})
+
+
 async def _read_in_turn(
-    found: RunTargets, reading: "_Reading", files: RunFiles, room: int
+    command: str, found: RunTargets, reading: "_Reading", files: RunFiles
 ) -> None:
     """Adds to ``files`` the packages that were found, with the files that the ones in it
-    run in turn, a turn at a time, while all of them have ``room``. A turn with a file
-    that could not be read adds nothing, and is the last: a file that is shown must not
-    stand for one that is not."""
+    run in turn, a turn at a time, while all of them fit. A turn with a file that could
+    not be read adds nothing, and is the last: a file that is shown must not stand for one
+    that is not."""
     targets, packages = found.targets, found.packages
     read_on: set[tuple[Follow, str]] = set()
     chars_left = _MAX_CHARS_READ_ON
     for _ in range(_MAX_TURNS):
-        if _size(files.shown) > room:
+        if not _fit(command, files.shown):
             return
         # Files that run one another would be read on many times as often every turn.
         sources = _to_read_on(targets, reading, files.shown, read_on)
@@ -106,8 +118,9 @@ async def _read_in_turn(
         if not targets:
             return
         new = await reading.read_all(targets)
-        # One that is cut is longer than there is room for.
-        if reading.over or None in new.values() or _size(files.shown | new) > room:
+        # One that is cut is longer than what fits.
+        all_read = not reading.over and None not in new.values()
+        if not all_read or not _fit(command, files.shown | new):
             return
         files.further |= {
             path: text
@@ -116,8 +129,13 @@ async def _read_in_turn(
         }
 
 
-def _size(texts: dict[str, str | None]) -> int:
-    return sum(len((text or "").encode()) for text in texts.values())
+def _fit(command: str, texts: dict[str, str | None]) -> bool:
+    """Whether a command and its files take no more than ``FURTHER_BYTES`` of a prompt. It
+    has the call as JSON and is sent as JSON, where the end of a line is three bytes then,
+    and a quote four."""
+    call = json.dumps([command, texts], ensure_ascii=False)
+    sent = json.dumps(call, ensure_ascii=False)
+    return len(sent.encode(errors="replace")) <= FURTHER_BYTES
 
 
 def _to_read_on(

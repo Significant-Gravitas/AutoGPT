@@ -1,14 +1,21 @@
 """The files a command runs are read where they are looked for, and no further."""
 
 import asyncio
+import json
 import posixpath
 from unittest.mock import Mock
 
 import pytest
 
 from backend.copilot.gate import run_files
+from backend.copilot.gate.executed_files import RunFiles
 from backend.copilot.gate.file_finder import run_targets
-from backend.copilot.gate.run_files import MAX_SCRIPTS_READ, read_run_files
+from backend.copilot.gate.run_files import (
+    FURTHER_BYTES,
+    MAX_SCRIPTS_READ,
+    all_that_fit,
+    read_run_files,
+)
 
 _HOME = "/home/user"
 
@@ -128,7 +135,7 @@ async def test_only_a_package_that_may_be_the_nearest_must_be_readable(
 
 @pytest.mark.parametrize(
     "package",
-    [PermissionError(), b" " * run_files.FURTHER_BYTES, b" " * 2 * run_files.READ_CAP],
+    [PermissionError(), b" " * FURTHER_BYTES, b" " * 2 * run_files.READ_CAP],
     ids=["cannot be read", "longer than there is room for", "longer than is read"],
 )
 async def test_a_package_that_is_not_read_whole_holds_no_call(package):
@@ -400,7 +407,7 @@ async def test_a_script_is_read_on_only_so_many_times():
 
 @pytest.mark.parametrize(
     "lib",
-    [PermissionError(), b"x" * run_files.FURTHER_BYTES],
+    [PermissionError(), b"x" * FURTHER_BYTES],
     ids=["cannot be read", "longer than there is room for"],
 )
 async def test_a_turn_that_is_not_read_whole_adds_nothing_and_holds_no_call(lib):
@@ -415,38 +422,64 @@ async def test_a_turn_that_is_not_read_whole_adds_nothing_and_holds_no_call(lib)
     assert f"{_HOME}/b.sh" not in box.asked
 
 
-@pytest.mark.parametrize("room, read_on", [(0, True), (1, False)])
-async def test_files_are_read_on_only_while_all_of_them_have_room(room, read_on):
+def _room_beside(command: str, files: dict[str, str]) -> int:
+    """How much more of a prompt there is for files: it has the call as JSON, and is sent
+    as JSON itself."""
+    return FURTHER_BYTES - len(json.dumps(json.dumps([command, files])))
+
+
+@pytest.mark.parametrize("over, read_on", [(0, True), (1, False)])
+async def test_files_are_read_on_only_while_all_of_them_fit(over, read_on):
     command = "bash run.sh"
-    script = b"./lib.sh #" + b"x" * (run_files.FURTHER_BYTES - len(command) - 15 + room)
-    box = _Box({f"{_HOME}/run.sh": script, f"{_HOME}/lib.sh": b"date\n"})
+    files = {f"{_HOME}/run.sh": "./lib.sh #", f"{_HOME}/lib.sh": "date\n"}
+    files[f"{_HOME}/run.sh"] += "x" * (_room_beside(command, files) + over)
+    box = _Box({path: text.encode() for path, text in files.items()})
     read = await read_run_files(command, box.read)
     assert (f"{_HOME}/lib.sh" in read.shown) is read_on
     assert f"{_HOME}/run.sh" in read.shown and not read.cut
 
 
-async def test_a_script_longer_than_there_is_room_for_is_not_read_on():
+async def test_a_script_longer_than_what_fits_is_not_read_on():
     """Its own length is the supervisor's to turn down, as before."""
-    script = b"./lib.sh #" + b"x" * run_files.FURTHER_BYTES
+    script = b"./lib.sh #" + b"x" * FURTHER_BYTES
     box = _Box({f"{_HOME}/run.sh": script, f"{_HOME}/lib.sh": b"date\n"})
     await read_run_files("bash run.sh", box.read)
     assert box.asked == [f"{_HOME}/run.sh"]
 
 
-_WIDE = "漢" * (run_files.FURTHER_BYTES // 3)
-
-
 @pytest.mark.parametrize(
-    "command, lib",
-    [("bash run.sh", f"# {_WIDE}"), (f"bash run.sh # {_WIDE}", "date")],
-    ids=["a file", "the command"],
+    "text, size",
+    [("x", 1), ("é", 2), ("漢", 3), ("\n", 3), ('"', 4), ("\\", 4), ("\x1b", 7)],
 )
-async def test_room_is_counted_in_bytes_as_the_supervisors_limit_is(command, lib):
-    """Text of three bytes a character takes three times the room."""
-    box = _Box({f"{_HOME}/run.sh": b"./lib.sh\n", f"{_HOME}/lib.sh": lib.encode()})
-    read = await read_run_files(command, box.read)
-    assert read.shown == {f"{_HOME}/run.sh": "./lib.sh\n"}
-    assert not (read.unclear or read.unreadable or read.cut or read.too_many)
+async def test_a_character_takes_the_room_it_has_in_a_prompt(text, size):
+    """In the command as in a file."""
+    command = "bash run.sh #"
+    files = {f"{_HOME}/run.sh": "./lib.sh\n", f"{_HOME}/lib.sh": "#"}
+    much = text * (_room_beside(command, files) // size)
+    longest = {**files, f"{_HOME}/lib.sh": f"#{much}"}
+    for typed, texts, read_on in [
+        (command, longest, True),
+        (command + text, longest, False),
+        (command + much, files, True),
+        (command + much + text, files, False),
+    ]:
+        box = _Box({path: t.encode() for path, t in texts.items()})
+        read = await read_run_files(typed, box.read)
+        assert (f"{_HOME}/lib.sh" in read.shown) is read_on
+
+
+def test_the_files_read_in_turn_are_left_out_where_not_all_fit():
+    """Beside a login file that has changed, which every judge is shown as well."""
+    files = RunFiles(
+        texts={"/home/user/.profile": "x" * (FURTHER_BYTES // 2)},
+        further={f"{_HOME}/lib.sh": "y" * (FURTHER_BYTES // 3)},
+        unclear=["bash $X"],
+    )
+    assert all_that_fit("ls", files) == files
+    files.texts["/home/user/.bashrc"] = "z" * (FURTHER_BYTES // 3)
+    less = files.model_copy(update={"further": {}})
+    assert all_that_fit("ls", files) == less != files
+    assert all_that_fit("ls " * FURTHER_BYTES, less) == less
 
 
 async def test_a_command_with_half_a_character_is_read_on_like_any_other():
@@ -521,7 +554,7 @@ async def test_a_script_run_as_two_users_is_read_on_for_both():
 
 
 async def test_the_files_read_in_turn_are_apart_from_those_the_command_runs():
-    """So that a call too long with them can be judged without them."""
+    """So that they can be left out, and those the command runs never are."""
     box = _Box(
         {f"{_HOME}/run.sh": b"./lib.sh; ./run.sh\n", f"{_HOME}/lib.sh": b"date\n"}
     )

@@ -48,7 +48,7 @@ from backend.copilot.context import (
 from backend.copilot.credential_selection import selected_credentials
 from backend.copilot.gate.executed_files import RunFiles
 from backend.copilot.gate.policy import Effect
-from backend.copilot.gate.run_files import read_run_files
+from backend.copilot.gate.run_files import all_that_fit, read_run_files
 from backend.copilot.gate.shell_write import workspace_write_target
 from backend.copilot.gate.subject import Subject
 from backend.copilot.integration_creds import (
@@ -231,7 +231,8 @@ class BashExecTool(BaseTool):
                 read_run_files(command, partial(read_capped, sandbox))
             )
         files = reading.result()
-        return files.model_copy(update={"texts": login_files.result() | files.texts})
+        texts = login_files.result() | files.texts
+        return all_that_fit(command, files.model_copy(update={"texts": texts}))
 
     @property
     def is_available(self) -> bool:

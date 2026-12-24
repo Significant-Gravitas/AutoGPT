@@ -356,53 +356,6 @@ async def test_a_file_the_command_runs_that_cannot_be_read_or_told_holds_it(
     supervisor.assert_not_awaited()
 
 
-@pytest.mark.parametrize(
-    "further, too_long_with, asked, allowed",
-    [
-        # The files that others run in turn cost no one's answer, but what the command
-        # runs itself may.
-        ({"/lib.sh": "date"}, {"/lib.sh"}, [["/run.sh", "/lib.sh"], ["/run.sh"]], True),
-        (
-            {"/lib.sh": "date"},
-            {"/run.sh"},
-            [["/run.sh", "/lib.sh"], ["/run.sh"]],
-            False,
-        ),
-        ({"/lib.sh": "date"}, set(), [["/run.sh", "/lib.sh"]], True),
-        ({}, {"/run.sh"}, [["/run.sh"]], False),
-    ],
-    ids=["fits without them", "too long without them", "fits", "none to leave out"],
-)
-async def test_a_call_too_long_with_the_files_read_in_turn_is_judged_without_them(
-    gate_on, clean_session_state, further, too_long_with, asked, allowed
-):
-    shown: list[list[str]] = []
-
-    async def supervise(*, args, **_) -> Judgement:
-        shown.append(list(args[RUN_FILES_KEY]))
-        too_long = not too_long_with.isdisjoint(shown[-1])
-        return Judgement(allowed=not too_long, reason="", code="too_long" * too_long)
-
-    with (
-        patch(f"{_GATE}.supervise", supervise),
-        patch(
-            f"{_GATE}.review_store.open_review",
-            AsyncMock(return_value=Headline(ask="Run it")),
-        ),
-    ):
-        decision = await check_action(
-            "bash_exec",
-            {"command": "bash /run.sh"},
-            "u",
-            _session(),
-            context_of=AsyncMock(
-                return_value=RunFiles(texts={"/run.sh": "/lib.sh"}, further=further)
-            ),
-        )
-    assert shown == asked
-    assert decision.allowed is allowed
-
-
 async def test_the_supervisor_reads_an_old_first_message_without_its_memory_block(
     gate_on, clean_session_state
 ):
