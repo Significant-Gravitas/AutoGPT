@@ -178,6 +178,10 @@ async def test_a_run_through_the_workflow_group_names_the_provider_call(mocker):
         )
 
     mocker.patch.object(type(TOOL_REGISTRY["run_agent"]), "_execute", run)
+    mocker.patch(
+        "backend.copilot.tools.base.credit_db",
+        return_value=MagicMock(has_live_resource_access=AsyncMock(return_value=True)),
+    )
     set_execution_context("user", session)
     wrapper = _make_truncating_wrapper(
         AsyncMock(), "workflow", tool_display_bridge=bridge
