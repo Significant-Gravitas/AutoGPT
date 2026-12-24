@@ -12,6 +12,7 @@ from backend.blocks.hubspot._auth import (
     HubSpotCredentialsField,
     HubSpotCredentialsInput,
 )
+from backend.blocks.hubspot._search import find_record
 from backend.data.model import SchemaField
 from backend.util.request import Requests
 
@@ -32,7 +33,9 @@ class HubSpotCompanyBlock(Block):
 
     class Output(BlockSchemaOutput):
         company: dict = SchemaField(description="Company information")
-        status: str = SchemaField(description="Operation status")
+        status: str = SchemaField(
+            description="created, retrieved, updated, or company_not_found"
+        )
 
     def __init__(self):
         super().__init__(
@@ -62,52 +65,19 @@ class HubSpotCompanyBlock(Block):
             yield "status", "created"
 
         elif input_data.operation == "get":
-            search_url = f"{base_url}/search"
-            search_data = {
-                "filterGroups": [
-                    {
-                        "filters": [
-                            {
-                                "propertyName": "domain",
-                                "operator": "EQ",
-                                "value": input_data.domain,
-                            }
-                        ]
-                    }
-                ]
-            }
-            search_response = await Requests().post(
-                search_url, headers=headers, json=search_data
+            company = await find_record(
+                credentials, "companies", "domain", input_data.domain
             )
-            search_result = search_response.json()
-            yield "search_company", search_result.get("results", [{}])[0]
-            yield "status", "retrieved"
+            yield "company", company
+            yield "status", "retrieved" if company else "company_not_found"
 
         elif input_data.operation == "update":
-            # First get company ID by domain
-            search_response = await Requests().post(
-                f"{base_url}/search",
-                headers=headers,
-                json={
-                    "filterGroups": [
-                        {
-                            "filters": [
-                                {
-                                    "propertyName": "domain",
-                                    "operator": "EQ",
-                                    "value": input_data.domain,
-                                }
-                            ]
-                        }
-                    ]
-                },
+            company = await find_record(
+                credentials, "companies", "domain", input_data.domain
             )
-            search_result = search_response.json()
-            company_id = search_result.get("results", [{}])[0].get("id")
-
-            if company_id:
+            if company:
                 response = await Requests().patch(
-                    f"{base_url}/{company_id}",
+                    f"{base_url}/{company['id']}",
                     headers=headers,
                     json={"properties": input_data.company_data},
                 )
