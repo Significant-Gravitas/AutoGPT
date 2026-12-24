@@ -7,7 +7,13 @@ import httpx
 import pytest
 from anthropic import AsyncAnthropic
 
-from forge.llm.providers.anthropic import AnthropicModelName, AnthropicProvider
+from forge.content_processing.text import summarize_text
+from forge.llm.providers.anthropic import (
+    ANTHROPIC_CHAT_MODELS,
+    AnthropicModelName,
+    AnthropicProvider,
+)
+from forge.llm.providers.multi import MultiProvider
 from forge.llm.providers.schema import (
     AssistantChatMessage,
     ChatMessage,
@@ -175,3 +181,22 @@ async def test_a_refusal_is_reported(provider: AnthropicProvider, api: FakeAPI) 
 
     with pytest.raises(InvalidAgentResponseError, match="declined"):
         await provider.create_chat_completion([ChatMessage.user("Hello")], SONNET)
+
+
+async def test_text_over_the_token_limit_is_summarized_in_parts(
+    monkeypatch: pytest.MonkeyPatch, provider: AnthropicProvider, api: FakeAPI
+) -> None:
+    haiku = AnthropicModelName.CLAUDE_HAIKU
+    monkeypatch.setattr(ANTHROPIC_CHAT_MODELS[haiku], "max_tokens", 1_000)
+    multi_provider = MultiProvider()
+    monkeypatch.setattr(multi_provider, "get_model_provider", lambda _: provider)
+    api.replies = [[text(reply)] for reply in ("One", "Two", "Three", "Everything")]
+
+    summary, _ = await summarize_text(
+        "This is a sentence. " * 150, multi_provider, haiku
+    )
+
+    assert summary == "Everything"
+    *parts, last = [request["messages"][0]["content"] for request in api.requests]
+    assert all(part.startswith('"""This is a sentence.') for part in parts)
+    assert last == '"""One\n\nTwo\n\nThree"""'
