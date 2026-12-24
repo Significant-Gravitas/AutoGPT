@@ -48,6 +48,7 @@ from .models import (
     ErrorResponse,
     SubSessionStatusResponse,
     ToolResponseBase,
+    WorkspaceFileInfoData,
 )
 from .workspace_files import WorkspaceWriteResponse
 
@@ -712,6 +713,78 @@ class TestTheUserGoesOnInTheThread:
         assert polled.sub_autopilot_session_link
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("how", ["delegated", "waited for", "asked later"])
+    @pytest.mark.parametrize("listed", [False, True])
+    @pytest.mark.parametrize("name", ["report.md", "screen.png"])
+    async def test_a_file_an_approved_call_wrote_is_named(
+        self, name, listed, how, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        """Its output is in the row the gate writes, and the call's own result is the
+        card. Two calls wait for one card each, with the same id one after the other."""
+        spawner = root_envelope(_TREE)
+        monkeypatch.setattr(delegate_to_expert, "get_current_envelope", lambda: spawner)
+        parent, thread = await _delegate(mock_sessions)
+        tool = "write_workspace_file" if name == "report.md" else "browser_screenshot"
+
+        def approved(call_id: str, output: str) -> list[ChatMessage]:
+            held = HeldCall(
+                review_id="review-1",
+                tool_name=tool,
+                tool_call_id="sdk-1",
+                args={},
+                envelope=spawner,
+            )
+            late = _result_row(held, output, "approved")
+            function = {"name": tool, "arguments": "{}"}
+            call = {"id": call_id, "type": "function", "function": function}
+            return [
+                ChatMessage(role="assistant", content="", tool_calls=[call]),
+                _held("review-1").model_copy(update={"tool_call_id": call_id}),
+                ChatMessage(role="assistant", content="Please approve"),
+                _wake(_TREE),
+                ChatMessage(role="user", content=late.content, metadata=late.metadata),
+            ]
+
+        output = _written(name)[1].content or ""
+        rows = [
+            *approved("a", output),
+            *approved("b", '{"message": "Nothing written"}'),
+            ChatMessage(role="assistant", content="Saved it"),
+        ]
+        on_disk = [
+            WorkspaceFileInfoData(
+                file_id=f"id-{each}",
+                name=each,
+                path=f"/sessions/thread/{each}",
+                mime_type="",
+                size_bytes=3,
+            )
+            for each in (name, "private.md")
+        ]
+        files = AsyncMock(return_value=on_disk if listed else None)
+
+        async def runs(**turn):
+            asked = _handed(turn) if "message" in turn else _task_from(parent)
+            thread.messages = [asked, *rows]
+            return "completed", SessionResult()
+
+        if how == "delegated":
+            monkeypatch.setattr(delegated_answer, "list_sub_workspace_files", files)
+            told = await _delegate_again(parent, thread, mock_turn, runs)
+        else:
+            thread.messages = [
+                _task_from(parent),
+                *(rows if how == "asked later" else []),
+            ]
+            told = await _poll(parent, thread, monkeypatch, wait=runs, listed=files)
+
+        assert isinstance(told, SubSessionStatusResponse), told
+        assert told.status == "completed", told
+        named = [file.name for file in told.sub_workspace_files or []]
+        # Without a list, only a write says where its file is.
+        assert named == ([name] if listed or name == "report.md" else [])
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("tool", ["delegate_to_expert", "get_sub_session_result"])
     @pytest.mark.parametrize("went_on", [False, True])
     async def test_its_files_are_named_when_they_cannot_be_listed(
@@ -1145,6 +1218,7 @@ async def _poll(
     registered: MagicMock | None = None,
     wait: Callable[..., Awaitable[tuple]] | None = None,
     files_are_listed: bool = True,
+    listed: AsyncMock | None = None,
     wait_if_running: int = 30,
 ) -> ToolResponseBase:
     waiter = AsyncMock(side_effect=wait or AssertionError("waited"))
@@ -1153,7 +1227,7 @@ async def _poll(
     for reader in (_POLL, delegated_answer.__name__):
         monkeypatch.setattr(
             f"{reader}.list_sub_workspace_files",
-            AsyncMock(return_value=[] if files_are_listed else None),
+            listed or AsyncMock(return_value=[] if files_are_listed else None),
         )
     monkeypatch.setattr(
         f"{_POLL}.stream_registry.get_session", AsyncMock(return_value=registered)

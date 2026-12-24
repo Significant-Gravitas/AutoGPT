@@ -12,6 +12,11 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from backend.copilot.gate.held import (
+    answered_review_id,
+    is_result_row,
+    late_output,
+)
 from backend.copilot.hidden_rows import visible_to_model
 from backend.copilot.markers import is_failure_marker, is_stopped_marker
 from backend.copilot.model import (
@@ -118,8 +123,7 @@ def answer_in(
     result = SessionResult(
         response_text="\n\n".join([*texts, *ends_with]),
         tool_calls=tool_call_entries(
-            [call for row in seen for call in row.tool_calls or []],
-            {row.tool_call_id: row.content for row in seen if row.role == "tool"},
+            [call for row in seen for call in row.tool_calls or []], _outputs(seen)
         ),
     )
     return SavedAnswer(outcome="completed", result=result, task=task, went_on=went_on)
@@ -226,6 +230,24 @@ def _unread(actor: str) -> str:
         "result once more with tool:get_sub_session_result. If it still can't be "
         "read, give the user the link to the thread, where they can see it."
     )
+
+
+def _outputs(rows: list[ChatMessage]) -> dict[str | None, str | None]:
+    """What each call in *rows* gave back, by its id. A call held for approval has the
+    card as its result; what it gave back once approved is in a user row, which names
+    the card and not that id."""
+    outputs: dict[str | None, str | None] = {}
+    held: dict[str, list[str | None]] = {}
+    for row in rows:
+        if row.role == "tool":
+            outputs[row.tool_call_id] = row.content
+            result = json.loads(row.content or "", fallback=None)
+            if isinstance(result, dict) and (card := result.get("review_id")):
+                held.setdefault(str(card), []).append(row.tool_call_id)
+        elif is_result_row(row):
+            for call_id in held.pop(answered_review_id(row) or "", []):
+                outputs[call_id] = late_output(row)
+    return outputs
 
 
 def _has_spoken(thread: ChatSession, delegator_id: str) -> bool:
