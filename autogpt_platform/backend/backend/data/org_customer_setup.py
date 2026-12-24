@@ -30,8 +30,8 @@ setup, and that was settled.
 """
 
 import logging
-from datetime import timezone
-from typing import Any
+from datetime import datetime, timezone
+from typing import Any, TypedDict
 
 import prisma.types
 from prisma import Prisma
@@ -106,7 +106,7 @@ class CustomerSetupTerms(OrgPlanTerms):
             raise ValueError("Give an organization's id or a new one's name, not both")
         return self
 
-    def columns(self) -> dict[str, Any]:
+    def columns(self) -> "SetupColumns":
         return {
             "planTier": self.tier.value,
             "seats": self.seats,
@@ -117,6 +117,17 @@ class CustomerSetupTerms(OrgPlanTerms):
             "organizationName": self.organization_name,
             "organizationId": self.organization_id,
         }
+
+
+class SetupColumns(TypedDict):
+    planTier: str
+    seats: int
+    endsAt: datetime | None
+    note: str | None
+    credits: int | None
+    creditReference: str | None
+    organizationName: str | None
+    organizationId: str | None
 
 
 class AppliedSetup(BaseModel):

@@ -115,6 +115,7 @@ async def seed_listing(
         team_id=team_id,
     )
     organization_id, team_id = graph.organization_id, graph.team_id
+    assert organization_id is not None
     listing = await prisma.models.StoreListing.prisma().create(
         data={
             "slug": graph_id,

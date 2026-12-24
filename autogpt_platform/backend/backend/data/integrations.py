@@ -1,6 +1,6 @@
 import logging
 from collections.abc import AsyncIterator, Iterable
-from typing import Literal, Optional, overload
+from typing import Literal, Optional, cast, overload
 
 from prisma.models import AgentNode, AgentPreset, IntegrationWebhook
 from prisma.types import (
@@ -260,7 +260,8 @@ async def find_webhook_by_credentials_and_props(
         "credentialsId": credentials_id,
         "webhookType": webhook_type,
         "resource": resource,
-        "organizationId": organization_id,
+        # The column is required: given None, Prisma refuses the query.
+        "organizationId": cast(str, organization_id),
         "teamId": team_id,
     }
     if events is not None:
@@ -393,7 +394,9 @@ async def find_webhooks_by_graph_id(
         ],
     }
     if enforce_scope:
-        where_clause["organizationId"] = organization_id
+        # The column is required: given None, Prisma refuses the query.
+        required_org_id = cast(str, organization_id)
+        where_clause["organizationId"] = required_org_id
         where_clause["teamId"] = team_id
         where_clause["OR"] = [
             {
@@ -402,7 +405,7 @@ async def find_webhooks_by_graph_id(
                         "agentGraphId": graph_id,
                         "AgentGraph": {
                             "is": {
-                                "organizationId": organization_id,
+                                "organizationId": required_org_id,
                                 "teamId": team_id,
                             }
                         },
@@ -413,7 +416,7 @@ async def find_webhooks_by_graph_id(
                 "AgentPresets": {
                     "some": {
                         "agentGraphId": graph_id,
-                        "organizationId": organization_id,
+                        "organizationId": required_org_id,
                         "teamId": team_id,
                     }
                 }
@@ -478,8 +481,10 @@ async def unlink_webhook_triggers(
     from backend.data.graph import set_node_webhook
 
     webhook_where: IntegrationWebhookWhereInput = {"id": webhook_id, "userId": user_id}
+    # The column is required: given None, Prisma refuses the query.
+    required_org_id = cast(str, organization_id)
     if enforce_scope:
-        webhook_where["organizationId"] = organization_id
+        webhook_where["organizationId"] = required_org_id
         webhook_where["teamId"] = team_id
     if not await IntegrationWebhook.prisma().find_first(where=webhook_where):
         raise NotFoundError(f"Webhook #{mask_credential(webhook_id)} not found")
@@ -492,9 +497,9 @@ async def unlink_webhook_triggers(
 
     if enforce_scope:
         node_where["AgentGraph"] = {
-            "is": {"organizationId": organization_id, "teamId": team_id}
+            "is": {"organizationId": required_org_id, "teamId": team_id}
         }
-        preset_where["organizationId"] = organization_id
+        preset_where["organizationId"] = required_org_id
         preset_where["teamId"] = team_id
 
     for node in await AgentNode.prisma().find_many(where=node_where):

@@ -100,7 +100,7 @@ async def get_shared_credential(
         where={
             "id": credential_id,
             "organizationId": organization_id,
-            "ownerType": {"in": SHARED_OWNER_TYPES},
+            "OR": [{"ownerType": owner} for owner in SHARED_OWNER_TYPES],
             "status": "active",
         }
     )
@@ -181,11 +181,13 @@ async def get_near_expiry_shared_oauth_credentials(
     system callers only."""
     rows = await prisma.integrationcredential.find_many(
         where={
-            "ownerType": {"in": SHARED_OWNER_TYPES},
             "status": "active",
             "credentialType": "oauth2",
             "Organization": {"is": {"deletedAt": None}},
-            "OR": [{"teamId": None}, {"Workspace": {"is": {"archivedAt": None}}}],
+            "AND": [
+                {"OR": [{"ownerType": owner} for owner in SHARED_OWNER_TYPES]},
+                {"OR": [{"teamId": None}, {"Workspace": {"is": {"archivedAt": None}}}]},
+            ],
         }
     )
     now = int(time())

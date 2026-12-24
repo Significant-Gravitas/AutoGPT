@@ -146,7 +146,10 @@ class TestUpsertGrant:
         assert graph_where["isActive"] is True
         upsert_data = mock_prisma.agentgraphgrant.upsert.call_args.kwargs["data"]
         assert upsert_data["create"]["agentGraphVersion"] == 3
-        assert upsert_data["update"]["agentGraphVersion"] == 3
+        assert upsert_data["update"]["AgentGraph"]["connect"]["graphVersionId"] == {
+            "id": "g1",
+            "version": 3,
+        }
 
     @pytest.mark.asyncio
     async def test_explicit_version_pin(self, mock_prisma):

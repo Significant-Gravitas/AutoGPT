@@ -10,11 +10,11 @@ adding them twice with one reference adds them once.
 
 import logging
 from datetime import datetime
-from typing import Any
+from typing import Any, TypedDict
 
 import prisma.types
 from prisma import Prisma
-from prisma.enums import CreditTransactionType
+from prisma.enums import CreditTransactionType, OrgMemberStatus
 from prisma.models import (
     AuditLog,
     Organization,
@@ -109,7 +109,7 @@ async def write_org_plan(
 ) -> None:
     """:func:`set_org_plan`'s writes, for a caller whose transaction also does
     more. The caller forgets the cached plan once it commits."""
-    fields: dict[str, Any] = {
+    fields: _PlanFields = {
         "planCode": SALES_PLAN_CODE,
         "planTier": plan.tier.value,
         "seats": plan.seats,
@@ -204,7 +204,7 @@ async def list_account_team_orgs(user_id: str) -> list[OrgPlanSummary]:
         where={
             "isPersonal": False,
             "deletedAt": None,
-            "Members": {"some": {"userId": user_id, "status": "ACTIVE"}},
+            "Members": {"some": {"userId": user_id, "status": OrgMemberStatus.ACTIVE}},
         },
         order={"name": "asc"},
     )
@@ -223,8 +223,17 @@ async def _team_org(org_id: str) -> Organization:
     return org
 
 
+class _PlanFields(TypedDict):
+    planCode: str
+    planTier: str
+    seats: int
+    endsAt: datetime | None
+    status: str
+    note: str | None
+
+
 async def _write_plan(
-    tx: Prisma, org_id: str, fields: dict[str, Any]
+    tx: Prisma, org_id: str, fields: _PlanFields
 ) -> tuple[OrgPlan | None, OrgPlan | None]:
     """Upsert the plan row; the plan before and after."""
     before = await tx.organizationsubscription.find_unique(
@@ -232,7 +241,7 @@ async def _write_plan(
     )
     row = await tx.organizationsubscription.upsert(
         where={"organizationId": org_id},
-        data={"create": {"organizationId": org_id, **fields}, "update": fields},
+        data={"create": {"organizationId": org_id, **fields}, "update": {**fields}},
     )
     return plan_from_row(before), plan_from_row(row)
 

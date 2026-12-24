@@ -159,7 +159,8 @@ def library_agent_include(
             }
             if execution_scope is not None:
                 organization_id, team_id = execution_scope
-                execution_where["organizationId"] = organization_id
+                # The column is required: given None, Prisma refuses the query.
+                execution_where["organizationId"] = cast(str, organization_id)
                 execution_where["teamId"] = team_id
             agent_graph_include["Executions"] = {
                 "where": execution_where,

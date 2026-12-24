@@ -26,7 +26,8 @@ VISIBILITY_AND = [
     {
         "OR": [
             {"userId": "u-1"},
-            {"visibility": {"in": [ResourceVisibility.TEAM, ResourceVisibility.ORG]}},
+            {"visibility": ResourceVisibility.TEAM},
+            {"visibility": ResourceVisibility.ORG},
         ]
     },
     {"OR": [{"expertId": None}, {"userId": "u-1"}]},

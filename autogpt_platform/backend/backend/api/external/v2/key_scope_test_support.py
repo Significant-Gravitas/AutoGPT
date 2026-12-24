@@ -6,6 +6,7 @@ the clean-up."""
 import uuid
 from collections.abc import Iterable
 from datetime import datetime, timezone
+from typing import Any
 from unittest.mock import MagicMock
 
 import httpx
@@ -60,14 +61,11 @@ async def make_rows(
         organization_id=org,
         team_id=team,
     )
-    owner = (
-        {"ownerType": OwnerType.TEAM if team else OwnerType.ORG}
-        if company
-        else {"ownerType": OwnerType.USER, "userId": user}
-    )
+    shared_owner = OwnerType.TEAM if team else OwnerType.ORG
     entry = await prisma.libraryagent.create(
         data={
-            **owner,
+            "ownerType": shared_owner if company else OwnerType.USER,
+            "userId": None if company else user,
             "agentGraphId": graph.id,
             "agentGraphVersion": graph.version,
             "isCreatedByUser": True,
@@ -132,7 +130,8 @@ async def make_key(
 
 
 async def clean_up(users: list[str], orgs: list[str]) -> None:
-    mine = {"OR": [{"userId": {"in": users}}, {"organizationId": {"in": orgs}}]}
+    # One filter for five models, each with a where type of its own.
+    mine: Any = {"OR": [{"userId": {"in": users}}, {"organizationId": {"in": orgs}}]}
     await prisma.agentpreset.delete_many(where=mine)
     await prisma.libraryfolder.delete_many(where=mine)
     await prisma.agentgraphexecution.delete_many(where=mine)

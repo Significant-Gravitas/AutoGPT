@@ -438,6 +438,8 @@ async def create_routine(
         saved_org, _ = await personal_routine_scope(user_id, organization_id, "create")
 
     async def made() -> ExpertRoutine | None:
+        if routine_id is None:
+            return None
         owner: prisma.types.ExpertRoutineWhereInput = (
             {"userId": user_id, "expertId": None}
             if expert_id is None

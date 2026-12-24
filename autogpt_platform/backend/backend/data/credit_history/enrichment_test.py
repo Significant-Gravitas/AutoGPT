@@ -213,7 +213,8 @@ async def test_org_billing_does_not_grant_private_names_or_links(mocker):
     assert {
         "OR": [
             {"userId": "user"},
-            {"visibility": {"in": [ResourceVisibility.TEAM, ResourceVisibility.ORG]}},
+            {"visibility": ResourceVisibility.TEAM},
+            {"visibility": ResourceVisibility.ORG},
         ]
     } in where["AND"]
     # Library entries by the Library's own placement rule, as workflows.
