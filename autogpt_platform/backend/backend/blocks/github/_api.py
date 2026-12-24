@@ -60,11 +60,12 @@ def _get_headers(credentials: GithubCredentials) -> dict[str, str]:
     }
 
 
+_OWNER_AND_REPO = r"([A-Za-z0-9_-]+)/([A-Za-z0-9._-]+)"
 _API_COMMENT_PATH_RE = re.compile(
-    r"^/repos/[^/]+/[^/]+/(?:issues|pulls)/comments/\d+/?$"
+    rf"repos/{_OWNER_AND_REPO}/(issues|pulls)/comments/([0-9]+)"
 )
-_ISSUE_COMMENT_FRAGMENT_RE = re.compile(r"^issuecomment-(\d+)$")
-_REVIEW_COMMENT_FRAGMENT_RE = re.compile(r"^discussion_r(\d+)$")
+_PAGE_PATH_RE = re.compile(rf"{_OWNER_AND_REPO}(?:/.*)?")
+_COMMENT_FRAGMENT_RE = re.compile(r"(issuecomment-|discussion_r)([0-9]+)")
 
 
 def convert_comment_url_to_api_endpoint(comment_url: str) -> str:
@@ -78,38 +79,37 @@ def convert_comment_url_to_api_endpoint(comment_url: str) -> str:
        - https://api.github.com/repos/{owner}/{repo}/issues/comments/{id}
        - https://api.github.com/repos/{owner}/{repo}/pulls/comments/{id}
 
+    The result is built from the checked owner, repo, kind and id alone, so
+    nothing else in *comment_url* reaches GitHub.
+
     Raises ValueError if the URL does not point to a specific GitHub comment.
     """
     # Read the host with the parser the client uses, so both agree on where the
     # request goes.
-    parsed_url = parse_url(comment_url)
-    if _is_api_host(parsed_url):
-        if _API_COMMENT_PATH_RE.match(parsed_url.path):
-            return comment_url
-        raise ValueError(
-            "comment_url must be a link to a GitHub comment "
-            "(API path must be /repos/{owner}/{repo}/issues/comments/{id} "
-            "or /repos/{owner}/{repo}/pulls/comments/{id})."
-        )
+    url = parse_url(comment_url)
+    path = url.path.strip("/")
+    if _is_api_host(url):
+        if match := _API_COMMENT_PATH_RE.fullmatch(path):
+            return _comment_endpoint(*match.groups())
+    else:
+        page = _PAGE_PATH_RE.fullmatch(path)
+        comment = _COMMENT_FRAGMENT_RE.fullmatch(url.fragment)
+        if page and comment:
+            kind = "issues" if comment[1] == "issuecomment-" else "pulls"
+            return _comment_endpoint(page[1], page[2], kind, comment[2])
+    raise ValueError(_NOT_A_COMMENT_URL)
 
-    path_parts = [part for part in parsed_url.path.strip("/").split("/") if part]
-    if len(path_parts) < 2:
-        raise ValueError("Invalid GitHub URL format.")
-    owner, repo = path_parts[0], path_parts[1]
 
-    fragment = parsed_url.fragment
-    if match := _ISSUE_COMMENT_FRAGMENT_RE.match(fragment):
-        comment_id = match.group(1)
-        return f"{GITHUB_API_URL}/repos/{owner}/{repo}/issues/comments/{comment_id}"
+def _comment_endpoint(owner: str, repo: str, kind: str, comment_id: str) -> str:
+    if not repo.strip("."):
+        raise ValueError(_NOT_A_COMMENT_URL)
+    return f"{GITHUB_API_URL}/repos/{owner}/{repo}/{kind}/comments/{comment_id}"
 
-    if match := _REVIEW_COMMENT_FRAGMENT_RE.match(fragment):
-        comment_id = match.group(1)
-        return f"{GITHUB_API_URL}/repos/{owner}/{repo}/pulls/comments/{comment_id}"
 
-    raise ValueError(
-        "comment_url must be a link to a GitHub comment "
-        "(expected #issuecomment-<id> or #discussion_r<id>)."
-    )
+_NOT_A_COMMENT_URL = (
+    "comment_url must be a link to a GitHub comment, ending in "
+    "#issuecomment-<id> or #discussion_r<id>, or that comment's API URL"
+)
 
 
 def get_api(
