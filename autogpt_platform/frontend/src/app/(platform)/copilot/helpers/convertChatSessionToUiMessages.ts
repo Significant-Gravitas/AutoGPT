@@ -654,16 +654,15 @@ function pausePart(msg: SessionChatMessage, pause: TurnPause): UiPart {
   } as UiPart;
 }
 
-// Only the marker the backend saves for a call the turn cut short
-// (`INTERRUPTED_TOOL_OUTPUT` in `copilot/sdk/response_adapter.py`): a tool's own
-// result may say `interrupted` too, and its output must still show.
+// What the backend saves for a call the turn cut short, whatever its message to
+// the model says (`INTERRUPTED_TOOL_OUTPUT` in `copilot/sdk/response_adapter.py`).
+// A tool's own result can say it was interrupted, and its output must still show.
 function isInterruptedToolOutput(output: unknown) {
-  if (output === null || typeof output !== "object") return false;
-  const fields = output as Record<string, unknown>;
   return (
-    Object.keys(fields).length === 2 &&
-    fields.interrupted === true &&
-    fields.error === "Interrupted"
+    output !== null &&
+    typeof output === "object" &&
+    "type" in output &&
+    output.type === "tool_call_interrupted"
   );
 }
 

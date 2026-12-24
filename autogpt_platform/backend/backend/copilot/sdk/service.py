@@ -4651,7 +4651,12 @@ async def _run_stream_attempt(
         for response in safety_responses:
             # Saved as well as sent, so a reload shows what the stream showed.
             dispatched = _dispatch_response(
-                response, acc, ctx, state, False, ctx.log_prefix
+                response,
+                acc,
+                ctx,
+                state,
+                entries_replaced=False,
+                log_prefix=ctx.log_prefix,
             )
             if dispatched is not None:
                 yield dispatched

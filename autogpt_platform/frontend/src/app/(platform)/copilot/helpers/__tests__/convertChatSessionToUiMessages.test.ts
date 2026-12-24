@@ -855,7 +855,10 @@ describe("a pause marker row", () => {
         {
           role: "tool",
           tool_call_id: "call_1",
-          content: JSON.stringify({ interrupted: true, error: "Interrupted" }),
+          content: JSON.stringify({
+            type: "tool_call_interrupted",
+            message: "It may have run.",
+          }),
           sequence: 1,
         },
       ],

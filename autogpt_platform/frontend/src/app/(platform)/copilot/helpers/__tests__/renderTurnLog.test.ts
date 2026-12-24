@@ -234,7 +234,7 @@ describe("rendering a turn log", () => {
   it.each([
     [
       "the marker of a call the turn cut short",
-      { interrupted: true, error: "Interrupted" },
+      { type: "tool_call_interrupted", message: "It may have run." },
       { state: "output-error", errorText: "Interrupted" },
     ],
     [

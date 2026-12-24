@@ -50,6 +50,7 @@ from backend.copilot.response_model import (
     StreamToolOutputAvailable,
     StreamTurnPaused,
 )
+from backend.copilot.session_cleanup import INTERRUPTED_TOOL_RESULT
 from backend.copilot.turn_pause import TurnPause
 
 from .governor import TurnGovernor
@@ -58,9 +59,16 @@ from .tool_display import strip_display_token
 
 logger = logging.getLogger(__name__)
 
-# Saved as the result of a tool call the turn cut short. The chat page shows
-# exactly this as "Interrupted" (`isInterruptedToolOutput`).
-INTERRUPTED_TOOL_OUTPUT = {"interrupted": True, "error": "Interrupted"}
+# Saved as the result of a tool call the turn cut short. The chat page shows any
+# output of this `type` as "Interrupted" (`isInterruptedToolOutput`). The message
+# is for the model: a call that ended just before a Stop did run, and its result
+# never arrived.
+INTERRUPTED_TOOL_OUTPUT = {
+    "type": "tool_call_interrupted",
+    "message": (
+        f"{INTERRUPTED_TOOL_RESULT} Check whether it did before you run it again."
+    ),
+}
 
 
 # Coalescing thresholds for ``thinking_delta`` events on the SDK partial
