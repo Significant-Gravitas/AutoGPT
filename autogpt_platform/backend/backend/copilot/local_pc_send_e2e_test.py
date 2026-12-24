@@ -306,15 +306,20 @@ class _Pod:
         active: list[str] = []
         handing_on = 0
         for _ in range(300):
+            # Read in the order a turn's work moves on: running, registered,
+            # handed on, then a thread. Each stage starts before the one
+            # before it ends, so work that moves on between two reads is seen
+            # by the later one.
+            active = list(self.executor.active_tasks)
+            registered = [t for t in self._turn_ids if after_turn.running_here(t)]
+            with self._handing_on_lock:
+                handing_on = self._handing_on
             busy = [
                 t.name
                 for t in threading.enumerate()
                 if t.name.startswith(("after-turn-", "close-rejected-"))
             ]
-            registered = [t for t in self._turn_ids if after_turn.running_here(t)]
-            active = list(self.executor.active_tasks)
-            handing_on = self._handing_on
-            if not busy and not registered and not active and not handing_on:
+            if not active and not registered and not handing_on and not busy:
                 return
             await asyncio.sleep(0.1)
         # What is still running would carry into the next test.
