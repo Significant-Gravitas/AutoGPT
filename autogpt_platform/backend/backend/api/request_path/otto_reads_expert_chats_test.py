@@ -58,6 +58,7 @@ async def test_it_tells_nobody_else_and_leaves_out_what_was_archived(
     assert otto.organization_id and otto.team_id
     chat = await _expert_chat(person, otto.organization_id, otto.team_id)
     called: dict[str, dict[str, str]] = {
+        "find_session": {},
         "list_expert_chats": {},
         "read_expert_chat": {"session_id": chat.session_id},
     }

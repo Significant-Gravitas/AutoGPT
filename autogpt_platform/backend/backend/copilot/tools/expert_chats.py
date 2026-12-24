@@ -44,7 +44,7 @@ _MAX_MESSAGE_CHARS = 2_000
 
 # Same wording for "no such chat" and "belongs to someone else", so the tool
 # is not an existence oracle for session ids.
-_OTHERS_READ_THIS = (
+OTHERS_READ_THIS = (
     "This chat has other people in it, who would read what the user's own chats "
     "say. Tell the user to ask in a chat of their own."
 )
@@ -115,7 +115,7 @@ class ListExpertChatsTool(BaseTool):
             )
         if session.is_multiplayer:
             return ErrorResponse(
-                message=_OTHERS_READ_THIS, session_id=session.session_id
+                message=OTHERS_READ_THIS, session_id=session.session_id
             )
 
         one_expert = (expert_id or "").strip() or None
@@ -271,7 +271,7 @@ class ReadExpertChatTool(BaseTool):
             ).from_outside()
         if session.is_multiplayer:
             return ErrorResponse(
-                message=_OTHERS_READ_THIS, session_id=session.session_id
+                message=OTHERS_READ_THIS, session_id=session.session_id
             ).from_outside()
         chat_id = (session_id or "").strip()
         if not chat_id:
