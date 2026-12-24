@@ -274,6 +274,22 @@ async def test_an_apply_clears_the_last_stop_and_records_its_own(
 
 
 @pytest.mark.asyncio
+async def test_the_last_stops_record_is_cleared_before_the_first_step(
+    monkeypatch, account, stops
+):
+    """So a run that crashes in its first step leaves no step on the page
+    rather than the earlier run's."""
+    steps = Steps(monkeypatch, failing=STEP_NAMES[0])
+    steps_run_at_clear: list[int] = []
+    stops.clear.side_effect = lambda *_: steps_run_at_clear.append(len(steps.calls))
+
+    await routine.erase_account(USER_ID, dry_run=False)
+
+    assert steps_run_at_clear == [0]
+    assert [name for name, _ in steps.calls] == STEP_NAMES[:1]
+
+
+@pytest.mark.asyncio
 async def test_a_failed_step_does_not_stop_a_dry_run(monkeypatch, account):
     steps = Steps(monkeypatch, failing="files")
 
