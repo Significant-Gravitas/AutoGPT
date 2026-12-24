@@ -74,12 +74,12 @@ SYNONYMS: dict[str, tuple[str, ...]] = {
     "http": ("web",),
     "api": ("request",),
     "tweet": ("twitter",),
-    # A person asked for by role is an expert. Without this, "someone to run
-    # my LinkedIn" ranked share_run first: its text shares "run" and "link"
-    # (LinkedIn splits into "linked in"), and tools win ties on coverage.
-    "someone": ("expert",),
-    "somebody": ("expert",),
 }
+
+# A person asked for by role is an expert: "someone to run my LinkedIn",
+# "somebody who knows tax". Only a role request gets that link: in "send an
+# email to someone" the person receives the action, which is still a tool's.
+_ROLE_REQUEST = re.compile(r"\b(?:someone|somebody)\s+(?:to|who|that|for)\b")
 
 _SUFFIXES = ("ing", "ed", "al", "ion", "or", "er")
 _MIN_STEM = 4
@@ -131,15 +131,22 @@ def tokenize(text: str) -> list[str]:
 _SYNONYM_STEMS: dict[str, tuple[str, ...]] = {
     stem(word): tuple(stem(s) for s in synonyms) for word, synonyms in SYNONYMS.items()
 }
+_PERSON_STEMS = frozenset({stem("someone"), stem("somebody")})
+_EXPERT_STEM = stem("expert")
 
 
 def query_groups(text: str) -> list[list[str]]:
     """Distinct query tokens, each with its synonyms: one group per concept
     so coverage counts a concept once however it was matched."""
-    return [
+    groups = [
         [token, *_SYNONYM_STEMS.get(token, ())]
         for token in dict.fromkeys(tokenize(text))
     ]
+    if _ROLE_REQUEST.search(text.lower()):
+        for group in groups:
+            if group[0] in _PERSON_STEMS:
+                group.append(_EXPERT_STEM)
+    return groups
 
 
 def normalize_name(text: str) -> str:
