@@ -132,6 +132,37 @@ describe("SignupPage", () => {
     ).toBeDefined();
   });
 
+  test("hosted sign-up help offers support, not a waitlist", async () => {
+    vi.stubEnv("NEXT_PUBLIC_BEHAVE_AS", "CLOUD");
+    render(<SignupPage />);
+
+    fillValidForm();
+    fireEvent.click(screen.getByRole("button", { name: "Sign up" }));
+
+    await screen.findByText("User with this email already exists");
+    expect(
+      screen
+        .getByRole("link", { name: "contact@agpt.co" })
+        .getAttribute("href"),
+    ).toBe("mailto:contact@agpt.co");
+    expect(screen.queryAllByText(/closed beta|waitlist/i)).toHaveLength(0);
+    expect(screen.queryByText(/may not be allowed to sign up/i)).toBeNull();
+  });
+
+  test("self-hosted sign-up help points to agpt.co for the hosted version", async () => {
+    vi.stubEnv("NEXT_PUBLIC_BEHAVE_AS", "LOCAL");
+    render(<SignupPage />);
+
+    fillValidForm();
+    fireEvent.click(screen.getByRole("button", { name: "Sign up" }));
+
+    await screen.findByText("User with this email already exists");
+    expect(
+      screen.getByRole("link", { name: "agpt.co" }).getAttribute("href"),
+    ).toBe("https://agpt.co");
+    expect(screen.queryAllByText(/waitlist/i)).toHaveLength(0);
+  });
+
   test.each([
     ["new@agpt.com", true],
     ["new@agpt.co.uk", true],

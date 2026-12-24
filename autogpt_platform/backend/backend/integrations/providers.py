@@ -2,7 +2,6 @@ from enum import Enum
 from typing import Any
 
 
-# --8<-- [start:ProviderName]
 class ProviderName(str, Enum):
     """
     Provider names for integrations.
@@ -26,6 +25,7 @@ class ProviderName(str, Enum):
     GOOGLE = "google"
     GOOGLE_MAPS = "google_maps"
     GROQ = "groq"
+    HEYGEN = "heygen"
     HTTP = "http"
     HUBSPOT = "hubspot"
     ENRICHLAYER = "enrichlayer"
@@ -71,7 +71,9 @@ class ProviderName(str, Enum):
         This enables SDK users to define custom providers without
         modifying the enum.
         """
-        if isinstance(value, str):
+        # Only stored rows carry Python 3.13's "ProviderName.X", and their readers
+        # canonicalize it first; as input it is refused.
+        if isinstance(value, str) and not value.startswith("ProviderName."):
             # Create a pseudo-member that behaves like an enum member
             pseudo_member = str.__new__(cls, value)
             pseudo_member._name_ = value.upper()
@@ -116,8 +118,6 @@ class ProviderName(str, Enum):
             core_schema.str_schema(),
         )
 
-    # --8<-- [end:ProviderName]
-
 
 def provider_key(provider: "ProviderName | str") -> str:
     """Normalize a provider to its plain string key.
@@ -129,3 +129,20 @@ def provider_key(provider: "ProviderName | str") -> str:
     ``hasattr``/``getattr`` at every call site.
     """
     return getattr(provider, "value", None) or str(provider)
+
+
+def canonical_provider(stored: str) -> str:
+    """The canonical provider value for a possibly-legacy stored string.
+
+    On Python 3.13, ``str(ProviderName.MCP)`` returns ``"ProviderName.MCP"``
+    instead of ``"mcp"``, and credentials persisted then still carry it.
+    Anything already canonical comes back unchanged.
+    """
+    if not stored.startswith("ProviderName."):
+        return stored
+    name = stored.removeprefix("ProviderName.")
+    try:
+        return ProviderName[name].value
+    except KeyError:
+        # An SDK provider's pseudo-member is named after its value, upper-cased.
+        return name.lower()

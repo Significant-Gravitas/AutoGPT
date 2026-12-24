@@ -23,6 +23,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { TeamBadge } from "@/components/contextual/TeamBadge/TeamBadge";
 import { RelativeTime } from "@/components/atoms/RelativeTime/RelativeTime";
 
 const PENDING_COLORS =
@@ -142,6 +143,7 @@ export function TaskListItem({
       }
       onClick={onClick}
       selected={selected}
+      badge={<TeamBadge teamId={run.team_id} />}
       testID={`library-run-item-${run.id}`}
       actions={
         <TaskActionsDropdown agent={agent} run={run} onDeleted={onDeleted} />

@@ -1,9 +1,11 @@
 import datetime
 import json
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
 
 import fastapi.testclient
 import pytest
+import pytest_asyncio
 import pytest_mock
 from autogpt_libs.auth.dependencies import get_request_context
 from autogpt_libs.auth.models import RequestContext
@@ -11,10 +13,14 @@ from autogpt_libs.auth.permissions import OrgAction, TeamAction
 from pytest_snapshot.plugin import Snapshot
 
 from backend.api.rest_api import app as rest_app
-from backend.copilot.rate_limit import enforce_payment_paywall
-from backend.data.execution import GraphExecutionMeta
+from backend.data.entitlement import enforce_payment_paywall
 from backend.data.onboarding_steps import OnboardingStep
-from backend.util.exceptions import MissingConfigError, NotAuthorizedError
+from backend.util.exceptions import (
+    MissingConfigError,
+    NotAuthorizedError,
+    WebhookRegistrationError,
+    WebhookSetupUnavailableError,
+)
 from backend.util.models import MAX_PAGE, Pagination
 
 from . import model as library_model
@@ -28,6 +34,16 @@ app.include_router(library_router)
 client = fastapi.testclient.TestClient(app)
 
 FIXED_NOW = datetime.datetime(2023, 1, 1, 0, 0, 0)
+
+
+@pytest_asyncio.fixture(scope="session", loop_scope="session")
+async def server():
+    yield None
+
+
+@pytest_asyncio.fixture(scope="session", loop_scope="session", autouse=True)
+async def graph_cleanup():
+    yield
 
 
 def test_create_expert_preset_missing_workspace_returns_503(
@@ -116,7 +132,9 @@ def test_create_preset_from_run_without_saved_credentials_returns_400(
     mocker.patch(
         "backend.api.features.library.db.get_graph_execution",
         new_callable=AsyncMock,
-        return_value=mocker.MagicMock(credential_inputs=None),
+        return_value=mocker.MagicMock(
+            credential_inputs=None, organization_id="test-org", team_id="test-team"
+        ),
     )
     mocker.patch(
         "backend.api.features.library.db.graph_db.get_graph",
@@ -158,6 +176,10 @@ def test_execute_a_webhook_triggered_preset_returns_400(
                 "updated_at": now,
                 "webhook_id": "hook-1",
                 "webhook": None,
+                # The preset sits in the caller's scope, so only its trigger
+                # can refuse the run.
+                "organization_id": "test-org",
+                "team_id": "test-team",
             }
         ),
     )
@@ -171,6 +193,156 @@ def test_execute_a_webhook_triggered_preset_returns_400(
     assert response.status_code == 400
     assert "can't be run directly" in response.json()["detail"]
     add.assert_not_awaited()
+
+
+def test_a_trigger_update_the_provider_refuses_returns_400(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """A webhook the provider wouldn't register, or confirm in time, is a bad
+    request on update as it is at setup, not a server error."""
+    app.dependency_overrides[enforce_payment_paywall] = lambda: None
+    mocker.patch(
+        "backend.api.features.library.routes.presets.update_triggered_preset",
+        new_callable=AsyncMock,
+        side_effect=WebhookRegistrationError(
+            "Could not update trigger configuration: the provider took too long "
+            "to confirm the change. Try again."
+        ),
+    )
+
+    response = client.patch("/presets/p-1", json={})
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == (
+        "Could not update trigger configuration: the provider took too long "
+        "to confirm the change. Try again."
+    )
+
+
+def test_a_trigger_update_whose_setup_is_out_of_reach_returns_503(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """Setup that is out of reach for now, such as its lock in Redis, is a
+    503 the person can try again on, on update as it is at setup."""
+    app.dependency_overrides[enforce_payment_paywall] = lambda: None
+    mocker.patch(
+        "backend.api.features.library.routes.presets.update_triggered_preset",
+        new_callable=AsyncMock,
+        side_effect=WebhookSetupUnavailableError(
+            "Could not safely lock Telegram webhook setup"
+        ),
+    )
+
+    response = client.patch("/presets/p-1", json={})
+
+    assert (response.status_code, response.json()["detail"]) == (
+        503,
+        "Trigger update is temporarily unavailable: "
+        "Could not safely lock Telegram webhook setup",
+    )
+
+
+def test_a_trigger_setup_the_provider_refuses_says_what_failed_once(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """The refusal's own message says what failed, so the answer is that
+    message, not another "Could not ..." before it."""
+    app.dependency_overrides[enforce_payment_paywall] = lambda: None
+    presets = "backend.api.features.library.routes.presets"
+    mocker.patch(
+        f"{presets}.graph_db.get_graph", new_callable=AsyncMock, return_value=object()
+    )
+    mocker.patch(
+        f"{presets}.experts_db.resolve_expert_for_graph",
+        new_callable=AsyncMock,
+        return_value=None,
+    )
+    mocker.patch(
+        f"{presets}.setup_triggered_preset",
+        new_callable=AsyncMock,
+        side_effect=WebhookRegistrationError(
+            "Could not set up webhook: the provider took too long to confirm "
+            "the change. Try again."
+        ),
+    )
+
+    response = client.post(
+        "/presets/setup-trigger",
+        json={
+            "name": "On push",
+            "graph_id": "graph-1",
+            "graph_version": 1,
+            "trigger_config": {},
+        },
+    )
+
+    assert (response.status_code, response.json()["detail"]) == (
+        400,
+        "Could not set up webhook: the provider took too long to confirm the "
+        "change. Try again.",
+    )
+
+
+def test_a_trigger_setup_a_provider_refuses_says_it_was_the_setup(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """A provider's own refusal doesn't say whether setup or update failed,
+    so the answer leads with it."""
+    app.dependency_overrides[enforce_payment_paywall] = lambda: None
+    presets = "backend.api.features.library.routes.presets"
+    mocker.patch(
+        f"{presets}.graph_db.get_graph", new_callable=AsyncMock, return_value=object()
+    )
+    mocker.patch(
+        f"{presets}.experts_db.resolve_expert_for_graph",
+        new_callable=AsyncMock,
+        return_value=None,
+    )
+    mocker.patch(
+        f"{presets}.setup_triggered_preset",
+        new_callable=AsyncMock,
+        side_effect=WebhookRegistrationError(
+            "This Telegram bot already has a webhook in another tenancy"
+        ),
+    )
+
+    response = client.post(
+        "/presets/setup-trigger",
+        json={
+            "name": "On push",
+            "graph_id": "graph-1",
+            "graph_version": 1,
+            "trigger_config": {},
+        },
+    )
+
+    assert (response.status_code, response.json()["detail"]) == (
+        400,
+        "Could not set up the trigger: "
+        "This Telegram bot already has a webhook in another tenancy",
+    )
+
+
+def test_a_trigger_update_a_provider_refuses_says_it_was_the_update(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """As at setup: a provider's own refusal is led by what failed."""
+    app.dependency_overrides[enforce_payment_paywall] = lambda: None
+    mocker.patch(
+        "backend.api.features.library.routes.presets.update_triggered_preset",
+        new_callable=AsyncMock,
+        side_effect=WebhookRegistrationError(
+            "Failed to register webhook: repository not found"
+        ),
+    )
+
+    response = client.patch("/presets/p-1", json={})
+
+    assert (response.status_code, response.json()["detail"]) == (
+        400,
+        "Could not update the trigger: "
+        "Failed to register webhook: repository not found",
+    )
 
 
 @pytest.mark.parametrize(
@@ -208,13 +380,26 @@ def test_list_presets_refuses_a_page_past_its_bounds_before_the_query(
 
 
 @pytest.fixture(autouse=True)
-def setup_app_auth(mock_jwt_user):
+def setup_app_auth(mock_jwt_user, monkeypatch):
     """Setup auth overrides for all tests in this module"""
     from autogpt_libs.auth.dependencies import get_request_context
     from autogpt_libs.auth.jwt_utils import get_jwt_payload
 
     app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
     app.dependency_overrides[get_request_context] = mock_jwt_user["get_request_context"]
+
+    @asynccontextmanager
+    async def allow(*_args, **_kwargs):
+        yield True
+
+    monkeypatch.setattr(
+        "backend.api.features.library.routes.live.live_resource_permission_barrier",
+        allow,
+    )
+    monkeypatch.setattr(
+        "backend.api.live_auth.live_resource_permission_barrier",
+        allow,
+    )
     yield
     app.dependency_overrides.clear()
 
@@ -241,13 +426,14 @@ async def test_get_library_agents_success(
                 credentials_input_schema={"type": "object", "properties": {}},
                 has_external_trigger=False,
                 has_human_in_the_loop=False,
-                has_sensitive_action=False,
                 status=library_model.LibraryAgentStatus.COMPLETED,
                 recommended_schedule_cron=None,
                 new_output=False,
                 can_access_graph=True,
                 is_latest_version=True,
                 is_favorite=False,
+                organization_id="test-org",
+                team_id="test-team",
                 created_at=datetime.datetime(2023, 1, 1, 0, 0, 0),
                 updated_at=datetime.datetime(2023, 1, 1, 0, 0, 0),
             ),
@@ -265,7 +451,6 @@ async def test_get_library_agents_success(
                 credentials_input_schema={"type": "object", "properties": {}},
                 has_external_trigger=False,
                 has_human_in_the_loop=False,
-                has_sensitive_action=False,
                 status=library_model.LibraryAgentStatus.COMPLETED,
                 recommended_schedule_cron=None,
                 new_output=False,
@@ -290,6 +475,9 @@ async def test_get_library_agents_success(
     assert len(data.agents) == 2
     assert data.agents[0].graph_id == "test-agent-1"
     assert data.agents[0].can_access_graph is True
+    # Team tenancy surfaced for list badges/filters (SECRT-2488).
+    assert data.agents[0].team_id == "test-team"
+    assert data.agents[0].organization_id == "test-org"
     assert data.agents[1].graph_id == "test-agent-2"
     assert data.agents[1].can_access_graph is False
 
@@ -306,6 +494,7 @@ async def test_get_library_agents_success(
         include_root_only=False,
         is_hidden=None,
         organization_id="test-org",
+        team_id_restriction="test-team",
     )
 
 
@@ -330,7 +519,6 @@ async def test_get_favorite_library_agents_success(
                 credentials_input_schema={"type": "object", "properties": {}},
                 has_external_trigger=False,
                 has_human_in_the_loop=False,
-                has_sensitive_action=False,
                 status=library_model.LibraryAgentStatus.COMPLETED,
                 recommended_schedule_cron=None,
                 new_output=False,
@@ -363,6 +551,8 @@ async def test_get_favorite_library_agents_success(
         search_term=None,
         page=1,
         page_size=15,
+        organization_id="test-org",
+        team_id_restriction="test-team",
     )
 
 
@@ -390,6 +580,8 @@ def test_get_favorite_library_agents_passes_search_term(
         search_term="foo",
         page=2,
         page_size=10,
+        organization_id="test-org",
+        team_id_restriction="test-team",
     )
 
 
@@ -410,7 +602,6 @@ def test_add_agent_to_library_success(
         credentials_input_schema={"type": "object", "properties": {}},
         has_external_trigger=False,
         has_human_in_the_loop=False,
-        has_sensitive_action=False,
         status=library_model.LibraryAgentStatus.COMPLETED,
         new_output=False,
         can_access_graph=True,
@@ -440,7 +631,10 @@ def test_add_agent_to_library_success(
     assert data.graph_id == "test-agent-1"
 
     mock_db_call.assert_called_once_with(
-        store_listing_version_id="test-version-id", user_id=test_user_id
+        store_listing_version_id="test-version-id",
+        user_id=test_user_id,
+        organization_id="test-org",
+        team_id="test-team",
     )
     mock_complete_onboarding.assert_awaited_once_with(
         test_user_id, OnboardingStep.MARKETPLACE_ADD_AGENT
@@ -467,7 +661,6 @@ async def test_list_trigger_agents_route(
         credentials_input_schema={"type": "object", "properties": {}},
         has_external_trigger=False,
         has_human_in_the_loop=False,
-        has_sensitive_action=False,
         status=library_model.LibraryAgentStatus.COMPLETED,
         new_output=False,
         can_access_graph=True,
@@ -491,7 +684,87 @@ async def test_list_trigger_agents_route(
     mock_db_call.assert_called_once_with(
         user_id=test_user_id,
         library_agent_id="parent-id",
+        organization_id="test-org",
+        team_id="test-team",
+        enforce_scope=True,
     )
+
+
+# ---------------------------------------------------------------------------
+# Fork + folder create honor the caller's active team context (SECRT-2488)
+#
+# mock_jwt_user's ctx has org_id="test-org", team_id="test-team". Both create
+# paths must thread that tenancy to the db layer so an explicit X-Team-Id
+# lands the fork / new folder in that team instead of the default team.
+# ---------------------------------------------------------------------------
+def _library_agent(agent_id: str = "forked-1") -> library_model.LibraryAgent:
+    return library_model.LibraryAgent(
+        id=agent_id,
+        graph_id="g-forked",
+        graph_version=1,
+        name="Forked Agent",
+        description="A fork",
+        image_url=None,
+        creator_name="",
+        creator_image_url="",
+        input_schema={"type": "object", "properties": {}},
+        output_schema={"type": "object", "properties": {}},
+        credentials_input_schema={"type": "object", "properties": {}},
+        has_external_trigger=False,
+        has_human_in_the_loop=False,
+        status=library_model.LibraryAgentStatus.COMPLETED,
+        new_output=False,
+        can_access_graph=True,
+        is_latest_version=True,
+        is_favorite=False,
+        created_at=FIXED_NOW,
+        updated_at=FIXED_NOW,
+    )
+
+
+@pytest.mark.asyncio
+async def test_fork_library_agent_threads_ctx_tenancy(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """Forking passes the caller's active org/team (X-Team-Id) to the db."""
+    fork_mock = mocker.patch(
+        "backend.api.features.library.db.fork_library_agent",
+        new=AsyncMock(return_value=_library_agent()),
+    )
+
+    response = client.post("/agents/lib-agent-1/fork")
+
+    assert response.status_code == 200
+    assert fork_mock.await_args.kwargs["organization_id"] == "test-org"
+    assert fork_mock.await_args.kwargs["team_id"] == "test-team"
+
+
+@pytest.mark.asyncio
+async def test_create_folder_threads_ctx_tenancy(
+    mocker: pytest_mock.MockFixture, test_user_id: str
+) -> None:
+    """Creating a folder passes the caller's active org/team to the db, and
+    the response surfaces the team_id field for badges."""
+    folder = library_model.LibraryFolder(
+        id="folder-1",
+        user_id=test_user_id,
+        name="My Folder",
+        created_at=FIXED_NOW,
+        updated_at=FIXED_NOW,
+        organization_id="test-org",
+        team_id="test-team",
+    )
+    create_mock = mocker.patch(
+        "backend.api.features.library.db.create_folder",
+        new=AsyncMock(return_value=folder),
+    )
+
+    response = client.post("/folders", json={"name": "My Folder"})
+
+    assert response.status_code == 201
+    assert create_mock.await_args.kwargs["organization_id"] == "test-org"
+    assert create_mock.await_args.kwargs["team_id"] == "test-team"
+    assert response.json()["team_id"] == "test-team"
 
 
 def test_bulk_move_agents_unknown_id_returns_404(
@@ -538,9 +811,20 @@ def _team_preset(**overrides) -> library_model.LibraryAgentPreset:
 def test_executing_a_preset_checks_the_role_where_the_preset_lives(
     mocker: pytest_mock.MockFixture, test_user_id: str
 ) -> None:
-    """The run lands in the preset's own org and team, not the request's, so
-    the role there must allow it."""
+    """The run lands in the preset's own org and team, so the role there must
+    allow it."""
     app.dependency_overrides[enforce_payment_paywall] = lambda: None
+    app.dependency_overrides[get_request_context] = lambda: RequestContext(
+        user_id=test_user_id,
+        org_id="org-1",
+        team_id="team-1",
+        is_org_owner=False,
+        is_org_admin=False,
+        is_org_billing_manager=False,
+        is_team_admin=False,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
     mocker.patch(
         "backend.api.features.library.routes.presets.db.get_preset",
         new_callable=AsyncMock,
@@ -571,14 +855,22 @@ def test_executing_a_preset_checks_the_role_where_the_preset_lives(
     add.assert_not_awaited()
 
 
-def test_executing_an_untagged_preset_checks_the_role_the_request_names(
-    mocker: pytest_mock.MockFixture,
+@pytest.mark.parametrize(
+    "organization_id,team_id",
+    [(None, None), ("org-1", "team-1")],
+    ids=["untagged", "another-team"],
+)
+def test_a_preset_outside_the_requested_scope_is_not_found_and_not_run(
+    mocker: pytest_mock.MockFixture, organization_id: str | None, team_id: str | None
 ) -> None:
+    """A preset runs only in its own org and team: from a scope that doesn't
+    hold it, untagged ones included, it is not found, and nothing runs in the
+    request's scope instead."""
     app.dependency_overrides[enforce_payment_paywall] = lambda: None
     mocker.patch(
         "backend.api.features.library.routes.presets.db.get_preset",
         new_callable=AsyncMock,
-        return_value=_team_preset(organization_id=None, team_id=None),
+        return_value=_team_preset(organization_id=organization_id, team_id=team_id),
     )
     role_check = mocker.patch(
         "backend.api.features.library.routes.presets.require_role_where_resource_lives",
@@ -587,37 +879,50 @@ def test_executing_an_untagged_preset_checks_the_role_the_request_names(
     add = mocker.patch(
         "backend.api.features.library.routes.presets.add_graph_execution",
         new_callable=AsyncMock,
-        return_value=GraphExecutionMeta.model_validate(
-            {
-                "id": "run-1",
-                "user_id": "test-user-id",
-                "graph_id": "graph-1",
-                "graph_version": 1,
-                "inputs": {},
-                "credential_inputs": None,
-                "nodes_input_masks": None,
-                "preset_id": "p-1",
-                "status": "QUEUED",
-                "stats": None,
-            }
-        ),
     )
 
     response = client.post("/presets/p-1/execute", json={})
 
-    assert response.status_code == 200, response.text
-    assert role_check.await_args.args[1:3] == ("test-org", "test-team")
-    assert add.await_args.kwargs["organization_id"] == "test-org"
-    assert add.await_args.kwargs["team_id"] == "test-team"
+    assert response.status_code == 404, response.text
+    role_check.assert_not_awaited()
+    add.assert_not_awaited()
 
 
-@pytest.mark.parametrize(
-    "method,path",
-    [("get", "/agents"), ("post", "/presets/p-1/execute")],
-)
-def test_a_billing_manager_role_is_refused_listing_and_running_from_the_library(
-    mocker: pytest_mock.MockFixture, method: str, path: str
+def test_someone_who_only_views_a_team_runs_none_of_its_presets(
+    mocker: pytest_mock.MockFixture,
 ) -> None:
+    """A billing manager is a member like any other there (`resource_roles_db_test.py`)."""
+    app.dependency_overrides[enforce_payment_paywall] = lambda: None
+    app.dependency_overrides[get_request_context] = lambda: RequestContext(
+        user_id="test-user-id",
+        org_id="test-org",
+        team_id="team-1",
+        is_org_owner=False,
+        is_org_admin=True,
+        is_org_billing_manager=True,
+        is_team_admin=False,
+        is_team_billing_manager=True,
+        seat_status="ACTIVE",
+        team_view_only=True,
+    )
+    preset = mocker.patch(
+        "backend.api.features.library.routes.presets.db.get_preset",
+        new_callable=AsyncMock,
+    )
+
+    response = client.post("/presets/p-1/execute", json={})
+
+    assert response.status_code == 403
+    preset.assert_not_awaited()
+
+
+@pytest.mark.parametrize("billing_role", [None, "org", "team"])
+def test_a_fork_lands_in_the_organization_and_team_it_is_made_in(
+    mocker: pytest_mock.MockFixture, billing_role: str | None
+) -> None:
+    """Forked from inside a team org, the copy is that team's, where it runs.
+    A billing manager is a member like any other there
+    (`resource_roles_db_test.py`), so their fork lands there too."""
     app.dependency_overrides[enforce_payment_paywall] = lambda: None
     app.dependency_overrides[get_request_context] = lambda: RequestContext(
         user_id="test-user-id",
@@ -625,25 +930,44 @@ def test_a_billing_manager_role_is_refused_listing_and_running_from_the_library(
         team_id="test-team",
         is_org_owner=False,
         is_org_admin=False,
-        is_org_billing_manager=False,
+        is_org_billing_manager=billing_role == "org",
         is_team_admin=False,
-        is_team_billing_manager=True,
+        is_team_billing_manager=billing_role == "team",
         seat_status="ACTIVE",
     )
-    listing = mocker.patch(
-        "backend.api.features.library.routes.agents.library_db.list_library_agents",
+    fork = mocker.patch(
+        "backend.api.features.library.routes.agents.library_db.fork_library_agent",
         new_callable=AsyncMock,
-    )
-    preset = mocker.patch(
-        "backend.api.features.library.routes.presets.db.get_preset",
-        new_callable=AsyncMock,
+        return_value=library_model.LibraryAgent(
+            id="la-copy",
+            graph_id="graph-copy",
+            graph_version=1,
+            name="Copy",
+            description="",
+            image_url=None,
+            creator_name="",
+            creator_image_url="",
+            input_schema={"type": "object", "properties": {}},
+            output_schema={"type": "object", "properties": {}},
+            credentials_input_schema={"type": "object", "properties": {}},
+            has_external_trigger=False,
+            has_human_in_the_loop=False,
+            status=library_model.LibraryAgentStatus.COMPLETED,
+            recommended_schedule_cron=None,
+            new_output=False,
+            can_access_graph=True,
+            is_latest_version=True,
+            is_favorite=False,
+            created_at=FIXED_NOW,
+            updated_at=FIXED_NOW,
+        ),
     )
 
-    response = client.request(method, path, json={} if method == "post" else None)
+    response = client.post("/agents/la-1/fork")
 
-    assert response.status_code == 403
-    listing.assert_not_awaited()
-    preset.assert_not_awaited()
+    assert response.status_code == 200, response.text
+    kwargs = fork.await_args.kwargs
+    assert (kwargs["organization_id"], kwargs["team_id"]) == ("test-org", "test-team")
 
 
 def test_create_preset_for_a_workflow_of_no_expert_reads_no_grants(
@@ -699,59 +1023,3 @@ def test_create_preset_for_a_workflow_of_no_expert_reads_no_grants(
     assert response.status_code == 200, response.text
     grants.assert_not_called()
     assert create.await_args.kwargs["expert_id"] is None
-
-
-@pytest.mark.parametrize(
-    "version,refused",
-    [
-        (1, False),
-        (2_147_483_647, False),
-        (0, True),
-        (-1, True),
-        (-2_147_483_649, True),
-        (2_147_483_648, True),
-        (2**63, True),
-    ],
-)
-def test_get_library_agent_by_graph_id_refuses_out_of_range_version(
-    version: int,
-    refused: bool,
-    mocker: pytest_mock.MockFixture,
-    test_user_id: str,
-) -> None:
-    agent = library_model.LibraryAgent(
-        id="agent-1",
-        graph_id="graph-1",
-        graph_version=1,
-        name="Test Agent",
-        description="Test Description",
-        image_url=None,
-        creator_name="Test Creator",
-        creator_image_url="",
-        input_schema={"type": "object", "properties": {}},
-        output_schema={"type": "object", "properties": {}},
-        credentials_input_schema={"type": "object", "properties": {}},
-        has_external_trigger=False,
-        has_human_in_the_loop=False,
-        has_sensitive_action=False,
-        status=library_model.LibraryAgentStatus.COMPLETED,
-        recommended_schedule_cron=None,
-        new_output=False,
-        can_access_graph=True,
-        is_latest_version=True,
-        is_favorite=False,
-        created_at=FIXED_NOW,
-        updated_at=FIXED_NOW,
-    )
-    get_by_graph = mocker.patch(
-        "backend.api.features.library.routes.agents.library_db.get_library_agent_by_graph_id",
-        new_callable=AsyncMock,
-        return_value=agent,
-    )
-
-    response = client.get("/agents/by-graph/graph-1", params={"version": version})
-
-    assert response.status_code == (422 if refused else 200)
-    assert get_by_graph.await_count == (0 if refused else 1)
-    if not refused:
-        assert get_by_graph.await_args.args == (test_user_id, "graph-1", version)

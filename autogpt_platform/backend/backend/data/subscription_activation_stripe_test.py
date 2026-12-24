@@ -78,13 +78,15 @@ async def test_discount_duration_and_tax_changes_require_new_consent(
                 }
             ]
         },
-        "discounts": [{"coupon": {"percent_off": 50, "duration": "forever"}}],
+        "discounts": [
+            {"source": {"coupon": {"percent_off": 50, "duration": "forever"}}}
+        ],
     }
     monkeypatch.setattr(billing, "stripe_call", AsyncMock(return_value=invoice))
     forever = await billing.quote_terms(trial, live_subscription)
     assert forever.renewal_discounts[0].percent_off == 50
     assert forever.renewal_discounts[0].duration == "forever"
-    invoice["discounts"][0]["coupon"]["duration"] = "once"
+    invoice["discounts"][0]["source"]["coupon"]["duration"] = "once"
     once = await billing.quote_terms(trial, live_subscription)
     assert once.amount_due == forever.amount_due
     assert not once.same_charge_as(forever)
@@ -124,10 +126,12 @@ async def test_alternate_quote_only_discloses_applicable_discounts(
         "lines": preview_lines("price_max"),
         "discounts": [
             {
-                "coupon": {
-                    "percent_off": 50,
-                    "duration": "forever",
-                    "applies_to": {"products": [product]},
+                "source": {
+                    "coupon": {
+                        "percent_off": 50,
+                        "duration": "forever",
+                        "applies_to": {"products": [product]},
+                    }
                 }
             }
         ],
@@ -137,7 +141,7 @@ async def test_alternate_quote_only_discloses_applicable_discounts(
     terms = await billing.quote_terms(trial, live, "MAX")
     assert len(terms.renewal_discounts) == discount_count
     assert terms.amount_due == 9000
-    assert "discounts.coupon.applies_to" in calls.await_args.kwargs["expand"]
+    assert "discounts.source.coupon.applies_to" in calls.await_args.kwargs["expand"]
 
 
 @pytest.mark.asyncio
@@ -156,10 +160,12 @@ async def test_restricted_discount_requires_known_selected_product(
         "lines": preview_lines("price_pro"),
         "discounts": [
             {
-                "coupon": {
-                    "percent_off": 50,
-                    "duration": "forever",
-                    "applies_to": {"products": ["prod_pro"]},
+                "source": {
+                    "coupon": {
+                        "percent_off": 50,
+                        "duration": "forever",
+                        "applies_to": {"products": ["prod_pro"]},
+                    }
                 }
             }
         ],

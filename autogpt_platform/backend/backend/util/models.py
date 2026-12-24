@@ -10,9 +10,14 @@ import pydantic
 MAX_PAGE = 1_000_000
 # Above the largest page our frontend asks for: 1,000 store agents, on the marketplace home.
 MAX_PAGE_SIZE = 1_000
-# Postgres signed 32-bit `Int` ceiling for `AgentGraph.version` / `LibraryAgent.agentGraphVersion`.
+# The largest number the database columns that hold a graph version can keep.
 MAX_GRAPH_VERSION = 2_147_483_647
+# A version a request names.
 GraphVersion = Annotated[int, pydantic.Field(ge=1, le=MAX_GRAPH_VERSION)]
+# A version on a model that also reads stored rows, so it takes any the column can.
+StoredGraphVersion = Annotated[
+    int, pydantic.Field(ge=-MAX_GRAPH_VERSION - 1, le=MAX_GRAPH_VERSION)
+]
 
 
 class Pagination(pydantic.BaseModel):

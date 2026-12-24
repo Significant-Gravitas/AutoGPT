@@ -20,18 +20,10 @@ import {
   type Step,
   useOnboardingWizardStore,
 } from "../../store";
-import {
-  getReportedPricingVariant,
-  getSubscriptionPricingExperimentConfig,
-  getSubscriptionPricingExperimentPlans,
-} from "../SubscriptionStep/helpers";
+import { ONBOARDING_PLANS } from "../SubscriptionStep/helpers";
 import { PlanTrialStep } from "../SubscriptionStep/PlanTrialStep";
-import { getGetExperimentsGetExperimentAssignmentMockHandler } from "@/app/api/__generated__/endpoints/experiments/experiments.msw";
-import { getGetTrialsGetTrialStatusMockHandler200 } from "@/app/api/__generated__/endpoints/trials/trials.msw";
 import { getGetBrainDumpPlanMockHandler200 } from "@/app/api/__generated__/endpoints/brain-dump/brain-dump.msw";
 import type { PlanResponse } from "@/app/api/__generated__/models/planResponse";
-import { Experiment } from "@/app/api/__generated__/models/experiment";
-import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 
 vi.mock("@posthog/react", () => ({
   usePostHog: () => undefined,
@@ -94,7 +86,6 @@ afterEach(() => {
   removeGtagShim();
   vi.unstubAllEnvs();
   mockSearchParams.current = new URLSearchParams();
-  useAuthStore.setState({ user: null, hasLoadedUser: false });
 });
 
 beforeEach(() => {
@@ -132,19 +123,10 @@ function restoreLocation() {
   });
 }
 
-describe("subscription pricing experiment helpers", () => {
-  test("defaults to monthly billing with no highlighted plan (matches the paywall)", () => {
-    expect(getSubscriptionPricingExperimentConfig(undefined)).toMatchObject({
-      billing: "monthly",
-      highlightedPlan: null,
-      variant: "control",
-    });
-  });
-
-  test("highlights no plan when highlightedPlan is null", () => {
-    const plans = getSubscriptionPricingExperimentPlans(null);
-    const pro = plans.find((plan) => plan.key === "PRO");
-    const max = plans.find((plan) => plan.key === "MAX");
+describe("onboarding plans", () => {
+  test("highlights no plan", () => {
+    const pro = ONBOARDING_PLANS.find((plan) => plan.key === "PRO");
+    const max = ONBOARDING_PLANS.find((plan) => plan.key === "MAX");
 
     expect(pro).toMatchObject({
       highlighted: false,
@@ -156,47 +138,6 @@ describe("subscription pricing experiment helpers", () => {
       badge: null,
       buttonVariant: "primary",
     });
-  });
-
-  test("maps PostHog variants to billing and highlighted plan config", () => {
-    expect(getSubscriptionPricingExperimentConfig("monthly-pro")).toMatchObject(
-      {
-        billing: "monthly",
-        highlightedPlan: "PRO",
-        variant: "monthly-pro",
-      },
-    );
-    expect(getSubscriptionPricingExperimentConfig("yearly-max")).toMatchObject({
-      billing: "yearly",
-      highlightedPlan: "MAX",
-      variant: "yearly-max",
-    });
-  });
-
-  test("moves the highlighted styling from Max to Pro", () => {
-    const plans = getSubscriptionPricingExperimentPlans("PRO");
-    const pro = plans.find((plan) => plan.key === "PRO");
-    const max = plans.find((plan) => plan.key === "MAX");
-
-    expect(pro).toMatchObject({
-      highlighted: true,
-      badge: "Best value",
-      buttonVariant: "primary",
-    });
-    expect(max).toMatchObject({
-      highlighted: false,
-      badge: null,
-      buttonVariant: "primary",
-    });
-  });
-
-  test("reports a pricing arm only once PostHog has assigned a real one", () => {
-    expect(getReportedPricingVariant("yearly-max", true)).toBe("yearly-max");
-    expect(getReportedPricingVariant("control", true)).toBe("control");
-    // Still loading flags, not enrolled, or an arm this page does not know.
-    expect(getReportedPricingVariant("yearly-max", false)).toBeUndefined();
-    expect(getReportedPricingVariant(null, true)).toBeUndefined();
-    expect(getReportedPricingVariant("annual-team", true)).toBeUndefined();
   });
 });
 
@@ -253,37 +194,30 @@ describe("PlanTrialStep with a paywall and no trial", () => {
     ).toBeDefined();
   });
 
-  test("an assigned monthly Pro arm starts on monthly billing", async () => {
-    assignArm("monthly-pro");
-
-    render(<PlanTrialStep hasPaywall />);
-
-    await waitFor(() => {
-      expect(useOnboardingWizardStore.getState().selectedBilling).toBe(
-        "monthly",
-      );
-    });
-    expect(
-      await screen.findByText(/^You pay \$50, plus any applicable tax\./),
-    ).toBeDefined();
-  });
-
-  test("an assigned arm's billing default does not override a user-selected cycle", async () => {
-    assignArm("monthly-pro");
+  test("bills yearly for a yearly cycle the user picked", () => {
     useOnboardingWizardStore.getState().setSelectedBilling("yearly");
 
     render(<PlanTrialStep hasPaywall />);
 
-    await waitFor(() => {
-      expect(useOnboardingWizardStore.getState().selectedBilling).toBe(
-        "yearly",
-      );
-    });
     expect(
-      await screen.findByText(/^You pay \$510, plus any applicable tax\./),
+      screen.getByText(/^You pay \$510, plus any applicable tax\./),
     ).toBeDefined();
     expect(
       screen.getByText("$510 a year until you cancel in Settings."),
+    ).toBeDefined();
+  });
+
+  // Saved progress from the retired pricing experiment can carry a yearly
+  // default the user never picked.
+  test("stays monthly for a yearly cycle the user did not pick", () => {
+    useOnboardingWizardStore.setState({ selectedBilling: "yearly" });
+
+    render(<PlanTrialStep hasPaywall />);
+
+    expect(
+      screen.getByText(
+        "$50 a month, plus any applicable tax. No contract, and you can cancel any time in Settings.",
+      ),
     ).toBeDefined();
   });
 
@@ -451,67 +385,7 @@ describe("PlanTrialStep with a paywall and no trial", () => {
     expect(gtagCalls.filter((call) => call[1] === "conversion")).toEqual([]);
   });
 
-  test("a yearly pricing arm forwards billing_cycle=yearly to checkout", async () => {
-    assignArm("yearly-pro");
-    let capturedTierBody: {
-      tier?: string;
-      billing_cycle?: string;
-      success_url?: string;
-    } | null = null;
-
-    server.use(
-      http.post("*/api/onboarding/profile", () =>
-        HttpResponse.json({}, { status: 200 }),
-      ),
-      http.post("*/api/credits/subscription", async ({ request }) => {
-        capturedTierBody = (await request.json()) as typeof capturedTierBody;
-        return HttpResponse.json({ url: null });
-      }),
-    );
-
-    render(<PlanTrialStep hasPaywall />);
-    expect(
-      await screen.findByText(
-        "$510 a year, plus any applicable tax. No contract, and you can cancel any time in Settings.",
-      ),
-    ).toBeDefined();
-    fireEvent.click(checkoutButton());
-
-    await waitFor(() => {
-      expect(capturedTierBody).not.toBeNull();
-    });
-    expect(capturedTierBody!.tier).toBe("PRO");
-    expect(capturedTierBody!.billing_cycle).toBe("yearly");
-    expect(capturedTierBody!.success_url).toContain("&plan=PRO&cycle=yearly");
-  });
-
-  test("a monthly pricing arm forwards billing_cycle=monthly to checkout", async () => {
-    assignArm("monthly-pro");
-    let capturedTierBody: { billing_cycle?: string } | null = null;
-
-    server.use(
-      http.post("*/api/onboarding/profile", () =>
-        HttpResponse.json({}, { status: 200 }),
-      ),
-      http.post("*/api/credits/subscription", async ({ request }) => {
-        capturedTierBody = (await request.json()) as typeof capturedTierBody;
-        return HttpResponse.json({ url: null });
-      }),
-    );
-
-    render(<PlanTrialStep hasPaywall />);
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Continue to checkout" }),
-    );
-
-    await waitFor(() => {
-      expect(capturedTierBody).not.toBeNull();
-    });
-    expect(capturedTierBody!.billing_cycle).toBe("monthly");
-  });
-
-  test("reports the paywall view once and the picked plan with its pricing arm to PostHog", async () => {
-    assignArm("yearly-max");
+  test("reports the paywall view once and the picked plan to PostHog", async () => {
     let capturedTierBody: { surface?: string } | null = null;
     server.use(
       http.post("*/api/credits/subscription", async ({ request }) => {
@@ -521,11 +395,6 @@ describe("PlanTrialStep with a paywall and no trial", () => {
     );
 
     render(<PlanTrialStep hasPaywall />);
-    await waitFor(() => {
-      expect(useOnboardingWizardStore.getState().selectedBilling).toBe(
-        "yearly",
-      );
-    });
     fireEvent.click(
       await screen.findByRole("button", { name: "Continue to checkout" }),
     );
@@ -543,35 +412,11 @@ describe("PlanTrialStep with a paywall and no trial", () => {
         "plan_selected",
         {
           subscription_tier: "PRO",
-          billing_cycle: "yearly",
+          billing_cycle: "monthly",
           surface: "onboarding",
-          pricing_variant: "yearly-max",
         },
       ],
     ]);
-  });
-
-  // A user outside the rollout sees the control layout but is not in the control arm.
-  test("reports no pricing arm for a user the experiment did not enrol", async () => {
-    assignArm(null);
-    server.use(
-      http.post("*/api/credits/subscription", () =>
-        HttpResponse.json({ url: null }),
-      ),
-    );
-
-    render(<PlanTrialStep hasPaywall />);
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Continue to checkout" }),
-    );
-
-    await waitFor(() => {
-      expect(posthogJS.capture).toHaveBeenCalledWith("plan_selected", {
-        subscription_tier: "PRO",
-        billing_cycle: "monthly",
-        surface: "onboarding",
-      });
-    });
   });
 
   test("reports the paywall view once per tab, even when the step mounts again", async () => {
@@ -686,30 +531,4 @@ function checkoutButton() {
 
 function eventsNamed(name: string) {
   return posthogJS.capture.mock.calls.filter(([event]) => event === name);
-}
-
-// Signs in a user with no trial, whom the backend assigned *variant* (null: not enrolled).
-function assignArm(variant: string | null) {
-  useAuthStore.setState({
-    user: { id: "user-1", email: "user-1@example.com", user_metadata: {} },
-    isUserLoading: false,
-    // Without it the store refetches the session, which this suite answers with nobody.
-    hasLoadedUser: true,
-  });
-  server.use(
-    getGetTrialsGetTrialStatusMockHandler200({
-      eligible: false,
-      active: false,
-    }),
-    getGetExperimentsGetExperimentAssignmentMockHandler(
-      variant === null
-        ? null
-        : {
-            experiment_key: Experiment.SUBSCRIPTION_PRICING,
-            variant,
-            source: "backend",
-            assigned_at: new Date("2026-10-11T00:00:00Z"),
-          },
-    ),
-  );
 }

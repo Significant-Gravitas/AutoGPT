@@ -13,12 +13,16 @@ from fastapi import HTTPException
 
 from backend.api.features import oauth_client_metadata, oauth_registration
 from backend.api.features.oauth_client_metadata import (
+    ClientMetadataDocument,
     client_host,
     is_metadata_document_client_id,
+    is_self_registered,
     is_verified_client_host,
     open_client_refusal,
 )
 from backend.api.features.oauth_client_metadata_test_helpers import (
+    CHATGPT_CLIENT_ID,
+    CHATGPT_DOCUMENT,
     CLIENT_ID,
     USER,
     VERIFIED_CLIENT_ID,
@@ -26,6 +30,8 @@ from backend.api.features.oauth_client_metadata_test_helpers import (
     oauth_app,
 )
 from backend.util.settings import Config
+
+JWT_BEARER = "urn:ietf:params:oauth:grant-type:jwt-bearer"
 
 
 @pytest.mark.parametrize(
@@ -76,10 +82,21 @@ def test_anything_else_is_not_a_metadata_document_client_id(client_id: str):
     assert not is_metadata_document_client_id(client_id)
 
 
-def test_a_document_that_describes_a_public_client_is_used():
-    assert (
-        oauth_client_metadata._document_problem(metadata_document(), CLIENT_ID) is None
-    )
+@pytest.mark.parametrize(
+    "document, client_id",
+    [
+        (metadata_document(), CLIENT_ID),
+        # It prefers private_key_jwt, which this server doesn't advertise, and
+        # can also sign in with none.
+        (ClientMetadataDocument(**CHATGPT_DOCUMENT), CHATGPT_CLIENT_ID),
+        (metadata_document(grant_types=["authorization_code", JWT_BEARER]), CLIENT_ID),
+    ],
+    ids=["a public client", "ChatGPT's", "an unsupported grant type alongside"],
+)
+def test_a_document_that_describes_a_public_client_is_used(
+    document: ClientMetadataDocument, client_id: str
+):
+    assert oauth_client_metadata._document_problem(document, client_id) is None
 
 
 @pytest.mark.parametrize(
@@ -87,8 +104,14 @@ def test_a_document_that_describes_a_public_client_is_used():
     [
         # Fetched from one URL, it can't name another client.
         {"client_id": "https://agents.example/other.json"},
+        # A client that can't sign in without a secret.
         {"token_endpoint_auth_method": "private_key_jwt"},
+        {
+            "token_endpoint_auth_method": "private_key_jwt",
+            "token_endpoint_auth_methods_supported": ["private_key_jwt"],
+        },
         {"grant_types": ["client_credentials"]},
+        {"grant_types": ["refresh_token", JWT_BEARER]},
         {"response_types": ["token"]},
         {"redirect_uris": ["javascript:alert(document.domain)"]},
         {"redirect_uris": ["http://evil.example/callback"]},
@@ -237,6 +260,57 @@ def test_an_app_with_no_owner_stops_with_the_setting_for_its_kind(
 
     assert (refusal is not None) == refused
     assert open_client_refusal(oauth_app(owner_id="owner", client_id=client_id)) is None
+
+
+@pytest.mark.parametrize(
+    "local_pc_client_id, owner_id, client_id, self_registered",
+    [
+        ("autogpt-local-executor", "owner", "agpt_client_abc", False),
+        ("autogpt-local-executor", None, "agpt_client_abc", True),
+        ("autogpt-local-executor", None, CLIENT_ID, True),
+        ("autogpt-local-executor", "owner", "autogpt-local-executor", False),
+        # The app an install registers before any account exists.
+        ("autogpt-local-executor", None, "autogpt-local-executor", False),
+        ("my-executor", None, "autogpt-local-executor", True),
+        # A document's URL is the document's, whatever the settings name.
+        (CLIENT_ID, None, CLIENT_ID, True),
+    ],
+)
+def test_an_app_with_no_owner_is_self_registered_unless_it_is_the_local_pc_app(
+    monkeypatch: pytest.MonkeyPatch,
+    local_pc_client_id: str,
+    owner_id: str | None,
+    client_id: str,
+    self_registered: bool,
+):
+    monkeypatch.setenv("CHAT_LOCAL_PC_EXECUTOR_OAUTH_CLIENT_ID", local_pc_client_id)
+
+    app = oauth_app(owner_id=owner_id, client_id=client_id)
+
+    assert is_self_registered(app) is self_registered
+
+
+def test_the_local_pc_app_with_no_owner_signs_in_with_both_settings_off(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """No client registered or described it, so neither setting is about it."""
+    monkeypatch.setenv(
+        "CHAT_LOCAL_PC_EXECUTOR_OAUTH_CLIENT_ID", "autogpt-local-executor"
+    )
+    monkeypatch.setattr(
+        oauth_client_metadata.settings.config,
+        "oauth_client_id_metadata_documents",
+        False,
+    )
+    monkeypatch.setattr(
+        oauth_registration.settings.config, "oauth_dynamic_client_registration", False
+    )
+
+    local_pc = oauth_app(owner_id=None, client_id="autogpt-local-executor")
+    registered = oauth_app(owner_id=None, client_id="agpt_client_abc")
+
+    assert open_client_refusal(local_pc) is None
+    assert open_client_refusal(registered) is not None
 
 
 @pytest.mark.parametrize(

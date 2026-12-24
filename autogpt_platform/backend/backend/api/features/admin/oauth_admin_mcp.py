@@ -14,6 +14,7 @@ from prisma.models import OAuthApplication
 from prisma.types import OAuthApplicationWhereInput
 from pydantic import BaseModel, Field
 
+from backend.api.external.v2.mcp_host import mcp_host_url
 from backend.api.external.v2.mcp_scopes import mcp_scopes
 from backend.api.external.v2.mcp_server import protected_resource_metadata
 from backend.api.features.oauth_client_metadata import metadata_documents_enabled
@@ -91,7 +92,7 @@ async def check_mcp_sign_in() -> MCPSignInCheck:
         )
     )
     return compare_mcp_sign_in(
-        server_url=f"{protected_resource_metadata().resource}/",
+        server_url=mcp_host_url() or f"{protected_resource_metadata().resource}/",
         base_url_is_set=bool(Settings().config.platform_base_url),
         self_registration=registration_enabled(),
         metadata_documents=metadata_documents_enabled(),

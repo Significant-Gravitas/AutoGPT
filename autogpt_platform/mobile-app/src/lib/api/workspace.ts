@@ -8,6 +8,7 @@ import {
 import { assertSameSession, clearAccessToken, sessionMark } from "@/lib/auth/token";
 
 import { ApiError, apiRequest, apiUrl, authHeaders } from "./client";
+import { formDataFile } from "./formDataFile";
 
 export interface WorkspaceFile {
   id: string;
@@ -194,15 +195,13 @@ export async function uploadSessionFile(sessionID: string | null, file: LocalFil
   const url = apiUrl("/api/workspace/files/upload", {
     session_id: sessionID ?? undefined,
   });
-  // A fresh body per request: React Native reads the file as it sends.
+  // A fresh body per request: the file bytes are read as each attempt sends.
   const response = await fetchWithFreshToken(url, () => {
     const body = new FormData();
-    // React Native's FormData takes a file by its URI.
-    body.append("file", {
-      uri: file.uri,
-      name: file.name,
-      type: file.mimeType,
-    } as unknown as Blob);
+    body.append(
+      "file",
+      formDataFile({ uri: file.uri, name: file.name, type: file.mimeType }),
+    );
     return { method: "POST", body };
   });
   if (!response.ok) {

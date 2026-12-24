@@ -42,8 +42,8 @@ class StagehandRecommendedLLMModel(str, Enum):
         return _replacement_for(value)
 
     # OpenAI
-    GPT41 = "gpt-4.1-2025-04-14"
-    GPT41_MINI = "gpt-4.1-mini-2025-04-14"
+    GPT6_1_TERRA = "gpt-6.1-terra"
+    GPT6_LUNA = "gpt-6-luna"
 
     # Anthropic
     CLAUDE_4_6_SONNET = "claude-sonnet-4-6"
@@ -85,11 +85,15 @@ class StagehandRecommendedLLMModel(str, Enum):
         return MODEL_METADATA[LLMModel(self.value)].max_output_tokens
 
 
-# Models this block offered that their provider has retired, and what a node
-# saved on one runs on. Anthropic retires Claude Sonnet 4.5 on 2026-11-30;
-# Sonnet 4.6, this block's default, costs the same.
+# Models this block offered that their provider has retired or shuts down,
+# and what a node saved on one runs on. Anthropic retired Claude Sonnet 4.5
+# on 2026-11-30; Sonnet 4.6, this block's default, costs the same. OpenAI
+# shuts GPT-4.1 and GPT-4.1 mini down on 2027-01-14; each moves to the
+# nearest GPT-6 tier, which costs less, and keeps the node's OpenAI key.
 _RETIRED_MODELS: dict[str, StagehandRecommendedLLMModel] = {
     LLMModel.CLAUDE_4_5_SONNET.value: StagehandRecommendedLLMModel.CLAUDE_4_6_SONNET,
+    LLMModel.GPT41.value: StagehandRecommendedLLMModel.GPT6_1_TERRA,
+    LLMModel.GPT41_MINI.value: StagehandRecommendedLLMModel.GPT6_LUNA,
 }
 
 
