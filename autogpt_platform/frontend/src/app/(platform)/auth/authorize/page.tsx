@@ -24,6 +24,7 @@ import { ClientIdentity } from "./components/ClientIdentity";
 import { ConnectThisComputer } from "./components/ConnectThisComputer";
 import { LocalAppNotice } from "./components/LocalAppNotice";
 import { SignedInAccount } from "./components/SignedInAccount";
+import { StartedHereNotice } from "./components/StartedHereNotice";
 import { UnreviewedAppNotice } from "./components/UnreviewedAppNotice";
 import {
   appInfoErrorTitle,
@@ -274,6 +275,11 @@ export default function AuthorizePage() {
                 verified={!!appInfo.verified}
               />
             )}
+            {appInfo.verified &&
+              appInfo.client_host &&
+              !staysOnThisDevice(redirectURI!) && (
+                <StartedHereNotice host={appInfo.client_host} />
+              )}
             {appInfo.description && (
               <Text variant="body" tone="secondary">
                 {appInfo.description}
