@@ -271,10 +271,11 @@ An install from before `autogpt-platform-beta-v0.7.0` can't take the steps
 below. It still runs on the Supabase stack, so moving its data off it and
 changing its keys have to happen in a particular order. Keep your stack as it
 is and ask for help on [Discord](https://discord.gg/autogpt) or in a
-[GitHub issue](https://github.com/Significant-Gravitas/AutoGPT/issues). (One
-from before `autogpt-platform-beta-v0.6.67` also has no organizations yet,
-and must start `autogpt-platform-beta-v0.12.4` once before any newer
-migration.) Ask too if an upgrade already stopped at
+[GitHub issue](https://github.com/Significant-Gravitas/AutoGPT/issues),
+without posting your `.env` files or a database dump, which hold your keys
+and your data. (One from before `autogpt-platform-beta-v0.6.67` also has no
+organizations yet, and must start `autogpt-platform-beta-v0.12.4` once before
+any newer migration.) Ask too if an upgrade already stopped at
 `20261211120100_org_tenancy_required` with "Rows without an organization
 remain", and keep the stack stopped meanwhile.
 
@@ -311,14 +312,23 @@ starting with the version you have now still running:
    The upgrade to v0.12.12 already runs migrations that change your data, and
    once they have run, your old release can't run on the database: these
    files are your only way back to it. Keep them until the second upgrade
-   works. Going back means restoring both: copy the `.env` files back where
-   they were, give the dump its old name and use that section's restore
-   commands. An install with no `backend/.env` ran on
-   `backend/.env.default`, which checking out your old release brings back.
-   Before the old release starts, move away (don't delete) any of the three
-   files that the upgrade created and your copy doesn't have, because the old
-   release would use that file's new keys and passwords in place of the
-   defaults it ran on.
+   works. Going back means restoring both, in this order, still on v0.12.12
+   until the last step:
+
+   1. Copy the `.env` files back where they were. If you had no root `.env`,
+      keep the one the upgrade created for now, with its `POSTGRES_PASSWORD`
+      set to the `DB_PASS` your old release used: the one in your copy of
+      `backend/.env`, or else in that release's `backend/.env.default`.
+   2. Give the dump its old name and run that section's restore commands.
+      They start the database under v0.12.12, which gives it the password in
+      your root `.env`: the one your old release logs in with.
+   3. Move away (don't delete) any of the three files that the upgrade
+      created and your copy doesn't have, because the old release would use
+      that file's new keys and passwords in place of the defaults it ran on.
+      An install with no `backend/.env` ran on `backend/.env.default`, which
+      checking out your old release brings back.
+   4. Check out the release you ran before and start it with a build, as
+      that section says.
 3. Note the branch you're on, which the first command prints (nothing if
    you're on a release's tag), then check out v0.12.12. A release's tag has
    no branch, so `git pull` would fail on it:
@@ -329,10 +339,10 @@ starting with the version you have now still running:
    git checkout autogpt-platform-beta-v0.12.12
    ```
 
-   Then upgrade as the sections below that apply to your install say, all
-   but the data check, without their queue steps, which step 1 did, and
-   without their `git pull`. If none of them applies,
-   `docker compose up -d --build` is the whole upgrade.
+   Then upgrade as the sections below that apply to your install say,
+   without their queue steps, which step 1 did, and without their `git pull`.
+   Of the data check, skip only the check itself, which can't read your data
+   yet, and the backup, which step 2 took.
 4. Once v0.12.12 runs, upgrade to the release you want by following the
    sections below that apply now, the data check included. Don't repeat
    steps 1 to 3: from v0.12.12 on, RabbitMQ keeps its container, and the data
@@ -738,8 +748,10 @@ in steps, as
 [Upgrading from a release before v0.12.7](#upgrading-from-a-release-before-v0127)
 says, then come back to this version and run the check. That section sends
 an install from before `autogpt-platform-beta-v0.7.0`, still on the Supabase
-stack, to ask for help first; without `20260404000000_add_org_team_tables`
-too, the install is that old.
+stack, to ask for help first. Without `20260404000000_add_org_team_tables`
+too, the install is that old, but having it doesn't rule that out:
+`autogpt-platform-beta-v0.6.67` to `autogpt-platform-beta-v0.6.70` have it
+and still run Supabase, so go by the release you noted before `git pull`.
 
 Each line it prints is a section, a description and a count. Every line whose
 description starts with `must be 0:` has to be 0 before you upgrade. If one
