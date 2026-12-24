@@ -395,7 +395,7 @@ def _routine_line(routine: ExpertRoutineModel) -> str:
 
 def render_team_expert_workflows_block(expert: Expert) -> ContextBlock:
     workflows = _workflow_lines(expert)
-    given = "Workflows your team gave you. Run one with `run_agent` and the ids below; `view_agent_output` shows what a run made. Each run is private to the user, uses your team's connections and counts toward your spending limits, which the whole team shares. You can't run, change, schedule or add any other: someone who manages the team's experts adds them on your page."
+    given = "Workflows your team gave you. Run one with `run_agent` and the ids below; `tool:view_agent_output` shows what a run made. Each run is private to the user, uses your team's connections and counts toward your spending limits, which the whole team shares. You can't run, change, schedule or add any other: someone who manages the team's experts adds them on your page."
     return ContextBlock(
         tag="expert_workflows",
         head=given if workflows else f"{given}\n- No workflows yet.",

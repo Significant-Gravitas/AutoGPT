@@ -45,6 +45,7 @@ from backend.integrations.expert_connections import team_expert_actor
 from backend.util.exceptions import ExpertNotFoundError
 from backend.util.file import store_media_file
 from backend.util.json import loads
+from backend.util.testing import sql_statements
 from backend.util.type import MediaFileType
 from backend.util.workspace import WorkspaceManager
 
@@ -629,7 +630,9 @@ async def test_entries_made_hidden_before_are_shown(scene: Scene) -> None:
             "teamId": scene.squad,
         }
     )
-    await db.execute_raw(MIGRATION.read_text(encoding="utf-8"))
+    async with db.tx() as tx:
+        for statement in sql_statements(MIGRATION.read_text(encoding="utf-8")):
+            await tx.execute_raw(statement)
     entries = await db.libraryagent.find_many(where=theirs)
     assert {e.id: e.isHidden for e in entries if e.isHidden} == {
         made_by_the_team.id: True

@@ -1121,6 +1121,7 @@ async def test_add_graph_execution_resume_backfills_org_from_row(mocker: MockerF
     mock_graph_exec.nodes_input_masks = {}
     mock_graph_exec.organization_id = "org-row"
     mock_graph_exec.trigger_source = None
+    mock_graph_exec.trigger_ref = None
     mock_graph_exec.expert_id = None
     mock_graph_exec.team_id = "team-row"
     mock_graph_exec.parent_execution_id = None
