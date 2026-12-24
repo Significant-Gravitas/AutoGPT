@@ -1,11 +1,10 @@
+import platform
 import random
 import string
 import tempfile
 from pathlib import Path
 
 import pytest
-
-import platform
 
 from forge.file_storage.base import FileStorage
 from forge.utils.exceptions import InvalidArgumentError, OperationNotAllowedError
@@ -54,7 +53,7 @@ def random_string():
 
 def get_echo_command(random_string: str):
     if platform.system() == "Windows":
-        return f'cmd /c echo Hello {random_string}!', "cmd"
+        return f"cmd /c echo Hello {random_string}!", "cmd"
     return f"echo 'Hello {random_string}!'", "echo"
 
 
