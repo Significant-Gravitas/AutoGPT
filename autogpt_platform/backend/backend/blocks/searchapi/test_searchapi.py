@@ -101,6 +101,17 @@ def test_results_from_response_keeps_google_redirect_links():
     assert r.url == goto
 
 
+def test_results_from_response_leaves_inline_images_out():
+    image = "data:image/png;base64,iVBORw0KGgo="
+    row = _row() | {"favicon": image, "thumbnail": image, "images": [{"image": image}]}
+    [r] = results_from_response(
+        {"knowledge_graph": {"image": image}, "organic_results": [row]}
+    )
+    assert "data:image" not in r.model_dump_json()
+    assert (r.title, r.url) == ("AutoGPT", "https://agpt.co")
+    assert r.description == "AutoGPT is a platform for building AI agents."
+
+
 def test_results_from_response_drops_non_url_links():
     rows = [_row(1, "CAESfQHrOzAV"), _row(2)]
     results = results_from_response({"organic_results": rows})
