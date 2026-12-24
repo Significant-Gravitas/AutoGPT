@@ -1543,7 +1543,11 @@ async def _kill_chat_box(
     except NotFoundException:
         return False
     except SandboxNotOwnedError as exc:
-        logger.warning("[E2B] Not killing %s: %s", sandbox_id, exc)
+        # An error, so that it raises an alert: the chat no longer names this box,
+        # and a paused one has no expiry.
+        logger.error(
+            "[E2B] Deleted chat %s leaves box %s behind: %s", owner.id, sandbox_id, exc
+        )
         return False
     await forget_sandbox(sandbox_id)
     logger.info("[E2B] Killed sandbox %.12s for %s", sandbox_id, owner)

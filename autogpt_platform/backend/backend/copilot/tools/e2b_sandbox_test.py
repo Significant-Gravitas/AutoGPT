@@ -831,12 +831,17 @@ class TestKillSandbox:
         ],
         ids=["another chat's", "another person's"],
     )
-    async def test_refuses_a_box_that_is_not_the_persons_in_this_chat(self, stamp):
+    async def test_leaves_a_box_that_is_not_the_persons_in_this_chat_and_says_so(
+        self, stamp, caplog
+    ):
         _mock_sandbox()
         _STAMPS[_SANDBOX_ID].metadata = stamp
         with _patch_sdk() as mock_cls:
             assert await self._kill() is False
         mock_cls.kill.assert_not_awaited()
+        errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+        assert len(errors) == 1
+        assert _SESSION_ID in errors[0] and _SANDBOX_ID in errors[0]
 
     async def test_a_box_already_gone_is_no_failure(self, caplog):
         with _patch_sdk() as mock_cls:
