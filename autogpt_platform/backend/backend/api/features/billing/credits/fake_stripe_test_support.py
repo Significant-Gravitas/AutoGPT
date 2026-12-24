@@ -27,8 +27,9 @@ from pydantic import BaseModel
 
 # How long the first of two charges is held for a second one to join it. Code
 # that lets only one through waits this out; code that lets both through shows
-# the second well within it.
-SECOND_CHARGE_WAIT_SECONDS = 4.0
+# the second well within it. It is a tenth of the shortest wait for another
+# save, so holding the first never makes the second give up.
+SECOND_CHARGE_WAIT_SECONDS = 1.2
 # A cap against a hang, never a wait a passing test sits through.
 HANG_SECONDS = 120.0
 

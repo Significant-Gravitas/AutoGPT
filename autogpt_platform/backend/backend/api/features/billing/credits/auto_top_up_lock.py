@@ -8,6 +8,7 @@ from redis.asyncio.lock import Lock as AsyncRedisLock
 from redis.exceptions import LockNotOwnedError
 
 from backend.data.redis_client import get_redis_async
+from backend.util.dropped_cancel import raise_a_dropped_cancel
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +86,7 @@ async def _keep_renewed(lock: AsyncRedisLock, user_id: str) -> None:
     """Reset the lock's expiry while its holder charges, so a slow Stripe call
     doesn't let the next save in before this charge is credited."""
     while True:
+        raise_a_dropped_cancel()
         await asyncio.sleep(_LOCK_RENEW_EVERY_SECONDS)
         try:
             async with asyncio.timeout(_REDIS_DEADLINE_SECONDS):
