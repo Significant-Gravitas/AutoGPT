@@ -21,8 +21,12 @@ from .agent_output import run_in_chat_scope
 from .base import BaseTool
 from .models import ErrorResponse, ResponseType, ToolResponseBase
 
-# What the public page shows, which a caller must know before sharing.
-_SHARED_PAGE = "the run's outputs and output files"
+# What the public page shows (`SharedExecutionResponse` and the files its
+# share allows), which a caller must know before sharing.
+_SHARED_PAGE = (
+    "the workflow's name and description, the run's status and start time, "
+    "and its outputs and output files"
+)
 
 
 class RunShareResponse(ToolResponseBase):
@@ -59,7 +63,7 @@ class _RunShareTool(BaseTool):
             "properties": {
                 "run_id": {
                     "type": "string",
-                    "description": "execution_id from run_agent or tool:view_agent_output.",
+                    "description": "The run's ID: the execution_id run_agent or tool:view_agent_output returned.",
                     "title": "Run",
                     "entity": None,
                 },

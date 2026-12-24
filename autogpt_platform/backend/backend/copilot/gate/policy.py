@@ -131,8 +131,9 @@ _PLATFORM = frozenset(
         "schedule_followup",
         "schedule_routine",
         "setup_agent_webhook_trigger",
-        # Turn a run's public link on or off; the link reaches nobody until
-        # someone hands it out.
+        # Turn a run's public link on or off. Judged, not asked, in Auto: the
+        # link goes only to the chat, and each way of handing it on (a post,
+        # a message, an email) is gated in its own right.
         "share_run",
         "unshare_run",
         "create_feature_request",

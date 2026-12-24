@@ -100,11 +100,19 @@ async def test_a_chat_shares_and_stops_sharing_only_the_runs_in_its_own_team(
 ):
     """A run in another team of the chat's organization is answered as not
     found and its share is left as it was, though the owner is in that team
-    too and their role there would let them share it."""
-    owner = await _person()
+    too and their role there would let them share it. So is a teammate's run
+    in the chat's own team, which only its owner may share."""
+    owner, mate = await _person(), await _person()
     org_id = await _another_org(owner, isOwner=True, isAdmin=True)
     here, there = await _team(org_id, owner.user_id), await _team(org_id, owner.user_id)
+    await prisma.models.OrgMember.prisma().create(
+        data={"orgId": org_id, "userId": mate.user_id, "status": "ACTIVE"}
+    )
+    await prisma.models.TeamMember.prisma().create(
+        data={"teamId": here, "userId": mate.user_id, "status": "ACTIVE"}
+    )
     run_here = await _run(owner.user_id, org_id, here)
+    mates_run = await _run(mate.user_id, org_id, here)
     run_there = await _run(owner.user_id, org_id, there)
     shared_there = await _run(owner.user_id, org_id, there)
     link = sharing.share_url(await sharing.share_execution(owner.user_id, shared_there))
@@ -124,6 +132,7 @@ async def test_a_chat_shares_and_stops_sharing_only_the_runs_in_its_own_team(
     refused = [
         await call("share_run", run_there),
         await call("unshare_run", shared_there),
+        await call("share_run", mates_run),
     ]
     shared_here = await call("share_run", run_here)
 
@@ -131,6 +140,7 @@ async def test_a_chat_shares_and_stops_sharing_only_the_runs_in_its_own_team(
         assert isinstance(reply, ErrorResponse), reply
         assert reply.error == "execution_not_found"
     assert not await _is_shared(run_there)
+    assert not await _is_shared(mates_run)
     assert (await _open(link)).status_code == 200
     assert isinstance(shared_here, RunShareResponse) and shared_here.shared
 
