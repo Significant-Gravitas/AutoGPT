@@ -35,7 +35,8 @@ from typing import Any
 from backend.api.features.experts.models import Expert
 from backend.copilot.active_turns import spawn_limit_message
 from backend.copilot.budget_signal import build_spawn_state_note
-from backend.copilot.context import get_current_permissions
+from backend.copilot.context import get_current_envelope, get_current_permissions
+from backend.copilot.expert_reach import reaches_expert, still_reaches
 from backend.copilot.gate import child_autopilot_mode
 from backend.copilot.model import (
     ChatSession,
@@ -48,7 +49,7 @@ from backend.copilot.sdk.session_waiter import (
     TurnNotDispatched,
     run_copilot_turn_via_queue,
 )
-from backend.copilot.tree import SpawnRequest
+from backend.copilot.tree import TREE_KEY, SpawnRequest
 from backend.data.db_accessors import experts_db
 from backend.data.tenancy import ResourceAccess
 
@@ -57,7 +58,6 @@ from .expert_delegation import (
     DELEGATED_TASK_KEY,
     chain_refusal,
     delegation_call_id,
-    expert_matches_session_workspace,
     is_card_retry,
     is_first_task,
     resolve_target_expert,
@@ -234,9 +234,9 @@ class DelegateToExpertTool(BaseTool):
                 ),
                 session,
             )
-        if not await expert_matches_session_workspace(user_id, target, session):
+        if not await reaches_expert(user_id, target, session):
             return self._error(
-                f"No active expert with id {target_id} on this team. Pick one "
+                f"No active expert with id {target_id} you can work with here. Pick one "
                 "of the teammates listed in your team context.",
                 session,
             )
@@ -326,6 +326,8 @@ async def run_delegated_turn(
     expert's first turn ever, in any chat (see ``_FIRST_TASK_NOTE``).
     """
     caller = await _caller_name(user_id, session.expert_id, session)
+    # The task's turn joins this turn's tree.
+    envelope = get_current_envelope()
     started_at = time.monotonic()
     try:
         outcome, result = await run_copilot_turn_via_queue(
@@ -348,6 +350,7 @@ async def run_delegated_turn(
             message_metadata={
                 **sent_from_metadata(session, caller),
                 DELEGATED_TASK_KEY: True,
+                **({TREE_KEY: envelope.tree_id} if envelope is not None else {}),
             },
         )
     except TurnNotDispatched:
@@ -370,6 +373,15 @@ async def run_delegated_turn(
                 if outcome == "rejected_concurrent_turn_cap"
                 else result.refusal or f"{target.name} could not start this task."
             ),
+            session,
+        )
+    if outcome == "completed" and not await still_reaches(
+        user_id, inner_session_id, session
+    ):
+        return _error(
+            f"{target.name} finished, but this chat can't read the answer any "
+            "more. The user finds it in their chat with the expert, if they can "
+            "still open that.",
             session,
         )
     workspace_files = (
@@ -455,8 +467,9 @@ async def _resolve_session(
     if (
         prior is None
         or prior.user_id != user_id
-        or prior.organization_id != session.organization_id
-        or prior.team_id != session.team_id
+        # A thread with an expert is in the expert's place, not this chat's.
+        or (prior.organization_id, prior.team_id)
+        != (target.organization_id, target.team_id)
         or prior.expert_id != target.id
         or prior.metadata.delegated_by_session_id != session.session_id
         or prior.metadata.handed_off_from_expert_id is not None
@@ -516,9 +529,7 @@ async def _caller_name(
     except Exception as e:
         logger.warning(f"Delegating expert lookup failed: {e}")
         return "a teammate"
-    if caller is None or not await expert_matches_session_workspace(
-        user_id, caller, session
-    ):
+    if caller is None or not await reaches_expert(user_id, caller, session):
         return "a teammate"
     return caller.name
 
