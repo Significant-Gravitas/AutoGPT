@@ -46,7 +46,7 @@ _FRAMING_DELIMITERS = str.maketrans("", "", "[]")
 
 # On the message that hands over a task, next to who sent it: a message sent with
 # ``message_session`` names its sender too, and can land in anyone's turn.
-DELEGATED_TASK_KEY = "delegated_task"
+DELEGATED_TASK_KEY = "delegated_task"  # Its value names the task; True on old ones.
 # What every such message starts with.
 SESSION_MESSAGE_OPENING = "<session_message from_session_id="
 

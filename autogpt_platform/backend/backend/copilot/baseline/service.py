@@ -2561,9 +2561,9 @@ async def stream_chat_completion_baseline(
                 )
             )
             # Per-session follow-up awareness — gives the baseline model the
-            # current session_id + pending follow-up summary on its first turn
-            # so "cancel that" / "what did I schedule" works without a
-            # round-trip to ``list_schedules``.  Lands in the per-turn user
+            # current session_id + a snapshot of the pending follow-ups on its
+            # first turn; ``list_schedules`` has the current list for "cancel
+            # that" / "what did I schedule".  Lands in the per-turn user
             # message (after the last cache breakpoint) so injection does NOT
             # bust the prefix cache.
             session_ctx_content = ""

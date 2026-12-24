@@ -10,7 +10,7 @@ from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Literal
-from urllib.parse import urlparse
+from urllib.parse import unquote_to_bytes, urlparse
 
 from pydantic import BaseModel
 
@@ -388,18 +388,17 @@ async def store_media_file(
     # Process file
     elif file.startswith("data:"):
         # Data URI
-        parsed_uri = parse_data_uri(file)
-        if parsed_uri is None:
+        decoded = decode_data_uri(file)
+        if decoded is None:
             raise ValueError(
-                "Invalid data URI format. Expected data:<mime>;base64,<data>"
+                "Invalid data URI format. Expected data:<mime>[;base64],<data>"
             )
-        mime_type, b64_content = parsed_uri
+        mime_type, content = decoded
 
-        # Generate filename and decode
+        # Generate filename
         extension = _extension_from_mime(mime_type)
         filename = f"{uuid.uuid4()}{extension}"
         target_path = _new_copy_path(filename)
-        content = base64.b64decode(b64_content)
 
         # Check file size limit
         if len(content) > MAX_FILE_SIZE_BYTES:
@@ -599,13 +598,52 @@ def parse_data_uri(value: str) -> tuple[str, str] | None:
     return match.group(1).strip().lower(), match.group(2).strip()
 
 
+_MEDIA_TYPE = re.compile(r"[\w!#$&^.+-]+/[\w!#$&^.+-]+")
+
+
+def _split_data_uri(value: str) -> tuple[str, bool, str] | None:
+    """The media type, whether the data is base64, and the data of a ``data:``
+    URI, or ``None`` if *value* isn't one.
+
+    Without ``;base64`` the header must name a media type or nothing: other
+    text can start with ``data:`` and hold a comma, as a YAML file may."""
+    if not value.startswith("data:"):
+        return None
+    header, sep, data = value.removeprefix("data:").partition(",")
+    if not sep:
+        return None
+    mime_type, *parameters = header.lower().split(";")
+    is_base64 = bool(parameters) and parameters[-1].strip() == "base64"
+    # Unstripped: "data: a/b, c" is text, with a space where a URI has none.
+    if not is_base64 and mime_type and not _MEDIA_TYPE.fullmatch(mime_type):
+        return None
+    return mime_type.strip() or "text/plain", is_base64, data
+
+
+def decode_data_uri(value: str) -> tuple[str, bytes] | None:
+    """Decode an RFC 2397 ``data:`` URI into ``(mime_type, content_bytes)``, or
+    ``None`` if *value* isn't one.
+
+    The data is percent-encoded, and base64 under that when ``;base64`` ends
+    the header; a URI that names no media type holds ``text/plain``.
+
+    Raises ValueError when the data isn't the base64 the header says it is.
+    """
+    parts = _split_data_uri(value)
+    if parts is None:
+        return None
+    mime_type, is_base64, data = parts
+    content = unquote_to_bytes(data)
+    return mime_type, base64.b64decode(content) if is_base64 else content
+
+
 def get_mime_type(file: str) -> str:
     """
     Get the MIME type of a file, whether it's a data URI, URL, or local path.
     """
     if file.startswith("data:"):
-        parsed_uri = parse_data_uri(file)
-        return parsed_uri[0] if parsed_uri else "application/octet-stream"
+        parts = _split_data_uri(file)
+        return parts[0] if parts else "application/octet-stream"
 
     elif file.startswith(("http://", "https://")):
         parsed_url = urlparse(file)
