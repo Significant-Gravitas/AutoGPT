@@ -386,9 +386,13 @@ class GmailBase(Block, ABC):
         # converted to UTF-8 fails that codec or reads the same in it.
         if original or (charset or "").startswith("iso-2022"):
             charsets.reverse()
-        for candidate in charsets:
+        for candidate in dict.fromkeys(charsets):
             try:
-                return raw.decode(candidate)
+                text = raw.decode(candidate)
+                # Some codecs a sender can name (unicode_escape, utf-7) give half
+                # characters, which no output of the block could be written with.
+                text.encode("utf-8")
+                return text
             except (LookupError, ValueError):
                 pass  # An unknown, unusable or wrong charset; try the next
         # Keep the body readable even when its charset label is missing or wrong

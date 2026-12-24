@@ -347,19 +347,40 @@ class TestGmailReadBlock:
         assert result == "It\ufffds due Friday."
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("charset", ["undefined", "idna", "bad\x00name"])
-    async def test_unusable_charset_label_falls_back_to_utf8(self, charset):
+    @pytest.mark.parametrize(
+        "charset, raw, expected",
+        [
+            ("undefined", "Grüße".encode(), "Grüße"),
+            ("idna", "Grüße".encode(), "Grüße"),
+            ("bad\x00name", "Grüße".encode(), "Grüße"),
+            # These two decode, to half of a surrogate pair
+            ("unicode_escape", b"Hello \\ud800", "Hello \\ud800"),
+            ("utf-7", b"Hello +2AA-", "Hello +2AA-"),
+        ],
+    )
+    async def test_unusable_charset_label_falls_back_to_utf8(
+        self, charset, raw, expected
+    ):
+        # Stored as an attachment, where the label is tried before UTF-8
         msg = {
             "id": "test_msg_unusable_charset",
-            "payload": self._part(
-                "text/plain",
-                "Grüße".encode("utf-8"),
-                f'text/plain; charset="{charset}"',
-            ),
+            "payload": {
+                "mimeType": "text/plain",
+                "headers": [
+                    {
+                        "name": "Content-Type",
+                        "value": f'text/plain; charset="{charset}"',
+                    }
+                ],
+                "body": {"attachmentId": "attachment_unusable"},
+            },
+        }
+        self.mock_service.users().messages().attachments().get().execute.return_value = {
+            "data": base64.urlsafe_b64encode(raw).decode("ascii")
         }
 
         result = await self.gmail_block._get_email_body(msg, self.mock_service)
-        assert result == "Grüße"
+        assert result == expected
 
     @pytest.mark.asyncio
     async def test_unparseable_charset_parameter_falls_back_to_utf8(self):
@@ -394,11 +415,11 @@ class TestGmailReadBlock:
         content_type = "text/plain; charset=windows-1252; " + "x=y; " * 400
         msg = {
             "id": "test_msg_long_header",
-            "payload": self._part("text/plain", "Grüße".encode("utf-8"), content_type),
+            "payload": self._part("text/plain", "It’s".encode("cp1252"), content_type),
         }
 
         result = await self.gmail_block._get_email_body(msg, self.mock_service)
-        assert result == "Grüße"
+        assert result == "It\ufffds"
 
     @pytest.mark.asyncio
     async def test_binary_attachment_is_not_read_as_the_body(self):
