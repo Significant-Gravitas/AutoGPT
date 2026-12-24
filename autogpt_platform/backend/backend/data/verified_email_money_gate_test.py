@@ -617,7 +617,12 @@ async def _signing_in(user_id: str):
         sweeps.append(spawn_background_task(coro, name=name))
         return sweeps[-1]
 
-    with patch.object(user_routes, "spawn_background_task", side_effect=spawn):
+    with (
+        patch.object(user_routes, "spawn_background_task", side_effect=spawn),
+        # A new account's sign-in also starts this, outside spawn_background_task,
+        # so it could still be reading when the account is deleted.
+        patch("backend.data.tally.populate_understanding_from_tally", AsyncMock()),
+    ):
         try:
             # Not TestClient: it runs the app on its own event loop, and the
             # shared Prisma client belongs to this one.
