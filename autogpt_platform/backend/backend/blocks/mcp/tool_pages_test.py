@@ -1,6 +1,8 @@
 import asyncio
 import gzip
 import json
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 import pytest
 import pytest_asyncio
@@ -10,9 +12,18 @@ from yarl import URL
 
 from backend.blocks.mcp import tool_pages
 from backend.blocks.mcp.client import MCPClient
-from backend.blocks.mcp.protocol import MCPProtocolEra
-from backend.blocks.mcp.tool_pages import collect_tool_pages
-from backend.util.request import HTTPClientError, Requests
+from backend.blocks.mcp.protocol import (
+    ERROR_HEADER_MISMATCH,
+    ERROR_UNSUPPORTED_PROTOCOL_VERSION,
+    MODERN_PROTOCOL_VERSION,
+    MCPProtocolEra,
+)
+from backend.blocks.mcp.tool_pages import ReplyBytes, collect_tool_pages
+from backend.util.request import (
+    HTTPClientError,
+    Requests,
+    ResponseTooLargeError,
+)
 
 SERVER = "mcp.example.com"
 # Bounds a hang; the wait is expected to finish.
@@ -232,7 +243,9 @@ async def test_a_list_that_never_ends_is_left_at_each_limit(
 @pytest_asyncio.fixture(loop_scope="session")
 async def serve(monkeypatch: pytest.MonkeyPatch):
     """Lists the tools of a server on this machine that answers with *pages*
-    (the last one again and again), and says what it was sent."""
+    (the last one again and again), or asks it what *ask* does, and says what it
+    was sent. These tests are about sizes, so the time limit is out of the way."""
+    monkeypatch.setattr(tool_pages, "MAX_PAGING_SECONDS", 600)
     servers: list[TestServer] = []
     trusted_here = Requests.__init__
 
@@ -241,7 +254,14 @@ async def serve(monkeypatch: pytest.MonkeyPatch):
 
     origin: URL | None = None
 
-    async def list_from(pages: list[bytes]) -> tuple[list[str], list[int]]:
+    async def names(client: MCPClient) -> list[str]:
+        return [tool.name for tool in await client.list_tools()]
+
+    async def list_from(
+        pages: list[bytes],
+        era: MCPProtocolEra = MCPProtocolEra.LEGACY,
+        ask: Callable[[MCPClient], Awaitable[Any]] = names,
+    ) -> tuple[Any, list[int]]:
         nonlocal origin
         sent: list[int] = []
 
@@ -262,8 +282,8 @@ async def serve(monkeypatch: pytest.MonkeyPatch):
         origin = servers[-1].make_url("/")
         monkeypatch.setattr(Requests, "__init__", init)
         client = MCPClient(str(servers[-1].make_url("/mcp")))
-        client.era = MCPProtocolEra.LEGACY
-        return [tool.name for tool in await client.list_tools()], sent
+        client.era = era
+        return await ask(client), sent
 
     yield list_from
     for server in servers:
@@ -322,3 +342,44 @@ async def test_the_cursors_sent_back_stay_within_the_size_limit(serve):
 
     assert names == ["t0", "t1", "t2"]
     assert sum(sent) < tool_pages.MAX_PAGED_BYTES
+
+
+def _error(code: int, **data: Any) -> bytes:
+    error = {"code": code, "message": "try again", "data": data}
+    return json.dumps({"jsonrpc": "2.0", "id": 1, "error": error}).encode()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_page_asked_for_again_in_another_version_has_the_same_limit(serve):
+    over = tool_pages.MAX_PAGED_BYTES // len("0, ") + 1
+    another_version = _error(
+        ERROR_UNSUPPORTED_PROTOCOL_VERSION, supported=[MODERN_PROTOCOL_VERSION]
+    )
+
+    names, sent = await serve(
+        [_page("a", "p2"), another_version, _page("b", filler=over)],
+        MCPProtocolEra.MODERN,
+    )
+
+    assert names == ["a"]
+    assert len(sent) == 3
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_call_sent_again_with_its_headers_has_the_same_limit(serve):
+    """Its tools are listed in between, for the headers."""
+    reply_bytes = ReplyBytes(limit=1_000)
+
+    async def call(client: MCPClient):
+        with pytest.raises(ResponseTooLargeError):
+            await client._send_request(
+                "tools/call", {"name": "a", "arguments": {}}, reply_bytes=reply_bytes
+            )
+
+    _, sent = await serve(
+        [_error(ERROR_HEADER_MISMATCH), _page("a"), _page("b", filler=1_000)],
+        MCPProtocolEra.MODERN,
+        call,
+    )
+
+    assert len(sent) == 3
