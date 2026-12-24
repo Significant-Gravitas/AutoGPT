@@ -25,7 +25,11 @@ from backend.data.model import (
     is_sdk_default,
 )
 from backend.data.redis_client import get_redis_async
-from backend.integrations.credential_scope import credential_organization_id
+from backend.integrations.credential_scope import (
+    PersonalConnectionsClosedError,
+    acting_team_expert,
+    credential_organization_id,
+)
 from backend.integrations.providers import canonical_provider
 from backend.util.cache import thread_cached
 from backend.util.exceptions import InvalidInputError
@@ -362,6 +366,14 @@ class IntegrationCredentialsStore:
 
     @property
     def db_manager(self):
+        """Every read and write of somebody's own connections goes through
+        here, so none is made for a team's expert.
+
+        Raises:
+            PersonalConnectionsClosedError: the work is a team's expert's.
+        """
+        if acting_team_expert() is not None:
+            raise PersonalConnectionsClosedError()
         if prisma.is_connected():
             from backend.data import user
 
