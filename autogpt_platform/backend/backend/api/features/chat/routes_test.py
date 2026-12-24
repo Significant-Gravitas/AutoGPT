@@ -3934,8 +3934,16 @@ def _make_expert(expert_id: str = "expert-1", *, is_archived: bool = False):
     )
 
 
-def _mock_get_expert(mocker: pytest_mock.MockerFixture, return_value):
-    """Mock experts_db.get_expert at the chat routes import site."""
+def _mock_get_expert(
+    mocker: pytest_mock.MockerFixture, return_value, refusal: str | None = None
+):
+    """Mock experts_db.get_expert at the chat routes import site, and what a
+    team's expert answers to an id it doesn't find."""
+    mocker.patch(
+        "backend.api.features.chat.routes.team_experts.chat_refusal",
+        new_callable=AsyncMock,
+        return_value=refusal,
+    )
     return mocker.patch(
         "backend.api.features.chat.routes.experts_db.get_expert",
         new_callable=AsyncMock,
@@ -4012,6 +4020,21 @@ def test_create_session_with_other_users_expert_returns_404(
     response = client.post("/sessions", json={"expert_id": "expert-other"})
 
     assert response.status_code == 404
+    mock_create.assert_not_called()
+
+
+def test_create_session_with_a_teams_expert_says_why_it_cannot(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mock_create = _mock_create_chat_session(mocker)
+    _mock_get_expert(mocker, None, refusal="Ada belongs to a team.")
+
+    response = client.post("/sessions", json={"expert_id": "expert-1"})
+
+    assert (response.status_code, response.json()["detail"]) == (
+        409,
+        "Ada belongs to a team.",
+    )
     mock_create.assert_not_called()
 
 
