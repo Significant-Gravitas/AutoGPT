@@ -21,6 +21,7 @@ import { getListMyExpertMemoryFactsMockHandler200 } from "@/app/api/__generated_
 import { getGetV1ListExecutionSchedulesForAUserMockHandler } from "@/app/api/__generated__/endpoints/schedules/schedules.msw";
 import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
 import { Toaster } from "@/components/molecules/Toast/toaster";
+import { COPILOT_GATE_NODE_PREFIX } from "@/components/organisms/PendingReviewsList/helpers";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
@@ -68,6 +69,10 @@ vi.mock("@/app/(platform)/copilot/helpers", async (importActual) => {
   };
 });
 
+vi.mock("@/hooks/useIsBillingEnabled", () => ({
+  useIsBillingEnabled: () => true,
+}));
+
 vi.mock("next/navigation", () => ({
   useRouter: () => ({
     push: vi.fn(),
@@ -95,15 +100,16 @@ const MARIA = getGetExpertResponseMock200({
   skills: [],
 });
 
-/** Acme's server: it knows the chat only in a request that names Acme. */
-function serveAcmeChat(cards: PendingHumanReviewModel[]) {
+/** The chat's server: it knows the chat only in a request that names the
+ *  chat's own organization, Acme unless the test says otherwise. */
+function serveAcmeChat(cards: PendingHumanReviewModel[], org = ACME) {
   const waiting = new Map(
     cards.map((card) => [
       card.node_exec_id,
       {
         ...card,
         session_id: CHAT,
-        organization_id: ACME.id,
+        organization_id: org.id,
         team_id: null,
       },
     ]),
@@ -119,7 +125,7 @@ function serveAcmeChat(cards: PendingHumanReviewModel[]) {
 
   function inAcme(request: Request, answer: () => Response) {
     if (
-      request.headers.get("X-Org-Id") === ACME.id &&
+      request.headers.get("X-Org-Id") === org.id &&
       !request.headers.get("X-Team-Id")
     )
       return answer();
@@ -132,7 +138,7 @@ function serveAcmeChat(cards: PendingHumanReviewModel[]) {
 
   const chat = serveChatAwaitingApproval({
     id: CHAT,
-    organizationId: ACME.id,
+    organizationId: org.id,
     isNew: true,
     answer: inAcme,
   });
@@ -144,7 +150,7 @@ function serveAcmeChat(cards: PendingHumanReviewModel[]) {
       HttpResponse.json(
         getPostV2CreateSessionResponseMock200({
           id: CHAT,
-          organization_id: ACME.id,
+          organization_id: org.id,
           team_id: null,
         }),
       ),
@@ -171,7 +177,12 @@ function serveAcmeChat(cards: PendingHumanReviewModel[]) {
           waiting.delete(id);
           seen.answers.push({ id, approved });
         }
-        if (waiting.size === 0) chat.startTurn();
+        // Only a held call's answer starts a turn; a block's review waits for
+        // the chat's follow-up.
+        const isHeldCall = reviews.some((r) =>
+          r.node_exec_id.startsWith(COPILOT_GATE_NODE_PREFIX),
+        );
+        if (waiting.size === 0 && isHeldCall) chat.startTurn();
         return HttpResponse.json({
           approved_count: reviews.filter((r) => r.approved).length,
           rejected_count: reviews.filter((r) => !r.approved).length,
@@ -259,17 +270,19 @@ test.each([
   },
 );
 
-test("a review's follow-up that can't be queued behind a reply is reported once", async () => {
-  workIn(ACME);
-  const seen = serveAcmeChat([
-    {
-      ...folder("a", "Q3 reports"),
-      node_exec_id: "copilot-node-gmail:ab12",
-      node_id: "copilot-node-gmail",
-      instructions: "Gmail Send",
-      payload: { to: "ada@example.com" },
-    },
-  ]);
+const GMAIL_REVIEW = {
+  ...folder("a", "Q3 reports"),
+  node_exec_id: "copilot-node-gmail:ab12",
+  node_id: "copilot-node-gmail",
+  instructions: "Gmail Send",
+  payload: { to: "ada@example.com" },
+};
+
+/** Approves a review while another reply streams, so its follow-up has to be
+ *  queued behind that reply, which `refuse` answers. */
+async function approveWhileReplying(refuse: () => Response, org = ACME) {
+  const seen = serveAcmeChat([GMAIL_REVIEW], org);
+  const notices = watchErrorNotices();
   render(<Toaster />);
   const { user, panel } = await askMaria();
   await within(panel).findAllByText("Gmail Send");
@@ -277,20 +290,17 @@ test("a review's follow-up that can't be queued behind a reply is reported once"
 
   const { hold, release } = createStreamHold(4);
   onTestFinished(release);
-  let refusals = 0;
+  const queued = { refusals: 0 };
   server.use(
     http.post(`*/api/chat/sessions/${CHAT}/stream`, ({ request }) =>
       streamSseResponse(
         assistantTextChunks("Checking", { messageId: "turn-2" }),
-        {
-          abortSignal: request.signal,
-          hold,
-        },
+        { abortSignal: request.signal, hold },
       ),
     ),
     http.post(`*/api/chat/sessions/${CHAT}/messages/pending`, () => {
-      refusals += 1;
-      return new HttpResponse(null, { status: 503 });
+      queued.refusals += 1;
+      return refuse();
     }),
   );
   await user.type(
@@ -301,12 +311,97 @@ test("a review's follow-up that can't be queued behind a reply is reported once"
   await user.click(
     within(panel).getAllByRole("button", { name: /^Approve/ })[0],
   );
+  /** The person carries on: the reply ends and their next message reaches
+   *  the server. Every notice of the refusal has been shown long before. */
+  async function carryOn() {
+    release();
+    await waitFor(() =>
+      expect(within(panel).queryByRole("button", { name: "Stop" })).toBeNull(),
+    );
+    const sent: string[] = [];
+    server.use(
+      http.post(`*/api/chat/sessions/${CHAT}/stream`, async ({ request }) => {
+        sent.push(await request.clone().text());
+        return streamSseResponse(assistantTextChunks("You're welcome."), {
+          abortSignal: request.signal,
+        });
+      }),
+    );
+    await user.type(
+      within(panel).getByPlaceholderText("Message Maria…"),
+      "Thanks, carry on with the rest{enter}",
+    );
+    await waitFor(() =>
+      expect(sent.join()).toContain("carry on with the rest"),
+    );
+  }
+  return { queued, notices, carryOn };
+}
+
+/** Every error notice shown from now on, by title, the ones that have since
+ *  left the screen included. */
+function watchErrorNotices() {
+  const shown = new Set<Element>();
+  const observer = new MutationObserver(() =>
+    document
+      .querySelectorAll("[data-sonner-toast][data-type='error']")
+      .forEach((notice) => shown.add(notice)),
+  );
+  observer.observe(document.body, { childList: true, subtree: true });
+  onTestFinished(() => observer.disconnect());
+  return () =>
+    Array.from(
+      shown,
+      (notice) => notice.querySelector("[data-title]")?.textContent,
+    );
+}
+
+test("a review's follow-up that can't be queued behind a reply is reported once", async () => {
+  workIn(ACME);
+  const { queued, notices, carryOn } = await approveWhileReplying(
+    () => new HttpResponse(null, { status: 503 }),
+  );
 
   expect(await screen.findByText("Could not start the chat")).toBeDefined();
-  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
-  expect(refusals).toBe(1);
-  expect(screen.queryByText("Couldn't send the review follow-up")).toBeNull();
+  await carryOn();
+  expect(queued.refusals).toBe(1);
+  expect(notices()).toEqual(["Could not start the chat"]);
 });
+
+test.each([
+  {
+    chat: "an organization's chat",
+    org: ACME,
+    open: PERSONAL,
+    says: /^Acme has no plan[.] Saved review decisions still apply/,
+    offersPlans: false,
+  },
+  {
+    chat: "a personal chat",
+    org: PERSONAL,
+    open: ACME,
+    says: /^Choose one to keep chatting — saved review decisions still apply/,
+    offersPlans: true,
+  },
+])(
+  "a review's follow-up refused for want of a plan in $chat shows that chat's plan notice once",
+  async ({ org, open, says, offersPlans }) => {
+    workIn(open);
+    server.use(getGetExpertMockHandler({ ...MARIA, organization_id: org.id }));
+    const { queued, notices, carryOn } = await approveWhileReplying(
+      () => HttpResponse.json({ detail: "Acme has no plan." }, { status: 402 }),
+      org,
+    );
+
+    expect(await screen.findByText(says)).toBeDefined();
+    await carryOn();
+    expect(queued.refusals).toBe(1);
+    expect(notices()).toEqual(["Sending needs an active plan"]);
+    expect(screen.queryAllByText("See plans")).toHaveLength(
+      offersPlans ? 1 : 0,
+    );
+  },
+);
 
 test("Open in Chat opens the chat in its own organization", async () => {
   workIn(PERSONAL);

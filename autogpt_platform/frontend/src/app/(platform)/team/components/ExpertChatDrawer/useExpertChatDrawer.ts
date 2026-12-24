@@ -11,6 +11,8 @@ import { describeChatError } from "@/app/(platform)/copilot/chatErrorGuidance";
 import { useHydratedChatSession } from "@/hooks/useHydratedChatSession";
 import { queueFollowUpMessage } from "@/app/(platform)/copilot/helpers/queueFollowUpMessage";
 import { ReportedSendError } from "@/app/(platform)/copilot/helpers/reportedSendError";
+import { toastSendFailure } from "@/app/(platform)/copilot/helpers/sendFailureToast";
+import { isPaywallError } from "@/components/contextual/PaywallToast/helpers";
 import {
   hasAttachments,
   validateAttachments,
@@ -599,14 +601,24 @@ export function useExpertChatDrawer({
     await startSession(message);
   }
 
-  // Cards fail quietly and keep their form, so this path owns the toast, and
-  // says so to a card that would add one of its own; the composer shows its
-  // own and restores the draft.
+  // Most cards fail quietly and keep their form, so this path owns the toast;
+  // the composer shows its own and restores the draft. A card that shows one
+  // too skips it for a ReportedSendError. A refusal for want of a plan goes on
+  // as it is: its notice has one place, so the card's wording replaces this.
   async function onActionSend(message: string) {
     try {
       await onSend(message);
     } catch (err) {
       if (err instanceof SessionStartingError) throw err;
+      if (isPaywallError(err)) {
+        toastSendFailure({
+          title: "Couldn't send your answer",
+          error: err,
+          recovery: "your answer was not sent",
+          organizationId: chatScope.organizationId,
+        });
+        throw err;
+      }
       notifyStartFailed(err);
       throw new ReportedSendError("Could not start the chat", { cause: err });
     }
