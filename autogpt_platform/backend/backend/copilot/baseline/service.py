@@ -2554,9 +2554,9 @@ async def stream_chat_completion_baseline(
                 )
             )
             # Per-session follow-up awareness — gives the baseline model the
-            # current session_id + pending follow-up summary on its first turn
-            # so "cancel that" / "what did I schedule" works without a
-            # round-trip to ``list_schedules``.  Lands in the per-turn user
+            # current session_id + a snapshot of the pending follow-ups on its
+            # first turn; ``list_schedules`` has the current list for "cancel
+            # that" / "what did I schedule".  Lands in the per-turn user
             # message (after the last cache breakpoint) so injection does NOT
             # bust the prefix cache.
             session_ctx_content = ""
@@ -2781,8 +2781,9 @@ async def stream_chat_completion_baseline(
     # ``user_message_for_transcript``, so the persisted history keeps the
     # session-start baseline the next turn diffs against. On the first
     # turn ``inject_user_context`` just wrote a fresh index into history,
-    # so the diff is empty by construction and this is a no-op.
-    if is_user_message and user_id:
+    # so the diff is empty by construction and this is a no-op. Not on an
+    # onboarding interview, which has no skill to use and no index to diff.
+    if is_user_message and user_id and not interview:
         try:
             skills_notice = await build_skills_update_notice(
                 user_id,

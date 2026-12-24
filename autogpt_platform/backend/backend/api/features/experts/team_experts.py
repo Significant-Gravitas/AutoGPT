@@ -1,8 +1,7 @@
 """Reading and changing the experts a team owns.
 
 Everyone who may see the team reads them; who may do more is
-`TeamExpertStanding`. They have no chats, connections, memory, skills,
-routines or runs yet: all of those still belong to a person, so what serves
+`TeamExpertStanding`. They have no chats, memory, skills, routines or runs yet: all of those still belong to a person, so what serves
 them asks for the person's own expert and doesn't find a team's.
 
 Every write raises NotFoundError for a team or an expert the caller may not
@@ -32,6 +31,7 @@ from backend.data.expert_access import (
     team_expert_standing,
     team_experts_where,
 )
+from backend.data.team_expert_connections import ConnectionPlace, granted_rows
 from backend.util.exceptions import NotFoundError
 
 
@@ -43,14 +43,17 @@ async def list_team_experts(
     Raises:
         NotFoundError: no such team, or *user_id* may not see it.
     """
-    standing = await _standing(user_id, organization_id, team_id)
+    standing = await team_standing(user_id, organization_id, team_id)
     rows = await prisma.models.Expert.prisma().find_many(
         where={**team_experts_where(standing), "isArchived": False},
         include=WORKFLOW_INCLUDE,
         order=[{"createdAt": "asc"}, {"id": "asc"}],
     )
+    services = await _connected_services(standing, rows)
     return TeamExpertList(
-        experts=[TeamExpert.of(row, standing) for row in rows],
+        experts=[
+            TeamExpert.of(row, standing, services.get(row.id, [])) for row in rows
+        ],
         permissions=TeamExpertPermissions.of(standing),
     )
 
@@ -63,15 +66,16 @@ async def get_team_expert(
     Raises:
         NotFoundError: no such team or expert, or *user_id* may not see it.
     """
-    standing = await _standing(user_id, organization_id, team_id)
+    standing = await team_standing(user_id, organization_id, team_id)
     row = await prisma.models.Expert.prisma().find_first(
         where={"id": expert_id, **team_experts_where(standing), "isArchived": False},
         include=WORKFLOW_INCLUDE,
     )
     if row is None:
         raise NotFoundError(EXPERT_NOT_FOUND)
+    services = await _connected_services(standing, [row])
     return TeamExpertDetail(
-        expert=TeamExpert.of(row, standing),
+        expert=TeamExpert.of(row, standing, services.get(row.id, [])),
         permissions=TeamExpertPermissions.of(standing),
     )
 
@@ -160,11 +164,13 @@ async def resume(
 async def archive(
     user_id: str, organization_id: str, team_id: str, expert_id: str
 ) -> None:
-    """Archive the expert. Hiring its template for the team again brings it
-    back. One already archived stays so."""
+    """Archive the expert and take its connections away, as nobody can while
+    it's archived. Hiring its template for the team again brings it back, without
+    them. One already archived stays so."""
     async with changing_team_experts(
         user_id, organization_id, team_id, "stop"
     ) as change:
+        await change.lock_team()
         archived = await change.tx.expert.update_many(
             where={
                 "id": expert_id,
@@ -174,6 +180,7 @@ async def archive(
             data={"isArchived": True},
         )
         if archived:
+            await change.tx.expertcredential.delete_many(where={"expertId": expert_id})
             await change.record("TEAM_EXPERT_ARCHIVED", expert_id)
             return
         if not await change.tx.expert.count(
@@ -206,9 +213,40 @@ async def chat_refusal(user_id: str, expert_id: str) -> str | None:
     )
 
 
-async def _standing(
+async def _connected_services(
+    standing: TeamExpertStanding, experts: list[prisma.models.Expert]
+) -> dict[str, list[str]]:
+    """Per expert, the providers of the connections it may use now, each once."""
+    grants = await prisma.models.ExpertCredential.prisma().find_many(
+        where={"expertId": {"in": [expert.id for expert in experts]}},
+        order=[{"createdAt": "asc"}, {"id": "asc"}],
+    )
+    live = {
+        row.id: row.provider
+        for row in await granted_rows(
+            ConnectionPlace(
+                organization_id=standing.organization_id, team_id=standing.team_id
+            ),
+            [grant.credentialId for grant in grants],
+        )
+    }
+    services: dict[str, list[str]] = {}
+    for grant in grants:
+        provider = live.get(grant.credentialId)
+        named = services.setdefault(grant.expertId, [])
+        if provider is not None and provider not in named:
+            named.append(provider)
+    return services
+
+
+async def team_standing(
     user_id: str, organization_id: str, team_id: str
 ) -> TeamExpertStanding:
+    """What *user_id* may do with the team's experts.
+
+    Raises:
+        NotFoundError: no such team, or they may not see it.
+    """
     standing = await team_expert_standing(user_id, organization_id, team_id)
     if standing is None:
         raise NotFoundError(TEAM_NOT_FOUND)

@@ -16215,7 +16215,7 @@
       "post": {
         "tags": ["v1", "onboarding", "onboarding", "brain-dump"],
         "summary": "Start Onboarding Interview",
-        "description": "Open the person's onboarding interview, with Otto speaking first.\n\nThe first call starts Otto's greeting; every later one adopts the same\ninterview, so Back, a reload and a second tab land in one conversation.\n``turn_id`` is set only when this call started the greeting. A greeting\nalready being written is answered without one, like an interview under\nway: the client reads the session, which resumes the running turn. An\ninterview that is over is answered the same way, with its ``stage``, so\nthe client shows how it ended and the finish button.\n\n404 while the interview is off for the person. A person has one\ninterview, typed or spoken: 409 ``call_in_progress`` while a voice call\nof theirs is live, and 409 ``onboarding_interview_closed`` once a call\ntook the interview (its words accepted from a call that ran to its\nclose, or that the person finished), each naming the call\n(``call_id``). A call that was cut off, or that the person hung up,\nleaves the typed interview open. 429 at its turn budget, 503 while the\nbudget, the chat stream or the person's calls cannot be read. A 429 or\n503 carries its wait in the body (``retry_after_seconds``) as well as in\n``Retry-After``: the browser's API client keeps a refusal's body, not its\nheaders.\n\n``screen_ending`` names the person's screen layout while the interview\nruns (both end on the profile card), kept for the interview's close;\neach start says it again, so the last one decides.\n\n``start_over`` asks for a fresh interview in place of the one that is\nover and named by ``start_over_from`` (the typed interview's session or\nthe call that took it): it is set aside and a new typed interview opens,\nonce the turn budget and the cap on turns running at once would admit\nits greeting. A live call still refuses it (409 ``call_in_progress``),\nand so does a call whose words took the interview meanwhile (409\n``onboarding_interview_closed`` naming it). An interview that is not\nover, or not the one named, opens as it would without it.",
+        "description": "Open the person's onboarding interview, with Otto speaking first.\n\nThe first call writes Otto's opening question; every later one adopts the\nsame interview, so Back, a reload and a second tab land in one\nconversation. The client then reads the session, which resumes any turn\nstill running in it. An interview that is over is answered the same way,\nwith its ``stage``, so the client shows how it ended and the finish\nbutton.\n\n404 while the interview is off for the person. A person has one\ninterview, typed or spoken: 409 ``call_in_progress`` while a voice call\nof theirs is live, and 409 ``onboarding_interview_closed`` once a call\ntook the interview (its words accepted from a call that ran to its\nclose, or that the person finished), each naming the call\n(``call_id``). A call that was cut off, or that the person hung up,\nleaves the typed interview open. 429 at its turn budget, 503 while the\nbudget, the chat stream or the person's calls cannot be read. A 429 or\n503 carries its wait in the body (``retry_after_seconds``) as well as in\n``Retry-After``: the browser's API client keeps a refusal's body, not its\nheaders.\n\n``screen_ending`` names the person's screen layout while the interview\nruns (both end on the profile card), kept for the interview's close;\neach start says it again, so the last one decides.\n\n``start_over`` asks for a fresh interview in place of the one that is\nover and named by ``start_over_from`` (the typed interview's session or\nthe call that took it): it is set aside and a new typed interview opens,\nonce the turn budget and the cap on turns running at once would admit a\nturn. A live call still refuses it (409 ``call_in_progress``),\nand so does a call whose words took the interview meanwhile (409\n``onboarding_interview_closed`` naming it). An interview that is not\nover, or not the one named, opens as it would without it.",
         "operationId": "start_onboarding_interview",
         "requestBody": {
           "content": {
@@ -18585,6 +18585,177 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/connections": {
+      "get": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "List a team expert's connections",
+        "operationId": "list_team_expert_connections",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamExpertConnectionList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "Give a team's expert a connection",
+        "description": "Give it one of the team's or the organization's own connections.",
+        "operationId": "give_team_expert_connection",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GiveTeamExpertConnectionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamExpertConnectionList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/connections/{credential_id}": {
+      "delete": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "Take a connection from a team's expert",
+        "operationId": "take_team_expert_connection",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "credential_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Credential Id" }
+          }
+        ],
+        "responses": {
+          "204": { "description": "Successful Response" },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
@@ -25710,7 +25881,7 @@
           "scopes": {
             "items": { "type": "string" },
             "type": "array",
-            "maxItems": 26,
+            "maxItems": 27,
             "title": "Scopes",
             "description": "List of scopes"
           },
@@ -29204,6 +29375,12 @@
             "anyOf": [{ "type": "boolean" }, { "type": "null" }],
             "title": "Revoked",
             "description": "Indicates whether the credentials were also revoked by their provider. `None`/`null` if not applicable, e.g. when deleting non-revocable credentials such as API keys."
+          },
+          "webhooks_left": {
+            "type": "boolean",
+            "title": "Webhooks Left",
+            "description": "Whether a webhook these credentials registered could not be removed at the provider. It starts nothing any more.",
+            "default": false
           }
         },
         "type": "object",
@@ -33598,6 +33775,19 @@
         "type": "object",
         "title": "GiveCredentialRequest"
       },
+      "GiveTeamExpertConnectionRequest": {
+        "properties": {
+          "credential_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Credential Id"
+          }
+        },
+        "type": "object",
+        "required": ["credential_id"],
+        "title": "GiveTeamExpertConnectionRequest"
+      },
       "GlobalSearchResponse": {
         "properties": {
           "agents": {
@@ -35596,10 +35786,6 @@
       "InterviewStartResponse": {
         "properties": {
           "session_id": { "type": "string", "title": "Session Id" },
-          "turn_id": {
-            "anyOf": [{ "type": "string" }, { "type": "null" }],
-            "title": "Turn Id"
-          },
           "stage": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Stage"
@@ -46023,6 +46209,12 @@
             ],
             "description": "Null for someone who only looks at the team."
           },
+          "connected_providers": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Connected Providers",
+            "description": "Services it may use now, for their logos; each once."
+          },
           "paused_at": {
             "anyOf": [
               { "type": "string", "format": "date-time" },
@@ -46063,6 +46255,7 @@
           "boundaries",
           "workflows",
           "budgets",
+          "connected_providers",
           "paused_at",
           "setup_status",
           "setup_failures"
@@ -46104,6 +46297,63 @@
         "required": ["weekly", "daily", "five_hour"],
         "title": "TeamExpertBudgets",
         "description": "The spending limits in force, in credits; null means no limit. Setting a\nweekly one to null puts back the platform's default, and to 0 removes it."
+      },
+      "TeamExpertConnection": {
+        "properties": {
+          "id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Id",
+            "description": "Null, as its title is, for someone outside the team."
+          },
+          "title": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Title"
+          },
+          "provider": { "type": "string", "title": "Provider" },
+          "type": { "type": "string", "title": "Type" },
+          "service": { "type": "string", "title": "Service" },
+          "service_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Service Name"
+          },
+          "service_icon": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Service Icon"
+          },
+          "owner": {
+            "type": "string",
+            "enum": ["team", "organization"],
+            "title": "Owner"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "provider",
+          "type",
+          "service",
+          "service_name",
+          "service_icon",
+          "owner"
+        ],
+        "title": "TeamExpertConnection",
+        "description": "A connection a team's expert may use, never with its secret."
+      },
+      "TeamExpertConnectionList": {
+        "properties": {
+          "connections": {
+            "items": { "$ref": "#/components/schemas/TeamExpertConnection" },
+            "type": "array",
+            "title": "Connections"
+          },
+          "permissions": {
+            "$ref": "#/components/schemas/TeamExpertPermissions"
+          }
+        },
+        "type": "object",
+        "required": ["connections", "permissions"],
+        "title": "TeamExpertConnectionList"
       },
       "TeamExpertDetail": {
         "properties": {
