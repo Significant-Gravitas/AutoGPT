@@ -192,32 +192,26 @@ def test_execute_shell_denylist_blocks_path_prefixed_command(
         code_executor_component.execute_shell(command_line)
 
 
+@pytest.mark.parametrize("command_line", ["echo hi", "/bin/echo hi", "rmdir folder"])
 def test_execute_shell_denylist_still_allows_non_denied_command(
-    code_executor_component: CodeExecutorComponent, random_string: str
+    code_executor_component: CodeExecutorComponent, command_line: str
 ):
     """Basename matching must not over-block unrelated commands."""
     code_executor_component.config.shell_command_control = "denylist"
     code_executor_component.config.shell_denylist = ["rm"]
 
-    # "echo" shares no basename with "rm" and must still run.
-    result = code_executor_component.execute_shell(f"echo 'Hello {random_string}!'")
-    assert "Hello" in result and random_string in result
-
-    # A path-prefixed allowed command is also permitted by validate_command.
-    allow_execute, _ = code_executor_component.validate_command("/bin/echo hi")
-    assert allow_execute is True
+    assert code_executor_component.validate_command(command_line) == (True, False)
 
 
-def test_validate_command_unbalanced_quotes_fails_closed(
+def test_execute_shell_reports_an_unclosed_quote(
     code_executor_component: CodeExecutorComponent,
 ):
-    """An unparsable command line must fail closed instead of raising."""
-    code_executor_component.config.shell_command_control = "denylist"
-    code_executor_component.config.shell_denylist = ["rm"]
+    with pytest.raises(InvalidArgumentError, match="No closing quotation"):
+        code_executor_component.execute_shell('echo "unterminated')
 
-    # Unbalanced quote makes shlex.split raise ValueError; must be denied.
-    allow_execute, allow_shell = code_executor_component.validate_command(
-        'echo "unterminated'
-    )
-    assert allow_execute is False
-    assert allow_shell is False
+
+def test_execute_shell_refuses_a_blank_command(
+    code_executor_component: CodeExecutorComponent,
+):
+    with pytest.raises(OperationNotAllowedError, match="not allowed"):
+        code_executor_component.execute_shell("   ")

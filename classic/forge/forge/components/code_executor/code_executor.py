@@ -314,9 +314,8 @@ class CodeExecutorComponent(
 
         try:
             tokens = shlex.split(command_line)
-        except ValueError:
-            # Unparsable command line (e.g. unbalanced quotes); fail closed.
-            return False, False
+        except ValueError as e:
+            raise InvalidArgumentError(f"Could not parse the command line: {e}")
         if not tokens:
             return False, False
 
