@@ -258,12 +258,13 @@ sits in the General team and is still theirs alone. `ownerType` decides.
     told what the person told Otto about themselves, or which experts and chat
     platforms are theirs.
   - A block is handed the person's id, so it could use what is kept under that
-    with no connection. One that can tell who the person is declares a
-    `person_use` (`blocks/_person.py`), and a team's expert is refused a block
-    that uses something of theirs or doesn't say. `Block.execute` refuses it, in
-    a chat and in a workflow, and `architecture_block_person_test.py` fails on a
-    block that doesn't say. What "Persist information" saves is kept apart for
-    each expert and person.
+    with no connection. A team's expert runs only a block that says it does
+    nothing with it: by its `person_use`, or in `blocks/_person_unaware.py` for
+    those there were before a block had to say. **A new block that says nothing is
+    refused for a team's expert**, by name, and for nobody else. `Block.execute`
+    refuses it, in a chat and in a workflow. `architecture_block_person_test.py`
+    reads the blocks' source and fails when what one says isn't true. What
+    "Persist information" saves is kept apart for each expert and person.
   - The approval mode its managers give it is the loosest a chat with it may
     have. A member may choose a stricter one. Asking for a looser one answers
     409. An open chat that is looser moves to it at its next turn, and a page

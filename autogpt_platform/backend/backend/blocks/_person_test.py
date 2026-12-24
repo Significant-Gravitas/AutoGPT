@@ -1,5 +1,5 @@
-"""An expert a team owns runs no step that works with one person's own things,
-and none that doesn't say whether it does."""
+"""An expert a team owns runs only a step that says it does nothing with one
+person's own things."""
 
 import pytest
 
@@ -22,9 +22,10 @@ ACTOR = TeamExpertActor(
     [
         (ListLibraryAgentsBlock, PersonUse.THEIR_ACCOUNT, True),
         (AITextGeneratorBlock, PersonUse.NOTHING_OF_THEIRS, False),
-        # It can tell whose run it is and doesn't say what it does with that.
+        # It says nothing, whatever its source shows.
         (AITextGeneratorBlock, None, True),
-        # It can't tell, so it has nothing to say.
+        (StoreValueBlock, PersonUse.CANT_TELL, False),
+        # The list says it for those there were before a block had to.
         (StoreValueBlock, None, False),
     ],
 )
@@ -36,6 +37,15 @@ def test_who_says_what(
 ) -> None:
     monkeypatch.setattr(block, "person_use", says)
     assert (refusal_for_a_teams_expert(block()) is not None) is refused
+
+
+def test_a_new_block_that_says_nothing_is_refused_by_name() -> None:
+    class SomethingNewBlock(StoreValueBlock):
+        pass
+
+    refusal = refusal_for_a_teams_expert(SomethingNewBlock())
+    assert refusal is not None
+    assert '"Something New"' in refusal and "doesn't say yet" in refusal
 
 
 @pytest.mark.asyncio
