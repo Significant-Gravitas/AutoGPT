@@ -1,5 +1,5 @@
 import { useBuilderChatSend } from "@/app/(platform)/build/components/BuilderChatPanel/useBuilderChatSend";
-import { convertChatSessionMessagesToUiMessages } from "@/app/(platform)/copilot/helpers/convertChatSessionToUiMessages";
+import { useHydratedChatSession } from "@/hooks/useHydratedChatSession";
 import { useCopilotStream } from "@/app/(platform)/copilot/useCopilotStream";
 import {
   useGetV2GetSession,
@@ -11,15 +11,12 @@ import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { ImpersonationState } from "@/lib/impersonation";
 import * as Sentry from "@sentry/nextjs";
-import type { UIDataTypes, UIMessage, UITools } from "ai";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   MEMORY_CHAT_PROMPTS,
   memoryChatHeldKey,
   type MemoryChatSeed,
 } from "../../helpers";
-
-type UiMessages = UIMessage<unknown, UIDataTypes, UITools>[];
 
 interface Args {
   scopeExpertID: string | null;
@@ -65,27 +62,8 @@ export function useMemoryChatPanel({ scopeExpertID }: Args) {
       refetchOnMount: true,
     },
   });
-  const activeStream =
-    sessionQuery.data?.status === 200
-      ? sessionQuery.data.data.active_stream
-      : null;
-  const hasActiveStream = !!activeStream;
-  // Tells a turn the server started, as after an answered approval, from the
-  // answer above it. Without it, resuming the turn takes that answer away.
-  const activeStreamStartedAt = activeStream?.started_at ?? null;
-
-  const hydrated = useMemo(() => {
-    if (sessionQuery.data?.status !== 200 || !sessionId) return undefined;
-    return convertChatSessionMessagesToUiMessages(
-      sessionId,
-      sessionQuery.data.data.messages ?? [],
-      {
-        isComplete: !hasActiveStream,
-        activeTurnStartedAt: activeStreamStartedAt,
-      },
-    );
-  }, [sessionQuery.data, sessionId, hasActiveStream, activeStreamStartedAt]);
-  const hydratedMessages = hydrated?.messages as UiMessages | undefined;
+  const { hydration } = useHydratedChatSession(sessionQuery.data, sessionId);
+  const { hasActiveStream } = hydration;
 
   const {
     messages,
@@ -100,10 +78,7 @@ export function useMemoryChatPanel({ scopeExpertID }: Args) {
   } = useCopilotStream({
     sessionId,
     sessionTenantScope: { organizationId: organizationID, teamId: null },
-    hydratedMessages,
-    activeTurnStartMessageId: hydrated?.activeTurnStartId ?? null,
-    activeTurnStartedAt: activeStreamStartedAt,
-    hasActiveStream,
+    ...hydration,
     refetchSession: sessionQuery.refetch,
     copilotModel: undefined,
   });
