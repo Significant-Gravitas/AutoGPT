@@ -193,10 +193,14 @@ async def unknown_target_message(
     refused by both delegation tools, so naming one here would just buy
     another failed call.
     """
-    fallback = (
-        f"No active expert matching {reference!r} you can work with here. Pick a "
-        "teammate from your team context."
-    )
+    unknown = f"No active expert matching {reference!r} you can work with here."
+    if own_team_only(session):
+        unknown += (
+            " This chat can only work with its own team's experts, because more "
+            "people than the user read it or it works for a chat like that. The "
+            "user can ask the others in a chat of their own."
+        )
+    fallback = f"{unknown} Pick a teammate from your team context."
     try:
         experts = await experts_db().list_experts(
             user_id, with_metrics=False, organization_id=session.organization_id
@@ -219,10 +223,7 @@ async def unknown_target_message(
     if not teammates:
         return fallback
     roster = "; ".join(f"{e.name} (expert_id: {e.id})" for e in teammates)
-    return (
-        f"No active expert matching {reference!r} you can work with here. "
-        f"Use one of these expert_ids: {roster}."
-    )
+    return f"{unknown} Use one of these expert_ids: {roster}."
 
 
 async def _which_one(user_id: str, name: str, twins: list[Expert]) -> str:

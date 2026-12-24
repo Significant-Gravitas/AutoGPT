@@ -27,6 +27,7 @@ from backend.copilot.model import (
     invalidate_session_cache,
 )
 from backend.copilot.sdk import session_waiter
+from backend.copilot.sdk.first_turn_context import rebuild_first_turn_context
 from backend.copilot.sdk.session_waiter import SessionResult
 from backend.copilot.tools import (
     delegate_to_expert,
@@ -35,7 +36,10 @@ from backend.copilot.tools import (
     hire_handoff,
     message_session,
 )
-from backend.copilot.tools.expert_delegation import resolve_target_expert
+from backend.copilot.tools.expert_delegation import (
+    resolve_target_expert,
+    unknown_target_message,
+)
 from backend.copilot.tools.models import (
     ExpertChangeAppliedResponse,
     ExpertHandoffTask,
@@ -584,6 +588,33 @@ async def test_an_expert_answers_from_a_long_chat(
         assert not await expert_reach.may_answer(
             company.person.user_id, company.otto, noors
         )
+
+
+async def test_the_roster_after_a_compaction_is_the_first_turns(
+    company: Company,
+) -> None:
+    async def told(session: ChatSession) -> str:
+        blocks = await rebuild_first_turn_context(
+            session, company.person.user_id, env_ctx=""
+        )
+        return "".join(b.head + "".join(b.items) for b in blocks)
+
+    assert company.noor in await told(company.otto)
+    assert company.noor not in await told(company.shared())
+
+
+async def test_a_chat_with_others_says_which_experts_it_can_work_with(
+    company: Company,
+) -> None:
+    refused = await unknown_target_message(
+        company.person.user_id, "Noor", None, company.shared()
+    )
+    assert "only work with its own team's experts" in refused
+    assert company.noor not in refused
+    alone = await unknown_target_message(
+        company.person.user_id, "Nobody", None, company.otto
+    )
+    assert "own team's experts" not in alone and company.noor in alone
 
 
 async def test_a_chat_in_no_team_is_with_no_expert_elsewhere(company: Company) -> None:
