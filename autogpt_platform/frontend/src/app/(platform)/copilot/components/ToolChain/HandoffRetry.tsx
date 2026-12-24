@@ -19,19 +19,19 @@ interface Props {
  *  while nothing has reached the expert since: one copy of the task, never
  *  two. */
 export function HandoffRetry({ title, name, expertId, onSend }: Props) {
-  const { asked, markAsked, known, threadId } = useHandoffRetry(expertId);
+  const { asked, markAsked, known, threadHref } = useHandoffRetry(expertId);
   if (asked) {
     return (
-      <Text variant="body-tight" as="span" tone="muted">
+      <Text variant="body" leading="5" as="span" tone="muted">
         Asked Otto to try again.
       </Text>
     );
   }
   if (!known) return null;
-  if (threadId) {
+  if (threadHref) {
     return (
       <NextLink
-        href={`/copilot?sessionId=${encodeURIComponent(threadId)}`}
+        href={threadHref}
         className="inline-flex shrink-0 items-center gap-1 rounded text-body font-medium text-foreground-emphasis underline-offset-2 hover:underline focus-visible:ring-1 focus-visible:ring-focus focus-visible:outline-none"
       >
         Open {possessive(name)} chat

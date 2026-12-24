@@ -10,6 +10,7 @@ out by hand from the price rules, not by the code under test.
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
+from datetime import date
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
@@ -36,18 +37,30 @@ from backend.copilot.tools.models import (
     ReviewRequiredResponse,
     ToolResponseBase,
 )
+from backend.data.acting_for import (
+    ACTING_FOR_HEADER,
+    ActingFor,
+    acting_for,
+    acting_for_headers,
+)
 from backend.data.credit import UsageTransactionMetadata
+from backend.data.expert_spend import SpendReceipt
+from backend.data.llm_registry import llm_models
 from backend.data.model import (
     APIKeyCredentials,
     CredentialsMetaInput,
     NodeExecutionStats,
 )
 from backend.integrations.credentials_store import (
+    anthropic_credentials,
     e2b_credentials,
     open_router_credentials,
+    openai_credentials,
 )
 from backend.integrations.providers import ProviderName
 from backend.util.exceptions import BlockExecutionError, InsufficientBalanceError
+from backend.util.llm import attachments
+from backend.util.llm.providers import ProviderResponse
 
 from ._test_data import make_session
 
@@ -56,6 +69,8 @@ _SESSION = "block-run-billing-session"
 # Billed at 150 credits per dollar of the cost OpenRouter reports; its input
 # rate is 375 credits per million tokens.
 _MODEL = LLMModel("cohere/command-a-03-2025")
+# A 1x1 PNG.
+_PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC"
 
 
 class _Wallet:
@@ -78,6 +93,7 @@ class _Wallet:
         cost: int,
         metadata: UsageTransactionMetadata,
         fail_insufficient_credits: bool = True,
+        transaction_key: str | None = None,
     ) -> int:
         if fail_insufficient_credits and cost > self.balance:
             raise InsufficientBalanceError(
@@ -154,6 +170,20 @@ class _Provider:
         yield "response", "done"
 
 
+def _held_lease(credentials: APIKeyCredentials) -> MagicMock:
+    """The lease a block run holds on its credential, which stays held until
+    the run releases it."""
+    lease = MagicMock(
+        credentials=credentials, release=AsyncMock(), validate=AsyncMock()
+    )
+
+    async def wait_for_failure() -> None:
+        await asyncio.Event().wait()
+
+    lease.wait_for_failure = wait_for_failure
+    return lease
+
+
 def _meta(credentials: APIKeyCredentials) -> CredentialsMetaInput:
     return CredentialsMetaInput(
         id=credentials.id,
@@ -172,7 +202,7 @@ _RUNS: dict[type, tuple[dict[str, Any], APIKeyCredentials]] = {
     ),
     ExecuteCodeBlock: ({"code": "print(1)"}, e2b_credentials),
     InstantiateCodeSandboxBlock: ({"setup_code": ""}, e2b_credentials),
-    # Irreversible, so its saved review is read before it runs; 30 a run.
+    # 30 a run.
     BaasBotJoinMeetingBlock: (
         {"meeting_url": "https://meet.example.com/standup", "bot_name": "Notes"},
         APIKeyCredentials(
@@ -187,11 +217,19 @@ _RUNS: dict[type, tuple[dict[str, Any], APIKeyCredentials]] = {
 
 
 async def _run_block(
-    block: AnyBlockSchema, wallet: _Wallet, clock: _Clock | None = None
+    block: AnyBlockSchema,
+    wallet: _Wallet,
+    clock: _Clock | None = None,
+    run: tuple[dict[str, Any], APIKeyCredentials] | None = None,
 ) -> ToolResponseBase:
-    """Run ``block`` on its platform credential, as run_block does."""
-    input_data, credentials = _RUNS[type(block)]
-    creds_manager = MagicMock(get=AsyncMock(return_value=credentials))
+    """Run ``block`` on its platform credential, as run_block does, with
+    *run*'s input and credential in place of its usual ones."""
+    input_data, credentials = run or _RUNS[type(block)]
+    creds_manager = MagicMock(
+        acquire_lease=AsyncMock(return_value=_held_lease(credentials))
+    )
+    # The chat's organization's credentials: here the user's own.
+    creds_manager.scoped.return_value = creds_manager
     workspace = MagicMock(
         get_or_create_workspace=AsyncMock(return_value=MagicMock(id="ws"))
     )
@@ -333,6 +371,93 @@ async def test_a_run_stopped_during_a_model_call_is_billed_the_requests_input(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_run_across_its_models_shutdown_midnight_is_billed_for_the_model_it_ran():
+    """The block starts on gpt-5-mini on 10 Dec, the eve of the model's
+    shutdown date, and midnight passes while the provider has the request.
+    The run is billed gpt-5-mini's price for the million input tokens it
+    reported, 38 credits, not the 150 of gpt-6.1-terra, its fallback."""
+    block = AITextGeneratorBlock()
+    wallet = _Wallet(balance=1_000)
+    clock = {"today": date(2026, 12, 10)}
+    asked: list[str] = []
+
+    async def provider(*, model: str, **_: object) -> ProviderResponse:
+        asked.append(model)
+        clock["today"] = date(2026, 12, 11)
+        return ProviderResponse(
+            content="Hello.", prompt_tokens=1_000_000, completion_tokens=0
+        )
+
+    platform_key = openai_credentials.model_copy(
+        update={"api_key": SecretStr("mock-key")}
+    )
+    with (
+        patch.object(llm_models, "_today", lambda: clock["today"]),
+        patch("backend.util.llm.providers.call_provider", provider),
+        patch.object(helpers, "charge_credits", AsyncMock()),
+    ):
+        response = await _run_block(
+            block,
+            wallet,
+            run=({"prompt": "Hi.", "model": LLMModel.GPT5_MINI.value}, platform_key),
+        )
+
+    assert isinstance(response, BlockOutputResponse)
+    assert asked == [LLMModel.GPT5_MINI.value]
+    assert wallet.paid == 38
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_run_with_images_is_billed_the_images_tokens():
+    """Two images sent to Claude Sonnet 4.6 with the prompt reach the model,
+    and Anthropic counts them in the 16,000 input tokens it reports. At 450
+    credits per million input tokens and 2,250 per million output (1.5x
+    Anthropic's $3 and $15), 16,000 in and 1,000 out is 7.2 + 2.25 = 9.45:
+    10 credits. The images are billed like the rest of the prompt."""
+    block = AITextGeneratorBlock()
+    wallet = _Wallet(balance=100)
+    sent: list[list[dict]] = []
+
+    async def provider(*, messages: list[dict], **_: object) -> ProviderResponse:
+        sent.append(messages)
+        return ProviderResponse(
+            content="Two blue squares.", prompt_tokens=16_000, completion_tokens=1_000
+        )
+
+    image = "data:image/png;base64," + _PNG_BASE64
+    platform_key = anthropic_credentials.model_copy(
+        update={"api_key": SecretStr("mock-key")}
+    )
+    with (
+        patch("backend.util.llm.providers.call_provider", provider),
+        patch.object(
+            attachments,
+            "store_media_file",
+            AsyncMock(side_effect=lambda file, *_, **__: file),
+        ),
+        patch.object(helpers, "charge_credits", AsyncMock()),
+    ):
+        response = await _run_block(
+            block,
+            wallet,
+            run=(
+                {
+                    "prompt": "What are these?",
+                    "model": LLMModel.CLAUDE_4_6_SONNET.value,
+                    "files": [image, image],
+                },
+                platform_key,
+            ),
+        )
+
+    assert isinstance(response, BlockOutputResponse)
+    (messages,) = sent
+    image_parts = [p for p in messages[-1]["content"] if p["type"] == "image"]
+    assert [p["source"]["data"] for p in image_parts] == [_PNG_BASE64] * 2
+    assert wallet.paid == 10
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_a_run_that_costs_more_than_the_balance_is_billed_in_full():
     """The balance covers the debit before the run but not what the run
     cost. The provider has been paid, so the rest is owed."""
@@ -361,8 +486,11 @@ async def test_a_runs_settlement_is_metered_like_its_debit():
     async def charge_credits(user_id: str, credits: Callable[[], int]) -> None:
         ledger.append(credits())
 
-    async def add_weekly_spend(expert_id: str, credits: int) -> None:
+    async def add_weekly_spend(
+        expert_id: str, credits: int, *, refund_of: SpendReceipt | None = None
+    ) -> SpendReceipt | None:
         weekly.append(credits)
+        return None
 
     with (
         provider.serving(),
@@ -393,6 +521,7 @@ class _SlowToSettle(_Wallet):
         cost: int,
         metadata: UsageTransactionMetadata,
         fail_insufficient_credits: bool = True,
+        transaction_key: str | None = None,
     ) -> int:
         if self.debits:
             self.settling.set()
@@ -402,6 +531,7 @@ class _SlowToSettle(_Wallet):
             cost=cost,
             metadata=metadata,
             fail_insufficient_credits=fail_insufficient_credits,
+            transaction_key=transaction_key,
         )
 
 
@@ -450,29 +580,55 @@ async def test_a_run_refunded_before_any_output_is_not_settled_again():
     assert wallet.balance == 100
 
 
+class _ScopeRecordingWallet(_Wallet):
+    """A wallet that also keeps the scope each debit was sent with."""
+
+    def __init__(self, balance: int) -> None:
+        super().__init__(balance)
+        self.scopes: list[dict[str, str]] = []
+
+    async def spend_credits(self, **kwargs: Any) -> int:
+        self.scopes.append(acting_for_headers())
+        return await super().spend_credits(**kwargs)
+
+
 @pytest.mark.asyncio(loop_scope="session")
-async def test_a_run_whose_saved_review_cannot_be_read_costs_nothing():
-    """The step stops before its provider is called when its saved review
-    can't be read, so the debit is given back whole and nothing is settled on
-    top: the balance ends where it started."""
-    block = BaasBotJoinMeetingBlock()
-    wallet = _Wallet(balance=100)
-    reviews = MagicMock(
-        get_reviews_by_node_exec_ids=AsyncMock(side_effect=ConnectionError("down"))
-    )
-    run = AsyncMock()
+@pytest.mark.parametrize("ends", ["settled", "refunded"])
+async def test_a_runs_debit_acts_for_the_user_and_what_closes_it_out_does_not(
+    ends: str,
+):
+    """The debit before a run starts work, so it is sent acting for the user,
+    as the tool runs, and checked in its call. What settles or refunds the
+    run afterwards pays for or gives back work already done: a close-out,
+    sent without the scope (`closing_out`), so it lands whatever the user's
+    access is by then."""
+    block = AITextGeneratorBlock()
+    wallet = _ScopeRecordingWallet(balance=100)
 
-    with (
-        patch("backend.blocks.helpers.review.review_db", return_value=reviews),
-        patch.object(block, "run", run),
-    ):
-        response = await _run_block(block, wallet)
+    async def refuses_the_account(
+        input_data: dict, **kwargs: Any
+    ) -> AsyncIterator[tuple[str, Any]]:
+        raise BlockExecutionError("The account is not connected.", block.name, block.id)
+        yield  # an async generator, as Block.execute is
 
-    assert isinstance(response, ErrorResponse)
-    assert "review saved for step" in response.message
-    assert wallet.debits == [30, -30]
-    assert wallet.balance == 100
-    run.assert_not_called()
+    with acting_for(_USER, "org-1", "team-1", "execute"):
+        if ends == "settled":
+            # Costs less than its debit, so part of it is given back.
+            with _Provider(block, cost_usd=0.01).serving():
+                await _run_block(block, wallet)
+        else:
+            with (
+                patch.object(block, "execute", refuses_the_account),
+                patch.object(helpers, "_is_setup_card_failure", return_value=True),
+            ):
+                await _run_block(block, wallet)
+
+    scope = {
+        ACTING_FOR_HEADER: ActingFor(
+            user_id=_USER, organization_id="org-1", team_id="team-1", access="execute"
+        ).model_dump_json()
+    }
+    assert wallet.scopes == [scope, {}]
 
 
 @pytest.mark.asyncio(loop_scope="session")

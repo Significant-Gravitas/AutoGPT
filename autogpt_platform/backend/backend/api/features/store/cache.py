@@ -72,7 +72,7 @@ async def get_public_store_agents(
 
 # Cache store agents list for 5 minutes
 # Different cache entries for different query combinations
-@cached(maxsize=5000, ttl_seconds=300, shared_cache=True)
+@cached(maxsize=5000, ttl_seconds=300, shared_cache=True, versioned=True)
 async def get_cached_store_agents(
     featured: bool,
     creator: str | None,
@@ -97,7 +97,7 @@ async def get_cached_store_agents(
 
 
 # Cache individual agent details for 15 minutes
-@cached(maxsize=200, ttl_seconds=300, shared_cache=True)
+@cached(maxsize=200, ttl_seconds=300, shared_cache=True, versioned=True)
 async def get_cached_agent_details(
     username: str, agent_name: str, include_changelog: bool = False
 ):
@@ -108,7 +108,7 @@ async def get_cached_agent_details(
 
 
 # Cache creators list for 5 minutes
-@cached(maxsize=200, ttl_seconds=300, shared_cache=True)
+@cached(maxsize=200, ttl_seconds=300, shared_cache=True, versioned=True)
 async def get_cached_store_creators(
     featured: bool,
     search_query: str | None,
@@ -127,17 +127,14 @@ async def get_cached_store_creators(
 
 
 # Cache individual creator details for 5 minutes
-@cached(maxsize=100, ttl_seconds=300, shared_cache=True)
+@cached(maxsize=100, ttl_seconds=300, shared_cache=True, versioned=True)
 async def get_cached_creator_details(username: str):
     """Cached helper to get creator details."""
     return await store_db.get_store_creator(username=username.lower())
 
 
 def forget_store_listings() -> None:
-    """Clear the store caches (listings, listing pages, creators, creator
-    pages), best effort, once an account is closed or kept, so its listings
-    and creator page go or come back at once rather than within 5 minutes,
-    as an admin review does."""
+    """Clear listing and creator caches after a committed change, best effort."""
     try:
         clear_all_caches()
     except Exception:

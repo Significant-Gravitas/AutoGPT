@@ -1,7 +1,16 @@
+---
+description: Post, delete and search tweets on Twitter/X.
+layout:
+  description:
+    visible: false
+---
+
 # Twitter Manage
 <!-- MANUAL: file_description -->
 Blocks for posting, deleting, and managing tweets on Twitter/X.
 <!-- END MANUAL -->
+
+[X (Twitter) on AutoGPT](https://agpt.co/integrations/x/)
 
 ## Twitter Delete Tweet
 

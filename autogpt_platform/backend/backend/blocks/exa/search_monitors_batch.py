@@ -94,7 +94,6 @@ class ExaBatchSearchMonitorsBlock(SearchMonitorApiMixin, Block):
             categories={BlockCategory.SEARCH},
             input_schema=ExaBatchSearchMonitorsBlock.Input,
             output_schema=ExaBatchSearchMonitorsBlock.Output,
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
             test_input={
                 "credentials": TEST_CREDENTIALS_INPUT,

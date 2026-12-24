@@ -1,0 +1,581 @@
+import {
+  getGetSubscriptionStatusMockHandler200,
+  getGetSubscriptionStatusResponseMock200,
+} from "@/app/api/__generated__/endpoints/credits/credits.msw";
+import {
+  getGetV1OnboardingStateResponseMock,
+  getPatchV1UpdateOnboardingStateResponseMock,
+} from "@/app/api/__generated__/endpoints/onboarding/onboarding.msw";
+import { getGetV2GetPersonalOrganizationContextResponseMock } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
+import { OnboardingStep } from "@/app/api/__generated__/models/onboardingStep";
+import type { OnboardingWizardProgress } from "@/app/api/__generated__/models/onboardingWizardProgress";
+import type { UserOnboardingUpdate } from "@/app/api/__generated__/models/userOnboardingUpdate";
+import { Providers } from "@/app/providers";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import type { User } from "@/lib/auth/types";
+import { getQueryClient } from "@/lib/react-query/queryClient";
+import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { Key, storage } from "@/services/storage/local-storage";
+import {
+  fireEvent,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+} from "@/tests/integrations/test-utils";
+import { render as renderTheApp } from "@testing-library/react";
+import { http, HttpResponse } from "msw";
+import type { ReactNode } from "react";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import { TEAM_PLAN_REFRESH_MS } from "@/app/(platform)/PaywallGate/useWaitingTeamPlan";
+import OnboardingPage from "../page";
+import { useOnboardingWizardStore } from "../store";
+import { landDraftSave, type StoredDraft } from "./draft-save-rule";
+import { makeProgress } from "./progress-fixture";
+
+// A company buys a team plan and invites its employees. A brand-new employee
+// has no plan of their own (NO_TIER) and payments are on, but the company's
+// plan covers them, which their personal organization's answer says
+// (`covering_org_id`): onboarding opens the company's organization before its
+// first step, whatever this browser had open, and never asks them to start a
+// trial or subscribe. Without that plan, the same person still meets the plan
+// step and its paywall, in their personal organization.
+//
+// The subscription status, the personal organization's answer and the
+// payment setting come over the network (MSW); the steps are stand-ins that
+// move the wizard on, as in page.test.tsx.
+
+vi.mock("@/providers/onboarding/onboarding-provider", () => ({
+  default: ({ children }: { children: ReactNode }) => <>{children}</>,
+}));
+const { router, params, user, shownPlanSteps } = vi.hoisted(() => ({
+  router: {
+    replace: vi.fn(),
+    push: vi.fn(),
+    refresh: vi.fn(),
+    prefetch: vi.fn(),
+    back: vi.fn(),
+    forward: vi.fn(),
+  },
+  params: new URLSearchParams(),
+  user: {
+    id: "employee-1",
+    email: "pat@example.com",
+    user_metadata: { name: "Pat Employee" },
+  } as User,
+  shownPlanSteps: [] as boolean[],
+}));
+vi.mock("next/navigation", () => ({
+  useRouter: () => router,
+  useSearchParams: () => params,
+  usePathname: () => "/onboarding",
+}));
+// The hosted product: a local build never asks anyone to pay.
+vi.mock("@/services/environment", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/services/environment")>();
+  return {
+    ...actual,
+    environment: { ...actual.environment, isLocal: () => false },
+  };
+});
+vi.mock("@/lib/auth/hooks/useAuth", () => ({
+  useAuth: () => ({
+    isLoggedIn: true,
+    isUserLoading: false,
+    user,
+    refreshSession: () => {},
+  }),
+}));
+// The app's own providers render around the wizard in one test; what they
+// report to outside services is left out.
+vi.mock("@/providers/posthog/posthog-provider", () => ({
+  PostHogProvider: ({ children }: { children: ReactNode }) => children,
+  PostHogPageViewTracker: () => null,
+  PostHogUserTracker: () => null,
+}));
+vi.mock("@/components/monitor/SentryUserTracker", () => ({
+  SentryUserTracker: () => null,
+}));
+vi.mock("@/services/analytics/AdsConversionTracker", () => ({
+  AdsConversionTracker: () => null,
+}));
+vi.mock("@/services/analytics/AttributionReporter", () => ({
+  AttributionReporter: () => null,
+}));
+vi.mock("next-themes", () => ({
+  ThemeProvider: ({ children }: { children: ReactNode }) => children,
+}));
+vi.mock("nuqs/adapters/next/app", async () => {
+  const { NuqsTestingAdapter } = await import("nuqs/adapters/testing");
+  return { NuqsAdapter: NuqsTestingAdapter };
+});
+function nextStep() {
+  useOnboardingWizardStore.getState().nextStep();
+}
+vi.mock("../steps/IntroStep/IntroStep", () => ({
+  IntroStep: ({ slide }: { slide: string }) => (
+    <button data-testid={`step-${slide}`} onClick={nextStep}>
+      Continue
+    </button>
+  ),
+}));
+vi.mock("../steps/RoleStep", () => ({
+  RoleStep: () => (
+    <button
+      data-testid="step-role"
+      onClick={() => {
+        useOnboardingWizardStore.getState().setRole("Engineering");
+        nextStep();
+      }}
+    >
+      Continue
+    </button>
+  ),
+}));
+vi.mock("../steps/BrainDumpStep/BrainDumpStep", () => ({
+  BrainDumpStep: () => (
+    <button data-testid="step-braindump" onClick={nextStep}>
+      Continue
+    </button>
+  ),
+}));
+// The plan step, with or without its paywall. Stripe would move the wizard on
+// from it, so it never does here.
+vi.mock("../steps/SubscriptionStep/PlanTrialStep", () => ({
+  PlanTrialStep: ({ hasPaywall }: { hasPaywall: boolean }) => {
+    shownPlanSteps.push(hasPaywall);
+    return (
+      <div data-testid="step-subscription" data-paywall={String(hasPaywall)} />
+    );
+  },
+}));
+vi.mock("../steps/ConnectToolsStep/ConnectToolsStep", () => ({
+  ConnectToolsStep: () => (
+    <button data-testid="step-connect-tools" onClick={nextStep}>
+      Continue
+    </button>
+  ),
+}));
+vi.mock("../steps/PreparingStep", () => ({
+  PreparingStep: ({ onComplete }: { onComplete: () => void }) => (
+    <button data-testid="step-preparing" onClick={onComplete}>
+      Finish
+    </button>
+  ),
+}));
+
+let stored: StoredDraft<OnboardingWizardProgress>;
+let completedSteps: OnboardingStep[];
+
+const PERSONAL_ORG = "personal-org";
+const COMPANY_ORG = "company-org";
+let readsOfTheAccount = 0;
+
+// Someone with no plan of their own, and the organization whose plan covers
+// them, as their personal organization's answer names it. Their personal
+// organization is the one this browser has open.
+function serveAccount({
+  covered,
+  teamPlanWaiting = false,
+  teamPlanName = null,
+}: {
+  covered: boolean;
+  teamPlanWaiting?: boolean | null;
+  teamPlanName?: string | null;
+}) {
+  server.use(
+    getGetSubscriptionStatusMockHandler200(
+      getGetSubscriptionStatusResponseMock200({
+        tier: "NO_TIER",
+        pending_tier: null,
+        pending_tier_effective_at: null,
+        pending_billing_cycle: null,
+      }),
+    ),
+    http.get("*/api/orgs/default", () => {
+      readsOfTheAccount += 1;
+      return HttpResponse.json(
+        getGetV2GetPersonalOrganizationContextResponseMock({
+          id: PERSONAL_ORG,
+          is_personal: true,
+          covering_org_id: covered ? COMPANY_ORG : null,
+          team_plan_waiting: teamPlanWaiting,
+          team_plan_organization_name: teamPlanName,
+        }),
+      );
+    }),
+  );
+  useOrgTeamStore.setState({ activeOrgID: PERSONAL_ORG, isLoaded: true });
+}
+
+// Someone stopped at the plan step before: the steps before it are done.
+function stoppedAtThePlanStep() {
+  stored.progress = makeProgress({
+    currentStep: "subscription",
+    completedSteps: ["team", "autopilot", "role", "painPoints"],
+  });
+}
+
+async function walkToThePlanStepsPlace() {
+  for (const step of ["team", "autopilot", "role", "braindump"]) {
+    fireEvent.click(await screen.findByTestId(`step-${step}`));
+  }
+}
+
+/** Whether `text` shows on the page from now on, however briefly: every node
+ * the page adds is read as it lands, so one taken away again counts too. */
+function recordShown(text: string) {
+  const shown = { ever: document.body.textContent?.includes(text) ?? false };
+  const observer = new MutationObserver((records) => {
+    for (const record of records) {
+      const nodes =
+        record.type === "characterData"
+          ? [record.target]
+          : Array.from(record.addedNodes);
+      if (nodes.some((node) => node.textContent?.includes(text))) {
+        shown.ever = true;
+      }
+    }
+  });
+  observer.observe(document.body, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+  });
+  onTestFinished(() => observer.disconnect());
+  return shown;
+}
+
+beforeEach(() => {
+  stored = { progress: null, revision: 0, writerId: null, writeSeq: null };
+  completedSteps = [];
+  shownPlanSteps.length = 0;
+  router.replace.mockClear();
+  localStorage.clear();
+  sessionStorage.clear();
+  useOnboardingWizardStore.getState().reset();
+  params.delete("subscription");
+  useAuthStore.setState({ user, hasLoadedUser: true, isUserLoading: false });
+  server.use(
+    getGetPlatformConfigMockHandler({ payment_enabled: true }),
+    http.get("*/api/onboarding", () =>
+      HttpResponse.json(
+        getGetV1OnboardingStateResponseMock({
+          userId: user.id,
+          completedSteps,
+          wizardProgress: stored.progress,
+          wizardRevision: stored.revision,
+        }),
+      ),
+    ),
+    http.patch("*/api/onboarding", async ({ request }) => {
+      const next = landDraftSave(
+        stored,
+        (await request.json()) as UserOnboardingUpdate,
+      );
+      if (!next) return HttpResponse.json({ detail: "stale" }, { status: 409 });
+      stored = next;
+      return HttpResponse.json(
+        getPatchV1UpdateOnboardingStateResponseMock({
+          userId: user.id,
+          completedSteps,
+          wizardProgress: stored.progress,
+          wizardRevision: stored.revision,
+        }),
+      );
+    }),
+    http.post("*/api/onboarding/profile", () => HttpResponse.json({})),
+    http.post("*/api/onboarding/step", ({ request }) => {
+      const step = new URL(request.url).searchParams.get("step");
+      const known = Object.values(OnboardingStep).find((key) => key === step);
+      if (known) completedSteps.push(known);
+      return HttpResponse.json({});
+    }),
+  );
+});
+afterEach(() => {
+  useOrgTeamStore.setState({ activeOrgID: null, isLoaded: true });
+  useAuthStore.setState({
+    user: null,
+    hasLoadedUser: false,
+    isUserLoading: true,
+  });
+});
+
+describe("onboarding for someone a team organization's plan covers", () => {
+  it("opens the company's organization before its first step, never shows the plan step or its paywall, and finishes onboarding into Home", async () => {
+    serveAccount({ covered: true });
+    render(<OnboardingPage />);
+
+    expect(await screen.findByTestId("step-team")).toBeDefined();
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(COMPANY_ORG);
+    await walkToThePlanStepsPlace();
+    fireEvent.click(await screen.findByTestId("step-connect-tools"));
+    fireEvent.click(await screen.findByTestId("step-preparing"));
+
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/home"));
+    expect(completedSteps).toContain(OnboardingStep.ONBOARDING_COMPLETE);
+    expect(shownPlanSteps).toEqual([]);
+  });
+
+  it("asks a buyer whose team plan waits to create their organization, before any step and never to pay", async () => {
+    serveAccount({ covered: false, teamPlanWaiting: true });
+    render(<OnboardingPage />);
+
+    expect(
+      await screen.findByRole("heading", { name: "Your team plan is ready" }),
+    ).toBeDefined();
+    expect(screen.queryByTestId("step-team")).toBeNull();
+    let created: unknown = null;
+    server.use(
+      http.post("*/api/orgs", async ({ request }) => {
+        created = await request.json();
+        serveAccount({ covered: true });
+        return HttpResponse.json({
+          id: COMPANY_ORG,
+          name: "Acme",
+          slug: "acme",
+          avatar_url: null,
+          description: null,
+          is_personal: false,
+          member_count: 1,
+          created_at: "2026-12-22T10:00:00Z",
+        });
+      }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Create your organization" }),
+    );
+    fireEvent.change(await screen.findByLabelText("Name"), {
+      target: { value: "Acme" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Create organization" }),
+    );
+
+    await waitFor(() =>
+      expect(created).toMatchObject({ name: "Acme", for_team_plan: true }),
+    );
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/home"));
+    // Home sends them back to onboarding, now in the covered organization.
+    cleanup();
+    render(<OnboardingPage />);
+    expect(await screen.findByTestId("step-team")).toBeDefined();
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(COMPANY_ORG);
+    expect(shownPlanSteps).toEqual([]);
+  });
+
+  it("follows the plan while they wait: a new name, a look that fails, then no plan, which lays out the wizard", async () => {
+    serveAccount({ covered: false, teamPlanWaiting: true });
+    render(<OnboardingPage />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Create your organization" }),
+    );
+    fireEvent.change(await screen.findByLabelText("Name"), {
+      target: { value: "Acme" },
+    });
+    function refuse(next: Parameters<typeof serveAccount>[0]) {
+      server.use(
+        http.post("*/api/orgs", () => {
+          serveAccount(next);
+          return HttpResponse.json({ detail: "Not ready" }, { status: 409 });
+        }),
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "Create organization" }),
+      );
+    }
+
+    refuse({ covered: false, teamPlanWaiting: true, teamPlanName: "Globex" });
+    expect(await screen.findByText(/^Create Globex to start\./)).toBeDefined();
+    await waitFor(() =>
+      expect(screen.getByLabelText("Name")).toHaveProperty("value", "Globex"),
+    );
+
+    const looks = readsOfTheAccount;
+    refuse({ covered: false, teamPlanWaiting: null });
+    await waitFor(() => expect(readsOfTheAccount).toBeGreaterThan(looks));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Create organization" }),
+      ).toHaveProperty("disabled", false),
+    );
+    expect(screen.getByText(/^Create Globex to start\./)).toBeDefined();
+
+    refuse({ covered: false });
+    expect(await screen.findByTestId("step-team")).toBeDefined();
+    expect(screen.queryByText("Your team plan is ready")).toBeNull();
+  });
+
+  it("shows a team plan set up during onboarding in place of the personal checkout, and cuts no step before it short", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    const ready = { name: "Your team plan is ready" };
+    serveAccount({ covered: false, teamPlanWaiting: null });
+    render(<OnboardingPage />);
+    expect(await screen.findByTestId("step-team")).toBeDefined();
+
+    serveAccount({ covered: false, teamPlanWaiting: true });
+    const looks = readsOfTheAccount;
+    await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
+    await waitFor(() => expect(readsOfTheAccount).toBeGreaterThan(looks));
+    await walkToThePlanStepsPlace();
+    expect(await screen.findByRole("heading", ready)).toBeDefined();
+  });
+
+  it("follows a team plan that is set up, then canceled, while they are at the personal checkout", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    stoppedAtThePlanStep();
+    serveAccount({ covered: false });
+    render(<OnboardingPage />);
+    expect(await screen.findByTestId("step-subscription")).toBeDefined();
+
+    serveAccount({
+      covered: false,
+      teamPlanWaiting: true,
+      teamPlanName: "Acme",
+    });
+    await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
+    expect(await screen.findByText(/^Create Acme to start\./)).toBeDefined();
+    expect(screen.queryByTestId("step-subscription")).toBeNull();
+
+    serveAccount({ covered: false });
+    await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
+    expect(await screen.findByTestId("step-subscription")).toBeDefined();
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG);
+  });
+
+  it("takes someone who stopped at the paywall before past it, to connecting their tools", async () => {
+    stoppedAtThePlanStep();
+    serveAccount({ covered: true });
+    render(<OnboardingPage />);
+
+    expect(await screen.findByTestId("step-connect-tools")).toBeDefined();
+    expect(shownPlanSteps).toEqual([]);
+  });
+
+  it("back from a checkout they started before the company covered them, goes straight to its first step, not the wait for that payment", async () => {
+    params.set("subscription", "success");
+    serveAccount({ covered: true });
+    const wait = recordShown("Confirming your subscription…");
+    render(<OnboardingPage />);
+
+    expect(await screen.findByTestId("step-team")).toBeDefined();
+    expect(wait.ever).toBe(false);
+  });
+});
+
+describe("onboarding for the same person without a team plan", () => {
+  it("shows the plan step with its paywall after the brain dump, in their personal organization, and nothing past it", async () => {
+    serveAccount({ covered: false });
+    render(<OnboardingPage />);
+
+    await walkToThePlanStepsPlace();
+
+    const step = await screen.findByTestId("step-subscription");
+    expect(step.dataset.paywall).toBe("true");
+    expect(screen.queryByTestId("step-connect-tools")).toBeNull();
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG);
+  });
+
+  it("keeps someone who stopped at the paywall there", async () => {
+    stoppedAtThePlanStep();
+    serveAccount({ covered: false });
+    render(<OnboardingPage />);
+
+    const step = await screen.findByTestId("step-subscription");
+    expect(step.dataset.paywall).toBe("true");
+    expect(screen.queryByTestId("step-connect-tools")).toBeNull();
+    expect(completedSteps).toEqual([]);
+  });
+});
+
+describe("onboarding as the app loads it", () => {
+  // The organizations the server lists, on a browser with the personal one
+  // saved and nothing open yet. The workspace opens the saved one first; the
+  // covering organization's answer comes back after it, as a page load's
+  // own reads do, so opening the company is a switch.
+  function serveTheWorkspace() {
+    const org = (id: string, isPersonal: boolean) => ({
+      id,
+      name: isPersonal ? "Pat" : "Acme",
+      slug: id,
+      is_personal: isPersonal,
+      avatar_url: null,
+      member_count: isPersonal ? 1 : 4,
+    });
+    const team = (orgID: string) => ({
+      id: `${orgID}-general`,
+      org_id: orgID,
+      is_default: true,
+      is_member: true,
+      name: "General",
+      slug: "general",
+      join_policy: "OPEN",
+    });
+    let reads = 0;
+    server.use(
+      http.get("*/api/orgs/default", async () => {
+        reads += 1;
+        if (reads === 1) {
+          await vi.waitFor(
+            () =>
+              expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG),
+            { timeout: 5_000 },
+          );
+        }
+        return HttpResponse.json({
+          ...org(PERSONAL_ORG, true),
+          default_team: team(PERSONAL_ORG),
+          can_create_organization: true,
+          covering_org_id: COMPANY_ORG,
+        });
+      }),
+      http.get("*/api/orgs", () =>
+        HttpResponse.json([org(PERSONAL_ORG, true), org(COMPANY_ORG, false)]),
+      ),
+      http.get("*/api/orgs/:orgID/workspaces", ({ params: path }) =>
+        HttpResponse.json([team(String(path.orgID))]),
+      ),
+    );
+    storage.set(Key.ACTIVE_ORG, PERSONAL_ORG);
+    useOrgTeamStore.setState({ activeOrgID: null, isLoaded: false });
+  }
+
+  it("opens the company's organization under the wizard, which switches the workspace and remounts the page, and still lays out its first step", async () => {
+    vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
+    onTestFinished(() => {
+      getQueryClient().clear();
+      vi.unstubAllEnvs();
+    });
+    serveAccount({ covered: true });
+    serveTheWorkspace();
+
+    renderTheApp(
+      <Providers>
+        <OnboardingPage />
+      </Providers>,
+    );
+
+    // A switch, the reset of every query and a remount on a slow runner.
+    expect(
+      await screen.findByTestId("step-team", {}, { timeout: 10_000 }),
+    ).toBeDefined();
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(COMPANY_ORG);
+    expect(useOrgTeamStore.getState().switchCount).toBe(1);
+    expect(storage.get(Key.ACTIVE_ORG)).toBe(COMPANY_ORG);
+    expect(shownPlanSteps).toEqual([]);
+  });
+});

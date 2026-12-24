@@ -322,7 +322,7 @@ describe("YourPlanCard cycle toggle", () => {
     ).toBeDefined();
     expect(screen.getByText("Renews")).toBeDefined();
     expect(
-      screen.getByText(/^at \$3,264\.00\/year after this period\.$/),
+      screen.getByText(/^\$3,264\.00\/year on \w+ \d+, \d{4}\.$/),
     ).toBeDefined();
   });
 
@@ -389,11 +389,7 @@ describe("YourPlanCard cycle toggle", () => {
     expect(
       screen.getByText(/^You'll be charged the prorated difference today\.$/),
     ).toBeDefined();
-    expect(
-      screen.getByText(
-        /^Renews on the new yearly cadence after this period\.$/,
-      ),
-    ).toBeDefined();
+    expect(screen.getByText(/^Renews on \w+ \d+, \d{4}\.$/)).toBeDefined();
   });
 
   it("fires updateTier with billing_cycle on confirm", async () => {

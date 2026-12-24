@@ -18,6 +18,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { UIMessageChunk } from "ai";
 import { http, type HttpHandler } from "msw";
+import { parseAsString, useQueryState } from "nuqs";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import { ReactElement, ReactNode, StrictMode, useState } from "react";
 import { expect } from "vitest";
@@ -59,7 +60,11 @@ export interface SessionOverride {
  * deterministic baseline. Random faker fields are replaced with stable values.
  */
 export function sessionHandler(opts: SessionOverride = {}) {
-  return getGetV2GetSessionMockHandler200({
+  return getGetV2GetSessionMockHandler200(sessionDetail(opts));
+}
+
+export function sessionDetail(opts: SessionOverride = {}) {
+  return {
     id: TEST_SESSION_ID,
     created_at: "2026-05-13T00:00:00Z",
     updated_at: "2026-05-13T00:00:00Z",
@@ -72,7 +77,7 @@ export function sessionHandler(opts: SessionOverride = {}) {
     metadata: opts.metadata ?? { dry_run: false, builder_graph_id: null },
     expert_id: opts.expert_id ?? null,
     background_pending: opts.background_pending ?? false,
-  });
+  } satisfies SessionDetailResponse;
 }
 
 /**
@@ -102,19 +107,25 @@ export function copilotStreamSequenceHandler({
   );
 }
 
+export function createTestQueryClient() {
+  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
+}
+
 function Wrapper({
   children,
   searchParams,
+  hasMemory,
+  queryClient: givenClient,
 }: {
   children: ReactNode;
   searchParams: string;
+  hasMemory: boolean;
+  queryClient?: QueryClient;
 }) {
-  const [queryClient] = useState(
-    () => new QueryClient({ defaultOptions: { queries: { retry: false } } }),
-  );
+  const [queryClient] = useState(() => givenClient ?? createTestQueryClient());
   return (
     <QueryClientProvider client={queryClient}>
-      <NuqsTestingAdapter searchParams={searchParams}>
+      <NuqsTestingAdapter searchParams={searchParams} hasMemory={hasMemory}>
         <BackendAPIProvider>
           <OnboardingProvider>
             <TooltipProvider>
@@ -124,6 +135,18 @@ function Wrapper({
         </BackendAPIProvider>
       </NuqsTestingAdapter>
     </QueryClientProvider>
+  );
+}
+
+/** Keyed by session as `CopilotPage` mounts it, so creating one remounts it. */
+function SessionKeyedHost() {
+  const [sessionId] = useQueryState("sessionId", parseAsString);
+  return (
+    <CopilotChatHost
+      key={`chat-host-${sessionId ?? "new"}`}
+      droppedFiles={[]}
+      onDroppedFilesConsumed={() => {}}
+    />
   );
 }
 
@@ -144,9 +167,14 @@ export function renderHost(
     /** Mount under React Strict Mode, as the dev server does: every effect
      *  runs twice on mount, so load-time requests fire twice. */
     strictMode?: boolean;
+    /** Start with no session, as a new chat does: the first send creates
+     *  one, and the host remounts under it. */
+    newChat?: boolean;
     /** Renders this instead of the chat host, e.g. the whole page when a test
      *  needs what the page mounts beside the chat. */
     ui?: ReactElement;
+    /** Pass one to read what its queries are doing. */
+    queryClient?: QueryClient;
   } = {},
 ) {
   server.use(
@@ -191,13 +219,22 @@ export function renderHost(
       reason: null,
     }),
   );
-  const host = opts.ui ?? (
-    <CopilotChatHost droppedFiles={[]} onDroppedFilesConsumed={() => {}} />
-  );
+  const host =
+    opts.ui ??
+    (opts.newChat ? (
+      <SessionKeyedHost />
+    ) : (
+      <CopilotChatHost droppedFiles={[]} onDroppedFilesConsumed={() => {}} />
+    ));
+  const searchParams = opts.newChat
+    ? ""
+    : (opts.searchParams ?? `?sessionId=${TEST_SESSION_ID}`);
   return render(opts.strictMode ? <StrictMode>{host}</StrictMode> : host, {
     wrapper: ({ children }) => (
       <Wrapper
-        searchParams={opts.searchParams ?? `?sessionId=${TEST_SESSION_ID}`}
+        searchParams={searchParams}
+        hasMemory={!!opts.newChat}
+        queryClient={opts.queryClient}
       >
         {children}
       </Wrapper>

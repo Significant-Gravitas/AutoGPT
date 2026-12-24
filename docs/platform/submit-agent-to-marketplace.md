@@ -1,3 +1,10 @@
+---
+description: Submit a saved agent to the AutoGPT Marketplace with a description, author name, keywords and category, then wait for the AutoGPT team's review.
+layout:
+  description:
+    visible: false
+---
+
 # **How to Submit an Agent to the AutoGPT Marketplace**
 
 <center><iframe width="560" height="315" src="https://www.youtube.com/embed/o42HPN7SihU?si=lGeNFN-xIDSFqaQN" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe></center>

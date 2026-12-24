@@ -1,4 +1,14 @@
+from typing import Annotated, Literal
+
 import pydantic
+
+ExpoPushToken = Annotated[
+    str,
+    pydantic.Field(
+        max_length=256,
+        pattern=r"^Expo(nent)?PushToken\[[A-Za-z0-9_-]{10,200}\]$",
+    ),
+]
 
 
 class PushSubscriptionKeys(pydantic.BaseModel):
@@ -16,5 +26,25 @@ class PushUnsubscribeRequest(pydantic.BaseModel):
     endpoint: str = pydantic.Field(min_length=1, max_length=2048)
 
 
+class MobilePushDeviceRequest(pydantic.BaseModel):
+    expo_push_token: ExpoPushToken
+    platform: Literal["ios", "android"]
+    app_version: str | None = pydantic.Field(default=None, max_length=64)
+    show_previews: bool = True
+
+
+class MobilePushDeviceRemoveRequest(pydantic.BaseModel):
+    expo_push_token: ExpoPushToken
+
+
 class VapidPublicKeyResponse(pydantic.BaseModel):
     public_key: str
+
+
+class WebPresenceReport(pydantic.BaseModel):
+    """A web tab saying it is in use, or that it no longer is."""
+
+    tab_id: str = pydantic.Field(
+        min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$"
+    )
+    active: bool

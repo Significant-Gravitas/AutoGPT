@@ -11,7 +11,7 @@ import logging
 from typing import Any
 
 from backend.copilot.expert_kickoff import is_hidden_chat_message
-from backend.copilot.hidden_rows import is_hidden_from_model
+from backend.copilot.hidden_rows import visible_to_model
 from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.service import strip_injected_context_for_display
 from backend.data.db_accessors import chat_db, experts_db
@@ -118,6 +118,7 @@ class ListExpertChatsTool(BaseTool):
                 page_size + 1,
                 start,
                 organization_id=session.organization_id,
+                team_id=session.team_id,
                 expert_id=one_expert,
                 # Mutually exclusive with expert_id, which already implies it.
                 experts_only=one_expert is None,
@@ -132,7 +133,7 @@ class ListExpertChatsTool(BaseTool):
         has_more = len(chats) > page_size
         chats = chats[:page_size]
 
-        names = await _expert_names(user_id)
+        names = await _expert_names(user_id, organization_id=session.organization_id)
         if not chats:
             who = names.get(one_expert, one_expert) if one_expert else "any expert"
             return ExpertChatListResponse(
@@ -264,9 +265,10 @@ class ReadExpertChatTool(BaseTool):
                 _clamp(limit, _DEFAULT_LIMIT),
                 before_sequence,
                 # The ownership check: a chat owned by anyone else, or one
-                # outside the caller's org scope, comes back as None.
+                # outside the caller's organization and team, comes back as None.
                 user_id=user_id,
                 organization_id=session.organization_id,
+                team_id=session.team_id,
             )
         except Exception as e:
             logger.warning(f"read_expert_chat lookup failed for {chat_id}: {e}")
@@ -346,7 +348,7 @@ def _render(
     """
     if message.sequence is None or is_hidden_chat_message(message.metadata):
         return None
-    if is_hidden_from_model(message.metadata):
+    if not visible_to_model([message]):
         return None
     if message.role == "tool" and not include_tool_results:
         return None
@@ -392,10 +394,14 @@ def _fit_budget(
     return kept, False
 
 
-async def _expert_names(user_id: str) -> dict[str, str]:
+async def _expert_names(
+    user_id: str, *, organization_id: str | None = None
+) -> dict[str, str]:
     """Expert id → name, so a listing reads as a person rather than a uuid."""
     try:
-        experts = await experts_db().list_experts(user_id, with_metrics=False)
+        experts = await experts_db().list_experts(
+            user_id, with_metrics=False, organization_id=organization_id
+        )
     except Exception as e:
         logger.warning(f"expert roster lookup failed: {e}")
         return {}

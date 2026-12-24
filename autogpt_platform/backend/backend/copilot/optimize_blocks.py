@@ -7,6 +7,7 @@ generation.
 
 import asyncio
 import logging
+from asyncio import sleep
 
 from backend.blocks import get_blocks
 from backend.util.clients import get_database_manager_client, get_openai_client
@@ -67,7 +68,7 @@ async def _optimize_descriptions(blocks: list[dict[str, str]]) -> dict[str, str]
                 "Failed to optimize description for %s", block_name, exc_info=True
             )
 
-        await asyncio.sleep(_RATE_LIMIT_DELAY)
+        await sleep(_RATE_LIMIT_DELAY)
 
     return results
 

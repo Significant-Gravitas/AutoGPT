@@ -42,6 +42,7 @@ def _caller(session_id: str = "s1", expert_id: str | None = None) -> MagicMock:
     session.session_id = session_id
     session.expert_id = expert_id
     session.organization_id = None
+    session.team_id = None
     return session
 
 
@@ -104,6 +105,7 @@ class _FakeChatDB:
         before_sequence=None,
         user_id=None,
         organization_id=None,
+        team_id=None,
     ):
         chat = next((c for c in self.chats if c.session_id == session_id), None)
         # Mirrors db.py: ``user_id``, when given, is part of the session

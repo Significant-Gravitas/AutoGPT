@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from prisma.enums import SubscriptionTier
 
+from backend.data.org_plan import OrgPlanSnapshot
 from backend.util import entitlements
 from backend.util.entitlements import Entitlement, EntitlementRequiredError
 from backend.util.settings import BehaveAs
@@ -159,3 +160,85 @@ def test_codex_policy_is_centralized_as_max_plus_with_local_access():
 
 def test_tier_order_covers_all_persisted_tiers():
     assert set(entitlements._TIER_ORDER) == set(SubscriptionTier)
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_team_plan_is_an_error_not_an_answer():
+    """Never the member's own tier: the caller decides what unknown means."""
+    client = _database_client(SubscriptionTier.MAX)
+    with (
+        patch.object(entitlements.settings.config, "behave_as", BehaveAs.CLOUD),
+        patch.object(
+            entitlements, "get_database_manager_async_client", return_value=client
+        ),
+        patch.object(
+            entitlements,
+            "org_whose_plan_decides",
+            new=AsyncMock(side_effect=RuntimeError("down")),
+        ),
+    ):
+        with pytest.raises(RuntimeError, match="down"):
+            await entitlements.has_entitlement(
+                "user-1", Entitlement.ADVANCED_MODEL_TIER, "org-1"
+            )
+
+    client.get_user_subscription_tier.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_codex_follows_the_person_in_a_team_organization():
+    client = _database_client(SubscriptionTier.MAX)
+    team = AsyncMock(side_effect=AssertionError("the team's plan was read"))
+    with (
+        patch.object(entitlements.settings.config, "behave_as", BehaveAs.CLOUD),
+        patch.object(
+            entitlements, "get_database_manager_async_client", return_value=client
+        ),
+        patch.object(entitlements, "org_whose_plan_decides", new=team),
+    ):
+        assert await entitlements.has_entitlement(
+            "user-1", Entitlement.CODEX_SUBSCRIPTION_TRANSPORT, "org-1"
+        )
+
+
+@pytest.mark.asyncio
+async def test_require_entitlement_asks_about_the_organization_it_is_given():
+    has = AsyncMock(return_value=False)
+    with patch.object(entitlements, "has_entitlement", new=has):
+        with pytest.raises(EntitlementRequiredError):
+            await entitlements.require_entitlement(
+                "user-1", Entitlement.ADVANCED_MODEL_TIER, "org-1"
+            )
+
+    has.assert_awaited_once_with("user-1", Entitlement.ADVANCED_MODEL_TIER, "org-1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("member", [True, False])
+async def test_a_verdict_names_the_plan_it_was_read_from(member: bool):
+    """The team gets a plan right after: the answer is still the person's own
+    plan's, and says so."""
+    team = OrgPlanSnapshot(org_id="org-1", exists=True, is_live=True)
+    reads = AsyncMock(side_effect=[None, team])
+    client = _database_client(SubscriptionTier.PRO)
+    with (
+        patch.object(entitlements.settings.config, "behave_as", BehaveAs.CLOUD),
+        patch.object(
+            entitlements, "get_database_manager_async_client", return_value=client
+        ),
+        patch.object(entitlements, "org_whose_plan_decides", new=reads),
+    ):
+        own = await entitlements.entitlement_verdict(
+            "user-1", Entitlement.ADVANCED_MODEL_TIER, "org-1"
+        )
+        assert reads.await_count == 1
+        with patch.object(
+            entitlements, "works_in_org", new=AsyncMock(return_value=member)
+        ):
+            teams = await entitlements.entitlement_verdict(
+                "user-1", Entitlement.ADVANCED_MODEL_TIER, "org-1"
+            )
+
+    assert (own.granted, own.by_org_plan) == (False, False)
+    assert (teams.granted, teams.by_org_plan) == (False, True)
+    assert teams.no_access is not member

@@ -29,7 +29,12 @@ from backend.data.includes import MAX_NODE_INPUT_OUTPUT_FETCH
 from backend.data.integrations import WebhookWithRelations
 from backend.data.model import CredentialsMetaInput
 from backend.executor import utils as executor_utils
-from backend.util.exceptions import InvalidInputError, MissingConfigError, NotFoundError
+from backend.util.exceptions import (
+    InvalidInputError,
+    MissingConfigError,
+    NotAuthorizedError,
+    NotFoundError,
+)
 
 _USER = "test-user-triggers"
 _PATH = "backend.api.features.library.triggers"
@@ -50,12 +55,45 @@ def _mock_validate_execution_input():
         yield m
 
 
+@pytest.fixture(autouse=True)
+def allow_attachment_barrier(monkeypatch: pytest.MonkeyPatch):
+    @contextlib.asynccontextmanager
+    async def allow(_graph_id: str):
+        yield
+
+    @contextlib.asynccontextmanager
+    async def allow_scope(*_args):
+        yield
+
+    async def scoped_library_agent(
+        _user_id,
+        _graph_id,
+        _graph_version,
+        *,
+        organization_id=None,
+        team_id_restriction=None,
+        **_kwargs,
+    ):
+        return MagicMock(
+            organization_id=organization_id,
+            team_id=team_id_restriction,
+        )
+
+    monkeypatch.setattr(f"{_PATH}.agent_graph_attachment_barrier", allow)
+    monkeypatch.setattr(f"{_PATH}.refuse_without_access", AsyncMock())
+    monkeypatch.setattr(f"{_PATH}.checked_writes", allow_scope)
+    monkeypatch.setattr(
+        f"{_PATH}.db.get_library_agent_by_graph_id", scoped_library_agent
+    )
+
+
 def _graph():
     node = MagicMock()
     node.id = "trigger-node"
     graph = MagicMock()
     graph.id = "graph-1"
     graph.version = 1
+    graph.user_id = "publisher-user"
     graph.webhook_input_node = node
     graph.organization_id = "shared-org"
     graph.team_id = "shared-team"
@@ -66,8 +104,11 @@ def _patches(*, graph, webhook=..., feedback=None, preset=None, graph_expert=Non
     """Patch triggers.py's collaborators. ``webhook=...`` defaults to a stub
     webhook; pass ``webhook=None`` + ``feedback`` to exercise the rejection.
     ``graph_expert`` is what ``resolve_expert_for_graph`` would return — the
-    setup path must never call it (asserted via the returned mock)."""
+    setup path must never call it (asserted via the returned mock). The
+    preset made defaults to one attached to the webhook registered."""
     new_webhook = MagicMock(id="wh-1") if webhook is ... else webhook
+    if preset is None:
+        preset = MagicMock(webhook_id=getattr(new_webhook, "id", None))
     return (
         patch(f"{_PATH}.get_graph", new=AsyncMock(return_value=graph)),
         patch(f"{_PATH}.make_node_credentials_input_map", return_value={}),
@@ -110,10 +151,13 @@ def _not_a_member():
 async def _setup(
     *,
     expert_id: str | None = None,
+    organization_id: str | None = None,
+    team_id: str | None = None,
     trigger_config: dict | None = None,
     constant_inputs: dict | None = None,
     graph_id: str = "graph-1",
     graph_version: int = 1,
+    agent_credentials: dict[str, CredentialsMetaInput] | None = None,
 ):
     return await setup_triggered_preset(
         user_id=_USER,
@@ -124,10 +168,31 @@ async def _setup(
         trigger_config=(
             {"repo": "owner/repo"} if trigger_config is None else trigger_config
         ),
-        agent_credentials={},
+        agent_credentials=agent_credentials or {},
         constant_inputs=constant_inputs,
         expert_id=expert_id,
+        organization_id=organization_id,
+        team_id=team_id,
     )
+
+
+def _granted(*credential_ids: str):
+    """The expert's credential grants, where the run-time check reads them."""
+    return patch.object(
+        executor_utils,
+        "get_experts_db",
+        return_value=MagicMock(
+            expert_allowed_credential_ids=AsyncMock(return_value=list(credential_ids))
+        ),
+    )
+
+
+def _key(credential_id: str) -> dict[str, CredentialsMetaInput]:
+    return {
+        "github_credentials": CredentialsMetaInput(
+            id=credential_id, provider="github", type="api_key"
+        )
+    }
 
 
 @pytest.mark.asyncio
@@ -223,6 +288,179 @@ async def test_creates_preset_on_success():
 
 
 @pytest.mark.asyncio
+async def test_marketplace_graph_does_not_retenant_personal_trigger_to_publisher():
+    publisher_graph = _graph()
+    publisher_graph.organization_id = None
+    publisher_graph.team_id = None
+    preset = MagicMock(id="preset-1")
+    p_graph, p_creds, p_webhook, p_create, p_expert = _patches(
+        graph=publisher_graph, preset=preset
+    )
+    consumer_wrapper = MagicMock(organization_id=None, team_id=None)
+    with (
+        p_graph,
+        p_creds,
+        p_expert,
+        p_webhook as webhook_mock,
+        p_create as create_mock,
+        patch(
+            f"{_PATH}.db.get_library_agent_by_graph_id",
+            new=AsyncMock(return_value=consumer_wrapper),
+        ) as library_lookup,
+    ):
+        await _setup()
+
+    library_lookup.assert_awaited_once_with(
+        _USER,
+        "graph-1",
+        1,
+        organization_id=None,
+        team_id_restriction=None,
+        exact_scope=True,
+    )
+    assert webhook_mock.await_args.kwargs["user_id"] == _USER
+    assert webhook_mock.await_args.kwargs["organization_id"] is None
+    assert webhook_mock.await_args.kwargs["team_id"] is None
+    assert create_mock.await_args.kwargs["user_id"] == _USER
+    assert create_mock.await_args.kwargs["organization_id"] is None
+    assert create_mock.await_args.kwargs["team_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_caller_owned_personal_graph_needs_no_library_wrapper():
+    owned_graph = _graph()
+    owned_graph.user_id = _USER
+    owned_graph.organization_id = None
+    owned_graph.team_id = None
+    p_graph, p_creds, p_webhook, p_create, p_expert = _patches(
+        graph=owned_graph, preset=MagicMock(id="preset-1")
+    )
+    with (
+        p_graph,
+        p_creds,
+        p_expert,
+        p_webhook as webhook_mock,
+        p_create,
+        patch(
+            f"{_PATH}.db.get_library_agent_by_graph_id", new=AsyncMock()
+        ) as library_lookup,
+    ):
+        await _setup()
+
+    library_lookup.assert_not_awaited()
+    assert webhook_mock.await_args.kwargs["user_id"] == _USER
+    assert webhook_mock.await_args.kwargs["organization_id"] is None
+    assert webhook_mock.await_args.kwargs["team_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_marketplace_graph_uses_exact_consumer_team_wrapper():
+    publisher_graph = _graph()
+    publisher_graph.organization_id = "consumer-org"
+    publisher_graph.team_id = "consumer-team"
+    consumer_wrapper = MagicMock(
+        organization_id="consumer-org", team_id="consumer-team"
+    )
+    p_graph, p_creds, p_webhook, p_create, p_expert = _patches(
+        graph=publisher_graph, preset=MagicMock(id="preset-1")
+    )
+    with (
+        p_graph,
+        p_creds,
+        p_expert,
+        p_webhook as webhook_mock,
+        p_create as create_mock,
+        patch(
+            f"{_PATH}.db.get_library_agent_by_graph_id",
+            new=AsyncMock(return_value=consumer_wrapper),
+        ) as library_lookup,
+    ):
+        await _setup(organization_id="consumer-org", team_id="consumer-team")
+
+    library_lookup.assert_awaited_once_with(
+        _USER,
+        "graph-1",
+        1,
+        organization_id="consumer-org",
+        team_id_restriction="consumer-team",
+        exact_scope=True,
+    )
+    assert webhook_mock.await_args.kwargs == {
+        "user_id": _USER,
+        "trigger_block": publisher_graph.webhook_input_node.block,
+        "trigger_config": {"repo": "owner/repo"},
+        "organization_id": "consumer-org",
+        "team_id": "consumer-team",
+    }
+    assert create_mock.await_args.kwargs["user_id"] == _USER
+    assert create_mock.await_args.kwargs["organization_id"] == "consumer-org"
+    assert create_mock.await_args.kwargs["team_id"] == "consumer-team"
+
+
+@pytest.mark.asyncio
+async def test_setup_prunes_new_webhook_when_preset_create_fails():
+    p_graph, p_creds, p_webhook, p_create, p_expert = _patches(graph=_graph())
+    with (
+        p_graph,
+        p_creds,
+        p_expert,
+        p_webhook,
+        p_create as create_mock,
+        patch(f"{_PATH}._prune_dangling_webhook", new=AsyncMock()) as prune_mock,
+    ):
+        create_mock.side_effect = RuntimeError("write failed")
+        with pytest.raises(RuntimeError, match="write failed"):
+            await _setup()
+
+    prune_mock.assert_awaited_once_with(_USER, "wh-1")
+
+
+@pytest.mark.asyncio
+async def test_setup_rejects_wrong_scope_before_provider_registration():
+    publisher_graph = _graph()
+    publisher_graph.organization_id = None
+    publisher_graph.team_id = None
+    p_graph, p_creds, p_webhook, p_create, p_expert = _patches(graph=publisher_graph)
+    with (
+        p_graph,
+        p_creds,
+        p_expert,
+        p_webhook as webhook_mock,
+        p_create as create_mock,
+        patch(
+            f"{_PATH}.db.get_library_agent_by_graph_id",
+            new=AsyncMock(return_value=None),
+        ),
+    ):
+        with pytest.raises(NotFoundError, match="Graph #graph-1"):
+            await _setup()
+
+    webhook_mock.assert_not_awaited()
+    create_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_setup_rejects_revoked_team_scope_before_graph_or_provider_access():
+    deny_scope = AsyncMock(side_effect=NotAuthorizedError("Resource scope is inactive"))
+
+    p_graph, p_creds, p_webhook, p_create, p_expert = _patches(graph=_graph())
+    with (
+        patch(f"{_PATH}.refuse_without_access", deny_scope),
+        p_graph as graph_mock,
+        p_creds,
+        p_expert,
+        p_webhook as webhook_mock,
+        p_create as create_mock,
+    ):
+        with pytest.raises(NotAuthorizedError, match="scope is inactive"):
+            await _setup(organization_id="consumer-org", team_id="revoked-team")
+
+    graph_mock.assert_not_awaited()
+    webhook_mock.assert_not_awaited()
+    create_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_wraps_trigger_config_alongside_constant_inputs():
     """The created preset stores regular inputs plus the trigger config nested
     under a per-node ``_node_input_mask_{node_id}`` key (node id ``trigger-node``
@@ -261,6 +499,22 @@ async def test_validation_mask_includes_payload_placeholder(
 
 
 @pytest.mark.asyncio
+async def test_setup_validates_in_the_presets_org_and_team(
+    _mock_validate_execution_input,
+):
+    """The inputs are checked where the preset's runs will be: its own org
+    and team, not wherever the workflow happens to live."""
+    p_graph, p_creds, p_webhook, p_create, p_expert = _patches(graph=_graph())
+    with p_graph, p_creds, p_webhook, p_expert, p_create:
+        await _setup(organization_id="consumer-org", team_id="consumer-team")
+    kwargs = _mock_validate_execution_input.await_args.kwargs
+    assert (kwargs["organization_id"], kwargs["team_id_restriction"]) == (
+        "consumer-org",
+        "consumer-team",
+    )
+
+
+@pytest.mark.asyncio
 async def test_expert_trigger_is_created_in_personal_scope():
     preset = MagicMock(id="preset-1")
     p_graph, p_creds, p_webhook, p_create, p_expert = _patches(
@@ -283,6 +537,31 @@ async def test_expert_trigger_is_created_in_personal_scope():
     assert webhook_mock.await_args.kwargs["organization_id"] == "personal-org"
     assert webhook_mock.await_args.kwargs["team_id"] == "personal-team"
     assert create_mock.await_args.kwargs["expert_id"] == "expert-1"
+
+
+@pytest.mark.asyncio
+async def test_expert_trigger_cannot_switch_explicit_caller_scope():
+    p_graph, p_creds, p_webhook, p_create, p_expert = _patches(graph=_graph())
+    with (
+        p_graph,
+        p_creds,
+        p_expert,
+        p_webhook as webhook_mock,
+        p_create as create_mock,
+        patch(
+            f"{_PATH}.experts_db.resolve_private_expert_tenancy",
+            new=AsyncMock(return_value=("personal-org", "personal-team")),
+        ),
+    ):
+        with pytest.raises(NotFoundError, match="Expert #expert-1 not found"):
+            await _setup(
+                expert_id="expert-1",
+                organization_id="shared-org",
+                team_id="shared-team",
+            )
+
+    webhook_mock.assert_not_awaited()
+    create_mock.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -348,6 +627,45 @@ async def test_expert_trigger_maps_missing_personal_tenancy_to_unavailable():
 
     webhook_mock.assert_not_awaited()
     create_mock.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "credential_id, grants, refused",
+    [
+        pytest.param("cred-own", [], True, id="own-key-never-granted"),
+        pytest.param("cred-own", ["cred-own"], False, id="own-key-granted"),
+        pytest.param("firecrawl-default", [], False, id="platform-key"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_expert_trigger_needs_a_grant_for_each_of_the_users_own_keys(
+    credential_id: str, grants: list[str], refused: bool
+):
+    """Each delivery's run would be refused for a key the expert was never
+    granted, and nobody sees that refusal (#17376). The trigger is refused
+    before its webhook is registered instead."""
+    p_graph, p_creds, p_webhook, p_create, p_expert = _patches(graph=_graph())
+    with (
+        p_graph,
+        p_creds,
+        p_expert,
+        p_webhook as webhook_mock,
+        p_create as create_mock,
+        patch(
+            f"{_PATH}.experts_db.resolve_private_expert_tenancy",
+            new=AsyncMock(return_value=("personal-org", "personal-team")),
+        ),
+        _granted(*grants),
+    ):
+        if refused:
+            with pytest.raises(ValueError, match="Grant them on the expert's page"):
+                await _setup(
+                    expert_id="expert-1", agent_credentials=_key(credential_id)
+                )
+        else:
+            await _setup(expert_id="expert-1", agent_credentials=_key(credential_id))
+
+    assert webhook_mock.await_count == create_mock.await_count == (0 if refused else 1)
 
 
 @pytest.mark.asyncio
@@ -857,8 +1175,13 @@ def _update_patches(*, current, graph=..., webhook=..., feedback=None):
             new=AsyncMock(return_value=MagicMock(id="preset-1")),
         ),
         "set_webhook": patch(
-            f"{_PATH}.db.set_preset_webhook",
-            new=AsyncMock(return_value=MagicMock(id="preset-1")),
+            f"{_PATH}.db.replace_preset_webhook",
+            new=AsyncMock(
+                return_value=(
+                    MagicMock(id="preset-1"),
+                    current.webhook_id if current is not None else None,
+                )
+            ),
         ),
         "prune": patch(f"{_PATH}._prune_dangling_webhook", new=AsyncMock()),
     }
@@ -1016,6 +1339,62 @@ async def test_update_reconfigure_reregisters_and_prunes_old():
 
 
 @pytest.mark.asyncio
+async def test_update_marketplace_trigger_preserves_preset_tenancy():
+    current = _preset(
+        webhook_id="wh-old",
+        organization_id="consumer-org",
+        team_id="consumer-team",
+    )
+    publisher_graph = _graph()
+    publisher_graph.organization_id = "publisher-org"
+    publisher_graph.team_id = "publisher-team"
+
+    with _update_patches(current=current, graph=publisher_graph) as m:
+        await update_triggered_preset(
+            user_id=_USER,
+            preset_id="preset-1",
+            inputs={"repo": "owner/repo"},
+            credentials={},
+        )
+
+    m["get_graph"].assert_awaited_once_with(
+        "graph-1",
+        1,
+        user_id=_USER,
+        organization_id="consumer-org",
+        team_id="consumer-team",
+    )
+    assert m["setup"].await_args.kwargs["user_id"] == _USER
+    assert m["setup"].await_args.kwargs["organization_id"] == "consumer-org"
+    assert m["setup"].await_args.kwargs["team_id"] == "consumer-team"
+    assert m["update"].await_args.kwargs["organization_id"] == "consumer-org"
+    assert m["update"].await_args.kwargs["team_id"] == "consumer-team"
+    m["set_webhook"].assert_awaited_once_with(
+        _USER,
+        "preset-1",
+        "wh-new",
+        "consumer-org",
+        "consumer-team",
+        False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_update_prunes_new_webhook_when_preset_write_fails():
+    with _update_patches(current=_preset(webhook_id="wh-old")) as m:
+        m["update"].side_effect = RuntimeError("write failed")
+        with pytest.raises(RuntimeError, match="write failed"):
+            await update_triggered_preset(
+                user_id=_USER,
+                preset_id="preset-1",
+                inputs={"repo": "owner/repo"},
+                credentials={},
+            )
+
+    m["prune"].assert_awaited_once_with(_USER, "wh-new")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failing", ["update", "set_webhook"])
 @pytest.mark.parametrize("registered, pruned", [("wh-new", True), ("wh-old", False)])
 async def test_a_failed_update_prunes_only_the_webhook_it_registered(
@@ -1034,6 +1413,33 @@ async def test_a_failed_update_prunes_only_the_webhook_it_registered(
                 credentials={},
             )
     assert m["prune"].await_args_list == ([call(_USER, registered)] if pruned else [])
+
+
+@pytest.mark.asyncio
+async def test_an_update_whose_check_fails_to_end_after_the_swap_prunes_the_replaced_webhook(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The swap committed, then the check around it failed to end: the
+    webhook it replaced is attached to nothing, so it is pruned before the
+    failure is raised. The new one is asked too, and kept by the prune while
+    it is attached."""
+
+    @contextlib.asynccontextmanager
+    async def fails_to_end(*_args):
+        yield
+        raise RuntimeError("the check failed to end")
+
+    monkeypatch.setattr(f"{_PATH}.checked_writes", fails_to_end)
+    with _update_patches(current=_preset(webhook_id="wh-old")) as m:
+        with pytest.raises(RuntimeError, match="failed to end"):
+            await update_triggered_preset(
+                user_id=_USER,
+                preset_id="preset-1",
+                inputs={"repo": "owner/repo"},
+                credentials={},
+            )
+    m["set_webhook"].assert_awaited_once()
+    assert m["prune"].await_args_list == [call(_USER, "wh-new"), call(_USER, "wh-old")]
 
 
 @pytest.mark.asyncio
@@ -1096,7 +1502,14 @@ async def test_update_legacy_expert_trigger_rehomes_through_new_webhook():
 
     assert m["setup"].await_args.kwargs["organization_id"] == "personal-org"
     assert m["setup"].await_args.kwargs["team_id"] == "personal-team"
-    m["set_webhook"].assert_awaited_once_with(_USER, "preset-1", "wh-new")
+    m["set_webhook"].assert_awaited_once_with(
+        _USER,
+        "preset-1",
+        "wh-new",
+        "personal-org",
+        "personal-team",
+        False,
+    )
 
 
 @pytest.mark.asyncio
@@ -1117,6 +1530,31 @@ async def test_update_expert_trigger_maps_missing_personal_tenancy_to_unavailabl
                 preset_id="preset-1",
                 inputs={"_node_input_mask_trigger": {"repo": "owner/repo"}},
                 credentials={},
+            )
+
+    m["setup"].assert_not_awaited()
+    m["update"].assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_update_expert_trigger_to_a_key_it_was_never_granted_is_refused():
+    """As at setup: refused before the new webhook is registered, and the
+    preset keeps the keys it had."""
+    current = _preset(webhook_id="wh-old", expert_id="expert-1")
+    with (
+        _update_patches(current=current) as m,
+        patch(
+            f"{_PATH}.experts_db.resolve_private_expert_tenancy",
+            new=AsyncMock(return_value=("personal-org", "personal-team")),
+        ),
+        _granted("cred-granted"),
+    ):
+        with pytest.raises(ValueError, match="Grant them on the expert's page"):
+            await update_triggered_preset(
+                user_id=_USER,
+                preset_id="preset-1",
+                inputs={"_node_input_mask_trigger": {"repo": "owner/repo"}},
+                credentials=_key("cred-own"),
             )
 
     m["setup"].assert_not_awaited()
@@ -1177,6 +1615,29 @@ async def test_update_reconfigure_validates_mask_apart_from_graph_inputs(
     assert kwargs["nodes_input_masks"] == {
         "trigger-node": {"repo": "owner/repo", "payload": {}}
     }
+
+
+@pytest.mark.asyncio
+async def test_update_reconfigure_validates_in_the_presets_org_and_team(
+    _mock_validate_execution_input,
+):
+    current = _preset(
+        webhook_id="wh-old",
+        organization_id="consumer-org",
+        team_id="consumer-team",
+    )
+    with _update_patches(current=current):
+        await update_triggered_preset(
+            user_id=_USER,
+            preset_id="preset-1",
+            inputs={"_node_input_mask_trigger": {"repo": "owner/repo"}},
+            credentials={},
+        )
+    kwargs = _mock_validate_execution_input.await_args.kwargs
+    assert (kwargs["organization_id"], kwargs["team_id_restriction"]) == (
+        "consumer-org",
+        "consumer-team",
+    )
 
 
 @pytest.mark.asyncio
@@ -1358,9 +1819,52 @@ def _delete_patches(*, preset):
 async def test_delete_with_webhook_prunes():
     with _delete_patches(preset=_preset(webhook_id="wh-1")) as m:
         await delete_preset_with_webhook_cleanup(user_id=_USER, preset_id="preset-1")
-    m["set_webhook"].assert_awaited_once_with(_USER, "preset-1", None)
+    m["set_webhook"].assert_awaited_once_with(
+        _USER, "preset-1", None, None, None, False
+    )
     m["prune"].assert_awaited_once_with(_USER, "wh-1")
     m["delete"].assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_delete_that_fails_after_detaching_still_prunes_its_webhook():
+    """The preset's webhook is detached, then deleting the preset fails:
+    nothing references the webhook any more, so it is pruned all the same,
+    and the failure is raised."""
+    with _delete_patches(preset=_preset(webhook_id="wh-1")) as m:
+        m["delete"].side_effect = RuntimeError("delete failed")
+        with pytest.raises(RuntimeError, match="delete failed"):
+            await delete_preset_with_webhook_cleanup(
+                user_id=_USER, preset_id="preset-1"
+            )
+    m["set_webhook"].assert_awaited_once()
+    m["prune"].assert_awaited_once_with(_USER, "wh-1")
+
+
+@pytest.mark.asyncio
+async def test_a_prune_that_fails_after_a_failed_delete_keeps_the_deletes_error(
+    caplog: pytest.LogCaptureFixture,
+):
+    """The provider can't be reached either: that is logged, and the caller
+    still gets the delete's own error."""
+    preset = _preset(webhook_id="wh-1")
+    with (
+        patch(f"{_PATH}.db.get_preset", new=AsyncMock(return_value=preset)),
+        patch(f"{_PATH}.db.set_preset_webhook", new=AsyncMock()),
+        patch(
+            f"{_PATH}.db.delete_preset",
+            new=AsyncMock(side_effect=RuntimeError("delete failed")),
+        ),
+        patch(
+            f"{_PATH}.get_webhook",
+            new=AsyncMock(side_effect=ConnectionError("provider unreachable")),
+        ),
+        caplog.at_level("WARNING", logger=_PATH),
+        pytest.raises(RuntimeError, match="delete failed"),
+    ):
+        await delete_preset_with_webhook_cleanup(user_id=_USER, preset_id="preset-1")
+
+    assert "provider unreachable" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -1469,3 +1973,22 @@ def _example_trigger_config(block) -> dict:
         for k, v in (example or {}).items()
         if k != "payload" and k not in credentials
     }
+
+
+@pytest.mark.asyncio
+async def test_a_trigger_of_no_expert_is_set_up_on_any_of_the_users_keys():
+    """Grants bind an expert's workflows only: a trigger of no expert takes the
+    user's key, and the grants are never read."""
+    p_graph, p_creds, p_webhook, p_create, p_expert = _patches(graph=_graph())
+    with (
+        p_graph,
+        p_creds,
+        p_expert,
+        p_webhook as webhook_mock,
+        p_create as create_mock,
+        _granted() as experts,
+    ):
+        await _setup(agent_credentials=_key("cred-own"))
+
+    experts.assert_not_called()
+    assert webhook_mock.await_count == create_mock.await_count == 1

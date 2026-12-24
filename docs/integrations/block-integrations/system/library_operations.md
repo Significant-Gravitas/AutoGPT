@@ -1,3 +1,10 @@
+---
+description: Add agents from the AutoGPT store to your personal library, and list the agents in it.
+layout:
+  description:
+    visible: false
+---
+
 # System Library Operations
 <!-- MANUAL: file_description -->
 Blocks for managing agents in your personal AutoGPT library.

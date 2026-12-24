@@ -16,16 +16,26 @@ import pytest
 from backend.copilot import db as chat_db_module
 from backend.copilot.config import CopilotLlmAuthProvider
 from backend.copilot.context import MAX_SESSION_MESSAGES_PER_TURN, reset_consult_budget
-from backend.copilot.model import ChatSession, ChatSessionInfo, ChatSessionMetadata
+from backend.copilot.model import (
+    ONBOARDING_INTERVIEW_KIND,
+    ChatSession,
+    ChatSessionInfo,
+    ChatSessionMetadata,
+)
 from backend.copilot.pending_message_helpers import QueuePendingMessageResponse
 from backend.copilot.session_permissions import BUILDER_BLOCKED_TOOLS
+from backend.copilot.tools.expert_delegation import SESSION_MESSAGE_OPENING
 from backend.copilot.tools.find_session import (
     _MAX_SCAN_PAGES,
     _SCAN_LIMIT,
     MAX_RESULTS,
     FindSessionTool,
 )
-from backend.copilot.tools.message_session import MAX_MESSAGE_CHARS, MessageSessionTool
+from backend.copilot.tools.message_session import (
+    MAX_MESSAGE_CHARS,
+    MessageSessionTool,
+    _render,
+)
 from backend.copilot.tools.models import (
     ErrorResponse,
     SessionListResponse,
@@ -122,6 +132,30 @@ class TestFindSessionScoping:
         listed = {s.session_id for s in result.sessions}
         assert "theirs" not in listed
 
+    async def test_only_the_callers_workspace_is_queried_or_listed(self) -> None:
+        """A chat finds only chats in its own organization and team."""
+        caller = _session().model_copy(
+            update={"organization_id": "org-a", "team_id": "team-a"}
+        )
+        same = _info("same").model_copy(
+            update={"organization_id": "org-a", "team_id": "team-a"}
+        )
+        other_org = _info("other-org").model_copy(
+            update={"organization_id": "org-b", "team_id": "team-b"}
+        )
+        other_team = _info("other-team").model_copy(
+            update={"organization_id": "org-a", "team_id": "team-c"}
+        )
+        with patch(
+            f"{_DB}.list_recent_chat_sessions",
+            new=AsyncMock(return_value=[same, other_org, other_team]),
+        ) as lister:
+            result = await FindSessionTool()._execute(OWNER, caller)
+        assert lister.await_args.kwargs["organization_id"] == "org-a"
+        assert lister.await_args.kwargs["team_id"] == "team-a"
+        assert isinstance(result, SessionListResponse)
+        assert [s.session_id for s in result.sessions] == ["same"]
+
     @pytest.mark.parametrize("caller_org", ["org-a", None])
     async def test_only_the_calling_sessions_organization_is_queried(
         self, caller_org: str | None
@@ -155,22 +189,33 @@ class TestFindSessionScoping:
         assert [s.session_id for s in result.sessions] == ["same"]
 
     async def test_the_query_matches_the_organization_exactly(self) -> None:
-        """No carve-out for untagged or expert rows, unlike the session list."""
+        """No carve-out for untagged or expert rows, unlike the session list:
+        the organization and the team are matched exactly."""
         with patch(f"{_DB}.PrismaChatSession.prisma") as prisma:
             prisma.return_value.find_many = AsyncMock(return_value=[])
             await chat_db_module.list_recent_chat_sessions(
-                user_id=OWNER, organization_id="org-a"
+                user_id=OWNER, organization_id="org-a", team_id="team-a"
             )
             await chat_db_module.list_recent_chat_sessions(
-                user_id=OWNER, organization_id=None
+                user_id=OWNER, organization_id=None, team_id=None
             )
         wheres = [
             call.kwargs["where"]
             for call in prisma.return_value.find_many.await_args_list
         ]
         assert wheres == [
-            {"userId": OWNER, "organizationId": "org-a", "archivedAt": None},
-            {"userId": OWNER, "organizationId": None, "archivedAt": None},
+            {
+                "userId": OWNER,
+                "organizationId": "org-a",
+                "teamId": "team-a",
+                "archivedAt": None,
+            },
+            {
+                "userId": OWNER,
+                "organizationId": None,
+                "teamId": None,
+                "archivedAt": None,
+            },
         ]
 
     async def test_the_calling_session_is_not_listed(self) -> None:
@@ -673,6 +718,48 @@ class TestMessageSessionGuards:
         assert "No session" in (result.error or result.message or "")
         deliver.assert_not_awaited()
 
+    async def test_a_session_in_another_workspace_reads_as_not_found(self) -> None:
+        """The same user's chat in another organization is another workspace's."""
+        caller = _session().model_copy(
+            update={"organization_id": "org-a", "team_id": "team-a"}
+        )
+        elsewhere = _info(TARGET_SESSION).model_copy(
+            update={"organization_id": "org-b", "team_id": "team-b"}
+        )
+        with patch(
+            f"{_DB}.get_chat_session_metadata", new=AsyncMock(return_value=elsewhere)
+        ):
+            with patch(f"{_MSG}.queue_user_message", new=AsyncMock()) as deliver:
+                result = await MessageSessionTool()._execute(
+                    OWNER, caller, session_id=TARGET_SESSION, message="hi"
+                )
+        assert isinstance(result, ErrorResponse)
+        assert "No session" in (result.error or result.message or "")
+        deliver.assert_not_awaited()
+
+    async def test_an_onboarding_interview_reads_as_not_found(self) -> None:
+        """An interview takes only its owner's own messages, and is answered
+        the same way as a session that is not there."""
+        target = _info(TARGET_SESSION)
+        target.metadata.kind = ONBOARDING_INTERVIEW_KIND
+        foreign = _info(TARGET_SESSION, user_id="user-2")
+        replies = []
+        for found in (target, foreign):
+            with patch(
+                f"{_DB}.get_chat_session_metadata", new=AsyncMock(return_value=found)
+            ):
+                with patch(f"{_MSG}.queue_user_message", new=AsyncMock()) as deliver:
+                    replies.append(
+                        await MessageSessionTool()._execute(
+                            OWNER, _session(), session_id=TARGET_SESSION, message="hi"
+                        )
+                    )
+                deliver.assert_not_awaited()
+        interview_reply, foreign_reply = replies
+        assert isinstance(interview_reply, ErrorResponse)
+        assert interview_reply.message == foreign_reply.message
+        assert interview_reply.error == foreign_reply.error
+
     @pytest.mark.parametrize(
         "caller_org, target_org",
         [("org-a", "org-b"), ("org-a", None), (None, "org-b")],
@@ -798,3 +885,13 @@ class TestMessageSessionGuards:
                     OWNER, _session(), session_id=TARGET_SESSION, message="hi"
                 )
         assert isinstance(result, SessionMessageResponse)
+
+
+def test_a_message_starts_with_what_tells_it_from_a_task():
+    """Stored messages are told apart by it, so it can't change."""
+    sender = ChatSession.new("user-1", dry_run=False)
+
+    rendered = _render(sender, "by the way")
+
+    assert SESSION_MESSAGE_OPENING == "<session_message from_session_id="
+    assert rendered.startswith(SESSION_MESSAGE_OPENING)
