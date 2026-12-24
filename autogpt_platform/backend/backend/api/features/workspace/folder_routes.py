@@ -91,6 +91,18 @@ class BulkMoveFilesRequest(BaseModel):
     # ownership check and hit a foreign-key error (returns 422 instead).
     folder_id: str | None = Field(default=None, min_length=1, max_length=MAX_ID_LENGTH)
 
+    @field_validator("folder_id")
+    @classmethod
+    def _validate_no_nul(cls, value: str | None) -> str | None:
+        return _reject_nul(value)
+
+    @field_validator("file_ids")
+    @classmethod
+    def _validate_no_nul_in_any(cls, value: list[str]) -> list[str]:
+        for file_id in value:
+            _reject_nul(file_id)
+        return value
+
 
 class WorkspaceFolderListResponse(BaseModel):
     folders: list[WorkspaceFolder]
