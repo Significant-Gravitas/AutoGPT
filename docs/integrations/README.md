@@ -216,6 +216,13 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Retrieve Information](block-integrations/data.md#retrieve-information) | Reads back a key-value pair previously saved by PersistInformationBlock |
 | [SQL Query](block-integrations/data.md#sql-query) | Execute a SQL query |
 | [Screenshot Web Page](block-integrations/data.md#screenshot-web-page) | Takes a screenshot of a specified website using ScreenshotOne API |
+| [Square Create Invoice](block-integrations/square/create_invoice.md#square-create-invoice) | Draft a Square invoice for a customer from saved items or your own lines |
+| [Square Find Invoices](block-integrations/square/invoices.md#square-find-invoices) | Find a Square location's invoices that are drafts, unpaid, overdue or paid, for everyone or one customer, with what is still owed |
+| [Square Find Items](block-integrations/square/items.md#square-find-items) | Find the products and services in a Square catalog, with the price and ID of each variation, such as a size |
+| [Square Find Payments](block-integrations/square/payments.md#square-find-payments) | Find payments a Square location took, by date, status or customer, with the tip, fees and refunds of each |
+| [Square Get Invoice](block-integrations/square/invoices.md#square-get-invoice) | Get one Square invoice, with what it bills for, what is still owed and the link to pay it |
+| [Square List Locations](block-integrations/square/locations.md#square-list-locations) | List a Square business's locations, with the currency and time zone of each, to pick the one other Square blocks should use |
+| [Square Sales Summary](block-integrations/square/sales.md#square-sales-summary) | Add up a Square location's sales for a day or a range of days: gross, tips, refunds, fees, net and number of payments, in the location's own time zone and currency |
 | [Stripe Link Create Card Spend Request](block-integrations/stripe_link/spend_request.md#stripe-link-create-card-spend-request) | Create a Stripe Link spend request for a one-time virtual card |
 | [Stripe Link Create Token Spend Request](block-integrations/stripe_link/spend_request.md#stripe-link-create-token-spend-request) | MPP step 2 of 3: ask the user to authorize a payment to a merchant that answers HTTP 402, and provision a Shared Payment Token for it |
 | [Stripe Link Get Payment Challenge](block-integrations/stripe_link/mpp.md#stripe-link-get-payment-challenge) | MPP step 1 of 3: read a merchant's HTTP 402 payment challenge to learn its network ID and amount |
@@ -587,6 +594,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Hub Spot Engagement](block-integrations/hubspot/engagement.md#hub-spot-engagement) | Manages HubSpot engagements - sends emails and tracks engagement metrics |
 | [Quick Books Send Invoice](block-integrations/quickbooks/invoices.md#quick-books-send-invoice) | Email a QuickBooks Online invoice to the customer, with QuickBooks' link to view and pay it |
 | [Send Email To Me](block-integrations/communication.md#send-email-to-me) | Email yourself: sends a message to your own inbox, at your account's email address, from the platform, with no email account to sign in to |
+| [Square Publish Invoice](block-integrations/square/invoices.md#square-publish-invoice) | Publish a draft Square invoice |
 | [Zendesk Add Internal Note](block-integrations/zendesk/comments.md#zendesk-add-internal-note) | Add an internal note to a Zendesk ticket: Zendesk agents see it, the requester does not |
 | [Zendesk Create Ticket](block-integrations/zendesk/tickets.md#zendesk-create-ticket) | Create a Zendesk ticket with a subject and first message, for a requester by email, whom the account's triggers may email |
 | [Zendesk Get Ticket](block-integrations/zendesk/tickets.md#zendesk-get-ticket) | Get a Zendesk ticket with its replies and internal notes, and the requester's ID |
@@ -814,6 +822,8 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Quick Books Find Customers](block-integrations/quickbooks/lookups.md#quick-books-find-customers) | Find QuickBooks Online customers by name or email, with the id the invoice and payment blocks need and what each one owes |
 | [Quick Books Find Vendors](block-integrations/quickbooks/lookups.md#quick-books-find-vendors) | Find QuickBooks Online vendors (suppliers) by name or email, with the id Find QuickBooks Bills needs and what is owed to each |
 | [Save Campaign Sequences](block-integrations/smartlead/campaign.md#save-campaign-sequences) | Save sequences within a campaign |
+| [Square Create Customer](block-integrations/square/customers.md#square-create-customer) | Add a customer to Square |
+| [Square Find Customers](block-integrations/square/customers.md#square-find-customers) | Find a Square business's customers by name, email or phone, or list them all |
 | [Treg Enrich Company](block-integrations/treg/companies.md#treg-enrich-company) | Look up a company (what it does, size, industry, founding year, headquarters and LinkedIn) from its domain, name, LinkedIn page or an employee's email, through Treg |
 | [Treg Enrich Person](block-integrations/treg/people.md#treg-enrich-person) | Look up a person (name, job title, company, LinkedIn and location) from an email, a LinkedIn URL, or a name and company domain, through Treg |
 | [Treg Find Company Jobs](block-integrations/treg/companies.md#treg-find-company-jobs) | List a company's open job listings, a strong signal of what it is investing in, through Treg |
