@@ -1,5 +1,8 @@
 # Organization scope for experts and private skills
 
+This is about a person's own experts; one a team owns is in
+[Team ownership](team-ownership.md), and nothing here finds it.
+
 Phase one supports one owner working in several organizations. Experts remain
 owner-private; `PRIVATE` is a visibility rule, not a synonym for personal org.
 The default team remains an internal authorization boundary.
