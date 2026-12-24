@@ -1,6 +1,6 @@
 """Preview and revalidate an owned Pro-to-Max invoice before charging."""
 
-import time
+from time import time
 from uuid import uuid4
 
 import stripe
@@ -8,7 +8,7 @@ from prisma.enums import SubscriptionTier
 
 from backend.data.credit import _get_active_subscription, get_subscription_price_id
 from backend.data.redis_client import get_redis_async
-from backend.data.stripe_client import stripe_call
+from backend.data.stripe_client import stripe_call, stripe_dict
 from backend.data.subscription_upgrade_cache import subscription_upgrade_preview_key
 from backend.data.subscription_upgrade_models import (
     StoredUpgradePreview,
@@ -28,7 +28,7 @@ PREVIEW_TTL = 15 * 60
 async def preview_subscription_upgrade(
     user_id: str, request: SubscriptionUpgradePreviewRequest
 ) -> SubscriptionUpgradePreview:
-    quote = await _build_preview(user_id, request, int(time.time()), uuid4().hex)
+    quote = await _build_preview(user_id, request, int(time()), uuid4().hex)
     redis = await get_redis_async()
     await redis.setex(
         subscription_upgrade_preview_key(user_id, quote.preview.preview_id),
@@ -54,7 +54,7 @@ async def validate_subscription_upgrade_preview(
         or saved.preview.preview_id != preview_id
         or saved.preview.proration_date != proration_date
         or saved.preview.billing_cycle != request.billing_cycle
-        or saved.preview.expires_at <= int(time.time())
+        or saved.preview.expires_at <= int(time())
     ):
         raise UpgradePreviewUnavailable("This review changed. Review the charge again.")
     current = await _build_preview(user_id, request, proration_date, preview_id)
@@ -72,7 +72,7 @@ async def _owned_subscription(user_id: str) -> UpgradeSubscription:
     raw = await _get_active_subscription(user.stripe_customer_id)
     if raw is None:
         raise UpgradePreviewUnavailable("No active paid subscription was found.")
-    sub = UpgradeSubscription.model_validate(raw)
+    sub = UpgradeSubscription.model_validate(stripe_dict(raw))
     if (
         sub.customer != user.stripe_customer_id
         or sub.status != "active"
@@ -97,24 +97,26 @@ async def _build_preview(
     if not price_id:
         raise UpgradePreviewUnavailable("Max is unavailable for this billing cycle.")
     price = UpgradePrice.model_validate(
-        await stripe_call(stripe.Price.retrieve_async, price_id)
+        stripe_dict(await stripe_call(stripe.Price.retrieve_async, price_id))
     )
     interval = "year" if request.billing_cycle == "yearly" else "month"
     if price.recurring.interval != interval or price.recurring.interval_count != 1:
         raise UpgradePreviewUnavailable("This price needs a billing review.")
     item = sub.items.data[0]
     invoice = UpgradeInvoicePreview.model_validate(
-        await stripe_call(
-            stripe.Invoice.create_preview_async,
-            customer=sub.customer,
-            subscription=sub.id,
-            subscription_details={
-                "items": [
-                    {"id": item.id, "price": price_id, "quantity": item.quantity}
-                ],
-                "proration_behavior": "always_invoice",
-                "proration_date": proration_date,
-            },
+        stripe_dict(
+            await stripe_call(
+                stripe.Invoice.create_preview_async,
+                customer=sub.customer,
+                subscription=sub.id,
+                subscription_details={
+                    "items": [
+                        {"id": item.id, "price": price_id, "quantity": item.quantity}
+                    ],
+                    "proration_behavior": "always_invoice",
+                    "proration_date": proration_date,
+                },
+            )
         )
     )
     if invoice.customer != sub.customer or invoice.currency != price.currency:

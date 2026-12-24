@@ -130,8 +130,9 @@ def generate_app_credentials(
     ]
     if invalid_redirect_uris:
         raise ValueError(
-            "Redirect URIs must use HTTPS, or HTTP on localhost or a loopback IP, "
-            "and must not contain credentials or fragments"
+            "Redirect URIs must use HTTPS to a host written as a browser writes "
+            "it, HTTP on localhost or a loopback IP, or a desktop app's link "
+            "scheme, and must not contain credentials or fragments"
         )
     if client_id is not None and not re.fullmatch(r"[A-Za-z0-9._~-]{1,128}", client_id):
         raise ValueError(

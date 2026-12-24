@@ -5,11 +5,12 @@ import { mockAuthRequest } from "./mock-auth-request";
 import { cleanup, configure } from "@testing-library/react";
 import { toast } from "sonner";
 import { resetCheckoutRedirect } from "@/hooks/useCheckoutRedirect";
+import { dropPendingOpen } from "@/services/org-team/pending-open";
 import { seedFaker } from "./faker-seed";
 
-// Auth tests send the client IP in X-Forwarded-For, as a trusted proxy would
+// Auth tests send the client IP in X-Forwarded-For, as a listed proxy would
 // (lib/auth/client-ip.ts).
-process.env.TRUST_X_FORWARDED_FOR ??= "true";
+process.env.TRUSTED_PROXIES ??= "127.0.0.1";
 
 // Sign-ups and auth emails look up their domain's mail server
 // (lib/auth/email-deliverability.ts); no test does that on the network. Every
@@ -70,9 +71,35 @@ beforeAll(() => {
 beforeEach(() => {
   seedFaker();
 });
+beforeEach(async () => {
+  const { environment } = await import("@/services/environment");
+  if (
+    typeof (environment as { isServerSide?: unknown }).isServerSide !==
+    "function"
+  ) {
+    return;
+  }
+  const { useOrgTeamStore } = await import("@/services/org-team/store");
+  useOrgTeamStore.setState({
+    activeOrgID: null,
+    activeTeamID: null,
+    orgs: [],
+    teams: [],
+    listedTeamIDs: null,
+    lastSentTeamUse: null,
+    isLoaded: true,
+    switchCount: 0,
+    lookupRetries: 0,
+    personalOrgID: null,
+    awaitingPersonalOrg: false,
+  });
+});
 afterEach(async () => {
   cleanup();
   await settleOpenRequests();
+  // An organization switch left under way watches the page until Home opens,
+  // and would go on once the test's window is gone.
+  dropPendingOpen();
   server.resetHandlers();
   // The checkout redirect is page-wide state that outlives a render; a
   // redirect left by one test would disable the next test's buttons.

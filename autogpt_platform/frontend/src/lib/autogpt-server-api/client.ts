@@ -1,10 +1,17 @@
+import { getOrgContextHeaders } from "@/services/org-team/headers";
 import { IMPERSONATION_HEADER_NAME } from "@/lib/constants";
 import { handleRefusedAccount } from "@/lib/auth/account-banned";
 import { getWebSocketToken } from "@/lib/auth/actions";
+import { parseExactJSON } from "@/lib/exact-json";
 import { ImpersonationState } from "@/lib/impersonation";
 import { getDatafastAttribution } from "@/services/analytics/datafast-attribution";
 import { getPostHogSessionHeader } from "@/services/analytics/posthog-request-context";
 import { environment } from "@/services/environment";
+import {
+  ORG_HEADER_NAME,
+  TEAM_HEADER_NAME,
+} from "@/services/org-team/header-names";
+import { handleRefusedScope } from "@/services/org-team/lost-organization";
 import * as Sentry from "@sentry/nextjs";
 import type {
   AddUserCreditsResponse,
@@ -59,6 +66,11 @@ import { waitForWebSocketConnection } from "./websocket-connection-wait";
 
 const isClient = environment.isClientSide();
 
+export interface BackendAPITenantScope {
+  organizationId: string | null;
+  teamId: string | null;
+}
+
 /**
  * Thrown when a request fails because the user is logging out.
  * Callers can catch this specifically to silently ignore logout-related failures,
@@ -69,6 +81,16 @@ export class LogoutInterruptError extends Error {
     super(message);
     this.name = "LogoutInterruptError";
   }
+}
+
+// ApiError lives in ./helpers, which this module may only import lazily, so
+// read the status the request layer put on the thrown error instead.
+function isApiErrorWithStatus(error: unknown, status: number): boolean {
+  return (
+    error instanceof Error &&
+    error.name === "ApiError" &&
+    (error as Error & { status?: unknown }).status === status
+  );
 }
 
 /**
@@ -93,19 +115,50 @@ export default class BackendAPI {
   private baseUrl: string;
   private webSocket: BackendWebSocket;
   private wsOnConnectHandlers: Set<() => void> = new Set();
+  private wsOnReconnectHandlers: Set<() => void> = new Set();
   private wsOnDisconnectHandlers: Set<() => void> = new Set();
   private wsMessageHandlers: Record<string, Set<(data: any) => void>> = {};
+  private tenantScope?: BackendAPITenantScope;
+  private wsUrl: string;
   constructor(
     baseUrl: string = environment.getAGPTServerApiUrl(),
     wsUrl: string = environment.getAGPTWsServerUrl(),
+    tenantScope?: BackendAPITenantScope,
   ) {
     this.baseUrl = baseUrl;
     this.webSocket = new BackendWebSocket(wsUrl, {
       onConnect: () => this.wsOnConnectHandlers.forEach((handler) => handler()),
+      onReconnect: () =>
+        this.wsOnReconnectHandlers.forEach((handler) => handler()),
       onDisconnect: () =>
         this.wsOnDisconnectHandlers.forEach((handler) => handler()),
       onMessage: (event) => this._handleWSMessage(event),
     });
+    this.wsUrl = wsUrl;
+    this.tenantScope = tenantScope;
+  }
+
+  withTenantScope(tenantScope: BackendAPITenantScope): BackendAPI {
+    return new BackendAPI(this.baseUrl, this.wsUrl, tenantScope);
+  }
+
+  private getTenantHeaders(): Record<string, string> {
+    if (!this.tenantScope) return getOrgContextHeaders();
+    const headers: Record<string, string> = {};
+    if (this.tenantScope.organizationId) {
+      headers[ORG_HEADER_NAME] = this.tenantScope.organizationId;
+    }
+    if (this.tenantScope.teamId) {
+      headers[TEAM_HEADER_NAME] = this.tenantScope.teamId;
+    }
+    return headers;
+  }
+
+  private getTenantRequest(url: string): Request | undefined {
+    const headers = this.getTenantHeaders();
+    return Object.keys(headers).length > 0
+      ? new Request(url, { headers })
+      : undefined;
   }
 
   async isAuthenticated(): Promise<boolean> {
@@ -124,11 +177,23 @@ export default class BackendAPI {
   /////////////// CREDITS ////////////////
   ////////////////////////////////////////
 
-  async getUserCredit(): Promise<{ credits: number | null }> {
+  async getUserCredit(): Promise<{
+    credits: number | null;
+    forbidden?: boolean;
+  }> {
     try {
       const response = await this._get("/credits");
       return response ?? { credits: 0 };
     } catch (error) {
+      // A team organization's wallet is closed to members without billing
+      // rights; that is an answer, not a failure worth reporting. Unpinned
+      // (personal) requests keep reporting every failure as before.
+      if (
+        this.tenantScope?.organizationId &&
+        isApiErrorWithStatus(error, 403)
+      ) {
+        return { credits: null, forbidden: true };
+      }
       if (!(error instanceof LogoutInterruptError)) {
         Sentry.captureException(error);
       }
@@ -710,6 +775,7 @@ export default class BackendAPI {
     path: string,
     formData: FormData,
   ): Promise<string> {
+    const tenantHeaders = this.getTenantHeaders();
     // Dynamic import is required even for client-only functions because helpers.ts
     // has server-only imports (like getBackendAuthToken) at the top level. Static imports
     // would bundle server-only code into the client bundle, causing runtime errors.
@@ -719,6 +785,7 @@ export default class BackendAPI {
 
     const response = await fetch(uploadUrl, {
       method: "POST",
+      headers: tenantHeaders,
       body: formData,
       credentials: "include",
     });
@@ -726,6 +793,12 @@ export default class BackendAPI {
     if (!response.ok) {
       const error = await handleFetchError(response);
       handleRefusedAccount(error.status, error.response);
+      handleRefusedScope(
+        error.status,
+        error.response,
+        tenantHeaders[ORG_HEADER_NAME],
+        tenantHeaders[TEAM_HEADER_NAME],
+      );
       throw error;
     }
 
@@ -740,7 +813,11 @@ export default class BackendAPI {
       "./helpers"
     );
     const url = buildServerUrl(path);
-    return await makeAuthenticatedFileUpload(url, formData);
+    return await makeAuthenticatedFileUpload(
+      url,
+      formData,
+      this.getTenantRequest(url),
+    );
   }
 
   private async _makeClientFileUploadWithProgress(
@@ -757,6 +834,7 @@ export default class BackendAPI {
     }
 
     return new Promise((resolve, reject) => {
+      const tenantHeaders = this.getTenantHeaders();
       const xhr = new XMLHttpRequest();
 
       if (onProgress) {
@@ -788,6 +866,12 @@ export default class BackendAPI {
           try {
             const errorData = JSON.parse(xhr.responseText);
             handleRefusedAccount(xhr.status, errorData);
+            handleRefusedScope(
+              xhr.status,
+              errorData,
+              tenantHeaders[ORG_HEADER_NAME],
+              tenantHeaders[TEAM_HEADER_NAME],
+            );
             if (errorData.detail) {
               if (
                 typeof errorData.detail === "string" &&
@@ -817,6 +901,9 @@ export default class BackendAPI {
       });
 
       xhr.open("POST", url);
+      for (const [name, value] of Object.entries(tenantHeaders)) {
+        xhr.setRequestHeader(name, value);
+      }
       xhr.withCredentials = true;
       xhr.send(formData);
     });
@@ -835,7 +922,11 @@ export default class BackendAPI {
       url = buildUrlWithQuery(url, params);
     }
 
-    return await makeAuthenticatedFileUpload(url, formData);
+    return await makeAuthenticatedFileUpload(
+      url,
+      formData,
+      this.getTenantRequest(url),
+    );
   }
 
   private async _request(
@@ -859,6 +950,7 @@ export default class BackendAPI {
     path: string,
     payload?: Record<string, any>,
   ) {
+    const tenantHeaders = this.getTenantHeaders();
     // Dynamic import is required even for client-only functions because helpers.ts
     // has server-only imports (like getBackendAuthToken) at the top level. Static imports
     // would bundle server-only code into the client bundle, causing runtime errors.
@@ -880,6 +972,7 @@ export default class BackendAPI {
     // Prepare headers with admin impersonation support
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
+      ...tenantHeaders,
     };
 
     const impersonatedUserId = ImpersonationState.get();
@@ -900,6 +993,12 @@ export default class BackendAPI {
     if (!response.ok) {
       const error = await handleFetchError(response);
       handleRefusedAccount(error.status, error.response);
+      handleRefusedScope(
+        error.status,
+        error.response,
+        tenantHeaders[ORG_HEADER_NAME],
+        tenantHeaders[TEAM_HEADER_NAME],
+      );
       if (
         isAuthenticationError(response, error.message) &&
         isLogoutInProgress()
@@ -934,11 +1033,15 @@ export default class BackendAPI {
 
     // For server-side requests, try to read impersonation from cookies
     const impersonationUserId = await ImpersonationState.getServerSide();
-    const fakeRequest = impersonationUserId
-      ? new Request(url, {
-          headers: { "X-Act-As-User-Id": impersonationUserId },
-        })
-      : undefined;
+    const tenantHeaders = this.getTenantHeaders();
+    const forwardedHeaders = new Headers(tenantHeaders);
+    if (impersonationUserId) {
+      forwardedHeaders.set("X-Act-As-User-Id", impersonationUserId);
+    }
+    const fakeRequest =
+      impersonationUserId || Object.keys(tenantHeaders).length > 0
+        ? new Request(url, { headers: forwardedHeaders })
+        : undefined;
 
     return await makeAuthenticatedRequest(
       method,
@@ -959,9 +1062,15 @@ export default class BackendAPI {
     });
   }
 
-  subscribeToGraphExecutions(graphID: GraphID): Promise<void> {
+  subscribeToGraphExecutions(
+    graphID: GraphID,
+    organizationID: string | null,
+    teamID: string | null,
+  ): Promise<void> {
     return this.sendWebSocketMessage("subscribe_graph_executions", {
       graph_id: graphID,
+      organization_id: organizationID,
+      team_id: teamID,
     });
   }
 
@@ -1008,6 +1117,23 @@ export default class BackendAPI {
   }
 
   /**
+   * All handlers are invoked whenever live state should be re-read, because
+   * updates may have been missed: after the WebSocket reconnects, once the
+   * server has handled the subscriptions the connect handlers sent again (a
+   * first connection is not a reconnect), and after a subscribe the server
+   * could not complete settles on a retry, on any connection, the first
+   * included. Re-read live state here.
+   *
+   * @returns a detacher for the passed handler.
+   */
+  onWebSocketReconnect(handler: () => void): () => void {
+    this.wsOnReconnectHandlers.add(handler);
+
+    // Return detacher
+    return () => this.wsOnReconnectHandlers.delete(handler);
+  }
+
+  /**
    * All handlers are invoked when the WebSocket disconnects.
    *
    * @returns a detacher for the passed handler.
@@ -1028,7 +1154,7 @@ export default class BackendAPI {
   }
 
   private _handleWSMessage(event: MessageEvent): void {
-    const message: WebsocketMessage = JSON.parse(event.data);
+    const message = parseExactJSON(event.data) as WebsocketMessage;
 
     if (message.method === "node_execution_event") {
       message.data = parseNodeExecutionResultTimestamps(message.data);
@@ -1059,7 +1185,11 @@ type GraphExecuteRequestBody = {
 
 type WebsocketMessageTypeMap = {
   subscribe_graph_execution: { graph_exec_id: GraphExecutionID };
-  subscribe_graph_executions: { graph_id: GraphID };
+  subscribe_graph_executions: {
+    graph_id: GraphID;
+    organization_id: string | null;
+    team_id: string | null;
+  };
   graph_execution_event: GraphExecution;
   node_execution_event: NodeExecutionResult;
   notification: WebSocketNotification;

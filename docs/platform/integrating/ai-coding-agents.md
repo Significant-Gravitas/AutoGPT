@@ -94,8 +94,8 @@ To have your assistant run and build agents directly instead of writing code, co
 ```markdown
 Connect yourself to the AutoGPT Platform MCP server.
 
-- Server URL: $AUTOGPT_API_URL/mcp/ (keep the trailing slash). On AutoGPT Cloud that is
-  https://backend.agpt.co/api/v2/mcp/.
+- Server URL: on AutoGPT Cloud, https://mcp.agpt.co/mcp. On a self-hosted instance,
+  $AUTOGPT_API_URL/mcp/.
 - Transport: Streamable HTTP. Auth: the header "Authorization: Bearer <key>", with the key
   read from the AUTOGPT_API_KEY environment variable. Never write the key itself into a
   config file that is committed.

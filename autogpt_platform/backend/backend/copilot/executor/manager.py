@@ -11,6 +11,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
+from time import sleep
 
 from pika.adapters.blocking_connection import BlockingChannel
 from pika.exceptions import AMQPChannelError, AMQPConnectionError
@@ -24,7 +25,11 @@ from backend.copilot import after_turn, engine_switch, stream_registry
 from backend.copilot.executor.utils import schedule_turn
 from backend.copilot.turn_metrics import turns_counter
 from backend.data import redis_client as redis
-from backend.data.rabbitmq import SyncRabbitMQ
+from backend.data.rabbitmq import (
+    SyncRabbitMQ,
+    declare_broadcast_queue,
+    start_shared_queue_reaper,
+)
 from backend.executor.cluster_lock import ClusterLock
 from backend.integrations.codex.transport import get_codex_transport
 from backend.util.decorator import error_logged
@@ -33,17 +38,20 @@ from backend.util.process import AppProcess, freeze_startup_heap
 from backend.util.retry import continuous_retry
 from backend.util.settings import Settings
 
+from .chat_folder_sweep import start_chat_folder_sweep
 from .cli_warmup import start_cli_warmup
 from .processor import execute_copilot_turn, init_worker
 from .utils import (
+    COPILOT_CANCEL_EXCHANGE,
     COPILOT_EXECUTION_QUEUE_NAME,
     GRACEFUL_SHUTDOWN_TIMEOUT_SECONDS,
+    LEGACY_COPILOT_CANCEL_QUEUE_NAME,
+    SESSION_RELEASED_TTL_SECONDS,
     CancelCoPilotEvent,
     CoPilotExecutionEntry,
     create_copilot_queue_config,
-    declare_pod_cancel_queue,
     get_session_lock_key,
-    start_legacy_cancel_queue_reaper,
+    get_session_released_key,
 )
 
 logger = TruncatedLogger(logging.getLogger(__name__), prefix="[CoPilotExecutor]")
@@ -164,9 +172,10 @@ class CoPilotExecutor(AppProcess):
 
         self.cancel_thread.start()
         self.run_thread.start()
+        start_chat_folder_sweep(self._running_chats)
 
         while True:
-            time.sleep(1e5)
+            sleep(1e5)
 
     def cleanup(self):
         """Graceful shutdown — mirrors ``backend.executor.manager`` pattern.
@@ -238,7 +247,7 @@ class CoPilotExecutor(AppProcess):
                 logger.info(
                     f"{prefix} {len(self.active_tasks)} tasks still active, waiting..."
                 )
-                time.sleep(10.0)
+                sleep(10.0)
 
             if self.active_tasks:
                 logger.warning(
@@ -321,14 +330,16 @@ class CoPilotExecutor(AppProcess):
         cancel_channel = self.cancel_client.get_channel()
         # Declared here rather than once at startup: an exclusive queue dies
         # with the connection that made it, and this method is the reconnect.
-        cancel_queue_name = declare_pod_cancel_queue(cancel_channel, self.executor_id)
+        cancel_queue_name = declare_broadcast_queue(
+            cancel_channel, COPILOT_CANCEL_EXCHANGE, self.executor_id
+        )
         cancel_channel.basic_consume(
             queue=cancel_queue_name,
             on_message_callback=self._handle_cancel_message,
             auto_ack=True,
         )
         logger.info(f"Starting to consume cancel messages on {cancel_queue_name}...")
-        start_legacy_cancel_queue_reaper(cancel_channel)
+        start_shared_queue_reaper(cancel_channel, LEGACY_COPILOT_CANCEL_QUEUE_NAME)
         cancel_channel.start_consuming()
         if not self.stop_consuming.is_set() or self.active_tasks:
             raise RuntimeError("Cancel message consumer stopped unexpectedly")
@@ -555,11 +566,17 @@ class CoPilotExecutor(AppProcess):
                     self._task_locks[session_id].release()
                     del self._task_locks[session_id]
                 self._cleanup_completed_tasks()
+                _mark_released(session_id, entry.turn_id)
                 _dispatch_after_turn(session_id, entry.turn_id, error_msg)
 
         future.add_done_callback(on_run_done)
 
     # ============ Helper Methods ============ #
+
+    def _running_chats(self) -> list[str]:
+        """The chats with a turn on this executor."""
+        with self._active_tasks_lock:
+            return list(self.active_tasks)
 
     def _cleanup_completed_tasks(self) -> list[str]:
         """Remove completed futures from active_tasks and update metrics."""
@@ -790,6 +807,20 @@ _REJECTED_TURN_MESSAGE = "This reply could not start. Please try again."
 class _TurnIds(BaseModel):
     session_id: str
     turn_id: str
+
+
+def _mark_released(session_id: str, turn_id: str) -> None:
+    """Tell a message waiting out a Stop that this pod no longer holds the chat."""
+    if not turn_id:
+        return
+    try:
+        redis.get_redis().set(
+            get_session_released_key(session_id),
+            turn_id,
+            ex=SESSION_RELEASED_TTL_SECONDS,
+        )
+    except Exception as e:
+        logger.warning(f"Could not mark {session_id} released by {turn_id}: {e}")
 
 
 def _close_rejected_turn(session_id: str, turn_id: str) -> None:

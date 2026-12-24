@@ -5,6 +5,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { AUTOPILOT_HEX } from "@/components/molecules/ExpertAvatar/colors";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import {
   TabsLine,
   TabsLineContent,
@@ -45,6 +46,7 @@ export default function AutopilotPage() {
   const { activeTab, onTabChange } = useAutopilotTab();
   const { schedules, workflows, skills, isLoading, isError, refetch } =
     useAutopilotPage();
+  const expertsLabels = useExpertsLabels();
 
   if (isLoading) {
     return (
@@ -105,10 +107,10 @@ export default function AutopilotPage() {
 
         <TabsLineContent value="schedules">
           <ExpertSchedulesSection
-            title="Team schedules"
-            expertName="your team"
+            title={expertsLabels.schedulesTitle}
+            expertName={expertsLabels.schedulesRunBy}
             schedules={schedules}
-            lastRunLabel={null}
+            lastRun={null}
           />
         </TabsLineContent>
 

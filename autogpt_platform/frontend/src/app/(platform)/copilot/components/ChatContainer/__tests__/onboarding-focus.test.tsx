@@ -20,6 +20,10 @@ type Message = UIMessage<unknown, UIDataTypes, UITools>;
 const EXPERT_ID = "expert-kepler";
 
 const props: ChatContainerProps = {
+  createTeamId: null,
+  onCreateTeamChange: () => {},
+  isTeamContextReady: true,
+  canSelectCreateTeam: false,
   messages: [],
   status: "ready",
   error: undefined,

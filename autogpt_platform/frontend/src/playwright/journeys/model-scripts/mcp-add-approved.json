@@ -1,0 +1,96 @@
+{
+  "description": "Asked to add two numbers with the user's own MCP server, whose URL is in the message, AutoPilot lists the server's tools and calls its add tool. A server outside the catalog runs a tool whose name reads as a change only once the user approves, so AutoPilot stops at the review card; once the user approves, the card sends its follow-up, AutoPilot resumes the call and says the server's answer. mcp-client-journey.spec.ts follows it.",
+  "title": "Adding on my MCP server",
+  "turns": [
+    {
+      "text": "Let me see what your MCP server offers.",
+      "tool_calls": [
+        {
+          "name": "run_capability",
+          "input": {
+            "id": {
+              "$from_user_text": {
+                "pattern": "(https://scripted-model:4443/mcp/modern/[A-Za-z0-9_-]+)"
+              }
+            }
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 3300,
+        "output_tokens": 40,
+        "cache_read_input_tokens": 24000,
+        "cache_creation_input_tokens": 1500
+      }
+    },
+    {
+      "expect_tool_results": [
+        { "tool": "run_capability", "contains": "mcp_tools_discovered" }
+      ],
+      "text": "It has an add tool. Adding 19 and 23 with it.",
+      "tool_calls": [
+        {
+          "name": "run_capability",
+          "input": {
+            "id": {
+              "$from_user_text": {
+                "pattern": "(https://scripted-model:4443/mcp/modern/[A-Za-z0-9_-]+)"
+              }
+            },
+            "input": { "tool": "add", "arguments": { "a": 19, "b": 23 } }
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 900,
+        "output_tokens": 50,
+        "cache_read_input_tokens": 25500
+      }
+    },
+    {
+      "expect_tool_results": [
+        { "tool": "run_capability", "contains": "review_required" }
+      ],
+      "text": "Running add on your server needs your approval first. Approve it below and I'll carry on.",
+      "usage": {
+        "input_tokens": 700,
+        "output_tokens": 30,
+        "cache_read_input_tokens": 26400
+      }
+    },
+    {
+      "expect_user_text": "All pending reviews have been processed.",
+      "text": "Thanks, running add now.",
+      "tool_calls": [
+        {
+          "name": "resume_capability",
+          "input": {
+            "review_id": {
+              "$from_tool_result": {
+                "tool": "run_capability",
+                "pattern": "review_id\\W+(copilot-mcp-[A-Za-z0-9_.-]+:[0-9a-f]+)",
+                "any_turn": true
+              }
+            }
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 800,
+        "output_tokens": 30,
+        "cache_read_input_tokens": 27100
+      }
+    },
+    {
+      "expect_tool_results": [
+        { "tool": "resume_capability", "contains": "mcp_tool_output" }
+      ],
+      "text": "Your MCP server's add tool says 19 + 23 = 42.",
+      "usage": {
+        "input_tokens": 600,
+        "output_tokens": 20,
+        "cache_read_input_tokens": 27900
+      }
+    }
+  ]
+}

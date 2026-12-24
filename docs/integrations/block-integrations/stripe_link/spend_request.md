@@ -1,3 +1,10 @@
+---
+description: Choose a saved Stripe Link payment method, create a spend request and wait for the user to approve or decline it.
+layout:
+  description:
+    visible: false
+---
+
 # Stripe Link Spend Request
 <!-- MANUAL: file_description -->
 Use these blocks to choose a saved Link payment method, create a spend request,
@@ -7,6 +14,8 @@ self-hosted only because Retrieve Card emits a PAN and CVC that are persisted
 with the execution, while allowing Create Card without retrieval would leave an
 unusable flow.
 <!-- END MANUAL -->
+
+[Link by Stripe on AutoGPT](https://agpt.co/integrations/stripe-link/)
 
 ## Stripe Link Create Card Spend Request
 

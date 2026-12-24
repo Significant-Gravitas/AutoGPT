@@ -4,6 +4,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { LoadingSpinner } from "@/components/atoms/LoadingSpinner/LoadingSpinner";
 import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
+import { SchedulesUnavailableNotice } from "../SchedulesUnavailableNotice/SchedulesUnavailableNotice";
 import { NEW_SCHEDULED_TASK_PROMPT } from "../guidedPrompts";
 import { EmptyFollowups } from "./components/EmptyFollowups/EmptyFollowups";
 import { FollowupListItem } from "./components/FollowupListItem/FollowupListItem";
@@ -12,6 +13,7 @@ import { PausedChatListItem } from "./components/PausedChatListItem/PausedChatLi
 import { useSchedulesPanel } from "./useSchedulesPanel";
 import { PlusSignIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { useAuth } from "@/lib/auth/hooks/useAuth";
 
 interface Props {
   onGuidedPrompt: (prompt: string) => void;
@@ -19,8 +21,21 @@ interface Props {
 }
 
 export function SchedulesPanel({ onGuidedPrompt, withHeading = true }: Props) {
-  const { schedules, paused, isLoading, error, partialError } =
-    useSchedulesPanel();
+  const {
+    schedules,
+    paused,
+    isLoading,
+    unavailable,
+    retryUnavailable,
+    retrying,
+    error,
+    partialError,
+  } = useSchedulesPanel();
+  const { user } = useAuth();
+  const visibleSchedules = schedules.filter(
+    (schedule) =>
+      schedule.kind === "graph" || schedule.item.user_id === user?.id,
+  );
 
   return (
     <section className="space-y-6">
@@ -59,6 +74,12 @@ export function SchedulesPanel({ onGuidedPrompt, withHeading = true }: Props) {
         </div>
       )}
 
+      <SchedulesUnavailableNotice
+        show={unavailable}
+        retrying={retrying}
+        onRetry={retryUnavailable}
+      />
+
       {paused.length > 0 && (
         <ul
           className="flex flex-col gap-3"
@@ -90,20 +111,26 @@ export function SchedulesPanel({ onGuidedPrompt, withHeading = true }: Props) {
         >
           <LoadingSpinner />
         </div>
-      ) : schedules.length === 0 ? (
-        paused.length === 0 && <EmptyFollowups />
+      ) : visibleSchedules.length === 0 ? (
+        paused.length === 0 && !unavailable && <EmptyFollowups />
       ) : (
         <ul
           className="flex flex-col gap-3"
           data-testid="followups-list"
           aria-label="Scheduled items"
         >
-          {schedules.map((schedule) => (
+          {visibleSchedules.map((schedule) => (
             <li key={`${schedule.kind}:${schedule.item.id}`}>
               {schedule.kind === "copilot_turn" ? (
-                <FollowupListItem followup={schedule.item} />
+                <FollowupListItem
+                  followup={schedule.item}
+                  canDelete={schedule.item.user_id === user?.id}
+                />
               ) : (
-                <GraphScheduleListItem schedule={schedule.item} />
+                <GraphScheduleListItem
+                  schedule={schedule.item}
+                  canDelete={schedule.item.user_id === user?.id}
+                />
               )}
             </li>
           ))}

@@ -1,7 +1,16 @@
+---
+description: Get, list and delete Exa Search Monitors, including each monitor's query, schedule, webhook and status.
+layout:
+  description:
+    visible: false
+---
+
 # Exa Search Monitors Manage
 <!-- MANUAL: file_description -->
 Blocks for getting, listing and deleting Exa Search Monitors.
 <!-- END MANUAL -->
+
+[Exa on AutoGPT](https://agpt.co/integrations/exa/)
 
 ## Exa Delete Search Monitor
 
@@ -10,7 +19,7 @@ Permanently delete an Exa Search Monitor, stopping its runs
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-This block sends `DELETE /monitors/{monitor_id}` to Exa, which permanently removes the monitor and stops its scheduled runs. It outputs the monitor as it was just before deletion; `monitor_id` falls back to the ID you passed if Exa returns none. The block does not charge for the call. The deletion cannot be undone, so the block is flagged as an irreversible action. It needs your own Exa API key and fails with a clear message on the platform's shared Exa key, since every user of that key shares one Exa account.
+This block sends `DELETE /monitors/{monitor_id}` to Exa, which permanently removes the monitor and stops its scheduled runs. It outputs the monitor as it was just before deletion; `monitor_id` falls back to the ID you passed if Exa returns none. The block does not charge for the call. The deletion cannot be undone. It needs your own Exa API key and fails with a clear message on the platform's shared Exa key, since every user of that key shares one Exa account.
 <!-- END MANUAL -->
 
 ### Inputs

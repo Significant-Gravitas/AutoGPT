@@ -8,7 +8,7 @@ import json
 import os
 import shlex
 import subprocess
-from contextlib import ExitStack
+from contextlib import ExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -34,6 +34,7 @@ from backend.blocks.http import SendWebRequestBlock
 from backend.blocks.io import AgentInputBlock, AgentOutputBlock
 from backend.blocks.search import GetWikipediaSummaryBlock
 from backend.blocks.sql_query_block import SQLQueryBlock
+from backend.blocks.zendesk.tickets import ZendeskUpdateTicketBlock
 from backend.copilot import usage_activation_fixtures
 from backend.copilot.gate import RUN_FILES_KEY, RUNS_KEY, chat_rules, held
 from backend.copilot.gate.chat_rules import RuleHit
@@ -81,6 +82,12 @@ _EMAIL = {
 }
 
 
+@asynccontextmanager
+async def _no_integration_env(*_args, **_kwargs):
+    """No connected account's token is leased into the command."""
+    yield {}
+
+
 def _session(mode: AutopilotMode = "auto") -> ChatSession:
     return ChatSession(
         session_id="session-1",
@@ -100,14 +107,17 @@ def gate():
         find_review=AsyncMock(return_value=None),
         open_review=AsyncMock(side_effect=_opened),
         consume=AsyncMock(return_value=True),
+        discard=AsyncMock(),
     )
     with (
-        patch(f"{_GATE}.is_feature_enabled", AsyncMock(return_value=True)),
+        patch(f"{_GATE}.get_flag_variant", AsyncMock(return_value=True)),
         patch(f"{_GATE}.reads.get_flag_variant", AsyncMock(return_value=True)),
         patch(f"{_GATE}.review_store.find_review", store.find_review),
         patch(f"{_GATE}.review_store.open_review", store.open_review),
         patch(f"{_GATE}.review_store.consume", store.consume),
+        patch(f"{_GATE}.review_store.discard", store.discard),
         patch(f"{_GATE}.held.remember", AsyncMock(return_value=True)),
+        patch(f"{_GATE}.held.kept_for_its_card", AsyncMock(return_value=True)),
         patch(f"{_GATE}.chat_rules.rule_for", AsyncMock(return_value=None)),
         patch(f"{_GATE}.chat_rules.set_ask", AsyncMock()),
         patch(f"{_GATE}.reads.release_held_read", AsyncMock(return_value=None)),
@@ -197,14 +207,13 @@ async def test_a_call_that_runs_nothing_never_asks(gate, ran, payload, extra):
 
 
 @pytest.mark.parametrize(
-    "block, payload, name, reason, irreversible",
+    "block, payload, name, reason",
     [
         (
             SendEmailBlock,
             _EMAIL,
             "Send Email",
             "Runs Send Email, which reaches outside the platform.",
-            True,
         ),
         # The new repo is public unless the call says otherwise.
         (
@@ -212,13 +221,12 @@ async def test_a_call_that_runs_nothing_never_asks(gate, ran, payload, extra):
             {"name": "otter-notes"},
             "Github Create Repository",
             "Nothing changes in your account until you approve.",
-            False,
         ),
     ],
     ids=["email", "github repo"],
 )
 async def test_an_ask_first_block_asks_in_auto_and_the_card_names_it(
-    gate, ran, block, payload, name, reason, irreversible
+    gate, ran, block, payload, name, reason
 ):
     judge = AsyncMock()
     with patch(f"{_GATE}.supervise", judge):
@@ -231,7 +239,8 @@ async def test_an_ask_first_block_asks_in_auto_and_the_card_names_it(
     subject = args[6]
     assert subject.name == name
     assert subject.key == f"block:{block().id}"
-    assert subject.irreversible is irreversible
+    # No block is marked as one that can't be undone: the card never says so.
+    assert not subject.irreversible
 
 
 @pytest.mark.parametrize("allowed", [True, False])
@@ -308,7 +317,7 @@ async def test_after_a_rejection_the_block_asks_again(gate, ran, block, payload)
         patch(f"{_GATE}.chat_rules.get_redis_async", AsyncMock(return_value=_Redis())),
         patch(
             f"{_GATE}.held._held",
-            AsyncMock(return_value={"x": SimpleNamespace(rule_key=key)}),
+            AsyncMock(return_value={"x": SimpleNamespace(review_id="x", rule_key=key)}),
         ),
         patch(f"{_GATE}.review_store.review_id_for", side_effect=["x", "y"]),
         patch(f"{_GATE}.supervise", judge),
@@ -349,163 +358,98 @@ async def test_an_unclassified_block_asks(gate, ran, undeclared):
     )
 
 
-async def test_an_approved_irreversible_block_asks_once(gate):
-    """The card was the question; the irreversible-action pause must not be a second."""
-    gate.find_review.return_value = SimpleNamespace(
-        status=ReviewStatus.APPROVED, payload={}
-    )
+def _block_run():
+    """``run_block`` past its preparation, with the block a send that used to
+    pause for its own review: a spy on that review, and the run."""
     prep = MagicMock(
+        block=SendDiscordMessageBlock(),
         synthetic_node_id="node",
         input_data={"channel_name": "general", "message_content": "hi"},
         required_non_credential_keys=set(),
         provided_input_keys=set(),
     )
-    hitl = AsyncMock(return_value=("exec-id", prep.input_data))
-    execute = AsyncMock(return_value=MagicMock(type="block_output"))
-    with (
-        patch(
-            "backend.copilot.tools.run_block.prepare_block_for_execution",
-            AsyncMock(return_value=prep),
-        ),
-        patch(
-            "backend.copilot.tools.run_block.check_spend_approval",
-            AsyncMock(return_value=None),
-        ),
-        patch("backend.copilot.tools.run_block.check_hitl_review", hitl),
-        patch("backend.copilot.tools.run_block.execute_block", execute),
-    ):
-        await _run_capability(_session(), SendDiscordMessageBlock().id, prep.input_data)
-    hitl.assert_not_awaited()
-    execute.assert_awaited_once()
-    gate.open_review.assert_not_awaited()
-
-
-def _block_run(hitl_answer):
-    """``run_block`` past its preparation: what its own review does, and the run."""
-    prep = MagicMock(
-        synthetic_node_id="node",
-        input_data={"channel_name": "general", "message_content": "hi"},
-        required_non_credential_keys=set(),
-        provided_input_keys=set(),
-    )
-    hitl = AsyncMock(return_value=hitl_answer or ("exec-id", prep.input_data))
+    review = AsyncMock(return_value=(True, prep.input_data))
     execute = AsyncMock(return_value=MagicMock(type="block_output"))
     patches = ExitStack()
+    patches.enter_context(
+        patch.object(SendDiscordMessageBlock, "is_block_exec_need_review", review)
+    )
     for target, value in (
         ("prepare_block_for_execution", AsyncMock(return_value=prep)),
         ("check_spend_approval", AsyncMock(return_value=None)),
-        ("check_hitl_review", hitl),
         ("execute_block", execute),
     ):
         patches.enter_context(patch(f"backend.copilot.tools.run_block.{target}", value))
-    return prep, hitl, execute, patches
+    return prep, review, execute, patches
 
 
-def _flags(unified: bool, auto_mode: bool = True):
-    values = {
-        Flag.COPILOT_UNIFIED_APPROVALS: unified,
-        Flag.COPILOT_AUTO_MODE: auto_mode,
-    }
+def _flags(auto_mode: bool = True):
+    values = {Flag.COPILOT_AUTO_MODE: auto_mode}
 
     async def read(flag, user_id, default=False):
         return values[flag]
 
-    return patch(f"{_GATE}.is_feature_enabled", AsyncMock(side_effect=read))
+    return patch(f"{_GATE}.get_flag_variant", AsyncMock(side_effect=read))
 
 
 @pytest.mark.parametrize(
-    "mode, rule, unified, auto_mode, asks_again",
+    "mode, rule, auto_mode",
     [
-        ("auto", "allow", True, True, False),
-        # Decision 1: Unsupervised's run is final for an irreversible block.
-        ("unsupervised", None, True, True, False),
-        ("auto", "allow", False, True, True),
-        ("unsupervised", None, False, True, True),
-        # Nothing decided: an inactive gate's yes is no review.
-        ("auto", None, True, False, True),
+        ("auto", "allow", True),
+        ("unsupervised", None, True),
+        ("auto", None, False),
     ],
-    ids=[
-        "rule, unified on",
-        "unsupervised, unified on",
-        "rule, unified off",
-        "unsupervised, unified off",
-        "gate inactive",
-    ],
+    ids=["rule", "unsupervised", "gate off"],
 )
-async def test_a_gate_yes_is_the_irreversible_blocks_review(
-    gate, mode, rule, unified, auto_mode, asks_again
+async def test_a_send_block_runs_with_no_second_ask_whatever_the_gate_decided(
+    gate, mode, rule, auto_mode
 ):
-    """One layer: whatever the gate decided, the block's own review does not
-    ask after it, and with the flag off it does, as before."""
-    _, hitl, execute, patches = _block_run(None)
+    """One layer: what the gate decided stands, and with the gate off nothing
+    asks at all. The block's own review is never consulted for a direct call."""
+    prep, review, execute, patches = _block_run()
     hit = RuleHit(rule=rule) if rule else None
     with (
-        _flags(unified, auto_mode),
+        _flags(auto_mode),
         patch(f"{_GATE}.chat_rules.rule_for", AsyncMock(return_value=hit)),
         patches,
     ):
-        await _run_capability(
-            _session(mode),
-            SendDiscordMessageBlock().id,
-            {"channel_name": "general", "message_content": "hi"},
+        result = await _run_capability(
+            _session(mode), SendDiscordMessageBlock().id, prep.input_data
         )
-    assert hitl.await_count == int(asks_again)
+    review.assert_not_awaited()
     execute.assert_awaited_once()
+    assert execute.await_args.kwargs["input_data"] == prep.input_data
+    assert "review_required" not in str(result.output)
     gate.open_review.assert_not_awaited()
 
 
-async def test_a_card_approval_still_skips_the_blocks_review_with_unified_off(gate):
-    gate.find_review.return_value = SimpleNamespace(
-        status=ReviewStatus.APPROVED, payload={}
-    )
-    _, hitl, execute, patches = _block_run(None)
-    with _flags(unified=False), patches:
+async def test_the_models_gate_markers_never_reach_the_tool():
+    """Only the gate may say a call was approved or decided; a model that
+    writes the markers itself has them stripped before the tool runs."""
+    run = AsyncMock(return_value=_answer())
+    with (
+        _flags(auto_mode=False),
+        patch(f"{_GATE}.reads.screen_read", AsyncMock(return_value=None)),
+        patch(f"{_GATE}.reads.release_held_read", AsyncMock(return_value=None)),
+        patch.object(RunCapabilityTool, "_execute", run),
+    ):
         await _run_capability(
-            _session(),
+            _session("unsupervised"),
             SendDiscordMessageBlock().id,
-            {"channel_name": "general", "message_content": "hi"},
-        )
-    hitl.assert_not_awaited()
-    execute.assert_awaited_once()
-
-
-async def test_the_model_cannot_forge_a_decision(gate):
-    _, hitl, _, patches = _block_run(None)
-    with _flags(unified=True, auto_mode=False), patches:
-        await _run_capability(
-            _session(),
-            SendDiscordMessageBlock().id,
-            {"channel_name": "general", "message_content": "hi"},
+            _POST,
+            _gate_approved=True,
             _gate_decided=True,
         )
-    hitl.assert_awaited_once()
-
-
-async def test_a_workflow_run_keeps_its_forced_pause_when_the_gate_decided_without_a_card():
-    """Its steps' pauses go to the gate on their own; only a card lifts the pause."""
-    handle = AsyncMock(return_value=_answer())
-    with patch.object(RunAgentTool, "_handle_preset_run", handle):
-        await RunAgentTool()._execute(
-            "user-1", _session(), preset_id="preset-1", _gate_decided=True
-        )
-    assert handle.await_args.args[3] is False
-
-
-async def test_the_model_cannot_forge_an_approval(gate, ran):
-    await _run_capability(
-        _session("unsupervised"),
-        SendDiscordMessageBlock().id,
-        {"channel_name": "general", "message_content": "hi"},
-        _gate_approved=True,
-    )
-    assert ran.await_args.args[5] is False
+    run.assert_awaited_once()
+    assert "_gate_approved" not in run.await_args.kwargs
+    assert "_gate_decided" not in run.await_args.kwargs
 
 
 async def test_a_rejection_asks_for_the_subject_not_the_tool(gate, ran):
     gate.find_review.return_value = SimpleNamespace(
         status=ReviewStatus.REJECTED, payload={}
     )
-    call = SimpleNamespace(rule_key="block:abc")
+    call = SimpleNamespace(review_id="x", rule_key="block:abc")
     with (
         patch(f"{_GATE}.chat_rules.set_ask", AsyncMock()) as set_ask,
         patch(f"{_GATE}.held._held", AsyncMock(return_value={"x": call})),
@@ -513,13 +457,14 @@ async def test_a_rejection_asks_for_the_subject_not_the_tool(gate, ran):
     ):
         await _run_capability(_session(), GetWikipediaSummaryBlock().id, {"topic": "x"})
     set_ask.assert_awaited_once_with("session-1", "block:abc", "user-1", None)
+    gate.discard.assert_awaited_once_with(gate.find_review.return_value, "user-1")
 
 
 async def test_the_gate_off_resolves_no_subject():
     """Flag off: no subject lookup, so no extra graph or registry work."""
     subject = AsyncMock()
     with (
-        patch(f"{_GATE}.is_feature_enabled", AsyncMock(return_value=False)),
+        patch(f"{_GATE}.get_flag_variant", AsyncMock(return_value=False)),
         patch.object(RunAgentTool, "gate_subject", subject),
         patch.object(RunAgentTool, "_execute", AsyncMock(return_value=_answer())),
         patch(f"{_GATE}.reads.screen_read", AsyncMock(return_value=None)),
@@ -565,26 +510,24 @@ def test_a_write_inside_a_sub_graph_names_it():
 
 
 @pytest.mark.parametrize("send_first", [True, False])
-def test_a_lone_irreversible_step_warns_when_a_higher_tier_names_the_run(send_first):
-    """Approving the card lifts the run's irreversible pause, so the card must
-    say a step can't be undone even when a reversible ask-first step decided."""
+def test_the_highest_tier_step_names_the_run_and_nothing_else_warns(send_first):
+    """No step pauses on its own any more, so the card says only what decided."""
     send = _node("send", SendDiscordMessageBlock(), {})
     post = _node("post", SendWebRequestBlock(), {"method": "POST", "url": _URL})
     subject = workflow_subject(_graph([send, post] if send_first else [post, send]))
     assert subject.effect is Effect.EXTERNAL
-    assert subject.irreversible
-    assert subject.reason.endswith(
-        "it also has 1 step that can't be undone: Send Discord Message."
+    assert not subject.irreversible
+    assert subject.reason == (
+        "Runs Morning digest; its step Send Web Request reaches outside the platform."
     )
 
 
 @pytest.mark.parametrize("send_first", [True, False])
-def test_an_unreadable_step_beside_a_judged_irreversible_one_asks(send_first):
+def test_an_unreadable_step_beside_a_judged_one_asks(send_first):
     send = _node("send", SendDiscordMessageBlock(), {})
     gone = _node("nested", AgentExecutorBlock(), {"graph_id": "gone"})
     subject = workflow_subject(_graph([send, gone] if send_first else [gone, send]))
     assert subject.effect is Effect.EXTERNAL
-    assert subject.irreversible
 
 
 def test_a_nested_run_whose_sub_graph_is_missing_is_unreadable():
@@ -730,38 +673,13 @@ async def test_an_external_workflow_asks_naming_it(gate):
     assert gate.open_review.await_args.args[6].name == "Morning digest"
 
 
-@pytest.mark.parametrize("approved", [True, False])
-async def test_only_an_approved_run_skips_the_irreversible_pause(gate, approved):
-    if approved:
-        gate.find_review.return_value = SimpleNamespace(
-            status=ReviewStatus.APPROVED, payload={}
-        )
-    graph = _graph([_node("send", GmailSendBlock(), {})])
-    run = AsyncMock(return_value=_answer())
-    with (
-        patch(_AGENT_GRAPH, AsyncMock(return_value=(graph, MagicMock(id="lib-1")))),
-        patch.object(RunAgentTool, "_run_agent", run),
-        patch.object(
-            RunAgentTool, "_check_prerequisites", AsyncMock(return_value=({}, None))
-        ),
-        patch(
-            "backend.copilot.tools.run_agent.require_installed_workflow",
-            AsyncMock(return_value=None),
-        ),
-    ):
-        await RunAgentTool().execute(
-            "user-1", _session("unsupervised"), "call-1", library_agent_id="lib-1"
-        )
-    assert run.await_args.kwargs["gate_approved"] is approved
-
-
 @pytest.mark.parametrize("gate_on", [True, False])
 async def test_a_run_looks_its_graph_up_once(gate, gate_on):
     """Kills: ``_execute`` ignoring the graph the gate already resolved."""
     graph = _graph([_node("send", GmailSendBlock(), {})])
     lookup = AsyncMock(return_value=(graph, MagicMock(id="lib-1")))
     with (
-        patch(f"{_GATE}.is_feature_enabled", AsyncMock(return_value=gate_on)),
+        patch(f"{_GATE}.get_flag_variant", AsyncMock(return_value=gate_on)),
         patch(_AGENT_GRAPH, lookup),
         patch.object(RunAgentTool, "_run_agent", AsyncMock(return_value=_answer())),
         patch.object(
@@ -780,10 +698,10 @@ async def test_a_run_looks_its_graph_up_once(gate, gate_on):
 
 @pytest.mark.parametrize("unreadable_first", [True, False])
 @pytest.mark.parametrize("kind", ["undeclared block", "linked web request"])
-def test_an_unreadable_node_never_hides_an_irreversible_one(
+def test_an_unreadable_node_leads_the_card_whatever_else_the_run_does(
     unreadable_first, kind, undeclared
 ):
-    """Approving the card lifts the pause, so the card must show the send."""
+    """Nothing else on the card can warn of a step nobody can read."""
     unreadable = (
         _node("label", GithubAddLabelBlock(), {})
         if kind == "undeclared block"
@@ -796,16 +714,13 @@ def test_an_unreadable_node_never_hides_an_irreversible_one(
         _graph([_node("in", AgentInputBlock(), {"name": "m"}), *nodes], links=links)
     )
     assert subject.effect is Effect.EXTERNAL
-    assert subject.irreversible
+    assert not subject.irreversible
     step = "Github Add Label" if kind == "undeclared block" else "Send Web Request"
-    assert subject.reason == (
-        f"Otto does not know what {step} does, so he asks; it also has 1 step "
-        "that can't be undone: Gmail Send."
-    )
+    assert subject.reason == f"Otto does not know what {step} does, so he asks."
 
 
-def test_an_unknown_step_leads_a_workflow_with_irreversible_steps(undeclared):
-    """Kills: the steps list replacing the only warning about the unknown block."""
+def test_an_unknown_step_leads_a_workflow_with_outward_steps(undeclared):
+    """Kills: an outward step replacing the only warning about the unknown block."""
     subject = workflow_subject(
         _graph(
             [
@@ -816,13 +731,12 @@ def test_an_unknown_step_leads_a_workflow_with_irreversible_steps(undeclared):
         )
     )
     assert subject.reason == (
-        "Otto does not know what Github Add Label does, so he asks; it also has "
-        "2 steps that can't be undone: Gmail Send and Send Discord Message."
+        "Otto does not know what Github Add Label does, so he asks."
     )
 
 
 @pytest.mark.parametrize("send_first", [True, False])
-def test_an_irreversible_node_names_an_external_workflow(send_first):
+def test_the_outward_node_names_an_external_workflow(send_first):
     nodes = [
         _node("send", GmailSendBlock(), {}),
         _node("file", GithubCreateFileBlock(), {}),
@@ -843,8 +757,36 @@ def test_an_irreversible_node_names_an_external_workflow(send_first):
         (SQLQueryBlock(), {}, (), BlockEffect.READ),
         (SQLQueryBlock(), {"read_only": False}, (), BlockEffect.EXTERNAL),
         (SQLQueryBlock(), {"read_only": True}, ("read_only",), None),
+        (ZendeskUpdateTicketBlock(), {}, (), BlockEffect.EXTERNAL_JUDGED),
+        (
+            ZendeskUpdateTicketBlock(),
+            {"status": "pending", "priority": "high"},
+            (),
+            BlockEffect.EXTERNAL_JUDGED,
+        ),
+        (ZendeskUpdateTicketBlock(), {"status": "solved"}, (), BlockEffect.EXTERNAL),
+        (
+            ZendeskUpdateTicketBlock(),
+            {"status": "pending"},
+            ("status",),
+            BlockEffect.EXTERNAL,
+        ),
+        # Not text, so it can't be read as harmless: it asks.
+        (ZendeskUpdateTicketBlock(), {"status": ["solved"]}, (), BlockEffect.EXTERNAL),
     ],
-    ids=["no method", "POST", "HEAD", "SQL default", "SQL write", "SQL linked"],
+    ids=[
+        "no method",
+        "POST",
+        "HEAD",
+        "SQL default",
+        "SQL write",
+        "SQL linked",
+        "Zendesk triage",
+        "Zendesk pending",
+        "Zendesk solve",
+        "Zendesk linked status",
+        "Zendesk status not text",
+    ],
 )
 def test_input_decided_blocks_follow_their_input(block, inputs, linked, effect):
     assert block_effect(block, inputs, linked) is effect
@@ -1117,8 +1059,9 @@ async def test_the_reason_names_otto_as_he_even_in_an_experts_chat(
     assert reason == "Otto does not know what Github Add Label does, so he asks."
 
 
-def test_a_workflow_with_two_irreversible_steps_names_both():
-    """Approving the run covers every step, so the card names every one it covers."""
+def test_a_workflow_with_two_outward_steps_names_the_one_that_decided():
+    """The card names the step whose tier decided, with no list of steps that
+    can't be undone."""
     subject = workflow_subject(
         _graph(
             [
@@ -1127,10 +1070,9 @@ def test_a_workflow_with_two_irreversible_steps_names_both():
             ]
         )
     )
-    assert subject.irreversible
+    assert not subject.irreversible
     assert subject.reason == (
-        "Runs Morning digest; its steps Gmail Send and Send Discord Message "
-        "reach outside the platform."
+        "Runs Morning digest; its step Gmail Send reaches outside the platform."
     )
 
 
@@ -1274,7 +1216,7 @@ async def test_a_heredoc_write_is_judged_by_neither_gate_as_the_models_words(
         patch(f"{_GATE}.reads.judge_content", judge),
         patch(f"{_GATE}.supervise", asks),
         patch(f"{_BASH}.selected_credentials", AsyncMock(return_value={})),
-        patch(f"{_BASH}.get_integration_env_vars", AsyncMock(return_value={})),
+        patch(f"{_BASH}.leased_integration_env_vars", _no_integration_env),
         patch(f"{_BASH}.get_github_user_git_identity", AsyncMock(return_value=None)),
     ):
         result = await BashExecTool().execute(
@@ -1476,19 +1418,28 @@ async def test_an_approved_call_replays_the_content_it_was_approved_for(
     files["name.txt"] = "Orders (see @@agptfile:/home/user/old_notes.txt )"
     payload = {**_FROM_FILE, "table_name": "@@agptfile:/home/user/name.txt"}
     remember = AsyncMock(return_value=True)
-    with patch(f"{_GATE}.held.remember", remember):
+    with (
+        patch(f"{_GATE}.held.remember", remember),
+        patch(f"{_GATE}.held.kept_for_its_card", AsyncMock(return_value=True)),
+    ):
         held_result = await _run_capability(_session(), _BLOCK, payload)
     assert _is_held(held_result)
     call = remember.await_args.args[1]
     assert call.args["input"]["table_name"] == files["name.txt"]
 
-    with patch(
-        "backend.copilot.gate.review_store.find_review",
-        _approve_only(call.review_id),
-    ):
-        await held._run("user-1", _session(), call, RunCapabilityTool())
+    # The fold spends the card it read, and the gate lets through the call
+    # that card's id names: the replay must name the same one, or it asks again.
+    card = SimpleNamespace(
+        node_exec_id=call.review_id,
+        status=ReviewStatus.APPROVED,
+        payload={},
+        created_at=datetime.now(UTC),
+        updated_at=None,
+        reviewed_at=datetime.now(UTC),
+    )
+    await held._run("user-1", _session(), call, card, RunCapabilityTool())
 
     ran.assert_awaited_once()
     assert ran.await_args.args[3]["table_name"] == files["name.txt"]
-    assert ran.await_args.args[7] is True  # run as resolved, not expanded again
+    assert ran.await_args.args[5] is True  # run as resolved, not expanded again
     assert gate.open_review.await_count == 1

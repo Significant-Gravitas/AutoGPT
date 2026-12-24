@@ -12,7 +12,9 @@ from prisma.models import APIKey as PrismaAPIKey
 from prisma.types import APIKeyUpdateManyMutationInput, APIKeyWhereInput
 from pydantic import Field
 
+from backend.data.db import prisma
 from backend.data.includes import MAX_USER_API_KEYS_FETCH
+from backend.data.tenancy import tenancy_for_new_row
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
 
 from .base import APIAuthorizationInfo
@@ -98,6 +100,7 @@ async def create_api_key(
     Returns the API key object (without hash) and the plain text key.
     """
     generated_key = keysmith.generate_key()
+    organization_id, _ = await tenancy_for_new_row(user_id, organization_id)
 
     create_data: dict[str, object] = {
         "id": str(uuid.uuid4()),
@@ -109,13 +112,13 @@ async def create_api_key(
         "permissions": [p for p in permissions],
         "description": description,
         "userId": user_id,
+        "organizationId": organization_id,
     }
-    if organization_id is not None:
-        create_data["organizationId"] = organization_id
     if owner_type is not None:
         create_data["ownerType"] = owner_type
     if team_id_restriction is not None:
         create_data["teamIdRestriction"] = team_id_restriction
+        create_data["teamId"] = team_id_restriction
 
     saved_key_obj = await PrismaAPIKey.prisma().create(data=create_data)  # type: ignore
 
@@ -185,6 +188,9 @@ async def _verify_api_key_candidates(
                 plaintext_key, matched_api_key
             )
 
+        # Whether the owner is still a member where the key acts is checked
+        # where it is used (v1's `require_auth`, v2's tenancy, the MCP
+        # verifier), which refuse a former member's key with a 403 saying so.
         await _record_use(matched_api_key)
         return matched_api_key.without_hash()
     except Exception as e:
@@ -201,13 +207,28 @@ async def _record_use(key_obj: APIKeyInfoWithHash) -> None:
     if key_obj.last_used_at and now - key_obj.last_used_at < LAST_USED_RESOLUTION:
         return
     try:
-        await PrismaAPIKey.prisma().update(
-            where={"id": key_obj.id}, data={"lastUsedAt": now}
+        updated = await prisma.execute_raw(
+            """
+            WITH available AS (
+                SELECT "id" FROM "APIKey"
+                WHERE "id" = $1
+                  AND ("lastUsedAt" IS NULL
+                       OR "lastUsedAt" <= ($3::timestamptz AT TIME ZONE 'UTC'))
+                FOR NO KEY UPDATE SKIP LOCKED
+            )
+            UPDATE "APIKey" AS key
+            SET "lastUsedAt" = ($2::timestamptz AT TIME ZONE 'UTC')
+            FROM available WHERE key."id" = available."id"
+            """,
+            key_obj.id,
+            now,
+            now - LAST_USED_RESOLUTION,
         )
     except Exception as e:
         logger.warning(f"Failed to record use of API key #{key_obj.id}: {e}")
         return
-    key_obj.last_used_at = now
+    if updated:
+        key_obj.last_used_at = now
 
 
 async def _migrate_key_to_secure_hash(
@@ -230,9 +251,20 @@ async def _migrate_key_to_secure_hash(
 
 
 async def revoke_api_key(
-    key_id: str, user_id: str, organization_id: str | None = None
+    key_id: str,
+    user_id: str,
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
+    exact_scope: bool = False,
 ) -> APIKeyInfo:
-    await _get_owned_api_key(key_id, user_id, organization_id, "revoke")
+    await _get_owned_api_key(
+        key_id,
+        user_id,
+        organization_id,
+        "revoke",
+        team_id_restriction=team_id_restriction,
+        exact_scope=exact_scope,
+    )
 
     try:
         updated_api_key = await _update_unless_revoked(
@@ -241,6 +273,8 @@ async def revoke_api_key(
             organization_id,
             {"status": APIKeyStatus.REVOKED, "revokedAt": datetime.now(timezone.utc)},
             "revoked",
+            team_id_restriction=team_id_restriction,
+            exact_scope=exact_scope,
         )
     except APIKeyRevokedError as e:
         # Revoking is idempotent; keep the original revokedAt for the audit trail.
@@ -283,37 +317,22 @@ async def list_user_api_keys(
     user_id: str,
     limit: int = MAX_USER_API_KEYS_FETCH,
     organization_id: str | None = None,
+    team_id_restriction: str | None = None,
     team_ids: list[str] | None = None,
+    exact_scope: bool = False,
 ) -> list[APIKeyInfo]:
-    """List keys visible to the user.
-
-    Without org context: the user's own keys. With an active org (from a
-    membership-verified RequestContext): own keys (including untagged
-    pre-backfill rows) plus the org's ORG-owned keys — org-wide ones and
-    those pinned to a team in ``team_ids``. Key material itself is never
-    returned (only head/tail).
-    """
-    where: dict = {"userId": user_id}
+    """List the user's keys in the active organization."""
+    where: dict[str, object] = {"userId": user_id}
     if organization_id is not None:
-        where = {
-            "OR": [
-                {
-                    "userId": user_id,
-                    "OR": [
-                        {"organizationId": organization_id},
-                        {"organizationId": None},
-                    ],
-                },
-                {
-                    "organizationId": organization_id,
-                    "ownerType": "ORG",
-                    "OR": [
-                        {"teamId": None},
-                        *([{"teamId": {"in": team_ids}}] if team_ids else []),
-                    ],
-                },
-            ]
-        }
+        where["organizationId"] = organization_id
+    if exact_scope:
+        where["organizationId"] = organization_id
+        where["teamIdRestriction"] = team_id_restriction
+    elif organization_id is not None and team_ids is not None:
+        where["OR"] = [
+            {"teamIdRestriction": None},
+            {"teamIdRestriction": {"in": team_ids}},
+        ]
 
     api_keys = await PrismaAPIKey.prisma().find_many(
         where=where,
@@ -325,15 +344,28 @@ async def list_user_api_keys(
 
 
 async def suspend_api_key(
-    key_id: str, user_id: str, organization_id: str | None = None
+    key_id: str,
+    user_id: str,
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
+    exact_scope: bool = False,
 ) -> APIKeyInfo:
-    await _get_owned_api_key(key_id, user_id, organization_id, "suspend")
+    await _get_owned_api_key(
+        key_id,
+        user_id,
+        organization_id,
+        "suspend",
+        team_id_restriction=team_id_restriction,
+        exact_scope=exact_scope,
+    )
     updated_api_key = await _update_unless_revoked(
         key_id,
         user_id,
         organization_id,
         {"status": APIKeyStatus.SUSPENDED},
         "suspended",
+        team_id_restriction=team_id_restriction,
+        exact_scope=exact_scope,
     )
     return APIKeyInfo.from_db(updated_api_key)
 
@@ -343,11 +375,18 @@ def has_permission(api_key: APIKeyInfo, required_permission: APIKeyPermission) -
 
 
 async def get_api_key_by_id(
-    key_id: str, user_id: str, organization_id: str | None = None
+    key_id: str,
+    user_id: str,
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
+    exact_scope: bool = False,
 ) -> APIKeyInfo | None:
-    where: dict = {"id": key_id, "userId": user_id}
+    where: dict[str, object] = {"id": key_id, "userId": user_id}
     if organization_id is not None:
         where["organizationId"] = organization_id
+    if exact_scope:
+        where["organizationId"] = organization_id
+        where["teamIdRestriction"] = team_id_restriction
 
     api_key = await PrismaAPIKey.prisma().find_first(where=where)
 
@@ -362,17 +401,28 @@ async def update_api_key_permissions(
     user_id: str,
     permissions: list[APIKeyPermission],
     organization_id: str | None = None,
+    team_id_restriction: str | None = None,
+    exact_scope: bool = False,
 ) -> APIKeyInfo:
     """
     Update the permissions of an API key.
     """
-    await _get_owned_api_key(key_id, user_id, organization_id, "update")
+    await _get_owned_api_key(
+        key_id,
+        user_id,
+        organization_id,
+        "update",
+        team_id_restriction=team_id_restriction,
+        exact_scope=exact_scope,
+    )
     updated_api_key = await _update_unless_revoked(
         key_id,
         user_id,
         organization_id,
         {"permissions": permissions},
         "changed",
+        team_id_restriction=team_id_restriction,
+        exact_scope=exact_scope,
     )
     return APIKeyInfo.from_db(updated_api_key)
 
@@ -386,7 +436,13 @@ class APIKeyRevokedError(ValueError):
 
 
 async def _get_owned_api_key(
-    key_id: str, user_id: str, organization_id: str | None, verb: str
+    key_id: str,
+    user_id: str,
+    organization_id: str | None,
+    verb: str,
+    *,
+    team_id_restriction: str | None = None,
+    exact_scope: bool = False,
 ) -> PrismaAPIKey:
     api_key = await PrismaAPIKey.prisma().find_unique(where={"id": key_id})
 
@@ -396,7 +452,13 @@ async def _get_owned_api_key(
     if api_key.userId != user_id:
         raise NotAuthorizedError(f"You do not have permission to {verb} this API key.")
 
-    if organization_id and api_key.organizationId != organization_id:
+    if organization_id is not None and api_key.organizationId != organization_id:
+        raise NotAuthorizedError(f"You do not have permission to {verb} this API key.")
+
+    if exact_scope and (
+        api_key.organizationId,
+        api_key.teamIdRestriction,
+    ) != (organization_id, team_id_restriction):
         raise NotAuthorizedError(f"You do not have permission to {verb} this API key.")
 
     return api_key
@@ -408,19 +470,26 @@ async def _update_unless_revoked(
     organization_id: str | None,
     data: APIKeyUpdateManyMutationInput,
     action: str,
+    *,
+    team_id_restriction: str | None = None,
+    exact_scope: bool = False,
 ) -> PrismaAPIKey:
     """Apply ``data`` only while the key is not REVOKED.
 
     The status check is part of the UPDATE's WHERE clause, so a revoke that
-    commits after the caller read the key can't be overwritten.
+    commits after the caller read the key can't be overwritten; so is the
+    key's scope, so a key moved out of it in the meantime is not written.
     """
     where: APIKeyWhereInput = {
         "id": key_id,
         "userId": user_id,
         "status": {"not": APIKeyStatus.REVOKED},
     }
-    if organization_id:
+    if organization_id is not None:
         where["organizationId"] = organization_id
+    if exact_scope:
+        where["organizationId"] = organization_id
+        where["teamIdRestriction"] = team_id_restriction
 
     updated_count = await PrismaAPIKey.prisma().update_many(where=where, data=data)
     api_key = await PrismaAPIKey.prisma().find_unique(where={"id": key_id})

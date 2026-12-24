@@ -1,6 +1,7 @@
 """Unified tool for agent operations with automatic state detection."""
 
 import logging
+import uuid
 from contextvars import ContextVar
 from typing import Any
 
@@ -22,7 +23,7 @@ from backend.copilot.gate.subject import (
     workflow_subject,
 )
 from backend.copilot.gate.workflow import awaiting_whom, card_chat_for_run
-from backend.copilot.model import ChatSession, pauses_irreversible_actions
+from backend.copilot.model import ChatSession
 from backend.copilot.permissions import denied_graph_providers
 from backend.copilot.providers import SUPPORTED_PROVIDERS
 from backend.copilot.tool_display import emit_tool_display_name
@@ -42,18 +43,24 @@ from backend.data.execution import (
 )
 from backend.data.graph import GraphModel, missing_inputs, unknown_inputs
 from backend.data.model import CredentialsMetaInput
+from backend.data.schedule import MAX_SCHEDULE_NAME_LENGTH
+from backend.data.tenancy import ResourceAccess
 from backend.executor import utils as execution_utils
 from backend.executor.utils import is_credential_validation_error_message
 from backend.util.clients import get_database_manager_async_client, get_scheduler_client
 from backend.util.exceptions import (
+    BlockDisabledError,
     DatabaseError,
     ExpertNotFoundError,
     GraphValidationError,
     InvalidInputError,
     MissingConfigError,
     NotFoundError,
+    OrgAccessRefusedError,
+    ScheduleCreatorAccessRevoked,
     UserPaywalledError,
 )
+from backend.util.tenancy_urls import library_agent_path
 from backend.util.timezone_utils import (
     convert_utc_time_to_user_timezone,
     get_user_timezone_or_utc,
@@ -61,6 +68,7 @@ from backend.util.timezone_utils import (
 )
 
 from .base import GATE_APPROVED, GATE_DECIDED, BaseTool, parameters_without
+from .capability_gates import gate_denied, gate_denied_error
 from .execution_utils import (
     NodeFailureSummary,
     build_run_health_warning,
@@ -75,7 +83,7 @@ from .expert_scope import (
     resolve_credential_scope,
     ungranted_credential_hint,
 )
-from .external_scope import external_tenancy
+from .external_scope import in_tenant
 from .helpers import (
     get_inputs_from_schema,
     get_picker_inputs_from_schema,
@@ -90,17 +98,22 @@ from .models import (
     ExecutionOutputInfo,
     ExecutionStartedResponse,
     InputValidationErrorResponse,
+    ScheduleCreatedResponse,
     SetupInfo,
     SetupRequirementsResponse,
     ToolResponseBase,
     UserReadiness,
 )
+from .schedule_duplicates import find_duplicate_graph_schedule
 from .utils import (
     build_missing_credentials_from_graph,
+    chat_tenancy,
     extract_credentials_from_schema,
     fetch_graph_from_store_slug,
     get_or_create_library_agent,
     match_user_credentials_to_graph,
+    own_workflow_outside_tenant,
+    workflow_in_another_organization,
 )
 
 logger = logging.getLogger(__name__)
@@ -108,7 +121,13 @@ config = ChatConfig()
 
 # The graph the gate resolved for this call, so ``_execute`` fetches it only once.
 _GATE_RESOLVED: ContextVar[
-    tuple[tuple[str, str, str], str, GraphModel | None, LibraryAgent | None] | None
+    tuple[
+        tuple[str, str, str, str, str | None, str | None],
+        str,
+        GraphModel | None,
+        LibraryAgent | None,
+    ]
+    | None
 ] = ContextVar("run_agent_gate_resolved", default=None)
 
 
@@ -144,7 +163,6 @@ async def _safe_link_to_chat_share(session_id: str, execution_id: str) -> None:
 # Constants for response messages
 MSG_DO_NOT_RUN_AGAIN = "Do not run again unless explicitly requested."
 MSG_DO_NOT_SCHEDULE_AGAIN = "Do not schedule again unless explicitly requested."
-SCHEDULED_STATUS = "SCHEDULED"
 MSG_ASK_USER_FOR_VALUES = (
     "Ask the user what values to use, or call again with use_defaults=true "
     "to run with default values."
@@ -217,18 +235,21 @@ class RunAgentTool(BaseTool):
             return NO_OP
         if params.dry_run or session.dry_run:
             return NO_OP
-        if params.preset_id:
-            preset, graph = await _preset_graph(user_id, session, params.preset_id)
-            # No such preset for this chat: the run refuses, so nothing asks.
-            if preset is None:
-                return NO_OP
-        else:
-            key = _call_key(user_id, params)
-            await _bind_builder_graph(user_id, session, params)
-            if not _names_an_agent(params):
-                return NO_OP
-            graph, library_agent = await _agent_graph(user_id, params)
-            _GATE_RESOLVED.set((key, params.library_agent_id, graph, library_agent))
+        try:
+            if params.preset_id:
+                preset, graph = await _preset_graph(user_id, session, params.preset_id)
+                # No such preset for this chat: the run refuses, so nothing asks.
+                if preset is None:
+                    return NO_OP
+            else:
+                key = _call_key(user_id, session, params)
+                await _bind_builder_graph(user_id, session, params)
+                if not _names_an_agent(params):
+                    return NO_OP
+                graph, library_agent = await _agent_graph(user_id, session, params)
+                _GATE_RESOLVED.set((key, params.library_agent_id, graph, library_agent))
+        except InAnotherOrganizationError:
+            return NO_OP  # the run refuses it
         if graph is None:
             # A miss must not run ungated; the tool's own effect asks.
             return None
@@ -357,6 +378,15 @@ class RunAgentTool(BaseTool):
         """All operations require authentication."""
         return True
 
+    def additional_resource_accesses(self, **kwargs) -> tuple[ResourceAccess, ...]:
+        if (
+            kwargs.get("schedule_name")
+            or kwargs.get("cron")
+            or kwargs.get("save_as_preset")
+        ):
+            return ("create",)
+        return ()
+
     async def _execute(
         self,
         user_id: str | None,
@@ -369,9 +399,9 @@ class RunAgentTool(BaseTool):
         validation because the parameter set is complex with cross-field
         validators defined in the Pydantic model.
         """
-        approved = bool(kwargs.pop(GATE_APPROVED, False))
-        # Only a card approval lifts a run's forced pause; its steps' pauses go
-        # to the gate on their own.
+        # The gate's markers are not the model's to set; no step of the run
+        # pauses for them, so they are dropped here.
+        kwargs.pop(GATE_APPROVED, None)
         kwargs.pop(GATE_DECIDED, None)
         params = RunAgentInput(**kwargs)
         # Session-level dry_run forces all runs to be dry. In normal sessions
@@ -384,11 +414,11 @@ class RunAgentTool(BaseTool):
         # graph + inputs + credentials). Handle it before agent-identifier
         # resolution below.
         if params.preset_id:
-            return await self._handle_preset_run(user_id, session, params, approved)
+            return await self._handle_preset_run(user_id, session, params)
 
         resolved = _GATE_RESOLVED.get()
         _GATE_RESOLVED.set(None)
-        if resolved is None or resolved[0] != _call_key(user_id or "", params):
+        if resolved is None or resolved[0] != _call_key(user_id or "", session, params):
             resolved = None
             if user_id:
                 await _bind_builder_graph(user_id, session, params)
@@ -403,6 +433,7 @@ class RunAgentTool(BaseTool):
                     "Please provide either a username_agent_slug "
                     "(format 'username/agent-name') or a library_agent_id"
                 ),
+                error="missing_identifier",
                 session_id=session_id,
             ).from_outside()
 
@@ -415,6 +446,11 @@ class RunAgentTool(BaseTool):
 
         # Determine if this is a schedule request
         is_schedule = bool(params.schedule_name or params.cron)
+
+        # A schedule is standing work whichever tool makes it, so this mode
+        # answers to the same permission as ``schedule_followup``.
+        if is_schedule and gate_denied("schedule_followup"):
+            return gate_denied_error(f"{self.name} with a schedule", session_id)
 
         # Session-level dry-run blocks scheduling — schedules create real
         # side effects that cannot be simulated.
@@ -431,11 +467,14 @@ class RunAgentTool(BaseTool):
         try:
             # Step 1: Fetch agent details
             graph, library_agent = (
-                resolved[2:] if resolved else await _agent_graph(user_id, params)
+                resolved[2:]
+                if resolved
+                else await _agent_graph(user_id, session, params)
             )
             if has_library_id and library_agent is None:
                 return ErrorResponse(
                     message=f"Library workflow '{params.library_agent_id}' not found",
+                    error="agent_not_found",
                     session_id=session_id,
                 ).from_outside()
             if not graph:
@@ -446,6 +485,7 @@ class RunAgentTool(BaseTool):
                 )
                 return ErrorResponse(
                     message=f"Workflow '{identifier}' not found",
+                    error="agent_not_found",
                     session_id=session_id,
                 ).from_outside()
             scope_error = await require_installed_workflow(
@@ -535,29 +575,35 @@ class RunAgentTool(BaseTool):
                     inputs=params.inputs,
                     wait_for_result=params.wait_for_result,
                     dry_run=params.dry_run,
-                    gate_approved=approved,
                 )
 
             # Step 4: persist the validated config as a reusable preset — only
             # after the run/schedule actually started, so a failed operation
             # (e.g. schedule validation, credential race) doesn't orphan a preset.
-            if isinstance(result, ExecutionStartedResponse):
+            if isinstance(result, (ExecutionStartedResponse, ScheduleCreatedResponse)):
                 try:
                     saved_preset_id = await self._maybe_save_preset(
                         user_id=user_id,
                         graph=graph,
                         graph_credentials=graph_credentials,
                         params=params,
-                        expert_id=session.expert_id,
+                        session=session,
                     )
                 except InvalidInputError as e:
                     # The run has started; reporting an error would invite a rerun.
                     result.message += f" The preset was not saved: {e}"
-                    saved_preset_id = None
+                    return result
                 if saved_preset_id:
                     result.saved_preset_id = saved_preset_id
+                elif params.save_as_preset:
+                    result.message += (
+                        " The run started, but the preset was not saved because "
+                        "your workspace access changed."
+                    )
             return result
 
+        except InAnotherOrganizationError:
+            return workflow_in_another_organization(session_id)
         except ExpertNotFoundError:
             return ErrorResponse(
                 message="This expert is no longer available. Please start a new chat.",
@@ -909,7 +955,6 @@ class RunAgentTool(BaseTool):
         user_id: str | None,
         session: ChatSession,
         params: RunAgentInput,
-        approved: bool = False,
     ) -> ToolResponseBase:
         """Run a saved preset by id (mirrors POST /presets/{id}/execute)."""
         session_id = session.session_id
@@ -942,7 +987,10 @@ class RunAgentTool(BaseTool):
                 session_id=session_id,
             ).from_outside()
 
-        preset, graph = await _preset_graph(user_id, session, params.preset_id)
+        try:
+            preset, graph = await _preset_graph(user_id, session, params.preset_id)
+        except InAnotherOrganizationError:
+            return workflow_in_another_organization(session_id)
         if not preset:
             return ErrorResponse(
                 message=f"Preset '{params.preset_id}' not found.",
@@ -1002,7 +1050,6 @@ class RunAgentTool(BaseTool):
             wait_for_result=params.wait_for_result,
             dry_run=params.dry_run,
             preset_id=preset.id,
-            gate_approved=approved,
         )
 
     async def _maybe_save_preset(
@@ -1012,7 +1059,7 @@ class RunAgentTool(BaseTool):
         graph: GraphModel,
         graph_credentials: dict[str, CredentialsMetaInput],
         params: RunAgentInput,
-        expert_id: str | None,
+        session: ChatSession,
     ) -> str | None:
         """Persist the validated run config as a reusable preset when requested.
 
@@ -1031,7 +1078,13 @@ class RunAgentTool(BaseTool):
                 credentials=graph_credentials,
                 is_active=True,
             ),
-            expert_id=expert_id,
+            expert_id=session.expert_id,
+            organization_id=session.organization_id,
+            team_id=session.team_id,
+            enforce_scope=True,
+            # Minted once, so a resend after a lost answer finds the preset
+            # this call made.
+            preset_id=str(uuid.uuid4()),
         )
         return created.id
 
@@ -1045,13 +1098,8 @@ class RunAgentTool(BaseTool):
         dry_run: bool,
         wait_for_result: int = 0,
         preset_id: str | None = None,
-        gate_approved: bool = False,
     ) -> ToolResponseBase:
-        """Execute an agent immediately, optionally waiting for completion.
-
-        ``gate_approved``: the user approved this run on a card, so it runs
-        under the graph's own safe-mode setting rather than pausing again.
-        """
+        """Execute an agent immediately, optionally waiting for completion."""
         session_id = session.session_id
         if refusal := _provider_refusal(graph, session_id):
             return refusal
@@ -1066,9 +1114,11 @@ class RunAgentTool(BaseTool):
                 session_id=session_id,
             ).from_outside()
 
-        # Get or create library agent
         library_agent = await get_or_create_library_agent(
-            graph, user_id, *external_tenancy(session)
+            graph,
+            user_id,
+            session.organization_id,
+            session.team_id,
         )
         emit_tool_display_name(library_agent.name)
 
@@ -1081,11 +1131,7 @@ class RunAgentTool(BaseTool):
         # setup card.
         # The chat session is the tenancy anchor: an agent launched from an
         # org's copilot chat attributes/bills to that org, not to whatever
-        # the user's default org happens to be. Default-team resolution is
-        # only the fallback for sessions predating org tagging.
-        org_id, team_id = session.organization_id, session.team_id
-        if org_id is None:
-            org_id, team_id = await orgs_db().get_user_default_team(user_id)
+        # the user's default org happens to be.
 
         # An External API call's session is never saved, so no chat can take the
         # run's approvals or vouch for it on resume: it is an API run, as on v1.
@@ -1102,17 +1148,12 @@ class RunAgentTool(BaseTool):
                 inputs=inputs,
                 graph_credentials_inputs=graph_credentials,
                 dry_run=dry_run,
-                organization_id=org_id,
-                team_id=team_id,
+                organization_id=session.organization_id,
+                team_id=session.team_id,
                 preset_id=preset_id,
                 expert_id=session.expert_id,
                 trigger=trigger,
                 trigger_ref=trigger_ref,
-                pause_irreversible_actions=(
-                    not dry_run
-                    and not gate_approved
-                    and await pauses_irreversible_actions(session.metadata)
-                ),
             )
         except GraphValidationError as e:
             return await self._handle_graph_validation_race(
@@ -1124,6 +1165,18 @@ class RunAgentTool(BaseTool):
                 expert_id=session.expert_id,
                 inputs=inputs,
             )
+        except BlockDisabledError as e:
+            # The message names the step and, for a retired block, its
+            # replacement, so it goes to the user as it is.
+            return ErrorResponse(
+                message=str(e), error="step_disabled", session_id=session_id
+            ).from_outside()
+        except OrgAccessRefusedError as e:
+            # Not a member there any more, or the organization is deleted or
+            # archived: no plan would let this run.
+            return ErrorResponse(
+                message=str(e), error="org_access_refused", session_id=session_id
+            ).from_outside()
         except UserPaywalledError as e:
             logger.info(f"run_agent refused for user {user_id}: no subscription")
             return ErrorResponse(
@@ -1132,7 +1185,9 @@ class RunAgentTool(BaseTool):
                 session_id=session_id,
             ).from_outside()
 
-        library_agent_link = f"/library/agents/{library_agent.id}"
+        library_agent_link = library_agent_path(
+            library_agent.id, library_agent.organization_id, library_agent.team_id
+        )
         if execution.status == ExecutionStatus.REVIEW:
             # Parked for spend approval (SECRT-2599): it runs once the user
             # approves it on Home or the run page. Not a successful run yet.
@@ -1177,6 +1232,8 @@ class RunAgentTool(BaseTool):
                 graph_id=library_agent.graph_id,
                 execution_id=execution.id,
                 timeout_seconds=wait_for_result,
+                organization_id=session.organization_id,
+                team_id=session.team_id,
             )
 
             if completed and completed.status == ExecutionStatus.COMPLETED:
@@ -1195,6 +1252,8 @@ class RunAgentTool(BaseTool):
                         user_id=user_id,
                         execution_id=execution.id,
                         include_node_executions=True,
+                        organization_id=session.organization_id,
+                        team_id_restriction=session.team_id,
                     )
                     if isinstance(detailed, GraphExecutionWithNodes):
                         node_failures = summarize_node_failures(
@@ -1380,6 +1439,12 @@ class RunAgentTool(BaseTool):
                 message="schedule_name is required for scheduled execution",
                 session_id=session_id,
             ).from_outside()
+        if len(schedule_name) > MAX_SCHEDULE_NAME_LENGTH:
+            return ErrorResponse(
+                message=f"schedule_name is {len(schedule_name):,} characters; "
+                f"shorten it to at most {MAX_SCHEDULE_NAME_LENGTH} and try again",
+                session_id=session_id,
+            ).from_outside()
         if not cron:
             return ErrorResponse(
                 message="cron expression is required for scheduled execution",
@@ -1417,12 +1482,6 @@ class RunAgentTool(BaseTool):
             user = await user_db().get_user_by_id(user_id)
             user_timezone = get_user_timezone_or_utc(user.timezone)
 
-        # Get or create library agent
-        library_agent = await get_or_create_library_agent(
-            graph, user_id, *external_tenancy(session)
-        )
-        emit_tool_display_name(library_agent.name)
-
         # Create schedule — the scheduler re-validates credentials via
         # ``validate_and_construct_node_execution_input`` and will raise
         # ``GraphValidationError`` if any required credential is missing
@@ -1438,24 +1497,87 @@ class RunAgentTool(BaseTool):
         # expert-scoped chat belongs to that expert, so it surfaces on her
         # Team card / expert page, counts toward her weekly credit budget,
         # and is cleaned up when she is archived.
-        org_id, team_id = session.organization_id, session.team_id
-        if org_id is None:
-            org_id, team_id = await orgs_db().get_user_default_team(user_id)
-
         try:
-            result = await get_scheduler_client().add_execution_schedule(
-                user_id=user_id,
-                graph_id=library_agent.graph_id,
-                graph_version=graph.version,
-                name=schedule_name,
-                cron=cron,
-                input_data=inputs,
-                input_credentials=graph_credentials,
-                user_timezone=user_timezone,
-                organization_id=org_id,
-                team_id=team_id,
-                expert_id=session.expert_id,
-            )
+
+            async def attach_and_schedule():
+                library_agent = await get_or_create_library_agent(
+                    graph,
+                    user_id,
+                    session.organization_id,
+                    session.team_id,
+                )
+                org_id, team_id = session.organization_id, session.team_id
+                if org_id is None:
+                    org_id, team_id = await orgs_db().get_user_default_team(user_id)
+                scheduler = get_scheduler_client()
+                existing = await find_duplicate_graph_schedule(
+                    scheduler,
+                    user_id,
+                    session,
+                    graph_id=library_agent.graph_id,
+                    graph_version=graph.version,
+                    cron=cron,
+                    timezone=user_timezone,
+                    inputs=inputs,
+                    input_defaults=_input_defaults(graph),
+                    credentials=graph_credentials,
+                    tenant=(org_id, team_id),
+                    default_tenant=lambda: orgs_db().get_user_default_team(user_id),
+                )
+                if existing is not None:
+                    return library_agent, existing, True
+                result = await scheduler.add_execution_schedule(
+                    user_id=user_id,
+                    graph_id=library_agent.graph_id,
+                    graph_version=graph.version,
+                    name=schedule_name,
+                    cron=cron,
+                    input_data=inputs,
+                    input_credentials=graph_credentials,
+                    user_timezone=user_timezone,
+                    organization_id=session.organization_id,
+                    team_id=session.team_id,
+                    expert_id=session.expert_id,
+                )
+                emit_tool_display_name(library_agent.name)
+                return library_agent, result, False
+
+            # Nothing is held across the scheduler call. A new library entry
+            # is checked in its own call, under the workflow's attachment lock
+            # (`create_library_agent`, on `SCOPED_WRITES`); a reused one writes
+            # nothing, so on that path the scheduler's checks are the gate: its
+            # validation, and its check of the creator's access just before it
+            # writes the job (`add_graph_execution_schedule`).
+            library_agent, result, duplicate = await attach_and_schedule()
+            if duplicate:
+                return ScheduleCreatedResponse(
+                    message=(
+                        f"Already scheduled: '{result.name}' runs workflow "
+                        f"'{library_agent.name}' on '{cron}' with these inputs, so "
+                        "no second schedule was added. To change it, delete it with "
+                        "tool:delete_schedule and schedule the new one. "
+                        f"{MSG_DO_NOT_SCHEDULE_AGAIN}"
+                    ),
+                    session_id=session_id,
+                    schedule_id=result.id,
+                    next_run_time=_in_user_timezone(
+                        result.next_run_time, user_timezone
+                    ),
+                    is_recurring=True,
+                    already_scheduled=True,
+                    name=result.name,
+                    cron=result.cron,
+                    timezone=user_timezone,
+                    graph_id=library_agent.graph_id,
+                    graph_name=library_agent.name,
+                    library_agent_id=library_agent.id,
+                    library_agent_link=library_agent_path(
+                        library_agent.id,
+                        library_agent.organization_id,
+                        library_agent.team_id,
+                    ),
+                ).from_outside()
+
         except GraphValidationError as e:
             return await self._handle_graph_validation_race(
                 error=e,
@@ -1466,12 +1588,22 @@ class RunAgentTool(BaseTool):
                 expert_id=session.expert_id,
                 inputs=inputs,
             )
-
-        # Convert next_run_time to user timezone for display
-        if result.next_run_time:
-            result.next_run_time = convert_utc_time_to_user_timezone(
-                result.next_run_time, user_timezone
-            )
+        except BlockDisabledError as e:
+            # The message names the step and, for a retired block, its
+            # replacement, so it goes to the user as it is.
+            return ErrorResponse(
+                message=str(e), error="step_disabled", session_id=session_id
+            ).from_outside()
+        except ScheduleCreatorAccessRevoked as e:
+            # The scheduler's check of the creator's access refused the
+            # schedule. Its message is written for the person, so it goes to
+            # them as it is, not as a failure to look into. Any other refusal
+            # here, a write's refused in its own call among them, is answered
+            # as any other failure.
+            logger.info("Schedule refused: %s", e)
+            return ErrorResponse(
+                message=str(e), error="not_authorized", session_id=session_id
+            ).from_outside()
 
         # Track successful schedule
         session.successful_agent_schedules[library_agent.graph_id] = (
@@ -1488,21 +1620,47 @@ class RunAgentTool(BaseTool):
             library_agent_id=library_agent.id,
         )
 
-        library_agent_link = f"/library/agents/{library_agent.id}"
-        return ExecutionStartedResponse(
+        library_agent_link = library_agent_path(
+            library_agent.id,
+            library_agent.organization_id,
+            library_agent.team_id,
+        )
+        return ScheduleCreatedResponse(
             message=(
                 f"Workflow '{library_agent.name}' scheduled successfully as '{schedule_name}'. "
                 f"View at {library_agent_link}. "
                 f"{MSG_DO_NOT_SCHEDULE_AGAIN}"
             ),
             session_id=session_id,
-            execution_id=result.id,
+            schedule_id=result.id,
+            next_run_time=_in_user_timezone(result.next_run_time, user_timezone),
+            # run_agent schedules only by cron, so every schedule it makes recurs.
+            is_recurring=True,
+            name=schedule_name,
+            cron=cron,
+            timezone=user_timezone,
             graph_id=library_agent.graph_id,
             graph_name=library_agent.name,
             library_agent_id=library_agent.id,
             library_agent_link=library_agent_link,
-            status=SCHEDULED_STATUS,
         ).from_outside()
+
+
+def _in_user_timezone(next_run_time: str | None, user_timezone: str) -> str:
+    """A schedule's next run, which the scheduler gives in UTC, in the user's
+    timezone; empty for a schedule with no next run, such as a paused one."""
+    if not next_run_time:
+        return ""
+    return convert_utc_time_to_user_timezone(next_run_time, user_timezone)
+
+
+def _input_defaults(graph: GraphModel) -> dict[str, Any]:
+    """What a run fills an omitted input with."""
+    return {
+        name: field["default"]
+        for name, field in graph.input_schema.get("properties", {}).items()
+        if "default" in field
+    }
 
 
 def _unexpected_error(error: Exception, session: ChatSession) -> ErrorResponse:
@@ -1543,12 +1701,20 @@ def _provider_refusal(graph: GraphModel, session_id: str) -> ErrorResponse | Non
 # One lookup for the run and for the gate: were they two, a drift between
 # them would gate one graph and run another.
 async def _agent_graph(
-    user_id: str, params: RunAgentInput
+    user_id: str, session: ChatSession, params: RunAgentInput
 ) -> tuple[GraphModel | None, LibraryAgent | None]:
+    """The workflow the call names, as the org the run belongs to sees it.
+
+    Raises InAnotherOrganizationError for one in another of the user's orgs.
+    """
+    org_id, _ = await chat_tenancy(user_id, session)
     if params.library_agent_id:
         try:
             library_agent = await library_db().get_library_agent(
-                params.library_agent_id, user_id
+                params.library_agent_id,
+                user_id,
+                organization_id=session.organization_id,
+                team_id_restriction=session.team_id,
             )
         except NotFoundError:
             # get_library_agent raises rather than returning None, so the
@@ -1556,37 +1722,80 @@ async def _agent_graph(
             library_agent = None
         library_agent = library_agent or (
             await library_db().get_library_agent_by_graph_id(
-                user_id, params.library_agent_id
+                user_id,
+                params.library_agent_id,
+                organization_id=session.organization_id,
+                team_id_restriction=session.team_id,
+                exact_scope=True,
             )
         )
-        if library_agent is None:
+        if library_agent is None or (
+            library_agent.organization_id,
+            library_agent.team_id,
+        ) != (session.organization_id, session.team_id):
             return None, None
+        # Keyed on the caller's own id: get_graph's org mode is for a
+        # membership-verified request context, which a chat does not carry.
         # Sub-graphs are needed to aggregate the full set of required credentials.
         graph = await graph_db().get_graph(
             library_agent.graph_id,
             library_agent.graph_version,
             user_id=user_id,
             include_subgraphs=True,
+            organization_id=session.organization_id,
+            team_id=session.team_id,
         )
+        if own_workflow_outside_tenant(graph, user_id, org_id):
+            raise InAnotherOrganizationError()
+        if graph is None and not in_tenant(library_agent.organization_id, org_id):
+            raise InAnotherOrganizationError()
         return graph, library_agent
     username, agent_name = params.username_agent_slug.split("/", 1)
-    graph, _ = await fetch_graph_from_store_slug(username, agent_name)
+    # Only an approved listing resolves by slug, and a listing is public: the
+    # caller's own workflow runs from here too, whichever org it belongs to.
+    try:
+        graph, _ = await fetch_graph_from_store_slug(username, agent_name)
+    except NotFoundError:
+        # The listing names a version that is no longer available.
+        return None, None
     return graph, None
 
 
 async def _preset_graph(
     user_id: str, session: ChatSession, preset_id: str
 ) -> tuple[LibraryAgentPreset | None, GraphModel | None]:
-    preset = await library_db().get_preset(user_id=user_id, preset_id=preset_id)
-    if preset is None or preset.expert_id != session.expert_id:
+    preset = await library_db().get_preset(
+        user_id=user_id,
+        preset_id=preset_id,
+        organization_id=session.organization_id,
+        team_id=session.team_id,
+        enforce_team_scope=True,
+    )
+    if preset is None or (preset.organization_id, preset.team_id, preset.expert_id) != (
+        session.organization_id,
+        session.team_id,
+        session.expert_id,
+    ):
         return None, None
+    org_id, _ = await chat_tenancy(user_id, session)
+    if not in_tenant(preset.organization_id, org_id):
+        raise InAnotherOrganizationError()
     graph = await graph_db().get_graph(
         preset.graph_id,
         preset.graph_version,
         user_id=user_id,
-        include_subgraphs=True,  # needed for full credentials aggregation
+        include_subgraphs=True,
+        organization_id=session.organization_id,
+        team_id=session.team_id,
     )
+    # An untagged preset on the user's own workflow in another org.
+    if own_workflow_outside_tenant(graph, user_id, org_id):
+        raise InAnotherOrganizationError()
     return preset, graph
+
+
+class InAnotherOrganizationError(Exception):
+    """The workflow or preset a call names is in another of the user's orgs."""
 
 
 async def _bind_builder_graph(
@@ -1598,14 +1807,30 @@ async def _bind_builder_graph(
     if not builder_graph_id or _names_an_agent(params):
         return
     library_agent = await library_db().get_library_agent_by_graph_id(
-        user_id, builder_graph_id
+        user_id,
+        builder_graph_id,
+        organization_id=session.organization_id,
+        team_id_restriction=session.team_id,
+        exact_scope=True,
     )
-    if library_agent:
+    if library_agent and (library_agent.organization_id, library_agent.team_id) == (
+        session.organization_id,
+        session.team_id,
+    ):
         params.library_agent_id = library_agent.id
 
 
-def _call_key(user_id: str, params: RunAgentInput) -> tuple[str, str, str]:
-    return (user_id, params.library_agent_id or "", params.username_agent_slug)
+def _call_key(
+    user_id: str, session: ChatSession, params: RunAgentInput
+) -> tuple[str, str, str, str, str | None, str | None]:
+    return (
+        user_id,
+        params.library_agent_id or "",
+        params.username_agent_slug,
+        session.session_id,
+        session.organization_id,
+        session.team_id,
+    )
 
 
 def _names_an_agent(params: RunAgentInput) -> bool:

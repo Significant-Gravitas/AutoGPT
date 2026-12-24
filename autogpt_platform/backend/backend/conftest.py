@@ -10,20 +10,28 @@ from threading import Thread
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 from uuid import uuid4
 
+import httpx
 import pytest
 import pytest_asyncio
+import redis.asyncio.cluster
 import sentry_sdk
 from dotenv import load_dotenv
 from sentry_sdk.envelope import Envelope
 from sentry_sdk.transport import Transport
 
-from backend.data import versioned_cache
+from backend.data import redis_client, request_slots, versioned_cache
 from backend.data.subscription_lookup_cache import ACTIVE_SUBSCRIPTIONS
 from backend.data.subscription_lookup_unconfirmed import UnconfirmedInvalidations
 from backend.data.subscription_pending_cache import PENDING_CHANGES
-from backend.util import posthog_client
+from backend.util import cache as shared_cache
+from backend.util import cache_redis, posthog_client
+from backend.util.httpx_client_guard import HttpxClientGuard, left_open_report
 from backend.util.logging import configure_logging
 from backend.util.platform_payment import settings as platform_payment_settings
+from backend.util.redis_client_guard import RedisClientGuard
+from backend.util.redis_client_guard import left_open_report as redis_left_open_report
+from backend.util.settings import Settings
+from backend.util.testing import unreachable_tcp_endpoints
 from backend.util.tracing import traces_sampler
 
 load_dotenv()
@@ -45,6 +53,10 @@ os.environ["DATABASE_URL"] = _with_query_param(
     "application_name",
     f"autogpt-tests-{uuid4().hex[:8]}",
 )
+# The server fixture's service processes refuse a task that asks for a request
+# slot while its request holds one, as this process does (see
+# nested_request_slot_waits_fail).
+os.environ["FAIL_NESTED_REQUEST_SLOT_WAITS"] = "true"
 
 #  NOTE: You can run tests like with the --log-cli-level=INFO to see the logs
 # Set up logging
@@ -83,9 +95,65 @@ def _warm_test_forkserver() -> None:
 async def server():
     from backend.util.test import SpinTestServer
 
+    await _require_test_stack()
     async with SpinTestServer() as server:
         async with _track_test_graphs(server):
             yield server
+
+
+@pytest.fixture(autouse=True)
+def no_org_access_grants(request: pytest.FixtureRequest, monkeypatch):
+    """No account holds an admin's organization grant unless a test asks.
+
+    The grant is a database read on the organization gate's path; a unit
+    test without a database would wait on the DatabaseManager for it. A
+    test marked ``real_org_access`` reads the real grants.
+    """
+    if request.node.get_closest_marker("real_org_access"):
+        return
+    # Imported here, like SpinTestServer above: the gate's modules read
+    # DATABASE_URL on import, before load_dotenv has run at the top.
+    from backend.api.features.orgs import rollout
+
+    async def no_grant(_user_id: str) -> bool:
+        return False
+
+    monkeypatch.setattr(rollout, "org_access_granted", no_grant)
+    monkeypatch.setattr(rollout, "org_access_granted_now", no_grant)
+    monkeypatch.setattr(rollout, "own_org_access_granted", no_grant)
+
+
+async def _require_test_stack() -> None:
+    """Fail every test that needs the server at once, naming the service that
+    is down, instead of leaving the server's clients retrying it forever. A
+    failure, not a skip: a CI job that lost its services must stay red."""
+    database = urlparse(os.environ["DATABASE_URL"])
+    config = Settings().config
+    missing = await unreachable_tcp_endpoints(
+        {
+            "Postgres (DATABASE_URL)": (
+                database.hostname or "localhost",
+                database.port or 5432,
+            ),
+            "Redis (REDIS_CLUSTER_HOST/PORT, else REDIS_HOST/PORT)": (
+                redis_client.HOST,
+                redis_client.PORT,
+            ),
+            "RabbitMQ (RABBITMQ_CLUSTER_HOST/PORT, else RABBITMQ_HOST/PORT)": (
+                config.rabbitmq_host,
+                config.rabbitmq_port,
+            ),
+        },
+        within=30,
+    )
+    if missing:
+        pytest.fail(
+            "The backend test stack is unreachable: "
+            + "; ".join(missing)
+            + ". Start Postgres, Redis and RabbitMQ (backend/TESTING.md) and "
+            "point those variables at them.",
+            pytrace=False,
+        )
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -134,12 +202,123 @@ async def no_leaked_db_transaction(request: pytest.FixtureRequest):
 
 
 @pytest.fixture(autouse=True)
+def fresh_block_definitions() -> None:
+    """Give each test new shared block instances: a constructor can read
+    settings a test patches, and the instance keeps what it read."""
+    # Unit-only runs never load the blocks, so there is nothing to clear.
+    if blocks := sys.modules.get("backend.blocks"):
+        blocks._block_definitions.clear()
+
+
+@pytest.fixture(autouse=True)
+def patient_shared_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    """In production the shared cache waits ``REDIS_OP_TIMEOUT_S`` (1 s) for
+    each Redis command, each connect and each close of a loop's client, then
+    gives up. A runner that pauses that long would turn a test's hit into a
+    miss, or leave a client open for the guard to fail, so a test waits 30 s.
+    A test of a bound sets its own."""
+    monkeypatch.setattr(shared_cache, "REDIS_OP_TIMEOUT_S", 30.0)
+    monkeypatch.setattr(cache_redis, "REDIS_OP_TIMEOUT_S", 30.0)
+
+
+_HTTPX_CLIENTS = HttpxClientGuard()
+_REDIS_CLIENTS = RedisClientGuard()
+_TOLERATED_REDIS_LEAKS: list[str] = []
+
+
+@pytest.fixture(scope="session", autouse=True)
+def record_httpx_clients() -> Iterator[None]:
+    """Shows ``pytest_runtest_teardown`` the LLM SDK clients and the async
+    Redis Cluster clients each test used."""
+    redis_cluster = redis.asyncio.cluster.RedisCluster
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(
+            httpx.AsyncClient, "send", _HTTPX_CLIENTS.wrap(httpx.AsyncClient.send)
+        )
+        patch.setattr(
+            redis_cluster,
+            "execute_command",
+            _REDIS_CLIENTS.wrap(redis_cluster.execute_command),
+        )
+        yield
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_setup(item: pytest.Item) -> Iterator[None]:
+    _HTTPX_CLIENTS.start()
+    _REDIS_CLIENTS.start()
+    return (yield)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(item: pytest.Item) -> Iterator[None]:
+    """Fail a test that leaves an OpenAI, Anthropic or Groq client, or an
+    async Redis Cluster client, open on its closed event loop, so the test
+    that leaked it fails instead of whichever one runs when the client is
+    garbage-collected (``httpx_client_guard.py``, ``redis_client_guard.py``).
+    When teardown itself fails, its error stands, with any such clients noted
+    on it."""
+    try:
+        result = yield
+    except BaseException as error:
+        for report in _clients_left_open(item.nodeid):
+            error.add_note(report)
+        raise
+    if reports := _clients_left_open(item.nodeid):
+        pytest.fail("\n\n".join(reports), pytrace=False)
+    return result
+
+
+def _clients_left_open(nodeid: str) -> list[str]:
+    reports = []
+    if left_open := _HTTPX_CLIENTS.stop():
+        reports.append(left_open_report(nodeid, left_open))
+    if left_open := _REDIS_CLIENTS.stop():
+        reports.append(redis_left_open_report(nodeid, left_open))
+    if _REDIS_CLIENTS.tolerated:
+        _TOLERATED_REDIS_LEAKS.append(
+            redis_left_open_report(nodeid, _REDIS_CLIENTS.tolerated)
+        )
+    return reports
+
+
+def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
+    if _TOLERATED_REDIS_LEAKS:
+        terminalreporter.section(
+            "async Redis clients left open, reported but not failed (#17087)"
+        )
+        for report in _TOLERATED_REDIS_LEAKS:
+            terminalreporter.write_line(report)
+
+
+@pytest.fixture(autouse=True)
 def no_force_all_flags(monkeypatch: pytest.MonkeyPatch):
     """``load_dotenv()`` above copies ``.env`` into ``os.environ``, so a developer
     who turned on ``FORCE_ALL_FLAGS`` locally would otherwise fail every
     flag-off test. Tests that want the switch on set it themselves."""
     monkeypatch.delenv("FORCE_ALL_FLAGS", raising=False)
     monkeypatch.delenv("NEXT_PUBLIC_FORCE_ALL_FLAGS", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def no_given_up_alerts(monkeypatch: pytest.MonkeyPatch):
+    """A service call that gives up at its deadline posts a critical alert,
+    from a thread of its own through a real notification client, and counts
+    it in the process's alert limit (`backend.util.service._report_given_up`).
+    A test leaves neither behind: its alerts go nowhere, and the limit starts
+    fresh. Tests of the alerts collect them themselves."""
+    from backend.util import retry, service
+
+    monkeypatch.setattr(service, "_send_critical_alert", lambda _message: None)
+    monkeypatch.setattr(retry, "_alert_rate_limiter", {})
+
+
+@pytest.fixture(autouse=True)
+def nested_request_slot_waits_fail(monkeypatch: pytest.MonkeyPatch):
+    """A task that asks for a request slot while its request holds one fails
+    its test (`backend.data.request_slots.nested_slot_wait`), where
+    production only counts it."""
+    monkeypatch.setattr(request_slots, "FAIL_NESTED_SLOT_WAITS", True)
 
 
 @pytest.fixture(autouse=True)
@@ -184,6 +363,26 @@ def isolated_versioned_caches(monkeypatch: pytest.MonkeyPatch):
             "_unconfirmed",
             UnconfirmedInvalidations(lifetime=cache.ttl_seconds + 1),
         )
+
+
+@pytest.fixture
+def round_trips(monkeypatch: pytest.MonkeyPatch):
+    """Count a block's database round trips, as ``with round_trips() as
+    counted:`` (`backend.data.round_trip_count`). Imported here, not at the
+    top, to keep Prisma out of unit-only runs."""
+    from prisma.engine._http import AsyncHTTPEngine
+
+    from backend.data import round_trip_count
+
+    # The counter reads each call's body from its `content` keyword; a
+    # client that renamed it would leave every call unnamed.
+    assert "content" in inspect.signature(AsyncHTTPEngine.request).parameters
+    monkeypatch.setattr(
+        AsyncHTTPEngine,
+        "request",
+        round_trip_count.counting_engine_request(AsyncHTTPEngine.request),
+    )
+    return round_trip_count.count_round_trips
 
 
 @pytest.fixture
@@ -269,23 +468,16 @@ def sentry_transactions() -> Iterator[list[dict]]:
 async def _create_user_with_loop_retry(user_data: dict) -> None:
     """Create a user, retrying once on a transient ``Event loop is closed``.
 
-    Fire-and-forget background tasks elsewhere can leave the Prisma pool
-    bound to a now-closed test function loop. The first session-loop DB
-    call after that surfaces as ``RuntimeError: Event loop is closed``;
-    the pool re-establishes itself on the retry.
+    See ``retry_once_on_closed_loop`` for why this guard exists and when it
+    can be removed.
 
     Uncached on purpose: the cached lookup is shared through Redis for five
     minutes, so on a fresh database it can return a user without writing the row.
     """
     from backend.data.user import get_or_create_user_with_status
-    from backend.util.exceptions import DatabaseError
+    from backend.util.test import retry_once_on_closed_loop
 
-    try:
-        await get_or_create_user_with_status(user_data)
-    except DatabaseError as e:
-        if "Event loop is closed" not in str(e):
-            raise
-        await get_or_create_user_with_status(user_data)
+    await retry_once_on_closed_loop(lambda: get_or_create_user_with_status(user_data))
 
 
 @pytest.fixture
@@ -387,3 +579,17 @@ async def _delete_test_graphs(
     remaining = await AgentGraph.prisma().find_many(where={"id": {"in": graph_ids}})
     leftover = sorted({graph.id for graph in remaining})
     assert not leftover, f"Test graphs were not deleted: {leftover}"
+
+
+@pytest.fixture(
+    params=[
+        "!!timestamp x",
+        "!!bool maybe",
+        "!!int ''",
+        "!!float ''",
+        "!!int '-'",
+        r'"\UFFFFFFFF"',
+    ]
+)
+def malformed_yaml_scalar(request: pytest.FixtureRequest) -> str:
+    return request.param

@@ -1,11 +1,10 @@
 "use client";
 
 import Image from "next/image";
-import { isLocalStoreMediaUrl } from "@/lib/store-media";
+import { shouldBypassImageOptimization } from "@/lib/utils/image";
 import Link from "next/link";
 import { motion, useReducedMotion } from "framer-motion";
 import type { StoreSubmission } from "@/app/api/__generated__/models/storeSubmission";
-import type { StoreSubmissionEditRequest } from "@/app/api/__generated__/models/storeSubmissionEditRequest";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
@@ -17,7 +16,12 @@ import {
   DropdownMenuTrigger,
 } from "@/components/molecules/DropdownMenu/DropdownMenu";
 
-import { formatRuns, formatSubmittedAt, getStatusVisual } from "../../helpers";
+import {
+  formatRuns,
+  formatSubmittedAt,
+  getStatusVisual,
+  type EditPayload,
+} from "../../helpers";
 import { useSubmissionItem } from "./useSubmissionItem";
 import {
   Delete02Icon,
@@ -28,25 +32,20 @@ import {
   PencilIcon,
 } from "@hugeicons/core-free-icons";
 import { Icon as UIIcon } from "@/components/atoms/Icon/Icon";
-
-interface EditPayload extends StoreSubmissionEditRequest {
-  store_listing_version_id: string;
-  graph_id: string;
-}
+import { duration, ease } from "@/components/styles/motion";
 
 interface Props {
   submission: StoreSubmission;
   rowIndex?: number;
   onView: (submission: StoreSubmission) => void;
   onEdit: (payload: EditPayload) => void;
-  onDelete: (submissionId: string) => Promise<void>;
+  onDelete: (submission: StoreSubmission) => Promise<void>;
   creatorUsername?: string;
 }
 
-const ROW_EASE = [0.16, 1, 0.3, 1] as const;
 const ROW_STAGGER = 0.025;
 const ROW_STAGGER_CAP = 6;
-const ROW_DURATION = 0.22;
+const ROW_DURATION = duration.base;
 
 export function SubmissionItem({
   submission,
@@ -89,7 +88,7 @@ export function SubmissionItem({
           ? undefined
           : {
               duration: ROW_DURATION,
-              ease: ROW_EASE,
+              ease: ease.emphasized,
               delay: Math.min(rowIndex, ROW_STAGGER_CAP) * ROW_STAGGER,
             }
       }
@@ -101,10 +100,10 @@ export function SubmissionItem({
             {thumbnail ? (
               <Image
                 src={thumbnail}
-                unoptimized={isLocalStoreMediaUrl(thumbnail)}
                 alt={submission.name}
                 fill
                 sizes="80px"
+                unoptimized={shouldBypassImageOptimization(thumbnail)}
                 draggable={false}
                 className="pointer-events-none object-cover"
               />
@@ -128,7 +127,12 @@ export function SubmissionItem({
                   className="inline-flex min-w-0 items-center gap-1 truncate text-foreground-base hover:underline"
                   data-testid="submission-marketplace-link"
                 >
-                  <Text variant="body-medium" as="span" className="truncate">
+                  <Text
+                    variant="body"
+                    weight="medium"
+                    as="span"
+                    className="truncate"
+                  >
                     {submission.name}
                   </Text>
                   <UIIcon
@@ -140,7 +144,12 @@ export function SubmissionItem({
                   />
                 </Link>
               ) : (
-                <Text variant="body-medium" as="span" className="truncate">
+                <Text
+                  variant="body"
+                  weight="medium"
+                  as="span"
+                  className="truncate"
+                >
                   {submission.name}
                 </Text>
               )}
@@ -167,7 +176,7 @@ export function SubmissionItem({
 
       <td className="px-4 py-3 align-middle">
         <span
-          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-caption font-medium whitespace-nowrap ${visual.pillClass}`}
+          className={`inline-flex items-center gap-1.5 rounded-pill px-2.5 py-1 text-caption font-medium whitespace-nowrap ${visual.pillClass}`}
         >
           <UIIcon icon={visual.Icon} size={12} />
           {visual.label}
@@ -189,7 +198,7 @@ export function SubmissionItem({
               type="button"
               aria-label="Submission actions"
               data-testid="submission-actions"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-full text-foreground-tertiary transition-[background-color,color,transform] duration-150 hover:bg-surface-hover hover:text-foreground-strong active:scale-[0.92] motion-reduce:transition-none motion-reduce:active:scale-100"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-pill text-foreground-tertiary transition-[background-color,color,transform] duration-150 hover:bg-surface-hover hover:text-foreground-strong active:scale-[0.92] motion-reduce:transition-none motion-reduce:active:scale-100"
             >
               <UIIcon icon={MoreVerticalIcon} size={18} />
             </button>

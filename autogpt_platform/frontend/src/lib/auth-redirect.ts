@@ -13,6 +13,11 @@
  * that same parser. Note the value arrives already percent-decoded (via
  * `searchParams.get`), so `%5C` is covered by the same check.
  *
+ * Dot segments are resolved by that parser too: `/.//evil.com` parses to the
+ * path `//evil.com`, which a router that keeps the parsed path and navigates
+ * to it reads as another site's address. Any value whose parsed path begins
+ * with `//` is rejected (`%2e` counts as a dot).
+ *
  * Returns `null` when the value is missing, empty, or unsafe — callers should
  * fall back to their default destination in that case.
  */
@@ -26,6 +31,7 @@ export function sanitizeAuthNext(
   // The URL parser strips tab/CR/LF *before* parsing, so a tab-bearing value
   // could slip past the checks above and then resolve as "//evil.com".
   if (hasControlCharacter(rawNext)) return null;
+  if (parsesToAnotherSite(rawNext)) return null;
   // /copilot is only a server redirect to /home; a client navigation into that
   // redirect from a (no-navbar) page crashes the App Router (React #310).
   return rawNext.replace(/^\/copilot\/?(?=[?#]|$)/, "/home");
@@ -79,6 +85,15 @@ export function withAuthTracking(
     if (TRACKING_PARAM.test(key)) url.searchParams.append(key, value);
   });
   return url.pathname + url.search + url.hash;
+}
+
+function parsesToAnotherSite(path: string) {
+  try {
+    const url = new URL(path, URL_BASE);
+    return url.origin !== URL_BASE || url.pathname.startsWith("//");
+  } catch {
+    return true;
+  }
 }
 
 function hasControlCharacter(value: string) {

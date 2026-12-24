@@ -45,13 +45,20 @@ def test_run_opens_its_port_before_loading_blocks_and_taking_turns() -> None:
             "backend.copilot.executor.manager.start_http_server",
             side_effect=lambda *_, **__: order.append("open_port"),
         ),
+        patch(
+            "backend.copilot.executor.manager.start_chat_folder_sweep",
+            side_effect=lambda _: order.append("sweep_folders"),
+        ) as sweep_folders,
         patch.object(CoPilotExecutor, "_update_metrics"),
-        patch("backend.copilot.executor.manager.time.sleep", side_effect=_StopRunLoop),
+        patch("backend.copilot.executor.manager.sleep", side_effect=_StopRunLoop),
         pytest.raises(_StopRunLoop),
     ):
         executor.run()
 
     warm_cli.assert_called_once_with()
+    executor.active_tasks["chat-1"] = (MagicMock(), MagicMock())
+    (running_chats,) = sweep_folders.call_args.args
+    assert running_chats() == ["chat-1"]
     assert order == [
         "open_port",
         "load_catalog",
@@ -60,4 +67,5 @@ def test_run_opens_its_port_before_loading_blocks_and_taking_turns() -> None:
         "freeze_heap",
         "cancel_thread",
         "run_thread",
+        "sweep_folders",
     ]

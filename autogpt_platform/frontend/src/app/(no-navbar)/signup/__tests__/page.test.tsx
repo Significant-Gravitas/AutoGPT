@@ -61,10 +61,6 @@ function fillValidForm() {
   fireEvent.change(screen.getByLabelText("Password", { selector: "input" }), {
     target: { value: "validpassword123" },
   });
-  fireEvent.change(
-    screen.getByLabelText("Confirm Password", { selector: "input" }),
-    { target: { value: "validpassword123" } },
-  );
 }
 
 function getLegalLine() {
@@ -120,18 +116,11 @@ describe("SignupPage", () => {
     fireEvent.change(screen.getByLabelText("Password", { selector: "input" }), {
       target: { value: "validpassword123" },
     });
-    fireEvent.change(
-      screen.getByLabelText("Confirm Password", { selector: "input" }),
-      {
-        target: { value: "validpassword123" },
-      },
-    );
     fireEvent.click(screen.getByRole("button", { name: "Sign up" }));
 
     await waitFor(() => {
       expect(mockSignupAction).toHaveBeenCalledWith(
         "existing@example.com",
-        "validpassword123",
         "validpassword123",
         false,
         null,
@@ -141,6 +130,37 @@ describe("SignupPage", () => {
     expect(
       await screen.findByText("User with this email already exists"),
     ).toBeDefined();
+  });
+
+  test("hosted sign-up help offers support, not a waitlist", async () => {
+    vi.stubEnv("NEXT_PUBLIC_BEHAVE_AS", "CLOUD");
+    render(<SignupPage />);
+
+    fillValidForm();
+    fireEvent.click(screen.getByRole("button", { name: "Sign up" }));
+
+    await screen.findByText("User with this email already exists");
+    expect(
+      screen
+        .getByRole("link", { name: "contact@agpt.co" })
+        .getAttribute("href"),
+    ).toBe("mailto:contact@agpt.co");
+    expect(screen.queryAllByText(/closed beta|waitlist/i)).toHaveLength(0);
+    expect(screen.queryByText(/may not be allowed to sign up/i)).toBeNull();
+  });
+
+  test("self-hosted sign-up help points to agpt.co for the hosted version", async () => {
+    vi.stubEnv("NEXT_PUBLIC_BEHAVE_AS", "LOCAL");
+    render(<SignupPage />);
+
+    fillValidForm();
+    fireEvent.click(screen.getByRole("button", { name: "Sign up" }));
+
+    await screen.findByText("User with this email already exists");
+    expect(
+      screen.getByRole("link", { name: "agpt.co" }).getAttribute("href"),
+    ).toBe("https://agpt.co");
+    expect(screen.queryAllByText(/waitlist/i)).toHaveLength(0);
   });
 
   test.each([
@@ -231,6 +251,23 @@ describe("SignupPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Sign up" }));
 
     await waitFor(() => expect(mockSignupAction).toHaveBeenCalledTimes(1));
+  });
+
+  test("asks for the password once, with the Show toggle and new-password autofill", () => {
+    render(<SignupPage />);
+
+    const passwordFields = screen.getAllByLabelText(/password/i, {
+      selector: "input",
+    });
+    expect(passwordFields).toHaveLength(1);
+    const [password] = passwordFields;
+    expect(password.getAttribute("autocomplete")).toBe("new-password");
+    expect(password.getAttribute("type")).toBe("password");
+
+    fireEvent.click(screen.getByRole("button", { name: "Show password" }));
+
+    expect(password.getAttribute("type")).toBe("text");
+    expect(screen.getByRole("button", { name: "Hide password" })).toBeDefined();
   });
 
   test("puts the Log in link under the title, keeping ?next=", () => {
@@ -336,7 +373,6 @@ describe("SignupPage", () => {
       expect(mockSignupAction).toHaveBeenCalledWith(
         "new@example.com",
         "validpassword123",
-        "validpassword123",
         true,
         null,
       );
@@ -363,7 +399,6 @@ describe("SignupPage", () => {
     await waitFor(() => {
       expect(mockSignupAction).toHaveBeenCalledWith(
         "new@example.com",
-        "validpassword123",
         "validpassword123",
         false,
         null,
@@ -476,7 +511,7 @@ describe("SignupPage", () => {
 
       expect(await screen.findByText("new@example.com")).toBeDefined();
       expect(setMarketingOptOutFlag.mock.calls).toEqual([[false]]);
-      expect(mockSignupAction.mock.calls[0][3]).toBe(optOut);
+      expect(mockSignupAction.mock.calls[0][2]).toBe(optOut);
     },
   );
 
@@ -496,7 +531,6 @@ describe("SignupPage", () => {
     await waitFor(() => {
       expect(mockSignupAction).toHaveBeenCalledWith(
         "new@example.com",
-        "validpassword123",
         "validpassword123",
         false,
         null,

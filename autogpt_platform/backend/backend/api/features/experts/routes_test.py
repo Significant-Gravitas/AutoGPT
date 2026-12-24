@@ -56,6 +56,9 @@ app.add_exception_handler(ConflictError, rest_app.exception_handlers[ConflictErr
 
 client = fastapi.testclient.TestClient(app)
 
+# The organization of mock_jwt_user's request context, which the routes pass on.
+REQUEST_ORG = "test-org"
+
 
 @pytest.fixture(autouse=True)
 def setup_app_auth(mock_jwt_user):
@@ -64,6 +67,45 @@ def setup_app_auth(mock_jwt_user):
     app.dependency_overrides[get_request_context] = mock_jwt_user["get_request_context"]
     yield
     app.dependency_overrides.clear()
+
+
+@pytest.fixture(autouse=True)
+def experts_in_the_requests_org(
+    mocker: pytest_mock.MockerFixture, mock_jwt_user
+) -> AsyncMock:
+    """Every expert route first checks, reading the database, that the expert
+    is the caller's in the request's organization; each one asked about here
+    is. Patched apart from the route's own ``experts_db`` reads."""
+    org_id = mock_jwt_user["get_request_context"]().org_id
+
+    async def in_the_requests_org(user_id: str, expert_id: str, **_kwargs):
+        return _make_expert(id=expert_id, organization_id=org_id)
+
+    lookup = AsyncMock(side_effect=in_the_requests_org)
+    mocker.patch(
+        "backend.api.features.experts.tenancy.experts_db",
+        return_value=SimpleNamespace(get_expert=lookup),
+    )
+    return lookup
+
+
+def test_an_expert_in_another_organization_is_not_found(
+    mocker: pytest_mock.MockerFixture, experts_in_the_requests_org: AsyncMock
+) -> None:
+    experts_in_the_requests_org.side_effect = None
+    experts_in_the_requests_org.return_value = _make_expert(
+        organization_id="another-org"
+    )
+    route_read = mocker.patch(
+        "backend.api.features.experts.routes.experts_db.get_expert",
+        new_callable=AsyncMock,
+        return_value=_make_expert(),
+    )
+
+    response = client.get("/experts/expert-1")
+
+    assert response.status_code == 404
+    route_read.assert_not_awaited()
 
 
 def _make_expert(**overrides) -> Expert:
@@ -162,17 +204,19 @@ def test_list_expert_templates(
     assert len(data) == 1
     assert data[0]["id"] == "template-1"
     assert data[0]["is_template"] is True
-    mock_list.assert_awaited_once_with(search_query=None, category=None)
+    mock_list.assert_awaited_once_with(search_query=None, category=None, user_id=None)
 
     configured_snapshot.assert_match(
         json.dumps(data, indent=2, sort_keys=True), "expert_templates_list"
     )
 
 
+@pytest.mark.parametrize("user_id", [None, "user-1"])
 def test_list_expert_templates_forwards_search_and_category(
-    mocker: pytest_mock.MockerFixture,
+    mocker: pytest_mock.MockerFixture, user_id: str | None
 ) -> None:
     """The chip and the search box only work if both reach the db layer."""
+    app.dependency_overrides[get_optional_user_id] = lambda: user_id
     mock_list = mocker.patch(
         "backend.api.features.experts.routes.experts_db.list_templates",
         new_callable=AsyncMock,
@@ -190,7 +234,9 @@ def test_list_expert_templates_forwards_search_and_category(
     )
 
     assert response.status_code == 200
-    mock_list.assert_awaited_once_with(search_query="Maria", category="marketing")
+    mock_list.assert_awaited_once_with(
+        search_query="Maria", category="marketing", user_id=user_id
+    )
 
 
 @pytest.mark.parametrize("user_id", [None, "user-1"])
@@ -256,6 +302,73 @@ def _mock_templates_with_hub_skill(mocker: pytest_mock.MockerFixture) -> AsyncMo
 # ─── Hire ──────────────────────────────────────────────────────────────
 
 
+@pytest.fixture(autouse=True)
+def mock_kickoff(mocker: pytest_mock.MockerFixture) -> AsyncMock:
+    return mocker.patch(
+        "backend.api.features.experts.routes.start_expert_kickoff",
+        new_callable=AsyncMock,
+    )
+
+
+@pytest.mark.parametrize("surface", [None, "copilot"])
+def test_hire_with_no_page_to_follow_sends_the_kickoff(
+    mocker: pytest_mock.MockerFixture,
+    mock_kickoff: AsyncMock,
+    test_user_id: str,
+    surface: str | None,
+) -> None:
+    mocker.patch(
+        "backend.api.features.experts.routes.experts_db.hire_expert",
+        new_callable=AsyncMock,
+        return_value=HireResult(expert=_make_expert()),
+    )
+
+    response = client.post(
+        "/experts", json={"template_id": "template-1", "surface": surface}
+    )
+
+    assert response.status_code == 200
+    mock_kickoff.assert_awaited_once_with(
+        test_user_id, "expert-1", organization_id="test-org", team_id="test-team"
+    )
+
+
+@pytest.mark.parametrize("surface", ["expert_page", "onboarding"])
+def test_hire_from_a_page_leaves_the_kickoff_to_it(
+    mocker: pytest_mock.MockerFixture,
+    mock_kickoff: AsyncMock,
+    surface: str,
+) -> None:
+    mocker.patch(
+        "backend.api.features.experts.routes.experts_db.hire_expert",
+        new_callable=AsyncMock,
+        return_value=HireResult(expert=_make_expert()),
+    )
+
+    response = client.post(
+        "/experts", json={"template_id": "template-1", "surface": surface}
+    )
+
+    assert response.status_code == 200
+    mock_kickoff.assert_not_awaited()
+
+
+def test_failed_hire_sends_no_kickoff(
+    mocker: pytest_mock.MockerFixture,
+    mock_kickoff: AsyncMock,
+) -> None:
+    mocker.patch(
+        "backend.api.features.experts.routes.experts_db.hire_expert",
+        new_callable=AsyncMock,
+        side_effect=experts_db.ExpertLimitExceededError(20),
+    )
+
+    response = client.post("/experts", json={"template_id": "template-1"})
+
+    assert response.status_code == 409
+    mock_kickoff.assert_not_awaited()
+
+
 def test_hire_expert_returns_expert(
     mocker: pytest_mock.MockerFixture,
     test_user_id: str,
@@ -272,7 +385,9 @@ def test_hire_expert_returns_expert(
     assert response.status_code == 200
     data = response.json()
     assert data["expert"]["id"] == "expert-1"
-    mock_hire.assert_awaited_once_with(test_user_id, "template-1", None, None)
+    mock_hire.assert_awaited_once_with(
+        test_user_id, "template-1", None, None, organization_id=REQUEST_ORG
+    )
 
 
 def test_hire_expert_passes_the_hiring_surface_through(
@@ -290,7 +405,13 @@ def test_hire_expert_passes_the_hiring_surface_through(
     )
 
     assert response.status_code == 200
-    mock_hire.assert_awaited_once_with(test_user_id, "template-1", None, "onboarding")
+    mock_hire.assert_awaited_once_with(
+        test_user_id,
+        "template-1",
+        None,
+        "onboarding",
+        organization_id=REQUEST_ORG,
+    )
 
 
 def test_hire_expert_rejects_an_unknown_surface(
@@ -400,6 +521,8 @@ def test_create_raised_expert_returns_expert(
         about=None,
         weekly_budget=None,
         attachments=[],
+        organization_id=REQUEST_ORG,
+        category=None,
     )
     configured_snapshot.assert_match(
         json.dumps(data, indent=2, sort_keys=True), "expert_raise_default"
@@ -462,6 +585,8 @@ def test_create_raised_expert_passes_role_voice_budget_and_attachments(
                 kind="workflow", source="marketplace", id="listing-version-1"
             )
         ],
+        organization_id=REQUEST_ORG,
+        category=None,
     )
     configured_snapshot.assert_match(
         json.dumps(data, indent=2, sort_keys=True), "expert_raise_attachments"
@@ -520,6 +645,8 @@ def test_create_raised_expert_forwards_about(
         about="Always cites a source.",
         weekly_budget=None,
         attachments=[],
+        organization_id=REQUEST_ORG,
+        category=None,
     )
 
 
@@ -576,6 +703,8 @@ def test_create_raised_expert_reports_attachment_installation_failure(
                 kind="workflow", source="marketplace", id="listing-version-1"
             )
         ],
+        organization_id=REQUEST_ORG,
+        category=None,
     )
     configured_snapshot.assert_match(
         json.dumps(data, indent=2, sort_keys=True),
@@ -636,6 +765,8 @@ def test_create_raised_expert_passes_avatar_and_color(
         about=None,
         weekly_budget=None,
         attachments=[],
+        organization_id=REQUEST_ORG,
+        category=None,
     )
 
 
@@ -712,7 +843,70 @@ def test_create_raised_expert_treats_blank_avatar_and_color_as_unset(
         "about": None,
         "weekly_budget": None,
         "attachments": [],
+        "organization_id": REQUEST_ORG,
+        "category": None,
     }
+
+
+def test_create_raised_expert_in_an_area_passes_it_on_and_sends_the_kickoff(
+    mocker: pytest_mock.MockerFixture,
+    mock_kickoff: AsyncMock,
+    test_user_id: str,
+) -> None:
+    mock_create = mocker.patch(
+        "backend.api.features.experts.routes.experts_db.create_raised_expert",
+        new_callable=AsyncMock,
+        return_value=RaiseResult(
+            expert=_make_raised_expert(id="raised-6", name="Invoice Chaser"),
+            failed_attachments=[],
+        ),
+    )
+
+    response = client.post(
+        "/experts/raise",
+        json={"name": "Invoice Chaser", "category": "finance", "kickoff": True},
+    )
+
+    assert response.status_code == 200
+    assert mock_create.await_args.kwargs["category"] == "finance"
+    mock_kickoff.assert_awaited_once_with(
+        test_user_id, "raised-6", organization_id="test-org", team_id="test-team"
+    )
+
+
+def test_create_raised_expert_leaves_the_kickoff_to_the_page_by_default(
+    mocker: pytest_mock.MockerFixture,
+    mock_kickoff: AsyncMock,
+) -> None:
+    mocker.patch(
+        "backend.api.features.experts.routes.experts_db.create_raised_expert",
+        new_callable=AsyncMock,
+        return_value=RaiseResult(
+            expert=_make_raised_expert(id="raised-7", name="Otto"),
+            failed_attachments=[],
+        ),
+    )
+
+    response = client.post("/experts/raise", json={"name": "Otto"})
+
+    assert response.status_code == 200
+    mock_kickoff.assert_not_awaited()
+
+
+def test_create_raised_expert_rejects_an_unknown_area(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mock_create = mocker.patch(
+        "backend.api.features.experts.routes.experts_db.create_raised_expert",
+        new_callable=AsyncMock,
+    )
+
+    response = client.post(
+        "/experts/raise", json={"name": "Otto", "category": "astrology"}
+    )
+
+    assert response.status_code == 422
+    mock_create.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -919,7 +1113,7 @@ def test_list_expert_identities_returns_lifetime_roster_projection(
             "created_at": "2026-11-02T09:30:00Z",
         }
     ]
-    mock_list.assert_awaited_once_with(test_user_id)
+    mock_list.assert_awaited_once_with(test_user_id, organization_id=REQUEST_ORG)
 
 
 # ─── Runs ──────────────────────────────────────────────────────────────
@@ -1283,7 +1477,14 @@ def test_update_expert_budget_returns_updated_expert(
 
     assert response.status_code == 200
     assert response.json()["weekly_budget"] == 5_000
-    mock_update.assert_awaited_once_with(test_user_id, "expert-1", 5_000)
+    mock_update.assert_awaited_once_with(
+        test_user_id,
+        "expert-1",
+        5_000,
+        daily_budget=None,
+        five_hour_budget=None,
+        fields={"weekly_budget"},
+    )
 
 
 def test_update_expert_budget_null_restores_default(
@@ -1300,7 +1501,133 @@ def test_update_expert_budget_null_restores_default(
 
     assert response.status_code == 200
     assert response.json()["weekly_budget"] is None
-    mock_update.assert_awaited_once_with(test_user_id, "expert-1", None)
+    mock_update.assert_awaited_once_with(
+        test_user_id,
+        "expert-1",
+        None,
+        daily_budget=None,
+        five_hour_budget=None,
+        fields={"weekly_budget"},
+    )
+
+
+def test_update_expert_budget_sets_only_the_fields_sent(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+) -> None:
+    mock_update = mocker.patch(
+        "backend.api.features.experts.routes.experts_db.update_budget",
+        new_callable=AsyncMock,
+        return_value=_make_expert(daily_budget=2_000, five_hour_budget=500),
+    )
+
+    response = client.patch(
+        "/experts/expert-1/budget",
+        json={"daily_budget": 2000, "five_hour_budget": 500},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert (body["daily_budget"], body["five_hour_budget"]) == (2_000, 500)
+    mock_update.assert_awaited_once_with(
+        test_user_id,
+        "expert-1",
+        None,
+        daily_budget=2_000,
+        five_hour_budget=500,
+        fields={"daily_budget", "five_hour_budget"},
+    )
+
+
+def test_update_expert_budget_null_removes_a_short_limit(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+) -> None:
+    mock_update = mocker.patch(
+        "backend.api.features.experts.routes.experts_db.update_budget",
+        new_callable=AsyncMock,
+        return_value=_make_expert(),
+    )
+
+    response = client.patch("/experts/expert-1/budget", json={"daily_budget": None})
+
+    assert response.status_code == 200
+    assert mock_update.await_args.kwargs["fields"] == {"daily_budget"}
+    assert mock_update.await_args.kwargs["daily_budget"] is None
+
+
+def test_update_expert_budget_rejects_a_negative_short_limit(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mock_update = mocker.patch(
+        "backend.api.features.experts.routes.experts_db.update_budget",
+        new_callable=AsyncMock,
+    )
+
+    response = client.patch("/experts/expert-1/budget", json={"five_hour_budget": -5})
+
+    assert response.status_code == 422
+    mock_update.assert_not_awaited()
+
+
+@pytest.mark.parametrize("window", ["week", "day", "fivehour"])
+def test_reset_expert_budget_window_returns_the_expert(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+    window: str,
+) -> None:
+    mock_reset = mocker.patch(
+        "backend.api.features.experts.routes.experts_db.reset_budget_window",
+        new_callable=AsyncMock,
+        return_value=_make_expert(),
+    )
+
+    response = client.post("/experts/expert-1/budget/reset", json={"window": window})
+
+    assert response.status_code == 200
+    mock_reset.assert_awaited_once_with(test_user_id, "expert-1", window)
+
+
+def test_reset_expert_budget_window_rejects_an_unknown_window(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mock_reset = mocker.patch(
+        "backend.api.features.experts.routes.experts_db.reset_budget_window",
+        new_callable=AsyncMock,
+    )
+
+    response = client.post("/experts/expert-1/budget/reset", json={"window": "year"})
+
+    assert response.status_code == 422
+    mock_reset.assert_not_awaited()
+
+
+def test_reset_expert_budget_window_not_found_returns_404(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocker.patch(
+        "backend.api.features.experts.routes.experts_db.reset_budget_window",
+        new_callable=AsyncMock,
+        side_effect=experts_db.ExpertNotFoundError("expert-1"),
+    )
+
+    response = client.post("/experts/expert-1/budget/reset", json={"window": "day"})
+
+    assert response.status_code == 404
+
+
+def test_reset_expert_budget_window_counter_failure_returns_503(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocker.patch(
+        "backend.api.features.experts.routes.experts_db.reset_budget_window",
+        new_callable=AsyncMock,
+        side_effect=experts_db.BudgetResetFailedError("expert-1"),
+    )
+
+    response = client.post("/experts/expert-1/budget/reset", json={"window": "day"})
+
+    assert response.status_code == 503
 
 
 def test_update_expert_budget_rejects_negative(
@@ -1333,7 +1660,12 @@ def test_update_expert_budget_accepts_the_upper_bound(
 
     assert response.status_code == 200
     mock_update.assert_awaited_once_with(
-        test_user_id, "expert-1", WEEKLY_BUDGET_MAX_CREDITS
+        test_user_id,
+        "expert-1",
+        WEEKLY_BUDGET_MAX_CREDITS,
+        daily_budget=None,
+        five_hour_budget=None,
+        fields={"weekly_budget"},
     )
 
 
@@ -1729,8 +2061,8 @@ def test_delete_then_list_excludes_archived(
 ) -> None:
     experts = [_make_expert(id="expert-1"), _make_expert(id="expert-2", name="Max")]
 
-    async def _list_experts(user_id: str) -> list[Expert]:
-        assert user_id == test_user_id
+    async def _list_experts(user_id: str, organization_id: str) -> list[Expert]:
+        assert (user_id, organization_id) == (test_user_id, REQUEST_ORG)
         return [e for e in experts if not e.is_archived]
 
     async def _archive_expert(user_id: str, expert_id: str) -> None:
@@ -1811,6 +2143,23 @@ def test_rehire_expert_workspace_unavailable_returns_503(
     }
 
 
+def test_raise_expert_workspace_unavailable_returns_503(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocker.patch(
+        "backend.api.features.experts.routes.experts_db.create_raised_expert",
+        new_callable=AsyncMock,
+        side_effect=experts_db.ExpertPrivateTenancyNotFoundError("Otto"),
+    )
+
+    response = client.post("/experts/raise", json={"name": "Otto"})
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "detail": "Your expert workspace is still being set up. Try again shortly."
+    }
+
+
 def test_rehire_dependency_unavailable_returns_503(
     mocker: pytest_mock.MockerFixture,
 ) -> None:
@@ -1856,7 +2205,9 @@ def test_create_pod_returns_pod(
 
     assert response.status_code == 200
     assert response.json()["name"] == "Growth"
-    mock_create.assert_awaited_once_with(test_user_id, "Growth")
+    mock_create.assert_awaited_once_with(
+        test_user_id, "Growth", organization_id=REQUEST_ORG
+    )
     configured_snapshot.assert_match(
         json.dumps(response.json(), indent=2, sort_keys=True), "expert_pod_create"
     )
@@ -1875,7 +2226,9 @@ def test_create_pod_strips_name(
     response = client.post("/experts/pods", json={"name": "  Growth  "})
 
     assert response.status_code == 200
-    mock_create.assert_awaited_once_with(test_user_id, "Growth")
+    mock_create.assert_awaited_once_with(
+        test_user_id, "Growth", organization_id=REQUEST_ORG
+    )
 
 
 @pytest.mark.parametrize("name", ["", "   "])
@@ -1964,7 +2317,7 @@ def test_list_pods_returns_user_pods(
     # Membership is not embedded — clients group from Expert.pod_id, so the
     # listing must not carry a members payload at all.
     assert "members" not in data[0]
-    mock_list.assert_awaited_once_with(test_user_id)
+    mock_list.assert_awaited_once_with(test_user_id, organization_id=REQUEST_ORG)
     configured_snapshot.assert_match(
         json.dumps(data, indent=2, sort_keys=True), "expert_pods_list"
     )
@@ -2163,7 +2516,7 @@ def test_start_expert_desktop_returns_the_stream(
     config = mocker.patch("backend.api.features.experts.routes.ChatConfig")
     config.return_value.active_e2b_api_key = "e2b-key"
     open_desktop = mocker.patch(
-        "backend.api.features.experts.routes.open_desktop",
+        "backend.api.features.experts.routes.open_desktop_from_ui",
         new_callable=AsyncMock,
         return_value=(
             DesktopStream(url="https://6080-sbx.e2b.app/vnc.html", sandbox_id="sbx"),
@@ -2191,7 +2544,7 @@ def test_start_expert_desktop_failure_is_a_502_with_a_fixed_message(
     config = mocker.patch("backend.api.features.experts.routes.ChatConfig")
     config.return_value.active_e2b_api_key = "e2b-key"
     mocker.patch(
-        "backend.api.features.experts.routes.open_desktop",
+        "backend.api.features.experts.routes.open_desktop_from_ui",
         new_callable=AsyncMock,
         side_effect=RuntimeError("sandbox sbx-123 rejected by api.e2b.app"),
     )
@@ -2212,13 +2565,40 @@ def test_start_expert_desktop_refused_under_a_sandbox_limit_is_a_429_saying_so(
     config = mocker.patch("backend.api.features.experts.routes.ChatConfig")
     config.return_value.active_e2b_api_key = "e2b-key"
     mocker.patch(
-        "backend.api.features.experts.routes.open_desktop",
+        "backend.api.features.experts.routes.open_desktop_from_ui",
         new_callable=AsyncMock,
         side_effect=SandboxLimitError("Too many sandboxes are running right now."),
     )
     response = client.post("/experts/expert-1/computer/desktop")
     assert response.status_code == 429
     assert response.json()["detail"] == "Too many sandboxes are running right now."
+
+
+def test_start_expert_desktop_past_the_usage_allowance_is_a_429_and_opens_nothing(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """No turn's admission stands behind the Computer tab's open, so the route
+    itself must refuse a box on the platform's E2B key once the allowance is spent."""
+    mocker.patch(
+        "backend.api.features.experts.routes.experts_db.get_expert",
+        new_callable=AsyncMock,
+        return_value=_make_expert(),
+    )
+    config = mocker.patch("backend.api.features.experts.routes.ChatConfig")
+    config.return_value.active_e2b_api_key = "e2b-key"
+    mocker.patch(
+        "backend.copilot.computer.platform_spend_refusal",
+        new_callable=AsyncMock,
+        return_value="You've reached your daily usage limit.",
+    )
+    mocker.patch("backend.copilot.computer._charge_box_time", new_callable=AsyncMock)
+    open_desktop = mocker.patch(
+        "backend.copilot.computer.open_desktop", new_callable=AsyncMock
+    )
+    response = client.post("/experts/expert-1/computer/desktop")
+    assert response.status_code == 429
+    assert response.json()["detail"] == "You've reached your daily usage limit."
+    open_desktop.assert_not_awaited()
 
 
 def test_start_expert_desktop_without_e2b_is_503(

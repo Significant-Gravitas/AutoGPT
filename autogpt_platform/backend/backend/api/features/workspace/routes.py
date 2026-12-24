@@ -11,7 +11,8 @@ from urllib.parse import quote
 
 import aiohttp
 import fastapi
-from autogpt_libs.auth.dependencies import get_user_id, requires_user
+from autogpt_libs.auth.dependencies import get_request_context, requires_user
+from autogpt_libs.auth.models import RequestContext
 from fastapi import Depends, Query, UploadFile
 from fastapi.responses import Response, StreamingResponse
 from prisma.errors import UniqueViolationError
@@ -19,25 +20,29 @@ from pydantic import BaseModel, Field, field_validator
 
 from backend.api.features.workspace.preview import build_preview_response
 from backend.api.features.workspace.service import store_workspace_upload
-from backend.copilot.db import get_chat_session_expert_ids
-from backend.copilot.rate_limit import (
-    enforce_payment_paywall,
-    get_workspace_storage_limit_bytes,
-)
+from backend.api.org_rollout import require_personal_scope_without_collaboration
+from backend.copilot.db import ChatSessionSource, get_chat_session_sources
+from backend.copilot.tools.skills import invalidate_skills_index_for_path
+from backend.data import workspace as workspace_db
+from backend.data.db_accessors import LiveResourceAccessRevoked, credit_db
+from backend.data.entitlement import enforce_payment_paywall
+from backend.data.entitlement_limits import get_workspace_storage_limit_bytes
+from backend.data.scoped_writes import checked_writes
 from backend.data.skill_capacity import SkillLimitError
+from backend.data.tenancy import get_user_team_ids
 from backend.data.workspace import (
     WorkspaceFile,
     count_workspace_files,
     get_or_create_workspace,
     get_workspace,
-    get_workspace_file,
-    get_workspace_size_breakdown,
+    get_workspace_file_scopes,
     rename_workspace_file,
 )
 from backend.data.workspace_scope import (
     resolve_expert_workspace_scope,
     session_path_prefix,
 )
+from backend.util.exceptions import NotAuthorizedError
 from backend.util.workspace import WorkspaceManager
 from backend.util.workspace_storage import (
     WorkspaceStorageBackend,
@@ -90,14 +95,19 @@ def _create_streaming_response(
     disposition = _sanitize_filename_for_header(
         file.name, disposition="inline" if inline else "attachment"
     )
+    headers = {
+        "Content-Disposition": disposition,
+        "Content-Security-Policy": "sandbox",
+        "X-Content-Type-Options": "nosniff",
+    }
+    if file.mime_type:
+        # Set Content-Type explicitly so Starlette does not append
+        # `; charset=utf-8` to text/* downloads whose encoding is unknown.
+        headers["Content-Type"] = file.mime_type
     return StreamingResponse(
         content=content,
         media_type=file.mime_type,
-        headers={
-            "Content-Disposition": disposition,
-            "Content-Security-Policy": "sandbox",
-            "X-Content-Type-Options": "nosniff",
-        },
+        headers=headers,
     )
 
 
@@ -128,12 +138,14 @@ async def _stream_file_content(
             raise fastapi.HTTPException(status_code=404, detail="File not found")
         except (aiohttp.ClientError, OSError) as e:
             if attempt < _STORAGE_READ_ATTEMPTS:
-                logger.warning(f"Retrying read of file {file.id} after {e!r}")
+                logger.warning(
+                    f"Retrying read of file {file.id} after {type(e).__name__}"
+                )
                 attempt += 1
                 continue
             logger.error(
                 f"Failed to read file {file.id} from storage after {attempt} "
-                f"attempts (storagePath={file.storage_path}): {e!r}",
+                f"attempts (storagePath={file.storage_path}): {type(e).__name__}",
                 exc_info=True,
             )
             raise fastapi.HTTPException(
@@ -209,9 +221,18 @@ class WorkspaceFileItem(BaseModel):
     metadata: dict = Field(default_factory=dict)
     origin: Literal["uploaded", "generated"]
     created_at: str
+    organization_id: str | None = None
+    team_id: str | None = None
     # Hired expert whose conversation the file lives in; None for personal
     # Otto chats, Builder output and uploads outside a chat.
     expert_id: str | None = None
+    # The chat the file was made in, with its title, so identical-looking rows
+    # can be told apart and linked back to their conversation. None for files
+    # outside a chat (uploads, Builder output), and for a chat the chat page
+    # would not open here: deleted, archived, someone else's, in another
+    # organization, or any chat when the organization could not be resolved.
+    session_id: str | None = None
+    session_title: str | None = None
     # A skill package file or one of Otto's working files; only listed when
     # the caller asks for them with ``include_internal``.
     is_internal: bool = False
@@ -240,6 +261,34 @@ class RenameFileRequest(BaseModel):
 _UPLOADED_METADATA = {"origin": "user-upload"}
 
 
+def _manager(
+    ctx: RequestContext,
+    workspace_id: str,
+    *,
+    session_id: str | None = None,
+    access: Literal["view", "create", "execute", "delete"],
+) -> WorkspaceManager:
+    return WorkspaceManager(
+        ctx.user_id,
+        workspace_id,
+        session_id,
+        organization_id=ctx.org_id,
+        team_id=ctx.team_id,
+        access=access,
+    )
+
+
+async def _require_live_workspace(
+    ctx: RequestContext, access: Literal["view", "create"]
+) -> None:
+    """Raise unless the caller may still take *access* in the request's
+    workspace, read live against the membership tables."""
+    if not await credit_db().has_live_resource_access(
+        ctx.user_id, ctx.org_id, ctx.team_id, access
+    ):
+        raise LiveResourceAccessRevoked("workspace_access_revoked")
+
+
 def _derive_origin(metadata: dict | None) -> Literal["uploaded", "generated"]:
     """Classify a file as user-uploaded vs agent/block-generated."""
     if (metadata or {}).get("origin") == "user-upload":
@@ -253,23 +302,58 @@ def _derive_origin(metadata: dict | None) -> Literal["uploaded", "generated"]:
     operation_id="getWorkspaceDownloadFileById",
 )
 async def download_file(
-    user_id: Annotated[str, fastapi.Security(get_user_id)],
+    ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
     file_id: str,
 ) -> Response:
     """
     Download a file by its ID.
 
     Returns the file content directly or redirects to a signed URL for GCS.
+    A file of the caller's that isn't in the request's workspace is served from
+    the one it's in, if they can use that one now: a workflow's output can link
+    a file from another, and the link carries only the file's ID.
     """
-    workspace = await get_workspace(user_id)
+    workspace = await get_workspace(ctx.user_id)
     if workspace is None:
         raise fastapi.HTTPException(status_code=404, detail="Workspace not found")
 
-    file = await get_workspace_file(file_id, workspace.id)
-    if file is None:
-        raise fastapi.HTTPException(status_code=404, detail="File not found")
+    manager = _manager(ctx, workspace.id, access="view")
+    try:
+        await _require_live_workspace(ctx, "view")
+        file = await manager.get_file_info(file_id)
+        if file is None:
+            file = await _own_file_elsewhere(ctx, workspace.id, file_id)
+        if file is None:
+            raise fastapi.HTTPException(status_code=404, detail="File not found")
+        return await create_file_download_response(file)
+    except LiveResourceAccessRevoked as exc:
+        raise fastapi.HTTPException(status_code=404, detail="File not found") from exc
 
-    return await create_file_download_response(file)
+
+async def _own_file_elsewhere(
+    ctx: RequestContext, workspace_id: str, file_id: str
+) -> WorkspaceFile | None:
+    """The caller's own file *file_id* from another organization or team, as a
+    request naming that one would get it: the account may use the
+    organization, and is active in it and in the team."""
+    scopes = await get_workspace_file_scopes(ctx.user_id, [file_id])
+    organization_id, team_id = scopes.get(file_id, (None, None))
+    if organization_id is None:
+        return None
+    try:
+        await require_personal_scope_without_collaboration(
+            ctx.user_id, organization_id, team_id
+        )
+    except fastapi.HTTPException:
+        return None
+    # Refuses unless they are active in it, and in the team, as it reads.
+    return await WorkspaceManager(
+        ctx.user_id,
+        workspace_id,
+        organization_id=organization_id,
+        team_id=team_id,
+        access="view",
+    ).get_file_info(file_id)
 
 
 @router.get(
@@ -279,7 +363,7 @@ async def download_file(
     operation_id="getWorkspaceFilePreview",
 )
 async def preview_file(
-    user_id: Annotated[str, fastapi.Security(get_user_id)],
+    ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
     file_id: str,
     w: int = Query(default=400, ge=16, le=1024),
     bytes_: int = Query(default=4096, ge=256, le=131072, alias="bytes"),
@@ -291,15 +375,19 @@ async def preview_file(
     files return only their first ``bytes`` bytes. Used by the Artifacts page so
     a grid of files no longer downloads every file in full.
     """
-    workspace = await get_workspace(user_id)
+    workspace = await get_workspace(ctx.user_id)
     if workspace is None:
         raise fastapi.HTTPException(status_code=404, detail="Workspace not found")
 
-    file = await get_workspace_file(file_id, workspace.id)
-    if file is None:
-        raise fastapi.HTTPException(status_code=404, detail="File not found")
-
-    return await build_preview_response(file, width=w, max_bytes=bytes_)
+    manager = _manager(ctx, workspace.id, access="view")
+    try:
+        await _require_live_workspace(ctx, "view")
+        file = await manager.get_file_info(file_id)
+        if file is None:
+            raise fastapi.HTTPException(status_code=404, detail="File not found")
+        return await build_preview_response(file, width=w, max_bytes=bytes_)
+    except LiveResourceAccessRevoked as exc:
+        raise fastapi.HTTPException(status_code=404, detail="File not found") from exc
 
 
 @router.delete(
@@ -308,7 +396,7 @@ async def preview_file(
     operation_id="deleteWorkspaceFile",
 )
 async def delete_workspace_file(
-    user_id: Annotated[str, fastapi.Security(get_user_id)],
+    ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
     file_id: str,
 ) -> DeleteFileResponse:
     """
@@ -316,14 +404,23 @@ async def delete_workspace_file(
 
     Used when a user clears a file input in the builder.
     """
-    workspace = await get_workspace(user_id)
+    workspace = await get_workspace(ctx.user_id)
     if workspace is None:
         raise fastapi.HTTPException(status_code=404, detail="Workspace not found")
 
-    manager = WorkspaceManager(user_id, workspace.id)
-    deleted = await manager.delete_file(file_id)
-    if not deleted:
+    manager = _manager(ctx, workspace.id, access="create")
+    file = await manager.get_file_info(file_id)
+    if file is None:
         raise fastapi.HTTPException(status_code=404, detail="File not found")
+    try:
+        if not await manager.delete_file(file_id):
+            raise fastapi.HTTPException(status_code=404, detail="File not found")
+    except LiveResourceAccessRevoked as exc:
+        raise fastapi.HTTPException(status_code=404, detail="File not found") from exc
+    finally:
+        await invalidate_skills_index_for_path(
+            ctx.user_id, file.path, organization_id=ctx.org_id
+        )
 
     return DeleteFileResponse(deleted=True)
 
@@ -338,26 +435,48 @@ async def delete_workspace_file(
     },
 )
 async def rename_workspace_file_route(
-    user_id: Annotated[str, fastapi.Security(get_user_id)],
+    ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
     file_id: str,
     payload: RenameFileRequest,
 ) -> WorkspaceFileItem:
     """Rename a file; it stays in its folder and conversation."""
-    workspace = await get_workspace(user_id)
+    workspace = await get_workspace(ctx.user_id)
     if workspace is None:
         raise fastapi.HTTPException(status_code=404, detail="Workspace not found")
+    manager = _manager(ctx, workspace.id, access="view")
+    file = await manager.get_file_info(file_id)
+    if file is None:
+        raise fastapi.HTTPException(status_code=404, detail="File not found")
     try:
-        renamed = await rename_workspace_file(file_id, workspace.id, payload.name)
+        await _require_live_workspace(ctx, "create")
+        # The rename itself under the scope's barrier, which checks again: a
+        # removal waits for the rename under way, and one that came after the
+        # check above refuses it.
+        async with checked_writes(ctx.user_id, ctx.org_id, ctx.team_id, "create"):
+            renamed = await rename_workspace_file(
+                file_id,
+                workspace.id,
+                payload.name,
+                organization_id=ctx.org_id,
+                team_id=ctx.team_id,
+            )
+    except (LiveResourceAccessRevoked, NotAuthorizedError) as exc:
+        raise fastapi.HTTPException(status_code=404, detail="File not found") from exc
     except UniqueViolationError:
         raise fastapi.HTTPException(
             status_code=409, detail="A file with this name already exists here"
         )
     except SkillLimitError as exc:
         raise fastapi.HTTPException(status_code=409, detail=str(exc))
+    finally:
+        # A rename stays in its folder, including after a lost acknowledgement.
+        await invalidate_skills_index_for_path(
+            ctx.user_id, file.path, organization_id=ctx.org_id
+        )
     if renamed is None:
         raise fastapi.HTTPException(status_code=404, detail="File not found")
-    expert_by_session = await _expert_ids_by_session(user_id, [renamed])
-    return _to_file_item(renamed, expert_by_session)
+    source_by_session = await _sources_by_session(ctx, [renamed])
+    return _to_file_item(renamed, source_by_session)
 
 
 @router.post(
@@ -367,7 +486,7 @@ async def rename_workspace_file_route(
     operation_id="uploadWorkspaceFile",
 )
 async def upload_file(
-    user_id: Annotated[str, fastapi.Security(get_user_id)],
+    ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
     file: UploadFile,
     session_id: str | None = Query(default=None),
     overwrite: bool = Query(default=False),
@@ -380,7 +499,12 @@ async def upload_file(
     """
     # Empty-string session_id drops session scoping; normalize to None.
     workspace_file = await store_workspace_upload(
-        user_id, file, session_id=session_id or None, overwrite=overwrite
+        ctx.user_id,
+        file,
+        organization_id=ctx.org_id,
+        team_id=ctx.team_id,
+        session_id=session_id or None,
+        overwrite=overwrite,
     )
 
     return WorkspaceFileUploadResponse(
@@ -398,20 +522,33 @@ async def upload_file(
     operation_id="getWorkspaceStorageUsage",
 )
 async def get_storage_usage(
-    user_id: Annotated[str, fastapi.Security(get_user_id)],
+    ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
 ) -> StorageUsageResponse:
     """
     Get storage usage information for the user's workspace.
     """
-    workspace = await get_or_create_workspace(user_id)
+    workspace = await get_or_create_workspace(ctx.user_id)
 
+    try:
+        await _require_live_workspace(ctx, "view")
+    except LiveResourceAccessRevoked as exc:
+        raise fastapi.HTTPException(
+            status_code=404, detail="Workspace not found"
+        ) from exc
+    team_ids = await _member_team_ids(ctx)
     (used_bytes, internal_bytes), file_count, limit_bytes = await asyncio.gather(
-        get_workspace_size_breakdown(workspace.id),
-        # Bytes count every file, since all of them use the quota, and name
-        # the share the user cannot see in Files; the count is of the files
-        # the user can see.
-        count_workspace_files(workspace.id, include_internal=False),
-        get_workspace_storage_limit_bytes(user_id),
+        _scope_size_breakdown(ctx, workspace.id, team_ids),
+        # Bytes count every file in the scope, since all of them use the
+        # quota, and name the share the user cannot see in Files; the count
+        # is of the files the user can see.
+        count_workspace_files(
+            workspace.id,
+            organization_id=ctx.org_id,
+            team_id=ctx.team_id,
+            include_internal=False,
+            with_team_ids=team_ids,
+        ),
+        get_workspace_storage_limit_bytes(ctx.user_id, ctx.org_id),
     )
 
     return StorageUsageResponse(
@@ -423,6 +560,33 @@ async def get_storage_usage(
     )
 
 
+async def _member_team_ids(ctx: RequestContext) -> list[str] | None:
+    """The teams whose files a list at an organization's home takes in too:
+    those the caller is active in now. None when the request names a team."""
+    if ctx.team_id is not None:
+        return None
+    return await get_user_team_ids(ctx.user_id, ctx.org_id)
+
+
+async def _scope_size_breakdown(
+    ctx: RequestContext, workspace_id: str, team_ids: list[str] | None
+) -> tuple[int, int]:
+    """The size of the caller's files in their organization and team, those in
+    *team_ids* included at the organization's home, and the
+    part of it held by files the user's lists leave out (``isInternal``: skill
+    packages and Otto's working files), from one scan."""
+    files = await workspace_db.list_workspace_files(
+        workspace_id,
+        organization_id=ctx.org_id,
+        team_id=ctx.team_id,
+        with_team_ids=team_ids,
+    )
+    return (
+        sum(f.size_bytes for f in files),
+        sum(f.size_bytes for f in files if f.is_internal),
+    )
+
+
 _SESSION_PATH_RE = re.compile(r"^/sessions/([^/]+)/")
 
 
@@ -431,20 +595,36 @@ def _session_id_of(path: str) -> str | None:
     return match.group(1) if match else None
 
 
-async def _expert_ids_by_session(
-    user_id: str, files: list[WorkspaceFile]
-) -> dict[str, str | None]:
-    """Attribute listed files to the expert whose conversation they live in."""
+async def _sources_by_session(
+    ctx: RequestContext,
+    files: list[WorkspaceFile],
+    team_ids: list[str] | None = None,
+) -> dict[str, ChatSessionSource]:
+    """Attribute listed files to the chat (and expert) they live in, linking
+    each to its chat only where the chat page would open it: in the
+    request's organization and team, or *team_ids*, where the files were
+    listed."""
     session_ids = sorted({sid for f in files if (sid := _session_id_of(f.path))})
     if not session_ids:
         return {}
-    return await get_chat_session_expert_ids(user_id, session_ids)
+    return await get_chat_session_sources(
+        ctx.user_id,
+        session_ids,
+        organization_id=ctx.org_id,
+        team_id=ctx.team_id,
+        with_team_ids=team_ids,
+    )
 
 
 def _to_file_item(
-    f: WorkspaceFile, expert_by_session: dict[str, str | None]
+    f: WorkspaceFile, source_by_session: dict[str, ChatSessionSource]
 ) -> WorkspaceFileItem:
     session_id_of_file = _session_id_of(f.path)
+    source = source_by_session.get(session_id_of_file) if session_id_of_file else None
+    # A chat the chat page would not open here (deleted, someone else's, in
+    # another organization, archived by an expert reset, or any chat when the
+    # organization could not be resolved) gets no link rather than a dead one.
+    linked = source if source is not None and source.opens else None
     return WorkspaceFileItem(
         id=f.id,
         name=f.name,
@@ -455,9 +635,11 @@ def _to_file_item(
         metadata=f.metadata or {},
         origin=_derive_origin(f.metadata),
         created_at=f.created_at.isoformat(),
-        expert_id=(
-            expert_by_session.get(session_id_of_file) if session_id_of_file else None
-        ),
+        organization_id=f.organization_id,
+        team_id=f.team_id,
+        expert_id=source.expert_id if source else None,
+        session_id=session_id_of_file if linked else None,
+        session_title=linked.title if linked else None,
         is_internal=f.is_internal,
     )
 
@@ -469,7 +651,7 @@ def _to_file_item(
     responses={400: {"description": "Conflicting filters"}},
 )
 async def list_workspace_files(
-    user_id: Annotated[str, fastapi.Security(get_user_id)],
+    ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
     session_id: str | None = Query(default=None),
     limit: int = Query(default=200, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
@@ -528,6 +710,15 @@ async def list_workspace_files(
             ),
         ),
     ] = False,
+    include_team_files: Annotated[
+        bool,
+        Query(
+            description=(
+                "At an organization's home, also list your files in every "
+                "team you're in. No effect with session_id, or in a team."
+            ),
+        ),
+    ] = False,
 ) -> ListFilesResponse:
     """
     List files in the user's workspace.
@@ -560,6 +751,12 @@ async def list_workspace_files(
     files (``isInternal``, decided when each file is written) are left out in
     the query, so paging stays correct. ``include_internal`` lists them too,
     for a view that shows them apart.
+
+    A file is listed where it lives: a chat's files are in the chat's team.
+    ``include_team_files`` lists those beside the organization home's, as the
+    chat list does, for a view of everything the caller has. It is opt-in
+    because what a chat may attach is only what lives where the chat does.
+    Files are private, so these are the caller's own in every team.
     """
     # Treat empty-string session_id the same as omitted — an empty value
     # would otherwise silently list files across every session instead of
@@ -594,8 +791,13 @@ async def list_workspace_files(
             detail="include_user_files requires expert_id",
         )
 
-    workspace = await get_or_create_workspace(user_id)
-    manager = WorkspaceManager(user_id, workspace.id, session_id)
+    workspace = await get_or_create_workspace(ctx.user_id)
+    manager = _manager(
+        ctx,
+        workspace.id,
+        session_id=session_id,
+        access="view",
+    )
     include_all = session_id is None
 
     # Origin → metadata filter. Uploads carry an exact ``{"origin":
@@ -631,20 +833,29 @@ async def list_workspace_files(
     if expert_id is not None:
         # Fails closed: an unowned or archived expert resolves to no sessions
         # and no user-file grant, so every branch of the filter matches nothing.
-        scope = await resolve_expert_workspace_scope(user_id, expert_id)
+        scope = await resolve_expert_workspace_scope(ctx.user_id, expert_id)
         list_kwargs["allowed_path_prefixes"] = [
             session_path_prefix(sid) for sid in scope.session_ids
         ]
         list_kwargs["include_user_files"] = (
             include_user_files and scope.reads_user_files
         )
-    files = await manager.list_files(**list_kwargs)
+    team_ids = None
+    if include_team_files and session_id is None:
+        team_ids = await _member_team_ids(ctx)
+        list_kwargs["with_team_ids"] = team_ids
+    try:
+        files = await manager.list_files(**list_kwargs)
+    except LiveResourceAccessRevoked as exc:
+        raise fastapi.HTTPException(
+            status_code=404, detail="Workspace not found"
+        ) from exc
     has_more = len(files) > limit
     page = files[:limit]
-    expert_by_session = await _expert_ids_by_session(user_id, page)
+    source_by_session = await _sources_by_session(ctx, page, team_ids)
 
     return ListFilesResponse(
-        files=[_to_file_item(f, expert_by_session) for f in page],
+        files=[_to_file_item(f, source_by_session) for f in page],
         offset=offset,
         has_more=has_more,
     )
