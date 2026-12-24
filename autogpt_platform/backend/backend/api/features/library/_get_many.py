@@ -62,11 +62,8 @@ async def get_library_agents_by_ids(
                 team_id_restriction=team_id_restriction,
             )
         ]
-    rows = await prisma.models.LibraryAgent.prisma().find_many(
-        where=where,
-        include=library_agent_include(user_id),
-    )
     limit = asyncio.Semaphore(_DETAIL_LOAD_CONCURRENCY)
+    rows = await _read_with_own_runs(where, user_id, limit)
     schedule_info, execution_counts, details, deletable = await asyncio.gather(
         _fetch_schedule_info(user_id, exact_scope=True),
         # The include loads only the latest few executions; cards show the
@@ -106,6 +103,39 @@ async def get_library_agents_by_ids(
         except Exception as e:
             logger.error(f"Error parsing LibraryAgent #{detail.row.id}: {e}")
     return [by_id[agent_id] for agent_id in unique_ids if agent_id in by_id]
+
+
+async def _read_with_own_runs(
+    where: prisma.types.LibraryAgentWhereInput,
+    user_id: str,
+    limit: asyncio.Semaphore,
+) -> list[prisma.models.LibraryAgent]:
+    """The entries, each with the latest runs made in its own organization and
+    team, as `get_library_agent` includes them: a card draws its status and
+    results from those. One read for each place the entries are in."""
+    found = await prisma.models.LibraryAgent.prisma().find_many(where=where)
+    ids_by_place: dict[tuple[str | None, str | None], list[str]] = {}
+    for entry in found:
+        place = (entry.organizationId, entry.teamId)
+        ids_by_place.setdefault(place, []).append(entry.id)
+
+    async def read(
+        place: tuple[str | None, str | None], ids: list[str]
+    ) -> list[prisma.models.LibraryAgent]:
+        organization_id, team_id = place
+        async with limit:
+            return await prisma.models.LibraryAgent.prisma().find_many(
+                where={
+                    **where,
+                    "id": {"in": ids},
+                    "organizationId": organization_id,
+                    "teamId": team_id,
+                },
+                include=library_agent_include(user_id, execution_scope=place),
+            )
+
+    reads = [read(place, ids) for place, ids in ids_by_place.items()]
+    return [row for rows in await asyncio.gather(*reads) for row in rows]
 
 
 class _AgentDetails(BaseModel):

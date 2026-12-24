@@ -3,8 +3,9 @@
 Through the real app and its sign-in, organization and team checks. Dana adds
 one marketplace workflow to their personal library and to two teams of an
 organization, and favorites each. Those are three entries, each Dana's own, so
-nothing but the place tells them apart. With one place open, no way of reading
-the library may show an entry of another: the list, Favorites, one entry by
+nothing but the place tells them apart, and Dana runs it in each. With one
+place open, no way of reading the library may show an entry of another, or a
+run made there: the list, Favorites, one entry by
 its id, or several by theirs, which the page never lists but a link, a
 bookmark or a stale tab still names.
 """
@@ -25,7 +26,7 @@ from backend.api.model import CreateGraph
 from backend.api.rest_api import app
 from backend.data.user import get_or_create_user
 from backend.usecases.sample import create_test_graph
-from backend.util.test import SpinTestServer
+from backend.util.test import SpinTestServer, wait_execution
 
 
 class Member(BaseModel):
@@ -40,6 +41,7 @@ class Place(BaseModel):
     org_id: str
     team_id: str | None = None
     entry_id: str = ""
+    runs: int = 0
 
     def headers(self) -> dict[str, str]:
         return {"X-Org-Id": self.org_id, "X-Team-Id": self.team_id or ""}
@@ -57,22 +59,25 @@ class World(BaseModel):
 
 class Shown(BaseModel):
     """The entries each way of reading the library answered with, of those
-    asked for by id or among all it returned."""
+    asked for by id or among all it returned. By id, each comes with how
+    many runs its card draws its status and results from."""
 
     listed: set[str]
     listed_total: int
     favorites: set[str]
     favorites_total: int
-    opened: set[str]
-    together: set[str]
+    opened: dict[str, int]
+    together: dict[str, int]
 
 
-@pytest.fixture(autouse=True)
-def organizations_on(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
+@pytest.fixture(scope="module", autouse=True)
+def organizations_on():
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
+        yield
 
 
-@pytest_asyncio.fixture(loop_scope="session")
+@pytest_asyncio.fixture(scope="module", loop_scope="session")
 async def client(server: SpinTestServer) -> AsyncIterator[httpx.AsyncClient]:
     # Restored, not cleared: the session's SpinTestServer keeps its own
     # get_user_id override on this app.
@@ -84,13 +89,15 @@ async def client(server: SpinTestServer) -> AsyncIterator[httpx.AsyncClient]:
     app.dependency_overrides.update(previous)
 
 
-@pytest_asyncio.fixture(loop_scope="session")
+@pytest_asyncio.fixture(scope="module", loop_scope="session")
 async def world(client: httpx.AsyncClient) -> AsyncIterator[World]:
-    creator, owner, dana = [await _member(n) for n in ("creator", "owner", "dana")]
+    members: list[Member] = []
     try:
-        yield await _dana_everywhere(client, creator, owner, dana)
+        for name in ("creator", "owner", "dana"):
+            members.append(await _member(name))
+        yield await _dana_everywhere(client, *members)
     finally:
-        await _clean_up(creator, owner, dana)
+        await _clean_up(*members)
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -103,13 +110,14 @@ async def test_the_open_place_shows_its_own_entry_and_no_other(
     shown = await _shown(client, world.dana, place, world.entry_ids())
 
     own = {place.entry_id}
+    with_its_runs = {place.entry_id: place.runs}
     assert shown == Shown(
         listed=own,
         listed_total=1,
         favorites=own,
         favorites_total=1,
-        opened=own,
-        together=own,
+        opened=with_its_runs,
+        together=with_its_runs,
     )
 
 
@@ -123,8 +131,9 @@ async def test_an_organization_open_with_no_team_shows_only_that_organizations(
 
     shown = await _shown(client, world.dana, acme, world.entry_ids())
 
-    theirs = {sales.entry_id, research.entry_id}
-    assert (shown.listed, shown.opened, shown.together) == (theirs, theirs, theirs)
+    theirs = {p.entry_id: p.runs for p in (sales, research)}
+    assert (shown.opened, shown.together) == (theirs, theirs)
+    assert shown.listed == theirs.keys()
     assert shown.listed_total == 2
     assert world.places["personal"].entry_id not in shown.favorites
 
@@ -137,7 +146,7 @@ async def test_a_colleague_in_the_same_team_is_never_shown_danas_entries(
 
     asked = await _together(client, world.owner, sales, world.entry_ids())
 
-    assert asked == set()
+    assert asked == {}
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -168,7 +177,7 @@ async def _shown(
             body["pagination"]["total_items"],
         )
 
-    opened = set()
+    opened: dict[str, int] = {}
     for entry_id in entry_ids:
         answer = await _as(
             client,
@@ -179,7 +188,7 @@ async def _shown(
         )
         assert answer.status_code in (200, 404), answer.text
         if answer.is_success:
-            opened.add(answer.json()["id"])
+            opened |= _runs_on_cards([answer.json()])
     listed, listed_total = await page("/api/library/agents")
     favorites, favorites_total = await page("/api/library/agents/favorites")
     return Shown(
@@ -194,7 +203,7 @@ async def _shown(
 
 async def _together(
     client: httpx.AsyncClient, member: Member, place: Place, entry_ids: set[str]
-) -> set[str]:
+) -> dict[str, int]:
     """What asking for them all at once answers, as an expert's page does."""
     answer = await _as(
         client,
@@ -205,7 +214,13 @@ async def _together(
         headers=place.headers(),
     )
     assert answer.status_code == 200, answer.text
-    return {entry["id"] for entry in answer.json()}
+    return _runs_on_cards(answer.json())
+
+
+def _runs_on_cards(entries: list[dict]) -> dict[str, int]:
+    for entry in entries:
+        assert entry["execution_count"] == len(entry["recent_executions"])
+    return {entry["id"]: len(entry["recent_executions"]) for entry in entries}
 
 
 async def _dana_everywhere(
@@ -218,6 +233,13 @@ async def _dana_everywhere(
     )
     acme = Place(org_id=org_id)
     await _joins(client, owner, dana, acme)
+    await prisma.models.OrgBalance.prisma().upsert(
+        where={"orgId": org_id},
+        data={
+            "create": {"orgId": org_id, "balance": 10_000},
+            "update": {"balance": 10_000},
+        },
+    )
     places = {"personal": Place(org_id=await _personal_org(dana))}
     for name in ("sales", "research"):
         teams = f"/api/orgs/{org_id}/workspaces"
@@ -227,7 +249,7 @@ async def _dana_everywhere(
         )
         places[name] = Place(org_id=org_id, team_id=team_id)
     # The personal one first, so with it open the others are the newest.
-    for place in places.values():
+    for runs, place in enumerate(places.values(), start=1):
         added = {"store_listing_version_id": listing_version_id}
         place.entry_id = await _made(client, dana, "/api/library/agents", added, place)
         favorited = await _as(
@@ -239,9 +261,28 @@ async def _dana_everywhere(
             headers=place.headers(),
         )
         assert favorited.status_code == 200, favorited.text
+        # A different number in each, so a card tells whose runs it shows.
+        place.runs = runs
+        for _ in range(place.runs):
+            await _run(client, dana, place, favorited.json())
     world = World(dana=dana, owner=owner, outsider=creator, places=places)
     assert len(world.entry_ids()) == 3
     return world
+
+
+async def _run(
+    client: httpx.AsyncClient, member: Member, place: Place, entry: dict
+) -> None:
+    started = await _as(
+        client,
+        member,
+        "POST",
+        f"/api/graphs/{entry['graph_id']}/execute/{entry['graph_version']}",
+        json={"inputs": {"input_1": "a", "input_2": "b"}, "credentials_inputs": {}},
+        headers=place.headers(),
+    )
+    assert started.status_code == 200, started.text
+    await wait_execution(member.user_id, started.json()["id"], 60)
 
 
 async def _joins(
