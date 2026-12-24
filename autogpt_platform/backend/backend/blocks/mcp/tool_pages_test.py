@@ -110,7 +110,7 @@ async def test_a_list_that_never_ends_is_left_at_each_limit(
             "nextCursor": f"c{sent}",
         }
 
-    monkeypatch.setattr(tool_pages.time, "monotonic", lambda: now)
+    monkeypatch.setattr(tool_pages, "monotonic", lambda: now)
 
     assert len(await collect_tool_pages(send)) == 2 * pages
     assert sent == pages

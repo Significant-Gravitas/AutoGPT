@@ -1,8 +1,8 @@
 """``tools/list`` paging: collect every page by following ``nextCursor``."""
 
 import logging
-import time
 from collections.abc import Awaitable, Callable
+from time import monotonic
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -28,7 +28,7 @@ async def collect_tool_pages(
     if not result or "tools" not in result:
         return []
     tools: list[dict[str, Any]] = list(result["tools"])
-    started = time.monotonic()
+    started = monotonic()
     seen_cursors: set[str] = set()
     pages = 1
     while (cursor := result.get("nextCursor")) is not None:
@@ -38,7 +38,7 @@ async def collect_tool_pages(
             return _partial(tools, pages, "a cursor came twice")
         if pages >= MAX_TOOL_PAGES or len(tools) >= MAX_PAGED_TOOLS:
             return _partial(tools, pages, "the list goes on past our limit")
-        if time.monotonic() - started > MAX_PAGING_SECONDS:
+        if monotonic() - started > MAX_PAGING_SECONDS:
             return _partial(tools, pages, "reading it took too long")
         seen_cursors.add(cursor)
         result = await send("tools/list", {"cursor": cursor})
@@ -55,7 +55,4 @@ def _partial(
     """*tools* without repeats: a server that ignores the cursor sends its
     first page again."""
     logger.warning(f"MCP tool list cut short after {pages} pages: {reason}")
-    by_name: dict[Any, dict[str, Any]] = {}
-    for tool in tools:
-        by_name.setdefault(tool.get("name"), tool)
-    return list(by_name.values())
+    return [tool for i, tool in enumerate(tools) if tool not in tools[:i]]
