@@ -17,7 +17,7 @@ import sys
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -29,11 +29,20 @@ from prisma.enums import SubscriptionTier
 from pydantic import BaseModel
 
 from backend.api.features.experts import experts_db
+from backend.api.features.orgs.db import create_org
 from backend.api.rest_api import app
-from backend.copilot import rate_limit, stream_registry
+from backend.copilot import participants_db, rate_limit, stream_registry
 from backend.copilot.config import ChatConfig
-from backend.copilot.model import ChatMessage, append_and_save_message
+from backend.copilot.model import (
+    ChatMessage,
+    append_and_save_message,
+    create_chat_session,
+    invalidate_session_cache,
+)
 from backend.copilot.rate_limit import get_global_rate_limits, record_cost_usage
+from backend.copilot.token_tracking import persist_and_record_usage
+from backend.data import entitlement_limits
+from backend.data.org_plan import forget_org_plan
 from backend.data.user import get_or_create_user
 from backend.util.background import _background_tasks
 from backend.util.settings import BehaveAs, Settings
@@ -76,6 +85,21 @@ class Account(BaseModel):
         return {"sub": self.user_id, "role": self.role, "email": self.email}
 
 
+class Workspace(BaseModel):
+    """A team organization a scenario made, and one of its teams."""
+
+    org_id: str
+    team_id: str
+
+    def team(self) -> dict[str, str]:
+        """The headers of a request made in the team."""
+        return {"X-Org-Id": self.org_id, "X-Team-Id": self.team_id}
+
+    def home(self) -> dict[str, str]:
+        """The headers of a request made at the organization's home."""
+        return {"X-Org-Id": self.org_id}
+
+
 class World:
     """One scenario's accounts and chats, the app it talks to, and the turns
     the app hands the executor for them."""
@@ -95,6 +119,7 @@ class World:
         self._users: list[str] = []
         self._templates: list[str] = []
         self._experts: list[str] = []
+        self._orgs: list[str] = []
         self.chats: set[str] = set()
         # Settings an operator sets: payment on the platform's model, and the
         # environment's per-flag overrides.
@@ -159,44 +184,173 @@ class World:
         self.name(email, f"<{label}'s email>")
         return Account(user_id=user.id, email=email, label=label, role=role)
 
-    async def expert(self, owner: Account, label: str = "expert") -> str:
-        """An expert ``owner`` hired, with the work a hire starts settled."""
+    async def expert(
+        self,
+        owner: Account,
+        label: str = "expert",
+        *,
+        workspace: Workspace | None = None,
+    ) -> str:
+        """An expert ``owner`` hired, into ``workspace``'s organization or
+        their own, with the work a hire starts settled."""
         suffix = uuid.uuid4().hex[:12]
         template_id = await self._new_template(f"Frankie {suffix}")
         self._templates.append(template_id)
         self.name(suffix, "<name>")
-        hired = await experts_db.hire_expert(owner.user_id, template_id, None)
+        hired = await experts_db.hire_expert(
+            owner.user_id,
+            template_id,
+            None,
+            organization_id=workspace.org_id if workspace else None,
+        )
         # Its setup and memory registration run under the expert's id.
         self._experts.append(hired.expert.id)
         await self._settle()
         return self.name(hired.expert.id, f"<{label}>")
 
-    async def chat(self, owner: Account, label: str, **create: Any) -> str:
+    async def organization(
+        self,
+        owner: Account,
+        *members: Account,
+        label: str = "team",
+        plan: str | None = "BUSINESS",
+    ) -> Workspace:
+        """A team organization ``owner`` made, with ``members`` active in it
+        and its default team, on the plan ``plan`` an admin gave it (None for
+        none); organizations are on for every account from here on."""
+        self.environment.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
+        suffix = uuid.uuid4().hex[:8]
+        org = await create_org(
+            f"Team {suffix}", f"web-chat-e2e-{suffix}", owner.user_id
+        )
+        self._orgs.append(org.id)
+        self.name(suffix, "<suffix>")
+        team = await prisma.models.Team.prisma().find_first_or_raise(
+            where={"orgId": org.id, "isDefault": True}
+        )
+        for member in members:
+            await prisma.models.OrgMember.prisma().create(
+                data={"orgId": org.id, "userId": member.user_id, "status": "ACTIVE"}
+            )
+            await self._join(member, team.id)
+        if plan is not None:
+            await prisma.models.OrganizationSubscription.prisma().create(
+                data={
+                    "organizationId": org.id,
+                    "planTier": plan,
+                    "status": "active",
+                    "seats": 5,
+                }
+            )
+            # As an admin's write does, so no process reads a snapshot from
+            # before it.
+            forget_org_plan(org.id)
+        self.name(org.id, f"<{label} organization>")
+        self.name(team.id, f"<{label}>")
+        return Workspace(org_id=org.id, team_id=team.id)
+
+    async def another_team(
+        self, workspace: Workspace, *members: Account, label: str = "other team"
+    ) -> Workspace:
+        """A second team in ``workspace``'s organization, with ``members``."""
+        team = await prisma.models.Team.prisma().create(
+            data={"orgId": workspace.org_id, "name": label}
+        )
+        for member in members:
+            await self._join(member, team.id)
+        self.name(team.id, f"<{label}>")
+        return Workspace(org_id=workspace.org_id, team_id=team.id)
+
+    async def leave_team(self, member: Account, workspace: Workspace) -> None:
+        """``member`` taken out of ``workspace``'s team, still in its
+        organization."""
+        await prisma.models.TeamMember.prisma().update_many(
+            where={"teamId": workspace.team_id, "userId": member.user_id},
+            data={"status": "REMOVED"},
+        )
+
+    async def end_plan(self, workspace: Workspace) -> None:
+        """The organization's plan ended yesterday, as an admin ends one:
+        every process reads the ended plan from here on."""
+        await prisma.models.OrganizationSubscription.prisma().update(
+            where={"organizationId": workspace.org_id},
+            data={"endsAt": datetime.now(UTC) - timedelta(days=1)},
+        )
+        forget_org_plan(workspace.org_id)
+
+    async def add_to_chat(self, owner: Account, chat_id: str, *people: Account) -> None:
+        """``people`` added to ``owner``'s chat, making it multiplayer. Made in
+        the data layer, as the web app has no route that adds people yet; the
+        chat's cached copy is dropped, as adding them would drop it."""
+        await participants_db.add_chat_participants(
+            chat_id,
+            owner.user_id,
+            owner.user_id,
+            [person.user_id for person in people],
+        )
+        await invalidate_session_cache(chat_id)
+
+    async def _join(self, member: Account, team_id: str) -> None:
+        await prisma.models.TeamMember.prisma().create(
+            data={"teamId": team_id, "userId": member.user_id, "status": "ACTIVE"}
+        )
+
+    async def chat(
+        self,
+        owner: Account,
+        label: str,
+        *,
+        headers: dict[str, str] | None = None,
+        **create: Any,
+    ) -> str:
         """A chat ``owner`` makes from the web chat, as ``label``."""
-        made = await self.request(owner, "POST", "/api/chat/sessions", create)
+        made = await self.request(owner, "POST", "/api/chat/sessions", create, headers)
         assert made["status"] == 200, made
         chat_id = made["body"]["id"]
         self.chats.add(chat_id)
         await self._name_workspace(owner, chat_id)
         return self.name(chat_id, f"<{label}>")
 
+    async def chat_on_chatgpt(
+        self, owner: Account, label: str, workspace: Workspace
+    ) -> str:
+        """A chat of ``owner``'s in ``workspace``'s team on their own ChatGPT
+        connection, made in the data layer: no ChatGPT account answers here."""
+        made = await create_chat_session(
+            owner.user_id,
+            dry_run=False,
+            organization_id=workspace.org_id,
+            team_id=workspace.team_id,
+            llm_auth_provider="codex",
+            llm_credential_id=self.name(str(uuid.uuid4()), "<ChatGPT connection>"),
+        )
+        self.chats.add(made.session_id)
+        return self.name(made.session_id, f"<{label}>")
+
     async def _name_workspace(self, owner: Account, chat_id: str) -> None:
         """Name the organization and team the chat was made in after its
-        owner, wherever the records show them."""
+        owner, wherever the records show them, unless they have a name: a
+        team organization a scenario made has its own."""
         row = await prisma.models.ChatSession.prisma().find_unique(
             where={"id": chat_id}
         )
         assert row is not None
-        if row.organizationId:
+        if row.organizationId and row.organizationId not in self._names:
             self.name(row.organizationId, f"<{owner.label}'s organization>")
-        if row.teamId:
+        if row.teamId and row.teamId not in self._names:
             self.name(row.teamId, f"<{owner.label}'s team>")
 
     async def start(
-        self, sender: Account, chat_id: str, text: str, **body: Any
+        self,
+        sender: Account,
+        chat_id: str,
+        text: str,
+        *,
+        headers: dict[str, str] | None = None,
+        **body: Any,
     ) -> dict[str, Any]:
         """A send that must start a new turn, for the state a scenario needs."""
-        answer = await self.send(sender, chat_id, {"message": text, **body})
+        answer = await self.send(sender, chat_id, {"message": text, **body}, headers)
         assert answer["status"] == 200, answer
         assert opens_a_turn(answer["stream"]), answer
         return answer
@@ -241,6 +395,29 @@ class World:
         )
         await record_cost_usage(account.user_id, daily)
 
+    async def spend_the_days_allowance_in(
+        self, account: Account, workspace: Workspace
+    ) -> None:
+        """Spend as much today as ``workspace``'s organization allows
+        ``account`` in a day, as Otto's turns there record it; their own
+        allowance stays untouched. The clock stays at noon, as above."""
+        self.environment.setattr(rate_limit, "datetime", _Noon)
+        config = ChatConfig()
+        daily, _, _ = await entitlement_limits.get_global_rate_limits(
+            account.user_id,
+            config.daily_cost_limit_microdollars,
+            config.weekly_cost_limit_microdollars,
+            workspace.org_id,
+        )
+        await persist_and_record_usage(
+            session=None,
+            user_id=account.user_id,
+            prompt_tokens=1,
+            completion_tokens=1,
+            cost_usd=daily / 1_000_000,
+            org_id=workspace.org_id,
+        )
+
     async def observe(
         self,
         sender: Account | None,
@@ -249,25 +426,32 @@ class World:
         *,
         reader: Account | None,
         headers: dict[str, str] | None = None,
+        reader_headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """The send under test: what the sender got, the turns it handed the
-        executor, and the chat as ``reader`` (its owner) reads it afterwards."""
+        executor, and the chat as ``reader`` (its owner) reads it afterwards,
+        from where ``reader_headers`` say."""
         await self._turns.taken(self.chats)
         observed: dict[str, Any] = {
             "answer": await self.send(sender, chat_id, body, headers),
             "turns": await self._turns.taken(self.chats),
         }
         if reader is not None:
-            observed["chat"] = await self.read_chat(reader, chat_id)
+            observed["chat"] = await self.read_chat(reader, chat_id, reader_headers)
         return self.recorded(observed)
 
     async def observe_create(
-        self, creator: Account, body: dict[str, Any]
+        self,
+        creator: Account,
+        body: dict[str, Any],
+        headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """The create under test: what the creator got, and the chat it made
         as they then load it."""
         observed: dict[str, Any] = {
-            "answer": await self.request(creator, "POST", "/api/chat/sessions", body)
+            "answer": await self.request(
+                creator, "POST", "/api/chat/sessions", body, headers
+            )
         }
         if observed["answer"]["status"] == 200:
             chat_id = observed["answer"]["body"]["id"]
@@ -275,17 +459,22 @@ class World:
             if chat_id not in self._names:
                 self.name(chat_id, "<new chat>")
             await self._name_workspace(creator, chat_id)
-            observed["chat"] = await self.read_chat(creator, chat_id)
+            observed["chat"] = await self.read_chat(creator, chat_id, headers)
         return self.recorded(observed)
 
-    async def read_chat(self, reader: Account, chat_id: str) -> dict[str, Any]:
+    async def read_chat(
+        self,
+        reader: Account,
+        chat_id: str,
+        headers: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
         """The chat as the web chat loads it: its messages and running turn,
         and the follow-ups queued for that turn."""
         path = f"/api/chat/sessions/{chat_id}"
         return {
-            "session": await self.request(reader, "GET", path),
+            "session": await self.request(reader, "GET", path, headers=headers),
             "queued_follow_ups": await self.request(
-                reader, "GET", f"{path}/messages/pending"
+                reader, "GET", f"{path}/messages/pending", headers=headers
             ),
         }
 
@@ -382,13 +571,10 @@ class World:
     async def _delete_everything(self) -> None:
         sessions = prisma.models.ChatSession.prisma()
         await sessions.delete_many(where={"userId": {"in": self._users}})
+        # The experts the scenario hired, and its roster templates; any other
+        # expert of its accounts goes with them.
         await prisma.models.Expert.prisma().delete_many(
-            where={
-                "OR": [
-                    {"ownerUserId": {"in": self._users}},
-                    {"id": {"in": self._templates}},
-                ]
-            }
+            where={"id": {"in": [*self._experts, *self._templates]}}
         )
         await prisma.models.AgentPreset.prisma().delete_many(
             where={"userId": {"in": self._users}}
@@ -397,6 +583,9 @@ class World:
             where={"userId": {"in": self._users}}
         )
         await prisma.models.User.prisma().delete_many(where={"id": {"in": self._users}})
+        await prisma.models.Organization.prisma().delete_many(
+            where={"id": {"in": self._orgs}}
+        )
 
 
 def _running_listeners() -> list[asyncio.Task[Any]]:

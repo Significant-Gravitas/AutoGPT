@@ -1,7 +1,7 @@
 """A chat made from the web chat is made as dev's route made it.
 
 The create route now shares its first half (the expert, the connection and
-the paywall) and the cloud chat it makes with the chat service's
+the plan check) and the cloud chat it makes with the chat service's
 ``start_chat``. Each scenario makes one chat through the real route and
 records the answer and the chat as its maker then loads it, against the
 records in ``dev_answers/`` made on dev's route.
@@ -103,6 +103,24 @@ async def a_chat_on_a_connection_you_do_not_have(w: World) -> dict[str, Any]:
     return await w.observe_create(you, body)
 
 
+async def a_chat_in_an_organization_whose_plan_ended(w: World) -> dict[str, Any]:
+    owner = await w.account("owner")
+    you = await w.account("you")
+    team = await w.organization(owner, you)
+    await w.end_plan(team)
+    return await w.observe_create(you, {}, team.team())
+
+
+async def an_experts_chat_whose_organizations_plan_ended(w: World) -> dict[str, Any]:
+    owner = await w.account("owner")
+    you = await w.account("you")
+    team = await w.organization(owner, you)
+    expert = await w.expert(you, workspace=team)
+    await w.end_plan(team)
+    # Made from their own organization: the expert's decides.
+    return await w.observe_create(you, {"expert_id": expert})
+
+
 SCENARIOS: tuple[Callable[[World], Awaitable[dict[str, Any]]], ...] = (
     a_plain_chat,
     a_chat_starting_on_a_picked_mode,
@@ -115,6 +133,8 @@ SCENARIOS: tuple[Callable[[World], Awaitable[dict[str, Any]]], ...] = (
     an_expert_you_never_hired_on_a_connection_you_do_not_have,
     a_chat_without_a_plan,
     a_chat_on_a_connection_you_do_not_have,
+    a_chat_in_an_organization_whose_plan_ended,
+    an_experts_chat_whose_organizations_plan_ended,
 )
 
 

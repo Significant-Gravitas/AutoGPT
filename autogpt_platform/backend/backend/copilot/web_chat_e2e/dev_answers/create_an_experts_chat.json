@@ -27,6 +27,8 @@
         "purpose": null,
         "source_platform": null
       },
+      "organization_id": "<you's organization>",
+      "team_id": "<you's team>",
       "user_id": "<you>"
     },
     "headers": {
@@ -69,6 +71,7 @@
         "expert_id": "<expert>",
         "has_more_messages": false,
         "id": "<new chat>",
+        "is_multiplayer": false,
         "messages": [],
         "metadata": {
           "autopilot_mode": null,
@@ -94,6 +97,8 @@
           "source_platform": null
         },
         "oldest_sequence": null,
+        "organization_id": "<you's organization>",
+        "team_id": "<you's team>",
         "total_completion_tokens": 0,
         "total_prompt_tokens": 0,
         "updated_at": "<time>",

@@ -59,8 +59,10 @@
         "expert_id": null,
         "has_more_messages": false,
         "id": "<chat>",
+        "is_multiplayer": false,
         "messages": [
           {
+            "author_user_id": "<you>",
             "content": "Plan my week",
             "created_at": "<time>",
             "duration_ms": null,
@@ -79,6 +81,7 @@
             "tool_calls": null
           },
           {
+            "author_user_id": "<you>",
             "content": "Plan my week",
             "created_at": "<time>",
             "duration_ms": null,
@@ -121,6 +124,8 @@
           "source_platform": null
         },
         "oldest_sequence": 0,
+        "organization_id": "<you's organization>",
+        "team_id": "<you's team>",
         "total_completion_tokens": 0,
         "total_prompt_tokens": 0,
         "updated_at": "<time>",
@@ -144,6 +149,7 @@
       "context": null,
       "cost_context": {
         "generation": null,
+        "team_org_id": null,
         "trial_id": null,
         "user_id": "<you>"
       },
@@ -154,6 +160,7 @@
         "ai_trace_id": null,
         "deadline_at": null,
         "depth": 0,
+        "own_team_only": false,
         "spend_session_id": "<chat>",
         "tainted": false,
         "tools": null,
@@ -172,7 +179,7 @@
       "request_arrival_at": "<time>",
       "scheduled": null,
       "session_id": "<chat>",
-      "team_id": null,
+      "team_id": "<you's team>",
       "tool_name": "chat",
       "trace_headers": "<not recorded>",
       "turn_id": "<id 1>",
