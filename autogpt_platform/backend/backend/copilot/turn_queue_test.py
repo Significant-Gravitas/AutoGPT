@@ -23,7 +23,7 @@ from backend.copilot.model import ChatSessionInfo
 from backend.copilot.offers import EntitlementUnavailable
 from backend.copilot.permissions import ALL_TOOL_NAMES, CopilotPermissions
 from backend.copilot.service import EmptyUserMessage
-from backend.copilot.tree import TreeRefusal, TurnEnvelope
+from backend.copilot.tree import TREE_KEY, TreeRefusal, TurnEnvelope
 from backend.copilot.trial_cost_context import TrialCostContext
 from backend.copilot.turn_queue import TurnCheck
 from backend.data.acting_for import ACTING_FOR_HEADER, ActingFor, acting_for_headers
@@ -481,7 +481,7 @@ async def test_cancel_queued_turn_returns_false_when_not_owned_or_not_queued() -
 @pytest.mark.parametrize(
     "metadata, released",
     [
-        ({"envelope": _CHILD}, True),
+        ({"envelope": _CHILD, "envelope_tree_id": "t1"}, True),
         ({"envelope": {"depth": "deep"}, "envelope_tree_id": "t1"}, True),
         # A wake carries the node of the turn that held its call, not its own.
         ({"envelope": _CHILD, held._WAKE_KEY: True}, False),
@@ -512,7 +512,11 @@ async def test_cancelling_a_queued_turn_returns_only_a_childs_node(
             "assistant",
             turn_queue.TURN_CANCELLED,
         )
-        assert note["metadata"] == {turn_queue._REFUSED_KEY: True}
+        # Named, so whoever delegated the task can tell the note is about it.
+        assert note["metadata"] == {
+            turn_queue._REFUSED_KEY: True,
+            TREE_KEY: _CHILD["tree_id"],
+        }
     else:
         release.assert_not_awaited()
         db.add_chat_message.assert_not_awaited()
@@ -899,7 +903,7 @@ async def test_a_long_run_of_wakes_that_may_not_start_drains_without_recursing()
         return_value=_pyd_message(metadata={held._WAKE_KEY: True})
     )
 
-    async def closed(head, reason):
+    async def closed(head, reason, *, tree_id):
         queue.remove(head)
 
     with (

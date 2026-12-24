@@ -158,6 +158,15 @@ class TreeRefusal(Exception):
         self.message = message
 
 
+# On a saved message: the tree of the turn it starts or tells of. All that a task
+# opens runs in the task's tree, and a message the user types starts a new one, so
+# this says whose turn it was in a chat two of them share.
+TREE_KEY = "envelope_tree_id"
+# The same on the rows an answered card writes, which can be about several calls:
+# the tree of each turn that held one, None when it is not known.
+HELD_IN_TREES_KEY = "held_in_trees"
+
+
 class TurnEnvelope(BaseModel):
     tree_id: str
     depth: int = 0

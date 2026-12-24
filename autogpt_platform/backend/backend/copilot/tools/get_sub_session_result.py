@@ -265,9 +265,14 @@ class GetSubSessionResultTool(BaseTool):
         # this chat's next task, so an earlier answer is not the one to give.
         unseen = asked is not None and queued and sub.messages[-1].role != "user"
         if asked is not None:
-            sub, queued = asked.thread_then(sub), False
-            terminal_result = _already_terminal_result(sub)
+            sub = asked.thread_then(sub)
             refusal = _no_answer(asked, sub, actor)
+            unseen = unseen and refusal is None
+            if refusal is not None or not asked.is_last:
+                queued = False
+                terminal_result = _already_terminal_result(sub)
+            elif not turn_in_flight:
+                terminal_result = _already_terminal_result(sub)
         if registry_session is None and _nothing_reached(sub) and asked is None:
             return apply_delegated_expert(
                 _nothing_reached_response(
@@ -420,13 +425,19 @@ async def _sub_workspace_files(
     lists nothing rather than everything. In a thread the user went on in, the
     files written from the task until then."""
     if asked is not None:
-        since = await _sent_at(inner_session_id, asked.messages[0])
-        until = await _sent_at(inner_session_id, asked.went_on)
-        if since is None or until is None:
-            return None
-        return await list_sub_workspace_files(
-            user_id, inner_session_id, written_from=since, written_until=until
-        )
+        files: list[WorkspaceFileInfoData] = []
+        for first, went_on in asked.stretches:
+            since = await _sent_at(inner_session_id, first)
+            until = await _sent_at(inner_session_id, went_on)
+            if since is None or (until is None and went_on is not None):
+                return None
+            written = await list_sub_workspace_files(
+                user_id, inner_session_id, written_from=since, written_until=until
+            )
+            if written is None:
+                return None
+            files += written
+        return files
     if recorded is None:
         return await list_sub_workspace_files(user_id, inner_session_id)
     if recorded.written_from is None:
@@ -490,6 +501,8 @@ def _outcome_of(
 ) -> tuple[SessionOutcome, SessionResult]:
     if refusal := _no_answer(asked, thread_then, actor):
         return "refused", SessionResult(refusal=refusal)
+    if not asked.ended:
+        return "running", SessionResult()
     last = asked.messages[-1]
     if is_failure_marker(last):
         return "failed", SessionResult()
@@ -503,6 +516,9 @@ def _no_answer(
     if asked.ended:
         # A task cancelled or refused in the queue ends on the note saying so.
         return queued_turn_refusal(thread_then)
+    if asked.is_last:
+        # Its latest turn has not said anything final yet.
+        return None
     if not asked.messages:
         return (
             f"This task is too far back in {actor}'s thread to be read from here, "

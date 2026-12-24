@@ -10,6 +10,7 @@ import pytest
 from backend.copilot import active_turns, turn_queue
 from backend.copilot.active_turns import ConcurrentTurnLimitError
 from backend.copilot.gate import held
+from backend.copilot.tree import HELD_IN_TREES_KEY, root_envelope
 from backend.copilot.turn_queue import InflightCapExceeded
 
 
@@ -20,7 +21,7 @@ def idle_chat(monkeypatch):
         review_id="review-1",
         generation=None,
         held_at=datetime(2026, 11, 10, tzinfo=UTC),
-        envelope=MagicMock(),
+        envelope=root_envelope("held-in"),
         cost_context=SimpleNamespace(user_id="user-1"),
     )
     info = MagicMock(user_id="user-1", chat_status="idle", archived_at=None)
@@ -71,3 +72,13 @@ async def test_a_wake_past_the_inflight_cap_is_sent_as_refused(
     assert [
         (e["limit"], e["outcome"], e["used"], e["cap"]) for e in chat_blocked_events
     ] == [("concurrency", "refused", 15, 15)]
+
+
+@pytest.mark.asyncio
+async def test_a_wake_names_the_tree_of_the_turn_that_held_its_card(
+    idle_chat, chat_blocked_events
+):
+    await held.wake("user-1", "sess-1")
+
+    sent = idle_chat.await_args.kwargs["message_metadata"]
+    assert sent[HELD_IN_TREES_KEY] == ["held-in"]

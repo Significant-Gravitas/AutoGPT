@@ -52,7 +52,7 @@ from backend.copilot.model import CHAT_STATUS_RUNNING, ChatSession
 from backend.copilot.pending_messages import PendingMessage
 from backend.copilot.response_model import StreamStatus, StreamToolOutputAvailable
 from backend.copilot.tool_image import HeldImage, ToolImage, parse_held_image
-from backend.copilot.tree import TreeRefusal, TurnEnvelope
+from backend.copilot.tree import HELD_IN_TREES_KEY, TreeRefusal, TurnEnvelope
 from backend.copilot.trial_cost_context import TrialCostContext, restore_cost_context
 from backend.data.db_accessors import chat_db, review_db
 from backend.data.redis_client import get_redis_async
@@ -482,10 +482,16 @@ async def wake(
             await post_refusal(session_id, UNRECORDED_WAKE, message_id=refusal_id)
             return True
         if latest.cost_context is None or latest.cost_context.user_id != user_id:
-            await post_refusal(session_id, _RESEND, message_id=refusal_id)
+            await post_refusal(
+                session_id, _RESEND, message_id=refusal_id, tree_id=_tree_of(latest)
+            )
             return True
         permissions = resolve_session_permissions(info)
-        metadata = {_WAKE_KEY: True}
+        # Kept for a wake that ends without a result: refused, or held again.
+        metadata = {
+            _WAKE_KEY: True,
+            HELD_IN_TREES_KEY: [_tree_of(call) for call in calls],
+        }
         capacity = get_delegated_turn_limit() if wakes_sub_work(info) else None
         with restore_cost_context(user_id, latest.cost_context):
             try:
@@ -553,7 +559,10 @@ async def wake(
                 )
             except TreeRefusal as refused:
                 await post_refusal(
-                    session_id, f"{refused.message} {WAKE_LATER}", message_id=refusal_id
+                    session_id,
+                    f"{refused.message} {WAKE_LATER}",
+                    message_id=refusal_id,
+                    tree_id=_tree_of(latest),
                 )
     except InflightCapExceeded as inflight_cap:
         track_turn_cap(user_id, inflight_cap, surface="background", outcome="refused")
@@ -561,6 +570,10 @@ async def wake(
     except Exception:
         logger.warning(f"Could not wake session {session_id}", exc_info=True)
     return True
+
+
+def _tree_of(call: HeldCall) -> str | None:
+    return call.envelope.tree_id if call.envelope is not None else None
 
 
 def _wake_message(waiting: int) -> str:
@@ -733,7 +746,8 @@ def _result_row(
                 # The chain row shows the answer without parsing the text.
                 "outcome": outcome,
                 **(shown or {}),
-            }
+            },
+            HELD_IN_TREES_KEY: [_tree_of(call)],
         },
     )
 

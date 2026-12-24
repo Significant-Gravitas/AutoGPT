@@ -3,7 +3,8 @@ import pytest
 from backend.copilot.background_task import BACKGROUND_STAGE_KEY, BACKGROUND_TASK_KEY
 from backend.copilot.gate.held import _WAKE_KEY, HeldCall, _result_row
 from backend.copilot.model import ChatMessage, ChatSession
-from backend.copilot.turn_queue import _REFUSED_KEY
+from backend.copilot.tree import HELD_IN_TREES_KEY, TREE_KEY, root_envelope
+from backend.copilot.turn_queue import _refusal
 
 from .delegated_turn import delegated_turn
 from .expert_delegation import DELEGATED_TASK_KEY, SESSION_MESSAGE_OPENING
@@ -31,9 +32,14 @@ def _tool(content: str) -> ChatMessage:
     return ChatMessage(role="tool", content=content, tool_call_id="a")
 
 
-def _note(reason: str) -> ChatMessage:
+def _note(reason: str, tree: str | None = None) -> ChatMessage:
     """What the queue leaves when it does not start a waiting turn."""
-    return ChatMessage(role="assistant", content=reason, metadata={_REFUSED_KEY: True})
+    return ChatMessage(role="assistant", content=reason, metadata=_refusal(tree))
+
+
+def _woken(*trees: str | None) -> ChatMessage:
+    """What starts a turn for answered cards that turns in *trees* had opened."""
+    return _user("I answered", {**_WAKE, HELD_IN_TREES_KEY: [*trees]})
 
 
 def _stub(review_id: str) -> str:
@@ -57,11 +63,15 @@ def _launched(task_id: str) -> str:
     ).model_dump_json()
 
 
-def _late(review_id: str, output: str = "Done") -> ChatMessage:
+def _late(review_id: str, output: str = "Done", tree: str | None = None) -> ChatMessage:
     """The late result of an approved call, as the gate writes it. It names a call
     id the SDK engine makes up, not the saved one."""
     call = HeldCall(
-        review_id=review_id, tool_name="lookup", tool_call_id="sdk-1", args={}
+        review_id=review_id,
+        tool_name="lookup",
+        tool_call_id="sdk-1",
+        args={},
+        envelope=root_envelope(tree) if tree else None,
     )
     result = _result_row(call, output, "approved")
     return _user(result.content, result.metadata)
@@ -119,49 +129,6 @@ def _followup(task_id: str) -> dict:
         ),
         pytest.param(
             [
-                _user("a", _TASK),
-                _held("r1"),
-                _said("b"),
-                _user("I answered", _WAKE),
-                _late("r1"),
-                _said("c"),
-                _user("I answered", _WAKE),
-                _said("private"),
-            ],
-            ["a", _stub("r1"), "b", "I answered", _late("r1").content, "c"],
-            id="woken again when the task has no card left",
-        ),
-        pytest.param(
-            [
-                _user("a", _TASK),
-                _held("r1"),
-                _said("b"),
-                _user("I answered", _WAKE),
-                _said("It is held again"),
-                _user("I answered", _WAKE),
-                _late("r1"),
-                _said("c"),
-            ],
-            None,
-            id="its card was held again, then answered",
-        ),
-        pytest.param(
-            [
-                _user("mine"),
-                _held("r0"),
-                _late("r0"),
-                _said("settled"),
-                _user("a", _TASK),
-                _held("r1"),
-                _said("b"),
-                _user("I answered", _WAKE),
-                _said("It is held again"),
-            ],
-            None,
-            id="its card was held again, with none of the user's open",
-        ),
-        pytest.param(
-            [
                 _user("mine"),
                 _tool(_launched("t1")),
                 _user("a", _TASK),
@@ -176,36 +143,16 @@ def _followup(task_id: str) -> dict:
         pytest.param(
             [
                 _user("a", _TASK),
-                _held("r1"),
                 _said("b"),
-                _user("I answered", _WAKE),
-                _note("No credits left"),
-            ],
-            None,
-            id="its card's turn was refused",
-        ),
-        pytest.param(
-            [
-                _user("a", _TASK),
-                _held("r1"),
-                _said("b"),
-                _user("I answered", _WAKE),
-                _note("No credits left"),
                 _user("mine"),
+                _held("r1"),
                 _said("private"),
-            ],
-            ["a", _stub("r1"), "b", "I answered", "No credits left"],
-            id="its card's turn was refused, and the user went on",
-        ),
-        pytest.param(
-            [
-                _user("a", _TASK),
-                _said("b"),
                 _user("I answered", _WAKE),
-                _note("No credits left"),
+                _late("r1"),
+                _said("private too"),
             ],
             ["a", "b"],
-            id="the turn of the user's card was refused",
+            id="a card the user's later turn opened was answered",
         ),
         pytest.param(
             [
@@ -217,16 +164,6 @@ def _followup(task_id: str) -> dict:
             ],
             None,
             id="the task's turn took up an older result",
-        ),
-        pytest.param(
-            [_user("a", _TASK), _held("r1"), _said("b"), _user("I answered", _WAKE)],
-            None,
-            id="woken, with nothing said yet",
-        ),
-        pytest.param(
-            [_user("a", _TASK), _said("b"), _user("I answered", _WAKE), _said("c")],
-            ["a", "b"],
-            id="woken by nobody knows what",
         ),
         pytest.param(
             [
@@ -370,16 +307,6 @@ def test_a_message_before_the_answer_belongs_to_the_turn_that_runs_last(runs_las
             [_user("I answered", _WAKE), _said("private")],
             id="woken for a card nobody names",
         ),
-        pytest.param(
-            [
-                _user("I answered", _WAKE),
-                _said("It is held again"),
-                _user("I answered", _WAKE),
-                _late("r2"),
-                _said("c"),
-            ],
-            id="its card or the user's was held again",
-        ),
     ],
 )
 def test_a_turn_that_can_be_the_users_too_leaves_the_task_unfinished(after, runs_last):
@@ -399,19 +326,173 @@ def test_a_turn_that_can_be_the_users_too_leaves_the_task_unfinished(after, runs
     assert turn is not None and not turn.ended
 
 
-def test_a_card_held_again_in_a_chat_not_loaded_whole_leaves_it_unfinished():
-    """A card of the user's can be open further back."""
-    rows = [
-        _user("a", _TASK),
-        _held("r1"),
-        _said("b"),
-        _user("I answered", _WAKE),
-        _said("It is held again, or private"),
-    ]
+# The trees of the task and of a turn of the user's.
+_T, _M = "task-tree", "users-tree"
+_STARTED = _user("a", {**_TASK, TREE_KEY: _T})
 
-    turn = delegated_turn(_loaded_from(400, rows), "delegator", runs_last=False)
 
-    assert turn is not None and not turn.ended
+@pytest.mark.parametrize("runs_last", [False, True])
+@pytest.mark.parametrize(
+    "rows, kept, ended",
+    [
+        pytest.param(
+            [_STARTED, _held("r1"), _said("b"), _woken(_T), _note("No credits", _T)],
+            None,
+            True,
+            id="its card's turn was refused",
+        ),
+        pytest.param(
+            [
+                _STARTED,
+                _held("r1"),
+                _said("b"),
+                _woken(_T),
+                _note("No credits", _T),
+                _user("mine"),
+                _said("private"),
+            ],
+            ["a", _stub("r1"), "b", "I answered", "No credits"],
+            True,
+            id="its card's turn was refused, and the user went on",
+        ),
+        pytest.param(
+            [_STARTED, _said("b"), _woken(_M), _note("No credits", _M)],
+            ["a", "b"],
+            True,
+            id="the turn of the user's card was refused",
+        ),
+        pytest.param(
+            [
+                _user("mine"),
+                _held("r0"),
+                _STARTED,
+                _held("r1"),
+                _said("b"),
+                _woken(_T),
+                _said("It is held again"),
+                _woken(_T),
+                _late("r1", tree=_T),
+                _said("c"),
+            ],
+            None,
+            True,
+            id="its card was held again, with one of the user's open",
+        ),
+        pytest.param(
+            [
+                _user("mine"),
+                _held("r1"),
+                _late("r1", tree=_M),
+                _held("r1"),
+                _STARTED,
+                _held("r2"),
+                _said("b"),
+                _woken(_M, _T),
+                _said("Both are held again"),
+            ],
+            ["a", _stub("r2"), "b"],
+            False,
+            id="held again with a card of the user's that was opened twice",
+        ),
+        pytest.param(
+            [_STARTED, _held("r1"), _said("b"), _woken(_M), _said("private")],
+            ["a", _stub("r1"), "b"],
+            True,
+            id="a card of the user's was held again",
+        ),
+        pytest.param(
+            [
+                _STARTED,
+                _held("r1"),
+                _said("b"),
+                _user("done", {**_followup("t1"), TREE_KEY: _M}),
+                _said("private"),
+                _woken(_T),
+                _late("r1", "ran", _T),
+                _said("c"),
+            ],
+            ["a", _stub("r1"), "b", "I answered", _late("r1", "ran").content, "c"],
+            True,
+            id="it went on after background work of the user's came back",
+        ),
+        pytest.param(
+            [
+                _STARTED,
+                _held("r1"),
+                _said("b"),
+                _user("mine"),
+                _said("private"),
+                _woken(_T),
+                _calling(),
+            ],
+            ["a", _stub("r1"), "b", "I answered", ""],
+            False,
+            id="it is going on after a message of the user's",
+        ),
+        pytest.param(
+            [
+                _STARTED,
+                _held("r1"),
+                _said("b"),
+                _user("mine"),
+                _late("r1", tree=_T),
+                _said("both"),
+            ],
+            ["a", _stub("r1"), "b"],
+            False,
+            id="a turn of the user's took up its result",
+        ),
+        pytest.param(
+            [
+                _STARTED,
+                _said("b"),
+                _user("done", {**_followup("t1"), TREE_KEY: _T}),
+                _late("r1", tree=_M),
+                _said("both"),
+            ],
+            ["a", "b"],
+            False,
+            id="its background work came back with a card of the user's",
+        ),
+        pytest.param(
+            [_STARTED, _held("r1"), _said("b"), _woken(None), _late("r1"), _said("c")],
+            None,
+            True,
+            id="a card whose tree was lost is told by its id",
+        ),
+    ],
+)
+def test_the_rows_name_the_tree_of_their_turn(rows, kept, ended, runs_last):
+    turn = delegated_turn(_loaded_from(0, rows), "delegator", runs_last=runs_last)
+
+    if kept is None:
+        assert turn is None
+        return
+    assert turn is not None
+    assert [row.content for row in turn.messages] == kept
+    assert turn.ended is ended
+
+
+def test_a_note_about_the_task_is_its_own_after_a_message_of_the_users():
+    """The queue read the task, then the user wrote, then it was refused. What
+    follows the note is still the user's."""
+    rows = [_STARTED, _user("mine"), _note("Cancelled", _T), _said("private")]
+
+    turn = delegated_turn(_loaded_from(0, rows), "delegator", runs_last=False)
+
+    assert turn is not None and turn.ended
+    assert [row.content for row in turn.messages] == ["a", "Cancelled"]
+
+
+@pytest.mark.parametrize("task", [_STARTED, _user("a", _TASK)])
+def test_a_wake_from_before_trees_that_names_nothing_leaves_it_unfinished(task):
+    rows = [task, _held("r1"), _said("b"), _user("I answered", _WAKE), _said("c")]
+
+    turn = delegated_turn(_loaded_from(0, rows), "delegator", runs_last=False)
+
+    assert turn is not None
+    assert (turn.ended, turn.is_last) == (False, False)
+    assert [row.content for row in turn.messages] == ["a", _stub("r1"), "b"]
 
 
 def test_text_that_looks_like_a_late_result_proves_nothing():

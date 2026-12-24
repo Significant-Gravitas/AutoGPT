@@ -73,6 +73,7 @@ from backend.copilot.service import normalise_user_message
 from backend.copilot.session_permissions import resolve_session_permissions
 from backend.copilot.tracking import track_user_message
 from backend.copilot.tree import (
+    TREE_KEY,
     TreeRefusal,
     TurnEnvelope,
     release_turn,
@@ -97,9 +98,6 @@ logger = logging.getLogger(__name__)
 
 # Pending-row metadata: the envelope a queued approval wake starts under.
 _ENVELOPE_KEY = "envelope"
-# The admitted child's tree, kept apart from the versioned envelope so its node
-# can still go back when a later deploy no longer parses that envelope.
-_ENVELOPE_TREE_ID_KEY = "envelope_tree_id"
 # The assistant row that closes a queued turn the promotion could not start.
 _REFUSED_KEY = "queued_turn_refused"
 # Names the closing row after the message it closes, so it is saved once.
@@ -307,7 +305,9 @@ async def enqueue_turn(
         # child under the one admitted for it, whichever turn frees the slot.
         if envelope is not None:
             metadata[_ENVELOPE_KEY] = envelope.model_dump(mode="json")
-            metadata[_ENVELOPE_TREE_ID_KEY] = envelope.tree_id
+            # Apart from the versioned envelope, so a child's node can still go back
+            # when a later deploy no longer parses that.
+            metadata[TREE_KEY] = envelope.tree_id
         if tool_call_id is not None:
             metadata["tool_call_id"] = tool_call_id
         if tool_name is not None:
@@ -420,7 +420,8 @@ async def cancel_queued_turn(
             )
             if spawned and pending is not None:
                 child = _child_node(pending.metadata or {})
-                await _note_cancel(db, session_id)
+                tree_id = (pending.metadata or {}).get(TREE_KEY)
+                await _note_cancel(db, session_id, tree_id)
             await invalidate_session_cache(session_id)
     finally:
         # The node goes back whatever happened to the note.
@@ -429,7 +430,7 @@ async def cancel_queued_turn(
     return True
 
 
-async def _note_cancel(db: Any, session_id: str) -> None:
+async def _note_cancel(db: Any, session_id: str, tree_id: str | None) -> None:
     """Close a cancelled child's thread with the note its waiter reads."""
     try:
         await db.add_chat_message(
@@ -438,7 +439,7 @@ async def _note_cancel(db: Any, session_id: str) -> None:
             role="assistant",
             content=TURN_CANCELLED,
             sequence=await db.get_next_sequence(session_id),
-            metadata={_REFUSED_KEY: True},
+            metadata=_refusal(tree_id),
         )
     except Exception:
         logger.exception(
@@ -575,6 +576,7 @@ async def _promote_head(user_id: str, tries: Counter[str]) -> bool | None:
 
     # The admitted envelope of a queued child, whose node a refusal gives back.
     child: TurnEnvelope | None = None
+    tree_id: str | None = None
     spawned = False
     background = False
     try:
@@ -627,10 +629,11 @@ async def _promote_head(user_id: str, tries: Counter[str]) -> bool | None:
 
         metadata = pending.metadata or {}
         queued_envelope = _stored_envelope(metadata)
+        tree_id = metadata.get(TREE_KEY)
         spawned = _is_spawned(pending)
         background = bool(metadata.get("background_task_id"))
         if background and queued_envelope is None:
-            await _refuse_queued_turn(head, UNREADABLE_BACKGROUND)
+            await _refuse_queued_turn(head, UNREADABLE_BACKGROUND, tree_id=tree_id)
             return None
         if background and queued_envelope is not None:
             # Background work keeps no clock, so its tree may have expired
@@ -641,7 +644,7 @@ async def _promote_head(user_id: str, tries: Counter[str]) -> bool | None:
         if spawned and queued_envelope is None:
             # Nothing but that envelope bounds a child its spawner admitted.
             await _refuse_queued_turn(
-                head, UNREADABLE_SPAWN, release=_child_node(metadata)
+                head, UNREADABLE_SPAWN, tree_id=tree_id, release=_child_node(metadata)
             )
             return None
         child = queued_envelope if spawned else None
@@ -652,7 +655,7 @@ async def _promote_head(user_id: str, tries: Counter[str]) -> bool | None:
         ):
             # Deriving one from the turn that just ended would run the approved
             # action under that turn's limits; the answer reaches the next turn.
-            await _refuse_queued_turn(head, UNRECORDED_WAKE)
+            await _refuse_queued_turn(head, UNRECORDED_WAKE, tree_id=tree_id)
             return None
 
         turn_id = str(metadata["turn_id"]) if background else str(uuid.uuid4())
@@ -727,6 +730,7 @@ async def _promote_head(user_id: str, tries: Counter[str]) -> bool | None:
                 if spawned or background
                 else f"{refused.message} {WAKE_LATER}"
             ),
+            tree_id=tree_id,
             release=child,
         )
         return None
@@ -979,13 +983,17 @@ def wakes_sub_work(session: ChatSessionInfo) -> bool:
 
 
 async def _refuse_queued_turn(
-    head: ChatSessionInfo, reason: str, *, release: TurnEnvelope | None = None
+    head: ChatSessionInfo,
+    reason: str,
+    *,
+    tree_id: str | None = None,
+    release: TurnEnvelope | None = None,
 ) -> None:
     """Close a promoted turn that may not start: say why in its thread, free
     its slot, which a failed post must not keep, and give back ``release``'s
     node: the node a queued child was admitted with."""
     try:
-        await post_refusal(head.session_id, reason)
+        await post_refusal(head.session_id, reason, tree_id=tree_id)
     except Exception:
         # Not raised: the drain goes on, and the next queued turn takes the slot.
         logger.exception(
@@ -1006,18 +1014,27 @@ async def _refuse_queued_turn(
 
 
 async def post_refusal(
-    session_id: str, reason: str, *, message_id: str | None = None
+    session_id: str,
+    reason: str,
+    *,
+    message_id: str | None = None,
+    tree_id: str | None = None,
 ) -> None:
-    """Say in the thread why a turn that was waiting will not start."""
+    """Say in the thread why a turn that was waiting will not start. ``tree_id``
+    is the tree it would have run in, when it was given one."""
     await append_and_save_message(
         session_id,
         ChatMessage(
             id=message_id,
             role="assistant",
             content=reason,
-            metadata={_REFUSED_KEY: True},
+            metadata=_refusal(tree_id),
         ),
     )
+
+
+def _refusal(tree_id: str | None) -> dict[str, Any]:
+    return {_REFUSED_KEY: True, **({TREE_KEY: tree_id} if tree_id else {})}
 
 
 def queued_turn_refusal(session: ChatSession) -> str | None:
@@ -1046,7 +1063,7 @@ def _child_node(metadata: Mapping[str, Any]) -> TurnEnvelope | None:
     envelope = _stored_envelope(metadata)
     if envelope is not None:
         return envelope
-    tree_id = metadata.get(_ENVELOPE_TREE_ID_KEY)
+    tree_id = metadata.get(TREE_KEY)
     # A child is never a root, so depth 1 is enough for release_turn to act.
     return TurnEnvelope(tree_id=tree_id, depth=1) if isinstance(tree_id, str) else None
 
