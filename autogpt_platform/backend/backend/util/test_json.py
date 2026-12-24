@@ -1710,7 +1710,7 @@ def test_whole_number_scan_stays_linear_on_an_unclosed_string():
     # backtrack exponentially: 30 characters took about 30 seconds.
     text = '[12345678901234567890123, "' + "!" * 30
 
-    started = time.monotonic()
+    started = time.thread_time()
     whole_number_past_64_bits(text, [1.5])
 
-    assert time.monotonic() - started < 1
+    assert time.thread_time() - started < 1
