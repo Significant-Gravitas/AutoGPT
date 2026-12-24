@@ -99,6 +99,7 @@ def test_only_the_folders_of_chats_that_are_gone_go(
     not_a_chats = [
         projects / encode_cwd_for_cli(make_session_path("default")),
         projects / f"-home-me-{uuid.uuid4()}",
+        projects / "-home-me.cleared-out",
     ]
     for folder in not_a_chats:
         folder.mkdir()

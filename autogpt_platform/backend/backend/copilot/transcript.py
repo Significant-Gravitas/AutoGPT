@@ -574,7 +574,8 @@ def clear_project_dir(encoded_cwd: str, whose: str) -> str | None:
 def remove_cleared_project_dirs() -> None:
     """Delete what ``clear_project_dir`` renamed and a server that stopped didn't
     get to delete. Nothing uses it any more, whosever it was."""
-    for entry in Path(projects_base()).glob(f"*{_CLEARED_MARK}*"):
+    pattern = f"{encoded_workspace_prefix()}*{_CLEARED_MARK}*"
+    for entry in Path(projects_base()).glob(pattern):
         shutil.rmtree(entry, ignore_errors=True)
 
 
