@@ -102,8 +102,8 @@ async def test_one_address_gets_100_verified_registrations_an_hour(
     assert int(refused.headers["Retry-After"]) > 0
     # Once, on the registration that used the limit up, not on each refusal.
     assert _limit_warnings(caplog) == [
-        f"Registrations as verified client {ANTIGRAVITY} reached the per-address "
-        f"limit from {ascii(address)}"
+        "Verified registrations redirecting to 'antigravity.google.com' reached "
+        f"the per-address limit from {ascii(address)}"
     ]
 
 
@@ -128,8 +128,8 @@ async def test_a_full_verified_client_leaves_every_other_client_registering(
     assert other_verified.status_code == 201, other_verified.text
     assert ordinary.status_code == 201, ordinary.text
     assert _limit_warnings(caplog) == [
-        f"Registrations as verified client {ANTIGRAVITY} reached the per-client "
-        "limit"
+        "Verified registrations redirecting to 'antigravity.google.com' reached "
+        "the per-client limit"
     ]
 
 

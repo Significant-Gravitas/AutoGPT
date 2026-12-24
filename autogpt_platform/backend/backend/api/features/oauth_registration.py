@@ -129,7 +129,7 @@ async def register_client(
     # counts too: a valid one is as easy to send, so counting only those
     # wouldn't bound a caller any better (docs/platform/rate-limits.md).
     verified_client = verified_callback_client(metadata.redirect_uris)
-    if not await _counted(ip, verified_client):
+    if not await _counted(ip, verified_client, _hosts(metadata.redirect_uris)):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Registration is unavailable right now. Try again shortly.",
@@ -149,12 +149,10 @@ async def register_client(
     )
     # The hosts show which clients register this way, a verified one dropping
     # to the ordinary limits when its callbacks change among them.
-    # ascii(): an app link's host is the registrant's text.
-    hosts = sorted({urlsplit(uri).hostname or uri for uri in app.redirect_uris})
     logger.info(
         f"OAuth client {app.client_id} registered itself, redirecting to "
-        + ", ".join(ascii(host) for host in hosts)
-        + (f", as verified client {verified_client}" if verified_client else "")
+        + _hosts(app.redirect_uris)
+        + (", as a verified client" if verified_client else "")
     )
     return ClientRegistrationResponse(
         client_id=app.client_id,
@@ -166,7 +164,7 @@ async def register_client(
     )
 
 
-async def _counted(ip: str, verified_client: Optional[str]) -> bool:
+async def _counted(ip: str, verified_client: Optional[str], hosts: str) -> bool:
     """Count a registration against its limits; False if it couldn't be
     counted. Past a limit, the limiter answers 429."""
     if not verified_client:
@@ -187,11 +185,18 @@ async def _counted(ip: str, verified_client: Optional[str]) -> bool:
         # Nothing alerts on it.
         if state.remaining == 0:
             logger.warning(
-                f"Registrations as verified client {verified_client} "
-                f"reached the {which} limit"
+                f"Verified registrations redirecting to {hosts} reached the "
+                f"{which} limit"
                 + (f" from {ascii(ip)}" if which == "per-address" else "")
             )
     return True
+
+
+def _hosts(redirect_uris: list[str]) -> str:
+    """The hosts a registration redirects to, for the logs, written with
+    ascii(): an app link's host is the registrant's text."""
+    hosts = sorted({urlsplit(uri).hostname or uri for uri in redirect_uris})
+    return ", ".join(ascii(host) for host in hosts)
 
 
 def _client_address(verified_client: str, ip: str) -> str:
