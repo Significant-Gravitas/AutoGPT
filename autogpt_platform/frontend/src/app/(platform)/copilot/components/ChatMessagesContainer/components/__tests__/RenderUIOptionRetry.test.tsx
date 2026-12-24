@@ -1,5 +1,8 @@
+import { TEAM_ORG_PLAN_REQUIRED } from "@/components/contextual/PaywallToast/paywall-detail";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { ApiError } from "@/lib/api-error";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import {
   act,
   cleanup,
@@ -8,6 +11,7 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { ChatUsageOrganizationContext } from "../../../../ChatUsageOrganizationContext";
 import { CopilotAuthError } from "../../../../helpers";
 import { QueueFollowUpFullError } from "../../../../helpers/queueFollowUpMessage";
 import { ReportedSendError } from "../../../../helpers/reportedSendError";
@@ -177,3 +181,34 @@ it.each([
     expect(onSend).toHaveBeenCalledTimes(2);
   },
 );
+
+it("shows the plan notice of the chat's organization, not of the one open in the app", async () => {
+  const orgTeamState = useOrgTeamStore.getState();
+  useOrgTeamStore.setState({
+    activeOrgID: PERSONAL.id,
+    orgs: [PERSONAL, ACME],
+    isLoaded: true,
+  });
+  const onSend = vi
+    .fn<(message: string) => Promise<void>>()
+    .mockRejectedValueOnce(new ApiError("No plan", 402, null));
+
+  try {
+    render(
+      <ChatUsageOrganizationContext value={ACME.id}>
+        {renderOptions(onSend)}
+      </ChatUsageOrganizationContext>,
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /^Fix enrichment/ }));
+    });
+
+    expect(
+      await screen.findByText(TEAM_ORG_PLAN_REQUIRED, { exact: false }),
+    ).toBeDefined();
+    // A personal plan wouldn't help here.
+    expect(screen.queryByRole("link", { name: "See plans" })).toBeNull();
+  } finally {
+    useOrgTeamStore.setState(orgTeamState, true);
+  }
+});
