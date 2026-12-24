@@ -139,6 +139,31 @@ async def test_a_chat_is_made_where_the_caller_works_and_sent_its_first_message(
     assert started.outcome == STARTED
 
 
+async def test_the_first_message_goes_to_the_workspace_the_chat_was_made_in(
+    world: _World,
+) -> None:
+    """A private expert's chat is made in its expert's workspace, and the send
+    holds a chat to its own: the first message goes there, still sent by the
+    caller, impersonation and all."""
+    world.create.side_effect = lambda user_id, **kw: _made(
+        user_id, **{**kw, "organization_id": "expert-org", "team_id": "expert-team"}
+    )
+    caller = CALLER.model_copy(update={"impersonated": True})
+
+    started = await start.start_chat(caller, NewChat(expert_id="expert-1"), FIRST)
+
+    world.send.assert_awaited_once_with(
+        ChatCaller(
+            user_id=USER_ID,
+            organization_id="expert-org",
+            team_id="expert-team",
+            impersonated=True,
+        ),
+        started.chat.session_id,
+        FIRST,
+    )
+
+
 async def test_a_named_chat_is_adopted_on_a_retry_rather_than_made_twice(
     world: _World,
 ) -> None:

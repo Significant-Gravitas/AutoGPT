@@ -35,10 +35,17 @@ async def start_chat(
     caller: ChatCaller, new: NewChat, first_message: OutgoingMessage
 ) -> StartedChat:
     """Start a cloud chat, as the web chat's create does, and send it its
-    first message, as the web chat's send does."""
+    first message, as the web chat's send does, in the workspace the chat was
+    made in: a private expert's chat is made in its expert's."""
     route = await prepare_new_chat(caller, new.expert_id, new.route)
     chat = await create_cloud_chat(caller, new, route)
-    outcome = await send_message(caller, chat.session_id, first_message)
+    sender = caller.model_copy(
+        update={
+            "organization_id": chat.organization_id or caller.organization_id,
+            "team_id": chat.team_id,
+        }
+    )
+    outcome = await send_message(sender, chat.session_id, first_message)
     return StartedChat(chat=chat, outcome=outcome)
 
 
