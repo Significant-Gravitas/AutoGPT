@@ -1,3 +1,10 @@
+---
+description: Add text captions or titles to videos, with control over position, timing and styling.
+layout:
+  description:
+    visible: false
+---
+
 # Video Text Overlay
 <!-- MANUAL: file_description -->
 This block adds customizable text captions or titles to videos, with control over positioning, timing, and styling.

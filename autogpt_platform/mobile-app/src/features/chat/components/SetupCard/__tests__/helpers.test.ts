@@ -5,6 +5,7 @@ import {
   buildSelections,
   cardIntro,
   followUpMessage,
+  needsManualContinue,
   parseSetupRequirements,
   rowStatus,
   type RowContext,
@@ -132,6 +133,18 @@ describe("rowStatus", () => {
     });
   });
 
+  it("offers Ayrshare linking for an existing profile and waits for Continue", () => {
+    const setup = setupFor({ social: { provider: "ayrshare", types: ["api_key"] } });
+    const [request] = setup.requests;
+    const status = rowStatus(request, {
+      ...empty,
+      credentials: [credential({ provider: "ayrshare", type: "api_key" })],
+    });
+    expect(status.kind).toBe("connected");
+    expect(actionLabel(status, request.provider)).toBe("Link accounts");
+    expect(needsManualContinue(setup)).toBe(true);
+  });
+
   it("is connected by an account picked in this run", () => {
     expect(rowStatus(request, { ...empty, pick: { id: "new", title: "Work" } })).toMatchObject({
       kind: "connected",
@@ -178,6 +191,18 @@ describe("rowStatus", () => {
     expect(status).toEqual({ kind: "allow", accounts: [{ id: "cred-1", title: "octocat" }] });
     expect(actionLabel(status)).toBe("Allow");
     expect(rowStatus(ask, { ...context, grantedIDs: ["cred-1"] }).kind).toBe("connected");
+  });
+
+  it("asks to reconnect, not allow, an offered account that needs reconnecting", () => {
+    const [ask] = setupFor({
+      github_credentials: {
+        ...github,
+        credential_gap: { kind: "reconnect_required", credential_id: "cred-1" },
+        expert_grant: { expert_id: "e1", credentials: [{ id: "cred-1", title: "octocat", type: "oauth2" }] },
+      },
+    }).requests;
+    const status = rowStatus(ask, { ...empty, credentials: [credential()], grantedIDs: [] });
+    expect(status).toEqual({ kind: "reconnect", credentialID: "cred-1" });
   });
 
   it.each([

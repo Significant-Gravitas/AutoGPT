@@ -4,19 +4,31 @@ import logging
 import sys
 from collections import Counter
 from functools import partial
+from time import monotonic
 from typing import Awaitable, Callable, Dict, Optional, Set
 
+from autogpt_libs.auth.permissions import TeamAction
 from fastapi import WebSocket, WebSocketDisconnect
+from pydantic import BaseModel, ConfigDict
 from starlette.websockets import WebSocketState
 
 from backend.api.model import WSMessage, WSMethod
+from backend.api.org_rollout import require_personal_scope_without_collaboration
 from backend.api.ws_outbox import ENTRY_OVERHEAD_BYTES, WSBacklog, WSOutbox
+from backend.data import db
 from backend.data import redis_client as redis
-from backend.data.db_accessors import execution_db
+from backend.data import tenancy
+from backend.data.db_accessors import execution_db, orgs_db
 from backend.data.event_bus import _assert_no_wildcard
-from backend.data.execution import ExecutionEventType, exec_channel, graph_all_channel
+from backend.data.execution import (
+    ExecutionEventType,
+    GraphExecutionMeta,
+    exec_channel,
+    graph_all_channel,
+)
 from backend.data.notification_bus import NotificationEvent
 from backend.data.sharded_pubsub import EventStreamLostError, ShardedSubscription
+from backend.util.clients import get_database_manager_async_client
 from backend.util.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -35,6 +47,13 @@ def _is_ws_close_race(exc: BaseException, websocket: WebSocket) -> bool:
     if isinstance(exc, RuntimeError) and "close message has been sent" in str(exc):
         return True
     return False
+
+
+async def accept_once(websocket: WebSocket) -> None:
+    """Accept the socket, unless reading its sign-in message already has."""
+    # getattr: test doubles of WebSocket may not define the state.
+    if getattr(websocket, "application_state", None) != WebSocketState.CONNECTED:
+        await websocket.accept()
 
 
 _EVENT_TYPE_TO_METHOD_MAP: dict[ExecutionEventType, WSMethod] = {
@@ -75,10 +94,63 @@ _SUBSCRIBE_TIMEOUT_S = 15.0
 # Taking back an SSUBSCRIBE whose confirmation timed out is only a write.
 _TAKE_BACK_TIMEOUT_S = 2.0
 
+# How long one check that a socket may still see a scope holds, and what it
+# read of whether a run is in the scope: a membership or role taken away ends
+# the stream within this long, without database reads for every event.
+SCOPE_CHECK_HOLDS_S = 5.0
+# The most runs one subscription remembers: those past their hold go first,
+# then the one read longest ago.
+_RUNS_REMEMBERED = 64
+
 WS_CLOSE_EVENT_STREAM_LOST = 1011
 WS_CLOSE_TRY_AGAIN_LATER = 1013
 
 Shard = tuple[str, int]
+
+
+class _ExecutionSubscriptionScope(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    user_id: str
+    organization_id: str | None
+    team_id: str | None
+    graph_id: str
+    execution_id: str | None
+    # VIEW_EXECUTIONS or VIEW_AGENTS; both are the "view" resource access.
+    team_action: TeamAction
+
+
+# The websocket server connects no Prisma client (it is given no database URL),
+# so every read below goes through the DatabaseManager, as `execution_db()` does.
+
+
+def _tenancy_db():
+    if db.is_connected():
+        return tenancy
+    return get_database_manager_async_client()
+
+
+async def get_graph_execution_exact_scope(
+    user_id: str,
+    execution_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+) -> GraphExecutionMeta | None:
+    """The user's execution, only if it is in exactly this org and team."""
+    execution = await execution_db().get_graph_execution_meta(
+        user_id=user_id, execution_id=execution_id
+    )
+    if (
+        execution is None
+        or execution.organization_id != organization_id
+        or execution.team_id != team_id
+    ):
+        return None
+    return execution
+
+
+async def _user_default_team(user_id: str) -> tuple[str | None, str | None]:
+    return await orgs_db().get_user_default_team(user_id)
 
 
 class _StreamCapacityError(ValueError):
@@ -92,6 +164,17 @@ class ConnectionManager:
         self.subscriptions: Dict[str, Set[WebSocket]] = {}
         # websocket → {channel_key: full Redis channel}
         self._ws_subs: dict[WebSocket, dict[str, str]] = {}
+        # websocket → {full Redis channel: {channel_key: the scope it streams}};
+        # one graph's channel carries every org/team scope it was subscribed in
+        self._ws_scopes: dict[
+            WebSocket, dict[str, dict[str, _ExecutionSubscriptionScope]]
+        ] = {}
+        # websocket → {channel_key: when its scope last proved live}
+        self._scope_checked_at: dict[WebSocket, dict[str, float]] = {}
+        # websocket → {channel_key: {run id: (in the scope, when read)}}
+        self._runs_in_scope: dict[
+            WebSocket, dict[str, dict[str, tuple[bool, float]]]
+        ] = {}
         # websocket → its notification channel
         self._ws_notifications: dict[WebSocket, str] = {}
         # websocket → {shard: the one connection it subscribes over there}
@@ -118,7 +201,7 @@ class ConnectionManager:
             return False
         self._user_sockets.setdefault(user_id, set()).add(websocket)
         try:
-            await websocket.accept()
+            await accept_once(websocket)
         except BaseException:
             self._release_user_socket(user_id, websocket)
             raise
@@ -160,20 +243,51 @@ class ConnectionManager:
             await self.disconnect_socket(websocket, user_id=user_id)
 
     async def disconnect_socket(self, websocket: WebSocket, *, user_id: str):
+        """Stop the socket's streams and drop everything held for it. A
+        caller cancelled meanwhile (the server shutting down) is still
+        cancelled, once all of that is done."""
         self.active_connections.discard(websocket)
         self._release_user_socket(user_id, websocket)
         # Stop the shard streams before dropping bookkeeping to avoid leaks.
         try:
-            for shard, stream in self._ws_streams.pop(websocket, {}).items():
-                await stream.stop()
-                self._release_stream(user_id, shard)
+            await self._stop_streams(user_id, self._ws_streams.pop(websocket, {}))
         finally:
-            # Even when a stop is cancelled (the server shutting down), so the
-            # socket's backlog stops counting against the process.
+            self._forget_channels(websocket)
+            # Even when a stop is cancelled, so the socket's backlog stops
+            # counting against the process.
             outbox = self._outboxes.pop(websocket, None)
             if outbox is not None:
                 await outbox.stop()
+
+    async def _stop_streams(
+        self, user_id: str, streams: dict[Shard, "_ShardStream"]
+    ) -> None:
+        """Stop each stream and free its slot, past a stop that fails or
+        raises a cancel, then raise the first cancel: a stream left running
+        would read Redis for a socket that is gone, and hold its slot on the
+        shard. A stop cancelled while it closes the connection waits for the
+        close to end first (``ShardedSubscription.aclose``)."""
+        cancelled: asyncio.CancelledError | None = None
+        for shard, stream in list(streams.items()):
+            try:
+                await stream.stop()
+            except asyncio.CancelledError as e:
+                if cancelled is None:
+                    cancelled = e
+            except Exception:
+                logger.exception("Failed to stop a disconnected socket's stream")
+            finally:
+                # Freed even if its close outlasted a cancel's wait: the
+                # stream is out of the bookkeeping, and the close goes on.
+                self._release_stream(user_id, streams, shard, stream)
+        if cancelled is not None:
+            raise cancelled
+
+    def _forget_channels(self, websocket: WebSocket) -> None:
         self._ws_notifications.pop(websocket, None)
+        self._ws_scopes.pop(websocket, None)
+        self._scope_checked_at.pop(websocket, None)
+        self._runs_in_scope.pop(websocket, None)
         for channel_key in self._ws_subs.pop(websocket, {}):
             subscribers = self.subscriptions.get(channel_key)
             if subscribers is None:
@@ -197,15 +311,65 @@ class ConnectionManager:
         full_channel = event_bus_channel(
             exec_channel(user_id, meta.graph_id, graph_exec_id)
         )
-        await self._open_subscription(user_id, websocket, channel_key, full_channel)
+        scope = _ExecutionSubscriptionScope(
+            user_id=user_id,
+            organization_id=meta.organization_id,
+            team_id=meta.team_id,
+            graph_id=meta.graph_id,
+            execution_id=graph_exec_id,
+            team_action=TeamAction.VIEW_EXECUTIONS,
+        )
+        if not await self._execution_scope_is_live(scope):
+            raise ValueError("Access denied")
+        if scope.organization_id is not None or scope.team_id is not None:
+            await require_personal_scope_without_collaboration(
+                user_id,
+                scope.organization_id,
+                scope.team_id,
+                default_team=_user_default_team,
+            )
+        await self._open_subscription(
+            user_id, websocket, channel_key, full_channel, scope
+        )
         return channel_key
 
     async def subscribe_graph_execs(
-        self, *, user_id: str, graph_id: str, websocket: WebSocket
+        self,
+        *,
+        user_id: str,
+        graph_id: str,
+        organization_id: str | None,
+        team_id: str | None,
+        websocket: WebSocket,
     ) -> str:
-        channel_key = _graph_execs_channel_key(user_id, graph_id=graph_id)
+        scope = _ExecutionSubscriptionScope(
+            user_id=user_id,
+            organization_id=organization_id,
+            team_id=team_id,
+            graph_id=graph_id,
+            execution_id=None,
+            team_action=TeamAction.VIEW_AGENTS,
+        )
+        channel_key = _graph_execs_channel_key(
+            user_id,
+            graph_id=graph_id,
+            organization_id=organization_id,
+            team_id=team_id,
+        )
         full_channel = event_bus_channel(graph_all_channel(user_id, graph_id))
-        await self._open_subscription(user_id, websocket, channel_key, full_channel)
+        if not await self._execution_scope_is_live(scope):
+            raise ValueError("Access denied")
+        # A subscription naming no scope matches no execution: every run has
+        # an organization, and the exact-scope filter needs it to match. (The
+        # web app from before organizations is given its personal default
+        # team before it gets here, `backend.api.ws_api.handle_subscribe`.)
+        if organization_id is not None or team_id is not None:
+            await require_personal_scope_without_collaboration(
+                user_id, organization_id, team_id, default_team=_user_default_team
+            )
+        await self._open_subscription(
+            user_id, websocket, channel_key, full_channel, scope
+        )
         return channel_key
 
     async def unsubscribe_graph_exec(
@@ -215,13 +379,29 @@ class ConnectionManager:
         return await self._close_subscription(user_id, websocket, channel_key)
 
     async def unsubscribe_graph_execs(
-        self, *, user_id: str, graph_id: str, websocket: WebSocket
+        self,
+        *,
+        user_id: str,
+        graph_id: str,
+        organization_id: str | None,
+        team_id: str | None,
+        websocket: WebSocket,
     ) -> str | None:
-        channel_key = _graph_execs_channel_key(user_id, graph_id=graph_id)
+        channel_key = _graph_execs_channel_key(
+            user_id,
+            graph_id=graph_id,
+            organization_id=organization_id,
+            team_id=team_id,
+        )
         return await self._close_subscription(user_id, websocket, channel_key)
 
     async def _open_subscription(
-        self, user_id: str, websocket: WebSocket, channel_key: str, full_channel: str
+        self,
+        user_id: str,
+        websocket: WebSocket,
+        channel_key: str,
+        full_channel: str,
+        scope: _ExecutionSubscriptionScope,
     ) -> None:
         per_ws = self._ws_subs.setdefault(websocket, {})
         if channel_key not in per_ws:
@@ -230,13 +410,89 @@ class ConnectionManager:
                     f"Subscription limit reached ({MAX_SUBSCRIPTIONS_PER_SOCKET} "
                     "per connection)"
                 )
+            # A graph's channel already followed in another org/team scope
+            # keeps its one SSUBSCRIBE; its handler serves every scope.
+            if not self._ws_scopes.get(websocket, {}).get(full_channel):
 
-            async def on_message(data: Optional[bytes | str]) -> None:
-                await self._forward_exec_event(websocket, channel_key, data)
+                async def on_message(data: Optional[bytes | str]) -> None:
+                    await self._forward_scoped_exec_event(websocket, full_channel, data)
 
-            await self._subscribe(user_id, websocket, full_channel, on_message)
+                await self._subscribe(user_id, websocket, full_channel, on_message)
+            scopes = self._ws_scopes.setdefault(websocket, {})
+            scopes.setdefault(full_channel, {})[channel_key] = scope
             per_ws[channel_key] = full_channel
         self.subscriptions.setdefault(channel_key, set()).add(websocket)
+
+    async def _forward_scoped_exec_event(
+        self,
+        websocket: WebSocket,
+        full_channel: str,
+        data: Optional[bytes | str],
+    ) -> None:
+        scopes = self._ws_scopes.get(websocket, {}).get(full_channel, {})
+        checked = self._scope_checked_at.setdefault(websocket, {})
+        for channel_key, scope in list(scopes.items()):
+            # Checked at its first event and again once that check is
+            # SCOPE_CHECK_HOLDS_S old, so a revoked membership or role ends
+            # the stream at its first event after that.
+            last = checked.get(channel_key)
+            if last is None or monotonic() - last >= SCOPE_CHECK_HOLDS_S:
+                if not await self._execution_scope_is_live(scope):
+                    await self._close_revoked_execution_websocket(websocket)
+                    return
+                checked[channel_key] = monotonic()
+            await self._forward_exec_event(
+                websocket,
+                channel_key,
+                data,
+                required_scope=scope,
+            )
+
+    async def _close_revoked_execution_websocket(self, websocket: WebSocket) -> None:
+        """Close the whole socket, not just the subscription whose scope was
+        revoked: a revoked membership or role usually ends several of one
+        person's subscriptions at once. The web app treats close code 4003 as
+        an authentication close and doesn't retry by itself
+        (``isAuthenticationClose`` in the frontend's websocket-logging.ts): the
+        socket opens again at the tab's next subscription, whose connect
+        handlers subscribe again to what the tab shows, and each subscription
+        is checked anew then, so only the revoked ones are refused. Until
+        then the tab gets no live updates."""
+        try:
+            await websocket.close(
+                code=4003,
+                reason="Execution subscription access was revoked",
+            )
+        except Exception as error:
+            if not _is_ws_close_race(error, websocket):
+                logger.warning(
+                    "Failed to close revoked execution subscription",
+                    exc_info=True,
+                )
+
+    async def _execution_scope_is_live(
+        self,
+        scope: _ExecutionSubscriptionScope,
+    ) -> bool:
+        """Whether the subscriber may still see what this scope streams: a live
+        membership and role in its org and team, and, for one execution, that
+        execution still in exactly that scope."""
+        if (
+            scope.organization_id is not None
+            and not await _tenancy_db().has_live_resource_access(
+                scope.user_id, scope.organization_id, scope.team_id, "view"
+            )
+        ):
+            return False
+        if scope.execution_id is None:
+            return True
+        execution = await get_graph_execution_exact_scope(
+            scope.user_id,
+            scope.execution_id,
+            scope.organization_id,
+            scope.team_id,
+        )
+        return execution is not None and execution.graph_id == scope.graph_id
 
     async def _close_subscription(
         self, user_id: str, websocket: WebSocket, channel_key: str
@@ -248,7 +504,15 @@ class ConnectionManager:
         if not subscribers:
             self.subscriptions.pop(channel_key, None)
         full_channel = self._ws_subs.get(websocket, {}).pop(channel_key, None)
-        if full_channel is not None:
+        self._scope_checked_at.get(websocket, {}).pop(channel_key, None)
+        self._runs_in_scope.get(websocket, {}).pop(channel_key, None)
+        if full_channel is None:
+            return channel_key
+        scopes = self._ws_scopes.get(websocket, {})
+        channel_scopes = scopes.get(full_channel, {})
+        channel_scopes.pop(channel_key, None)
+        if not channel_scopes:
+            scopes.pop(full_channel, None)
             await self._unsubscribe(user_id, websocket, full_channel)
         return channel_key
 
@@ -281,8 +545,10 @@ class ConnectionManager:
         try:
             await stream.add(full_channel, handler)
         except BaseException:
-            if not stream.handlers and streams.pop(shard, None) is not None:
-                self._release_stream(user_id, shard)
+            # Freed even if a cancel left its close running, which goes on in
+            # its own task: kept, the next subscribe here would reuse it.
+            if not stream.handlers:
+                self._release_stream(user_id, streams, shard, stream)
             raise
 
     async def _unsubscribe(
@@ -292,10 +558,16 @@ class ConnectionManager:
         for shard, stream in list(streams.items()):
             if full_channel not in stream.handlers:
                 continue
-            await stream.remove(full_channel)
-            if not stream.handlers:
-                streams.pop(shard, None)
-                self._release_stream(user_id, shard)
+            try:
+                await stream.remove(full_channel)
+            finally:
+                # Also when stopping it raised the caller's cancel, but only
+                # once it is closed: a close still running keeps the stream,
+                # and its slot, for the socket's disconnect to wait out. That
+                # leftover is only for disconnect_socket: only the socket's
+                # teardown cancels an unsubscribe, so no subscribe follows.
+                if not stream.handlers and stream.holds_no_connection:
+                    self._release_stream(user_id, streams, shard, stream)
             return
 
     def _outbox_for(self, user_id: str, websocket: WebSocket) -> WSOutbox:
@@ -330,13 +602,20 @@ class ConnectionManager:
             # Nothing they read would reach the client now, and the close may
             # never get through a transport the client has stopped reading. A
             # copy: the socket's own messages can still drop streams meanwhile.
-            for stream in list(self._ws_streams.get(websocket, {}).values()):
+            streams = self._ws_streams.get(websocket, {})
+            for shard, stream in list(streams.items()):
                 try:
                     await stream.stop()
+                # Not BaseException: only disconnect_socket cancels this, and
+                # it stops the streams a cancel leaves here itself.
                 except Exception:
                     logger.warning(
                         "Failed to stop a slow client's stream", exc_info=True
                     )
+                else:
+                    # A close still in progress keeps its slot for disconnect.
+                    if stream.holds_no_connection:
+                        self._release_stream(user_id, streams, shard, stream)
         finally:
             await self._close_to_resync(websocket, "Client fell behind")
 
@@ -351,7 +630,7 @@ class ConnectionManager:
         # Accepted first, so the client gets 1013 rather than a failed handshake.
         logger.warning(f"Refusing WebSocket for user #{user_id}: server busy")
         try:
-            await websocket.accept()
+            await accept_once(websocket)
             await websocket.close(
                 code=WS_CLOSE_TRY_AGAIN_LATER, reason="Try again later"
             )
@@ -368,7 +647,18 @@ class ConnectionManager:
             return held < MAX_STREAMS_PER_SHARD
         return held < MAX_STREAMS_PER_SHARD - MAX_STREAMS_PER_SHARD // 4
 
-    def _release_stream(self, user_id: str, shard: Shard) -> None:
+    def _release_stream(
+        self,
+        user_id: str,
+        streams: dict[Shard, "_ShardStream"],
+        shard: Shard,
+        stream: "_ShardStream",
+    ) -> None:
+        # Overflow, unsubscribe and disconnect can await the same stop.
+        # Only the caller removing this exact stream returns its slot.
+        if streams.get(shard) is not stream:
+            return
+        del streams[shard]
         self._streams_per_shard[shard] -= 1
         if self._streams_per_shard[shard] <= 0:
             del self._streams_per_shard[shard]
@@ -389,6 +679,7 @@ class ConnectionManager:
         websocket: WebSocket,
         channel_key: str,
         raw_payload: Optional[bytes | str],
+        required_scope: _ExecutionSubscriptionScope | None = None,
     ) -> None:
         if raw_payload is None:
             return
@@ -414,6 +705,18 @@ class ConnectionManager:
             method = _EVENT_TYPE_TO_METHOD_MAP.get(ExecutionEventType(event_type))
             if method is None:
                 return
+            if required_scope is not None:
+                execution_id = (
+                    event_data.get("id")
+                    if method == WSMethod.GRAPH_EXECUTION_EVENT
+                    else event_data.get("graph_exec_id")
+                )
+                if not isinstance(execution_id, str):
+                    return
+                if not await self._run_in_scope(
+                    websocket, channel_key, required_scope, execution_id
+                ):
+                    return
             message = WSMessage(
                 method=method,
                 channel=channel_key,
@@ -425,6 +728,45 @@ class ConnectionManager:
                 logger.debug("Dropped exec event on closed WS for %s", channel_key)
                 return
             logger.exception("Failed to forward exec event on %s", channel_key)
+
+    async def _run_in_scope(
+        self,
+        websocket: WebSocket,
+        channel_key: str,
+        scope: _ExecutionSubscriptionScope,
+        execution_id: str,
+    ) -> bool:
+        """Whether run *execution_id* is in *scope*: read at its first event
+        and held for SCOPE_CHECK_HOLDS_S, as one run sends many events."""
+        runs = self._runs_in_scope.setdefault(websocket, {}).setdefault(channel_key, {})
+        held = runs.get(execution_id)
+        if held is not None and monotonic() - held[1] < SCOPE_CHECK_HOLDS_S:
+            return held[0]
+        execution = await get_graph_execution_exact_scope(
+            scope.user_id, execution_id, scope.organization_id, scope.team_id
+        )
+        in_scope = (
+            execution is not None
+            and execution.graph_id == scope.graph_id
+            and (scope.execution_id is None or execution.id == scope.execution_id)
+        )
+        # A run read again gives up its own place first, so its fresh answer
+        # never pushes out another run: not even when a second read of it,
+        # under way at once, finds the first one's answer already there.
+        runs.pop(execution_id, None)
+        if len(runs) >= _RUNS_REMEMBERED:
+            now = monotonic()
+            for stale in [
+                run for run, (_, at) in runs.items() if now - at >= SCOPE_CHECK_HOLDS_S
+            ]:
+                runs.pop(stale)
+        # Still full of runs within their hold: the one read longest ago goes
+        # (the dict keeps them in the order they were read), so a subscription
+        # never remembers more than the cap.
+        while len(runs) >= _RUNS_REMEMBERED:
+            runs.pop(next(iter(runs)))
+        runs[execution_id] = (in_scope, monotonic())
+        return in_scope
 
     async def _start_notification_subscription(
         self, websocket: WebSocket, *, user_id: str
@@ -554,7 +896,7 @@ class _ShardStream:
         self._subscribing[channel] = confirmed
         try:
             # SSUBSCRIBE has no socket timeout of its own.
-            async with asyncio.timeout(_SUBSCRIBE_TIMEOUT_S):
+            async with _subscribe_deadline():
                 await subscription.add(channel)
                 await confirmed
         except TimeoutError:
@@ -611,21 +953,44 @@ class _ShardStream:
             del self._unsubscribing[channel]
 
     async def stop(self) -> None:
+        """End the pump and close the connection. A caller that is being
+        cancelled, as at shutdown, is still cancelled once both are done."""
         self._stopping = True
-        if self._task is not None:
-            self._task.cancel()
-            try:
-                await self._task
-            except (asyncio.CancelledError, Exception):
-                pass
+        try:
+            if self._task is not None:
+                self._task.cancel()
+                try:
+                    await self._task
+                except asyncio.CancelledError:
+                    # The pump ending on the cancel above, unless the caller
+                    # is being cancelled too: that cancel is the caller's.
+                    caller = asyncio.current_task()
+                    if caller is not None and caller.cancelling():
+                        raise
+                except Exception:
+                    pass
+        finally:
             self._task = None
-        # Closing the connection drops every SSUBSCRIBE it carried.
-        await self._close_quietly()
+            # Closing the connection drops every SSUBSCRIBE it carried.
+            await self._close_quietly()
+
+    @property
+    def holds_no_connection(self) -> bool:
+        """None opened, or the last one's close has ended. Unlike
+        ``ShardedSubscription.closed``, also true of a stream never opened."""
+        return self._subscription is None
 
     async def _close_quietly(self) -> None:
-        if self._subscription is not None:
-            await self._subscription.aclose()
-            self._subscription = None
+        subscription = self._subscription
+        if subscription is None:
+            return
+        try:
+            await subscription.aclose()
+        finally:
+            # Kept until the close has ended, which a cancel's wait can stop
+            # short of: a later stop() then waits for the same close.
+            if subscription.closed and self._subscription is subscription:
+                self._subscription = None
 
     async def _pump(self, subscription: ShardedSubscription) -> None:
         try:
@@ -699,9 +1064,25 @@ class _ShardStream:
             logger.exception(f"Websocket message-handler failed for {channel}")
 
 
+def _subscribe_deadline() -> asyncio.Timeout:
+    """The bound on Redis confirming one SSUBSCRIBE, from now: a function of
+    its own so a test can expire it at the point it chooses."""
+    return asyncio.timeout(_SUBSCRIBE_TIMEOUT_S)
+
+
 def graph_exec_channel_key(user_id: str, *, graph_exec_id: str) -> str:
     return f"{user_id}|graph_exec#{graph_exec_id}"
 
 
-def _graph_execs_channel_key(user_id: str, *, graph_id: str) -> str:
-    return f"{user_id}|graph#{graph_id}|executions"
+def _graph_execs_channel_key(
+    user_id: str,
+    *,
+    graph_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+) -> str:
+    organization_key = organization_id or "__personal__"
+    team_key = team_id or "__org_home__"
+    return (
+        f"{user_id}|org#{organization_key}|team#{team_key}|graph#{graph_id}|executions"
+    )

@@ -11,17 +11,24 @@ import Link from "next/link";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
 import { cn } from "@/lib/utils";
+import { getLibraryAgentHref } from "@/services/org-team/builder";
+import { useCopilotTenantScope } from "../../CopilotTenantScopeContext";
 import { CARD, HALF, RESULT_GRID, StatusPill } from "./ResultCards";
 import { asObject, inline, resultItemKey, str } from "./resultHelpers";
 import { SubSessionLive, useSubSessionEffectiveStatus } from "./SubSessionLive";
+import { useCardExpertTitle } from "./useCardExpertTitle";
 import { BackgroundSubtaskStop } from "./BackgroundSubtaskStop";
 import { Text } from "@/components/atoms/Text/Text";
 
-function agentHref(agent: Record<string, unknown>): string | null {
+function agentHref(
+  agent: Record<string, unknown>,
+  organizationId: string | null,
+  teamId: string | null,
+): string | null {
   const id = str(agent, "id");
   if (!id) return null;
   if (str(agent, "source") === "library")
-    return `/library/agents/${encodeURIComponent(id)}`;
+    return getLibraryAgentHref(id, organizationId, teamId);
   const [creator, slug, ...rest] = id.split("/");
   if (!creator || !slug || rest.length > 0) return null;
   return `/marketplace/agent/${encodeURIComponent(creator)}/${encodeURIComponent(slug)}`;
@@ -45,7 +52,7 @@ function CardLink({ href, label }: CardLinkProps) {
     <Link
       href={href}
       aria-label={label}
-      className="shrink-0 rounded-full p-1 text-foreground-subtle transition-colors hover:bg-surface-hover hover:text-foreground-body"
+      className="shrink-0 rounded-pill p-1 text-foreground-subtle transition-colors hover:bg-surface-hover hover:text-foreground-body"
     >
       <Icon icon={LinkSquare01Icon} size={14} />
     </Link>
@@ -53,10 +60,11 @@ function CardLink({ href, label }: CardLinkProps) {
 }
 
 export function AgentListCard({ agents }: AgentListCardProps) {
+  const scope = useCopilotTenantScope();
   return (
     <div className={RESULT_GRID}>
       {agents.map((agent, i) => {
-        const href = agentHref(agent);
+        const href = agentHref(agent, scope.organizationId, scope.teamId);
         const runs = typeof agent.runs === "number" ? agent.runs : null;
         const rating = typeof agent.rating === "number" ? agent.rating : null;
         const subtitle = str(agent, "description");
@@ -71,7 +79,9 @@ export function AgentListCard({ agents }: AgentListCardProps) {
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5">
                 <Text
-                  variant="body-sm-medium-inherit"
+                  variant="body-sm"
+                  weight="medium"
+                  leading="inherit"
                   tone="emphasis"
                   className="min-w-0 truncate"
                 >
@@ -84,7 +94,12 @@ export function AgentListCard({ agents }: AgentListCardProps) {
                 )}
               </div>
               {subtitle && (
-                <Text variant="small-tight" tone="muted" className="truncate">
+                <Text
+                  variant="small"
+                  leading="4"
+                  tone="muted"
+                  className="truncate"
+                >
                   {subtitle}
                 </Text>
               )}
@@ -114,12 +129,17 @@ export function AgentListCard({ agents }: AgentListCardProps) {
 }
 
 export function AgentSavedCard({ output }: OutputCardProps) {
+  const scope = useCopilotTenantScope();
   const name = str(output, "agent_name", "name", "graph_name") ?? "Workflow";
   const version = output.graph_version;
   const libraryLink =
     str(output, "library_agent_link") ??
     (str(output, "library_agent_id")
-      ? `/library/agents/${str(output, "library_agent_id")}`
+      ? getLibraryAgentHref(
+          str(output, "library_agent_id") as string,
+          scope.organizationId,
+          scope.teamId,
+        )
       : null);
   const builderLink = str(output, "agent_page_link");
   return (
@@ -128,14 +148,16 @@ export function AgentSavedCard({ output }: OutputCardProps) {
         <Icon icon={Robot01Icon} size={15} tone="secondary" />
       </div>
       <Text
-        variant="body-sm-medium-inherit"
+        variant="body-sm"
+        weight="medium"
+        leading="inherit"
         tone="emphasis"
         className="min-w-0 flex-1 truncate"
       >
         {name}
       </Text>
       {typeof version === "number" && (
-        <span className="shrink-0 rounded-full bg-surface-hover px-2 py-0.5 text-caption-sm leading-inherit text-foreground-tertiary">
+        <span className="shrink-0 rounded-pill bg-surface-hover px-2 py-0.5 text-caption-sm leading-inherit text-foreground-tertiary">
           v{version}
         </span>
       )}
@@ -143,7 +165,7 @@ export function AgentSavedCard({ output }: OutputCardProps) {
         <Link
           href={builderLink}
           aria-label="Open in builder"
-          className="shrink-0 rounded-full p-1 text-foreground-subtle transition-colors hover:bg-surface-hover hover:text-foreground-body"
+          className="shrink-0 rounded-pill p-1 text-foreground-subtle transition-colors hover:bg-surface-hover hover:text-foreground-body"
         >
           <Icon icon={WrenchIcon} size={14} />
         </Link>
@@ -164,20 +186,22 @@ export function AgentPreviewCard({ output }: OutputCardProps) {
       </div>
       <div className="min-w-0 flex-1">
         <Text
-          variant="body-sm-medium-inherit"
+          variant="body-sm"
+          weight="medium"
+          leading="inherit"
           tone="emphasis"
           className="truncate"
         >
           {name}
         </Text>
         {str(output, "description", "message") && (
-          <Text variant="small-tight" tone="muted" className="truncate">
+          <Text variant="small" leading="4" tone="muted" className="truncate">
             {str(output, "description", "message")}
           </Text>
         )}
       </div>
       {count !== null && (
-        <span className="shrink-0 rounded-full bg-surface-hover px-2 py-0.5 text-caption-sm leading-inherit text-foreground-tertiary">
+        <span className="shrink-0 rounded-pill bg-surface-hover px-2 py-0.5 text-caption-sm leading-inherit text-foreground-tertiary">
           {count} block{count === 1 ? "" : "s"}
         </span>
       )}
@@ -207,7 +231,7 @@ export function SubSessionCard({
     typeof output.elapsed_seconds === "number" ? output.elapsed_seconds : null;
   const expert = asObject(output.expert);
   const avatarUrl = expert && str(expert, "avatar_url");
-  const role = expert && str(expert, "role");
+  const roleLabel = useCardExpertTitle(expert);
   const name =
     (expert && str(expert, "name")) ??
     (background ? "Background subtask" : "Expert");
@@ -216,14 +240,16 @@ export function SubSessionCard({
       <div className="flex items-center gap-2.5">
         <ExpertAvatar name={name} avatarUrl={avatarUrl ?? null} size={28} />
         <Text
-          variant="body-sm-medium-inherit"
+          variant="body-sm"
+          weight="medium"
+          leading="inherit"
           tone="emphasis"
           className="min-w-0 flex-1 truncate"
         >
           {name}
-          {role && (
+          {roleLabel && (
             <span className="ml-1.5 font-normal text-foreground-subtle">
-              {role}
+              {roleLabel}
             </span>
           )}
         </Text>

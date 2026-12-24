@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import output from "../../../../tools/RenderUI/__tests__/renderUIOutput.json";
+import output from "../../../RenderUI/__tests__/renderUIOutput.json";
 import { CopilotChatActionsProvider } from "../../../CopilotChatActionsProvider/CopilotChatActionsProvider";
 import type { MessagePart } from "../../helpers";
 import { ChainMessageParts } from "../ChainMessageParts";
@@ -43,6 +43,7 @@ function renderParts({
   render(
     <CopilotChatActionsProvider onSend={onSend}>
       <ChainMessageParts
+        isLatestAnswer
         parts={parts}
         messageID="message-1"
         isCurrentlyStreaming={isCurrentlyStreaming}
@@ -168,6 +169,7 @@ describe("render_ui cards", () => {
     const { container } = render(
       <CopilotChatActionsProvider onSend={vi.fn()}>
         <ChainMessageParts
+          isLatestAnswer
           parts={[toolPart({ output: "{not json" })]}
           messageID="message-1"
           isCurrentlyStreaming={false}

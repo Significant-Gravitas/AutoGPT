@@ -13,16 +13,12 @@ const OVERLAP = 7;
 
 interface Props {
   steps: Step[];
-  isLive?: boolean;
 }
 
-export function StepsBlock({ steps, isLive = false }: Props) {
+export function StepsBlock({ steps }: Props) {
   const styles = useStyles();
   const colors = useColors();
   const [isOpen, setIsOpen] = useState(false);
-  const live = isLive || steps.some((step) => step.state === "running");
-
-  if (live) return <Rail steps={steps} />;
 
   const count = steps.length === 1 ? "1 step" : `${steps.length} steps`;
 

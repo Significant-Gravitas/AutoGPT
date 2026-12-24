@@ -1,6 +1,7 @@
 import { isPaywallError } from "@/components/contextual/PaywallToast/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
-import { uploadFileDirect } from "@/lib/direct-upload";
+import { uploadFileDirect, type UploadTenantScope } from "@/lib/direct-upload";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import type { FileUIPart, UIMessage } from "ai";
 import {
   useCopilotStreamStore,
@@ -45,6 +46,9 @@ interface SendArgs {
   sessionId: string;
   message: OutgoingMessage;
   sendMessage: SendMessageFn;
+  /** The chat's own workspace, which its files are uploaded to; unknown only
+   *  while the chat loads, when a message with files can't go out. */
+  scope?: UploadTenantScope;
   /** Awaited once the uploads are done and before the send: `true` sends,
    *  `false` drops the message. The placeholder shows the whole time. */
   waitUntilReady?: () => Promise<boolean>;
@@ -89,6 +93,7 @@ export async function sendWithAttachments({
   message,
   sendMessage,
   waitUntilReady,
+  scope,
 }: SendArgs) {
   const { text, files, parts, metadata, timing } = message;
   // The per-click UUID that becomes the backend's ``ChatMessage.id``
@@ -111,7 +116,7 @@ export async function sendWithAttachments({
   useCopilotStreamStore.getState().setPendingUploadSend(sessionId, pending);
   let send: Promise<void> | undefined;
   try {
-    const uploaded = await uploadFiles(files, sessionId);
+    const uploaded = await uploadFiles(files, sessionId, scope);
     let sentParts = [...parts, ...buildFileParts(uploaded)];
     if (files.length > 0 && uploaded.length === 0) {
       toast({
@@ -161,14 +166,39 @@ export function describePendingUpload(
   return { text: message.text, attachments: [...stored, ...local] };
 }
 
+const MAX_UPLOAD_FAILURE_REASON = 300;
+// What the upload route answers about the file itself: too large, over the
+// quota, a refused type or name. Anything else (a 5xx, an expired session, a
+// dropped connection) is not the user's to fix, and its text can name
+// internals, so the toast names only the file then.
+const UPLOAD_REFUSAL_STATUSES = new Set([400, 409, 413]);
+
+function describeUploadFailure(fileName: string, err: unknown): string {
+  if (
+    !(err instanceof ApiError) ||
+    !UPLOAD_REFUSAL_STATUSES.has(err.status) ||
+    !err.message
+  ) {
+    return fileName;
+  }
+  const reason =
+    err.message.length > MAX_UPLOAD_FAILURE_REASON
+      ? `${err.message.slice(0, MAX_UPLOAD_FAILURE_REASON)}…`
+      : err.message;
+  return `${fileName}: ${reason}`;
+}
+
 async function uploadFiles(
   files: File[],
   sessionId: string,
+  scope: UploadTenantScope | undefined,
 ): Promise<UploadedFile[]> {
+  if (files.length === 0) return [];
+  if (!scope) throw new Error("The chat is still loading. Please try again.");
   const results = await Promise.allSettled(
     files.map(async (file) => {
       try {
-        const data = await uploadFileDirect(file, sessionId);
+        const data = await uploadFileDirect(file, sessionId, scope);
         if (!data.file_id) throw new Error("No file_id returned");
         return {
           file_id: data.file_id,
@@ -181,7 +211,7 @@ async function uploadFiles(
         console.error("File upload failed:", err);
         toast({
           title: "File upload failed",
-          description: file.name,
+          description: describeUploadFailure(file.name, err),
           variant: "destructive",
         });
         throw err;

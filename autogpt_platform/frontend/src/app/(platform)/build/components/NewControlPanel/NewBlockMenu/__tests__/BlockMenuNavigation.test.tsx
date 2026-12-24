@@ -151,4 +151,15 @@ describe("block menu filters", () => {
     fireEvent.click(screen.getByText("Blocks"));
     expect(useBlockMenuStore.getState().filters).toEqual([]);
   });
+
+  // An icon alone, so a screen reader needs its name (#17608)
+  test("the filters panel's close button is named", async () => {
+    render(<BlockMenuFilters />);
+
+    fireEvent.click(screen.getByRole("button", { name: "All filters" }));
+
+    expect(
+      await screen.findByRole("button", { name: "Close filters" }),
+    ).toBeDefined();
+  });
 });

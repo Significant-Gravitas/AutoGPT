@@ -1,15 +1,21 @@
 "use client";
 
 import {
+  getFeatureFlags,
   getGetFeatureFlagsQueryKey,
   useGetFeatureFlags,
-  type getFeatureFlagsResponse,
 } from "@/app/api/__generated__/endpoints/feature-flags/feature-flags";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { useConsent } from "@/services/consent/useConsent";
 import { environment } from "@/services/environment";
 import posthog from "posthog-js";
 import type { FlagSourceResult } from "../flag-source";
+import {
+  type FlagsResponse,
+  isUnanswered,
+  readFlag,
+  withLastAnswer,
+} from "../last-answer";
 
 const FLAGS_STALE_MS = 60_000;
 const UNANSWERED_RETRY_MS = 5_000;
@@ -25,6 +31,13 @@ export function useServerFlag(key: string): FlagSourceResult {
   const { data } = useGetFeatureFlags(params, {
     query: {
       queryKey: [...getGetFeatureFlagsQueryKey(params), userID],
+      // The key names the account, so what is kept is its own, and the cache is
+      // cleared on sign-out.
+      queryFn: async ({ client, queryKey, signal }) =>
+        withLastAnswer(
+          await getFeatureFlags(params, { signal }),
+          client.getQueryData<FlagsResponse>(queryKey),
+        ),
       enabled: !isUserLoading,
       staleTime: FLAGS_STALE_MS,
       // A consent answer keeps the last flags until the new ones land; another
@@ -40,18 +53,12 @@ export function useServerFlag(key: string): FlagSourceResult {
             2 ** (state.dataUpdateCount + state.errorUpdateCount - 1),
           FLAGS_STALE_MS,
         ),
-      select: (response) => (response.status === 200 ? response.data : null),
+      // The flag alone, so a new answer with the same value re-renders nobody.
+      select: (response) => readFlag(response, key),
     },
   });
 
-  if (!data) return { value: undefined, resolved: false };
-  const flags: Record<string, unknown> = data.flags;
-  // A flag left out has no answer yet, so it resolves only with no vendor to wait
-  // for; one answered null has no definition there, so its default stands.
-  return {
-    value: flags[key],
-    resolved: key in flags || !data.configured,
-  };
+  return data ?? readFlag(undefined, key);
 }
 
 // Only with analytics consent does a signed-out visitor get their own bucket;
@@ -61,15 +68,4 @@ function consentedVisitorID(analytics: boolean) {
     return null;
   }
   return posthog.get_distinct_id() || null;
-}
-
-function isUnanswered(
-  response: getFeatureFlagsResponse | undefined,
-  key: string,
-) {
-  return (
-    response?.status === 200 &&
-    response.data.configured &&
-    !(key in response.data.flags)
-  );
 }

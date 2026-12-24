@@ -2,11 +2,17 @@ import { getV2ListSessions } from "@/app/api/__generated__/endpoints/chat/chat";
 import {
   type InfiniteData,
   type QueryClient,
+  type QueryKey,
   useInfiniteQuery,
   useMutationState,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
+import {
+  getTeamScopedQueryKey,
+  getTenantRequestInit,
+} from "@/components/contextual/TeamPicker/helpers";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 import { shareSessionListData } from "./sessionListSharing";
 
 export const SESSION_LIST_PAGE_SIZE = 50;
@@ -23,6 +29,25 @@ export const SESSION_LIST_REFETCH_INTERVAL_MS = 10_000;
 // `useQuery` cache shape; keeping the infinite cache on a separate key avoids
 // shape collisions and lets us hand a stable key to invalidation callsites.
 export const SESSION_LIST_QUERY_KEY = ["copilot", "session-list"] as const;
+
+export function getSessionListQueryKey(
+  organizationId: string | null | undefined,
+  teamId: string | null | undefined,
+) {
+  return getTeamScopedQueryKey(SESSION_LIST_QUERY_KEY, organizationId, teamId);
+}
+
+/** The exact key of one scope's list, as `useSessionList` caches it. */
+export function getSessionListCacheKey(
+  organizationId: string | null | undefined,
+  teamId: string | null | undefined,
+  isTenantReady: boolean,
+) {
+  return [
+    ...getSessionListQueryKey(organizationId, teamId),
+    { isTenantReady },
+  ] as const;
+}
 
 // Outside `SESSION_LIST_QUERY_KEY`'s prefix, so invalidating the list does not
 // also re-run this poll.
@@ -46,14 +71,25 @@ interface Args {
 }
 
 export function useSessionList({ enabled = true }: Args = {}) {
+  const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
+  const activeTeamID = useOrgTeamStore((state) => state.activeTeamID);
+  const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
   const queryClient = useQueryClient();
+  const listQueryKey = getSessionListCacheKey(
+    activeOrgID,
+    activeTeamID,
+    isTenantReady,
+  );
   const query = useInfiniteQuery({
-    queryKey: SESSION_LIST_QUERY_KEY,
+    queryKey: getSessionListCacheKey(activeOrgID, activeTeamID, isTenantReady),
     queryFn: ({ pageParam }) =>
-      getV2ListSessions({
-        limit: SESSION_LIST_PAGE_SIZE,
-        offset: pageParam,
-      }),
+      getV2ListSessions(
+        {
+          limit: SESSION_LIST_PAGE_SIZE,
+          offset: pageParam,
+        },
+        getTenantRequestInit(activeOrgID, activeTeamID, isTenantReady),
+      ),
     initialPageParam: 0,
     getNextPageParam: getNextSessionListOffset,
     structuralSharing: shareSessionListData,
@@ -65,21 +101,35 @@ export function useSessionList({ enabled = true }: Args = {}) {
     // refreshes every page, however recently page 0 was patched.
     refetchOnWindowFocus: (listQuery) =>
       hasOlderPages(listQuery.state.data) ? "always" : true,
-    enabled,
+    enabled: enabled && isTenantReady,
   });
-  const isPollingFirstPage = enabled && hasOlderPages(query.data);
+  const isPollingFirstPage =
+    enabled && isTenantReady && hasOlderPages(query.data);
   useQuery({
     // Keyed on whether it polls, so the entry is created (and seeded from the
     // list below) at the moment an older page lands, not at first mount.
-    queryKey: [...SESSION_LIST_FIRST_PAGE_QUERY_KEY, isPollingFirstPage],
-    queryFn: ({ client }) => refreshFirstPage(client),
+    queryKey: [
+      ...getTeamScopedQueryKey(
+        SESSION_LIST_FIRST_PAGE_QUERY_KEY,
+        activeOrgID,
+        activeTeamID,
+      ),
+      { isTenantReady },
+      isPollingFirstPage,
+    ],
+    queryFn: ({ client }) =>
+      refreshFirstPage(
+        client,
+        getSessionListCacheKey(activeOrgID, activeTeamID, isTenantReady),
+        getTenantRequestInit(activeOrgID, activeTeamID, isTenantReady),
+      ),
     enabled: isPollingFirstPage,
     refetchInterval: SESSION_LIST_REFETCH_INTERVAL_MS,
     // Seeded from the list itself, so loading an older page does not also
     // re-request page 0 straight away; the first poll comes one interval on.
-    initialData: () => readFirstPage(queryClient),
+    initialData: () => readFirstPage(queryClient, listQueryKey),
     initialDataUpdatedAt: () =>
-      queryClient.getQueryState(SESSION_LIST_QUERY_KEY)?.dataUpdatedAt,
+      queryClient.getQueryState(listQueryKey)?.dataUpdatedAt,
     staleTime: SESSION_LIST_REFETCH_INTERVAL_MS,
     // The list's own mount and focus refetches already cover every page, so
     // this query only ever fetches on its interval.
@@ -88,7 +138,10 @@ export function useSessionList({ enabled = true }: Args = {}) {
     // Nothing reads this cache entry; the poll only patches the list.
     notifyOnChangeProps: [],
   });
-  const deletingIds = useDeletingSessionIds();
+  const deletingIds = useMutationState({
+    filters: { mutationKey: SESSION_DELETE_MUTATION_KEY, status: "pending" },
+    select: (mutation) => (mutation.state.variables as { id: string }).id,
+  });
   const sessions = flattenSessions(query.data).filter(
     (session) => !deletingIds.includes(session.id),
   );
@@ -177,8 +230,7 @@ export function removeSessionFromList(
 export function useDeletingSessionIds() {
   return useMutationState({
     filters: { mutationKey: SESSION_DELETE_MUTATION_KEY, status: "pending" },
-    select: (mutation) =>
-      (mutation.state.variables as { sessionId: string }).sessionId,
+    select: (mutation) => (mutation.state.variables as { id: string }).id,
   });
 }
 
@@ -186,48 +238,58 @@ function hasOlderPages(data: SessionListInfiniteData | undefined) {
   return (data?.pages.length ?? 0) > 1;
 }
 
-function readFirstPage(queryClient: QueryClient) {
-  return queryClient.getQueryData<SessionListInfiniteData>(
-    SESSION_LIST_QUERY_KEY,
-  )?.pages[0];
+function readFirstPage(queryClient: QueryClient, listQueryKey: QueryKey) {
+  return queryClient.getQueryData<SessionListInfiniteData>(listQueryKey)
+    ?.pages[0];
 }
 
-async function refreshFirstPage(queryClient: QueryClient) {
-  const firstPageBefore = readFirstPage(queryClient);
-  const firstPage = await getV2ListSessions({
-    limit: SESSION_LIST_PAGE_SIZE,
-    offset: 0,
-  });
+async function refreshFirstPage(
+  queryClient: QueryClient,
+  listQueryKey: QueryKey,
+  requestInit: RequestInit,
+) {
+  const firstPageBefore = readFirstPage(queryClient, listQueryKey);
+  const firstPage = await getV2ListSessions(
+    {
+      limit: SESSION_LIST_PAGE_SIZE,
+      offset: 0,
+    },
+    requestInit,
+  );
   // A list fetch still in flight (say "Load older chats") started from the
   // old pages and would put the old page 0 back when it lands, so patch after
   // it instead.
-  await settleListFetch(queryClient);
+  await settleListFetch(queryClient, listQueryKey);
   // Page 0 changed while this poll was out (a refetch or an edit of the
   // list), so it is at least as new as what this poll brought back. Sharing
   // keeps page 0's object while its content is unchanged, so a fetch of an
   // older page alone does not count.
-  if (readFirstPage(queryClient) !== firstPageBefore) return firstPage;
+  if (readFirstPage(queryClient, listQueryKey) !== firstPageBefore) {
+    return firstPage;
+  }
   const next = replaceFirstPage(
-    queryClient.getQueryData<SessionListInfiniteData>(SESSION_LIST_QUERY_KEY),
+    queryClient.getQueryData<SessionListInfiniteData>(listQueryKey),
     firstPage,
   );
   if (next) {
     // Keeps the list's own timestamp: the older pages were not fetched, so
     // they must not start counting as fresh.
-    queryClient.setQueryData(SESSION_LIST_QUERY_KEY, next, {
-      updatedAt: queryClient.getQueryState(SESSION_LIST_QUERY_KEY)
-        ?.dataUpdatedAt,
+    queryClient.setQueryData(listQueryKey, next, {
+      updatedAt: queryClient.getQueryState(listQueryKey)?.dataUpdatedAt,
     });
   } else {
-    await queryClient.invalidateQueries({ queryKey: SESSION_LIST_QUERY_KEY });
+    await queryClient.invalidateQueries({ queryKey: listQueryKey });
   }
   return firstPage;
 }
 
-async function settleListFetch(queryClient: QueryClient) {
+async function settleListFetch(
+  queryClient: QueryClient,
+  listQueryKey: QueryKey,
+) {
   const listQuery = queryClient
     .getQueryCache()
-    .find({ queryKey: SESSION_LIST_QUERY_KEY, exact: true });
+    .find({ queryKey: listQueryKey, exact: true });
   if (listQuery?.state.fetchStatus !== "fetching") return;
   await listQuery.promise?.catch(() => undefined);
 }

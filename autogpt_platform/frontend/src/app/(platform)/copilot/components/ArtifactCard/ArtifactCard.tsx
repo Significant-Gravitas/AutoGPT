@@ -10,6 +10,7 @@ import { downloadArtifact } from "../ArtifactPanel/downloadArtifact";
 import { classifyArtifact } from "../ArtifactPanel/helpers";
 import { ArrowRight01Icon, Download01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { OverflowText } from "@/components/atoms/OverflowText/OverflowText";
 import { Text } from "@/components/atoms/Text/Text";
 
 interface Props {
@@ -87,10 +88,15 @@ export function ArtifactCard({ artifact, readOnly }: Props) {
           className="shrink-0"
         />
         <div className="min-w-0 flex-1">
-          <Text variant="body-medium-tight" tone="primary" className="truncate">
-            {artifact.title}
-          </Text>
-          <Text variant="small-tight" tone="subtle">
+          <OverflowText
+            value={artifact.title}
+            variant="body"
+            weight="medium"
+            leading="5"
+            tone="primary"
+            overflow="middle"
+          />
+          <Text variant="small" leading="4" tone="subtle">
             {classification.label}
             {artifact.sizeBytes
               ? ` \u2022 ${formatSize(artifact.sizeBytes)}`
@@ -126,13 +132,18 @@ export function ArtifactCard({ artifact, readOnly }: Props) {
         className="shrink-0"
       />
       <div className="min-w-0 flex-1">
-        <Text variant="body-medium-tight" tone="primary" className="truncate">
-          {artifact.title}
-        </Text>
-        <Text variant="small-tight" tone="subtle">
+        <OverflowText
+          value={artifact.title}
+          variant="body"
+          weight="medium"
+          leading="5"
+          tone="primary"
+          overflow="middle"
+        />
+        <Text variant="small" leading="4" tone="subtle">
           <span
             className={cn(
-              "inline-block rounded-full px-1.5 py-0.5 text-caption font-medium",
+              "inline-block rounded-pill px-1.5 py-0.5 text-caption font-medium",
               artifact.origin === "user-upload"
                 ? "bg-info-surface text-info"
                 : "bg-accent-surface text-brand",
@@ -148,10 +159,8 @@ export function ArtifactCard({ artifact, readOnly }: Props) {
       <Icon
         icon={ArrowRight01Icon}
         size={16}
-        className={cn(
-          "shrink-0",
-          isActive ? "text-brand/60" : "text-foreground-disabled",
-        )}
+        tone={isActive ? undefined : "disabled"}
+        className={cn("shrink-0", isActive && "text-brand/60")}
       />
     </button>
   );

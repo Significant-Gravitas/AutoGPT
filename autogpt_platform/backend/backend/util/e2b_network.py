@@ -57,6 +57,7 @@ from pydantic import BaseModel, ConfigDict
 
 from backend.data.model import APIKeyCredentials
 from backend.data.redis_client import get_redis_async
+from backend.integrations.credential_scope import credential_organization_id
 from backend.integrations.credentials_store import is_system_credential
 from backend.util.e2b_proxy_trust import trust_proxy_ca, trusted_envs
 from backend.util.sandbox_limits import USER_KEY, start_slot, stopped, tagged
@@ -170,6 +171,9 @@ async def create_sandbox(sandbox_cls: type[S], owner: EgressOwner, **kwargs: Any
     """
     if "network" in kwargs:
         raise ValueError("A box's network is decided here, not by the caller")
+    # e2b 2.56 stopped sending this when unset, leaving it to E2B's default;
+    # keep asking for the internet access every box has had so far.
+    kwargs.setdefault("allow_internet_access", True)
     kwargs["metadata"] = tagged(kwargs.get("metadata"), owner.user_id)
     if not _on_platform_key(owner, kwargs.get("api_key")):
         return await _create_pinned(sandbox_cls, owner, **kwargs)
@@ -579,6 +583,7 @@ async def _remember(
     record = {
         "owner": owner.label,
         "user_id": owner.user_id,
+        "organization_id": credential_organization_id(),
         # Absent or false means the proxy swaps nothing for this box.
         "swaps": owner.swaps,
         # None: every provider.  Read by the backend, never by the box.

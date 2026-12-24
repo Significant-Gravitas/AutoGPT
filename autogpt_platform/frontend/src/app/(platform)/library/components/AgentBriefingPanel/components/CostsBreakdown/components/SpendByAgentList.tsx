@@ -7,6 +7,8 @@ import { formatCents } from "@/app/(platform)/copilot/components/usageHelpers";
 import Link from "next/link";
 import { useState } from "react";
 import type { AgentLookupEntry } from "../helpers";
+import { getTenantEntityKey } from "@/services/org-team/identity";
+import { getLibraryAgentHref } from "@/services/org-team/builder";
 
 interface Props {
   rollups: UserAgentCostRollup[];
@@ -28,7 +30,7 @@ export function SpendByAgentList({ rollups, agentLookup, totalCents }: Props) {
   return (
     <section className="flex flex-col gap-2 lg:mt-4">
       <div className="flex items-baseline justify-between gap-2 lg:mb-2">
-        <Text variant="body-medium" tone="emphasis">
+        <Text variant="body" weight="medium" tone="emphasis">
           Spend by workflow
         </Text>
         <Text variant="small" tone="subtle">
@@ -37,7 +39,12 @@ export function SpendByAgentList({ rollups, agentLookup, totalCents }: Props) {
       </div>
       <ul className="flex flex-col gap-4">
         {visible.map((rollup) => {
-          const agent = agentLookup.get(rollup.graph_id);
+          const rollupKey = getTenantEntityKey(
+            rollup.graph_id,
+            rollup.organization_id,
+            rollup.team_id,
+          );
+          const agent = agentLookup.get(rollupKey);
           const label =
             agent?.name ?? `Workflow ${rollup.graph_id.slice(0, 8)}`;
           const share = totalCents > 0 ? rollup.cost_cents / totalCents : 0;
@@ -47,7 +54,13 @@ export function SpendByAgentList({ rollups, agentLookup, totalCents }: Props) {
             share > 0 && sharePct === 0 ? "<1%" : `${sharePct}%`;
           const avgPerRun =
             rollup.run_count > 0 ? rollup.cost_cents / rollup.run_count : 0;
-          const href = agent ? `/library/agents/${agent.libraryAgentId}` : null;
+          const href = agent
+            ? getLibraryAgentHref(
+                agent.libraryAgentId,
+                agent.organizationId,
+                agent.teamId,
+              )
+            : null;
 
           const row = (
             <div className="flex flex-col gap-1">
@@ -56,7 +69,7 @@ export function SpendByAgentList({ rollups, agentLookup, totalCents }: Props) {
                   {label}
                 </Text>
                 <div className="tabular-nums">
-                  <Text variant="body-medium" tone="emphasis">
+                  <Text variant="body" weight="medium" tone="emphasis">
                     {formatCents(rollup.cost_cents)}
                     <Text
                       variant="small"
@@ -72,9 +85,9 @@ export function SpendByAgentList({ rollups, agentLookup, totalCents }: Props) {
                 </div>
               </div>
               <div className="flex items-center gap-2">
-                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-surface-hover">
+                <div className="h-1.5 flex-1 overflow-hidden rounded-pill bg-surface-hover">
                   <div
-                    className="h-full w-[var(--share)] rounded-full bg-info"
+                    className="h-full w-[var(--share)] rounded-pill bg-info"
                     style={{ "--share": `${widthPct}%` } as React.CSSProperties}
                     aria-hidden="true"
                   />
@@ -89,7 +102,7 @@ export function SpendByAgentList({ rollups, agentLookup, totalCents }: Props) {
           );
 
           return (
-            <li key={rollup.graph_id}>
+            <li key={rollupKey}>
               {href ? (
                 <Link
                   href={href}

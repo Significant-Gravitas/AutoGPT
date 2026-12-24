@@ -9,7 +9,6 @@ import {
 } from "./pages/build.page";
 import {
   clickRunButton,
-  dismissFeedbackDialog,
   getActiveItemId,
   importAgentFromFile,
   LibraryPage,
@@ -387,7 +386,6 @@ test("library happy path: user can run a saved agent and verify expected output"
   await libraryPage.openSavedAgent(agentName);
   await clickRunButton(page);
   await libraryPage.waitForRunToComplete();
-  await dismissFeedbackDialog(page);
 
   await libraryPage.assertRunProducedOutput();
   await libraryPage.assertRunOutputValue(outputName, /^2(?:\.0+)?$/);
@@ -438,15 +436,14 @@ test("library happy path: user can edit a saved agent from Library and keep chan
     0,
   );
 
+  // The save control always opens this form, and the test needs the save.
   await builderPage.getByTestId("save-control-save-button").click();
   const saveAgentButton = builderPage.getByRole("button", {
     name: "Save Workflow",
   });
-  if (await saveAgentButton.isVisible({ timeout: 3000 }).catch(() => false)) {
-    await expect(saveAgentButton).toBeEnabled({ timeout: 10000 });
-    await saveAgentButton.click();
-    await expect(saveAgentButton).toBeHidden({ timeout: 15000 });
-  }
+  await expect(saveAgentButton).toBeEnabled({ timeout: 10000 });
+  await saveAgentButton.click();
+  await expect(saveAgentButton).toBeHidden({ timeout: 15000 });
 
   await builderPage.reload();
   await builderTabPage.waitForNodeOnCanvas();
@@ -474,7 +471,6 @@ test("library happy path: user can rerun a completed task from the Library agent
   await libraryPage.openSavedAgent(agentName);
   await clickRunButton(page);
   await libraryPage.waitForRunToComplete();
-  await dismissFeedbackDialog(page);
 
   const rerunTaskButton = page.getByRole("button", { name: /Rerun task/i });
   await expect(rerunTaskButton).toBeVisible({ timeout: 45000 });
@@ -520,7 +516,6 @@ test("library happy path: user can delete a completed task from the run sidebar"
   await libraryPage.openSavedAgent(agentName);
   await clickRunButton(page);
   await libraryPage.waitForRunToComplete();
-  await dismissFeedbackDialog(page);
 
   // Open the per-task actions dropdown ("More actions" three-dot button)
   // and use the menu's Delete task option to remove the run.
@@ -565,7 +560,6 @@ test("library happy path: user can open the agent in builder from the exact runn
   await libraryPage.openSavedAgent(agentName);
   await clickRunButton(page);
   await libraryPage.waitForRunToComplete();
-  await dismissFeedbackDialog(page);
 
   // The "View task details" eye-icon button on a completed run opens the
   // agent in the builder in a new tab. This exercises the runner → builder

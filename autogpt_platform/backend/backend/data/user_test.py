@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, call, patch
+from urllib.parse import parse_qs, urlparse
 
 import prisma.errors
 import pytest
@@ -1153,6 +1154,10 @@ class TestTableBackedCredentials:
 
         mock_prisma = MagicMock()
         mock_prisma.integrationcredential.find_many = AsyncMock(return_value=[row])
+        # Without an organization, the user's own personal org is read.
+        mock_prisma.organization.find_first = AsyncMock(
+            return_value=MagicMock(id="personal-org")
+        )
         mocker.patch("backend.data.user.prisma", mock_prisma)
 
         result = await get_user_credentials("u1")
@@ -1161,7 +1166,17 @@ class TestTableBackedCredentials:
         assert result[0].id == "cred-1"
         assert result[0].api_key.get_secret_value() == "sk-1"
         where = mock_prisma.integrationcredential.find_many.call_args.kwargs["where"]
-        assert where == {"ownerType": "USER", "ownerId": "u1", "status": "active"}
+        assert where == {
+            "ownerType": "USER",
+            "ownerId": "u1",
+            "organizationId": "personal-org",
+            "status": "active",
+        }
+        org_where = mock_prisma.organization.find_first.call_args.kwargs["where"]
+        assert org_where == {
+            "isPersonal": True,
+            "Members": {"some": {"userId": "u1", "isOwner": True}},
+        }
 
     @pytest.mark.asyncio
     async def test_get_near_expiry_oauth_credentials_returns_only_refreshable_due_rows(
@@ -1209,6 +1224,7 @@ class TestTableBackedCredentials:
             return MagicMock(
                 id=credentials.id,
                 ownerId=owner_id,
+                organizationId="org-a",
                 encryptedPayload=cryptor.encrypt(credentials.model_dump()),
             )
 
@@ -1231,11 +1247,17 @@ class TestTableBackedCredentials:
             ]
         )
         mocker.patch("backend.data.user.prisma", mock_prisma)
-        mocker.patch("time.time", return_value=2_000_000)
+        mocker.patch("backend.data.user.time", return_value=2_000_000)
 
+        mocker.patch(
+            "backend.data.user.has_live_resource_access", AsyncMock(return_value=True)
+        )
         result = await get_near_expiry_oauth_credentials(790_400)
 
-        assert result == [("user-due", due), ("user-expired", expired)]
+        assert result == [
+            ("user-due", "org-a", due),
+            ("user-expired", "org-a", expired),
+        ]
         mock_prisma.integrationcredential.find_many.assert_awaited_once_with(
             where={"ownerType": "USER", "status": "active", "credentialType": "oauth2"}
         )
@@ -1331,7 +1353,10 @@ class TestGetOrCreateUserStatus:
 
     @pytest.mark.asyncio
     async def test_reports_newly_created_user(self):
-        db_user = MagicMock(id="user-new", email="alice@example.com", name=None)
+        # A row from before `signupReported`, which keeps the old rule.
+        db_user = MagicMock(
+            id="user-new", email="alice@example.com", name=None, signupReported=None
+        )
 
         with (
             patch.object(user_module, "prisma") as mock_prisma,
@@ -1352,7 +1377,10 @@ class TestGetOrCreateUserStatus:
 
     @pytest.mark.asyncio
     async def test_reports_existing_user(self):
-        db_user = MagicMock(id="user-existing", email="bob@example.com", name=None)
+        # A row from before `signupReported`, which keeps the old rule.
+        db_user = MagicMock(
+            id="user-existing", email="bob@example.com", name=None, signupReported=None
+        )
 
         with (
             patch.object(user_module, "prisma") as mock_prisma,
@@ -1383,7 +1411,10 @@ class TestGetOrCreateUserStatus:
         sign-up conversion header and PostHog, exactly once."""
         ensure_org, posthog_sync = stub_user_provisioning
         ensure_org.return_value = True
-        db_user = MagicMock(id="user-hooked", email="hook@example.com", name=None)
+        # A row from before `signupReported`, which keeps the old rule.
+        db_user = MagicMock(
+            id="user-hooked", email="hook@example.com", name=None, signupReported=None
+        )
 
         with (
             patch.object(user_module, "prisma") as mock_prisma,
@@ -1408,7 +1439,9 @@ class TestGetOrCreateUserStatus:
         assert result.was_created is True
         mock_prisma.user.create.assert_not_called()
         posthog_sync.assert_called_once_with("user-hooked")
-        track.assert_called_once_with(user_id="user-hooked", signup_method="email")
+        track.assert_called_once_with(
+            user_id="user-hooked", signup_method="email", marketing_consent=None
+        )
         # The email type and sign-in method MailerLite segments on, and the
         # token's role, which flags our own team.
         person.assert_called_once_with(
@@ -1420,7 +1453,10 @@ class TestGetOrCreateUserStatus:
         """Two first requests for one account (the verify link opened in two
         browsers at once) both miss the row and both create it. The loser's
         unique violation on the id means the row exists: read it back."""
-        db_user = MagicMock(id="user-raced", email="race@example.com", name=None)
+        # A row from before `signupReported`, which keeps the old rule.
+        db_user = MagicMock(
+            id="user-raced", email="race@example.com", name=None, signupReported=None
+        )
 
         with (
             patch.object(user_module, "prisma") as mock_prisma,
@@ -1462,7 +1498,10 @@ class TestGetOrCreateUserStatus:
         self, provider_id: str, expected: str
     ):
         # A Better Auth token has no app_metadata; the account row has it.
-        db_user = MagicMock(id="user-new", email="alice@example.com", name=None)
+        # A row from before `signupReported`, which keeps the old rule.
+        db_user = MagicMock(
+            id="user-new", email="alice@example.com", name=None, signupReported=None
+        )
 
         with (
             patch.object(user_module, "prisma") as mock_prisma,
@@ -1485,7 +1524,9 @@ class TestGetOrCreateUserStatus:
 
         assert find_first.await_args.kwargs["where"] == {"userId": "user-new"}
         # The user id only: email and name never go into event properties.
-        track.assert_called_once_with(user_id="user-new", signup_method=expected)
+        track.assert_called_once_with(
+            user_id="user-new", signup_method=expected, marketing_consent=None
+        )
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -1498,7 +1539,10 @@ class TestGetOrCreateUserStatus:
     async def test_new_user_without_an_auth_account_falls_back_to_the_token(
         self, lookup: AsyncMock
     ):
-        db_user = MagicMock(id="user-new", email="alice@example.com", name=None)
+        # A row from before `signupReported`, which keeps the old rule.
+        db_user = MagicMock(
+            id="user-new", email="alice@example.com", name=None, signupReported=None
+        )
 
         with (
             patch.object(user_module, "prisma") as mock_prisma,
@@ -1523,12 +1567,17 @@ class TestGetOrCreateUserStatus:
             )
 
         assert result.was_created is True
-        track.assert_called_once_with(user_id="user-new", signup_method="google")
+        track.assert_called_once_with(
+            user_id="user-new", signup_method="google", marketing_consent=None
+        )
 
     @pytest.mark.asyncio
     async def test_existing_account_syncs_nothing(self, stub_user_provisioning):
         _, posthog_sync = stub_user_provisioning
-        db_user = MagicMock(id="user-existing", email="bob@example.com", name=None)
+        # A row from before `signupReported`, which keeps the old rule.
+        db_user = MagicMock(
+            id="user-existing", email="bob@example.com", name=None, signupReported=None
+        )
 
         with (
             patch.object(user_module, "prisma") as mock_prisma,
@@ -2095,6 +2144,34 @@ async def test_unsubscribe_error_does_not_repeat_the_token():
         await user_module.unsubscribe_user_by_token(token)
 
     assert token not in str(exc.value)
+
+
+class TestUnsubscribeUserByToken:
+    @pytest.mark.asyncio
+    async def test_turns_everything_off_for_a_reserved_domain_address(self):
+        # AUTOGPT-SERVER-5E4: the stored address on a reserved domain such as
+        # `.test` must flow through the unsubscribe path without validation.
+        link = user_module.generate_unsubscribe_link("user-1")
+        token = parse_qs(urlparse(link).query)["token"][0]
+
+        with (
+            patch.object(
+                user_module,
+                "get_user_email_by_id",
+                AsyncMock(return_value="test-1@autogpt.test"),
+            ),
+            patch.object(
+                user_module, "update_user_notification_preference", AsyncMock()
+            ) as update,
+        ):
+            await user_module.unsubscribe_user_by_token(token)
+
+        sent = update.await_args.args[1]
+        assert update.await_args.args[0] == "user-1"
+        assert sent.email == "test-1@autogpt.test"
+        assert sent.briefing_frequency == BriefingFrequency.OFF
+        assert not (sent.alerts_enabled or sent.store_verdicts_enabled)
+        assert sent.daily_limit == 0
 
 
 @pytest.mark.asyncio

@@ -24,7 +24,11 @@ const dark = {
   error: "#F87171",
   errorSurface: "#3A1616",
   success: "#4ADE80",
+  successSurface: "#13281B",
+  warning: "#FBBF24",
+  warningSurface: "#33270C",
   sky: "#38BDF8",
+  orange: "#FE8700",
   avatarBorder: "rgba(255,255,255,0.12)",
   avatarTintBase: "#17171B",
   // Laid over a page pushed aside by a drawer, in the page's own colour.
@@ -40,6 +44,14 @@ const dark = {
   // The chat's round header buttons and name pill, over the thread.
   floatingButton: "#1F1F25",
   floatingRing: "#33333C",
+  // Lines between rows inside a panel card.
+  panelDivider: "#2A2A30",
+  // The marketplace's round hire button and pinned hire pill.
+  actionStrong: "#F4F4F5",
+  onActionStrong: "#141414",
+  // The tick that marks an expert already on the team.
+  hiredBadge: "#16301F",
+  onHiredBadge: "#4ADE80",
 };
 
 export type Colors = typeof dark;
@@ -67,7 +79,11 @@ const light: Colors = {
   error: "#DC2626",
   errorSurface: "#FEF5F5",
   success: "#16A34A",
+  successSurface: "#E8F6ED",
+  warning: "#B45309",
+  warningSurface: "#FFFBEB",
   sky: "#0EA5E9",
+  orange: "#FE8700",
   avatarBorder: "rgba(20,20,30,0.10)",
   avatarTintBase: "#FFFFFF",
   pageWash: "rgba(254,254,254,0.55)",
@@ -80,6 +96,11 @@ const light: Colors = {
   panelTabTrack: "#E6E6E9",
   floatingButton: "#FFFFFF",
   floatingRing: "rgba(0,0,0,0.08)",
+  panelDivider: "#EFEFF1",
+  actionStrong: "#141414",
+  onActionStrong: "#FFFFFF",
+  hiredBadge: "#E7F6EC",
+  onHiredBadge: "#16A34A",
 };
 
 export const palettes: Record<Scheme, Colors> = { dark, light };
@@ -121,6 +142,7 @@ export const shadows = {
 
 export const type = {
   title: { fontSize: 28, fontWeight: "600", lineHeight: 34 },
+  headline: { fontSize: 22, fontWeight: "600", lineHeight: 28 },
   heading: { fontSize: 18, fontWeight: "600", lineHeight: 24 },
   body: { fontSize: 16, fontWeight: "400", lineHeight: 23 },
   label: { fontSize: 15, fontWeight: "500", lineHeight: 20 },

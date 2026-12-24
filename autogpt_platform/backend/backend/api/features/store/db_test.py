@@ -1,4 +1,8 @@
+import ast
+import inspect
 import json
+import logging
+from contextlib import asynccontextmanager
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
@@ -9,27 +13,66 @@ import pytest
 from autogpt_libs.auth.permissions import OrgAction, TeamAction
 from prisma import Prisma
 
+from backend.api.features.search.embeddings import EMBEDDING_DIM
+from backend.api.features.search.hybrid_search import (
+    SEARCH_QUERY_TRUNCATED,
+    lexical_rank_tsquery_sql,
+)
 from backend.blocks.google.sheets import GoogleSheetsReadBlock
 from backend.util.exceptions import (
+    ConflictError,
     DatabaseError,
     NotAuthorizedError,
     NotFoundError,
     PreconditionFailed,
+    SubGraphsTooLargeError,
 )
 
 from . import categories as store_categories
 from . import db
+from . import exceptions as store_exceptions
+from . import submission_review_state
 from .model import MyAgentsSortBy, ProfileUpdateRequest, SubmissionStats
+from .submission_deletion_test_helpers import mock_submission_deletion
+from .submission_description import VersionHistoryRow
+
+
+@asynccontextmanager
+async def _allowed_graph_barrier(*args, **kwargs):
+    yield True
+
+
+@asynccontextmanager
+async def _allowed_attachment_barriers(*args, **kwargs):
+    yield
+
+
+@asynccontextmanager
+async def _mock_transaction():
+    yield MagicMock()
 
 
 @pytest.fixture(autouse=True)
-async def setup_prisma():
+async def setup_prisma(mocker):
+    async def canonical_scope(org_id, team_id, client=None):
+        return org_id, team_id
+
+    mocker.patch.object(db, "canonical_personal_scope", canonical_scope)
     # Don't register client if already registered
     try:
         Prisma()
     except prisma.errors.ClientAlreadyRegisteredError:
         pass
     yield
+
+
+@pytest.fixture(autouse=True)
+def _personal_org(mocker):
+    """A row written without an org takes the user's personal one."""
+    mocker.patch(
+        "backend.data.tenancy.personal_org_tenancy",
+        AsyncMock(return_value=("org-personal", "team-default")),
+    )
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -79,6 +122,58 @@ async def test_get_store_agents(mocker):
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_public_agent_download_requires_publishable_version(mocker):
+    client = AsyncMock()
+    client.find_first.return_value = None
+    mocker.patch.object(
+        prisma.models.StoreListingVersion,
+        "prisma",
+        return_value=client,
+    )
+
+    with pytest.raises(NotFoundError):
+        await db.get_agent("version-1")
+
+    where = client.find_first.await_args.kwargs["where"]
+    assert where == {
+        "id": "version-1",
+        "isAvailable": True,
+        "isDeleted": False,
+        "submissionStatus": prisma.enums.SubmissionStatus.APPROVED,
+        "StoreListing": {"is": {"isDeleted": False}},
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("sorted_by", "order"),
+    [
+        (
+            db.StoreAgentsSortOptions.NAME,
+            [{"agent_name": "asc"}, {"listing_id": "asc"}],
+        ),
+        (
+            db.StoreAgentsSortOptions.RATING,
+            [{"rating": "desc"}, {"listing_id": "asc"}],
+        ),
+        (None, []),
+    ],
+)
+async def test_get_store_agents_breaks_sort_ties_by_listing_id(
+    mocker, sorted_by, order
+):
+    mock_store_agent = mocker.patch("prisma.models.StoreAgent.prisma")
+    mock_store_agent.return_value.find_many = AsyncMock(return_value=[])
+    mock_store_agent.return_value.count = AsyncMock(return_value=0)
+
+    await db.get_store_agents(sorted_by=sorted_by, page=2, page_size=100)
+
+    find_kwargs = mock_store_agent.return_value.find_many.call_args.kwargs
+    assert find_kwargs["order"] == order
+    assert find_kwargs["skip"] == 100
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_get_store_agent_details(mocker):
     # Mock data - StoreAgent view already contains the active version data
     mock_agent = prisma.models.StoreAgent(
@@ -123,11 +218,77 @@ async def test_get_store_agent_details(mocker):
 
     # Verify single StoreAgent lookup
     mock_store_agent.return_value.find_first.assert_called_once_with(
-        where={"creator_username": "creator", "slug": "test-agent"}
+        where={
+            "creator_username": "creator",
+            "slug": "test-agent",
+            "is_available": True,
+        }
     )
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_public_agent_changelog_excludes_withdrawn_versions(mocker):
+    mock_agent = prisma.models.StoreAgent(
+        listing_id="test-id",
+        listing_version_id="version123",
+        slug="test-agent",
+        agent_name="Test Agent",
+        agent_video=None,
+        agent_image=[],
+        featured=False,
+        creator_username="creator",
+        creator_avatar=None,
+        sub_heading="Test heading",
+        description="Test description",
+        categories=[],
+        runs=0,
+        rating=0,
+        versions=["1"],
+        graph_id="graph-1",
+        graph_versions=["1"],
+        updated_at=datetime.now(),
+        is_available=True,
+        use_for_onboarding=False,
+    )
+    store_agent_client = AsyncMock()
+    store_agent_client.find_first.return_value = mock_agent
+    version_client = AsyncMock()
+    version_client.find_many.return_value = []
+    mocker.patch.object(
+        prisma.models.StoreAgent, "prisma", return_value=store_agent_client
+    )
+    mocker.patch.object(
+        prisma.models.StoreListingVersion,
+        "prisma",
+        return_value=version_client,
+    )
+
+    await db.get_store_agent_details("creator", "test-agent", include_changelog=True)
+
+    assert version_client.find_many.await_args.kwargs["where"] == {
+        "storeListingId": "test-id",
+        "submissionStatus": prisma.enums.SubmissionStatus.APPROVED,
+        "isAvailable": True,
+        "isDeleted": False,
+    }
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_public_version_lookup_requires_current_availability(mocker):
+    client = AsyncMock()
+    client.find_first.return_value = None
+    mocker.patch.object(prisma.models.StoreAgent, "prisma", return_value=client)
+
+    with pytest.raises(NotFoundError):
+        await db.get_store_agent_by_version_id("withdrawn-version")
+
+    assert client.find_first.await_args.kwargs["where"] == {
+        "listing_version_id": "withdrawn-version",
+        "is_available": True,
+    }
+
+
+@pytest.mark.asyncio
 async def test_get_store_agent_details_missing_names_the_workflow(mocker):
     mock_store_agent = mocker.patch("prisma.models.StoreAgent.prisma")
     mock_store_agent.return_value.find_first = AsyncMock(return_value=None)
@@ -205,46 +366,46 @@ async def test_get_store_creator(mocker):
     )
 
 
+@pytest.mark.parametrize("team_id", [None, "team-1"])
 @pytest.mark.asyncio(loop_scope="session")
-async def test_a_closed_accounts_creator_page_is_not_found(mocker):
-    """Closing an account hides its creator page until it is reopened."""
-    creator = mocker.patch("prisma.models.Creator.prisma")
-    creator.return_value.find_unique = AsyncMock(return_value=MagicMock(num_agents=1))
-    profile = mocker.patch("prisma.models.Profile.prisma")
-    profile.return_value.find_unique = AsyncMock(
-        return_value=MagicMock(userId="closed-user")
-    )
-    is_closed = mocker.patch.object(
-        db, "is_account_closed", AsyncMock(return_value=True)
+async def test_create_store_submission(mocker, team_id):
+    graph_prisma, version_prisma, attachment_barriers = _patch_submission(
+        mocker,
+        existing_listing=None,
+        organization_id="org-1",
+        team_id=team_id,
     )
 
-    with pytest.raises(db.store_exceptions.CreatorNotFoundError):
-        await db.get_store_creator("creator")
-
-    profile.return_value.find_unique.assert_awaited_once_with(
-        where={"username": "creator"}
-    )
-    is_closed.assert_awaited_once_with("closed-user")
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_create_store_submission(mocker):
-    graph_prisma, version_prisma = _patch_submission(mocker, existing_listing=None)
-
-    result = await _submit()
+    result = await _submit(organization_id="org-1", team_id=team_id)
 
     assert result.name == "Test Agent"
     assert result.description == "Test description"
     assert result.listing_version_id == "version-id"
-    graph_prisma.find_first.assert_called_once()
+    # The graph is read once, then again under its live-access barrier.
+    assert graph_prisma.find_first.await_count == 2
+    for invocation in graph_prisma.find_first.await_args_list:
+        assert invocation.kwargs["where"] == {
+            "id": "agent-id",
+            "version": 1,
+            "userId": "user-id",
+            "organizationId": "org-1",
+            "teamId": team_id,
+        }
+    attachment_barriers.assert_called_once_with({"agent-id"})
     version_prisma.create.assert_called_once()
+    create_data = version_prisma.create.await_args.kwargs["data"]
+    assert create_data["organizationId"] == "org-1"
+    assert create_data["teamId"] == team_id
+    assert create_data["StoreListing"]["connect_or_create"]["create"]["OwningOrg"] == {
+        "connect": {"id": "org-1"}
+    }
 
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_submission_checks_the_role_where_the_workflow_lives(mocker):
     """The workflow can live in a team the request doesn't name, so leaving
     the team header off must not get a listing past the role there."""
-    graph_prisma, version_prisma = _patch_submission(mocker, existing_listing=None)
+    graph_prisma, version_prisma, _ = _patch_submission(mocker, existing_listing=None)
     graph_prisma.find_first.return_value = (
         graph_prisma.find_first.return_value.model_copy(
             update={"organizationId": "org-1", "teamId": "team-1"}
@@ -272,7 +433,7 @@ async def test_a_submission_checks_the_role_where_the_workflow_lives(mocker):
 @pytest.mark.parametrize(
     "owning_user_id, owning_org_id, organization_id",
     [
-        pytest.param("the-creator", None, None, id="another-creators"),
+        pytest.param("the-creator", "creators-org", "org-1", id="another-creators"),
         pytest.param("user-id", "org-2", "org-1", id="another-organizations"),
     ],
 )
@@ -281,7 +442,9 @@ async def test_a_submission_never_touches_another_creators_listing(
     mocker, owning_user_id, owning_org_id, organization_id
 ):
     listing = _listing_with_a_pending_version(owning_user_id, owning_org_id)
-    _, version_prisma = _patch_submission(mocker, existing_listing=listing)
+    _, version_prisma, _ = _patch_submission(
+        mocker, existing_listing=listing, organization_id=organization_id
+    )
 
     with pytest.raises(PreconditionFailed):
         await _submit(organization_id=organization_id)
@@ -294,7 +457,6 @@ async def test_a_submission_never_touches_another_creators_listing(
     "owning_user_id, owning_org_id",
     [
         pytest.param("a-colleague", "org-1", id="the-organizations"),
-        pytest.param("user-id", None, id="own-tenant-less"),
     ],
 )
 @pytest.mark.asyncio(loop_scope="session")
@@ -302,18 +464,21 @@ async def test_a_submission_in_an_organization_lands_on_a_listing_it_owns(
     mocker, owning_user_id, owning_org_id
 ):
     listing = _listing_with_a_pending_version(owning_user_id, owning_org_id)
-    _, version_prisma = _patch_submission(mocker, existing_listing=listing)
+    _, version_prisma, _ = _patch_submission(
+        mocker, existing_listing=listing, organization_id="org-1"
+    )
 
     await _submit(organization_id="org-1")
 
     version_prisma.create.assert_awaited_once()
+    assert version_prisma.create.await_args.kwargs["data"]["organizationId"] == "org-1"
 
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_submission_running_another_users_unpublished_workflow_is_refused(
     mocker,
 ):
-    _, version_prisma = _patch_submission(mocker, existing_listing=None)
+    _, version_prisma, _ = _patch_submission(mocker, existing_listing=None)
     foreign_refs = mocker.patch(
         "backend.api.features.store.db.foreign_sub_graph_refs",
         new_callable=AsyncMock,
@@ -329,11 +494,15 @@ async def test_a_submission_running_another_users_unpublished_workflow_is_refuse
 
 
 def _patch_submission(
-    mocker, existing_listing: prisma.models.StoreListing | None
-) -> tuple[MagicMock, MagicMock]:
+    mocker,
+    existing_listing: prisma.models.StoreListing | None,
+    organization_id: str = "org-1",
+    team_id: str | None = None,
+) -> tuple[MagicMock, MagicMock, MagicMock]:
     """create_store_submission without a database, for user-id's graph agent-id
-    v1, by a member of any organization. Returns the AgentGraph and
-    StoreListingVersion prisma mocks."""
+    v1 in `organization_id`/`team_id`, by a member of any organization, with
+    every live-access barrier open. Returns the AgentGraph and
+    StoreListingVersion prisma mocks and the attachment-barrier mock."""
     now = datetime.now()
     mock_profile = prisma.models.Profile(
         id="profile-id",
@@ -366,13 +535,18 @@ def _patch_submission(
         id="agent-id",
         version=1,
         userId="user-id",
+        ownerType="USER",
         createdAt=now,
         isActive=True,
         visibility=prisma.enums.ResourceVisibility.PRIVATE,
+        organizationId=organization_id,
+        teamId=team_id,
         StoreListingVersions=[],
         User=mock_user,
     )
     mock_version = _pending_version(
+        organizationId=organization_id,
+        teamId=team_id,
         StoreListing=prisma.models.StoreListing(
             id="listing-id",
             createdAt=now,
@@ -382,14 +556,26 @@ def _patch_submission(
             slug="test-agent",
             agentGraphId="agent-id",
             owningUserId="user-id",
+            owningOrgId=organization_id,
             useForOnboarding=False,
-        )
+        ),
     )
 
     mock_agent_graph = mocker.patch("prisma.models.AgentGraph.prisma")
+    mocker.patch.object(db, "require_role_where_resource_lives", AsyncMock())
     mock_agent_graph.return_value.find_first = AsyncMock(return_value=mock_agent)
     mock_members = mocker.patch("prisma.models.OrgMember.prisma")
     mock_members.return_value.find_first = AsyncMock(return_value=MagicMock())
+    mocker.patch.object(
+        db,
+        "live_agent_graph_access_barrier",
+        side_effect=_allowed_graph_barrier,
+    )
+    attachment_barriers = mocker.patch.object(
+        db,
+        "agent_graph_attachment_barriers",
+        side_effect=_allowed_attachment_barriers,
+    )
     mocker.patch(
         "backend.api.features.store.db.transaction",
         return_value=AsyncMock(
@@ -397,15 +583,31 @@ def _patch_submission(
             __aexit__=AsyncMock(return_value=False),
         ),
     )
-    mock_sl = mocker.patch("prisma.models.StoreListing.prisma")
-    mock_sl.return_value.find_unique = AsyncMock(return_value=existing_listing)
+    mocker.patch.object(
+        db,
+        "query_raw_with_schema",
+        AsyncMock(return_value=[existing_listing] if existing_listing else []),
+    )
+    versions = (existing_listing.Versions or []) if existing_listing else []
+    mock_history = mocker.patch.object(VersionHistoryRow, "prisma")
+    mock_history.return_value.find_many = AsyncMock(
+        return_value=[
+            VersionHistoryRow(
+                id=v.id,
+                version=v.version,
+                description=v.description,
+                submissionStatus=v.submissionStatus,
+            )
+            for v in sorted(versions, key=lambda v: v.version, reverse=True)
+        ]
+    )
     mock_slv = mocker.patch("prisma.models.StoreListingVersion.prisma")
     mock_slv.return_value.create = AsyncMock(return_value=mock_version)
     mock_slv.return_value.update_many = AsyncMock()
-    return mock_agent_graph.return_value, mock_slv.return_value
+    return mock_agent_graph.return_value, mock_slv.return_value, attachment_barriers
 
 
-async def _submit(organization_id: str | None = None):
+async def _submit(organization_id: str | None = None, team_id: str | None = None):
     return await db.create_store_submission(
         user_id="user-id",
         graph_id="agent-id",
@@ -415,11 +617,12 @@ async def _submit(organization_id: str | None = None):
         sub_heading="Find test agents fast",
         description="Test description",
         organization_id=organization_id,
+        team_id_restriction=team_id,
     )
 
 
 def _listing_with_a_pending_version(
-    owning_user_id: str, owning_org_id: str | None
+    owning_user_id: str, owning_org_id: str
 ) -> prisma.models.StoreListing:
     now = datetime.now()
     return prisma.models.StoreListing(
@@ -457,8 +660,30 @@ def _pending_version(**fields) -> prisma.models.StoreListingVersion:
         submissionStatus=prisma.enums.SubmissionStatus.PENDING,
         isAvailable=True,
         submittedAt=now,
-        **fields,
+        **{"organizationId": "org-1", **fields},
     )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_approve_sub_agent_preserves_graph_organization(mocker):
+    graph = MagicMock(
+        id="sub-graph",
+        version=3,
+        name="Sub Agent",
+        description="Does one thing",
+        organizationId="org-1",
+    )
+    delegate = MagicMock()
+    delegate.find_first = AsyncMock(return_value=None)
+    delegate.create = AsyncMock()
+    store_listing = mocker.patch("prisma.models.StoreListing.prisma")
+    store_listing.return_value = delegate
+
+    await db._approve_sub_agent(MagicMock(), graph, "Main Agent", 2, "publisher-1")
+
+    data = delegate.create.await_args.kwargs["data"]
+    assert data["owningOrgId"] == "org-1"
+    assert data["Versions"]["create"][0]["organizationId"] == "org-1"
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -725,15 +950,73 @@ async def test_get_user_profile(mocker):
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_get_store_agents_rejects_nul_before_querying():
+    """A NUL must raise ValueError (a 400), not reach the lexical fallback,
+    whose database error would surface as a DatabaseError (a 500)."""
+    with (
+        patch(
+            "backend.api.features.store.hybrid_search.query_raw_with_schema",
+            AsyncMock(return_value=[]),
+        ) as hybrid_query_raw,
+        patch(
+            "backend.api.features.store.db.query_raw_with_schema",
+            AsyncMock(return_value=[]),
+        ) as fallback_query_raw,
+    ):
+        with pytest.raises(ValueError):
+            await db.get_store_agents(search_query="a\x00b")
+
+        hybrid_query_raw.assert_not_awaited()
+        fallback_query_raw.assert_not_awaited()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_get_store_agents_reports_one_cut_and_ranks_by_bounded_terms(
+    caplog: pytest.LogCaptureFixture,
+):
+    """The marketplace cuts a long query once for the whole call and reports that
+    cut with who asked, not once per search path; both paths rank rows by a
+    bounded number of its terms."""
+    caplog.set_level(logging.ERROR, logger="backend.api.features.search.hybrid_search")
+    with (
+        patch(
+            "backend.api.features.store.hybrid_search.query_raw_with_schema",
+            AsyncMock(return_value=[]),
+        ) as hybrid_query_raw,
+        patch(
+            "backend.api.features.store.db.query_raw_with_schema",
+            AsyncMock(return_value=[]),
+        ) as fallback_query_raw,
+        patch(
+            "backend.api.features.store.hybrid_search.embed_query",
+            AsyncMock(return_value=[0.1] * EMBEDDING_DIM),
+        ),
+    ):
+        await db.get_store_agents(search_query="word " * 2_000, user_id="user-1")
+
+    hybrid_sql = hybrid_query_raw.call_args.args[0]
+    assert f"ts_rank_cd(uce.search, {lexical_rank_tsquery_sql('$1')})" in hybrid_sql
+    fallback_sql = fallback_query_raw.call_args.args[0]
+    assert lexical_rank_tsquery_sql("$1") in fallback_sql
+    assert fallback_sql.count("plainto_tsquery") == 1  # the @@ match only
+    cut = [r for r in caplog.records if r.getMessage() == SEARCH_QUERY_TRUNCATED]
+    # 9,999: the bound strips before it measures, so the trailing space is gone.
+    assert [(r.measured_length, r.user_id) for r in cut] == [(9_999, "user-1")]
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_get_store_agents_with_search_parameterized():
     """Malicious search input is passed as a parameter, not concatenated into SQL."""
-    with patch(
-        "backend.api.features.store.hybrid_search.query_raw_with_schema",
-        AsyncMock(return_value=[]),
-    ) as hybrid_query_raw, patch(
-        "backend.api.features.store.db.query_raw_with_schema",
-        AsyncMock(return_value=[]),
-    ) as fallback_query_raw:
+    with (
+        patch(
+            "backend.api.features.store.hybrid_search.query_raw_with_schema",
+            AsyncMock(return_value=[]),
+        ) as hybrid_query_raw,
+        patch(
+            "backend.api.features.store.db.query_raw_with_schema",
+            AsyncMock(return_value=[]),
+        ) as fallback_query_raw,
+    ):
         malicious_search = "test'; DROP TABLE StoreAgent; --"
         result = await db.get_store_agents(search_query=malicious_search)
 
@@ -749,13 +1032,16 @@ async def test_get_store_agents_with_search_parameterized():
 @pytest.mark.asyncio(loop_scope="session")
 async def test_get_store_agents_with_search_and_filters_parameterized():
     """Malicious creator/category values are bound as parameters across all filters."""
-    with patch(
-        "backend.api.features.store.hybrid_search.query_raw_with_schema",
-        AsyncMock(return_value=[]),
-    ), patch(
-        "backend.api.features.store.db.query_raw_with_schema",
-        AsyncMock(return_value=[]),
-    ) as fallback_query_raw:
+    with (
+        patch(
+            "backend.api.features.store.hybrid_search.query_raw_with_schema",
+            AsyncMock(return_value=[]),
+        ),
+        patch(
+            "backend.api.features.store.db.query_raw_with_schema",
+            AsyncMock(return_value=[]),
+        ) as fallback_query_raw,
+    ):
         malicious_creator = "creator1'; DROP TABLE Users; --"
         malicious_category = "AI'; DELETE FROM StoreAgent; --"
         result = await db.get_store_agents(
@@ -778,13 +1064,16 @@ async def test_get_store_agents_with_search_and_filters_parameterized():
 @pytest.mark.asyncio(loop_scope="session")
 async def test_get_store_agents_search_category_array_injection():
     """Category injection attempt is bound as a parameter, not interpolated."""
-    with patch(
-        "backend.api.features.store.hybrid_search.query_raw_with_schema",
-        AsyncMock(return_value=[]),
-    ), patch(
-        "backend.api.features.store.db.query_raw_with_schema",
-        AsyncMock(return_value=[]),
-    ) as fallback_query_raw:
+    with (
+        patch(
+            "backend.api.features.store.hybrid_search.query_raw_with_schema",
+            AsyncMock(return_value=[]),
+        ),
+        patch(
+            "backend.api.features.store.db.query_raw_with_schema",
+            AsyncMock(return_value=[]),
+        ) as fallback_query_raw,
+    ):
         malicious_category = "AI'; DROP TABLE StoreAgent; --"
         result = await db.get_store_agents(
             search_query="test",
@@ -851,6 +1140,18 @@ async def test_get_store_creators_accepts_long_and_blank_queries(
     assert {
         match["contains"] for field in where.get("OR", []) for match in field.values()
     } == searched_for
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_get_store_creators_rejects_nul_before_querying(mocker):
+    creators = mocker.patch("prisma.models.Creator.prisma")
+    creators.return_value.find_many = AsyncMock(return_value=[])
+    creators.return_value.count = AsyncMock(return_value=0)
+
+    with pytest.raises(ValueError):
+        await db.get_store_creators(search_query="a\x00b")
+
+    creators.return_value.find_many.assert_not_awaited()
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -954,7 +1255,10 @@ async def test_get_store_submissions_reuses_stats_total_for_pagination(mocker):
         run_count=10,
         review_count=2,
         review_avg_rating=4.0,
+        organization_id=None,
+        team_id=None,
     )
+    object.__setattr__(mock_submission, "team_id", None)
 
     mock_store_sub = mocker.patch("prisma.models.StoreSubmission.prisma")
     mock_store_sub.return_value.find_many = AsyncMock(return_value=[mock_submission])
@@ -1152,12 +1456,14 @@ def _make_library_agent(idx: int, now: datetime) -> prisma.models.LibraryAgent:
         id=f"graph-{idx}",
         version=1,
         userId="user-id",
+        ownerType="USER",
         createdAt=now,
         updatedAt=now,
         isActive=True,
         name=f"Agent {idx}",
         description=f"Description {idx}",
         visibility=prisma.enums.ResourceVisibility.PRIVATE,
+        organizationId="org-1",
     )
     return prisma.models.LibraryAgent.model_construct(
         id=f"library-{idx}",
@@ -1174,6 +1480,7 @@ def _make_library_agent(idx: int, now: datetime) -> prisma.models.LibraryAgent:
         settings={},
         imageUrl=None,
         AgentGraph=graph,
+        organizationId="org-1",
     )
 
 
@@ -1286,6 +1593,55 @@ async def test_get_my_agents_search_filters_agent_name_and_description(mocker):
     mock_library.return_value.count.assert_called_once_with(where=expected_where)
 
 
+@pytest.mark.asyncio(loop_scope="session")
+async def test_get_my_agents_org_home_excludes_revoked_teams(mocker):
+    mock_library = mocker.patch("prisma.models.LibraryAgent.prisma")
+    mock_library.return_value.find_many = AsyncMock(return_value=[])
+    mock_library.return_value.count = AsyncMock(return_value=0)
+    mocker.patch.object(
+        db,
+        "get_user_team_ids",
+        AsyncMock(return_value=["active-team"]),
+    )
+
+    await db.get_my_agents(user_id="user-id", organization_id="org-A")
+
+    where = mock_library.return_value.find_many.call_args.kwargs["where"]
+    assert where["organizationId"] == "org-A"
+    assert where["OR"] == [
+        {"teamId": None},
+        {"teamId": {"in": ["active-team"]}},
+    ]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_get_my_agents_search_matches_wildcards_literally(mocker):
+    library = mocker.patch("prisma.models.LibraryAgent.prisma")
+    library.return_value.find_many = AsyncMock(return_value=[])
+    library.return_value.count = AsyncMock(return_value=0)
+
+    await db.get_my_agents(user_id="user-id", search_query="web_scraper 100%")
+
+    where = library.return_value.find_many.call_args.kwargs["where"]
+    pattern = {"contains": r"web\_scraper 100\%", "mode": "insensitive"}
+    assert where["AgentGraph"]["is"]["OR"] == [
+        {"name": pattern},
+        {"description": pattern},
+    ]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_get_my_agents_rejects_nul_before_querying(mocker):
+    library = mocker.patch("prisma.models.LibraryAgent.prisma")
+    library.return_value.find_many = AsyncMock(return_value=[])
+    library.return_value.count = AsyncMock(return_value=0)
+
+    with pytest.raises(ValueError):
+        await db.get_my_agents(user_id="user-id", search_query="a\x00b")
+
+    library.return_value.find_many.assert_not_awaited()
+
+
 def _submission_version(
     owning_org_id: str | None,
     owning_user_id: str = "user-1",
@@ -1296,68 +1652,84 @@ def _submission_version(
     version = MagicMock()
     version.id = "slv-1"
     version.storeListingId = "sl-1"
+    version.agentGraphId = "graph-1"
+    version.agentGraphVersion = 1
     version.submissionStatus = prisma.enums.SubmissionStatus.PENDING
     version.StoreListing = MagicMock()
     version.StoreListing.owningOrgId = owning_org_id
     version.StoreListing.owningUserId = owning_user_id
+    version.AgentGraph = MagicMock()
+    version.AgentGraph.id = "graph-1"
+    version.AgentGraph.version = 1
+    version.AgentGraph.userId = owning_user_id
+    version.AgentGraph.organizationId = owning_org_id
+    version.AgentGraph.teamId = None
     return version
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_delete_store_submission_blocks_cross_org(mocker):
-    """A caller acting in org A must not delete org B's submission, even if
-    they were the original submitting user."""
-    version = _submission_version(owning_org_id="org-B")
-    mock_client = AsyncMock()
-    mock_client.find_unique.return_value = version
-    mocker.patch.object(
-        prisma.models.StoreListingVersion, "prisma", return_value=mock_client
+async def test_delete_store_submission_allows_owner(mocker):
+    tx, versions = mock_submission_deletion(
+        mocker, owning_user_id="user-1", owning_org_id="org-A"
     )
-
-    result = await db.delete_store_submission(
+    await db.delete_store_submission_or_raise(
         user_id="user-1", store_listing_version_id="slv-1", organization_id="org-A"
     )
 
-    assert result is False
-    mock_client.delete.assert_not_called()
+    tx.query_raw.assert_awaited_once()
+    versions.delete_many.assert_awaited_once_with(
+        where={
+            "id": "slv-1",
+            "submissionStatus": {"not": prisma.enums.SubmissionStatus.APPROVED},
+        }
+    )
+    versions.count.assert_awaited_once_with(where={"storeListingId": "sl-1"})
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_delete_store_submission_allows_own_org(mocker):
-    version = _submission_version(owning_org_id="org-A")
-    mock_client = AsyncMock()
-    mock_client.find_unique.return_value = version
-    mock_client.count.return_value = 1  # other versions remain
-    mocker.patch.object(
-        prisma.models.StoreListingVersion, "prisma", return_value=mock_client
+@pytest.mark.parametrize(
+    ("owning_user_id", "owning_org_id", "caller_org_id"),
+    [
+        (None, None, "org-A"),
+        ("user-2", None, None),
+        ("user-1", "org-B", "org-A"),
+    ],
+    ids=["missing", "another-user", "another-org"],
+)
+async def test_delete_store_submission_missing_or_foreign(
+    mocker, owning_user_id, owning_org_id, caller_org_id
+):
+    _, versions = mock_submission_deletion(
+        mocker, owning_user_id=owning_user_id, owning_org_id=owning_org_id
     )
 
-    result = await db.delete_store_submission(
-        user_id="user-1", store_listing_version_id="slv-1", organization_id="org-A"
-    )
+    with pytest.raises(store_exceptions.SubmissionNotFoundError):
+        await db.delete_store_submission_or_raise("user-1", "slv-1", caller_org_id)
 
-    assert result is True
-    mock_client.delete.assert_called_once()
+    versions.delete_many.assert_not_awaited()
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_delete_store_submission_tenantless_personal_fallback(mocker):
-    """Pre-backfill listings (owningOrgId NULL) stay deletable by their
-    personal owner even when the caller has an active org."""
-    version = _submission_version(owning_org_id=None, owning_user_id="user-1")
-    mock_client = AsyncMock()
-    mock_client.find_unique.return_value = version
-    mock_client.count.return_value = 1
-    mocker.patch.object(
-        prisma.models.StoreListingVersion, "prisma", return_value=mock_client
+async def test_delete_store_submission_approved(mocker):
+    _, versions = mock_submission_deletion(
+        mocker,
+        owning_user_id="user-1",
+        owning_org_id="org-A",
+        status=prisma.enums.SubmissionStatus.APPROVED,
     )
 
-    result = await db.delete_store_submission(
-        user_id="user-1", store_listing_version_id="slv-1", organization_id="org-A"
-    )
+    with pytest.raises(
+        store_exceptions.InvalidOperationError, match="approved store listings"
+    ):
+        await db.delete_store_submission_or_raise("user-1", "slv-1", "org-A")
 
-    assert result is True
-    mock_client.delete.assert_called_once()
+    versions.delete_many.assert_awaited_once_with(
+        where={
+            "id": "slv-1",
+            "submissionStatus": {"not": prisma.enums.SubmissionStatus.APPROVED},
+        }
+    )
+    versions.count.assert_not_awaited()
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -1379,7 +1751,47 @@ async def test_edit_store_submission_blocks_cross_org(mocker):
             sub_heading="Find test agents fast",
             organization_id="org-A",
         )
-    mock_client.update.assert_not_called()
+    mock_client.update_many.assert_not_called()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_edit_store_submission_refuses_one_reviewed_since_its_check(mocker):
+    """The write requires PENDING itself, so a verdict that lands after the
+    status read stands."""
+    from backend.api.features.store import exceptions as store_exceptions
+
+    mock_client = AsyncMock()
+    mock_client.find_first.return_value = _submission_version(owning_org_id=None)
+    mock_client.update_many.return_value = 0
+    mocker.patch.object(
+        prisma.models.StoreListingVersion, "prisma", return_value=mock_client
+    )
+    # The edit runs under the creator's live access to the graph, with the
+    # version's row locked, in one transaction.
+    mocker.patch.object(
+        db, "live_agent_graph_access_barrier", side_effect=_allowed_graph_barrier
+    )
+    mocker.patch.object(db, "_lock_store_row", AsyncMock(return_value=True))
+    mocker.patch(
+        "backend.api.features.store.db.transaction",
+        return_value=AsyncMock(
+            __aenter__=AsyncMock(return_value=mocker.MagicMock()),
+            __aexit__=AsyncMock(return_value=False),
+        ),
+    )
+
+    with pytest.raises(store_exceptions.InvalidOperationError):
+        await db.edit_store_submission(
+            user_id="user-1",
+            store_listing_version_id="slv-1",
+            name="New Name",
+            sub_heading="Find test agents fast",
+        )
+    where = mock_client.update_many.call_args.kwargs["where"]
+    assert where == {
+        "id": "slv-1",
+        "submissionStatus": prisma.enums.SubmissionStatus.PENDING,
+    }
 
 
 def _patch_submission_stats(mocker):
@@ -1398,8 +1810,7 @@ def _patch_submission_stats(mocker):
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_get_store_submissions_org_visibility(mocker):
-    """Org members see the org's submissions; tenant-less rows stay visible
-    to their submitting user; the search OR-clause is not clobbered."""
+    """Org-home lists include only org-home and active-team submissions."""
     mock_client = AsyncMock()
     mock_client.find_many.return_value = []
     mock_client.count.return_value = 0
@@ -1409,6 +1820,11 @@ async def test_get_store_submissions_org_visibility(mocker):
     # _get_submission_stats runs a raw SQL aggregate — patch it so this
     # where-clause unit test never touches the database.
     _patch_submission_stats(mocker)
+    mocker.patch.object(
+        db,
+        "get_user_team_ids",
+        AsyncMock(return_value=["team-A", "team-B"]),
+    )
 
     await db.get_store_submissions(
         user_id="user-1", organization_id="org-A", search_query="tool"
@@ -1417,15 +1833,37 @@ async def test_get_store_submissions_org_visibility(mocker):
     where = mock_client.find_many.call_args.kwargs["where"]
     assert where["AND"] == [
         {
+            "organization_id": "org-A",
             "OR": [
-                {"organization_id": "org-A"},
-                {"user_id": "user-1", "organization_id": None},
-            ]
+                {"team_id": None},
+                {"team_id": {"in": ["team-A", "team-B"]}},
+            ],
         }
     ]
     assert "user_id" not in where
-    # search OR survives alongside the visibility AND
+    # search OR survives alongside the visibility filter
     assert any("name" in clause for clause in where["OR"])
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_get_store_submissions_exact_team_excludes_other_team_drafts(mocker):
+    mock_client = AsyncMock()
+    mock_client.find_many.return_value = []
+    mock_client.count.return_value = 0
+    mocker.patch.object(
+        prisma.models.StoreSubmission, "prisma", return_value=mock_client
+    )
+    _patch_submission_stats(mocker)
+
+    await db.get_store_submissions(
+        user_id="user-1",
+        organization_id="org-A",
+        team_id_restriction="team-A",
+    )
+
+    where = mock_client.find_many.call_args.kwargs["where"]
+    # Every submission carries an organization, so the exact team is all.
+    assert where["AND"] == [{"organization_id": "org-A", "team_id": "team-A"}]
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -1458,7 +1896,7 @@ async def test_get_agent_requires_installable_listing_version(mocker):
     mocker.patch.object(
         prisma.models.StoreListingVersion, "prisma", return_value=mock_client
     )
-    mock_get_graph = mocker.patch.object(db, "get_graph", new_callable=AsyncMock)
+    mock_sub_graphs = mocker.patch.object(db, "get_sub_graphs", new_callable=AsyncMock)
 
     with pytest.raises(NotFoundError):
         await db.get_agent("version123")
@@ -1470,37 +1908,42 @@ async def test_get_agent_requires_installable_listing_version(mocker):
     assert where["isAvailable"] is True
     assert where["StoreListing"] == {"is": {"isDeleted": False}}
     # A non-installable version must never reach the graph.
-    mock_get_graph.assert_not_awaited()
+    mock_sub_graphs.assert_not_awaited()
 
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_get_agent_skips_graph_access_check(mocker):
-    """The caller is anonymous, so `get_graph()` would deny — `get_agent()`
-    authorizes against the listing instead and passes `skip_access_check`."""
-    mock_slv = mocker.Mock()
-    mock_slv.agentGraphId = "graph-1"
-    mock_slv.agentGraphVersion = 3
-
+    """The caller is anonymous, so a graph access check would deny —
+    `get_agent()` authorizes against the listing instead, and reads the graph
+    with it in the same query."""
+    graph_row = prisma.models.AgentGraph(
+        id="graph-1",
+        version=3,
+        name="Listed",
+        description="",
+        userId="publisher",
+        ownerType="USER",
+        isActive=True,
+        createdAt=datetime.now(),
+        visibility=prisma.enums.ResourceVisibility.PRIVATE,
+        Nodes=[],
+        organizationId="org-1",
+    )
     mock_client = AsyncMock()
-    mock_client.find_first.return_value = mock_slv
+    mock_client.find_first.return_value = mocker.Mock(AgentGraph=graph_row)
     mocker.patch.object(
         prisma.models.StoreListingVersion, "prisma", return_value=mock_client
     )
-    mock_graph = mocker.Mock()
-    mock_get_graph = mocker.patch.object(
-        db, "get_graph", new_callable=AsyncMock, return_value=mock_graph
+    mock_sub_graphs = mocker.patch.object(
+        db, "get_sub_graphs", new_callable=AsyncMock, return_value=[]
     )
 
     result = await db.get_agent("version123")
 
-    assert result is mock_graph
-    mock_get_graph.assert_awaited_once_with(
-        graph_id="graph-1",
-        version=3,
-        user_id=None,
-        for_export=True,
-        skip_access_check=True,
-    )
+    assert (result.id, result.version) == ("graph-1", 3)
+    # An export names no account, the publisher's included.
+    assert result.user_id == ""
+    mock_sub_graphs.assert_awaited_once_with(graph_row)
 
 
 @pytest.fixture
@@ -1563,6 +2006,7 @@ async def test_get_available_graph_never_carries_picked_files(mocker):
         name="Sheets",
         description="",
         userId="publisher",
+        ownerType="USER",
         isActive=True,
         createdAt=datetime.now(),
         visibility=prisma.enums.ResourceVisibility.PRIVATE,
@@ -1576,9 +2020,14 @@ async def test_get_available_graph_never_carries_picked_files(mocker):
                 metadata="{}",
             )
         ],
+        organizationId="org-1",
     )
     listing_client = AsyncMock()
-    listing_client.find_first.return_value = mocker.MagicMock(AgentGraph=graph_row)
+    listing_client.find_first.return_value = mocker.MagicMock(
+        AgentGraph=graph_row,
+        isAvailable=True,
+        submissionStatus=prisma.enums.SubmissionStatus.APPROVED,
+    )
     mocker.patch.object(
         prisma.models.StoreListingVersion, "prisma", return_value=listing_client
     )
@@ -1586,6 +2035,28 @@ async def test_get_available_graph_never_carries_picked_files(mocker):
     graph = await db.get_available_graph("slv-1", hide_nodes=False)
 
     assert graph.nodes[0].input_default == {"spreadsheet": None, "range": "A1"}
+
+
+@pytest.mark.asyncio
+async def test_get_available_graph_lets_the_sub_workflow_bound_through(mocker):
+    """Its global handler answers 400; a DatabaseError would answer 500."""
+    # A listed version, so the read goes on to its sub-workflows.
+    listed = MagicMock(
+        isAvailable=True, submissionStatus=prisma.enums.SubmissionStatus.APPROVED
+    )
+    mocker.patch.object(
+        prisma.models.StoreListingVersion,
+        "prisma",
+        return_value=MagicMock(find_first=AsyncMock(return_value=listed)),
+    )
+    mocker.patch.object(
+        db,
+        "get_sub_graphs",
+        AsyncMock(side_effect=SubGraphsTooLargeError("too large")),
+    )
+
+    with pytest.raises(SubGraphsTooLargeError):
+        await db.get_available_graph("slv-1", hide_nodes=False, include_subgraphs=True)
 
 
 PRIVATE_URL = "https://storage.googleapis.com/media-bucket/users/owner-id/images"
@@ -1610,8 +2081,16 @@ def _publish_mock(mocker, **kwargs):
 
 @pytest.fixture
 def review_mocks(mocker):
-    """review_store_submission without a database. The version's media and the
+    """review_store_submission without a database, with the creator's live
+    access to every graph it publishes held open. The version's media and the
     owner's avatar are all in the private media bucket."""
+    mocker.patch.object(
+        db, "live_agent_graph_access_barrier", side_effect=_allowed_graph_barrier
+    )
+    mocker.patch.object(
+        db, "agent_graph_attachment_barriers", side_effect=_allowed_attachment_barriers
+    )
+    mocker.patch.object(db, "_lock_store_row", AsyncMock(return_value=True))
     now = datetime.now()
     listing = prisma.models.StoreListing(
         id="listing-id",
@@ -1623,14 +2102,17 @@ def review_mocks(mocker):
         agentGraphId="agent-id",
         owningUserId="owner-id",
         useForOnboarding=False,
+        owningOrgId="org-1",
     )
     graph = prisma.models.AgentGraph(
         id="agent-id",
         version=1,
         userId="owner-id",
+        ownerType="USER",
         createdAt=now,
         isActive=True,
         visibility=prisma.enums.ResourceVisibility.PRIVATE,
+        organizationId="org-1",
     )
     version = prisma.models.StoreListingVersion(
         id="version-id",
@@ -1654,6 +2136,7 @@ def review_mocks(mocker):
         submittedAt=now,
         StoreListing=listing,
         AgentGraph=graph,
+        organizationId="org-1",
     )
     profile = prisma.models.Profile(
         id="profile-id",
@@ -1680,9 +2163,24 @@ def review_mocks(mocker):
     mock_slv.return_value.find_unique = AsyncMock(return_value=version)
     mock_slv.return_value.find_first = AsyncMock(return_value=None)
     mock_slv.return_value.update = AsyncMock(side_effect=update_version)
+    mock_slv.return_value.count = AsyncMock(return_value=1)
+    mock_slv.return_value.update_many = AsyncMock(return_value=1)
     mock_listing = mocker.patch("prisma.models.StoreListing.prisma")
     mock_listing.return_value.update = AsyncMock()
+    mock_listing.return_value.update_many = AsyncMock(return_value=0)
     mock_listing.return_value.find_first = AsyncMock(return_value=listing)
+    locked_review = mocker.patch.object(
+        submission_review_state,
+        "query_raw_with_schema",
+        new_callable=AsyncMock,
+        return_value=[
+            submission_review_state.LockedReviewTarget(
+                active_version_id=None,
+                is_deleted=False,
+                submission_status=version.submissionStatus,
+            )
+        ],
+    )
     mocker.patch("prisma.models.AgentGraph.prisma").return_value.update = AsyncMock()
     mock_members = mocker.patch("prisma.models.OrgMember.prisma")
     mock_members.return_value.find_many = AsyncMock(return_value=[])
@@ -1712,6 +2210,7 @@ def review_mocks(mocker):
         slv=mock_slv.return_value,
         profile=mock_profile.return_value,
         listing=mock_listing.return_value,
+        locked_review=locked_review,
         members=mock_members.return_value,
         version=version,
     )
@@ -1725,6 +2224,87 @@ async def _review(is_approved: bool):
         internal_comments="",
         reviewer_id="reviewer-id",
     )
+
+
+def test_review_compares_every_field_an_edit_can_write():
+    edit = ast.parse(inspect.getsource(db.edit_store_submission))
+    edit_values = next(
+        call
+        for call in ast.walk(edit)
+        if isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Attribute)
+        and call.func.attr == "StoreListingVersionUpdateManyMutationInput"
+    )
+    review = ast.parse(inspect.getsource(db._ensure_reviewed_content_unchanged))
+    count = next(
+        call
+        for call in ast.walk(review)
+        if isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Attribute)
+        and call.func.attr == "count"
+    )
+    where = next(keyword.value for keyword in count.keywords if keyword.arg == "where")
+    assert isinstance(where, ast.Dict)
+    checked = {key.value for key in where.keys if isinstance(key, ast.Constant)}
+    assert checked - {"id"} == {keyword.arg for keyword in edit_values.keywords}
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "schedule,expected", [("bad cron", None), ("0 9 * * fri-mon", "0 9 * * fri-mon")]
+)
+async def test_approval_copies_only_valid_recommended_schedules(
+    mocker, review_mocks, schedule, expected
+):
+    submission = review_mocks.version.model_copy(
+        update={"recommendedScheduleCron": schedule}
+    )
+    graph_db = prisma.models.AgentGraph.prisma()
+
+    await db._approve_direct_submission(mocker.MagicMock(), submission)
+
+    assert (
+        graph_db.update.await_args.kwargs["data"]["recommendedScheduleCron"] == expected
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_dependency_conflict_stops_the_parent_review(mocker, review_mocks):
+    graph = review_mocks.version.AgentGraph
+    children = [
+        graph.model_copy(update={"id": name}) for name in ("child-a", "child-b")
+    ]
+    mocker.patch.object(db, "get_sub_graphs", AsyncMock(return_value=children))
+    approve = mocker.patch.object(
+        db,
+        "_approve_sub_agent",
+        AsyncMock(side_effect=[ConflictError("changed during review"), None]),
+    )
+
+    with pytest.raises(ConflictError, match="changed during review"):
+        await _review(is_approved=True)
+
+    approve.assert_awaited_once()
+    review_mocks.slv.update.assert_not_awaited()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("is_approved", [True, False], ids=["approve", "reject"])
+async def test_a_verdict_refuses_a_submission_edited_since_its_read(
+    review_mocks, is_approved: bool
+):
+    review_mocks.slv.count = AsyncMock(return_value=0)
+
+    with pytest.raises(ConflictError, match="changed during review"):
+        await _review(is_approved=is_approved)
+
+    where = review_mocks.slv.count.await_args.kwargs["where"]
+    assert (where["id"], where["name"], where["imageUrls"]) == (
+        "version-id",
+        "Test Agent",
+        {"equals": review_mocks.version.imageUrls},
+    )
+    review_mocks.slv.update.assert_not_awaited()
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -1794,6 +2374,37 @@ async def test_an_approval_versions_its_creators_sub_agent_listing(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_parent_approval_reuses_an_approved_child_graph_version(
+    mocker, review_mocks
+):
+    _sub_agent_listed_by(mocker, review_mocks, "owner-id")
+    child = review_mocks.listing.find_first.return_value
+    pending = _pending_version().model_copy(
+        update={
+            "id": "new-child-submission",
+            "storeListingId": child.id,
+            "agentGraphId": child.agentGraphId,
+            "version": 2,
+        }
+    )
+    approved = pending.model_copy(
+        update={
+            "id": "approved-child",
+            "version": 1,
+            "isAvailable": False,
+            "submissionStatus": prisma.enums.SubmissionStatus.APPROVED,
+        }
+    )
+    child.Versions = [pending, approved]
+
+    result = await _review(is_approved=True)
+
+    assert result.status == prisma.enums.SubmissionStatus.APPROVED
+    review_mocks.slv.update_many.assert_not_awaited()
+    review_mocks.listing.update.assert_awaited_once()
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_an_approval_of_a_workflow_running_another_users_unpublished_workflow_is_refused(
     mocker, review_mocks
 ):
@@ -1838,9 +2449,11 @@ def _sub_agent_listed_by(mocker, review_mocks, owning_user_id: str) -> None:
                 id="sub-agent-id",
                 version=1,
                 userId="owner-id",
+                ownerType="USER",
                 createdAt=now,
                 isActive=True,
                 visibility=prisma.enums.ResourceVisibility.PRIVATE,
+                organizationId="org-1",
             )
         ],
     )
@@ -1856,9 +2469,23 @@ def _sub_agent_listed_by(mocker, review_mocks, owning_user_id: str) -> None:
             owningUserId=owning_user_id,
             useForOnboarding=False,
             Versions=[],
+            owningOrgId="org-1",
         )
     )
     review_mocks.slv.create = AsyncMock()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_review_lets_the_sub_workflow_bound_through(mocker, review_mocks):
+    """Its global handler answers 400; a DatabaseError would answer 500."""
+    mocker.patch(
+        "backend.api.features.store.db.get_sub_graphs",
+        new_callable=AsyncMock,
+        side_effect=SubGraphsTooLargeError("too large"),
+    )
+
+    with pytest.raises(SubGraphsTooLargeError):
+        await _review(is_approved=True)
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -2128,10 +2755,8 @@ async def test_approve_publishes_media_uploaded_by_org_members(
 async def test_reject_publishes_the_media_of_the_reactivated_version(
     mocker, public_media_bucket, review_mocks
 ):
-    approved = review_mocks.version.model_copy(
-        update={"submissionStatus": prisma.enums.SubmissionStatus.APPROVED}
-    )
-    previous = review_mocks.version.model_copy(
+    approved = _approved_version_of_listing_live_at(review_mocks, "version-id")
+    previous = approved.model_copy(
         update={"id": "previous-id", "imageUrls": [f"{PRIVATE_URL}/old.png"]}
     )
     review_mocks.slv.find_unique.side_effect = lambda where, include=None: (
@@ -2156,12 +2781,23 @@ async def test_reject_publishes_the_media_of_the_reactivated_version(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_reactivation_skips_media_for_a_withdrawn_version(
+    mocker, public_media_bucket, review_mocks
+):
+    review_mocks.slv.find_unique.return_value = review_mocks.version.model_copy(
+        update={"submissionStatus": prisma.enums.SubmissionStatus.REJECTED}
+    )
+    publish = _publish_mock(mocker, return_value={})
+    await db._publish_reactivated_media("version-id")
+    publish.assert_not_awaited()
+    review_mocks.slv.update_many.assert_not_awaited()
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_reject_completes_when_the_reactivated_version_fails_to_load(
     mocker, public_media_bucket, review_mocks
 ):
-    approved = review_mocks.version.model_copy(
-        update={"submissionStatus": prisma.enums.SubmissionStatus.APPROVED}
-    )
+    approved = _approved_version_of_listing_live_at(review_mocks, "version-id")
     previous = review_mocks.version.model_copy(update={"id": "previous-id"})
 
     def find_unique(where, include=None):
@@ -2177,6 +2813,61 @@ async def test_reject_completes_when_the_reactivated_version_fails_to_load(
 
     assert result.status == prisma.enums.SubmissionStatus.REJECTED
     publish.assert_not_awaited()
+
+
+def _approved_version_of_listing_live_at(review_mocks, active_version_id: str):
+    review_mocks.locked_review.return_value = [
+        submission_review_state.LockedReviewTarget(
+            active_version_id=active_version_id,
+            is_deleted=False,
+            submission_status=prisma.enums.SubmissionStatus.APPROVED,
+        )
+    ]
+    listing = review_mocks.version.StoreListing.model_copy(
+        update={"activeVersionId": active_version_id, "hasApprovedVersion": True}
+    )
+    return review_mocks.version.model_copy(
+        update={
+            "submissionStatus": prisma.enums.SubmissionStatus.APPROVED,
+            "StoreListing": listing,
+        }
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_rejecting_an_older_approved_version_leaves_the_live_one(
+    review_mocks,
+):
+    """#16872: pulling an old version moved the live page to another one."""
+    review_mocks.slv.find_unique.return_value = _approved_version_of_listing_live_at(
+        review_mocks, "live-version-id"
+    )
+
+    result = await _review(is_approved=False)
+
+    assert result.status == prisma.enums.SubmissionStatus.REJECTED
+    review_mocks.listing.update.assert_not_awaited()
+    review_mocks.slv.find_first.assert_not_awaited()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_rejecting_the_live_version_falls_back_to_the_newest_approved_one(
+    review_mocks,
+):
+    """#16872: the fallback took whichever approved row came first, the oldest."""
+    review_mocks.slv.find_unique.return_value = _approved_version_of_listing_live_at(
+        review_mocks, "version-id"
+    )
+    newest_other = review_mocks.version.model_copy(update={"id": "v2-id", "version": 2})
+    review_mocks.slv.find_first.return_value = newest_other
+
+    await _review(is_approved=False)
+
+    assert review_mocks.slv.find_first.await_args.kwargs["order"] == {"version": "desc"}
+    review_mocks.listing.update.assert_awaited_once_with(
+        where={"id": "listing-id"},
+        data={"ActiveVersion": {"connect": {"id": "v2-id"}}},
+    )
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -2196,6 +2887,7 @@ async def test_an_organizations_submissions_are_counted_on_their_own(mocker):
             ]
         ),
     )
+    mocker.patch.object(db, "get_user_team_ids", AsyncMock(return_value=[]))
 
     result = await db.get_store_submissions(
         user_id="user-id", page=1, page_size=20, organization_id="org-a"
@@ -2211,7 +2903,7 @@ async def test_an_organizations_submissions_are_counted_on_their_own(mocker):
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_submission_in_an_organization_needs_a_graph_from_it(mocker):
     """The user owns graphs in each of their organizations; submitting for one
-    must not publish another's."""
+    must not publish another's, nor a tenant-less one or another team's."""
     mocker.patch(
         "prisma.models.OrgMember.prisma",
         return_value=MagicMock(find_first=AsyncMock(return_value=MagicMock())),
@@ -2233,7 +2925,75 @@ async def test_a_submission_in_an_organization_needs_a_graph_from_it(mocker):
             organization_id="org-a",
         )
 
-    assert find_graph.call_args.kwargs["where"]["OR"] == [
-        {"organizationId": "org-a"},
-        {"organizationId": None},
-    ]
+    where = find_graph.call_args.kwargs["where"]
+    assert where["organizationId"] == "org-a"
+    assert where["teamId"] is None
+    assert "OR" not in where
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_closed_accounts_creator_page_is_not_found(mocker):
+    """Closing an account hides its creator page until it is reopened."""
+    creator = mocker.patch("prisma.models.Creator.prisma")
+    creator.return_value.find_unique = AsyncMock(return_value=MagicMock(num_agents=1))
+    profile = mocker.patch("prisma.models.Profile.prisma")
+    profile.return_value.find_unique = AsyncMock(
+        return_value=MagicMock(userId="closed-user")
+    )
+    is_closed = mocker.patch.object(
+        db, "is_account_closed", AsyncMock(return_value=True)
+    )
+
+    with pytest.raises(db.store_exceptions.CreatorNotFoundError):
+        await db.get_store_creator("creator")
+
+    profile.return_value.find_unique.assert_awaited_once_with(
+        where={"username": "creator"}
+    )
+    is_closed.assert_awaited_once_with("closed-user")
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_get_store_submissions_search_escapes_like_wildcards(mocker):
+    mock_store_sub = mocker.patch("prisma.models.StoreSubmission.prisma")
+    mock_store_sub.return_value.find_many = AsyncMock(return_value=[])
+    mock_store_sub.return_value.count = AsyncMock(return_value=0)
+    mocker.patch(
+        "backend.api.features.store.db.query_raw_with_schema",
+        AsyncMock(
+            return_value=[
+                SubmissionStats(
+                    total=0, approved=0, pending=0, total_runs=0, average_rating=0
+                )
+            ]
+        ),
+    )
+
+    await db.get_store_submissions(
+        user_id="user-id", page=1, page_size=20, search_query="my_agent%"
+    )
+
+    where = mock_store_sub.return_value.find_many.call_args.kwargs["where"]
+    assert where["OR"][0] == {
+        "name": {"contains": r"my\_agent\%", "mode": "insensitive"}
+    }
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_admin_listings_match_owner_emails_in_the_listings_query(mocker):
+    """The owner-email match is a join in the listings query itself, so no
+    capped lookup of matching users can drop owners from the page or the
+    total, and the term is escaped there too."""
+    users = mocker.patch("prisma.models.User.prisma")
+    listings = mocker.patch("prisma.models.StoreListing.prisma")
+    listings.return_value.find_many = AsyncMock(return_value=[])
+    listings.return_value.count = AsyncMock(return_value=0)
+
+    await db.get_admin_listings_with_versions(search_query="first_last")
+
+    users.assert_not_called()
+    where = listings.return_value.find_many.call_args.kwargs["where"]
+    pattern = {"contains": r"first\_last", "mode": "insensitive"}
+    assert where["OR"][0] == {"slug": pattern}
+    assert {"OwningUser": {"is": {"email": pattern}}} in where["OR"]
+    assert listings.return_value.count.call_args.kwargs["where"] == where

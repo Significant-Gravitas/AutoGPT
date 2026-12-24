@@ -4,6 +4,8 @@ import { Text } from "@/components/atoms/Text/Text";
 
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 
+import { OAuthServerField } from "@/components/contextual/OAuthServerField/OAuthServerField";
+
 import { useOAuthConnect } from "./useOAuthConnect";
 import { LinkSquare01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -27,7 +29,10 @@ export function OAuthConnectButton({
   termsNotice,
   onSuccess,
 }: Props) {
-  const { connect, isPending } = useOAuthConnect({ provider, onSuccess });
+  const { connect, isPending, server } = useOAuthConnect({
+    provider,
+    onSuccess,
+  });
 
   return (
     <div className="flex flex-col gap-3">
@@ -35,6 +40,7 @@ export function OAuthConnectButton({
         We&apos;ll open a {providerName} sign-in window. Approve access there to
         finish connecting.
       </Text>
+      <OAuthServerField server={server} />
       <Button
         type="button"
         variant="primary"
