@@ -17,7 +17,20 @@ import {
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 
-export const RunGraph = ({ flowID }: { flowID: string | null }) => {
+interface Props {
+  flowID: string | null;
+  // Why the workflow can't run (its organization's plan has ended), or null.
+  // A run already going can still be stopped.
+  blockedReason?: string | null;
+  // Runs the saved workflow as it is, for someone who can't save it.
+  isShared?: boolean;
+}
+
+export const RunGraph = ({
+  flowID,
+  blockedReason = null,
+  isShared = false,
+}: Props) => {
   const {
     handleRunGraph,
     handleStopGraph,
@@ -27,12 +40,13 @@ export const RunGraph = ({ flowID }: { flowID: string | null }) => {
     isTerminatingGraph,
     isSaving,
     runTarget,
-  } = useRunGraph();
+  } = useRunGraph({ isShared });
   const isGraphRunning = useGraphStore(
     useShallow((state) => state.isGraphRunning),
   );
 
   const isLoading = isExecutingGraph || isTerminatingGraph || isSaving;
+  const isBlocked = blockedReason !== null && !isGraphRunning;
   const simulateLabel = "Simulate workflow";
   const runLabel = isLoading
     ? "Processing..."
@@ -69,7 +83,7 @@ export const RunGraph = ({ flowID }: { flowID: string | null }) => {
               withTooltip={false}
               data-id="simulate-graph-button"
               onClick={() => void handleRunGraph({ dryRun: true })}
-              disabled={!flowID || isLoading}
+              disabled={!flowID || isLoading || isBlocked}
               className="group"
             >
               <Icon
@@ -97,7 +111,7 @@ export const RunGraph = ({ flowID }: { flowID: string | null }) => {
             onClick={
               isGraphRunning ? handleStopGraph : () => void handleRunGraph()
             }
-            disabled={!flowID || isLoading}
+            disabled={!flowID || isLoading || isBlocked}
             className="group"
           >
             {renderIcon()}

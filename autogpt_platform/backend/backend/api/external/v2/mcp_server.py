@@ -15,18 +15,18 @@ required permissions are satisfied by the caller's API key / OAuth token.
 import logging
 from contextlib import AsyncExitStack, asynccontextmanager
 from contextvars import ContextVar
-from typing import Any, AsyncIterator, Optional, Sequence
+from typing import Any, AsyncIterator, Awaitable, Callable, Optional, Sequence
 
+import anyio
 import pydantic
 from autogpt_libs.auth.closed_accounts import AccountState, get_account_state
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import AccessToken, TokenVerifier
 from mcp.server.auth.settings import AuthSettings
-from mcp.server.fastmcp import FastMCP
-from mcp.server.fastmcp.exceptions import ToolError
-from mcp.server.fastmcp.server import Context
-from mcp.server.fastmcp.tools.base import Tool as MCPTool
-from mcp.server.fastmcp.utilities.func_metadata import ArgModelBase, FuncMetadata
+from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.tools.base import Tool as MCPTool
+from mcp.server.mcpserver.utilities.func_metadata import ArgModelBase, FuncMetadata
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.shared.auth import ProtectedResourceMetadata
 from mcp.types import CallToolResult, TextContent
@@ -41,29 +41,35 @@ from backend.api.external.middleware import (
     owner_is_banned,
     verified_credential,
 )
+from backend.api.external.v2.body_limit import MAX_BODY_BYTES
 from backend.api.external.v2.errors import error_response
 from backend.api.external.v2.mcp_analytics import instrument as instrument_analytics
 from backend.api.external.v2.mcp_calls import (
+    RETRY_KEY,
     check_arguments,
     check_plan,
     check_spend_allowance,
     check_tool_limits,
     input_schema,
     missing_scopes,
+    take_server_arguments,
 )
+from backend.api.external.v2.mcp_idempotency import ToolReply, run_with_retry_key
 from backend.api.external.v2.mcp_scopes import mcp_scopes
-from backend.api.external.v2.mcp_tenancy import check_ids_in_tenant
-from backend.api.external.v2.mcp_tool_hints import tool_hints
-from backend.api.external.v2.tenancy import (
-    RESOURCE_PERMISSIONS,
-    resolve_credential_tenancy,
+from backend.api.external.v2.mcp_tenancy import (
+    NotInTenant,
+    check_ids_in_tenant,
+    strip_tenanted_ids,
 )
+from backend.api.external.v2.mcp_tool_hints import tool_hints
+from backend.api.external.v2.tenancy import resolve_credential_tenancy
 from backend.api.features.oauth_metadata import oauth_issuer
 from backend.copilot.context import set_execution_context, set_turn_unattended
 from backend.copilot.model import ChatSession
 from backend.copilot.sdk.tool_adapter import _execute_tool_sync
 from backend.copilot.tools import TOOL_REGISTRY
 from backend.copilot.tools.base import BaseTool
+from backend.copilot.tools.models import answering_external_caller
 from backend.data.auth.api_key import validate_api_key
 from backend.data.auth.base import APIAuthorizationInfo
 from backend.data.auth.oauth import (
@@ -72,7 +78,6 @@ from backend.data.auth.oauth import (
     is_access_token,
     validate_access_token,
 )
-from backend.data.tenancy import resource_role_refusal
 from backend.util.exceptions import NotAuthorizedError
 from backend.util.settings import Settings
 
@@ -148,13 +153,19 @@ EXTERNAL_USE_EXCLUSIONS: dict[str, str] = {
     "list_chat_platform_channels": "posts as the platform bot; no permission model yet",
     "create_feature_request": "writes to the platform's own Linear workspace, on "
     "the platform's key",
+    # Not needed by an outside client, or unsafe to serve one
+    "search_feature_requests": "lists the titles of feature requests other "
+    "users filed",
+    "web_search": "a client has its own; ours bills the platform's OpenRouter "
+    "account and the caller's usage allowance",
+    "web_fetch": "a client has its own; ours fetches any URL from platform "
+    "infrastructure",
+    "fix_agent_graph": "create_agent, edit_agent and customize_agent run the "
+    "same fixer before they save",
     # Security
     "bash_exec": "sandboxed shell on platform infrastructure",
     "start_desktop": "sandboxed desktop on platform infrastructure",
     "desktop_browser": "drives the sandboxed desktop's browser",
-    # Not yet classified for external use
-    "pause_schedule": "not yet reviewed for external use",
-    "resume_schedule": "not yet reviewed for external use",
 }
 
 # Tools exposed without any permission, with the reason. A tool that spends
@@ -166,7 +177,6 @@ UNSCOPED_EXTERNAL_TOOLS: dict[str, str] = {
     "search_docs": "searches published documentation",
     "get_agent_building_guide": "returns static guidance text",
     "validate_agent_graph": "pure check over JSON the caller supplied",
-    "fix_agent_graph": "pure rewrite of JSON the caller supplied",
     "find_agent": "public marketplace listings, as v2's own /marketplace serves",
 }
 
@@ -187,9 +197,31 @@ WELL_KNOWN_PROTECTED_RESOURCE_PATH = (
     f"/.well-known/oauth-protected-resource{MCP_RESOURCE_PATH}"
 )
 
+# What a client adds to its model's context on connecting, in every chat, so it
+# stays short and points to the building guide rather than holding it.
+# mcp_server_test.py fails on a tool named here that the server doesn't expose.
+SERVER_INSTRUCTIONS = (
+    "AutoGPT runs the user's workflows: graphs of blocks that call models, "
+    "services and each other. Find the user's own workflows with "
+    "find_library_agent, and public ones with find_agent. To build one, read "
+    "get_agent_building_guide first, check the JSON with validate_agent_graph, "
+    "save it with create_agent (edit_agent saves a new version), start it with "
+    "run_agent, and read its results with view_agent_output, calling again "
+    "while the run is still going. Every tool needs the user to have an active "
+    "AutoGPT plan. Runs can cost the user's AutoGPT credits, "
+    "and on a zero balance run_agent refuses to start one now; scheduling one "
+    "still works. Files saved with write_workspace_file go to the user's "
+    "AutoGPT workspace. Some tools need permissions your sign-in or key may "
+    "not grant, so you may not see every tool named here."
+)
 
-def create_mcp_server() -> FastMCP:
-    """Create the MCP server with all eligible Copilot tools registered."""
+
+def create_mcp_server() -> MCPServer:
+    """Create the MCP server with all eligible Copilot tools registered.
+
+    It answers both protocol eras: a 2026-07-28 client's `server/discover`
+    and an older client's `initialize` handshake.
+    """
     tools = []
     for tool in TOOL_REGISTRY.values():
         allowed, required_perms = tool.allow_external_use
@@ -204,21 +236,39 @@ def create_mcp_server() -> FastMCP:
     )
     return _ScopeAwareMCP(
         name="autogpt-platform",
-        instructions=(
-            "AutoGPT Platform MCP Server. "
-            "Use these tools to find, create, run, and manage AI agents."
-        ),
+        instructions=SERVER_INSTRUCTIONS,
         token_verifier=ExternalAPITokenVerifier(),
         auth=AuthSettings(
             issuer_url=oauth_issuer(),
             # On the MCP server's own host the 401 names that host's URL
             # instead; see `mcp_host.py`.
             resource_server_url=AnyHttpUrl(mcp_resource_url()),
+            # The platform's own authorization server issues tokens for the
+            # whole platform, with no RFC 8707 resource in them, and API keys
+            # have none either; `ExternalAPITokenVerifier` checks every token
+            # against the platform's own records instead.
+            validate_token_resource=False,
         ),
         tools=tools,
+        # Nothing here publishes list or resource changes, and the default bus
+        # is one process's: a `subscriptions/listen` stream on one pod would
+        # never hear another's. Off, so no client holds a stream open for it.
+        subscriptions=False,
+    )
+
+
+def streamable_http_app(server: MCPServer) -> Starlette:
+    """The server's Streamable HTTP app, mounted at `MCP_PATH`.
+
+    Stateless: each request is served on its own, so any pod can answer it.
+    """
+    return server.streamable_http_app(
         stateless_http=True,
         streamable_http_path="/",
-        # FastMCP's default only admits localhost Host headers: DNS-rebinding
+        # The v2 app already holds an MCP call to this; the SDK's own default,
+        # 4 MiB, is lower and would refuse calls the v2 limit allows.
+        max_request_body_size=MAX_BODY_BYTES,
+        # The SDK's default only admits localhost Host headers: DNS-rebinding
         # protection for an unauthenticated server on a developer's machine.
         # This one answers on the platform's public hosts and needs a bearer
         # credential on every request, which a rebinding page cannot supply.
@@ -244,7 +294,7 @@ def create_mcp_app(stack: AsyncExitStack) -> Starlette:
         server, analytics = create_mcp_server(), None
     if analytics:
         stack.push_async_callback(analytics.close)
-    return server.streamable_http_app()
+    return streamable_http_app(server)
 
 
 def protected_resource_metadata(
@@ -253,9 +303,9 @@ def protected_resource_metadata(
     """RFC 9728 metadata for the MCP server at `resource`, by default its URL
     on the platform's host, to be served at the ORIGIN root.
 
-    FastMCP registers this document inside the `/mcp` sub-app, so it lands at
+    The SDK registers this document inside the `/mcp` sub-app, so it lands at
     `/api/v2/mcp/.well-known/oauth-protected-resource/api/v2/mcp`
-    while a client — following the `resource_metadata` FastMCP itself puts in
+    while a client — following the `resource_metadata` the SDK itself puts in
     `WWW-Authenticate` — asks the origin root for it and gets a 404. The root
     app serves this instead; see `WELL_KNOWN_PROTECTED_RESOURCE_PATH`.
     """
@@ -280,8 +330,8 @@ def _platform_base_url() -> str:
 class MCPMount:
     """The `/mcp` mount: serves the MCP app the host app's lifespan runs.
 
-    Starlette never runs a mounted app's lifespan, and FastMCP's is what starts
-    the session manager every request goes through; mounted directly, every
+    Starlette never runs a mounted app's lifespan, and the MCP app's is what
+    starts the session manager every request goes through; mounted directly, every
     request was a 500 ("Task group is not initialized"). The host app enters
     `running()` from its own lifespan instead. Each entry builds a new server,
     because a session manager can only be run once.
@@ -326,7 +376,7 @@ class MCPMount:
             await response(scope, receive, send)
             return
         # The v2 rate limiter in front of this mount has verified the
-        # credential already; FastMCP verifies it again by token alone.
+        # credential already; the MCP SDK verifies it again by token alone.
         verified = _request_credential.set(verified_credential(scope))
         try:
             await self._app(scope, receive, send)
@@ -337,7 +387,7 @@ class MCPMount:
 def _ambiguous_credentials(scope: Scope) -> bool:
     """Whether the request names more than one credential.
 
-    FastMCP authenticates the first Authorization header, while the v2 rate
+    The MCP SDK authenticates the first Authorization header, while the v2 rate
     limiter reads X-API-Key first; with both, or two Authorization headers,
     the limit would be charged to one credential and the call made as another.
     """
@@ -362,12 +412,12 @@ def _request_user_id() -> str | None:
 
 
 # ---------------------------------------------------------------------------
-# Scope-aware FastMCP subclass
+# Scope-aware MCPServer subclass
 # ---------------------------------------------------------------------------
 
 
-class _ScopeAwareMCP(FastMCP):
-    """FastMCP subclass that filters ``tools/list`` by the caller's scopes."""
+class _ScopeAwareMCP(MCPServer):
+    """MCPServer subclass that filters ``tools/list`` by the caller's scopes."""
 
     async def list_tools(self) -> list:
         all_tools = await super().list_tools()
@@ -393,14 +443,14 @@ class TenantedAccessToken(AccessToken):
     """An MCP access token carrying the tenant its credentials act in.
 
     MCP has no per-request dependency chain, so the tenant is resolved here,
-    once per token verification, instead of by `v2.tenancy`. So is the
-    caller's role there: `role_refusal` says why it doesn't cover the
-    tenant's workflows, runs, library and schedules, when it doesn't.
+    once per token verification, instead of by `v2.tenancy`.
     """
 
     organization_id: str
     team_id: str | None = None
-    role_refusal: str | None = None
+    # The team the credential is held to (`v2.tenancy.reaches`): None but
+    # for a key restricted to a team of a company organization.
+    team_id_restriction: str | None = None
 
 
 class ExternalAPITokenVerifier(TokenVerifier):
@@ -434,7 +484,7 @@ class ExternalAPITokenVerifier(TokenVerifier):
             logger.warning(f"Rejecting MCP token for banned user {auth.user_id}")
             return None
         try:
-            organization_id, team_id = await resolve_credential_tenancy(auth)
+            tenancy = await resolve_credential_tenancy(auth)
         except NotAuthorizedError as e:
             logger.warning(f"Rejecting MCP token for {auth.user_id}: {e}")
             return None
@@ -442,21 +492,15 @@ class ExternalAPITokenVerifier(TokenVerifier):
             token=token,
             client_id=auth.user_id,
             scopes=[s.value for s in auth.scopes],
-            organization_id=organization_id,
-            team_id=team_id,
-            role_refusal=await resource_role_refusal(
-                auth.user_id, organization_id, team_id
-            ),
+            organization_id=tenancy.organization_id,
+            team_id=tenancy.team_id,
+            team_id_restriction=tenancy.team_id_restriction,
         )
 
 
 # ---------------------------------------------------------------------------
 # Tool registration
 # ---------------------------------------------------------------------------
-
-
-# A `context` argument the client didn't send; see `_create_tool_handler`.
-_NOT_SENT: Any = object()
 
 
 def _create_tool_handler(
@@ -467,98 +511,126 @@ def _create_tool_handler(
 
     Before the tool runs, the call is held to the caller's credential: its
     arguments to the advertised schema, its scopes to ``required_scopes`` plus
-    whatever the arguments add, the caller's role for a tool that reaches the
-    organization's workflows, runs, library or schedules, the ids it names to
-    the credential's organization, the caller to an active plan, and a tool
-    that spends platform money to the caller's allowance.
+    whatever the arguments add, the ids it names to the credential's
+    organization, its retry key, the caller to an active plan, and a tool that
+    spends platform money to the caller's allowance.
     """
-    reaches_resources = acts_on_resources(required_scopes)
 
-    async def handler(
-        ctx: Context, context: Any = _NOT_SENT, **kwargs: Any
-    ) -> str | CallToolResult:
-        # `context` is named so the analytics SDK passes it through: it drops a
-        # `context` argument from any tool whose function doesn't take one,
-        # and an argument the tool doesn't advertise is refused, not dropped.
-        if context is not _NOT_SENT:
-            kwargs["context"] = context
+    async def handler(ctx: Context, **kwargs: Any) -> str | CallToolResult:
         # Raised, not returned: a rejection returned as content is reported to
         # the client as a successful call whose text happens to say "denied".
         access_token = get_access_token()
         if not isinstance(access_token, TenantedAccessToken):
             raise ToolError("Authentication required")
 
+        # Held to what the client sent: the analytics SDK drops a `context`
+        # argument on its way to any tool that doesn't advertise one, and an
+        # argument a tool doesn't advertise is refused, not dropped.
+        kwargs = {**_sent_arguments(ctx), **kwargs}
         check_arguments(tool, kwargs)
+        # Checked by run_with_retry_key, after the caller's permissions.
+        sent_key = take_server_arguments(tool, kwargs).get(RETRY_KEY)
         if missing := missing_scopes(
             tool, required_scopes, kwargs, access_token.scopes
         ):
             raise ToolError(f"Missing required permission(s): {', '.join(missing)}")
-        if reaches_resources and access_token.role_refusal:
-            raise ToolError(access_token.role_refusal)
-
-        user_id = access_token.client_id
-        await check_ids_in_tenant(
-            tool.name, kwargs, user_id, access_token.organization_id
-        )
-        await check_tool_limits(tool, kwargs, user_id, access_token.organization_id)
-        await check_plan(user_id)
-        if tool.spends_platform_money:
-            await check_spend_allowance(user_id)
-
-        # An automation session: nobody is watching to answer an approval
-        # card, so the credential's scopes are the authorization, as in REST.
-        session = ChatSession.new(
-            user_id,
-            dry_run=False,
-            origin="automation",
-            organization_id=access_token.organization_id,
-            team_id=access_token.team_id,
-        )
-        session.external_caller = True
-        session.external_permissions = frozenset(
-            APIKeyPermission(scope) for scope in access_token.scopes
-        )
-        # Tools read the turn, not the origin: without this a missing credential
-        # comes back as a setup card, and an ambiguous one as a question.
-        set_turn_unattended(session, scheduled=False)
-        # Workspace tools take their file scope from the executing session; with
-        # none they confine the call to this new session's empty folder.
-        set_execution_context(user_id, session)
-
+        strip_tenanted_ids(tool.name, kwargs)
         try:
-            result = await _execute_tool_sync(tool, user_id, session, kwargs)
-        except Exception:
-            # As in chat: the caller gets no internal exception text.
-            logger.exception(f"MCP tool {tool.name} failed")
-            raise ToolError(f"{tool.name} failed unexpectedly; retry shortly")
-
-        parts = []
-        for block in result.get("content", []):
-            if block.get("type") == "text":
-                parts.append(block["text"])
-        text = "\n".join(parts)
-        # A refusal or failure must reach the client as one, not as a result.
-        # Returned, not raised: FastMCP prefixes a raised error's text, and the
-        # docs promise the tool's own JSON object.
-        if result.get("isError"):
-            return CallToolResult(
-                content=[TextContent(type="text", text=text)], isError=True
+            await check_ids_in_tenant(
+                tool.name,
+                kwargs,
+                access_token.client_id,
+                access_token.organization_id,
+                access_token.team_id_restriction,
             )
-        return text
+        except NotInTenant as e:
+            with answering_external_caller(True):
+                text = e.reply.model_dump_json(exclude_none=True)
+            return CallToolResult(
+                content=[TextContent(type="text", text=text)], is_error=True
+            )
+
+        reply = await run_with_retry_key(
+            tool.name,
+            kwargs,
+            sent_key,
+            access_token,
+            lambda: _run_tool(tool, kwargs, access_token),
+        )
+        # A refusal or failure must reach the client as one, not as a result.
+        # Returned, not raised: the SDK prefixes a raised error's text, and the
+        # docs promise the tool's own JSON object.
+        if reply.is_error:
+            return CallToolResult(
+                content=[TextContent(type="text", text=reply.text)], is_error=True
+            )
+        return reply.text
 
     return handler
 
 
-def acts_on_resources(required_scopes: Sequence[str]) -> bool:
-    """Whether a tool needing these scopes reaches the organization's
-    workflows, runs, library or schedules."""
-    return any(APIKeyPermission(s) in RESOURCE_PERMISSIONS for s in required_scopes)
+def _sent_arguments(ctx: Context) -> dict[str, Any]:
+    """The call's arguments as the client sent them, before any wrapper
+    between the request and the tool dropped one; none outside a request,
+    as when the tool is called directly."""
+    # Every request has negotiated its protocol version; outside one, the
+    # context has none.
+    if ctx.protocol_version is None:
+        return {}
+    params = ctx.request_context.params
+    return dict((params or {}).get("arguments") or {})
+
+
+async def _run_tool(
+    tool: BaseTool, kwargs: dict[str, Any], access_token: TenantedAccessToken
+) -> ToolReply:
+    """The caller's limits and plan, then the tool, in a session of its own."""
+    user_id = access_token.client_id
+    await check_tool_limits(tool, kwargs, user_id, access_token.organization_id)
+    await check_plan(user_id, access_token.organization_id)
+    if tool.spends_platform_money:
+        await check_spend_allowance(user_id, access_token.organization_id)
+
+    # An automation session: nobody is watching to answer an approval
+    # card, so the credential's scopes are the authorization, as in REST.
+    session = ChatSession.new(
+        user_id,
+        dry_run=False,
+        origin="automation",
+        organization_id=access_token.organization_id,
+        team_id=access_token.team_id,
+    )
+    session.external_caller = True
+    session.external_team_id_restriction = access_token.team_id_restriction
+    session.external_permissions = frozenset(
+        APIKeyPermission(scope) for scope in access_token.scopes
+    )
+    # Tools read the turn, not the origin: without this a missing credential
+    # comes back as a setup card, and an ambiguous one as a question.
+    set_turn_unattended(session, scheduled=False)
+    # Workspace tools take their file scope from the executing session; with
+    # none they confine the call to this new session's empty folder.
+    set_execution_context(user_id, session)
+
+    try:
+        result = await _execute_tool_sync(tool, user_id, session, kwargs)
+    except Exception:
+        # As in chat: the caller gets no internal exception text.
+        logger.exception(f"MCP tool {tool.name} failed")
+        raise ToolError(f"{tool.name} failed unexpectedly; retry shortly")
+
+    text = "\n".join(
+        block["text"]
+        for block in result.get("content", [])
+        if block.get("type") == "text"
+    )
+    return ToolReply(text=text, is_error=bool(result.get("isError")))
 
 
 def _mcp_tool(tool: BaseTool, required_perms: Sequence[APIKeyPermission]) -> MCPTool:
     """Build an MCP tool from a Copilot tool.
 
-    Constructed directly rather than through `FastMCP.add_tool`, which derives
+    Constructed directly rather than through `MCPServer.add_tool`, which derives
     the schema from the handler's signature; ours is `**kwargs` and the real
     schema comes from the Copilot tool. The title and behaviour hints come
     from `mcp_tool_hints`.
@@ -566,10 +638,10 @@ def _mcp_tool(tool: BaseTool, required_perms: Sequence[APIKeyPermission]) -> MCP
     required_scopes = [p.value for p in required_perms]
     hints = tool_hints(tool.name)
     return MCPTool(
-        fn=_create_tool_handler(tool, required_scopes),
+        fn=_to_the_end(_create_tool_handler(tool, required_scopes)),
         name=tool.name,
         title=hints.title,
-        description=tool.description,
+        description=tool.external_description,
         parameters=input_schema(tool),
         fn_metadata=_PASSTHROUGH_META,
         is_async=True,
@@ -579,9 +651,29 @@ def _mcp_tool(tool: BaseTool, required_perms: Sequence[APIKeyPermission]) -> MCP
     )
 
 
+ToolHandler = Callable[..., Awaitable[str | CallToolResult]]
+
+
+def _to_the_end(handler: ToolHandler) -> ToolHandler:
+    """`handler`, run to its end even if the client disconnects.
+
+    The SDK answers a disconnect by cancelling the call. Cut off halfway, a
+    call could queue a run it never counts or records against its retry key,
+    register a webhook it never saves, or leave a schedule unmade, and the
+    client, gone, hears nothing. So every call finishes, and only its answer
+    is lost.
+    """
+
+    async def to_the_end(ctx: Context, **kwargs: Any) -> str | CallToolResult:
+        with anyio.fail_after(None, shield=True):  # the shield, with no deadline
+            return await handler(ctx, **kwargs)
+
+    return to_the_end
+
+
 # ---------------------------------------------------------------------------
 # Passthrough arg model — lets us specify JSON Schema directly instead of
-# having FastMCP introspect the handler function's signature.
+# having the SDK introspect the handler function's signature.
 # ---------------------------------------------------------------------------
 
 

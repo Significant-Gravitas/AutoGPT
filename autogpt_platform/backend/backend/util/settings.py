@@ -306,7 +306,16 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
     )
     pyro_client_comm_retry: int = Field(
         default=100,
-        description="The default number of retries for Pyro client connections.",
+        description="How many times creating a service client is tried. A "
+        "call's retries are bounded by its deadline "
+        "(rpc_call_deadline_seconds), not by this.",
+    )
+    rpc_call_deadline_seconds: int = Field(
+        default=300,
+        ge=1,
+        description="How long a retrying service client sends a call again, "
+        "in all, from its first attempt. A stack without some service sets it "
+        "short, so a call to that service fails fast.",
     )
     pyro_client_max_wait: float = Field(
         default=30.0,
@@ -352,6 +361,14 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         description="Whether the platform is paid for: an account without a plan "
         "is paywalled and the billing pages offer plans. Off for self-hosted "
         "installs; the hosted platform sets it.",
+    )
+    org_plan_grace_days: int = Field(
+        default=0,
+        ge=0,
+        le=365,
+        description="Days a team organization keeps full access after its "
+        "plan's end date, under a banner saying until when. 0 makes it "
+        "read-only at the end date.",
     )
     mobile_min_app_version: str = Field(
         default="",
@@ -506,7 +523,7 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         default=[],
         description=(
             "Outside services this stack does not use, so the account erasure "
-            "may skip their step: a JSON list of any of buckets, falkordb, "
+            "may skip their step: a JSON list of any of buckets, e2b, falkordb, "
             'posthog, mailerlite, stripe, e.g. \'["posthog", "mailerlite"]\'. '
             "A step skipped for a service not listed stops the erasure before "
             "the account's rows go, and the request stays open."
@@ -856,6 +873,12 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         "Empty: it answers at {platform_base_url}/api/v2/mcp only.",
     )
 
+    quickbooks_use_sandbox: bool = Field(
+        default=False,
+        description="Connect QuickBooks Online sandbox companies, which an Intuit "
+        "app's development keys reach, instead of real ones.",
+    )
+
     claude_code_key_in_sandbox: bool = Field(
         default=False,
         description="Give the Claude Code block's E2B sandbox the user's Anthropic "
@@ -1002,6 +1025,11 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         description="Legacy single GCS bucket for public media and private user "
         "data. Split deployments should configure public_site_media_bucket and "
         "private_user_data_bucket.",
+    )
+
+    media_storage_dir: str = Field(
+        default="",
+        description="Local media directory used when GCS is not configured",
     )
 
     public_site_media_bucket: str = Field(
@@ -1495,6 +1523,16 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         ),
     )
 
+    stripe_top_up_reconcile_interval_minutes: int = Field(
+        default=15,
+        ge=1,
+        le=1440,
+        description=(
+            "Minutes between runs of the job that finishes paid top-ups whose "
+            "credits were never activated (1-1440 minutes)"
+        ),
+    )
+
     scheduler_startup_embedding_backfill: bool = Field(
         default=True,
         description=(
@@ -1645,6 +1683,13 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
                 f"{UserNotificationsAudience.SUBSCRIBERS.value}"
             )
             return UserNotificationsAudience.SUBSCRIBERS
+
+    posthog_prompts_label: str = Field(
+        default="",
+        description="PostHog prompt label the AutoPilot and onboarding prompts "
+        "are read at. Empty reads 'production' in production and the latest "
+        "version elsewhere; 'latest' reads the latest version.",
+    )
 
     posthog_flag_definition_cache: FlagDefinitionCacheBackend = Field(
         default=FlagDefinitionCacheBackend.REDIS,
@@ -2151,6 +2196,13 @@ class Secrets(UpdateTrackingModel["Secrets"], BaseSettings):
     todoist_client_id: str = Field(default="", description="Todoist client ID")
     todoist_client_secret: str = Field(default="", description="Todoist client secret")
 
+    quickbooks_client_id: str = Field(
+        default="", description="Intuit app client ID for QuickBooks Online"
+    )
+    quickbooks_client_secret: str = Field(
+        default="", description="Intuit app client secret for QuickBooks Online"
+    )
+
     stripe_api_key: str = Field(default="", description="Stripe API Key")
     stripe_webhook_secret: str = Field(default="", description="Stripe Webhook Secret")
 
@@ -2178,13 +2230,6 @@ class Secrets(UpdateTrackingModel["Secrets"], BaseSettings):
     ayrshare_api_key: str = Field(default="", description="Ayrshare API Key")
     ayrshare_jwt_key: str = Field(default="", description="Ayrshare private Key")
 
-    # Langfuse prompt management (no tracing, see backend/util/langfuse_prompts.py)
-    langfuse_public_key: str = Field(default="", description="Langfuse public key")
-    langfuse_secret_key: str = Field(default="", description="Langfuse secret key")
-    langfuse_host: str = Field(
-        default="https://cloud.langfuse.com", description="Langfuse host URL"
-    )
-
     # PostHog analytics
     posthog_api_key: str = Field(default="", description="PostHog API key")
     posthog_host: str = Field(
@@ -2196,6 +2241,25 @@ class Secrets(UpdateTrackingModel["Secrets"], BaseSettings):
         "Feature Flags), for local flag evaluation; without it flag reads fall back "
         "to a remote /flags call. A personal API key also works, but PostHog is "
         "deprecating that use.",
+    )
+    # PostHog Prompts (backend/util/posthog_prompts.py)
+    posthog_prompts_api_key: str = Field(
+        default="",
+        description="PostHog personal API key (phx_...) with only the "
+        "llm_prompt:read scope, for reading the AutoPilot and onboarding prompts; "
+        "best created on a dedicated service member. Without it the prompts in "
+        "code are used.",
+    )
+    posthog_prompts_project_api_key: str = Field(
+        default="",
+        description="Project API key (phc_...) of the PostHog project the prompts "
+        "are read from. Defaults to POSTHOG_API_KEY; set it to read another "
+        "project's prompts, e.g. prod's from dev.",
+    )
+    posthog_prompts_host: str = Field(
+        default="https://eu.posthog.com",
+        description="PostHog app host the prompts are read from (not the "
+        "ingestion host)",
     )
     # Account deletion removes the PostHog person through the private API,
     # which the project key above cannot call.

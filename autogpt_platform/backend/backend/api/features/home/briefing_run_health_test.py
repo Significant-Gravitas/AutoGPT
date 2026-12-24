@@ -51,6 +51,7 @@ def _run(
             agentGraphId="graph-1",
             agentGraphVersion=1,
             userId="user-1",
+            organizationId="org-1",
             isShared=False,
             visibility=ResourceVisibility.PRIVATE,
             # Prisma hands a Json column back as its text.

@@ -225,13 +225,15 @@ class TestMCPClient:
         ]
 
     @pytest.mark.asyncio(loop_scope="session")
-    async def test_list_tools_rejects_repeated_cursor(self):
+    async def test_list_tools_keeps_the_tools_of_a_server_that_ignores_the_cursor(self):
         client = MCPClient("https://mcp.example.com")
-        page = {"tools": [{"name": "a"}], "nextCursor": "same"}
+        page = {"tools": [{"name": "a"}, {"name": "b"}], "nextCursor": "same"}
 
-        with patch.object(client, "_send_request", return_value=page):
-            with pytest.raises(MCPClientError, match="twice"):
-                await client.list_tools()
+        with patch.object(client, "_send_request", return_value=page) as send:
+            tools = await client.list_tools()
+
+        assert [t.name for t in tools] == ["a", "b"]
+        assert send.await_count == 2
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_call_tool_success(self):

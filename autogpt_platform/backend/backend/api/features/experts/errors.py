@@ -21,6 +21,7 @@ from backend.util.exceptions import (
 __all__ = [
     "ACTIVE_EXPERT_LIMIT",
     "LIFETIME_RAISED_EXPERT_LIMIT",
+    "BudgetResetFailedError",
     "ExpertHireUnavailableError",
     "ExpertLimitExceededError",
     "ExpertPodLimitReachedError",
@@ -39,6 +40,11 @@ LIFETIME_RAISED_EXPERT_LIMIT = 100
 
 class ExpertScheduleCleanupError(RuntimeError):
     pass
+
+
+class BudgetResetFailedError(RuntimeError):
+    """A spend counter could not be reset. Nothing that depends on the reset
+    changed, so the owner can safely try again."""
 
 
 class ExpertPodNotFoundError(Exception):

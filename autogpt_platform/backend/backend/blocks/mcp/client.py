@@ -20,6 +20,7 @@ References:
 
 import json
 import logging
+import re
 from typing import Any, NoReturn
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -52,7 +53,7 @@ from backend.blocks.mcp.protocol import (
     name_header_for,
     negotiate_version,
 )
-from backend.blocks.mcp.tool_pages import ToolPagingError, collect_tool_pages
+from backend.blocks.mcp.tool_pages import collect_tool_pages
 from backend.util.request import HTTPClientError, Requests, Response
 
 logger = logging.getLogger(__name__)
@@ -63,6 +64,7 @@ _NO_FALLBACK_STATUSES = frozenset({401, 403, 407, 429})
 # Bound on ``input_required`` retries when the server only wants its
 # ``requestState`` echoed back (no interactive input requested).
 _MAX_INPUT_REQUIRED_RETRIES = 3
+_DATED_VERSION_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 # How many times ``Requests`` sends a throttled/5xx call. MCP calls run inside
 # graph executions and chat turns, so they get the same small bound everywhere.
 _HTTP_RETRY_ATTEMPTS = 3
@@ -382,7 +384,15 @@ class MCPClient:
         # Send initialized notification (no response expected)
         await self._send_notification("notifications/initialized")
         result = result or {}
-        self.protocol_version = result.get("protocolVersion") or LEGACY_PROTOCOL_VERSION
+        # Only a dated version is echoed back and cached; anything else falls
+        # back to the version we asked for.
+        version = result.get("protocolVersion")
+        self.protocol_version = (
+            version
+            if isinstance(version, str) and _DATED_VERSION_RE.fullmatch(version)
+            else LEGACY_PROTOCOL_VERSION
+        )
+        result["protocolVersion"] = self.protocol_version
         self.server_info = result.get("serverInfo") or {}
         self.server_capabilities = result.get("capabilities") or {}
         return result
@@ -831,13 +841,8 @@ class MCPClient:
         are dropped (and logged), as the transport spec requires.
         Follows ``nextCursor`` across pages.
         """
-        try:
-            pages = await collect_tool_pages(self._send_request)
-        except ToolPagingError as e:
-            raise MCPClientError(f"MCP server {self.server_url} {e}") from e
-
         tools = []
-        for tool_data in pages:
+        for tool_data in await collect_tool_pages(self._send_request):
             name = tool_data.get("name", "")
             input_schema = tool_data.get("inputSchema", {})
             if self.era is MCPProtocolEra.MODERN:

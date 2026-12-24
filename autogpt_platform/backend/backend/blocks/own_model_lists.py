@@ -1,8 +1,8 @@
 """Blocks whose model input is a list of their own, not the shared
 ``LLMModel``: Stagehand, Code Generation, Replicate Flux Advanced, Video
-Narration. Their enum reads a value it no longer lists, but a node may still
-be saved on, as its replacement (``_missing_``), and the catalog's fallbacks
-never reach them."""
+Narration, AI Music Generator. Their enum reads a value it no longer lists,
+but a node may still be saved on, as its replacement (``_missing_``), and the
+catalog's fallbacks never reach them."""
 
 import functools
 from enum import Enum
@@ -12,7 +12,12 @@ from backend.data.block import BlockInput
 from backend.data.llm_registry.llm_models import LLMModel
 
 # What those blocks call their model input.
-_MODEL_INPUTS = ("model", "model_id", "replicate_model_name")
+_MODEL_INPUTS = (
+    "model",
+    "model_id",
+    "replicate_model_name",
+    "music_gen_model_version",
+)
 
 
 @functools.cache

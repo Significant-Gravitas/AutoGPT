@@ -42,6 +42,7 @@ from graphiti_core.driver.driver import GraphDriver
 from pydantic import BaseModel, ConfigDict
 
 from .falkordb_driver import open_driver
+from .memory_model import RecallStamp as RecallStamp
 from .recall import live_fact_predicate, record_hit
 from .scope import MemoryScope
 
@@ -50,16 +51,6 @@ logger = logging.getLogger(__name__)
 # Recalls closer together than this are one use: warm context re-reads the
 # same facts turn after turn, and a day of that is one day of use.
 RECALL_DEDUPE_INTERVAL = timedelta(hours=24)
-
-
-class RecallStamp(BaseModel):
-    """A fact's recall stamps as ``recall_stamp_columns`` reads them; ``None``
-    where it has none (never recalled)."""
-
-    uuid: str
-    recall_count: int | None = None
-    last_recalled_at: str | None = None
-    prev_recalled_at: str | None = None
 
 
 class RecallProtection(BaseModel):

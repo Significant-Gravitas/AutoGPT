@@ -77,7 +77,10 @@ async def test_a_single_id_resolves_to_its_name_and_page():
         meta=[Fact(text="0 workflows"), Fact(text="0 subfolders")],
         summary="0 workflows · 0 subfolders",
     )
-    lib.get_folder.assert_awaited_once_with("f-111", "user-1")
+    # Read where the folder lives.
+    lib.get_folder.assert_awaited_once_with(
+        "f-111", "user-1", organization_id="org-1", team_id_restriction="team-1"
+    )
 
 
 async def test_an_id_that_does_not_resolve_keeps_the_raw_id_and_no_link():
@@ -340,7 +343,7 @@ def _library(
 ):
     folders, agents = folders or {}, agents or {}
 
-    async def get_folder(folder_id: str, user_id: str):
+    async def get_folder(folder_id: str, user_id: str, **_scope):
         if folder_id not in folders:
             raise NotFoundError(f"Folder #{folder_id} not found")
         return _folder(folder_id, user_id, folders[folder_id])
@@ -355,13 +358,16 @@ def _library(
         return agent
 
     lib = MagicMock()
+    # Every id is a folder of the user's, in one workspace, which `get_folder`
+    # then reads.
+    lib.get_folder_scope = AsyncMock(return_value=("org-1", "team-1"))
     lib.get_folder = AsyncMock(side_effect=get_folder)
     lib.get_library_agent = AsyncMock(side_effect=get_library_agent)
     return lib
 
 
 def _folder_or_hang(folders: dict[str, str]):
-    async def get_folder(folder_id: str, user_id: str):
+    async def get_folder(folder_id: str, user_id: str, **_scope):
         if folder_id not in folders:
             await asyncio.Event().wait()
         return _folder(folder_id, user_id, folders[folder_id])
