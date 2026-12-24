@@ -16,9 +16,13 @@ name: AutoGPT Platform - PostHog Flag Snapshot
 #
 # The schedule and manual runs always read PostHog. A push reuses the newest
 # earlier snapshot when PostHog was read for it in the last 30 minutes, and
-# reads PostHog only when it wasn't; either way it publishes the snapshot it
-# checks against. While PostHog trusts the job in neither project, it writes
-# nothing and passes; trusted in only one, it fails.
+# reads PostHog only when it wasn't. A reused copy is published as
+# `posthog-flag-keys-reused`, for this run's drift job only: the pull request
+# check and the next push take `posthog-flag-keys`, which only a run that read
+# PostHog publishes. Such a run also checks that PostHog trusts the job: in
+# neither project, it writes nothing and passes; in only one, it fails. A push
+# that reuses a snapshot doesn't ask, so the schedule notices within 30
+# minutes.
 
 on:
   push:
@@ -46,6 +50,7 @@ jobs:
       id-token: write # traded with PostHog for a token that reads flags for minutes
     outputs:
       written: ${{ steps.read.outputs.written }}
+      artifact: ${{ steps.read.outputs.artifact }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -89,10 +94,13 @@ jobs:
         if: steps.read.outputs.written == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: posthog-flag-keys
+          # posthog-flag-keys for a fresh read, posthog-flag-keys-reused for a
+          # reused one, so a reused copy never outranks a newer read.
+          name: ${{ steps.read.outputs.artifact }}
           path: ${{ runner.temp }}/flag-snapshot/posthog-flag-keys.json
           retention-days: 3
           if-no-files-found: error
+          overwrite: true # a re-run of the job publishes again
 
   drift:
     needs: snapshot
@@ -109,7 +117,7 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: posthog-flag-keys
+          name: ${{ needs.snapshot.outputs.artifact }}
           path: ${{ runner.temp }}/flag-snapshot
 
       - name: Check this branch against the snapshot

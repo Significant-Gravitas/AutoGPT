@@ -47,8 +47,9 @@ jobs:
         # Only a snapshot written on dev or master by a push, the schedule or a
         # manual run counts; no pull request can produce one of those. A run
         # whose drift job failed still holds a good snapshot, so the newest
-        # run with one is used, whatever its conclusion. With none, the check
-        # below warns and passes.
+        # run with one is used, whatever its conclusion. A push that reused an
+        # earlier snapshot publishes it under another name, so the newest
+        # PostHog read wins. With none, the check below warns and passes.
         run: |
           run_ids=$(gh run list --repo "$GITHUB_REPOSITORY" \
             --workflow platform-feature-flags-snapshot.yml --status completed --limit 20 \

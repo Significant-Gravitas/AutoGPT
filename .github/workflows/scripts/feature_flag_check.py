@@ -9,10 +9,12 @@ compares the flags the code declares with the newest snapshot of the flags
 PostHog defines. `.github/workflows/platform-feature-flags-snapshot.yml`
 writes that snapshot on dev and master with FLAG_CHECK_MODE=snapshot, the only
 mode that reads PostHog. A push hands it the newest earlier snapshot, which
-it reuses when that was read in the last 30 minutes. No PostHog key is stored
-anywhere: the snapshot job trades its GitHub OIDC token for a PostHog token
-that lasts minutes (PostHog's workload identity). The snapshot holds SHA-256
-digests of flag keys and nothing else, because it is a public artifact.
+it reuses when that was read in the last 30 minutes; a reused copy goes out
+under its own artifact name, so the newest `posthog-flag-keys` artifact is
+always the newest read. No PostHog key is stored anywhere: the snapshot job
+trades its GitHub OIDC token for a PostHog token that lasts minutes
+(PostHog's workload identity). The snapshot holds SHA-256 digests of flag
+keys and nothing else, because it is a public artifact.
 
 Python's standard library only. Nothing PostHog returns is printed.
 Runbook: docs/engineering/feature-flags.md, "Adding a flag".
@@ -59,6 +61,11 @@ SNAPSHOT_MAX_AGE = datetime.timedelta(hours=24)
 # Only pushes offer one: the schedule, every 30 minutes, and manual runs read.
 REUSE_WITHIN = datetime.timedelta(minutes=30)
 SNAPSHOT_WORKFLOW = "AutoGPT Platform - PostHog Flag Snapshot"
+# What the snapshot workflow publishes a snapshot as. Only a fresh read is
+# published under the first name, the one the pull request check and the next
+# push take; a reused copy only reaches its own run's drift job.
+SNAPSHOT_ARTIFACT = "posthog-flag-keys"
+REUSED_ARTIFACT = "posthog-flag-keys-reused"
 PAGE_SIZE = 200
 MAX_PAGES = 50
 HTTP_TIMEOUT = 30
@@ -580,9 +587,13 @@ def snapshot(
             f"Reusing the snapshot read at {_stamp(read_at)}, {minutes} minutes "
             "ago, so PostHog was not asked."
         )
+        out(
+            "Nor was it asked whether it still trusts this job in both projects; "
+            "every run that reads PostHog checks that, the schedule included."
+        )
         # Its own read time goes with it, so the check's 24-hour limit still
         # counts from when PostHog was last read.
-        _write_snapshot(env, path, read_at, projects, out)
+        _write_snapshot(env, path, read_at, projects, out, REUSED_ARTIFACT)
         return 0
     projects = {}
     try:
@@ -637,7 +648,7 @@ def snapshot(
             f"::error::Unexpected {type(error).__name__} while reading PostHog; no details are logged."
         )
         return 1
-    _write_snapshot(env, path, now, projects, out)
+    _write_snapshot(env, path, now, projects, out, SNAPSHOT_ARTIFACT)
     return 0
 
 
@@ -670,6 +681,7 @@ def _write_snapshot(
     read_at: datetime.datetime,
     projects: dict,
     out: Callable[[str], None],
+    artifact: str,
 ) -> None:
     for name, (label, _) in PROJECTS.items():
         out(
@@ -693,6 +705,7 @@ def _write_snapshot(
         json.dumps(document, indent=1, sort_keys=True) + "\n", encoding="utf-8"
     )
     _set_output(env, "written", "true")
+    _set_output(env, "artifact", artifact)
     out("Snapshot written.")
 
 

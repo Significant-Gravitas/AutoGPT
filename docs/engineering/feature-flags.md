@@ -162,7 +162,9 @@ SHA-256 digests of the keys and nothing else. The pull request check uses the
 newest one written on `dev` or `master`. A push to `dev` or `master` reuses
 the newest snapshot when PostHog was read for it in the last 30 minutes, and
 reads PostHog only when it wasn't, so the merges of a busy day don't each ask
-PostHog again. A maintainer can run the snapshot workflow by hand right after
+PostHog again. A reused copy is published as `posthog-flag-keys-reused`, for
+that run's own check only, so the newest `posthog-flag-keys` is always the
+newest read. A maintainer can run the snapshot workflow by hand right after
 creating a flag; that always reads PostHog. With no snapshot, or one more than
 24 hours old, the comparison with PostHog warns and passes; a declaration the
 check can't read, or a string literal passed to a flag reader, still fails.
@@ -181,9 +183,11 @@ what keeps other branches out. Never add either workload without that
 environment condition: other workflows here can ask for an OIDC token, some
 on pull request branches. While PostHog trusts the job in neither project, the
 snapshot job writes nothing and passes with a warning. Trusted in only one, it
-fails, so add both workloads together. Removing both later turns the
-comparison off the same way: pull requests then warn once the last snapshot
-is a day old.
+fails, so add both workloads together. Only a run that reads PostHog checks
+this trust: a push that reuses a snapshot asks PostHog nothing and passes,
+and the schedule catches the change within 30 minutes. Removing both later
+turns the comparison off the same way: pull requests then warn once the last
+snapshot is a day old.
 
 Before adding the trusted workloads, check that both projects define every
 flag the code declares, in a state the backend can evaluate in memory. The

@@ -681,7 +681,11 @@ class TestSnapshot(unittest.TestCase):
             document["projects"]["dev"],
             {"defined": [ffc.digest("a-flag")], "not_local": []},
         )
-        self.assertEqual(self.output.read_text(encoding="utf-8"), "written=true\n")
+        # A fresh read goes out under the name the pull request check takes.
+        self.assertEqual(
+            self.output.read_text(encoding="utf-8"),
+            "written=true\nartifact=posthog-flag-keys\n",
+        )
 
     def test_each_project_is_read_by_offset_with_a_token_traded_for_it(self):
         Run(self.env, transport=self.posthog)
@@ -978,14 +982,20 @@ class TestSnapshot(unittest.TestCase):
         self.assertEqual(self.posthog.oidc_tokens, [])
         self.assertEqual(self.posthog.trades, [])
         self.assertEqual(self.posthog.requests, [])
-        # Published as it was, read time included.
+        # Written as it was, read time included, and published under a name of
+        # its own, so it never outranks a newer read for the pull request check.
         self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), earlier)
-        self.assertEqual(self.output.read_text(encoding="utf-8"), "written=true\n")
+        self.assertEqual(
+            self.output.read_text(encoding="utf-8"),
+            "written=true\nartifact=posthog-flag-keys-reused\n",
+        )
         self.assertEqual(
             run.lines,
             [
                 "Reusing the snapshot read at 2026-12-07T11:30:00Z, 30 minutes ago, "
                 "so PostHog was not asked.",
+                "Nor was it asked whether it still trusts this job in both projects; "
+                "every run that reads PostHog checks that, the schedule included.",
                 "Prod: 2 flags defined, 1 outside local evaluation.",
                 "Dev: 1 flags defined, 0 outside local evaluation.",
                 "Snapshot written.",
@@ -1297,7 +1307,37 @@ class TestWorkflows(unittest.TestCase):
         # The same runs count as for the pull request check.
         self.assertEqual(run_filter(download["run"]), run_filter(pr_download["run"]))
         self.assertIn("--workflow platform-feature-flags-snapshot.yml", download["run"])
-        self.assertIn("--name posthog-flag-keys", download["run"])
+
+    def test_only_a_fresh_read_is_published_under_the_name_others_take(self):
+        workflow = load(SNAPSHOT_WORKFLOW)
+        snapshot, drift = workflow["jobs"]["snapshot"], workflow["jobs"]["drift"]
+        download, publish = snapshot["steps"][1], snapshot["steps"][3]
+        (pr_check,) = load(CI_WORKFLOW)["jobs"].values()
+        pr_download = next(
+            step
+            for step in pr_check["steps"]
+            if "gh run download" in step.get("run", "")
+        )
+        (drift_download,) = [
+            step
+            for step in drift["steps"]
+            if step.get("uses", "").startswith("actions/download-artifact@")
+        ]
+
+        # The script names the artifact: SNAPSHOT_ARTIFACT for a fresh read,
+        # REUSED_ARTIFACT for a reused copy, which only its own drift job takes.
+        self.assertEqual(publish["with"]["name"], "${{ steps.read.outputs.artifact }}")
+        self.assertIs(publish["with"]["overwrite"], True)
+        self.assertEqual(
+            snapshot["outputs"]["artifact"], "${{ steps.read.outputs.artifact }}"
+        )
+        self.assertEqual(
+            drift_download["with"]["name"], "${{ needs.snapshot.outputs.artifact }}"
+        )
+        for step in (download, pr_download):
+            self.assertRegex(step["run"], rf"--name {ffc.SNAPSHOT_ARTIFACT} ")
+            self.assertNotIn(ffc.REUSED_ARTIFACT, step["run"])
+        self.assertNotEqual(ffc.REUSED_ARTIFACT, ffc.SNAPSHOT_ARTIFACT)
 
     def test_every_action_is_pinned_and_checkout_keeps_no_token(self):
         for path in (CI_WORKFLOW, SNAPSHOT_WORKFLOW):
