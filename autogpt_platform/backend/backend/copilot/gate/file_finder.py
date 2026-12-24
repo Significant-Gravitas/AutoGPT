@@ -91,12 +91,6 @@ class RunTargets(BaseModel):
     # The supervisor is shown them if they can be read, and judges without them if not.
     packages: list[Target] = []
 
-    @property
-    def paths(self) -> list[str]:
-        """Every place one of them may be."""
-        places = [[*target.paths, *target.then] for target in self.targets]
-        return list(dict.fromkeys(path for found in places for path in found))
-
 
 def run_targets(command: str, shell: Shell | None = None) -> RunTargets:
     """The files ``command`` runs directly, and the runs it could not resolve. In the

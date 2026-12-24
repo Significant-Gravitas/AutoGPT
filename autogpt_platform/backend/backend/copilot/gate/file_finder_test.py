@@ -108,8 +108,14 @@ def test_a_direct_run_names_the_file(command, paths):
     assert targets.unclear == []
 
 
+def _paths(targets: RunTargets) -> list[str]:
+    """Every place one of its files may be."""
+    places = [[*target.paths, *target.then] for target in targets.targets]
+    return list(dict.fromkeys(path for found in places for path in found))
+
+
 def _off_path(targets: RunTargets) -> list[str]:
-    return [path for path in targets.paths if posixpath.dirname(path) not in _ON_PATH]
+    return [path for path in _paths(targets) if posixpath.dirname(path) not in _ON_PATH]
 
 
 @pytest.mark.parametrize(
@@ -136,7 +142,7 @@ def _read(command: str) -> tuple[list[str], list[str]]:
     """Every place a file it runs may be, and the runs that are unclear."""
     targets = run_targets(command)
     assert not targets.too_many
-    return targets.paths, targets.unclear
+    return _paths(targets), targets.unclear
 
 
 @pytest.mark.parametrize(
@@ -346,7 +352,7 @@ def test_a_line_joined_by_a_backslash_hides_nothing(command):
     """Bash joins the lines before it reads them. Between two words that reads the
     same here, and inside one it may be unclear."""
     whole = run_targets(command)
-    assert whole.paths and not whole.unclear
+    assert _paths(whole) and not whole.unclear
     for at in range(len(command) + 1):
         joined = run_targets(f"{command[:at]}\\\n{command[at:]}")
         inside_a_word = " " not in command[max(at - 1, 0) : at + 1]
@@ -561,7 +567,7 @@ def test_other_commands_name_nothing(command):
 )
 def test_a_run_it_cannot_resolve_is_unclear_not_guessed(command):
     targets = run_targets(command)
-    assert targets.paths == []
+    assert _paths(targets) == []
     assert len(targets.unclear) == 1
 
 
@@ -648,7 +654,7 @@ def test_code_given_to_a_shell_in_code_is_read_only_so_far():
     for _ in range(40):
         code = f'bash -c "echo $({code})"'
     targets = run_targets(code)
-    assert targets.paths == [f"{_HOME}/x.sh"]
+    assert _paths(targets) == [f"{_HOME}/x.sh"]
     # Named by what was left unread of it.
     assert "echo $(./x.sh)" in targets.unclear
 
@@ -677,7 +683,7 @@ def test_the_same_word_is_looked_up_again_with_another_home():
 
 async def test_nesting_too_deep_is_unclear_on_a_thread_of_its_own_too():
     targets = await run_targets_in_time("./x.sh; " + "$(" * 10_000)
-    assert targets.paths == [f"{_HOME}/x.sh"]
+    assert _paths(targets) == [f"{_HOME}/x.sh"]
     assert len(targets.unclear) == 1
 
 
@@ -685,7 +691,7 @@ def test_one_unclear_run_hides_no_other():
     targets = run_targets(
         "./build.sh; $T/zipalign \\\n  app.apk; $T/zipalign app.apk; node x.js"
     )
-    assert targets.paths == [f"{_HOME}/build.sh", f"{_HOME}/x.js"]
+    assert _paths(targets) == [f"{_HOME}/build.sh", f"{_HOME}/x.js"]
     # Named as written, on one line, once.
     assert targets.unclear == ["$T/zipalign app.apk"]
 
@@ -808,7 +814,7 @@ def test_code_that_eval_runs_may_leave_the_shell_elsewhere(code):
 
 def test_a_command_too_long_to_judge_is_not_read():
     targets = run_targets("bash x.sh # " + "x" * 64_000)
-    assert targets.paths == []
+    assert _paths(targets) == []
     assert len(targets.unclear) == 1
 
 
@@ -821,7 +827,7 @@ def test_only_so_many_files_are_looked_for(command, count, too_many):
     names = joint.join(str(n) for n in range(count))
     targets = run_targets(f"cd a; {command.format('./' + names)}")
     assert targets.too_many is too_many
-    assert len(targets.paths) == min(2 * count, 502)
+    assert len(_paths(targets)) == min(2 * count, 502)
     assert targets.unclear == []
 
 
@@ -832,7 +838,7 @@ def test_a_script_run_again_and_again_is_looked_up_once(monkeypatch):
     folders = "; ".join(f"cd /{n}" for n in range(15))
     path = ":".join(f"t{n}" for n in range(22))
     targets = run_targets(f"{folders}; PATH={path}; " + "source x.sh 1; " * 1_000)
-    assert len(targets.paths) == 16 + len(_ON_PATH) + 16 * 22
+    assert len(_paths(targets)) == 16 + len(_ON_PATH) + 16 * 22
     assert resolve.call_count < 100
 
 
@@ -851,5 +857,5 @@ def test_a_long_unclear_run_is_named_by_its_start():
 def test_nesting_too_deep_to_read_is_unclear_not_an_error(opened):
     """A crash here would refuse the call, and in shadow lose the judgement."""
     targets = run_targets("./x.sh; " + opened * 10_000)
-    assert targets.paths == [f"{_HOME}/x.sh"]
+    assert _paths(targets) == [f"{_HOME}/x.sh"]
     assert len(targets.unclear) == 1
