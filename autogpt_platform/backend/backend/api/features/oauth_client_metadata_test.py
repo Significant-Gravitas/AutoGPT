@@ -422,6 +422,8 @@ def test_only_claude_and_chatgpt_are_verified_host_wide_out_of_the_box():
         "https://muse.ai//oauth/client.json",
         "https://muse.ai/oauth//client.json",
         "https://muse.ai/" + "a" * 2_048,
+        # A host name longer than DNS allows: four 63-letter labels.
+        "https://" + ".".join(["a" * 63] * 4) + "/client.json",
     ],
 )
 def test_a_verified_client_id_no_client_could_send_is_refused_at_startup(

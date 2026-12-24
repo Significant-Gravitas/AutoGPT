@@ -122,6 +122,7 @@ def exact_https_url_problem(url: str) -> str | None:
         or ".." in segments
         or "" in segments[1:-1]
         or len(labels) < 2
+        or len(host) > 253
         or not all(_HOST_LABEL.fullmatch(label) for label in labels)
         or not _TOP_LEVEL_LABEL.fullmatch(labels[-1])
     ):
