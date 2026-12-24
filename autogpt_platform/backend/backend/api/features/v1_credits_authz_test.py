@@ -21,6 +21,7 @@ removal of the thing that justified it.
 """
 
 import ast
+import importlib
 import importlib.util
 import inspect
 import sys
@@ -48,6 +49,10 @@ from backend.data.credit import UserCreditBase, get_credit_model
 from backend.data.model import AutoTopUpConfig, TransactionHistory
 from backend.data.org_credit import OrgCreditModel
 from backend.data.spend_view import SpendView
+
+# `UserCredit` imports it when first asked to finish a paid top-up, and the walk
+# below follows only what is loaded.
+importlib.import_module("backend.data.top_up_reconciliation")
 
 # The real application, not a locally-mounted subset: a private app carries only
 # the routers someone remembered to include, so a /credits route that moves to
