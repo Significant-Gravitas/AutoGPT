@@ -2085,7 +2085,7 @@
     "mcp_server": {
       "server_url": "https://mcp.stripe.com",
       "documentation_url": "https://docs.stripe.com/mcp",
-      "setup_instructions": "Sign in and choose the Stripe accounts and sandbox or live environments to grant, with permissions for each. Stripe ends a sign-in after 14 days, so reconnect then. To connect with a key instead, create a secret key in the Stripe Dashboard, choose Giving an AI agent access to operate your account, and grant only the permissions you need; Stripe's approval rules then hold sensitive actions such as refunds and payouts for review. Use an agent key, not an ordinary secret or restricted key.",
+      "setup_instructions": "Sign in and choose the Stripe accounts and sandbox or live environments to grant, with permissions for each. Stripe ends a sign-in after 14 days, so reconnect then. To connect with a key instead, create a secret key in the Stripe Dashboard, choose Giving an AI agent access to operate your account, and grant only the permissions you need; Stripe's approval rules then hold sensitive actions such as refunds and payouts for review. Use a key created with that option, not an ordinary secret or restricted key.",
       "connection_mode": "hosted",
       "auth_methods": [
         "oauth",

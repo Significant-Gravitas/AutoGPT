@@ -2524,8 +2524,7 @@
     "external": [
       "create_contact",
       "create_organization",
-      "create_relationship_activity",
-      "update_task"
+      "create_relationship_activity"
     ],
     "irreversible": [
       "create_note",
@@ -2536,7 +2535,8 @@
       "delete_task",
       "update_project_dates",
       "update_project_equipment",
-      "update_project_staff"
+      "update_project_staff",
+      "update_task"
     ]
   },
   "mcp_billy": {
@@ -3324,7 +3324,6 @@
       "create-quote",
       "create-reservation",
       "create-task",
-      "lock-smartlock",
       "mark-owner-statement-as-unpaid",
       "tag-property",
       "unpublish-owner-statement",
@@ -3343,6 +3342,7 @@
       "delete-knowledge-hub-topic",
       "delete-owner-statement-transaction",
       "delete-task",
+      "lock-smartlock",
       "mark-owner-statement-as-paid",
       "publish-owner-statement",
       "respond-to-review",

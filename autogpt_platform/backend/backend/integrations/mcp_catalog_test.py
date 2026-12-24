@@ -545,7 +545,7 @@ def test_slack_sign_in_keeps_the_scopes_its_described_tools_need():
     } <= set(entry.mcp_server.oauth_scopes or [])
 
 
-def test_stripe_key_connections_use_an_agent_key():
+def test_stripe_key_connections_name_the_kind_of_key_to_create():
     entry = get_mcp_catalog_entry_for_url("https://mcp.stripe.com")
     assert entry is not None and entry.name == "mcp_stripe"
     assert entry.mcp_server.auth_methods == ["oauth", "bearer"]
@@ -624,6 +624,7 @@ def test_every_regional_server_address_finds_its_service(name, urls):
         ("https://agent.recruitcrm.io/mcp", "execute_tool"),
         ("https://services.leadconnectorhq.com/mcp", "execute_operation"),
         # A door opens.
+        ("https://mcp.hospitable.com/mcp", "lock-smartlock"),
         ("https://mcp.hospitable.com/mcp", "unlock-smartlock"),
         # A message, post or booking change reaches customers or staff.
         ("https://mcp.quo.com/mcp", "send-message"),
@@ -693,7 +694,7 @@ def test_payments_customer_messages_and_deletes_are_irreversible(url, tool):
 @pytest.mark.parametrize(
     "name", ["mcp_givebutter", "mcp_marginedge", "mcp_spectora", "mcp_whitespark"]
 )
-def test_read_only_services_map_every_published_tool_as_a_read(name):
+def test_read_only_services_map_no_writes(name):
     effects = get_mcp_effect_maps()[name]
     assert effects.read
     assert effects.external == [] and effects.irreversible == []
