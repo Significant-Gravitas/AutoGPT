@@ -2,6 +2,7 @@
 workflows need, from the organization it works in and no other."""
 
 import uuid
+from typing import Any
 
 import prisma.models
 import pytest
@@ -14,9 +15,10 @@ from backend.api.features.experts.credentials import (
 )
 from backend.api.features.orgs import db as orgs_db
 from backend.blocks.exa.search import ExaSearchBlock
+from backend.blocks.google import sheets
 from backend.blocks.tavily.search import TavilySearchBlock
 from backend.data.graph import Graph, Node, create_graph
-from backend.data.model import APIKeyCredentials
+from backend.data.model import APIKeyCredentials, OAuth2Credentials
 from backend.data.user import get_or_create_user, set_user_credentials
 from backend.util.test import SpinTestServer
 
@@ -68,6 +70,44 @@ async def test_a_workflow_installed_after_the_seed_is_settled_grants_nothing(
     assert await expert_allowed_credential_ids(user_id, expert_id) == [keys["tavily"]]
 
 
+async def test_a_login_picked_with_a_file_counts_only_in_the_experts_organization(
+    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch
+):
+    # The block is off where no Google app is set up, as in CI.
+    monkeypatch.setattr(sheets, "GOOGLE_SHEETS_DISABLED", False)
+    user_id = await _user()
+    personal, _ = await orgs_db.get_user_default_team(user_id)
+    assert personal is not None
+    companies = [
+        (await orgs_db.create_org("Picker org", f"picker-{uuid.uuid4()}", user_id)).id
+        for _ in range(2)
+    ]
+    places = (personal, *companies)
+    logins = {place: await _store_google_login(user_id, place) for place in places}
+    experts = {place: await _expert(user_id, place) for place in places}
+    # Every expert's workflows name a file picked with each of the logins.
+    for place, expert_id in experts.items():
+        for login in logins.values():
+            await _install(
+                user_id,
+                place,
+                expert_id,
+                sheets.GoogleSheetsReadBlock().id,
+                {
+                    "spreadsheet": {
+                        "_credentials_id": login,
+                        "id": "sheet",
+                        "name": "Sheet",
+                    },
+                    "range": "A1:B2",
+                },
+            )
+
+    for place in reversed(places):
+        allowed = await expert_allowed_credential_ids(user_id, experts[place])
+        assert allowed == [logins[place]]
+
+
 async def _user() -> str:
     user = await get_or_create_user(
         {"sub": str(uuid.uuid4()), "email": f"seed-{uuid.uuid4().hex}@example.com"}
@@ -85,6 +125,17 @@ async def _store_keys(user_id: str, organization_id: str) -> dict[str, str]:
     return {key.provider: key.id for key in keys}
 
 
+async def _store_google_login(user_id: str, organization_id: str) -> str:
+    login = OAuth2Credentials(
+        provider="google",
+        access_token=SecretStr("token"),
+        scopes=["https://www.googleapis.com/auth/drive.file"],
+        title="Google",
+    )
+    await set_user_credentials(user_id, [login], organization_id)
+    return login.id
+
+
 async def _expert(user_id: str, organization_id: str) -> str:
     expert = await prisma.models.Expert.prisma().create(
         data={
@@ -99,13 +150,21 @@ async def _expert(user_id: str, organization_id: str) -> str:
 
 
 async def _install(
-    user_id: str, organization_id: str, expert_id: str, block_id: str
+    user_id: str,
+    organization_id: str,
+    expert_id: str,
+    block_id: str,
+    input_default: dict[str, Any] | None = None,
 ) -> None:
     graph = await create_graph(
         Graph(
             name="Search",
             description="",
-            nodes=[Node(block_id=block_id, input_default={"query": "news"})],
+            nodes=[
+                Node(
+                    block_id=block_id, input_default=input_default or {"query": "news"}
+                )
+            ],
         ),
         user_id,
         organization_id=organization_id,
