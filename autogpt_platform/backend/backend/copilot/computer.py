@@ -371,7 +371,7 @@ def _owner_bound(
     what the tool result, the chat message and the API hand out is a link
     to ``/api/desktop-preview`` that only *user_id* can redeem, and only
     while this stream is still the one *owner*'s box serves, and, in a chat
-    with a team's expert, while they are in the team.
+    with a team's expert, while they may go on with it.
     """
     link = create_preview_link(
         user_id,
