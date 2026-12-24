@@ -32,7 +32,7 @@ from backend.blocks.mcp.helpers import (
 from backend.copilot import integration_creds, swap_credentials
 from backend.copilot.capabilities.resolve import load_connection_state
 from backend.copilot.gate import references
-from backend.copilot.tools import ayrshare_managed, bash_exec
+from backend.copilot.tools import ayrshare_managed, bash_exec, team_expert_answers
 from backend.copilot.tools._test_data import make_session
 from backend.copilot.tools.base import BaseTool
 from backend.copilot.tools.bash_exec_test import _make_sandbox
@@ -62,6 +62,7 @@ from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.integrations.expert_connections import (
     team_expert_actor,
 )
+from backend.util import e2b_network
 from backend.util import service as service_module
 from backend.util.exceptions import ExpertNotFoundError
 from backend.util.service import get_service_client
@@ -749,18 +750,19 @@ async def test_a_run_is_checked_as_the_teams_expert(scene: Scene) -> None:
 # ------------------------------------------------------------------- the shell
 
 
-@pytest.mark.parametrize("proxy", [None, ("proxy", 8080)], ids=["no proxy", "proxy"])
+@pytest.mark.parametrize("behind_proxy", [False, True], ids=["direct", "proxy"])
 async def test_the_shell_never_holds_a_teams_key(
-    scene: Scene, opened: Opened, proxy: tuple[str, int] | None
+    scene: Scene, opened: Opened, behind_proxy: bool
 ) -> None:
+    """Which it is goes by the expert's box: others can be behind the proxy."""
     await _grant(scene, scene.github)
     sandbox = _make_sandbox(exit_code=4)
     sandbox.sandbox_id = "sb-1"
     before = opened.times
     with (
         _acting(await scene.actor(), scene),
-        patch.object(bash_exec, "proxy_address", return_value=proxy),
-        patch.object(integration_creds, "proxy_address", return_value=proxy),
+        patch.object(e2b_network, "proxy_address", return_value="proxy:8080"),
+        patch.object(bash_exec, "box_pinned", AsyncMock(return_value=behind_proxy)),
         patch.object(bash_exec, "selected_credentials", AsyncMock(return_value={})),
         patch.object(bash_exec, "grant_to_box", AsyncMock()) as to_box,
         patch.object(bash_exec, "keep_sandbox_running", AsyncMock()),
@@ -779,7 +781,7 @@ async def test_the_shell_never_holds_a_teams_key(
     envs = sandbox.commands.run.await_args.kwargs["envs"]
     assert isinstance(ran, BashExecResponse)
     assert "SECRET" not in repr(envs) and opened.times == before
-    if proxy:
+    if behind_proxy:
         assert envs["GH_TOKEN"] == f"hsurr:github:{scene.github}"
         to_box.assert_awaited_once_with("sb-1", {"github": scene.github})
         assert "can't use" not in ran.message
@@ -897,9 +899,10 @@ async def test_an_approval_card_names_the_teams_connection(scene: Scene) -> None
     assert set(own) == {None}
 
 
+@pytest.mark.parametrize("box", ["none", "direct", "behind the proxy"])
 @pytest.mark.parametrize("granted", [False, True], ids=["not given", "given"])
 async def test_a_missing_connection_is_said_plainly_with_no_card(
-    scene: Scene, granted: bool
+    scene: Scene, granted: bool, box: str
 ) -> None:
     if granted:
         await _grant(scene, scene.github)
@@ -909,7 +912,15 @@ async def test_a_missing_connection_is_said_plainly_with_no_card(
         organization_id=scene.org_id,
         team_id=scene.squad,
     )
-    with patch.object(integration_creds, "proxy_address", return_value=None):
+    sandbox = None if box == "none" else MagicMock(sandbox_id="sb-1")
+    pinned = AsyncMock(return_value=box == "behind the proxy")
+    answers = team_expert_answers
+    with (
+        patch.object(answers, "get_current_sandbox", return_value=sandbox),
+        patch.object(answers, "box_pinned", pinned),
+        # What the installation has set counts only for a turn without a box.
+        patch.object(answers, "proxy_address", return_value=sandbox and "proxy:8080"),
+    ):
         answered = await ConnectIntegrationTool().execute(
             scene.member.user_id, session, "call-1", provider="github"
         )
@@ -918,7 +929,7 @@ async def test_a_missing_connection_is_said_plainly_with_no_card(
     assert "don't ask the user to connect an account of their own" in said
     expected = (
         "The shell can't use the team's connection to GitHub"
-        if granted
+        if granted and box != "behind the proxy"
         else "This expert has no connection to GitHub"
     )
     assert expected in said

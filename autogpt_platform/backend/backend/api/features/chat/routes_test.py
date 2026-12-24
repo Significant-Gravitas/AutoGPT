@@ -69,7 +69,7 @@ from backend.copilot.tools.local_pc_machine import (
 )
 from backend.copilot.tools.local_pc_shim import ShimHello
 from backend.copilot.tools.models import ExpertSoulUpdatedResponse
-from backend.copilot.tree import HELD_IN_TREES_KEY, TREE_KEY
+from backend.copilot.tree import ENVELOPE_KEY, HELD_IN_TREES_KEY, TREE_KEY
 from backend.data import db_accessors
 from backend.data.entitlement import paywall_message
 from backend.data.model import HostScopedCredentials, OAuth2Credentials
@@ -4736,13 +4736,14 @@ class TestStripInjectedContext:
             "held_call": {"outcome": "approved"},
             HELD_IN_TREES_KEY: ["task-tree"],
             TREE_KEY: "task-tree",
+            ENVELOPE_KEY: {"tree_id": "task-tree", "tools": ["web_fetch"]},
         }
         message = {**self._msg(role, "Done"), "metadata": metadata}
 
         result = _strip_injected_context(message)
 
         assert result["metadata"] == {"held_call": {"outcome": "approved"}}
-        assert message["metadata"] is metadata and len(metadata) == 3
+        assert message["metadata"] is metadata and len(metadata) == 4
 
     def test_strips_well_formed_prefix(self) -> None:
 

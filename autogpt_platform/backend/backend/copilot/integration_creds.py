@@ -48,7 +48,6 @@ from backend.integrations.creds_manager import (
 from backend.integrations.expert_connections import turn_connections
 from backend.integrations.oauth.refresh_failure import CredentialsNeedReconnectError
 from backend.integrations.providers import canonical_provider
-from backend.util.e2b_network import proxy_address
 from backend.util.request import Requests
 from backend.util.retry import continuous_retry
 
@@ -658,12 +657,12 @@ async def get_integration_env_vars(
     return env
 
 
-async def connections_kept_from_the_shell() -> list[str]:
+async def connections_kept_from_the_shell(behind_proxy: bool) -> list[str]:
     """The services a team's expert is connected to that its shell gets nothing
-    for, because there is no swap proxy to keep the key out of it. Empty for
-    everyone else."""
+    for, because its box isn't behind the swap proxy, which would keep the key out
+    of it. Empty for everyone else."""
     actor = acting_team_expert()
-    if actor is None or proxy_address() is not None:
+    if actor is None or behind_proxy:
         return []
     usable = await turn_connections().store.get_all_creds(actor.user_id)
     providers = {

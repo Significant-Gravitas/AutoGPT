@@ -236,9 +236,10 @@ sits in the General team and is still theirs alone. `ownerType` decides.
   start it, is refused. `architecture_team_expert_connections_test.py`
   lists every module that opens a store and what a team's expert gets there.
 - **What that leaves out.** Its chats run on the platform's model, never on a
-  member's ChatGPT or Copilot sign-in. Its shell holds no key: behind the swap
-  proxy it gets placeholders, and without the proxy no connection at all, which
-  it says. It can't post through a posting profile, which belongs to one person,
+  member's ChatGPT or Copilot sign-in. Its shell holds no key: in a box
+  behind the swap proxy it gets placeholders, and in any other no connection at
+  all, which it says. The proxy can be on for some people's boxes only, so this
+  goes by the box, not by the setting. It can't post through a posting profile, which belongs to one person,
   and its computer doesn't mount the person's files.
 - **What it can't do yet.** Chat, remember, learn a skill, run a routine or run a
   workflow. Those work on a person's memory, skills and schedules. Starting a
