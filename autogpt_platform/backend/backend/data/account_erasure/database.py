@@ -130,13 +130,15 @@ def planned_deletions(subject: Subject) -> list[Deletion]:
     the auth identity and the account, then its sole orgs. The orgs go last:
     the account's workflows, library entries and experts in an org's teams
     block deleting the teams (ON DELETE RESTRICT), and the account's delete
-    takes them."""
+    takes them. What the orgs' teams keep of the account's own workflows would
+    block that delete, so it goes before the account."""
     return [
         *_by_user(subject.user_id, _BEFORE_ORGS),
         *_invitation_deletions(subject),
         _customer_setup_deletion(subject),
         *_by_user(subject.user_id, _BEFORE_ACCOUNT),
         _verification_deletion(subject),
+        *_sole_org_holdings(subject.sole_org_ids),
         *_by_user(subject.user_id, _LAST),
         *_sole_org_deletions(subject.sole_org_ids),
     ]
@@ -275,6 +277,33 @@ _SHARED_GRAPHS_OF_ORGS = (
 )
 
 
+def _sole_org_holdings(org_ids: list[str]) -> list[Deletion]:
+    """The experts and library entries owned by orgs only this account
+    belongs to, or by their teams. They name no person, so they don't go with
+    the account, and they would refuse the delete of their team, and of any
+    workflow of the account's they name."""
+    if not org_ids:
+        return []
+    ids: list[SqlArg] = [org_ids]
+    return [
+        # What is installed on them cascades.
+        Deletion(
+            label="org_team_experts",
+            table="Expert",
+            condition=""""organizationId" = ANY($1::text[]) AND "ownerType" = 'TEAM'""",
+            args=ids,
+        ),
+        # Whatever they name: a workflow others use left with the account
+        # (`shared_agents`).
+        Deletion(
+            label="org_library_agents",
+            table="LibraryAgent",
+            condition='"organizationId" = ANY($1::text[]) AND "userId" IS NULL',
+            args=ids,
+        ),
+    ]
+
+
 def _sole_org_deletions(org_ids: list[str]) -> list[Deletion]:
     """Orgs only this account belongs to. Their ledger and transfer rows would
     refuse the delete; everything else of theirs (teams, members, stored
@@ -305,15 +334,6 @@ def _sole_org_deletions(org_ids: list[str]) -> list[Deletion]:
             label="org_shared_presets",
             table="AgentPreset",
             condition=f'"agentGraphId" IN ({_SHARED_GRAPHS_OF_ORGS})',
-            args=ids,
-        ),
-        # The org's own library entries, whatever they name: a workflow
-        # others use left with the account (`shared_agents`), and an entry
-        # left here would refuse its team's delete.
-        Deletion(
-            label="org_library_agents",
-            table="LibraryAgent",
-            condition='"organizationId" = ANY($1::text[]) AND "userId" IS NULL',
             args=ids,
         ),
         Deletion(

@@ -39,6 +39,56 @@ _NOT_ACCESS = {
     "data/account_erasure/preflight.py: load_subject",
     "data/account_erasure/shared_agents.py: <module>",
 }
+# Who finds a person's expert by its owner alone, without the rest of the rule
+# (`owned_rows_where`, `OWNED_ROWS_SQL`). None of these finds a team's expert,
+# which names nobody. A new one says here why it isn't `owner_access_where`.
+_OWNER_ALONE = {
+    # Whether it still exists, or how many they hold.
+    "api/features/experts/experts_db.py: expert_row_exists",
+    "api/features/experts/experts_db.py: expert_setup_status",
+    "api/features/experts/experts_db.py: _ensure_active_expert_capacity",
+    "api/features/experts/experts_db.py: count_active_experts",
+    "api/features/experts/experts_db.py: count_raised_experts",
+    "api/features/experts/experts_db.py: _create_raised_expert_row",
+    "api/features/experts/experts_db.py: _reserve_hired_expert",
+    "api/features/orgs/db.py: assert_no_owned_resources",
+    # Its name, archived or not.
+    "api/features/experts/experts_db.py: list_expert_identities",
+    "api/features/experts/experts_db.py: get_workflow_label",
+    "api/features/chat/removed_chat.py: chat_removed_error",
+    # The second half of a write `owner_access_where` has let in.
+    "api/features/experts/experts_db.py: update_soul",
+    "api/features/experts/experts_db.py: update_soul_fields",
+    "api/features/experts/experts_db.py: update_soul_fields_if_current",
+    "api/features/experts/experts_db.py: _holds_soul",
+    "api/features/experts/experts_db.py: assign_pod",
+    "api/features/experts/experts_db.py: _run_hire_setup",
+    "api/features/experts/experts_db.py: _rollback_revive",
+    # Have never asked its visibility, which is always PRIVATE.
+    "api/features/experts/experts_db.py: set_expert_learning_paused",
+    "api/features/experts/experts_db.py: add_expert_skill_names",
+    "api/features/experts/experts_db.py: remove_expert_skill_name",
+    "api/features/experts/experts_db.py: resolve_expert_for_graph",
+    "api/features/experts/credentials.py: _owned_expert",
+    "api/features/experts/raise_attachments.py: _install_marketplace_workflow_once_locked",
+    "api/features/experts/routines.py: _owner_where",
+    "api/features/experts/routines.py: _owned_owner",
+    "api/features/experts/routines.py: create_routine",
+    "api/features/experts/scheduling.py: create_pending_workflow_schedules",
+    "api/features/experts/setup.py: list_setup_items",
+    "copilot/scheduled_chats/forget.py: owned_routines",
+    "data/expert_attribution.py: resolve_attributable_expert",
+}
+_ALONE = {"owned_rows_where", "OWNED_ROWS_SQL"}
+# The only modules that find an expert by the team that owns it, each write
+# under the tenancy locks its role is read with (`changing_team_experts`).
+_BY_TEAM = {
+    "api/features/experts/team_expert_hiring.py",
+    "api/features/experts/team_expert_writes.py",
+    "api/features/experts/team_experts.py",
+    # Archives them as it deletes the team.
+    "api/features/orgs/team_db.py",
+}
 # The column, and the relation from each side.
 _OWNER = re.compile(r"\b(ownerUserId|OwnerUser|OwnedExperts)\b")
 
@@ -58,6 +108,37 @@ def test_only_the_rule_filters_experts_by_owner():
         f"  new: {sorted(found - _NOT_ACCESS)}\n"
         f"  gone: {sorted(_NOT_ACCESS - found)}"
     )
+
+
+def test_finding_an_expert_by_its_owner_alone_is_justified():
+    found: set[str] = set()
+    for py in _iter_backend_py_files():
+        rel = py.relative_to(BACKEND_ROOT)
+        if _is_test_file(rel) or rel.as_posix() == _RULE:
+            continue
+        found |= {
+            f"{rel.as_posix()}: {function.name}"
+            for function in _parsed(py).body
+            if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and _names(function) & _ALONE
+        }
+    assert found == _OWNER_ALONE, (
+        "Use owner_access_where or expert_access, or list the function in "
+        "_OWNER_ALONE with the reason.\n"
+        f"  new: {sorted(found - _OWNER_ALONE)}\n"
+        f"  gone: {sorted(_OWNER_ALONE - found)}"
+    )
+
+
+def test_only_the_team_expert_modules_find_an_expert_by_its_team():
+    found = {
+        rel.as_posix()
+        for py in _iter_backend_py_files()
+        if not _is_test_file(rel := py.relative_to(BACKEND_ROOT))
+        and rel.as_posix() != _RULE
+        and _names(_parsed(py)) & {"team_experts_where", "all_team_experts_where"}
+    }
+    assert found == _BY_TEAM
 
 
 @pytest.mark.parametrize(
@@ -102,6 +183,10 @@ def _owner_checks(tree: ast.Module) -> set[str]:
 
     visit(tree, "<module>")
     return found
+
+
+def _names(tree: ast.AST) -> set[str]:
+    return {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
 
 
 def _names_owner(node: ast.AST) -> bool:

@@ -1012,10 +1012,12 @@ def _credentials_snapshot(user_id: str) -> CredentialsSnapshot:
 
 
 def _run_credentials(user_id: str, organization_id: str | None) -> RunCredentials:
-    """`_credentials_snapshot` of a run's starter, which also finds the team's
-    and the organization's connections they may use in *organization_id*."""
+    """The run's starter's own credentials in *organization_id*, where the run
+    is, and the team's and the organization's they may use there. Named here, as
+    a schedule or a webhook starts a run outside any request that would."""
+    store = get_integration_credentials_store().scoped(organization_id)
     return RunCredentials(
-        lambda: get_integration_credentials_store().get_all_creds(user_id),
+        lambda: store.get_all_creds(user_id),
         user_id,
         organization_id,
     )

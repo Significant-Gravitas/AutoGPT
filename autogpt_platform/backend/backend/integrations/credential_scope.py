@@ -2,8 +2,16 @@
 
 None means the original personal organization, including old persisted jobs.
 The store passes this value explicitly over DB RPC; ContextVars never cross it.
+
+A request, a turn and a run each set it. Work outside them, such as a schedule
+being saved, names the organization itself (``store.scoped``): with neither, the
+personal organization is read, and that is logged as an error, because in any
+other organization it answers "no such connection" to somebody who has one.
 """
 
+import logging
+import os
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -14,13 +22,55 @@ class CurrentCredentialScope(Enum):
     CURRENT = "current"
 
 
-_organization_id: ContextVar[str | None] = ContextVar(
-    "credential_organization_id", default=None
+logger = logging.getLogger(__name__)
+
+
+class _Unset(Enum):
+    UNSET = "unset"
+
+
+_organization_id: ContextVar[str | None | _Unset] = ContextVar(
+    "credential_organization_id", default=_Unset.UNSET
 )
+# Each place is logged once per process: some would be on every call.
+_logged_places: set[str] = set()
+_PACKAGE = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + os.sep
+# What only passes the read on: the store, and the SDK's wrapper of it.
+_ON_THE_WAY = (f"{_PACKAGE}integrations{os.sep}", f"{_PACKAGE}sdk{os.sep}")
 
 
 def credential_organization_id() -> str | None:
-    return _organization_id.get()
+    organization_id = _organization_id.get()
+    if organization_id is _Unset.UNSET:
+        _log_unnamed_organization()
+        return None
+    return organization_id
+
+
+def _log_unnamed_organization() -> None:
+    place = _reading_place()
+    if place in _logged_places:
+        return
+    _logged_places.add(place)
+    logger.error(
+        f"Connections read with no organization named, at {place}: reading the "
+        "personal one's"
+    )
+
+
+def _reading_place() -> str:
+    """Our own code that asked for the read. Walks the bare frames, not a
+    traceback, which reads source files: this runs on every such read."""
+    last = "unknown"
+    frame = sys._getframe(2)
+    while frame is not None:
+        path = frame.f_code.co_filename
+        if path.startswith(_PACKAGE):
+            last = f"{os.path.basename(path)}:{frame.f_lineno}"
+            if not path.startswith(_ON_THE_WAY):
+                break
+        frame = frame.f_back
+    return last
 
 
 @contextmanager
