@@ -45,18 +45,22 @@ def credential_organization_id() -> str | None:
 
 
 def _log_unnamed_organization() -> None:
-    # What only passes the read on: the store, and the SDK's wrapper of it.
     integrations = Path(__file__).parent
-    on_the_way = {integrations, integrations.parent / "sdk"}
-    place = next(
-        (
-            f"{Path(frame.filename).name}:{frame.lineno} {frame.name}"
-            for frame in reversed(traceback.extract_stack(limit=40))
-            if "backend" in Path(frame.filename).parts
-            and not on_the_way.intersection(Path(frame.filename).parents)
-        ),
-        "unknown",
-    )
+    package = integrations.parent
+    ours = [
+        frame
+        for frame in reversed(traceback.extract_stack(limit=40)[:-2])
+        if package in Path(frame.filename).parents
+    ]
+    # What only passes the read on: the store, and the SDK's wrapper of it.
+    on_the_way = {integrations, package / "sdk"}
+    callers = [
+        frame
+        for frame in ours
+        if not on_the_way.intersection(Path(frame.filename).parents)
+    ]
+    frame = (callers or ours[-1:] or [None])[0]
+    place = f"{Path(frame.filename).name}:{frame.lineno}" if frame else "unknown"
     if place in _logged_places:
         return
     _logged_places.add(place)
