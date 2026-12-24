@@ -51,6 +51,7 @@ from backend.util.background import spawn_background_task
 from backend.util.exceptions import (
     DatabaseError,
     ExpertNotFoundError,
+    NewChatUnavailableError,
     NotFoundError,
     RedisError,
 )
@@ -1908,6 +1909,8 @@ async def create_chat_session(
     Raises:
         SessionIdConflictError: *session_id* names a chat another create
             made: another user's, or one with any other setting.
+        NewChatUnavailableError: If Redis is out of reach. Nothing was
+            created, so the create can be sent again.
         DatabaseError: If the database write fails. We fail fast to ensure
             callers never receive a non-persisted session that only exists
             in cache (which would be lost when the cache expires).
@@ -1954,6 +1957,9 @@ async def create_chat_session(
         # Domain error, not a persistence failure: the expert lost the
         # attribution race. Propagate so callers (scheduler skip path,
         # interactive 404) handle it as fail-closed, not as a 500.
+        raise
+    except NewChatUnavailableError:
+        # Says itself that asking again is safe, which a 503 passes on.
         raise
     except UniqueViolationError as e:
         # The insert was refused on the id: a chat this create would not
