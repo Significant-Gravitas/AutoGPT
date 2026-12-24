@@ -563,6 +563,19 @@ async def test_list_library_agents_store_version_lookup_fails_soft(mocker):
                 {"OR": [{"id": {"in": []}}, {"agentGraphId": {"in": ["graph-2"]}}]},
             ],
         ),
+        # Exactly the organization's home, on top of what the person can see.
+        (
+            {"exact_place": True, "organization_id": "org-1"},
+            [
+                {
+                    "OR": [
+                        {"organizationId": "org-1", "teamId": None},
+                        {"organizationId": "org-1", "teamId": {"in": ["team-1"]}},
+                    ]
+                },
+                {"organizationId": "org-1", "teamId": None},
+            ],
+        ),
     ],
 )
 async def test_list_library_agents_id_allow_list_is_in_the_query(

@@ -265,8 +265,9 @@ class FindLibraryAgentTool(BaseTool):
             candidates = (
                 scoped.agents if isinstance(scoped, AgentsFoundResponse) else []
             )
-        # The scope is already in the query; filtering again keeps the
-        # runnable set exact if any lookup path returns an agent outside it.
+        # Not redundant with the query's filter: during a rolling deploy, an
+        # older database manager doesn't know that filter and returns the whole
+        # page. The runnable set must be exact then too.
         return [
             agent
             for agent in candidates

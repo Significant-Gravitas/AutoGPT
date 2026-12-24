@@ -208,8 +208,9 @@ async def _search_library(
                 include_nodes=True,
                 organization_id=organization_id,
                 team_id_restriction=team_id,
-                # In the query, not after it: from an organization's home, a
-                # page could otherwise hold only its teams' workflows.
+                # Exact place in the query, so the page isn't spent on the teams'
+                # workflows a person sees from their organization's home, which
+                # `_is_visible` drops.
                 exact_place=True,
                 library_agent_ids=library_agent_ids,
                 graph_ids=graph_ids,
@@ -298,7 +299,8 @@ def _in_allow_list(
     library_agent_ids: list[str] | None,
     graph_ids: list[str] | None,
 ) -> bool:
-    """Whether *agent* passes the optional id allow-list (no list: all pass)."""
+    """Whether *agent* passes the optional id allow-list (no list: all pass),
+    by the rule of `ExpertWorkflowScope.allows_agent`."""
     if library_agent_ids is None and graph_ids is None:
         return True
     return agent.id in (library_agent_ids or []) or (

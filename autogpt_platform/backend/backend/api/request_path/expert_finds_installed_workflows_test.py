@@ -101,19 +101,26 @@ async def test_an_expert_finds_its_workflow_behind_a_page_of_others(
     newer = await _add_to_library(
         me, *here, [f"Newer report {n}" for n in range(_MORE_THAN_A_PAGE)]
     )
+    # The newest of all: the first any search would name, if it could see it.
+    # The expert is even linked to it, as after a workflow moved away.
+    [newest_elsewhere] = await _add_to_library(me, *elsewhere, ["Newest report"])
+    await prisma.expertworkflow.create(
+        data={"expertId": expert_id, "libraryAgentId": newest_elsewhere}
+    )
 
     found = await _search(me, expert_id, here, query)
 
-    assert [agent.id for agent in found.agents] == [installed]
+    assert ([agent.id for agent in found.agents], found.count) == ([installed], 1)
     # The rest of this workspace's library is still offered to install, and
     # nothing from the other workspace is.
     assert newer[-1] in found.message
+    assert newest_elsewhere not in found.message
     assert elsewheres not in found.message
 
     # The other workspace's expert finds its own, and nothing from here.
     theirs = await _search(me, other_expert_id, elsewhere, query)
-    assert [agent.id for agent in theirs.agents] == [elsewheres]
-    assert installed not in theirs.message
+    assert ([agent.id for agent in theirs.agents], theirs.count) == ([elsewheres], 1)
+    assert newest_elsewhere in theirs.message
     assert newer[-1] not in theirs.message
 
 
@@ -127,11 +134,11 @@ async def test_an_expert_in_the_orgs_home_finds_its_workflow_behind_a_teams(
     org_id, team_id = await accounts.team_org(me)
     [installed] = await _add_to_library(me, org_id, None, ["Weekly report"])
     expert_id = await _expert_with(me, org_id, None, installed)
-    [in_the_team, *_] = await _add_to_library(
+    [*_, newest_in_the_team] = await _add_to_library(
         me, org_id, team_id, [f"Team report {n}" for n in range(_MORE_THAN_A_PAGE)]
     )
 
     found = await _search(me, expert_id, (org_id, None), query)
 
-    assert [agent.id for agent in found.agents] == [installed]
-    assert in_the_team not in found.message
+    assert ([agent.id for agent in found.agents], found.count) == ([installed], 1)
+    assert newest_in_the_team not in found.message
