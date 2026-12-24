@@ -103,7 +103,7 @@ async def test_one_address_gets_100_verified_registrations_an_hour(
     # Once, on the registration that used the limit up, not on each refusal.
     assert _limit_warnings(caplog) == [
         f"Registrations as verified client {ANTIGRAVITY} reached the per-address "
-        "limit"
+        f"limit from {ascii(address)}"
     ]
 
 
@@ -150,6 +150,47 @@ async def test_one_verified_clients_address_limit_leaves_another_client_register
 
     assert full.status_code == 429, full.text
     assert other_client.status_code == 201, other_client.text
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_address_past_its_limit_spends_nothing_of_the_clients(
+    registered: list[str],
+):
+    """The address is counted first, so its refused retries can't drain the
+    bucket every address behind the client shares."""
+    address = own_address()
+    for _ in range(oauth_registration._verified_ip_limiter.max_requests):
+        await oauth_registration._verified_ip_limiter.check(
+            _client_address(ANTIGRAVITY, address)
+        )
+    before = await oauth_registration._verified_client_limiter.check(ANTIGRAVITY)
+
+    for _ in range(3):
+        refused = await _register(registered, address, [CALLBACK])
+        assert refused.status_code == 429, refused.text
+    after = await oauth_registration._verified_client_limiter.check(ANTIGRAVITY)
+
+    assert before is not None and after is not None
+    # Only the two checks made here counted.
+    assert before.remaining - after.remaining == 1
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_client_taken_off_the_list_stops_being_vouched_for_at_once(
+    registered: list[str], monkeypatch: pytest.MonkeyPatch
+):
+    response = await _register(
+        registered, own_address(), [CALLBACK], client_name="Some app"
+    )
+    assert response.status_code == 201, response.text
+    monkeypatch.setattr(
+        oauth_client_policy.settings.config, "oauth_verified_callback_clients", {}
+    )
+
+    info = await _app_info(response.json()["client_id"], CALLBACK)
+
+    assert info["name"] == "Some app"
+    assert info["verified"] is False
 
 
 @pytest.mark.asyncio(loop_scope="session")

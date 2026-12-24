@@ -75,7 +75,7 @@ MUSE = "https://muse.ai/api/hatch/oauth/callback"
         (["https://x.antigravity.google.com/oauth/callback"], None),
         (["http://antigravity.google.com/oauth/callback"], None),
         (["https://ANTIGRAVITY.google.com/oauth/callback"], None),
-        # Muse's reported callbacks aren't listed until it is seen registering.
+        # Only listed callbacks match; Muse's are not in the default.
         ([MUSE], None),
     ],
 )

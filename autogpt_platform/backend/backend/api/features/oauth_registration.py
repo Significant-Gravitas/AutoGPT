@@ -181,7 +181,7 @@ async def _counted(ip: str, verified_client: Optional[str]) -> bool:
         state = await limiter.check(key)
         if state is None:
             return False
-        # Once a window, on the registration that uses up the limit, so
+        # Once per bucket per window, on the registration that uses it up, so
         # retries past it add nothing. Read beside the registration lines,
         # as a drop in them can be this rather than a changed callback.
         # Nothing alerts on it.
@@ -189,6 +189,7 @@ async def _counted(ip: str, verified_client: Optional[str]) -> bool:
             logger.warning(
                 f"Registrations as verified client {verified_client} "
                 f"reached the {which} limit"
+                + (f" from {ascii(ip)}" if which == "per-address" else "")
             )
     return True
 

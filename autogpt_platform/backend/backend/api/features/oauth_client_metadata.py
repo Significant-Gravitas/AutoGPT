@@ -410,8 +410,8 @@ def _shown_name(document: ClientMetadataDocument) -> Optional[str]:
     return name if 0 < len(name) <= MAX_CLIENT_NAME_LENGTH else None
 
 
-def _host_of(client_id: str) -> Optional[str]:
-    return (urlsplit(client_id).hostname or "").lower() or None
+def _host_of(url: str) -> Optional[str]:
+    return (urlsplit(url).hostname or "").lower() or None
 
 
 def _cache_seconds(cache_control: str) -> int:

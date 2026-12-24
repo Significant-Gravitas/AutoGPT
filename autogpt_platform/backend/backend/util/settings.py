@@ -1688,7 +1688,9 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         be written as a client sends it, and belongs to one named client."""
         seen: Set[str] = set()
         for name, callbacks in v.items():
-            # The name is shown as the app's on the consent page.
+            # The name is shown as the app's on the consent page; 100 is
+            # oauth_registration.MAX_CLIENT_NAME_LENGTH, which can't be imported
+            # here.
             if not name or name != name.strip() or len(name) > 100 or not callbacks:
                 raise ValueError(
                     "Each oauth_verified_callback_clients entry needs a name of at "
