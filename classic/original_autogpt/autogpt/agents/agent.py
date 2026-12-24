@@ -466,6 +466,11 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
     ) -> ActionResult:
         result = ActionInterruptedByHuman(feedback=user_feedback)
 
+        # Keep ReWOO from proposing the same step of its plan again
+        record_denied_step = getattr(self.prompt_strategy, "record_denied_step", None)
+        if record_denied_step is not None:
+            record_denied_step(user_feedback)
+
         await self.run_pipeline(AfterExecute.after_execute, result)
 
         # Store feedback so it also appears as a prominent user message

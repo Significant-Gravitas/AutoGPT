@@ -29,7 +29,6 @@ from pydantic import Field
 
 from forge.config.ai_directives import AIDirectives
 from forge.config.ai_profile import AIProfile
-from forge.json.parsing import extract_dict_from_json
 from forge.llm.prompting import ChatPrompt, LanguageModelClassification
 from forge.llm.providers.schema import (
     AssistantChatMessage,
@@ -663,9 +662,6 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
         response: AssistantChatMessage,
     ) -> PlanExecuteActionProposal:
         """Parse the LLM response."""
-        if not response.content:
-            raise InvalidAgentResponseError("Assistant response has no text content")
-
         self.logger.debug(
             "LLM response content:"
             + (
@@ -675,7 +671,7 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
             )
         )
 
-        assistant_reply_dict = extract_dict_from_json(response.content)
+        assistant_reply_dict = self.read_reply(response, PlanExecuteThoughts)
         self.logger.debug(
             "Parsing object extracted from LLM response:\n"
             f"{json.dumps(assistant_reply_dict, indent=4)}"
