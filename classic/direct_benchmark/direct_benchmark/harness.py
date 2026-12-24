@@ -86,8 +86,7 @@ class BenchmarkHarness:
 
         # Handle state management (resume/fresh)
         strategy_names = list({c.strategy for c in self.config.configs})
-        # The models behind a preset's name can change, so record those as well
-        models = list({str(c.model) for c in self.config.configs})
+        model_names = list({c.model.name for c in self.config.configs})
 
         if self.config.fresh:
             self.state_manager.reset()
@@ -140,7 +139,7 @@ class BenchmarkHarness:
         else:
             # Check for config mismatch
             if not self.state_manager.config_matches(
-                strategy_names, models, self.config.attempts
+                strategy_names, model_names, self.config.attempts
             ):
                 prev_completed = self.state_manager.get_completed_count()
                 if prev_completed > 0:
@@ -148,12 +147,21 @@ class BenchmarkHarness:
                         f"[yellow]Warning: Config changed ({prev_completed} "
                         f"completed). Use --fresh to start over.[/yellow]"
                     )
-                    console.print(msg)
+                    if ui_mode != "json":
+                        console.print(msg)
                     self.state_manager.reset()
+
+        changed = self.state_manager.reset_changed_presets(
+            c.model for c in self.config.configs
+        )
+        if changed and ui_mode != "json":
+            console.print(
+                f"[yellow]Reset {changed} runs whose model preset changed[/yellow]"
+            )
 
         # Save current config for future mismatch detection
         self.state_manager.set_session_config(
-            strategy_names, models, self.config.attempts
+            strategy_names, model_names, self.config.attempts
         )
 
         # Load challenges (from adapter or local loader)
