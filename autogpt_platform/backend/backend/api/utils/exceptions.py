@@ -32,6 +32,7 @@ from backend.util.clients import SCHEDULER_SUSTAINED_OUTAGE_SECONDS
 from backend.util.exceptions import (
     ConflictError,
     MissingConfigError,
+    NewChatUnavailableError,
     NotAuthorizedError,
     NotFoundError,
     OrgAccessRefusedError,
@@ -130,6 +131,10 @@ def add_exception_handlers(
         ),
         # Written for the person who made the change, so shown on every API.
         OrganizationBusyError: _handle_error(
+            status.HTTP_503_SERVICE_UNAVAILABLE, log_error=False, expose_detail=True
+        ),
+        # The same, for the person who started the chat.
+        NewChatUnavailableError: _handle_error(
             status.HTTP_503_SERVICE_UNAVAILABLE, log_error=False, expose_detail=True
         ),
         # The same; the removal logs it where it is raised.

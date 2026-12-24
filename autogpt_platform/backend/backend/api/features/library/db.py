@@ -1545,7 +1545,7 @@ async def create_graph_in_library(
         async with checked_writes(user_id, organization_id, team_id, "create"):
             return await answer_with(made)
     await refuse_without_access(user_id, organization_id, team_id, "create")
-    graph_model = await _new_graph_model(graph, user_id, new_graph_id)
+    graph_model = await _new_graph_model(graph, user_id, organization_id, new_graph_id)
     async with checked_writes(user_id, organization_id, team_id, "create"):
         try:
             return await _create_graph_in_library_locked(
@@ -1613,10 +1613,14 @@ async def _library_entry_of_made_graph(
 
 
 async def _new_graph_model(
-    graph: graph_db.Graph, user_id: str, new_graph_id: str | None = None
+    graph: graph_db.Graph,
+    user_id: str,
+    organization_id: str | None,
+    new_graph_id: str | None = None,
 ) -> graph_db.GraphModel:
     """The new graph a create saves, version 1, with ids of its own, its own
-    id *new_graph_id* when given, and its credentials checked.
+    id *new_graph_id* when given, and its credentials checked against the ones
+    the user has in *organization_id*, where it is saved.
 
     A graph ID belonging to somebody else makes the new graph a copy of
     theirs, such as one Otto saves from the JSON of their workflow: the
@@ -1638,18 +1642,22 @@ async def _new_graph_model(
     graph_model.reassign_ids(
         user_id=user_id, reassign_graph_id=True, new_graph_id=new_graph_id
     )
-    return await _with_credentials_checked(graph_model, user_id)
+    return await _with_credentials_checked(graph_model, user_id, organization_id)
 
 
 async def _with_credentials_checked(
-    graph_model: graph_db.GraphModel, user_id: str
+    graph_model: graph_db.GraphModel, user_id: str, organization_id: str | None
 ) -> graph_db.GraphModel:
     """*graph_model* with its credentials validated, and stale optional ones
     cleaned, as a save persists it: for an active graph, by the activation
     hook, which can refresh a token with its provider."""
     if graph_model.is_active:
-        return await before_graph_activate(graph_model, user_id=user_id)
-    await clear_unowned_auto_credentials(graph_model, user_id)
+        return await before_graph_activate(
+            graph_model, user_id=user_id, organization_id=organization_id
+        )
+    await clear_unowned_auto_credentials(
+        graph_model, user_id, organization_id=organization_id
+    )
     return graph_model
 
 
@@ -1788,7 +1796,9 @@ async def update_graph_in_library(
         await refuse_without_access(user_id, organization_id, team_id, "create")
         graph_model = graph_db.make_graph_model(graph, user_id)
         graph_model.reassign_ids(user_id=user_id, reassign_graph_id=False)
-        graph_model = await _with_credentials_checked(graph_model, user_id)
+        graph_model = await _with_credentials_checked(
+            graph_model, user_id, organization_id
+        )
 
     async def save(
         found: graph_db.GraphModel | None,
@@ -2276,6 +2286,12 @@ async def update_library_agent(
                 or current.agentGraphId != candidate.agentGraphId
             ):
                 raise NotFoundError(f"Library agent #{library_agent_id} not found")
+            if (
+                is_favorite not in (None, current.isFavorite)
+                or is_archived not in (None, current.isArchived)
+                or is_hidden not in (None, current.isHidden)
+            ):
+                await shared_entries.require_may_show_or_hide(current, user_id)
             return await _update_library_agent_locked(
                 library_agent_id=library_agent_id,
                 user_id=user_id,
@@ -5300,7 +5316,9 @@ async def _fork_checked_library_agent(
                 f"Library agent #{library_agent_id} not found"
             ) from error
         raise
-    new_graph = await before_graph_activate(new_graph, user_id=user_id)
+    new_graph = await before_graph_activate(
+        new_graph, user_id=user_id, organization_id=organization_id
+    )
 
     return (
         await create_library_agent(
