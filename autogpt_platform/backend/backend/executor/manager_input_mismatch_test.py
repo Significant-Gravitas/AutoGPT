@@ -11,14 +11,17 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from prisma.enums import ReviewStatus
 
 from backend.blocks.ai_image_generator_block import AIImageGeneratorBlock, ImageGenModel
 from backend.blocks.anysearch.search import AnySearchBlock
+from backend.blocks.helpers.review import HITLReviewHelper, ReviewDecision
 from backend.blocks.llm import AITextGeneratorBlock
 from backend.blocks.maths import CalculatorBlock, Operation
 from backend.blocks.orchestrator import OrchestratorBlock
 from backend.data.execution import ExecutionContext, ExecutionStatus, NodeExecutionEntry
 from backend.data.graph import Link, Node
+from backend.data.human_review import ReviewResult
 from backend.data.model import GraphExecutionStats, NodeExecutionStats
 from backend.executor.manager import (
     ExecutionProcessor,
@@ -687,17 +690,21 @@ async def test_a_dry_run_skips_a_required_input_that_arrives_as_none(pin: str):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "b, status, output",
+    "a, b, approved, status, output",
     [
-        (2, ExecutionStatus.FAILED, "Input `a` can't take the value 'my secret'"),
+        ("my secret", 2, None, ExecutionStatus.FAILED, "the value 'my secret'"),
         # A None that was sent skips the node instead.
-        (None, ExecutionStatus.COMPLETED, "Input data missing or mismatch"),
+        ("my secret", None, None, ExecutionStatus.COMPLETED, "missing or mismatch"),
+        # The number a reviewer put in place of a good one.
+        (1, 2, "my secret", ExecutionStatus.FAILED, "the value 'my secret'"),
     ],
-    ids=["fails", "skipped"],
+    ids=["fails", "skipped", "approved-edit"],
 )
 async def test_running_a_node_logs_a_malformed_number_without_its_value(
     caplog: pytest.LogCaptureFixture,
+    a: int | str,
     b: int | None,
+    approved: str | None,
     status: ExecutionStatus,
     output: str,
 ):
@@ -707,10 +714,23 @@ async def test_running_a_node_logs_a_malformed_number_without_its_value(
     db.upsert_execution_output = AsyncMock()
     db.get_node_execution = AsyncMock(return_value=None)
     db.has_live_resource_access = AsyncMock(return_value=True)
-    entry = _entry({"operation": Operation.ADD.value, "a": "my secret", "b": b})
-    entry = entry.model_copy(
+    inputs = {"operation": Operation.ADD.value, "a": a, "b": b}
+    entry = _entry(inputs).model_copy(
         update={"node_id": "calc-node", "block_id": CalculatorBlock().id}
     )
+    decision = None
+    if approved is not None:
+        entry.redispatched_from = ExecutionStatus.REVIEW
+        entry.execution_context = ExecutionContext(graph_exec_id=entry.graph_exec_id)
+        decision = ReviewDecision.from_result(
+            ReviewResult(
+                data={**inputs, "a": approved},
+                status=ReviewStatus.APPROVED,
+                message="",
+                processed=True,
+                node_exec_id=entry.node_exec_id,
+            )
+        )
     written = AsyncMock()
     processor = ExecutionProcessor()
     processor.creds_manager = MagicMock()
@@ -725,6 +745,11 @@ async def test_running_a_node_logs_a_malformed_number_without_its_value(
         patch(
             f"{_MOD}.billing.charge_reconciled_usage",
             new=AsyncMock(return_value=(0, 0)),
+        ),
+        patch.object(
+            HITLReviewHelper,
+            "handle_review_decision",
+            new=AsyncMock(return_value=decision),
         ),
     ):
         await processor.on_node_execution(

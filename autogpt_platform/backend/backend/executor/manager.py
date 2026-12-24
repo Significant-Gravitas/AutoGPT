@@ -126,6 +126,7 @@ from backend.util.retry import (
     send_rate_limited_discord_alert,
 )
 from backend.util.settings import Settings
+from backend.util.type import ConversionError
 
 from . import activity_events, billing, expert_posts
 from .activity_status_generator import (
@@ -719,6 +720,18 @@ def _validate_queued_input(
             valid.pop(name, None)
         valid.update(dropped)
     return valid, msg, input_error
+
+
+def _for_the_log(error: BaseException) -> str:
+    """What a failed node's log line says: its error, except that an input the
+    node can't use is named without the value its error quotes."""
+    cause = error.__cause__
+    if isinstance(cause, InputMismatchError):
+        return cause.log_message
+    if isinstance(cause, ConversionError):
+        named = f"input `{cause.field}`" if cause.field else "an input"
+        return f"{named} can't be converted"
+    return str(error)
 
 
 async def execute_node(
@@ -1808,13 +1821,8 @@ class ExecutionProcessor:
                 # credential the provider refused for good was reported once
                 # when refused; until the user reconnects it, each run fails
                 # here without contacting the provider.
-                # An input the node can't use is logged without its value.
-                cause = e.__cause__
-                shown = (
-                    cause.log_message if isinstance(cause, InputMismatchError) else e
-                )
                 log_metadata.info(
-                    f"Expected failure on node execution {node_exec.node_exec_id}: {type(e).__name__} - {shown}"
+                    f"Expected failure on node execution {node_exec.node_exec_id}: {type(e).__name__} - {_for_the_log(e)}"
                 )
                 status = ExecutionStatus.FAILED
             elif isinstance(e, Exception):
