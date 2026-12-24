@@ -4,7 +4,8 @@ moves to the entry that stays when two entries end up on one version. In a
 person's own organization and in a company, and for every member's experts."""
 
 import uuid
-from unittest.mock import patch
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, patch
 
 import prisma.models
 import pytest
@@ -45,6 +46,33 @@ async def test_a_permanent_delete_takes_the_workflow_off_the_expert(
 
     assert await _rows(expert_id) == {kept_row: kept.id}
     assert await _shown(user_id, expert_id) == [kept_row]
+    assert await _rows(other_expert_id) == {other_row: other.id}
+
+
+@pytest.mark.parametrize("company", [False, True])
+async def test_removing_an_entry_for_good_takes_its_workflow_off_the_expert(
+    server: SpinTestServer, company: bool
+):
+    user_id = await _user()
+    place = await _company(user_id) if company else await _personal(user_id)
+    expert_id = await _expert(user_id, place)
+    removed, kept = [await _entry(user_id, place) for _ in range(2)]
+    await _install(expert_id, removed)
+    kept_row = await _install(expert_id, kept)
+    # The same workflow, on an expert in another organization.
+    elsewhere = await _company(user_id)
+    await _version(removed.agentGraphId, 2, user_id, elsewhere)
+    other = await _entry(user_id, elsewhere, removed.agentGraphId, version=2)
+    other_expert_id = await _expert(user_id, elsewhere)
+    other_row = await _install(other_expert_id, other)
+
+    # No schedule here, and the scheduler service may still be starting.
+    with patch.object(library_db, "_cleanup_schedules_for_graph", new=AsyncMock()):
+        await library_db.delete_library_agent(
+            removed.id, user_id, soft_delete=False, organization_id=place
+        )
+
+    assert await _rows(expert_id) == {kept_row: kept.id}
     assert await _rows(other_expert_id) == {other_row: other.id}
 
 
@@ -114,8 +142,10 @@ async def test_a_version_switch_leaves_one_unscheduled_row(server: SpinTestServe
     stays = await _entry(user_id, place, graph_id, version=1)
     gives_way = await _entry(user_id, place, graph_id, version=2)
     expert_id = await _expert(user_id, place)
-    first = await _install(expert_id, stays)
-    await _install(expert_id, gives_way)
+    # The oldest row is kept, so which one that is can't be left to the clock.
+    now = datetime.now(timezone.utc)
+    first = await _install(expert_id, stays, created_at=now - timedelta(minutes=1))
+    await _install(expert_id, gives_way, created_at=now)
 
     await _switch(user_id, graph_id, place, stays)
 
@@ -245,12 +275,14 @@ async def _install(
     expert_id: str,
     entry: prisma.models.LibraryAgent,
     schedule_id: str | None = None,
+    created_at: datetime | None = None,
 ) -> str:
     row = await prisma.models.ExpertWorkflow.prisma().create(
         data={
             "expertId": expert_id,
             "libraryAgentId": entry.id,
             "scheduleId": schedule_id,
+            "createdAt": created_at or datetime.now(timezone.utc),
         }
     )
     return row.id
