@@ -72,8 +72,7 @@ def _held(manager: MagicMock, creds: Credentials) -> MagicMock:
 
 
 def _hook(*, in_use: bool) -> MagicMock:
-    """A webhook in the caller's personal scope. In use, it triggers a node of
-    one of the caller's workflows."""
+    """A webhook. In use, it triggers a node of one of the caller's workflows."""
     nodes = [MagicMock(id="node-1", graph_id="graph-1", graph_version=1)]
     return MagicMock(
         id="hook-1",
@@ -81,15 +80,6 @@ def _hook(*, in_use: bool) -> MagicMock:
         team_id=None,
         triggered_nodes=nodes if in_use else [],
         triggered_presets=[],
-    )
-
-
-def _workflows_owned_by(user_id: str):
-    """The workflow behind a webhook's node, read to find the scope it lives in."""
-    graph = MagicMock(userId=user_id, organizationId=None, teamId=None)
-    return patch(
-        f"{ROUTER}.PrismaAgentGraph",
-        **{"prisma.return_value.find_unique": AsyncMock(return_value=graph)},
     )
 
 
@@ -147,7 +137,6 @@ async def test_webhooks_in_use_need_confirmation_and_nothing_is_deleted():
             f"{ROUTER}.get_all_webhooks_by_creds",
             new=AsyncMock(return_value=[_hook(in_use=True)]),
         ),
-        _workflows_owned_by(USER_ID),
         patch(f"{ROUTER}.webhooks_have_triggers", new=AsyncMock(return_value=True)),
         patch(f"{ROUTER}.creds_manager") as manager,
         patch(f"{ROUTER}._get_provider_oauth_handler") as get_handler,
@@ -313,7 +302,6 @@ def test_route_still_asks_for_confirmation_when_webhooks_are_in_use(
             f"{ROUTER}.get_all_webhooks_by_creds",
             new=AsyncMock(return_value=[_hook(in_use=True)]),
         ),
-        _workflows_owned_by(test_user_id),
         patch(f"{ROUTER}.webhooks_have_triggers", new=AsyncMock(return_value=True)),
         patch(f"{ROUTER}.creds_manager") as manager,
     ):
