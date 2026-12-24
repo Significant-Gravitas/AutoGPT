@@ -56,7 +56,7 @@ import prisma.enums
 import prisma.models
 import prisma.types
 import pytest
-from e2b import SandboxState
+from e2b import SandboxException, SandboxState
 
 from backend.api.external.fastapi_app import external_api
 from backend.api.features.search.embeddings import (
@@ -715,6 +715,58 @@ async def test_a_key_that_finds_nothing_isnt_taken_for_nothing_left(
         }
         assert (await routine.erase_account(user_id, dry_run=False)).complete
         assert set(e2b.boxes) == {"other"}
+    finally:
+        await redis.delete(owner.key())
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_their_own_computer_shows_the_key_is_right_before_it_ends(
+    server: SpinTestServer,
+    outside_services: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    user_id = await _account()
+    chat, gone = [
+        SandboxOwner(kind="session", id=await _chat(user_id)) for _ in range(2)
+    ]
+    redis = await get_redis_async()
+    await redis.set(gone.key(), "no more", ex=600)
+    e2b = FakeE2B.install(monkeypatch)
+    e2b.boxes = {
+        "the only one": (SandboxState.PAUSED, chat.creation_metadata(user_id=user_id))
+    }
+    try:
+        report = await computers.end_computers(
+            await load_subject(user_id), dry_run=False
+        )
+        assert (report.status, report.counts) == (StepStatus.DONE, {"computers": 1})
+        assert not e2b.boxes
+    finally:
+        await redis.delete(gone.key())
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_computer_on_record_that_every_key_is_refused_fails_the_step(
+    server: SpinTestServer,
+    outside_services: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    user_id, other_id = await _account(), await _account()
+    owner = SandboxOwner(kind="session", id=await _chat(user_id))
+    redis = await get_redis_async()
+    await redis.set(owner.key(), "a-box", ex=600)
+    e2b = FakeE2B.install(monkeypatch, key="chats", steps_key="steps")
+    e2b.only_under = {"a-box": "neither"}
+    elsewhere = SandboxOwner(kind="session", id="another-chat")
+    e2b.boxes = {
+        "a-box": (SandboxState.PAUSED, owner.creation_metadata(user_id=other_id)),
+        # Shows the key is right, so nothing else holds the step.
+        "other": (SandboxState.PAUSED, elsewhere.creation_metadata(user_id=other_id)),
+    }
+    try:
+        with pytest.raises(SandboxException):
+            await computers.end_computers(await load_subject(user_id), dry_run=False)
+        assert set(e2b.boxes) == {"a-box", "other"}
     finally:
         await redis.delete(owner.key())
 
