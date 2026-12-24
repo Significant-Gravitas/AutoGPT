@@ -1,6 +1,6 @@
 {
   "name": "frontend",
-  "version": "0.3.4",
+  "version": "0.12.14",
   "private": true,
   "engines": {
     "node": "24.x"
@@ -16,6 +16,8 @@
     "format": "next lint --fix; prettier --write .",
     "types": "tsc --noEmit",
     "knip": "knip",
+    "knip:check": "node scripts/knip-check.mjs",
+    "knip:baseline": "node scripts/knip-check.mjs --update",
     "test": "NEXT_PUBLIC_PW_TEST=true next build --turbo && pnpm test:e2e:no-build",
     "test-ui": "NEXT_PUBLIC_PW_TEST=true next build --turbo && pnpm test:e2e:ui",
     "test:unit": "vitest run --coverage",
@@ -77,7 +79,6 @@
     "@tanstack/react-query": "5.104.5",
     "@tanstack/react-virtual": "3.14.21",
     "@types/jaro-winkler": "0.2.4",
-    "@vercel/speed-insights": "1.2.0",
     "@xyflow/react": "12.12.0",
     "ai": "7.0.143",
     "bcryptjs": "3.0.3",
@@ -102,6 +103,7 @@
     "jszip": "3.10.2",
     "katex": "0.19.0",
     "kysely": "0.28.17",
+    "livekit-client": "2.23.0",
     "lodash": "4.18.1",
     "lucide-react": "1.59.0",
     "mdast-util-from-markdown": "2.0.2",

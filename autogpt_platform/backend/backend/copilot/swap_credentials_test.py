@@ -20,6 +20,7 @@ from backend.copilot.swap_credentials import (
     resolve_swap_credential,
 )
 from backend.data.model import APIKeyCredentials
+from backend.integrations.credential_scope import credential_organization_id
 from backend.util import e2b_network
 from backend.util.exceptions import ExpertNotFoundError
 
@@ -488,3 +489,35 @@ async def test_a_provider_outside_the_boxs_ceiling_is_scrubbed_never_sent(
     assert credential is not None
     assert credential.values["cred-a"] == "ghp_real"
     assert credential.allowed_hosts == (_GITHUB_HOSTS if sendable else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("organization_id", [None, "org-1"], ids=["personal", "org"])
+async def test_the_boxs_own_record_names_the_organization_whose_credentials_resolve(
+    live_box, organization_id
+):
+    """The grant resolves within the organization the box was created in, read
+    from the backend's record of the box, never from what the proxy says."""
+    if organization_id is not None:
+        live_box["organization_id"] = organization_id
+    scopes: list[str | None] = []
+
+    async def token(user_id, name, credential_id=None, **_):
+        scopes.append(credential_organization_id())
+        return "ghp_real"
+
+    async def allowed(user_id, expert_id) -> frozenset[str] | None:
+        scopes.append(credential_organization_id())
+        return frozenset({"cred-a"}) if expert_id else None
+
+    with (
+        patch(f"{_M}.get_provider_token", AsyncMock(side_effect=token)),
+        patch(f"{_M}.expert_allowed_ids", AsyncMock(side_effect=allowed)),
+        patch(f"{_M}.granted_to_box", AsyncMock(return_value={"cred-a"})),
+    ):
+        credential = await resolve_swap_credential(
+            "user-1", "github", "api.github.com", _BOX
+        )
+    assert credential is not None
+    assert scopes == [organization_id, organization_id]
+    assert credential_organization_id() is None

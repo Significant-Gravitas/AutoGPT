@@ -11,7 +11,14 @@ import { useScheduleGraph } from "./useScheduleGraph";
 import { Clock01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 
-export const ScheduleGraph = ({ flowID }: { flowID: string | null }) => {
+interface Props {
+  flowID: string | null;
+  // Why the workflow can't be scheduled (its organization's plan has ended),
+  // or null.
+  blockedReason?: string | null;
+}
+
+export const ScheduleGraph = ({ flowID, blockedReason = null }: Props) => {
   const {
     openScheduleInputDialog,
     setOpenScheduleInputDialog,
@@ -32,7 +39,7 @@ export const ScheduleGraph = ({ flowID }: { flowID: string | null }) => {
               withTooltip={false}
               data-id="schedule-graph-button"
               onClick={handleScheduleGraph}
-              disabled={!flowID}
+              disabled={!flowID || blockedReason !== null}
             >
               <Icon icon={Clock01Icon} className="size-4" />
             </Button>

@@ -46,7 +46,7 @@ _MANAGER = "backend.copilot.executor.manager"
 
 @pytest.fixture
 def gate_on():
-    with patch("backend.copilot.gate.is_feature_enabled", AsyncMock(return_value=True)):
+    with patch("backend.copilot.gate.get_flag_variant", AsyncMock(return_value=True)):
         yield
 
 

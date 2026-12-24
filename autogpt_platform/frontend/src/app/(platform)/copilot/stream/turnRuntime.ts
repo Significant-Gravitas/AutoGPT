@@ -1,10 +1,16 @@
 import { getV2GetSession } from "@/app/api/__generated__/endpoints/chat/chat";
 import { toast } from "@/components/molecules/Toast/use-toast";
+import { AuthTokenUnavailableError } from "@/lib/autogpt-server-api/helpers";
 import { environment } from "@/services/environment";
+import {
+  organizationRefusalMessage,
+  withRefusedScopeHandling,
+} from "@/services/org-team/lost-organization";
 import * as Sentry from "@sentry/nextjs";
 import type { FileUIPart, UIMessage } from "ai";
 import { v4 as uuidv4 } from "uuid";
 
+import { holdBehindStops } from "../chatRequestOrder";
 import { streamRequestBody } from "../copilotStreamTransport";
 import {
   CopilotAuthError,
@@ -408,15 +414,18 @@ export class TurnRuntime {
   }
 
   /** Promoted follow-ups; a drained row in the turn with the same text stands in for one. */
-  appendLocalUserRows(entries: readonly { id: string; text: string }[]) {
+  appendLocalUserRows(
+    entries: readonly { id: string; text: string; drainedBefore?: number }[],
+  ) {
     if (entries.length === 0) return;
     this.claimTail(this.nextSequence());
     for (const entry of entries) {
       const key = chipKey(entry.id);
       if (this.segments.some((s) => s.key === key)) continue;
-      this.segments.push(
-        userSegment(userMessage(key, { text: entry.text }), "chip"),
-      );
+      this.segments.push({
+        ...userSegment(userMessage(key, { text: entry.text }), "chip"),
+        drainedBefore: entry.drainedBefore,
+      });
     }
     this.emit();
   }
@@ -667,13 +676,16 @@ export class TurnRuntime {
     this.onEnd(conn, end);
   }
 
-  // The token action answers "no token" for a sign-out and for a failed lookup
-  // alike, so a connection asks once more before it counts as signed out.
+  // A failed session lookup reads as a sign-out and a failed mint is transient,
+  // so a connection asks once more before it counts either.
   private async authHeaders(conn: Connection | null) {
     try {
       return await this.deps.headers();
     } catch (error) {
-      if (!(error instanceof CopilotAuthError)) throw error;
+      const askAgain =
+        error instanceof CopilotAuthError ||
+        error instanceof AuthTokenUnavailableError;
+      if (!askAgain) throw error;
       await sleep(TOKEN_RETRY_MS);
       if (conn?.controller.signal.aborted) throw error;
       return this.deps.headers();
@@ -687,7 +699,7 @@ export class TurnRuntime {
       await this.authHeaders(null);
       return false;
     } catch (error) {
-      return error instanceof CopilotAuthError && !error.retryable;
+      return error instanceof CopilotAuthError;
     }
   }
 
@@ -826,6 +838,17 @@ export class TurnRuntime {
       this.refusedSend(end);
       return;
     }
+    // No token could be minted, so the send never left: nothing to look for.
+    if (
+      conn.kind === "post" &&
+      end.kind === "failed" &&
+      end.error instanceof AuthTokenUnavailableError
+    ) {
+      this.error = end.error;
+      this.emitNow();
+      this.handlers.onError?.(end.error, null);
+      return;
+    }
     if (!seg) {
       // The page shows a queued follow-up as a chip; the prompt drawn at
       // send would sit above the running turn and take that turn's prompt row.
@@ -938,9 +961,11 @@ export class TurnRuntime {
     }
   }
 
-  // The banner tells the user we were notified of these.
+  // The banner tells the user we were notified of these. A refusal of work in
+  // the organization, lost or archived, is the backend's to give, not a bug.
   private reportIfUnexpected(end: Extract<ConnectionEnd, { kind: "refused" }>) {
     if (!isUnexpectedRefusal(end.status)) return;
+    if (organizationRefusalMessage(end.status, end.body)) return;
     this.deps.report("refused", {
       status: end.status,
       body: reportableBody(end.body),
@@ -1951,9 +1976,14 @@ function defaultDeps(sessionId: string): RuntimeDeps {
     baseUrl: () => environment.getAGPTServerBaseUrl(),
     headers: getCopilotAuthHeaders,
     // The token devtool reads the `: usage` comments off the same response.
-    fetch: isTokenDevtoolEnabled()
-      ? createUsageCapturingFetch(sessionId)
-      : (input, init) => fetch(input, init),
+    fetch: holdBehindStops(
+      sessionId,
+      withRefusedScopeHandling(
+        isTokenDevtoolEnabled()
+          ? createUsageCapturingFetch(sessionId)
+          : (input, init) => fetch(input, init),
+      ),
+    ),
     fetchSession: async () => {
       const response = await getV2GetSession(sessionId);
       return response.status === 200 ? (response.data as SessionView) : null;

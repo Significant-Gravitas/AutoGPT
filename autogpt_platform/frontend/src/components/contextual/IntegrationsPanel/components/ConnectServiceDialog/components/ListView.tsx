@@ -66,9 +66,7 @@ export function ListView({
         </div>
       ) : (
         <div className="relative">
-          {/* Radix wraps the list in a `display: table` div that grows to fit
-              each row's full description, pushing cards past the edge. */}
-          <ScrollArea className="h-[380px] pr-2 [&_[data-radix-scroll-area-viewport]>div]:!block">
+          <ScrollArea className="h-[380px] pr-2">
             {showSections ? (
               <div className="flex flex-col gap-5 pb-4">
                 <section

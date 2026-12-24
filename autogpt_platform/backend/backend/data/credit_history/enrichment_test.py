@@ -13,6 +13,7 @@ from prisma.models import (
 
 from backend.data.credit_history import enrichment as history
 from backend.data.model import CreditTransactionItem
+from backend.data.tenancy import visibility_filter
 
 
 def _graph(graph_id="graph", version=2, name="Original agent"):
@@ -34,6 +35,7 @@ def _execution(execution_id="run", graph_id="graph", parent=None):
         parentGraphExecutionId=parent,
         executionStatus=AgentExecutionStatus.COMPLETED,
         startedAt=datetime(2026, 9, 5, 9, tzinfo=timezone.utc),
+        organizationId="org-1",
     )
 
 
@@ -207,13 +209,71 @@ async def test_org_billing_does_not_grant_private_names_or_links(mocker):
     where = actions["AgentGraphExecution"].find_many.call_args_list[0].kwargs["where"]
     assert where["isDeleted"] is False
     assert {"OR": [{"expertId": None}, {"userId": "user"}]} in where["AND"]
-    assert (
-        actions["LibraryAgent"].find_many.call_args.kwargs["where"]["userId"] == "user"
+    # A run is its own user's unless it was shared with a team or the org.
+    assert {
+        "OR": [
+            {"userId": "user"},
+            {"visibility": {"in": [ResourceVisibility.TEAM, ResourceVisibility.ORG]}},
+        ]
+    } in where["AND"]
+    # Library entries by the Library's own placement rule, as workflows.
+    assert actions["LibraryAgent"].find_many.call_args.kwargs["where"] == {
+        "AND": [
+            visibility_filter("user", "org", ["team"]),
+            {"agentGraphId": {"in": ["graph"]}, "isDeleted": False},
+        ]
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("names_everywhere", [False, True])
+async def test_another_members_charge_is_named_where_the_reader_may_see_names(
+    mocker, names_everywhere
+):
+    """By placement, or anywhere in the organization for its owner and
+    admins, who see every charge in detail; never with a run link."""
+    actions = _database(mocker, graphs=[_graph(name="Team workflow")])
+
+    item = (
+        await history.enrich_credit_history(
+            [_item()], "user", "org", names_everywhere=names_everywhere
+        )
+    )[0]
+
+    assert item.agent_name == "Team workflow"
+    assert item.execution_available is False
+    where = actions["AgentGraph"].find_many.call_args.kwargs["where"]["AND"][0]
+    assert where == (
+        {"organizationId": "org"}
+        if names_everywhere
+        else visibility_filter("user", "org", ["team"])
     )
-    assert (
-        actions["LibraryAgent"].find_many.call_args.kwargs["where"]["isDeleted"]
-        is False
-    )
+
+
+@pytest.mark.asyncio
+async def test_a_teams_entry_links_its_reader_to_their_own_run(mocker):
+    """In an organization a team's workflow has the team's Library entry,
+    which no one person owns; the reader's run opens from it."""
+    team_entry = _library(library_id="team-library")
+    team_entry.userId = None
+    _database(mocker, executions=[_execution()], libraries=[team_entry])
+
+    item = (await history.enrich_credit_history([_item()], "user", "org"))[0]
+
+    assert item.library_agent_id == "team-library"
+    assert item.execution_available is True
+
+
+@pytest.mark.asyncio
+async def test_the_readers_own_entry_wins_over_their_teams(mocker):
+    own = _library(library_id="own-library")
+    team_entry = _library(library_id="team-library")
+    team_entry.userId = None
+    _database(mocker, executions=[_execution()], libraries=[own, team_entry])
+
+    item = (await history.enrich_credit_history([_item()], "user", "org"))[0]
+
+    assert item.library_agent_id == "own-library"
 
 
 @pytest.mark.asyncio
@@ -266,7 +326,6 @@ async def test_copilot_links_only_existing_owned_conversations(mocker):
         {
             "OR": [
                 {"organizationId": "org"},
-                {"organizationId": None},
                 {"expertId": {"not": None}},
             ]
         }
