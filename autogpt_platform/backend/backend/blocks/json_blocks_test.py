@@ -102,3 +102,30 @@ async def test_a_path_through_escaped_keys_and_nested_lists_is_reported():
         await _decode(json_str)
 
     assert 'at ["a\\"b"][0][1].c[2] ' in str(refused.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "json_str",
+    [
+        '{"keep":[{},"x",0],"amount":0.1234567890123456789}',
+        '{"keep":[[],{"a":{}},"x"],"amount":0.1234567890123456789}',
+        '{"id":18446744073709551616,"id":1.5}',
+        '{"a":{"id":18446744073709551616},"a":{"id":1.5}}',
+        '{"\\u0069d":18446744073709551616,"id":1.5}',
+    ],
+)
+async def test_valid_json_around_empty_containers_and_replaced_keys_decodes(
+    json_str: str,
+):
+    assert await _decode(json_str) == [("data", json.loads(json_str))]
+
+
+@pytest.mark.asyncio
+async def test_a_big_number_in_a_kept_sibling_is_refused_after_a_replaced_one():
+    json_str = '{"a":{"id":18446744073709551616},"a":{"n":[0,18446744073709551617]}}'
+
+    with pytest.raises(ValueError) as refused:
+        await _decode(json_str)
+
+    assert "at a.n[1] " in str(refused.value)

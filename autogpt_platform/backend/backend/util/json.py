@@ -214,7 +214,22 @@ _LONG_DIGIT_RUN = re.compile(r"\d{19}")
 _JSON_TOKEN = re.compile(
     r'"(?:[^"\\]+|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[{}\[\],:]|true|false|null'
 )
-_MISSING = object()
+_Found = tuple[int, list[str | int]]
+
+
+class _Frame:
+    """An open container met while scanning: where the scan is in it, and
+    the out-of-range numbers found in it so far, by key or index."""
+
+    __slots__ = ("at", "found")
+
+    def __init__(self, in_dict: bool):
+        # A dict's current key, still as its raw token; a list's index.
+        self.at: str | int = "" if in_dict else 0
+        self.found: dict[str | int, list[_Found]] = {}
+
+    def slot(self) -> str | int:
+        return json.loads(self.at) if isinstance(self.at, str) else self.at
 
 
 def whole_number_past_64_bits(text: str, parsed: Any) -> str | None:
@@ -228,55 +243,48 @@ def whole_number_past_64_bits(text: str, parsed: Any) -> str | None:
         return None
     # Scan the tokens rather than reparse: the stdlib parser gives up on
     # nesting orjson accepts. One frame per open container, so memory
-    # follows the depth, not the width. A dict frame holds its current key
-    # token, a list frame its current index.
-    frames: list[str | int] = []
-    in_dict: list[bool] = []
+    # follows the depth, not the width. A number stays pending under its
+    # key until the document ends, since a later duplicate key replaces it.
+    frames: list[_Frame] = []
     expecting_key = False
     for match in _JSON_TOKEN.finditer(text):
         token = match.group()
         first = token[0]
         if first in "{[":
-            frames.append("" if first == "{" else 0)
-            in_dict.append(first == "{")
+            frames.append(_Frame(in_dict=first == "{"))
             expecting_key = first == "{"
         elif first in "}]":
-            frames.pop()
-            in_dict.pop()
+            expecting_key = False
+            closed = frames.pop()
+            found = [f for entries in closed.found.values() for f in entries]
+            if not found:
+                continue
+            if not frames:
+                return _format_error_path(min(found)[1])
+            frames[-1].found.setdefault(frames[-1].slot(), []).extend(found)
         elif first == ",":
-            if in_dict[-1]:
-                expecting_key = True
+            frame = frames[-1]
+            if isinstance(frame.at, int):
+                frame.at += 1
             else:
-                index = frames[-1]
-                assert isinstance(index, int)
-                frames[-1] = index + 1
+                expecting_key = True
         elif first == '"':
             if expecting_key:
-                frames[-1] = token
+                frame = frames[-1]
+                frame.at = token
+                if frame.found:
+                    frame.found.pop(frame.slot(), None)
                 expecting_key = False
         elif len(token) >= 19 and token.lstrip("-").isdigit():
             # orjson refuses numbers past a double's range (~309 digits),
             # so this stays well inside Python's int digit limit.
             if MIN_STORABLE_INT <= int(token) <= MAX_STORABLE_INT:
                 continue
-            path: list[str | int] = [
-                json.loads(f) if isinstance(f, str) else f for f in frames
-            ]
-            # A later duplicate key may have replaced this value.
-            if isinstance(_value_at(parsed, path), float):
-                return _format_error_path(path)
+            if not frames:
+                return ""
+            path = [frame.slot() for frame in frames]
+            frames[-1].found.setdefault(path[-1], []).append((match.start(), path))
     return None
-
-
-def _value_at(data: Any, path: list[str | int]) -> Any:
-    for part in path:
-        if isinstance(data, dict) and isinstance(part, str):
-            data = data.get(part, _MISSING)
-        elif isinstance(data, list) and isinstance(part, int) and part < len(data):
-            data = data[part]
-        else:
-            return _MISSING
-    return data
 
 
 def _holds_a_float(data: Any) -> bool:
