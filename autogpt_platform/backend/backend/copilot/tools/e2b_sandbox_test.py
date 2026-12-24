@@ -62,6 +62,7 @@ _SESSION_ID = "sess-123"
 _API_KEY = "test-api-key"  # pragma: allowlist secret
 _SANDBOX_ID = "sb-abc"
 _TIMEOUT = 300
+_USER_ID = "user-42"
 
 
 def _mock_sandbox(
@@ -83,7 +84,9 @@ def _mock_sandbox(
     sb.kill = AsyncMock()
     sb.commands.run = AsyncMock()
     stamped = (owner or SandboxOwner(kind="session", id=_SESSION_ID)).metadata()
-    sb.get_info = AsyncMock(return_value=MagicMock(metadata=stamped))
+    sb.get_info = AsyncMock(
+        return_value=MagicMock(metadata=stamped, sandbox_id=sandbox_id)
+    )
     _STAMPS[sandbox_id] = sb.get_info.return_value
     return sb
 
@@ -768,36 +771,22 @@ def no_wait():
         yield waited
 
 
-class TestForgetChatSandbox:
-    """The script itself runs in ``e2b_sandbox_redis_test.py``."""
-
-    async def _forget(self, redis: AsyncMock) -> set[str]:
-        with _patch_redis(redis):
-            await forget_chat_sandbox(_SESSION_ID, _SANDBOX_ID)
-        return {key for call in redis.delete.await_args_list for key in call.args}
-
-    @pytest.mark.parametrize("still_cached", [True, False])
-    async def test_drops_the_screen_with_the_box_it_was_in(self, still_cached):
-        redis = _mock_redis()
-        redis.eval = AsyncMock(return_value=int(still_cached))
-        screen = {
-            f"copilot:e2b:sandbox:{_SESSION_ID}:display",
-            f"copilot:e2b:sandbox:{_SESSION_ID}:stream",
-            f"copilot:e2b:sandbox:{_SESSION_ID}:active",
-            f"{{copilot:e2b:sandbox:{_SESSION_ID}:active}}:ceilings",
-        }
-        assert await self._forget(redis) == (screen if still_cached else set())
-
-    async def test_a_cache_that_is_down_does_not_fail_the_delete(self):
-        redis = _mock_redis()
-        redis.get = AsyncMock(side_effect=ConnectionError("redis down"))
-        redis.eval = AsyncMock(side_effect=ConnectionError("redis down"))
-        assert await self._forget(redis) == set()
-        with _patch_redis(redis):
-            assert await cached_chat_sandbox_id(_SESSION_ID) is None
+async def test_a_cache_that_is_down_does_not_fail_a_chats_delete():
+    """What it does with one that answers is in ``e2b_sandbox_redis_test.py``."""
+    redis = _mock_redis()
+    redis.get = redis.eval = AsyncMock(side_effect=ConnectionError("redis down"))
+    with _patch_redis(redis):
+        assert await cached_chat_sandbox_id(_SESSION_ID) is None
+        await forget_chat_sandbox(_SESSION_ID, _SANDBOX_ID)
 
 
-@pytest.mark.usefixtures("no_wait")
+@pytest.fixture
+def made_for_the_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Boxes no test built are the user's in this chat."""
+    monkeypatch.setitem(_SESSION_SHELL_STAMP, "autogpt_user", _USER_ID)
+
+
+@pytest.mark.usefixtures("no_wait", "made_for_the_user")
 class TestKillSandbox:
     async def _kill(
         self, redis: AsyncMock | None = None, sandbox_id=_SANDBOX_ID
@@ -808,7 +797,6 @@ class TestKillSandbox:
             )
 
     async def test_kills_the_box_by_id_without_waking_it(self):
-        _mock_sandbox()
         with _patch_sdk() as mock_cls:
             mock_cls.connect = AsyncMock()
             assert await self._kill() is True
@@ -833,11 +821,38 @@ class TestKillSandbox:
         asked = mock_cls.list.call_args_list[0].kwargs["query"].metadata
         assert asked == _SESSION_SHELL_STAMP | {"autogpt_user": _USER_ID}
 
-    async def test_refuses_a_foreign_box(self):
-        _mock_sandbox(owner=SandboxOwner(kind="session", id="other"))
+    async def test_kills_a_box_on_record_that_names_nobody(self):
+        """Unlike going on in the chat, which hands out only a box that names
+        the person (``TestAChatsBoxIsForThePersonItWasMadeFor``)."""
+        _mock_sandbox()
+        _STAMPS[_SANDBOX_ID].metadata = _stamp_for(None)
+        with _patch_sdk() as mock_cls:
+            assert await self._kill() is True
+        mock_cls.kill.assert_awaited_once_with(_SANDBOX_ID, api_key=_API_KEY)
+
+    @pytest.mark.parametrize(
+        "stamp",
+        [
+            SandboxOwner(kind="session", id="other").creation_metadata(
+                user_id=_USER_ID
+            ),
+            SandboxOwner(kind="session", id=_SESSION_ID).creation_metadata(
+                user_id="somebody-else"
+            ),
+        ],
+        ids=["another chat's", "another person's"],
+    )
+    async def test_leaves_a_box_that_is_not_the_persons_in_this_chat_and_says_so(
+        self, stamp, caplog
+    ):
+        _mock_sandbox()
+        _STAMPS[_SANDBOX_ID].metadata = stamp
         with _patch_sdk() as mock_cls:
             assert await self._kill() is False
         mock_cls.kill.assert_not_awaited()
+        said = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+        assert len(said) == 1
+        assert _SESSION_ID in said[0] and _SANDBOX_ID in said[0]
 
     async def test_a_box_already_gone_is_no_failure(self, caplog):
         with _patch_sdk() as mock_cls:
@@ -1306,7 +1321,6 @@ class TestReconnectSettlesTheStream:
 # ---------------------------------------------------------------------------
 
 _EXPERT_ID = "exp-777"
-_USER_ID = "user-42"
 _EXPERT_SHELL_KEY = f"copilot:e2b:expert:{_EXPERT_ID}:shell"
 _EXPERT_DISPLAY_KEY = f"copilot:e2b:expert:{_EXPERT_ID}:shell:display"
 _EXPERT_STREAM_KEY = f"{_EXPERT_SHELL_KEY}:stream"
@@ -1874,14 +1888,14 @@ class TestExpertPause:
 
 
 class TestExpertKill:
-    def test_deleting_an_expert_chat_leaves_the_expert_box_alone(self):
+    async def test_deleting_an_expert_chat_leaves_the_expert_box_alone(self):
         """kill_sandbox only looks for session boxes; an expert's is none."""
         redis = _keyed_redis({_EXPERT_SHELL_KEY: "sb-expert"})
         with (
             _patch_sdk() as mock_cls,
             _patch_redis(redis),
         ):
-            ok = asyncio.run(kill_sandbox(_SESSION_ID, _API_KEY, user_id=_USER_ID))
+            ok = await kill_sandbox(_SESSION_ID, _API_KEY, user_id=_USER_ID)
         assert ok is False
         mock_cls.kill.assert_not_awaited()
         for listed in mock_cls.list.call_args_list:
@@ -1945,21 +1959,20 @@ class TestExpertKill:
         assert _EXPERT_SHELL_KEY not in deleted
 
 
+@pytest.mark.usefixtures("made_for_the_user")
 class TestLegacyDesktopSweep:
     """Boxes from before one box per owner: a separate desktop, stamped
     ``autogpt_kind=desktop``, that nothing opens any more.  The kill paths
     take it along so it does not sit paused on E2B, browser profile and all."""
 
-    def test_deleting_a_chat_kills_its_old_desktop_by_id_without_waking_it(self):
+    async def test_deleting_a_chat_kills_its_old_desktop_by_id_without_waking_it(self):
         with _patch_sdk() as mock_cls, _patch_redis(_keyed_redis({})):
             mock_cls.list = _mock_list(
                 [_info("sb-old-desktop", SandboxState.PAUSED, kind="desktop")]
             )
             mock_cls.connect = AsyncMock()
-            ok = asyncio.run(
-                kill_sandbox(
-                    _SESSION_ID, _API_KEY, user_id=_USER_ID, sandbox_id="sb-box"
-                )
+            ok = await kill_sandbox(
+                _SESSION_ID, _API_KEY, user_id=_USER_ID, sandbox_id="sb-box"
             )
         assert ok is True
         killed = [call.args[0] for call in mock_cls.kill.await_args_list]
@@ -1998,7 +2011,7 @@ class TestLegacyDesktopSweep:
         mock_cls.connect.assert_not_awaited()
 
     @pytest.mark.usefixtures("no_wait")
-    def test_a_swept_old_desktop_does_not_hide_a_failed_shell_kill(self):
+    async def test_a_swept_old_desktop_does_not_hide_a_failed_shell_kill(self):
         """The current box is what the caller asked about; reporting it
         killed because an old desktop went would hide that it is still there."""
 
@@ -2012,10 +2025,8 @@ class TestLegacyDesktopSweep:
                 [_info("sb-old-desktop", SandboxState.PAUSED, kind="desktop")]
             )
             mock_cls.kill = AsyncMock(side_effect=_kill)
-            ok = asyncio.run(
-                kill_sandbox(
-                    _SESSION_ID, _API_KEY, user_id=_USER_ID, sandbox_id="sb-box"
-                )
+            ok = await kill_sandbox(
+                _SESSION_ID, _API_KEY, user_id=_USER_ID, sandbox_id="sb-box"
             )
         assert ok is False
         assert mock_cls.kill.await_args.args == ("sb-old-desktop",)
@@ -2152,16 +2163,15 @@ class TestProxyCredentialIsRevoked:
 
     _FORGET = "backend.copilot.tools.e2b_sandbox.forget_sandbox"
 
-    def test_on_kill(self):
+    @pytest.mark.usefixtures("made_for_the_user")
+    async def test_on_kill(self):
         with (
             _patch_sdk(),
             _patch_redis(_mock_redis()),
             patch(self._FORGET, AsyncMock()) as forget,
         ):
-            killed = asyncio.run(
-                kill_sandbox(
-                    _SESSION_ID, _API_KEY, user_id=_USER_ID, sandbox_id=_SANDBOX_ID
-                )
+            killed = await kill_sandbox(
+                _SESSION_ID, _API_KEY, user_id=_USER_ID, sandbox_id=_SANDBOX_ID
             )
         assert killed is True
         forget.assert_awaited_once_with(_SANDBOX_ID)
@@ -2186,8 +2196,8 @@ class TestProxyCredentialIsRevoked:
             assert asyncio.run(pause_sandbox_direct(sb, _SESSION_ID)) is True
         forget.assert_awaited_once_with(sb.sandbox_id)
 
-    @pytest.mark.usefixtures("no_wait")
-    def test_not_when_the_kill_failed(self):
+    @pytest.mark.usefixtures("no_wait", "made_for_the_user")
+    async def test_not_when_the_kill_failed(self):
         """The box is still there and may yet egress: keep its credential."""
         with (
             _patch_sdk() as mock_cls,
@@ -2195,18 +2205,21 @@ class TestProxyCredentialIsRevoked:
             patch(self._FORGET, AsyncMock()) as forget,
         ):
             mock_cls.kill = AsyncMock(side_effect=RuntimeError("e2b error"))
-            killed = asyncio.run(
-                kill_sandbox(
-                    _SESSION_ID, _API_KEY, user_id=_USER_ID, sandbox_id=_SANDBOX_ID
-                )
+            killed = await kill_sandbox(
+                _SESSION_ID, _API_KEY, user_id=_USER_ID, sandbox_id=_SANDBOX_ID
             )
         assert killed is False
+        mock_cls.kill.assert_awaited_with(_SANDBOX_ID, api_key=_API_KEY)
         forget.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------
 # The box's own environment behind the swap proxy
 # ---------------------------------------------------------------------------
+
+
+async def _create_direct(sandbox_cls, owner, *, egress, **kwargs):
+    return await sandbox_cls.create(**kwargs)
 
 
 class TestCreationEnvBehindTheSwapProxy:
@@ -2222,8 +2235,15 @@ class TestCreationEnvBehindTheSwapProxy:
             _patch_sdk() as mock_cls,
             _patch_redis(redis),
             patch(
-                "backend.copilot.tools.e2b_sandbox.proxy_address", return_value=proxy
+                "backend.copilot.tools.e2b_sandbox.egress_address",
+                AsyncMock(return_value=proxy),
             ),
+            # The pin itself is e2b_network's (its own tests); here, what the
+            # create is asked for, and the address it is told to pin to.
+            patch(
+                "backend.copilot.tools.e2b_sandbox.create_sandbox",
+                AsyncMock(side_effect=_create_direct),
+            ) as create,
             patch(
                 "backend.copilot.tools.e2b_sandbox.placeholder_grants",
                 AsyncMock(return_value={"github": "cred-default"}),
@@ -2244,10 +2264,13 @@ class TestCreationEnvBehindTheSwapProxy:
             )
         _, kwargs = mock_cls.create.call_args
         self.lookup, self.grant = lookup, grant
+        self.egress = create.await_args.kwargs["egress"]
         return kwargs
 
     def test_behind_the_proxy_the_box_starts_with_granted_placeholders(self):
         kwargs = self._create(proxy="proxy:1080", user_id="user-a")
+        # Pinned to exactly the address its placeholders assume.
+        assert self.egress == "proxy:1080"
         assert kwargs["envs"]["GH_TOKEN"] == "hsurr:github:cred-default"
         assert kwargs["envs"]["GITHUB_TOKEN"] == "hsurr:github:cred-default"
         # A chat's own box starts with the chat's pick, under the turn's ceiling.
@@ -2275,10 +2298,6 @@ class TestCreationEnvBehindTheSwapProxy:
         owner = EgressOwner(kind="session", id="sess-1", user_id="user-a")
         with (
             patch(
-                "backend.copilot.tools.e2b_sandbox.proxy_address",
-                return_value="proxy:1080",
-            ),
-            patch(
                 "backend.copilot.tools.e2b_sandbox.selected_credentials",
                 AsyncMock(return_value={"github": "cred-b"}),
             ),
@@ -2287,7 +2306,7 @@ class TestCreationEnvBehindTheSwapProxy:
                 AsyncMock(return_value={}),
             ) as lookup,
         ):
-            asyncio.run(_placeholder_grants(owner, session_id))
+            asyncio.run(_placeholder_grants(owner, "proxy:1080", session_id))
         lookup.assert_awaited_once_with(
             "user-a", providers=None, selected=selected, allowed_ids=None
         )
@@ -2295,6 +2314,7 @@ class TestCreationEnvBehindTheSwapProxy:
     def test_without_the_proxy_the_create_call_is_unchanged(self):
         kwargs = self._create(proxy=None, user_id="user-a")
         assert "envs" not in kwargs
+        assert self.egress is None
         self.lookup.assert_not_awaited()
         self.grant.assert_not_awaited()
 
@@ -2320,17 +2340,13 @@ class TestAnExpertsBoxStartsWithItsGrantsOnly:
 
         owner = EgressOwner(kind="expert", id="expert-1", user_id="user-a")
         with (
-            patch(
-                "backend.copilot.tools.e2b_sandbox.proxy_address",
-                return_value="proxy:1080",
-            ),
             patch("backend.copilot.integration_creds.experts_db", return_value=db),
             patch(
                 "backend.copilot.tools.e2b_sandbox.placeholder_grants",
                 AsyncMock(return_value={"github": "cred-granted"}),
             ) as lookup,
         ):
-            return await _placeholder_grants(owner), lookup
+            return await _placeholder_grants(owner, "proxy:1080"), lookup
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_the_lookup_is_narrowed_to_the_experts_grants(self):
@@ -2368,7 +2384,8 @@ class TestGrantsAreRenewedOnReconnect:
                 AsyncMock(return_value=MagicMock()),
             ),
             patch(
-                "backend.copilot.tools.e2b_sandbox.proxy_address", return_value=proxy
+                "backend.copilot.tools.e2b_sandbox.box_pinned",
+                AsyncMock(return_value=proxy is not None),
             ),
             patch(
                 "backend.copilot.tools.e2b_sandbox.renew_box_grants", AsyncMock()

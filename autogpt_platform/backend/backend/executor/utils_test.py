@@ -1887,6 +1887,7 @@ async def test_validate_node_input_credentials_auto_creds_valid(
     mock_creds.provider = "google"
     mock_creds.type = "oauth2"
     mock_store.get_all_creds = mocker.AsyncMock(return_value=[mock_creds])
+    mock_store.scoped.return_value = mock_store
     mocker.patch(
         "backend.executor.utils.get_integration_credentials_store",
         return_value=mock_store,
@@ -1942,6 +1943,7 @@ async def test_validate_node_input_credentials_auto_creds_missing(
     # Mock the credentials store to return None (cred not found for this user)
     mock_store = mocker.MagicMock()
     mock_store.get_all_creds = mocker.AsyncMock(return_value=[])
+    mock_store.scoped.return_value = mock_store
     mocker.patch(
         "backend.executor.utils.get_integration_credentials_store",
         return_value=mock_store,
@@ -2026,6 +2028,7 @@ async def test_validate_node_input_credentials_both_regular_and_auto(
     mock_store.get_all_creds = mocker.AsyncMock(
         return_value=[mock_regular_creds, mock_auto_creds]
     )
+    mock_store.scoped.return_value = mock_store
     mocker.patch(
         "backend.executor.utils.get_integration_credentials_store",
         return_value=mock_store,
@@ -2078,6 +2081,7 @@ async def test_validate_node_input_credentials_auto_creds_optional_missing(
 
     mock_store = mocker.MagicMock()
     mock_store.get_all_creds = mocker.AsyncMock(return_value=[])
+    mock_store.scoped.return_value = mock_store
     mocker.patch(
         "backend.executor.utils.get_integration_credentials_store",
         return_value=mock_store,
@@ -2875,6 +2879,11 @@ def _mock_expert_personal_tenancy(
     )
     get_experts_db = mocker.patch(
         "backend.executor.utils.get_experts_db", return_value=expert_store
+    )
+    # The expert is the person's own, not one a team owns.
+    mocker.patch(
+        "backend.executor.utils.team_expert_actor",
+        new=mocker.AsyncMock(return_value=None),
     )
     enforce_budget = mocker.patch(
         "backend.executor.utils._enforce_expert_run_budget",
@@ -5122,6 +5131,7 @@ async def test_validate_node_input_credentials_rejects_expired_api_key(
     )
     store = mocker.MagicMock()
     store.get_all_creds = mocker.AsyncMock(return_value=[key])
+    store.scoped.return_value = store
     mocker.patch(
         "backend.executor.utils.get_integration_credentials_store",
         return_value=store,

@@ -20,6 +20,7 @@ from backend.copilot import expert_reach, gate, tools
 from backend.copilot.context import set_execution_context
 from backend.copilot.executor.utils import CoPilotExecutionEntry
 from backend.copilot.expert_context import build_expert_context
+from backend.copilot.gate.held import _WAKE_KEY
 from backend.copilot.model import (
     ChatSession,
     create_chat_session,
@@ -27,6 +28,7 @@ from backend.copilot.model import (
     invalidate_session_cache,
 )
 from backend.copilot.sdk import session_waiter
+from backend.copilot.sdk.first_turn_context import rebuild_first_turn_context
 from backend.copilot.sdk.session_waiter import SessionResult
 from backend.copilot.tools import (
     delegate_to_expert,
@@ -35,13 +37,16 @@ from backend.copilot.tools import (
     hire_handoff,
     message_session,
 )
-from backend.copilot.tools.expert_delegation import resolve_target_expert
+from backend.copilot.tools.expert_delegation import (
+    resolve_target_expert,
+    unknown_target_message,
+)
 from backend.copilot.tools.models import (
     ExpertChangeAppliedResponse,
     ExpertHandoffTask,
     ExpertSummary,
 )
-from backend.copilot.tree import TurnEnvelope, root_envelope
+from backend.copilot.tree import HELD_IN_TREES_KEY, TurnEnvelope, root_envelope
 from backend.data.db import prisma
 from backend.data.model import OAuth2Credentials
 from backend.integrations.credential_scope import credential_scope
@@ -176,6 +181,42 @@ async def test_otto_hands_one_a_task_and_reads_the_result(
         delegated_session_id=thread.session_id,
     )
     assert again["sub_session_id"] == thread.session_id, again
+
+
+async def test_what_an_expert_without_a_team_was_handed_is_read_too(
+    company: Company, place: Literal["home", "team"]
+) -> None:
+    """It works in the organization's own space, and its chats are there."""
+    solo = await _expert(company.person, company.org_id, None, "Solo")
+    handed = await _tool(
+        company.otto, "delegate_to_expert", expert_id=solo, prompt="Sum up the week."
+    )
+    assert handed["type"] != "error", handed
+    thread = await get_chat_session(handed["sub_session_id"])
+    assert thread is not None
+    assert (thread.organization_id, thread.team_id) == (company.org_id, None)
+    turn = company.turns.await_args
+    assert turn is not None
+    await _stored(**turn.kwargs)
+    await _said(thread, "The week was quiet.", sequence=1)
+
+    result = await _tool(
+        company.otto, "get_sub_session_result", sub_session_id=thread.session_id
+    )
+    assert "The week was quiet." in json.dumps(result)
+    assert await _reaches(company.otto, thread)
+
+    # With other people in the chat only the experts of its own place, both ways.
+    shared, near = company.shared(), place == "home"
+    company.turns.reset_mock()
+    again = await _tool(shared, "delegate_to_expert", expert_id=solo, prompt="Go.")
+    assert (again["type"] != "error") is near, again
+    assert company.turns.await_count == int(near)
+    assert await _reaches(shared, thread) is near
+    result = await _tool(
+        shared, "get_sub_session_result", sub_session_id=thread.session_id
+    )
+    assert ("The week was quiet." in json.dumps(result)) is near
 
 
 async def test_a_name_two_experts_share_is_asked_about(
@@ -552,6 +593,60 @@ async def test_a_waited_for_answer_asks_again(
     assert "Clause 4" not in json.dumps(answer)
 
 
+@pytest.mark.parametrize("went_on", ["they wrote", "their own card was answered"])
+@pytest.mark.parametrize("change", ["nothing", "access was lost"])
+async def test_the_result_is_the_tasks_while_the_person_goes_on_there(
+    company: Company, monkeypatch: pytest.MonkeyPatch, went_on: str, change: str
+) -> None:
+    """In the expert's own team, where the person writes too: what they are told
+    there isn't Otto's to read, and nothing is once they lose the team."""
+    handed = await _tool(
+        company.otto,
+        "delegate_to_expert",
+        envelope=_a_turn_of(company.otto),
+        expert_id=company.noor,
+        prompt="Sum up the week.",
+    )
+    thread = await get_chat_session(handed["sub_session_id"])
+    assert thread is not None and thread.team_id == company.general
+    turn = company.turns.await_args
+    assert turn is not None
+    await _stored(**turn.kwargs)
+
+    async def meanwhile(**_: Any) -> tuple[str, SessionResult]:
+        await _said(thread, "The week was quiet.", sequence=1)
+        await chat_db.add_chat_message(
+            session_id=thread.session_id,
+            role="user",
+            sequence=2,
+            content="Between us",
+            metadata=(
+                {_WAKE_KEY: True, HELD_IN_TREES_KEY: ["a-turn-of-theirs"]}
+                if went_on == "their own card was answered"
+                else None
+            ),
+        )
+        await _said(thread, "Private", sequence=3)
+        if change == "access was lost":
+            await prisma.teammember.delete_many(
+                where={"teamId": company.general, "userId": company.person.user_id}
+            )
+        return "completed", SessionResult(response_text="Private")
+
+    monkeypatch.setattr(get_sub_session_result, "wait_for_session_result", meanwhile)
+    waited = {"sub_session_id": thread.session_id, "wait_if_running": 5}
+    later = {"sub_session_id": thread.session_id, "wait_if_running": 0}
+
+    for asked in (waited, later):
+        result = await _tool(company.otto, "get_sub_session_result", **asked)
+        assert "Private" not in json.dumps(result)
+        if change == "nothing":
+            assert result["response"] == "The week was quiet.", result
+        else:
+            assert "No sub-session" in result["message"]
+            assert "quiet" not in json.dumps(result)
+
+
 async def test_an_expert_answers_from_a_long_chat(
     company: Company, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -586,6 +681,56 @@ async def test_an_expert_answers_from_a_long_chat(
         )
 
 
+async def test_the_roster_after_a_compaction_is_the_first_turns(
+    company: Company,
+) -> None:
+    async def told(session: ChatSession) -> str:
+        blocks = await rebuild_first_turn_context(
+            session, company.person.user_id, env_ctx=""
+        )
+        return "".join(b.head + "".join(b.items) for b in blocks)
+
+    assert company.noor in await told(company.otto)
+    assert company.noor not in await told(company.shared())
+
+
+async def test_a_chat_kept_to_its_team_says_why(company: Company) -> None:
+    person, otto = company.person.user_id, company.otto
+
+    async def refused(session: ChatSession, *, by_its_turn: bool = False) -> str:
+        envelope = _a_turn_of(session).model_copy(update={"own_team_only": by_its_turn})
+        set_execution_context(person, session, envelope=envelope)
+        return await unknown_target_message(person, "Nobody", None, session)
+
+    limited = otto.model_copy(
+        update={"external_team_id_restriction": otto.team_id or "a-team"}
+    )
+    for said, why in (
+        (await refused(company.shared()), "more people than the user read it"),
+        (await refused(limited), "the access it was opened with is limited"),
+        (await refused(otto, by_its_turn=True), "it works for a chat with that limit"),
+    ):
+        assert f"only work with its own team's experts, because {why}" in said
+        assert company.noor not in said
+
+    alone = await refused(otto)
+    assert "own team's experts" not in alone and company.noor in alone
+
+
+async def test_a_chat_in_no_team_is_with_no_expert_elsewhere(company: Company) -> None:
+    noors = await create_chat_session(
+        company.person.user_id, dry_run=False, expert_id=company.noor
+    )
+    in_a_team = company.otto.model_copy(update={"team_id": str(uuid.uuid4())})
+    assert noors.team_id is not None
+    elsewhere = {company.noor: noors.team_id}
+    assert expert_reach.chat_in_reach(noors, in_a_team, elsewhere)
+
+    in_none = noors.model_copy(update={"team_id": None})
+    for reached in (elsewhere, {}):
+        assert not expert_reach.chat_in_reach(in_none, in_a_team, reached)
+
+
 async def test_who_stays_out_of_reach(company: Company, accounts: Accounts) -> None:
     person = company.person.user_id
 
@@ -617,7 +762,7 @@ async def test_who_stays_out_of_reach(company: Company, accounts: Accounts) -> N
     assert not await reached(company.noor, company.otto)
 
 
-async def _expert(person: Account, org_id: str, team_id: str, name: str) -> str:
+async def _expert(person: Account, org_id: str, team_id: str | None, name: str) -> str:
     expert = await prisma.expert.create(
         data={
             "name": name,
