@@ -38,13 +38,14 @@ async def end_computers(subject: Subject, *, dry_run: bool) -> StepReport:
     """End every computer this deployment made for the account, by the user ID
     stamped on each (`util/sandbox_metadata.py`), running or paused. One that
     can't be listed or ended fails the step, and a later run goes on from there.
-    So is the one on record for a chat or an expert of the account's that somebody
-    else's turn made.
+    It also ends the one on record for a chat or an expert of the account's that
+    somebody else's turn made.
 
     A stack with no E2B key has none to end. Skipped only when it still has one
     of the account's on record, from a time when it had a key; or when it has a
-    key and one on record, and E2B knows none of this deployment's by that key:
-    it says "not found" alike of one that ended and of another team's.
+    key and one on record that E2B doesn't find, nor any other chat's or expert's
+    of this deployment: it says "not found" alike of one that ended and of another
+    team's. Those it did find have ended by then.
 
     Two installations with one E2B key and the same `APP_ENV` count as the same
     deployment here. If one runs on a copy of the other's database, erasing an
@@ -67,18 +68,20 @@ async def end_computers(subject: Subject, *, dry_run: bool) -> StepReport:
             found[box] = on_record
         else:
             unknown += 1
-    if unknown and not found and not await _knows_this_deployment(keys):
-        return _held(
-            unknown,
-            "the account has cloud computers on record, and E2B knows neither them "
-            "nor any other of this deployment's. Either E2B_API_KEY or APP_ENV isn't "
-            "the workers', or, if both are, the computers have ended already and "
-            "nothing is left to delete (their record expires 30 days after their "
-            "last use)",
-        )
+    # Asked first: one that ends below may be the only one that shows it.
+    wrong_key = bool(unknown) and not await _knows_a_chats_computer(keys)
     if not dry_run:
         for computer, key in found.values():
             await _end(computer, key)
+    if wrong_key:
+        return _held(
+            unknown,
+            "the account has cloud computers on record, and E2B knows neither them "
+            "nor any other chat's or expert's of this deployment. Either the E2B key "
+            "(CHAT_E2B_API_KEY or E2B_API_KEY) or APP_ENV isn't the workers', or, if "
+            "both are, the computers have ended already and nothing is left to "
+            "delete (their record expires 30 days after their last use)",
+        )
     return _report(len(found), dry_run=dry_run)
 
 
@@ -149,10 +152,11 @@ async def _on_record(
     return None
 
 
-async def _knows_this_deployment(keys: list[str]) -> bool:
-    """Whether a key finds any computer of this deployment's, anybody's."""
+async def _knows_a_chats_computer(keys: list[str]) -> bool:
+    """Whether a key finds any chat's or expert's computer of this deployment,
+    anybody's. A workflow step's shows nothing: the steps can have another key."""
     for key in keys:
-        pages = _listed({}, key)
+        pages = _listed({f"{METADATA_PREFIX}source": "copilot"}, key)
         if pages.has_next and await asyncio.wait_for(
             pages.next_items(), _CALL_TIMEOUT_SECONDS
         ):

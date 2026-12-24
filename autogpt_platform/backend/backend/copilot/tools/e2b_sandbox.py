@@ -624,7 +624,11 @@ async def recorded_boxes(owners: Sequence[SandboxOwner]) -> dict[str, SandboxOwn
     for start in range(0, len(owners), _RECORD_BATCH):
         batch = owners[start : start + _RECORD_BATCH]
         ids = await redis.mget_nonatomic([owner.key() for owner in batch])
-        recorded |= {str(box): owner for box, owner in zip(ids, batch) if box}
+        recorded |= {
+            str(box): owner
+            for box, owner in zip(ids, batch)
+            if box and box != _CREATING_SENTINEL
+        }
     return recorded
 
 
