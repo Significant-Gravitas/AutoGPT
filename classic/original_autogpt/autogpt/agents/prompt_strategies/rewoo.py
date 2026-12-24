@@ -28,7 +28,6 @@ from pydantic import Field
 
 from forge.config.ai_directives import AIDirectives
 from forge.config.ai_profile import AIProfile
-from forge.json.parsing import extract_dict_from_json
 from forge.llm.prompting import ChatPrompt, LanguageModelClassification
 from forge.llm.providers.schema import (
     AssistantChatMessage,
@@ -533,9 +532,6 @@ class ReWOOPromptStrategy(BaseMultiStepPromptStrategy):
         response: AssistantChatMessage,
     ) -> ReWOOActionProposal:
         """Parse the LLM response."""
-        if not response.content:
-            raise InvalidAgentResponseError("Assistant response has no text content")
-
         self.logger.debug(
             "LLM response content:"
             + (
@@ -600,7 +596,7 @@ class ReWOOPromptStrategy(BaseMultiStepPromptStrategy):
                 # Fall through to standard JSON parsing if plan extraction fails
 
         # For non-planning phases or if plan extraction failed, parse as JSON
-        assistant_reply_dict = extract_dict_from_json(response.content)
+        assistant_reply_dict = self.read_reply(response, ReWOOThoughts)
         self.logger.debug(
             "Parsing object extracted from LLM response:\n"
             f"{json.dumps(assistant_reply_dict, indent=4)}"
@@ -913,6 +909,22 @@ class ReWOOPromptStrategy(BaseMultiStepPromptStrategy):
             # Check if we should move to synthesis phase
             if self.current_plan.all_complete():
                 self.current_phase = ReWOOPhase.SYNTHESIZING
+
+    def record_denied_step(self, feedback: str) -> None:
+        """Leave the plan when one of its steps was not allowed to run.
+
+        The plan would only propose the same step again, and later steps may need its
+        result. Let the model decide how to go on instead.
+        """
+        if not self.current_plan or self.current_phase != ReWOOPhase.EXECUTING:
+            return
+        if step := self.current_plan.get_next_step():
+            step.status = "failed"
+            step.result = f"Not executed: {feedback}"
+        self.current_plan.current_step_index = len(self.current_plan.steps)
+        self._pending_step = None
+        self._pending_substituted_args = None
+        self.current_phase = ReWOOPhase.SYNTHESIZING
 
     def reset(self) -> None:
         """Reset the strategy state for a new task."""

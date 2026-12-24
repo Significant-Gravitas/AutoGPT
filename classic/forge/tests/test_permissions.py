@@ -320,6 +320,23 @@ class TestGeneralizePattern:
         assert result == "unknown_cmd(**)"
 
 
+def test_allowed_commands_come_from_both_allow_lists(
+    permission_manager: CommandPermissionManager,
+) -> None:
+    permission_manager.agent_permissions.permissions.allow = [
+        "web_search(**)",
+        "read_file(/tmp/a.txt)",
+    ]
+
+    assert permission_manager.get_allowed_commands() == [
+        "finish",
+        "list_folder",
+        "read_file",
+        "web_search",
+        "write_file",
+    ]
+
+
 class TestCheckCommand:
     """Tests for check_command() method."""
 

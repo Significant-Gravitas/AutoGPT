@@ -25,9 +25,9 @@ logger = logging.getLogger(__name__)
 
 class ImageGeneratorConfiguration(BaseModel):
     image_provider: Literal["dalle", "huggingface", "sdwebui"] = "dalle"
-    dalle_model: str = "gpt-image-1"
-    """OpenAI image model. dall-e-2/3 were removed from the API on 2026-05-12;
-    gpt-image-1 returns base64 PNGs and supports 1024x1024 square output."""
+    dalle_model: str = "gpt-image-2.6-flare"
+    """OpenAI image model. dall-e-2/3 were removed from the API on 2026-05-12, and
+    gpt-image-1 on 2026-10-23."""
     huggingface_image_model: str = "CompVis/stable-diffusion-v1-4"
     huggingface_api_token: Optional[SecretStr] = UserConfigurable(
         None, from_env="HUGGINGFACE_API_TOKEN", exclude=True
@@ -174,7 +174,7 @@ class ImageGeneratorComponent(
     def generate_image_with_dalle(
         self, prompt: str, output_file: Path, size: int
     ) -> str:
-        """Generate an image with OpenAI's image API (gpt-image-1).
+        """Generate an image with OpenAI's image API.
 
         Args:
             prompt (str): The prompt to use
@@ -186,11 +186,10 @@ class ImageGeneratorComponent(
         """
         assert self.openai_credentials  # otherwise this tool is disabled
 
-        # gpt-image-1 only supports 1024x1024 for square output
-        # (plus 1536x1024 / 1024x1536, which this command does not use).
+        # 1024x1024 is the one square size every GPT image model supports
         if size != 1024:
             logger.info(
-                "gpt-image-1 only supports 1024x1024 square images. "
+                "OpenAI images are only generated at 1024x1024. "
                 f"Setting size to 1024, was {size}."
             )
             size = 1024

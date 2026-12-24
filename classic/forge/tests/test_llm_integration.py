@@ -84,7 +84,7 @@ class TestOpenAIIntegration:
 
         result = await provider.create_chat_completion(
             model_prompt=[ChatMessage.user("Reply with exactly: PONG")],
-            model_name=OpenAIModelName.GPT4_O_MINI,
+            model_name=OpenAIModelName.GPT6_LUNA,
             completion_parser=_parse_to_dict,
             max_output_tokens=50,
         )
@@ -99,7 +99,7 @@ class TestOpenAIIntegration:
 
         result = await provider.create_chat_completion(
             model_prompt=[ChatMessage.user("What's the weather in Paris?")],
-            model_name=OpenAIModelName.GPT4_O_MINI,
+            model_name=OpenAIModelName.GPT6_LUNA,
             completion_parser=_parse_to_dict,
             functions=[SIMPLE_FUNCTION],
             max_output_tokens=100,
@@ -153,7 +153,7 @@ class TestOpenAIIntegration:
         from forge.llm.providers.openai import OpenAIModelName
         from forge.llm.providers.schema import ToolResultMessage
 
-        model = OpenAIModelName.GPT4_O_MINI
+        model = OpenAIModelName.GPT6_2_SOL
 
         # First call: get a tool call
         r1 = await provider.create_chat_completion(
@@ -184,6 +184,21 @@ class TestOpenAIIntegration:
             max_output_tokens=100,
         )
         assert r2.parsed_result["content"]  # Should have text response
+
+    @pytest.mark.asyncio
+    async def test_tool_call_with_reasoning_effort(self, provider):
+        """OpenAI only accepts both for this model in the Responses API."""
+        from forge.llm.providers.openai import OpenAIModelName
+
+        result = await provider.create_chat_completion(
+            model_prompt=[ChatMessage.user("What's the weather in Oslo?")],
+            model_name=OpenAIModelName.GPT6_2_SOL,
+            completion_parser=_parse_to_dict,
+            functions=[SIMPLE_FUNCTION],
+            max_output_tokens=1000,
+            reasoning_effort="low",
+        )
+        assert result.parsed_result["tool_calls"][0]["name"] == "get_weather"
 
 
 # ---------------------------------------------------------------------------
@@ -307,7 +322,7 @@ class TestMultiProviderIntegration:
 
         result = await provider.create_chat_completion(
             model_prompt=[ChatMessage.user("Reply with: OK")],
-            model_name=OpenAIModelName.GPT4_O_MINI,
+            model_name=OpenAIModelName.GPT6_LUNA,
             completion_parser=_parse_to_dict,
             max_output_tokens=10,
         )
