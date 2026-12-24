@@ -15,7 +15,8 @@ backend sends the rest of that trace itself (SECRT-2979):
 No event carries a tool's input or output, or an error's message: those can
 hold Gmail or Drive content, which Google's Limited Use terms keep out of
 analytics. ``$ai_input_state`` and ``$ai_output_state`` are left out for
-that reason, and an error is named by its code or exception type only.
+that reason, and an error is named by its code, response type or exception
+type only.
 
 Like the generations and ``$ai_metric``, these are sent server-side for every
 user, whatever their cookie consent, on the user's distinct id (the platform
@@ -93,12 +94,14 @@ def current_span_id() -> str | None:
     return _current_span_id.get()
 
 
-def mark_tool_failed() -> None:
+def mark_tool_failed(reason: str) -> None:
     """Mark the running tool call failed: it answered with an error rather
-    than raising one. Outside a tool span it does nothing."""
+    than raising one, named by *reason* (a response's ``failure_reason``).
+    Outside a tool span it does nothing."""
     outcome = _current_outcome.get()
     if outcome is not None:
         outcome.is_error = True
+        outcome.error = reason
 
 
 def mark_tool_raised(error: BaseException) -> None:

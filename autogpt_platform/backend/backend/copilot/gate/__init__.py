@@ -17,6 +17,7 @@ a run into a question, never the reverse.
 """
 
 import logging
+import uuid
 from functools import partial
 from typing import Any, Awaitable, Callable, Literal
 
@@ -33,6 +34,7 @@ from backend.util.feature_flag import Flag, get_flag_variant, read_as_boolean
 
 from . import action_shadow, chat_rules, held
 from . import review as review_store
+from . import shadow_arms
 from .card_approval import approved_on_card
 from .classifier import DecidedBy, Judgement, supervise
 from .headline import Headline
@@ -90,9 +92,6 @@ _RULE_VERDICTS = {
     "ask": Verdict.ASK,
     "unreadable": Verdict.ASK,
 }
-# Decision 1 (OPEN-3592): the mode's table is final, so Unsupervised runs an
-# irreversible block without asking. False makes Unsupervised ask before one.
-UNSUPERVISED_RUNS_IRREVERSIBLE_BLOCKS = True
 
 
 class Decision(BaseModel):
@@ -223,6 +222,9 @@ async def check_action(
         return ALLOW
     assert user_id is not None
     if gating == "shadow":
+        # The MCP seam passes no id. A stand-in, like the one the SDK engine
+        # gives its tools, joins each judge's event to this call's alone.
+        tool_call_id = tool_call_id or f"sdk-{uuid.uuid4().hex[:12]}"
         await action_shadow.judge_later(
             user_id,
             session,
@@ -237,8 +239,10 @@ async def check_action(
                 session,
                 subject_of,
                 context_of,
+                tool_call_id,
             ),
             judge=partial(_shadow_finding, tool_name, args, user_id, session),
+            also=partial(shadow_arms.launch, user_id),
         )
         return ALLOW
 
@@ -289,7 +293,7 @@ async def check_action(
     async def over_ceiling() -> Ruling | None:
         if effect not in METERED or estimate <= 0 or unsupervised:
             return None
-        spend = await spent_past_ceiling(user_id)
+        spend = await spent_past_ceiling(user_id, session.organization_id)
         if spend is None:
             return None
         return Ruling(
@@ -360,14 +364,12 @@ async def rule_on(
     judge: Callable[[], Awaitable[Judgement]],
     over_ceiling: Callable[[], Awaitable[Ruling | None]] | None = None,
     *,
-    floor: bool = False,
     mode: AutopilotMode | None = None,
     read_rule: Callable[[], Awaitable[chat_rules.RuleHit | None]] | None = None,
 ) -> Ruling:
     """The user's rule on the subject in this chat, else the mode's verdict for
-    its effect, the supervisor deciding where either says judge. ``floor``
-    turns the mode's run into an ask; a rule still decides. ``mode`` stands in
-    for the chat's own. ``read_rule`` reads the rule in place of the store, so
+    its effect, the supervisor deciding where either says judge. ``mode``
+    stands in for the chat's own. ``read_rule`` reads the rule in place of the store, so
     several rulings can share one reading."""
     mode = mode or resolve_mode(session)
     # Only a subject that can be parked can carry a rule, so reads and
@@ -390,8 +392,6 @@ async def rule_on(
         rule = None
     # A judge rule covers irreversible subjects too: the user chose the supervisor.
     verdict = _RULE_VERDICTS[rule] if rule else verdict_for_effect(mode, effect)
-    if rule is None and verdict is Verdict.RUN and _mode_asks(mode, subject, floor):
-        verdict = Verdict.ASK
     by = "rule" if rule else "mode"
     if verdict is Verdict.RUN:
         return Ruling(run=True, by=by)
@@ -462,18 +462,21 @@ async def _shadow_inputs(
     session: ChatSession,
     subject_of: Callable[[], Awaitable[Subject | None]] | None,
     context_of: Callable[[], Awaitable[dict[str, str | None] | None]] | None,
+    tool_call_id: str = "",
 ) -> action_shadow.Inputs:
     """What shadow judges a call on that the call's own run could change, read
     before it runs as the enforcing gate reads it: what the user had typed, a
-    proposal card's approval, what the call acts on and the files it runs.
-    Nothing is read for a call no mode gates, and nothing past the approval for
-    an approved one. The approval is only looked at, never spent."""
+    proposal card's approval, what the call acts on and the files it runs, and
+    for the judges beside it the chat so far (``shadow_arms``). Nothing is read
+    for a call no mode gates, and nothing past the approval for an approved
+    one. The approval is only looked at, never spent."""
     if _never_gated(tool_name):
         return action_shadow.Inputs(user_messages=[])
     effect = effect_for(tool_name)
     # Taken before any await, so neither a later message nor a rolled-back
     # turn can change what the judge reads.
     user_messages = _typed_messages(session)
+    chat = shadow_arms.snapshot(session, tool_name, tool_call_id)
     if await approved_on_card(
         tool_name, args, user_id, session.session_id, spend=False
     ):
@@ -484,8 +487,21 @@ async def _shadow_inputs(
     if context_of is not None and effect is not Effect.UNGATED:
         read = await context_of()
         files = dict(read) if read is not None else None
+    arm_call, arms_failed = shadow_arms.arm_call(
+        chat,
+        tool_name=tool_name,
+        args_of=partial(_judged_args, args, files, None),
+        user_messages=user_messages,
+        subject=subject,
+        effect=effect,
+        files=files,
+    )
     return action_shadow.Inputs(
-        user_messages=user_messages, subject=subject, files=files
+        user_messages=user_messages,
+        subject=subject,
+        files=files,
+        arm_call=arm_call,
+        arms_failed=arms_failed,
     )
 
 
@@ -567,19 +583,6 @@ async def _shadow_finding(
         for mode, ruling in rulings.items()
     }
     return action_shadow.finding(effect, subject, verdicts, judgement)
-
-
-def _mode_asks(mode: AutopilotMode, subject: Subject | None, floor: bool) -> bool:
-    irreversible_block = (
-        subject is not None
-        and subject.irreversible
-        and subject.key.startswith("block:")
-    )
-    return floor or (
-        mode == "unsupervised"
-        and irreversible_block
-        and not UNSUPERVISED_RUNS_IRREVERSIBLE_BLOCKS
-    )
 
 
 async def _park(

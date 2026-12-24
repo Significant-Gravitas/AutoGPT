@@ -3815,7 +3815,12 @@ class TestAppendWarmContext:
             )
 
         mock_refresh.assert_awaited_once_with(
-            "u1", "hi", expert_id="expert-1", force=True
+            "u1",
+            "hi",
+            expert_id="expert-1",
+            organization_id=None,
+            team_id=None,
+            force=True,
         )
         assert out.endswith("fresh</temporal_context>")
         assert INJECTED_MEMORY_MARKER in out

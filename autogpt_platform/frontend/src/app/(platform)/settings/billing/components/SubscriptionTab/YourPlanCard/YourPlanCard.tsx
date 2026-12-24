@@ -138,8 +138,9 @@ export function YourPlanCard({ index = 0, showUsage = false }: Props) {
             </Text>
           ) : plan.isPaidPlan ? (
             <Text variant="body" as="span" tone="body">
-              {formatCents(plan.monthlyCostCents)}
-              {plan.billingCycle === "yearly" ? " / year" : " / month"}
+              {plan.monthlyCostCents
+                ? `${formatCents(plan.monthlyCostCents)} / ${plan.billingCycle === "yearly" ? "year" : "month"}`
+                : "Price unavailable"}
               {plan.isPendingCancel && plan.pendingEffectiveAt
                 ? ` · Ends on ${formatShortDate(plan.pendingEffectiveAt)}`
                 : plan.isPendingDowngrade && plan.pendingEffectiveAt

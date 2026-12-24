@@ -1,6 +1,6 @@
 {
   "name": "frontend",
-  "version": "0.12.3",
+  "version": "0.12.15",
   "private": true,
   "engines": {
     "node": "24.x"
@@ -16,6 +16,8 @@
     "format": "next lint --fix; prettier --write .",
     "types": "tsc --noEmit",
     "knip": "knip",
+    "knip:check": "node scripts/knip-check.mjs",
+    "knip:baseline": "node scripts/knip-check.mjs --update",
     "test": "NEXT_PUBLIC_PW_TEST=true next build --turbo && pnpm test:e2e:no-build",
     "test-ui": "NEXT_PUBLIC_PW_TEST=true next build --turbo && pnpm test:e2e:ui",
     "test:unit": "vitest run --coverage",

@@ -20,6 +20,13 @@ _PATH = "backend.copilot.tools.expert_scope"
 _CREDENTIALS_MANAGER = "backend.copilot.tools.utils.IntegrationCredentialsManager"
 
 
+def _manager(store):
+    store.scoped.return_value = store
+    manager = MagicMock(store=store)
+    manager.scoped.return_value = manager
+    return manager
+
+
 def _expert(expert_id: str, graph_ids: list[str] = ()):
     return MagicMock(
         id=expert_id,
@@ -41,6 +48,7 @@ def experts():
     db.expert_allowed_credential_ids = AsyncMock(return_value=["granted-cred"])
     db.seeded_expert_credential_ids = AsyncMock(return_value=["granted-cred"])
     db.settle_credential_seed = AsyncMock()
+    db.resolve_private_expert_tenancy = AsyncMock(return_value=("saved-org", "home"))
     with (
         patch(f"{_PATH}.experts_db", return_value=db),
         patch("backend.data.db_accessors.experts_db", return_value=db),
@@ -171,6 +179,7 @@ def test_provider_slug_uses_the_wire_value_of_enums():
 
 async def test_hint_lists_owned_but_ungranted_credentials(experts):
     store = MagicMock()
+    store.scoped.return_value = store
     store.get_all_creds = AsyncMock(
         return_value=[
             MagicMock(id="granted-cred", provider="github", title="GH granted"),
@@ -180,7 +189,7 @@ async def test_hint_lists_owned_but_ungranted_credentials(experts):
     )
     with patch(
         _CREDENTIALS_MANAGER,
-        return_value=MagicMock(store=store),
+        return_value=_manager(store),
     ):
         hint = await ungranted_credential_hint("user-1", "expert-a", {"github"})
         none = await ungranted_credential_hint("user-1", "expert-a", {"notion"})
@@ -199,6 +208,7 @@ async def test_missing_credentials_are_annotated_with_expert_grants(experts):
         return MagicMock(id=id, provider="github", title=id, type=type, scopes=scopes)
 
     store = MagicMock()
+    store.scoped.return_value = store
     store.get_all_creds = AsyncMock(
         return_value=[
             cred("granted-cred", "oauth2", ["repo"]),
@@ -216,7 +226,7 @@ async def test_missing_credentials_are_annotated_with_expert_grants(experts):
     }
     with patch(
         _CREDENTIALS_MANAGER,
-        return_value=MagicMock(store=store),
+        return_value=_manager(store),
     ):
         annotated = await annotate_expert_grants("user-1", "expert-a", missing)
         untouched = await annotate_expert_grants("user-1", None, missing)
@@ -248,7 +258,7 @@ async def test_platform_key_is_usable_and_never_offered_as_a_grant(experts):
     )
     with patch(
         _CREDENTIALS_MANAGER,
-        return_value=MagicMock(store=store),
+        return_value=_manager(store),
     ):
         scope = await resolve_credential_scope("user-1", "expert-a")
         offered = await _ungranted_credentials(
@@ -270,6 +280,7 @@ async def test_grant_candidates_must_match_the_requested_mcp_server(experts):
         )
 
     store = MagicMock()
+    store.scoped.return_value = store
     store.get_all_creds = AsyncMock(
         return_value=[
             mcp_cred("right-server", "https://mcp.example.com/sse"),
@@ -285,7 +296,7 @@ async def test_grant_candidates_must_match_the_requested_mcp_server(experts):
     }
     with patch(
         _CREDENTIALS_MANAGER,
-        return_value=MagicMock(store=store),
+        return_value=_manager(store),
     ):
         annotated = await annotate_expert_grants("user-1", "expert-a", missing)
     grant = annotated["mcp_credentials"]["expert_grant"]
@@ -316,7 +327,7 @@ async def test_untitled_grant_candidates_are_named_by_their_email(experts):
     missing = {"google_credentials": {"provider": "google", "types": ["oauth2"]}}
     with patch(
         _CREDENTIALS_MANAGER,
-        return_value=MagicMock(store=store),
+        return_value=_manager(store),
     ):
         annotated = await annotate_expert_grants("user-1", "expert-a", missing)
     grant = annotated["google_credentials"]["expert_grant"]

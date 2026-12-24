@@ -359,9 +359,13 @@ from ._test_data import make_session
 #     merged tree                                 86,279 (95 tools)
 #     + headroom                       +300       86,579
 # Unchanged on this branch merged with dev dff6922215f (2026-12-14): 86,279.
+# Dev 8671b3d10d plus Orgs: measured 86,881, plus 300 headroom.
+# Re-measured on this branch merged with dev 78066dc99a0 (2026-12-24):
+#     merged tree                                 87,432 (95 tools)
+#     + headroom                       +300       87,732
 # On conflict, re-measure the merged tree and add the headroom: the higher value
 # alone fails when both sides add tools.
-_CHAR_BUDGET = 86_579
+_CHAR_BUDGET = 87_732
 
 
 @pytest.fixture(scope="module")
@@ -618,9 +622,12 @@ def test_total_schema_char_budget() -> None:
 #     merged tree                                 77,578
 #     + headroom                       +300       77,878
 # Unchanged on this branch merged with dev dff6922215f (2026-12-14): 77,578.
+# Re-measured on this branch merged with dev 78066dc99a0 (2026-12-24):
+#     merged tree                                 77,616
+#     + headroom                       +300       77,916
 # On conflict, re-measure the merged tree and add the headroom: the higher value
 # alone fails when both sides add tools.
-_SESSION_WIRE_BUDGET = 77_878
+_SESSION_WIRE_BUDGET = 77_916
 
 
 def test_largest_declared_session_wire_budget() -> None:
@@ -717,6 +724,32 @@ def test_get_available_tools_hides_graphiti_when_disabled() -> None:
     # Non-graphiti tools stay visible.
     assert "find_capability" in filtered
     assert "TodoWrite" in filtered
+
+
+@pytest.mark.parametrize("shared_memory", [False, True])
+def test_get_available_tools_sends_no_card_hints(shared_memory: bool) -> None:
+    """The card's display hints (``title``, ``format``, ``entity``) stay out
+    of the schemas the model is sent, with the memory tools' shared-tier
+    arguments shown or hidden."""
+    from backend.copilot.tools import ensure_tools_loaded, get_available_tools
+    from backend.copilot.tools.base import CARD_HINTS
+
+    def hinted(parameters: dict[str, Any]) -> set[str]:
+        return {
+            key
+            for key, spec in parameters.get("properties", {}).items()
+            if CARD_HINTS & spec.keys()
+        }
+
+    assert any(
+        hinted(tool.parameters) for tool in ensure_tools_loaded().values()
+    ), "sanity: some tool's arguments carry card hints"
+
+    for schema in get_available_tools(
+        shared_memory=shared_memory, include_deferred=True
+    ):
+        function = schema["function"]
+        assert not hinted(function.get("parameters", {})), function["name"]
 
 
 def test_get_copilot_tool_names_hides_graphiti_when_disabled() -> None:

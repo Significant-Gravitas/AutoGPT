@@ -502,6 +502,7 @@ def kickoff_turn_disabled_tools() -> frozenset[str]:
 def get_available_tools(
     *,
     disabled_groups: Iterable[ToolGroup] = (),
+    shared_memory: bool = False,
     disabled_tools: Iterable[str] = (),
     include_deferred: bool = False,
 ) -> list[ChatCompletionToolParam]:
@@ -517,12 +518,25 @@ def get_available_tools(
     ``DEFERRED_TOOL_NAMES`` are left out unless *include_deferred*: the model
     reaches them through ``run_capability``.
     """
+    # Imported here, like the registry, so a leaf import of this package
+    # doesn't load the organization rollout.
+    from backend.copilot.graphiti.rollout import memory_tool_parameters
+
     registry = ensure_tools_loaded()
     hidden = tool_names_in_groups(disabled_groups) | frozenset(disabled_tools)
     if not include_deferred:
         hidden |= globals()["DEFERRED_TOOL_NAMES"]
     return [
-        tool.as_openai_tool()
+        {
+            "type": "function",
+            "function": {
+                "name": tool.name,
+                "description": tool.description,
+                "parameters": memory_tool_parameters(
+                    name, tool.model_parameters, shared_memory=shared_memory
+                ),
+            },
+        }
         for name, tool in registry.items()
         if tool.is_available and name not in hidden
     ]

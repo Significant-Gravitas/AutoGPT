@@ -1,6 +1,8 @@
 import logging
 from typing import TYPE_CHECKING, Any, Optional
 
+from aio_pika.exceptions import AMQPError, ChannelInvalidStateError
+
 from backend.blocks._base import (
     Block,
     BlockCategory,
@@ -19,12 +21,33 @@ from backend.data.execution import (
     exec_channel,
 )
 from backend.data.model import NodeExecutionStats, SchemaField
-from backend.util.retry import func_retry
+from backend.util.retry import create_retry_decorator
 
 if TYPE_CHECKING:
     from backend.executor.utils import LogMetadata
 
 _logger = logging.getLogger(__name__)
+
+
+def _broker_error(error: BaseException) -> bool:
+    """Whether *error* is the message broker's: refused, cut off, or its
+    channel closed, as a sub-run's stop meets it publishing the run's
+    cancel (`AgentExecutorBlock._stop`)."""
+    return isinstance(error, (AMQPError, ChannelInvalidStateError))
+
+
+# A sub-run's stop is tried again when its cancel couldn't reach the broker
+# once the broker's own client had tried five times
+# (`AsyncRabbitMQ.publish_message`). Only the stop's read of the run comes
+# before its cancel (`stop_graph_execution`), and both are safe to make again,
+# so nothing else is made again. Nothing else it raises is tried again: the
+# database manager's client sends its own calls again as far as that is any
+# use (`backend.util.service`).
+_tried_again_on_a_broker_error = create_retry_decorator(
+    max_attempts=5,
+    context="Stopping a sub-run",
+    retry_if=_broker_error,
+)
 
 NO_WORKFLOW_TO_RUN = (
     "This sub-workflow has no workflow to run: remove it, or add the workflow you "
@@ -192,13 +215,16 @@ class AgentExecutorBlock(Block):
             )
         )
 
-    @func_retry
+    @_tried_again_on_a_broker_error
     async def _stop(
         self,
         graph_exec_id: str,
         user_id: str,
         logger: "LogMetadata",
     ) -> None:
+        """Stop the run. Tried again only when its cancel couldn't reach the
+        broker (`_tried_again_on_a_broker_error`); anything else is raised
+        from the one try."""
         from backend.executor import utils as execution_utils
 
         log_id = f"Graph exec-id: {graph_exec_id}"

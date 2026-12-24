@@ -50,6 +50,11 @@ from backend.data.llm_registry.llm_models import strip_anthropic_vendor_prefix
 
 __all__ = ["baseline_io"]
 
+# A turn still makes a database call the helpers below don't stub. The server
+# connects this process's client; without it the call goes to the database
+# manager over RPC, which nothing runs, and each turn waits out its 10 s.
+pytestmark = pytest.mark.usefixtures("server")
+
 _SUPPLEMENT = get_onboarding_interview_supplement(ONBOARDING_INTERVIEW_KIND)
 
 
