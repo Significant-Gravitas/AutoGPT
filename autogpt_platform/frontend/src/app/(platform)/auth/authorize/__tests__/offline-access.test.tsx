@@ -107,14 +107,17 @@ describe("AuthorizePage, when the app asks for offline_access", () => {
     ).toBeDefined();
   });
 
-  test("reads offline_access alone as no permission asked for", async () => {
-    openAskingFor("offline_access");
+  test.each(["offline_access", " "])(
+    "reads %j as no permission asked for",
+    async (scope) => {
+      openAskingFor(scope);
 
-    render(<AuthorizePage />);
+      render(<AuthorizePage />);
 
-    expect(
-      await screen.findByText("Missing required parameters: scope"),
-    ).toBeDefined();
-    expect(screen.queryByRole("button", { name: "Authorize" })).toBeNull();
-  });
+      expect(
+        await screen.findByText("Missing required parameters: scope"),
+      ).toBeDefined();
+      expect(screen.queryByRole("button", { name: "Authorize" })).toBeNull();
+    },
+  );
 });

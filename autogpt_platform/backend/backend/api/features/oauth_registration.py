@@ -196,7 +196,8 @@ def registration_problem(
 
 
 def without_ignored_scopes(scopes: Iterable[str]) -> list[str]:
-    """The scopes asked for, each once, less the ones this server ignores."""
+    """The scopes asked for, each once, less the ones this server ignores.
+    Dropping a repeat changes no grant."""
     return list(dict.fromkeys(s for s in scopes if s not in IGNORED_SCOPES))
 
 

@@ -25710,7 +25710,7 @@
           "scopes": {
             "items": { "type": "string" },
             "type": "array",
-            "maxItems": 26,
+            "maxItems": 27,
             "title": "Scopes",
             "description": "List of scopes"
           },

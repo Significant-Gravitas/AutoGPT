@@ -112,8 +112,9 @@ async def test_a_sign_in_asking_for_offline_access_gets_tokens_without_it(
     )
     verifier = secrets.token_urlsafe(48)
     try:
+        # Padded, as a client may send it: each entry is stripped first.
         approved = await _authorize(
-            client, public.client_id, [*mcp_scopes(), OFFLINE], _s256(verifier)
+            client, public.client_id, [*mcp_scopes(), f" {OFFLINE} "], _s256(verifier)
         )
         tokens = await client.post(
             "/api/oauth/token",
