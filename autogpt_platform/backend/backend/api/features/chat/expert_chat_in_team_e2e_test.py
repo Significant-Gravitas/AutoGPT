@@ -37,6 +37,7 @@ from backend.api.features.orgs.team_plan_test_support import (
     make_team_org,
 )
 from backend.api.rest_api import app
+from backend.copilot import transports
 from backend.copilot.executor.utils import CoPilotExecutionEntry
 from backend.copilot.model import get_chat_session
 from backend.copilot.stream_registry import mark_session_completed
@@ -45,6 +46,7 @@ from backend.copilot.trial_cost_context import trial_cost_context
 from backend.data.db import prisma
 from backend.data.subscription_trial_integration_fixtures import pin_usage_clock
 from backend.util.clients import get_scheduler_client
+from backend.util.settings import BehaveAs
 from backend.util.test import SpinTestServer
 
 TURN_COST_USD = 0.25
@@ -69,6 +71,7 @@ class World(BaseModel):
 
 @pytest.fixture(autouse=True)
 def organizations_on(monkeypatch: pytest.MonkeyPatch, set_platform_payment):
+    monkeypatch.setattr(transports.settings.config, "behave_as", BehaveAs.CLOUD)
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
     set_platform_payment(True)
     pin_usage_clock(monkeypatch)
