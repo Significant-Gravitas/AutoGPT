@@ -322,6 +322,28 @@ describe("when GitHub fails", () => {
     expect(world.reddit.own().map((post) => post.title)).toEqual(["AutoGPT Platform v0.12.5 is out"]);
   });
 
+  test("a pause while that retry reads GitHub ends the catch-up", async () => {
+    const world = makeWorld();
+    await tick(world);
+    world.github.failing = 503;
+    await tick(world);
+    world.clock.now += 2 * DAY;
+    world.github.add(TAG, { hoursAgo: 30 });
+    world.github.failing = null;
+    world.reddit.failures.add("ownPosts");
+    await tick(world);
+    world.reddit.failures.delete("ownPosts");
+
+    // The schedule finds the app paused while the retry waits on GitHub.
+    world.github.during = () => forgetReads();
+    await tick(world);
+    world.github.during = null;
+    await tick(world);
+    expect(world.reddit.own()).toEqual([]);
+    // As for any release that comes out during a pause, it waits for a sync.
+    expect(world.reddit.notes).toEqual([]);
+  });
+
   test("a pause while a read is under way leaves nothing that lets a release post by itself late", async () => {
     const world = makeWorld();
     await tick(world);

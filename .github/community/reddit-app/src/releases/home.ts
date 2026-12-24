@@ -132,6 +132,12 @@ export async function checkHome(base: Run): Promise<string[]> {
   }
   const failingSince = await markGoodRead(deps.now(), pauses);
   log("github_read", await countRead(false));
+  // A run found the app paused, or posting off, while GitHub answered: this
+  // one posts nothing, so no catch-up outlives the pause.
+  if ((await readPauses()) !== pauses) {
+    log("check_voided", { reason: "paused while reading GitHub" });
+    return ["The app was paused while it read GitHub, so nothing changed."];
+  }
 
   const live = releases.filter(isLive);
   // Oldest first, so posts go up in the order the releases came out.
@@ -177,7 +183,13 @@ async function follow(run: Home, release: Release, failingSince: number | null, 
       // catches the release up, though the read that found it is over.
       let previous = record;
       if (byItself === "catch-up" && record?.catchUp !== pauses) {
-        previous = { ...(record ?? blank(release)), releaseId: release.id, createdAt: release.createdAt, catchUp: pauses };
+        previous = {
+          ...(record ?? blank(release)),
+          releaseId: release.id,
+          createdAt: release.createdAt,
+          digest: record?.digest ?? rendered.digest,
+          catchUp: pauses,
+        };
         await save(run, tag, previous);
       }
       await firstPost(run, release, rendered, previous);
