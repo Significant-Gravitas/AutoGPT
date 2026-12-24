@@ -45,9 +45,17 @@ class SquareError(HTTPClientError, ValueError):
     contract, so a 401 still offers a reconnect, and is a ValueError so a block
     run reports it as the user's to fix, not as a platform fault."""
 
-    def __init__(self, message: str, status_code: int, code: str = ""):
+    def __init__(
+        self,
+        message: str,
+        status_code: int,
+        code: str = "",
+        outcome_unknown: bool = False,
+    ):
         super().__init__(message, status_code)
         self.code = code
+        # Whether an earlier, unanswered attempt may have made the change.
+        self.outcome_unknown = outcome_unknown
 
 
 class SquareUnavailableError(ValueError):
@@ -215,7 +223,7 @@ def _raise_for_status(response: Response, outcome_unknown: bool) -> None:
     message = _refusal(status, code, detail)
     if outcome_unknown:
         message = f"{message} An earlier attempt got no answer. {CHECK_BEFORE_RETRY}"
-    raise SquareError(message, status, code)
+    raise SquareError(message, status, code, outcome_unknown)
 
 
 def _refusal(status: int, code: str, detail: str) -> str:

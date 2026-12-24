@@ -229,7 +229,7 @@ def _left_behind(
 ) -> SquareError | SquareUnavailableError | HTTPServerError:
     """The same kind of error, saying what the failed run made in Square."""
     message = f"{error} Before this, Square made an order for the invoice, {order_id}."
-    if isinstance(error, SquareError):
+    if isinstance(error, SquareError) and not error.outcome_unknown:
         message += (
             " No invoice was made. The order is still open and unpaid there; it "
             "bills no one, and running this again makes another."
@@ -240,6 +240,8 @@ def _left_behind(
         "drafts with Find Square Invoices, and use the one with that order_id "
         "instead of running this again."
     )
+    if isinstance(error, SquareError):
+        return SquareError(message, error.status_code, error.code, True)
     if isinstance(error, HTTPServerError):
         return HTTPServerError(message, error.status_code)
     return SquareUnavailableError(message)

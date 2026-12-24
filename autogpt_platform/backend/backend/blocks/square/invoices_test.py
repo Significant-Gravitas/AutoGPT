@@ -185,6 +185,18 @@ async def test_an_unconfirmed_invoice_says_to_check_and_names_the_order(square, 
     assert "may have made the draft" in str(raised.value)
 
 
+async def test_a_refused_retry_does_not_claim_that_no_invoice_was_made(square):
+    square.on(INVOICE, TimeoutError(), refusal("BAD_REQUEST", "Not now"))
+
+    with pytest.raises(Exception) as raised:
+        await draft()
+
+    message = str(raised.value)
+    assert "Not now" in message and CHECK_BEFORE_RETRY in message
+    assert "may have made the draft" in message
+    assert "No invoice was made" not in message
+
+
 async def test_a_square_outage_stays_a_server_error(square):
     square.on(INVOICE, reply({}, 503))
 

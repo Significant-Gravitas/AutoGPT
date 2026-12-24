@@ -170,7 +170,8 @@ class SquareCreateCustomerBlock(Block):
         not_saved: list[str] = SchemaField(
             description=(
                 "For an existing customer, the details given that differ from "
-                "their record, which was left as it is, e.g. 'phone'"
+                "their record, which was left as it is, e.g. 'phone'. If it has "
+                "'email', Square sends invoices to the address already on record"
             ),
             default_factory=list,
         )

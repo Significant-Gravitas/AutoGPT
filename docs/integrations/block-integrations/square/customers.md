@@ -38,7 +38,7 @@ Needs an email or phone number. It first searches Square for a customer with the
 | customer_id | ID of the customer | str |
 | created | False when a customer with this email or phone already existed and was returned instead of adding a duplicate. Two runs within seconds of each other can both say true for one customer | bool |
 | customer | The customer in Square | SquareCustomer |
-| not_saved | For an existing customer, the details given that differ from their record, which was left as it is, e.g. 'phone' | List[str] |
+| not_saved | For an existing customer, the details given that differ from their record, which was left as it is, e.g. 'phone'. If it has 'email', Square sends invoices to the address already on record | List[str] |
 
 ### Possible use case
 <!-- MANUAL: use_case -->
