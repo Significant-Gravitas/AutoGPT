@@ -25,6 +25,7 @@ from pydantic_settings import (
 )
 
 from backend.util.data import get_data_path
+from backend.util.text_limits import MAX_URL_LENGTH
 from backend.util.trusted_proxies import parse_trusted_proxies
 
 logger = logging.getLogger(__name__)
@@ -97,24 +98,31 @@ _EXACT_URL_PATH = re.compile(r"/[A-Za-z0-9._~/-]*")
 def exact_https_url_problem(url: str) -> str | None:
     """Why `url` can't be a URL that others are compared with for plain
     equality, or None. It must read `https://<host><path>` exactly as rebuilt
-    from its parts: a lowercase DNS name, not an address, and a plain path,
-    so no port, user, query, fragment, percent-escape or space."""
+    from its parts: a lowercase DNS name, not an address, and a plain path
+    below the root with no dot segments, so no port, user, query, fragment,
+    percent-escape or space, as client IDs and redirect URIs must be."""
+    if len(url) > MAX_URL_LENGTH:
+        return f"is longer than {MAX_URL_LENGTH} characters"
     try:
         parts = urlsplit(url)
         host = parts.hostname or ""
     except ValueError:
         return "isn't a URL"
     labels = host.split(".")
+    segments = parts.path.split("/")
     if (
         url != f"https://{host}{parts.path}"
         or not _EXACT_URL_PATH.fullmatch(parts.path)
+        or parts.path == "/"
+        or "." in segments
+        or ".." in segments
         or len(labels) < 2
         or not all(_HOST_LABEL.fullmatch(label) for label in labels)
         or labels[-1].isdigit()
     ):
         return (
-            "must be https://, a lowercase host name and a plain path, as "
-            "clients send it"
+            "must be https://, a lowercase host name and a plain path below "
+            "the root, as clients send it"
         )
     return None
 
