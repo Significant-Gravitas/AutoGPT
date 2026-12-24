@@ -126,6 +126,7 @@ from backend.util.retry import (
     send_rate_limited_discord_alert,
 )
 from backend.util.settings import Settings
+from backend.util.type import ConversionError
 
 from . import activity_events, billing, expert_posts
 from .activity_status_generator import (
@@ -713,12 +714,24 @@ def _validate_queued_input(
             raise_on_mismatch=True,
         )
     except InputMismatchError as e:
-        valid, msg, input_error = e.data, str(e), str(e)
+        valid, msg, input_error = e.data, e.log_message, str(e)
     if valid is not None:
         for name in added:
             valid.pop(name, None)
         valid.update(dropped)
     return valid, msg, input_error
+
+
+def _for_the_log(error: BaseException) -> str:
+    """What a failed node's log line says: its error, except that an input the
+    node can't use is named without the value its error quotes."""
+    cause = error.__cause__
+    if isinstance(cause, InputMismatchError):
+        return cause.log_message
+    if isinstance(cause, ConversionError):
+        named = f"input `{cause.field}`" if cause.field else "an input"
+        return f"{named} can't be converted"
+    return str(error)
 
 
 async def execute_node(
@@ -810,7 +823,7 @@ async def _execute_node_authorized(
             raise_on_mismatch=True,
         )
     except InputMismatchError as e:
-        log_metadata.warning(f"Failing node, input it can't use: {e}")
+        log_metadata.warning(f"Failing node, input it can't use: {e.log_message}")
         raise BlockInputError(
             message=str(e), block_name=node_block.name, block_id=node_block.id
         ) from e
@@ -1809,7 +1822,7 @@ class ExecutionProcessor:
                 # when refused; until the user reconnects it, each run fails
                 # here without contacting the provider.
                 log_metadata.info(
-                    f"Expected failure on node execution {node_exec.node_exec_id}: {type(e).__name__} - {e}"
+                    f"Expected failure on node execution {node_exec.node_exec_id}: {type(e).__name__} - {_for_the_log(e)}"
                 )
                 status = ExecutionStatus.FAILED
             elif isinstance(e, Exception):

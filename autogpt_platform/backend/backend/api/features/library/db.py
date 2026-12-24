@@ -1357,6 +1357,7 @@ async def update_agent_version_in_library(
     *,
     organization_ids: Optional[frozenset[str | None]] = None,
     version_tenancy: tuple[str, str | None] | None = None,
+    extra_fields: Optional[prisma.types.LibraryAgentUpdateManyMutationInput] = None,
 ) -> library_model.LibraryAgent:
     """
     Updates the agent version in the library for any agent owned by the user.
@@ -1380,6 +1381,8 @@ async def update_agent_version_in_library(
             entry's tenancy is its version's,
             ``enforce_owned_library_agent_tenancy``). Never another user's
             marketplace version's, whose org an entry mustn't take.
+        extra_fields: Other fields of the entry to write in the same
+            transaction, so a refused version leaves them as they were.
 
     Raises:
         DatabaseError: If there's an error with the update.
@@ -1456,6 +1459,12 @@ async def update_agent_version_in_library(
             await _move_expert_workflows(tx, conflicts, library_agent.id)
             await prisma.models.LibraryAgent.prisma(tx).delete_many(
                 where={"id": {"in": [conflict.id for conflict in conflicts]}}
+            )
+
+        if extra_fields:
+            await prisma.models.LibraryAgent.prisma(tx).update_many(
+                where={"id": library_agent.id, **owner},
+                data=extra_fields,
             )
 
         lib = await prisma.models.LibraryAgent.prisma(tx).update(
@@ -2431,20 +2440,6 @@ async def _update_library_agent_locked(
 
     # If graph_version is provided, update to that specific version
     if graph_version is not None:
-        # Apply any other field updates first so they aren't lost
-        if update_fields:
-            version_where: prisma.types.LibraryAgentWhereInput = {
-                "id": library_agent_id,
-                **(owner_where or {"userId": user_id}),
-            }
-            if organization_id is not None:
-                version_where["organizationId"] = organization_id
-            if team_id_restriction is not None:
-                version_where["teamId"] = team_id_restriction
-            await prisma.models.LibraryAgent.prisma().update_many(
-                where=version_where,
-                data=update_fields,
-            )
         # Get the current agent to find its graph_id
         agent = await get_library_agent(
             id=library_agent_id,
@@ -2460,6 +2455,7 @@ async def _update_library_agent_locked(
             organization_id=agent.organization_id,
             team_id=agent.team_id,
             library_agent_id=library_agent_id,
+            extra_fields=update_fields or None,
             organization_ids=organization_ids,
         )
 

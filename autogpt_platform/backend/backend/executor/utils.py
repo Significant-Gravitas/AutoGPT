@@ -485,9 +485,11 @@ class InputMismatchError(ValueError):
     """A value the node can't use; unlike missing input, waiting won't fix it.
     ``data`` is the resolved input the node is queued with to fail."""
 
-    def __init__(self, message: str, data: BlockInput):
+    def __init__(self, message: str, data: BlockInput, log_message: str | None = None):
         super().__init__(message)
         self.data = data
+        # The message quotes the value; a log line shouldn't.
+        self.log_message = log_message or message
 
 
 def validate_exec(
@@ -562,11 +564,11 @@ def validate_exec(
     # Coerce first: some blocks' missing-input checks read the converted values.
     # A value that can't be converted is reported after that check, so a node
     # still missing input keeps waiting.
-    conversion_error: str | None = None
+    conversion_error: ConversionError | None = None
     try:
         coerce_inputs_to_schema(data, schema)
     except ConversionError as e:
-        conversion_error = str(e)
+        conversion_error = e
 
     unchecked_fields: set[str] = set()
     if trigger_setup:
@@ -588,6 +590,7 @@ def validate_exec(
     # A required input that arrived as None is skipped, as before, not failed:
     # None is sometimes sent on purpose. A dry run's credential placeholders
     # didn't arrive, so they don't count.
+    asked_to_raise = raise_on_mismatch
     raise_on_mismatch = raise_on_mismatch and not any(
         data.get(name, "") is None
         for name in schema.get_required_fields()
@@ -598,10 +601,12 @@ def validate_exec(
     # the wiring is wrong.
     if conversion_error:
         error_message = f"{error_prefix} {conversion_error}"
+        log_message = f"{error_prefix} `{conversion_error.field}` can't be converted"
         if raise_on_mismatch:
-            raise InputMismatchError(error_message, data)
-        logger.warning(error_message)
-        return None, error_message
+            raise InputMismatchError(error_message, data, log_message)
+        logger.warning(log_message)
+        # The executor, which asks for a raise, logs the message it gets here.
+        return None, log_message if asked_to_raise else error_message
 
     # Last validation: Validate the input values against the schema.
     # Skip for dry runs — simulate_block doesn't use real inputs, and sentinel
