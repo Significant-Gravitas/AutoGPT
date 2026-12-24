@@ -166,6 +166,12 @@ async def test_refusals_are_worded_for_the_mailbox_owner(
         "http://graph.microsoft.com/v1.0/me/messages",
         "https://graph.microsoft.com:444/v1.0/me/messages",
         "https://graph.microsoft.com/v1.0/me/contacts",
+        "https://graph.microsoft.com/v1.0/me/chats/c1/messages",
+        "https://graph.microsoft.com/v1.0/users/u1/messages",
+        "https://graph.microsoft.com/v1.0/me/messages/../chats/c1/messages",
+        "https://graph.microsoft.com/v1.0/me/messages/%2e%2e/chats/c1/messages",
+        "https://graph.microsoft.com/v1.0/me/messages/%252e%252e/chats/messages",
+        "https://graph.microsoft.com/beta/me/messages",
         "https://[bad/me/messages",
         "2",
     ],
@@ -176,6 +182,20 @@ async def test_a_page_token_can_only_lead_back_to_the_same_list(
     with pytest.raises(ValueError, match="page token is not from this block"):
         await api().get_page(token, "messages")
     assert graph.calls == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "me/messages",
+        "me/mailFolders/inbox/messages",
+        "me/mailFolders('AA%2Fb%3D')/messages",
+    ],
+)
+async def test_a_next_link_in_any_of_graphs_forms_is_followed(graph: FakeGraph, path):
+    graph.on("GET", ".*", reply({"value": []}))
+    link = f"https://graph.microsoft.com/v1.0/{path}?$skip=10"
+    assert await api().get_page(link, "messages") == {"value": []}
 
 
 @pytest.mark.parametrize("item_id", ["", "../users", "a/../b", "id?$select=x", "a b"])

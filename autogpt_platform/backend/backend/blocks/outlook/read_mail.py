@@ -30,7 +30,7 @@ from ._messages import (
     MessageQuery,
     OutlookEmail,
     conversation_params,
-    to_email,
+    to_emails,
 )
 from ._paging import read_all, read_matching
 from ._times import chosen_zone, in_utc, in_zone
@@ -155,7 +155,7 @@ class OutlookFindEmailsBlock(Block):
         messages, next_page = await read_matching(
             api, path, query.params(), page_token, GraphMessage, query.matches
         )
-        return [await to_email(api, message) for message in messages], next_page
+        return await to_emails(api, messages), next_page
 
     async def run(
         self,
@@ -268,7 +268,7 @@ class OutlookGetConversationBlock(Block):
             GraphMessage,
             MAX_CONVERSATION_MESSAGES,
         )
-        emails = [await to_email(api, message) for message in reversed(messages)]
+        emails = await to_emails(api, messages[::-1])
         return emails, complete
 
     async def run(

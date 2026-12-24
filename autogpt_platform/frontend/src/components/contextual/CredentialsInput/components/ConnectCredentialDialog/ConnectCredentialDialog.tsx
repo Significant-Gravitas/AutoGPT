@@ -168,6 +168,7 @@ export function ConnectCredentialDialog({
 
   return (
     <Dialog
+      title={isMicrosoft && !showExisting ? "Connect Microsoft" : undefined}
       styling={{ maxWidth: "30rem" }}
       controlled={{
         isOpen: open,
@@ -227,9 +228,11 @@ export function ConnectCredentialDialog({
             </span>
           )}
           <div className="flex items-center justify-end gap-3">
-            <Button variant="secondary" size="small" onClick={handleClose}>
-              Cancel
-            </Button>
+            {(showExisting || !isMicrosoft) && (
+              <Button variant="secondary" size="small" onClick={handleClose}>
+                Cancel
+              </Button>
+            )}
             {showExisting ? (
               <>
                 <Button

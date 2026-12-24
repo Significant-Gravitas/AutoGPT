@@ -42,7 +42,8 @@ export function useMicrosoftConnection({
     credentials.find((item) => allowsAll(item, requiredScopes)) ??
     credentials[0];
   const access = useMicrosoftAccessCheck(credential?.id);
-  const check = access.data ?? undefined;
+  // A failed check leaves the last answer cached, which no longer holds.
+  const check = access.isError ? undefined : (access.data ?? undefined);
   // Microsoft refusing the connection (an expired or revoked grant) comes back
   // with its reason; anything else is worth checking again.
   const checkFailure = access.error

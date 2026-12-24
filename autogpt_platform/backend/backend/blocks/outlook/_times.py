@@ -129,7 +129,7 @@ def graph_window(start: datetime, end: datetime) -> tuple[datetime, datetime]:
     from that day where the user is, so the range is stretched to reach the
     all-day events of its first and last days."""
     first_day = datetime.combine(start.date(), datetime.min.time(), timezone.utc)
-    last_moment = after_minutes(end, 0) - timedelta(seconds=1)
+    last_moment = (in_utc(end) - timedelta(seconds=1)).astimezone(end.tzinfo)
     last_day = datetime.combine(last_moment.date(), datetime.min.time(), timezone.utc)
     return (
         min(in_utc(start), first_day + timedelta(days=1, seconds=-1)),

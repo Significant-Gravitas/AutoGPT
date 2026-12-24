@@ -175,7 +175,8 @@ async def remove_file(api: GraphAPI, draft: GraphMessage, attachment_id: str) ->
 
 
 async def send_draft(api: GraphAPI, draft: GraphMessage) -> None:
-    """Hands a finished draft to Microsoft to deliver."""
+    """Hands a finished draft to Microsoft to deliver. Only a refusal clears the
+    draft, so this belongs outside `discarded_on_failure`."""
     try:
         await api.post(
             f"{item_path('me/messages', draft.id)}/send", unknown=_MAYBE_SENT

@@ -8,7 +8,7 @@ Item IDs: https://learn.microsoft.com/graph/outlook-immutable-id
 import re
 from asyncio import sleep
 from typing import Any, TypeVar
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import quote, unquote, urlencode, urlsplit
 
 from aiohttp import ClientError, ClientTimeout
 from pydantic import (
@@ -53,6 +53,7 @@ STABLE_IDS = 'IdType="ImmutableId"'
 _RETRIED_STATUSES = {429, 500, 502, 503, 504}
 _LOST_REPLY = (ClientError, TimeoutError, UnresolvableHostError)
 _JSON_OBJECT = TypeAdapter(dict[str, Any])
+_LIST_ROOTS = {"messages", "mailfolders", "calendar", "calendars", "calendarview"}
 _ITEM_ID = re.compile(r"[A-Za-z0-9_=+/-]+")
 
 
@@ -76,9 +77,8 @@ class GraphAPI:
             url = urlsplit(page_token)
         except ValueError:
             url = urlsplit("")
-        if (url.scheme, url.netloc) != ("https", GRAPH_HOST) or not (
-            url.path.startswith("/v1.0/")
-            and url.path.lower().endswith(f"/{collection.lower()}")
+        if (url.scheme, url.netloc) != ("https", GRAPH_HOST) or not _is_list_path(
+            url.path, collection
         ):
             raise ValueError(
                 "That page token is not from this block. Use next_page_token from "
@@ -227,6 +227,20 @@ def _json(response: Response, unknown: str | None) -> dict[str, Any]:
         return _JSON_OBJECT.validate_json(response.content)
     except ValidationError:
         raise _unreadable(unknown) from None
+
+
+def _is_list_path(path: str, collection: str) -> bool:
+    """Whether a next link's path is the user's own mail or calendar list."""
+    parts = unquote(path).lower().split("/")
+    return (
+        not {".", ".."} & set(parts)
+        and "%" not in unquote(path)
+        and parts[:3] == ["", "v1.0", "me"]
+        and len(parts) > 3
+        # Graph can write an item as mailFolders('id') as well as mailFolders/id.
+        and parts[3].split("(")[0] in _LIST_ROOTS
+        and parts[-1] == collection.lower()
+    )
 
 
 def item_path(collection: str, item_id: str) -> str:

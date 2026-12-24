@@ -208,6 +208,18 @@ async def test_a_file_of_3_mb_is_uploaded_in_ranges_without_the_users_token(
     ]
 
 
+async def test_an_upload_that_fails_partway_sends_nothing(graph: FakeGraph, files):
+    session = "/me/messages/d1/attachments/createUploadSession"
+    sending(graph)
+    graph.on("POST", session, reply({"uploadUrl": UPLOAD_URL}))
+    graph.on("PUT", ".*", reply(status=202), reply(status=500))
+    (files / "plan.pdf").write_bytes(bytes(UPLOAD_SESSION_BYTES) + b"end")
+    with pytest.raises(Exception, match="Nothing was sent"):
+        await run_block(OutlookSendEmailBlock(), **EMAIL, attachments=["plan.pdf"])
+    assert "/me/messages/d1/send" not in graph.sent("POST")
+    assert graph.sent("DELETE") == ["/me/messages/d1"]
+
+
 async def test_a_file_outlook_cannot_take_is_refused_before_a_draft(
     graph: FakeGraph, files
 ):

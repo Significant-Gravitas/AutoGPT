@@ -119,7 +119,8 @@ class OutlookMoveEmailBlock(Block):
             id="4663ba0d-05b2-4eac-9b82-1ed9f6ef52f0",
             description=(
                 "Move an Outlook email to another folder, such as Archive or one of "
-                "your own. The folder has to exist."
+                "your own. The folder has to exist. Moving it to Deleted Items is "
+                "the same as deleting it."
             ),
             categories={BlockCategory.COMMUNICATION},
             input_schema=OutlookMoveEmailBlock.Input,

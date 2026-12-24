@@ -210,8 +210,11 @@ describe("Connecting Microsoft for a block", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Check again" }));
 
-    await waitFor(() => expect(done.hasAttribute("disabled")).toBe(true));
-    answer();
+    try {
+      await waitFor(() => expect(done.hasAttribute("disabled")).toBe(true));
+    } finally {
+      answer();
+    }
     await waitFor(() =>
       expect(
         screen

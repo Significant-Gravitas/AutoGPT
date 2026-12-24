@@ -80,7 +80,7 @@ The block changes the message's read status and returns what it is now.
 ## Outlook Move Email
 
 ### What it is
-Move an Outlook email to another folder, such as Archive or one of your own. The folder has to exist.
+Move an Outlook email to another folder, such as Archive or one of your own. The folder has to exist. Moving it to Deleted Items is the same as deleting it.
 
 ### How it works
 <!-- MANUAL: how_it_works -->

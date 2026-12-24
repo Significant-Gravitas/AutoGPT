@@ -188,7 +188,18 @@ def conversation_params(conversation_id: str, page_size: int) -> dict[str, str]:
     }
 
 
-async def to_email(api: GraphAPI, message: GraphMessage) -> OutlookEmail:
+async def to_emails(api: GraphAPI, messages: list[GraphMessage]) -> list[OutlookEmail]:
+    """In the same order. Microsoft serves a mailbox four requests at a time."""
+    turn = asyncio.Semaphore(4)
+
+    async def convert(message: GraphMessage) -> OutlookEmail:
+        async with turn:
+            return await _to_email(api, message)
+
+    return list(await asyncio.gather(*map(convert, messages)))
+
+
+async def _to_email(api: GraphAPI, message: GraphMessage) -> OutlookEmail:
     received = message.received_date_time
     return OutlookEmail(
         id=message.id,
