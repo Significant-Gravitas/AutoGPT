@@ -97,6 +97,7 @@ export function CopilotPendingReviews(props: Props) {
         title: "Couldn't send the review follow-up",
         error,
         recovery,
+        organizationId: props.organizationId,
       });
     }
   }

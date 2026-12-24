@@ -10,6 +10,8 @@ import type { ReviewRequest } from "@/app/api/__generated__/models/reviewRequest
 import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
 import { server } from "@/mocks/mock-server";
 import { Toaster } from "@/components/molecules/Toast/toaster";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import {
   cleanup,
   render,
@@ -26,9 +28,14 @@ vi.mock("../../CopilotChatActionsProvider/useCopilotChatActions", () => ({
   useCopilotChatActions: () => ({ onSend }),
 }));
 
+vi.mock("@/hooks/useIsBillingEnabled", () => ({
+  useIsBillingEnabled: () => true,
+}));
+
 afterEach(() => {
   cleanup();
   onSend.mockReset();
+  useOrgTeamStore.setState(useOrgTeamStore.getInitialState());
 });
 
 function makeReview(
@@ -110,9 +117,17 @@ test.each([
     render(
       <>
         {isRun ? (
-          <CopilotPendingReviews runs={[{ graphExecId: "exec-9" }]} />
+          <CopilotPendingReviews
+            organizationId={null}
+            teamId={null}
+            runs={[{ graphExecId: "exec-9" }]}
+          />
         ) : (
-          <CopilotPendingReviews chatSessionId="chat-1" />
+          <CopilotPendingReviews
+            organizationId={null}
+            teamId={null}
+            chatSessionId="chat-1"
+          />
         )}
         <Toaster />
       </>,
@@ -140,6 +155,78 @@ test.each([
     ]);
     expect(onSend).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("button", { name: /^Approve/ })).toBeNull();
+  },
+);
+
+const ORG_NEEDS_A_PLAN = "This organization needs an active plan.";
+const ORGS = [
+  { id: "org-personal", name: "Ada's Org", slug: "ada", isPersonal: true },
+  { id: "org-acme", name: "Acme", slug: "acme", isPersonal: false },
+  { id: "org-other", name: "Other Inc", slug: "other", isPersonal: false },
+].map((org) => ({ ...org, avatarUrl: null, memberCount: 2 }));
+
+test.each([
+  {
+    chat: "a team organization's chat",
+    organizationId: "org-acme",
+    open: "org-personal",
+    says: /^This organization needs an active plan[.] Saved review decisions/,
+    offersPlans: false,
+  },
+  {
+    chat: "a personal chat",
+    organizationId: "org-personal",
+    open: "org-other",
+    says: /^Choose one to keep chatting — saved review decisions/,
+    offersPlans: true,
+  },
+  {
+    chat: "a chat from before organizations",
+    organizationId: null,
+    open: "org-other",
+    says: /^Choose one to keep chatting — saved review decisions/,
+    offersPlans: true,
+  },
+])(
+  "a follow-up refused for want of a plan in $chat names that chat's plan, whichever workspace is open",
+  async ({ organizationId, open, says, offersPlans }) => {
+    useOrgTeamStore.setState({
+      activeOrgID: open,
+      personalOrgID: "org-personal",
+      orgs: ORGS,
+      isLoaded: true,
+    });
+    let waiting = [makeReview()];
+    onSend.mockRejectedValue(
+      new ApiError("Payment Required", 402, { detail: ORG_NEEDS_A_PLAN }),
+    );
+    server.use(
+      getGetV2GetPendingReviewsForChatSessionMockHandler(() => waiting),
+      getPostV2ProcessReviewActionMockHandler200(() => {
+        waiting = [];
+        return { approved_count: 1, rejected_count: 0, failed_count: 0 };
+      }),
+    );
+    render(
+      <>
+        <CopilotPendingReviews
+          organizationId={organizationId}
+          teamId={null}
+          chatSessionId="chat-1"
+        />
+        <Toaster />
+      </>,
+    );
+
+    const [approve] = await screen.findAllByRole("button", {
+      name: /^Approve/,
+    });
+    await userEvent.click(approve);
+
+    expect(await screen.findByText(says)).toBeDefined();
+    expect(screen.queryAllByText("See plans")).toHaveLength(
+      offersPlans ? 1 : 0,
+    );
   },
 );
 
