@@ -60,7 +60,11 @@ def _sdk_default() -> APIKeyCredentials:
 
 @pytest.fixture
 def get_all_creds(mocker: MockerFixture) -> AsyncMock:
+    mocker.patch(
+        f"{MODULE}.organizations_with_credentials", AsyncMock(return_value=["org-1"])
+    )
     manager = mocker.patch(f"{MODULE}.creds_manager")
+    manager.store.scoped.return_value = manager.store
     manager.store.get_all_creds = AsyncMock(return_value=[])
     return manager.store.get_all_creds
 
@@ -244,6 +248,26 @@ async def test_an_error_listing_credentials_propagates_and_nothing_is_revoked(
 ):
     """The account must not close while the apps it connected are unknown."""
     get_all_creds.side_effect = RuntimeError("database down")
+
+    with pytest.raises(RuntimeError, match="database down"):
+        await revoke_connected_apps(USER_ID)
+
+    revoke.assert_not_awaited()
+    cleanup.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_one_organizations_list_that_cant_be_read_leaves_every_app(
+    get_all_creds: AsyncMock,
+    revoke: AsyncMock,
+    cleanup: AsyncMock,
+    mocker: MockerFixture,
+):
+    mocker.patch(
+        f"{MODULE}.organizations_with_credentials",
+        AsyncMock(return_value=["org-1", "org-2"]),
+    )
+    get_all_creds.side_effect = [[_github()], RuntimeError("database down")]
 
     with pytest.raises(RuntimeError, match="database down"):
         await revoke_connected_apps(USER_ID)

@@ -154,7 +154,7 @@ async def test_a_first_turn_starts_even_if_the_folder_cant_be_renamed(
 
 async def test_a_first_turn_deletes_only_what_it_put_aside(folders: Folders) -> None:
     """It doesn't wait for what a stopped server left of other chats."""
-    left = clear_project_dir(folders.another_chats.parent.name)
+    left = clear_project_dir(folders.another_chats.parent.name, "of a test")
     assert left
 
     await _first_turn(folders)

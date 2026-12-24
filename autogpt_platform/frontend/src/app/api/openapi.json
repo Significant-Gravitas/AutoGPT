@@ -37160,6 +37160,27 @@
         "required": ["login_url", "state_token"],
         "title": "LoginResponse"
       },
+      "MCPCatalogSetupInfo": {
+        "properties": {
+          "auth_methods": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Auth Methods"
+          },
+          "icon_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Icon Id"
+          },
+          "setup_instructions": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Setup Instructions"
+          }
+        },
+        "type": "object",
+        "required": ["auth_methods"],
+        "title": "MCPCatalogSetupInfo",
+        "description": "What the MCP catalog says about a server's connect card.\n\nPresent only when the server is in the catalog, so the card can name it,\nshow its icon and offer only the sign-in methods it supports."
+      },
       "MCPOAuthCallbackRequest": {
         "properties": {
           "code": {
@@ -43717,6 +43738,12 @@
           "rejection": {
             "anyOf": [
               { "$ref": "#/components/schemas/CredentialRejection" },
+              { "type": "null" }
+            ]
+          },
+          "mcp_catalog": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/MCPCatalogSetupInfo" },
               { "type": "null" }
             ]
           }

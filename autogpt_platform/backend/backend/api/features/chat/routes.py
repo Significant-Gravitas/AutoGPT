@@ -145,6 +145,8 @@ from backend.copilot.pending_messages import (
     claim_client_message,
     clear_pending_messages_unsafe,
     client_message_state,
+    drop_noted_messages,
+    note_waiting_messages,
     peek_pending_messages,
     release_client_message,
 )
@@ -252,6 +254,7 @@ from backend.copilot.transports import (
     is_deployment_chat_available,
     save_default_chat_route,
 )
+from backend.copilot.tree import without_trees
 from backend.copilot.trial_reads import sharing_trial_reads
 from backend.data.credit import UsageTransactionMetadata, get_user_credit_model
 from backend.data.db_accessors import (
@@ -640,19 +643,22 @@ router = APIRouter(
 
 
 def _strip_injected_context(message: dict) -> dict:
-    """Hide server-injected context blocks from the API response.
+    """Hide what only the server reads from the API response.
 
-    Returns a **shallow copy** of *message* with all server-injected XML
-    blocks removed from ``content`` (if applicable).  The original dict is
+    Returns a **shallow copy** of *message* without the trees in its
+    ``metadata``, and with all server-injected XML blocks removed from
+    ``content`` (if applicable).  The original dict is
     never mutated, so callers can safely pass live session dicts without
     risking side-effects.
 
     Handles all three injected block types — ``<memory_context>``,
     ``<env_context>``, and ``<user_context>`` — regardless of the order they
     appear at the start of the message.  Only ``user``-role messages with
-    string content are touched; assistant / multimodal blocks pass through
-    unchanged.
+    string content have them removed; assistant / multimodal content passes
+    through unchanged.
     """
+    if message.get("metadata"):
+        message = {**message, "metadata": without_trees(message["metadata"])}
     if message.get("role") == "user" and isinstance(message.get("content"), str):
         result = message.copy()
         result["content"] = strip_injected_context_for_display(message["content"])
@@ -1943,9 +1949,9 @@ async def delete_session(
             # the chat.
             if stop.reason == "cancel_published_not_confirmed":
                 raise HTTPException(status_code=409, detail=_TASK_NOT_STOPPED)
-        # Before the row goes: after that the id is free for another chat, whose
-        # messages and computer these could be.
-        await _clear_pending_best_effort(session_id)
+        # Noted before the row goes: after that the id is free for another chat,
+        # whose messages and computer these could be.
+        waiting = await note_waiting_messages(session_id)
         e2b_cfg = ChatConfig()
         sandbox_id = (
             await cached_chat_sandbox_id(session_id) if e2b_cfg.e2b_active else None
@@ -2006,6 +2012,9 @@ async def delete_session(
             ),
             name=f"e2b-session-kill-{session_id[:12]}",
         )
+
+    # Last, since what stays goes when a chat is made with the id, or expires.
+    await drop_noted_messages(session_id, waiting)
 
     return Response(status_code=204)
 
