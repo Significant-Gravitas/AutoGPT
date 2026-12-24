@@ -18,7 +18,7 @@ from ._auth import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT, MicrosoftCredential
 from ._calendar import CalendarRangeInput, view_params
 from ._events import EVENT_FIELDS, GraphEvent, OutlookEvent, calendar_path, to_event
 from ._paging import read_matching
-from ._times import UTC_TIMES, chosen_zone, in_zone
+from ._times import UTC_TIMES, chosen_zone, in_utc, in_zone
 
 TEST_EVENT = OutlookEvent(
     id="AAkALgBQAAAAAB2EAxGqZhHNm8gAqgAvhFoN",
@@ -164,5 +164,8 @@ class OutlookReadEventsBlock(Block):
 def _overlaps(
     event: GraphEvent, start: datetime, end: datetime, zone: ZoneInfo
 ) -> bool:
-    starts, ends = event.starts(zone), event.ends(zone)
-    return starts < end and (ends > start or starts == ends == start)
+    # In UTC, because times in one zone compare by the clock on the wall, which
+    # shows the same hour twice when clocks go back.
+    first, last = in_utc(start), in_utc(end)
+    starts, ends = in_utc(event.starts(zone)), in_utc(event.ends(zone))
+    return starts < last and (ends > first or starts == ends == first)

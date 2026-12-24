@@ -97,6 +97,25 @@ async def test_a_weekly_event_keeps_its_local_time_across_a_clock_change(
     assert graph.calls[0].query["endDateTime"] == "2026-11-07T05:00:00Z"
 
 
+async def test_an_event_in_the_repeated_hour_is_found(graph: FakeGraph):
+    # 01:45 the first time round is 05:45 UTC; 01:15 the second time is 06:15.
+    graph.on(
+        "GET",
+        VIEW,
+        listing(
+            event("earlier", "2026-11-01T05:15", "2026-11-01T05:30"),
+            event("later", "2026-11-01T06:15", "2026-11-01T06:30"),
+        ),
+    )
+    outputs = await run_block(
+        OutlookReadEventsBlock(),
+        start_time="2026-11-01T01:45:00-04:00",
+        time_range_days=1,
+    )
+    (found,) = outputs["events"]
+    assert (found.id, found.start_time) == ("later", "2026-11-01T01:15:00-05:00")
+
+
 async def test_an_all_day_event_stays_on_its_own_date(graph: FakeGraph):
     # New York's 25th runs until 05:00 UTC on the 26th, so Graph also returns
     # the 26th's all-day event for it.
@@ -232,11 +251,12 @@ async def test_an_event_is_created_in_the_users_zone(graph: FakeGraph):
     )
     (call,) = graph.calls
     assert call.body.pop("transactionId")
-    # Clocks go back at 02:00 that day, so an hour after 01:30 is 01:30 again.
+    # Clocks go back at 02:00 that day, so an hour after 01:30 is 01:30 again,
+    # and only UTC tells the two apart.
     assert call.body == {
         "subject": "Measure wall",
-        "start": {"dateTime": "2026-11-01T01:30:00", "timeZone": "America/New_York"},
-        "end": {"dateTime": "2026-11-01T01:30:00", "timeZone": "America/New_York"},
+        "start": {"dateTime": "2026-11-01T05:30:00", "timeZone": "UTC"},
+        "end": {"dateTime": "2026-11-01T06:30:00", "timeZone": "UTC"},
         "location": {"displayName": "Tulsa"},
         "body": {"contentType": "Text", "content": "Bring a tape"},
         "attendees": [

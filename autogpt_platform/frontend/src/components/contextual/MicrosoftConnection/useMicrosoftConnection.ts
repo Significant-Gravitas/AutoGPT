@@ -12,22 +12,35 @@ import {
   getMicrosoftAccessQueryKey,
   useMicrosoftAccessCheck,
 } from "./useMicrosoftAccessCheck";
-import { pendingScopes } from "./helpers";
+import { allowsAll, pendingScopes } from "./helpers";
 
 interface Args {
   /** What a first sign-in asks for. Omit for the basics. */
   scopes?: string[];
+  /** What the connection must allow before it can be used. */
+  requiredScopes?: string[];
+  /** The account to start on. */
+  credentialID?: string;
+  /** Start by signing in to another account. */
+  addingNew?: boolean;
 }
 
-export function useMicrosoftConnection({ scopes }: Args) {
+export function useMicrosoftConnection({
+  scopes,
+  requiredScopes = [],
+  credentialID = "",
+  addingNew = false,
+}: Args) {
   const queryClient = useQueryClient();
   const saved = useGetV1ListCredentialsByProvider(MICROSOFT_PROVIDER);
   const credentials = saved.data?.status === 200 ? saved.data.data : [];
-  const [selectedID, setSelectedID] = useState("");
+  const [selectedID, setSelectedID] = useState(credentialID);
   const [recovery, setRecovery] = useState<MicrosoftSetupReason | null>(null);
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState(addingNew);
   const credential =
-    credentials.find((item) => item.id === selectedID) ?? credentials[0];
+    credentials.find((item) => item.id === selectedID) ??
+    credentials.find((item) => allowsAll(item, requiredScopes)) ??
+    credentials[0];
   const access = useMicrosoftAccessCheck(credential?.id);
   const check = access.data ?? undefined;
   // Microsoft refusing the connection (an expired or revoked grant) comes back
@@ -91,6 +104,7 @@ export function useMicrosoftConnection({ scopes }: Args) {
   return {
     credentials,
     credential,
+    isUsable: Boolean(credential && allowsAll(credential, requiredScopes)),
     check,
     checking: access.isFetching,
     checkFailure,

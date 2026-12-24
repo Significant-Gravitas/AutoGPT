@@ -80,9 +80,13 @@ def utc_text(moment: datetime) -> str:
 
 def graph_time(moment: datetime, zone: ZoneInfo) -> dict[str, str]:
     """A start or end for Graph, in the user's own zone where it can be, so
-    invitations show guests a familiar zone rather than UTC."""
+    invitations show guests a familiar zone rather than UTC. A time that comes
+    twice as clocks go back is sent in UTC, since Graph takes no offset that
+    would say which of the two is meant."""
     name = graph_zone(zone, moment.year)
     local = moment.astimezone(ZoneInfo(name))
+    if local.replace(fold=0).utcoffset() != local.replace(fold=1).utcoffset():
+        name, local = "UTC", in_utc(moment)
     return {"dateTime": f"{local:%Y-%m-%dT%H:%M:%S}", "timeZone": name}
 
 

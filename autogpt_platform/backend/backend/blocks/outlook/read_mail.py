@@ -33,7 +33,7 @@ from ._messages import (
     to_email,
 )
 from ._paging import read_all, read_matching
-from ._times import chosen_zone, in_zone
+from ._times import chosen_zone, in_utc, in_zone
 
 MAX_CONVERSATION_MESSAGES = 100
 
@@ -178,7 +178,7 @@ class OutlookFindEmailsBlock(Block):
         if (
             query.received_after
             and query.received_before
-            and query.received_after >= query.received_before
+            and in_utc(query.received_after) >= in_utc(query.received_before)
         ):
             raise ValueError("received_after must be earlier than received_before.")
         emails, next_page = await self.find_emails(

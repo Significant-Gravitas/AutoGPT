@@ -188,7 +188,14 @@ export function ConnectCredentialDialog({
               purpose={existing?.purpose}
             />
           ) : isMicrosoft ? (
-            <MicrosoftConnectView onDone={handleInlineConnectSuccess} />
+            <MicrosoftConnectView
+              requiredScopes={schema.credentials_scopes}
+              credentialID={
+                addingNew ? undefined : (updatingId ?? credentialID)
+              }
+              addingNew={addingNew}
+              onDone={handleInlineConnectSuccess}
+            />
           ) : (
             <ConnectMethodView
               workflowConnect={

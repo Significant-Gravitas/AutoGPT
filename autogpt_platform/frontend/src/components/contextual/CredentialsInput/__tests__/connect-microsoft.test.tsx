@@ -1,4 +1,5 @@
 import { http, HttpResponse } from "msw";
+import type { ComponentProps } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   fireEvent,
@@ -21,13 +22,22 @@ const account = {
   type: "oauth2",
   title: "Sam Patel",
   username: "sam@company.example",
-  scopes: ["User.Read", "Mail.ReadWrite"],
+  scopes: ["User.Read", "Mail.ReadWrite", "Mail.Send"],
   microsoft_identity: {
     tenant_id: "dca42f33-178d-462f-9fea-f4e22af3a472",
     account_id: "work-account",
     account_type: "work",
   },
 };
+
+const readOnly = {
+  ...account,
+  id: "read-only-id",
+  title: "Read-only account",
+  scopes: ["User.Read", "Mail.ReadWrite"],
+};
+
+let loginRequests: URL[] = [];
 
 // What an Outlook block asks for: a sign-in code yields an oauth2 credential,
 // so its schema lists both.
@@ -45,8 +55,9 @@ function serveMicrosoft(signIns: string[], accounts: unknown[] = []) {
     http.get("*/api/integrations/:provider/credentials", () =>
       HttpResponse.json(accounts),
     ),
-    http.get("*/api/integrations/:provider/login", () =>
-      HttpResponse.json(
+    http.get("*/api/integrations/:provider/login", ({ request }) => {
+      loginRequests.push(new URL(request.url));
+      return HttpResponse.json(
         {
           detail: {
             reason: "admin_consent_required",
@@ -54,23 +65,34 @@ function serveMicrosoft(signIns: string[], accounts: unknown[] = []) {
           },
         },
         { status: 400 },
-      ),
-    ),
-    http.post("*/api/integrations/microsoft/check", () =>
-      HttpResponse.json({
+      );
+    }),
+    http.post("*/api/integrations/microsoft/check", async ({ request }) => {
+      const { credential_id } = (await request.json()) as {
+        credential_id: string;
+      };
+      const isReadOnly = credential_id === readOnly.id;
+      return HttpResponse.json({
         verified: true,
         account_type: "work",
         message: "Connected.",
         admin_consent_url: null,
         capabilities: [
-          { service: "mail", name: "Mail", status: "available", scopes: [] },
+          {
+            service: "mail",
+            name: "Mail",
+            status: isReadOnly ? "permission_needed" : "available",
+            scopes: isReadOnly ? ["Mail.Send"] : [],
+          },
         ],
-      }),
-    ),
+      });
+    }),
   );
 }
 
-function renderDialog() {
+function renderDialog(
+  props: Partial<ComponentProps<typeof ConnectCredentialDialog>> = {},
+) {
   const onConnected = vi.fn();
   const onClose = vi.fn();
   render(
@@ -81,12 +103,16 @@ function renderDialog() {
       open
       onClose={onClose}
       onConnected={onConnected}
+      {...props}
     />,
   );
   return { onConnected, onClose };
 }
 
-beforeEach(() => serveMicrosoft(["oauth2", "device_code"]));
+beforeEach(() => {
+  loginRequests = [];
+  serveMicrosoft(["oauth2", "device_code"]);
+});
 
 describe("Connecting Microsoft for a block", () => {
   it("signs in through the browser and explains when an admin must approve", async () => {
@@ -128,5 +154,54 @@ describe("Connecting Microsoft for a block", () => {
       expect.objectContaining({ id: "work-id" }),
     );
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("starts on an account that already allows what the block needs", async () => {
+    serveMicrosoft(["oauth2", "device_code"], [readOnly, account]);
+    const { onConnected } = renderDialog();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Done" }));
+
+    expect(onConnected).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "work-id" }),
+    );
+  });
+
+  it("widens the account it was given instead of accepting it as it is", async () => {
+    serveMicrosoft(["oauth2", "device_code"], [account, readOnly]);
+    const { onConnected } = renderDialog({ credentialID: readOnly.id });
+
+    const done = await screen.findByRole("button", { name: "Done" });
+    expect(done.hasAttribute("disabled")).toBe(true);
+    expect(
+      screen.getByText(/doesn't allow everything needed here yet/),
+    ).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "Allow Mail" }));
+
+    await waitFor(() => expect(loginRequests).toHaveLength(1));
+    expect(loginRequests[0].searchParams.get("scopes")).toBe("Mail.Send");
+    expect(loginRequests[0].searchParams.get("credential_id")).toBe(
+      readOnly.id,
+    );
+    expect(onConnected).not.toHaveBeenCalled();
+  });
+
+  it("goes straight to signing in when adding another account", async () => {
+    serveMicrosoft(["oauth2", "device_code"], [account]);
+    renderDialog({
+      existing: {
+        credentials: [{ id: account.id, title: account.title, type: "oauth2" }],
+        onUse: vi.fn(),
+        isPending: false,
+        error: null,
+        purpose: "choose",
+      } as ComponentProps<typeof ConnectCredentialDialog>["existing"],
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Add new" }));
+
+    expect(
+      await screen.findByRole("button", { name: "Sign in with Microsoft" }),
+    ).toBeTruthy();
   });
 });
