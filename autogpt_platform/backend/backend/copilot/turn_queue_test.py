@@ -149,7 +149,7 @@ async def test_enqueue_turn_packs_metadata_into_metadata_payload() -> None:
             message="hello",
             message_id="msg-1",
             message_metadata={"hidden": True, "kind": "expert_kickoff"},
-            context={"url": "https://example.com"},
+            context={"url": "https://example.com", TREE_KEY: "somebody-elses"},
             file_ids=["f1", "f2"],
             model="advanced",
             permissions={"tool_filter": "allow"},
@@ -159,7 +159,12 @@ async def test_enqueue_turn_packs_metadata_into_metadata_payload() -> None:
     assert kwargs["session_id"] == "s1"
     assert kwargs["sequence"] == 42
     metadata = kwargs["metadata"]
-    assert metadata["context"] == {"url": "https://example.com"}
+    assert metadata["context"] == {
+        "url": "https://example.com",
+        TREE_KEY: "somebody-elses",
+    }
+    # The page's context is the sender's to fill. The turn's tree is not.
+    assert TREE_KEY not in metadata
     assert metadata["file_ids"] == ["f1", "f2"]
     assert "mode" not in metadata
     assert metadata["model"] == "advanced"

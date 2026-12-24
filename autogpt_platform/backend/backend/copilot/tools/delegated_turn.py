@@ -148,9 +148,10 @@ def _whose(
 
 def _trees_of(row: ChatMessage) -> list[str | None]:
     metadata = row.metadata or {}
-    held_in = metadata.get(HELD_IN_TREES_KEY)
-    if held_in is not None:
-        return held_in
+    if is_answer_row(row) and not _background(row):
+        # A wake that waited in the queue also has the tree it starts in, which is
+        # that of one of its cards only.
+        return metadata.get(HELD_IN_TREES_KEY) or []
     return [metadata[TREE_KEY]] if metadata.get(TREE_KEY) else []
 
 

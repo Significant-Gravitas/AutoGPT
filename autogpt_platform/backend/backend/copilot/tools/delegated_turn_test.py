@@ -484,9 +484,14 @@ def test_a_note_about_the_task_is_its_own_after_a_message_of_the_users():
     assert [row.content for row in turn.messages] == ["a", "Cancelled"]
 
 
+@pytest.mark.parametrize("queued_in", [None, _T])
 @pytest.mark.parametrize("task", [_STARTED, _user("a", _TASK)])
-def test_a_wake_from_before_trees_that_names_nothing_leaves_it_unfinished(task):
-    rows = [task, _held("r1"), _said("b"), _user("I answered", _WAKE), _said("c")]
+def test_a_wake_from_before_trees_that_names_nothing_leaves_it_unfinished(
+    task, queued_in
+):
+    """One that waited in the queue names the tree of its latest card only."""
+    wake = _user("I answered", {**_WAKE, TREE_KEY: queued_in})
+    rows = [task, _held("r1"), _said("b"), wake, _said("c")]
 
     turn = delegated_turn(_loaded_from(0, rows), "delegator", runs_last=False)
 
