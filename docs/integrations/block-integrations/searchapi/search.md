@@ -1,3 +1,10 @@
+---
+description: Blocks for searching Google with the [SearchApi](https://www.searchapi.io) search API, which returns the live result page as structured JSON.
+layout:
+  description:
+    visible: false
+---
+
 # SearchApi Search
 <!-- MANUAL: file_description -->
 Blocks for searching Google with the [SearchApi](https://www.searchapi.io) search API, which returns the live result page as structured JSON. See the [SearchApi docs](https://www.searchapi.io/docs/google) for API details.
