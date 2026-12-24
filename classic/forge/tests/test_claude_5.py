@@ -39,6 +39,7 @@ class FakeAPI:
     def __init__(self) -> None:
         self.replies: list[list[dict[str, Any]]] = [[text("Hi")]]
         self.stop_reason = "end_turn"
+        self.stop_details: dict[str, str] | None = None
         self.requests: list[dict[str, Any]] = []
 
     def answer(self, request: httpx.Request) -> httpx.Response:
@@ -53,6 +54,7 @@ class FakeAPI:
                 "content": self.replies.pop(0),
                 "stop_reason": self.stop_reason,
                 "stop_sequence": None,
+                "stop_details": self.stop_details,
                 "usage": {"input_tokens": 1_000_000, "output_tokens": 100_000},
             },
         )
@@ -176,10 +178,22 @@ async def test_thinking_is_left_out_when_an_answer_needs_correcting(
     assert "ValueError: Try again" in correction["content"][0]["text"]
 
 
-async def test_a_refusal_is_reported(provider: AnthropicProvider, api: FakeAPI) -> None:
-    api.replies, api.stop_reason = [[]], "refusal"
+@pytest.mark.parametrize(
+    "details, reason",
+    [
+        (None, "no reason given"),
+        ({"category": "cyber", "explanation": "It is not safe."}, "It is not safe."),
+    ],
+)
+async def test_a_refusal_is_reported(
+    provider: AnthropicProvider,
+    api: FakeAPI,
+    details: dict[str, str] | None,
+    reason: str,
+) -> None:
+    api.replies, api.stop_reason, api.stop_details = [[]], "refusal", details
 
-    with pytest.raises(InvalidAgentResponseError, match="declined"):
+    with pytest.raises(InvalidAgentResponseError, match=f"declined.*: {reason}"):
         await provider.create_chat_completion([ChatMessage.user("Hello")], SONNET)
 
 

@@ -95,7 +95,7 @@ poetry run direct-benchmark state reset --challenge ThreeSum
 - `rewoo` - Reasoning with observations
 - `plan_execute` - Plan then execute
 - `reflexion` - Self-reflection loop
-- `tree_of_thoughts` - Multiple reasoning paths
+- `tree_of_thoughts` - Multiple reasoning paths (Claude 5 refuses to write these out)
 
 ## Available Model Presets
 
