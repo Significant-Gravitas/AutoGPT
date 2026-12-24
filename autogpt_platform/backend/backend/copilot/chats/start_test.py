@@ -13,7 +13,7 @@ import pytest
 import pytest_mock
 from fastapi import HTTPException
 
-from backend.api.features.experts import experts_db
+from backend.api.features.experts import experts_db, team_experts
 from backend.copilot.chats import start
 from backend.copilot.chats.models import (
     ChatCaller,
@@ -72,6 +72,9 @@ class _World:
                     is_archived=False, organization_id="expert-org"
                 )
             ),
+        )
+        self.team_refusal = mocker.patch.object(
+            team_experts, "chat_refusal", new=AsyncMock(return_value=None)
         )
         self.plan = mocker.patch.object(start, "admit_chat_turn", new=AsyncMock())
         self.codex_plan = mocker.patch.object(
@@ -205,6 +208,24 @@ async def test_a_chat_with_an_expert_the_user_cannot_have_is_not_made(
         404,
         "Expert not found",
     )
+    world.create.assert_not_awaited()
+    world.send.assert_not_awaited()
+
+
+async def test_a_chat_with_a_teams_expert_says_why_it_cannot_be_made(
+    world: _World,
+) -> None:
+    world.expert.return_value = None
+    world.team_refusal.return_value = "Ada belongs to a team."
+
+    with pytest.raises(HTTPException) as refused:
+        await start.start_chat(CALLER, NewChat(expert_id="expert-1"), FIRST)
+
+    assert (refused.value.status_code, refused.value.detail) == (
+        409,
+        "Ada belongs to a team.",
+    )
+    world.team_refusal.assert_awaited_once_with(USER_ID, "expert-1")
     world.create.assert_not_awaited()
     world.send.assert_not_awaited()
 

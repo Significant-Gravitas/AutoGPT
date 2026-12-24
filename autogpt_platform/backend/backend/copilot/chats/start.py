@@ -6,7 +6,7 @@ import asyncio
 from fastapi import HTTPException
 
 from backend.api.features.chat.admission import admit_chat_turn
-from backend.api.features.experts import experts_db
+from backend.api.features.experts import experts_db, team_experts
 from backend.api.features.experts.models import Expert
 from backend.copilot.chats.models import (
     ChatCaller,
@@ -54,8 +54,9 @@ async def prepare_new_chat(
     The expert and the connection don't depend on each other, so they are
     looked up side by side. Both lookups end before either is acted on, and
     the expert's failures come first: a failed lookup, then a missing or
-    archived expert (404), then the connection's error. The plan of the
-    organization the chat will run in then admits it.
+    archived expert (404, or 409 saying why when the id is a team's expert),
+    then the connection's error. The plan of the organization the chat will
+    run in then admits it.
     """
     user_id = caller.user_id
     expert, resolved = await asyncio.gather(
@@ -66,6 +67,15 @@ async def prepare_new_chat(
     if isinstance(expert, BaseException):
         raise expert
     if expert_id is not None and (expert is None or expert.is_archived):
+        # Asked only for an id that isn't one of their own experts: it may be
+        # a team's, which has no chats yet, and the refusal says so.
+        refusal = (
+            await team_experts.chat_refusal(user_id, expert_id)
+            if expert is None
+            else None
+        )
+        if refusal is not None:
+            raise HTTPException(status_code=409, detail=refusal)
         raise HTTPException(status_code=404, detail="Expert not found")
     if isinstance(resolved, BaseException):
         raise resolved
