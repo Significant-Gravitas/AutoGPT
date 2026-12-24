@@ -13,6 +13,8 @@ import type { IconSvgElement } from "@hugeicons/react";
 export interface EditPayload extends StoreSubmissionEditRequest {
   store_listing_version_id: string;
   graph_id: string;
+  organization_id: string | null;
+  team_id: string | null;
 }
 
 export function buildEditPayload(submission: StoreSubmission): EditPayload {
@@ -26,10 +28,10 @@ export function buildEditPayload(submission: StoreSubmission): EditPayload {
     changes_summary: submission.changes_summary || "Update Submission",
     store_listing_version_id: submission.listing_version_id,
     graph_id: submission.graph_id,
+    organization_id: submission.organization_id ?? null,
+    team_id: submission.team_id ?? null,
   };
 }
-
-export const EASE_OUT = [0.16, 1, 0.3, 1] as const;
 
 export type StatusFilterValue = "all" | SubmissionStatus;
 
@@ -111,7 +113,7 @@ export const STATUS_VISUAL: Record<SubmissionStatus, StatusVisual> = {
     Icon: Clock01Icon,
     pillClass:
       "bg-surface-hover text-foreground-body ring-1 ring-inset ring-border-base",
-    dotClass: "bg-foreground-subtle",
+    dotClass: "bg-fill-subtle",
   },
   [SubmissionStatus.PENDING]: {
     label: "In review",

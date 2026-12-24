@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import enum
 import logging
+import time
 from collections import defaultdict
 from datetime import datetime, timezone
 from json import JSONDecodeError
@@ -20,6 +21,7 @@ from typing import (
     get_args,
 )
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from prisma.enums import BriefingFrequency, CreditTransactionType, SubscriptionTier
 from pydantic import (
@@ -30,6 +32,7 @@ from pydantic import (
     SecretStr,
     TypeAdapter,
     field_serializer,
+    field_validator,
     model_validator,
 )
 from pydantic_core import (
@@ -39,13 +42,12 @@ from pydantic_core import (
     ValidationError,
     core_schema,
 )
-from typing_extensions import TypedDict
 
 from backend.data.credential_scope import ServerTarget, scope_rule
 from backend.data.onboarding_steps import OnboardingStep
 from backend.data.onboarding_wizard import OnboardingWizardProgress
-from backend.integrations.providers import ProviderName
-from backend.util.exceptions import ExecutionFailureReason
+from backend.integrations.providers import ProviderName, canonical_provider
+from backend.util.exceptions import CredentialsExpiredError, ExecutionFailureReason
 from backend.util.json import loads as json_loads
 from backend.util.request import parse_url
 from backend.util.settings import Secrets
@@ -427,6 +429,12 @@ class _BaseCredentials(BaseModel):
     is_managed: bool = False
     metadata: dict[str, Any] = Field(default_factory=dict)
 
+    # Rows saved under Python 3.13 carry "ProviderName.X"; every reader sees one form.
+    @field_validator("provider", mode="before")
+    @classmethod
+    def _canonical_provider(cls, provider: Any) -> Any:
+        return canonical_provider(provider) if isinstance(provider, str) else provider
+
     @field_serializer("*")
     def dump_secret_strings(value: Any, _info):
         if isinstance(value, SecretStr):
@@ -464,6 +472,26 @@ class APIKeyCredentials(_BaseCredentials):
         description="Unix timestamp (seconds) indicating when the API key expires (if at all)",
     )
     """Unix timestamp (seconds) indicating when the API key expires (if at all)"""
+
+    def is_expired(self, now: int | None = None) -> bool:
+        """Whether ``expires_at`` is at or before *now* (default: the current time)."""
+        if self.expires_at is None:
+            return False
+        return self.expires_at <= (int(time.time()) if now is None else now)
+
+    def expired_error(self, user_timezone: str = "UTC") -> CredentialsExpiredError:
+        """Dated in *user_timezone* (an IANA name), so its owner reads the day
+        they picked; in UTC when that zone is unknown."""
+        try:
+            zone = ZoneInfo(user_timezone)
+        except (KeyError, ValueError):  # not a zone name, or not one we know
+            zone = ZoneInfo("UTC")
+        # Clamped: a key stored with a far-past expiry still gets this message.
+        expired_on = datetime.fromtimestamp(max(self.expires_at or 0, 0), zone)
+        name = f" '{self.title}'" if self.title else ""
+        return CredentialsExpiredError(
+            f"API key{name} expired on {expired_on:%Y-%m-%d %H:%M %Z}. Add a new key."
+        )
 
     def auth_header(self) -> str:
         # Linear API keys should not have Bearer prefix
@@ -578,6 +606,7 @@ CredentialsType = Literal[
 
 
 class OAuthState(BaseModel):
+    organization_id: str | None = None
     token: str
     provider: str
     expires_at: int
@@ -593,19 +622,15 @@ class OAuthState(BaseModel):
     """Metadata to echo back to external app on completion"""
     initiated_by_api_key_id: Optional[str] = None
     """ID of the API key that initiated this OAuth flow"""
+    server: Optional[str] = None
+    """The account's server, for a provider whose sign-in lives on it (see
+    backend.integrations.oauth.server_scoped); checked before it was stored."""
 
 
 class UserMetadata(BaseModel):
     integration_credentials: list[Credentials] = Field(default_factory=list)
     """⚠️ Deprecated; use `UserIntegrations.credentials` instead"""
     integration_oauth_states: list[OAuthState] = Field(default_factory=list)
-    """⚠️ Deprecated; use `UserIntegrations.oauth_states` instead"""
-
-
-class UserMetadataRaw(TypedDict, total=False):
-    integration_credentials: list[dict]
-    """⚠️ Deprecated; use `UserIntegrations.credentials` instead"""
-    integration_oauth_states: list[dict]
     """⚠️ Deprecated; use `UserIntegrations.oauth_states` instead"""
 
 
@@ -652,11 +677,7 @@ class CredentialsMetaInput(BaseModel, Generic[CP, CT]):
         if isinstance(data, dict):
             prov = data.get("provider", "")
             if isinstance(prov, str) and prov.startswith("ProviderName."):
-                member = prov.removeprefix("ProviderName.")
-                try:
-                    data = {**data, "provider": ProviderName[member].value}
-                except KeyError:
-                    pass
+                data = {**data, "provider": canonical_provider(prov)}
         return data
 
     @classmethod
@@ -807,12 +828,9 @@ class CredentialsFieldInfo(BaseModel, Generic[CP, CT]):
                 if field.required_scopes:
                     all_scopes.update(field.required_scopes)
 
-            # Combine discriminator_values from all fields in the group (removing duplicates)
-            all_discriminator_values = []
+            all_discriminator_values = set()
             for _, field in group:
-                for value in field.discriminator_values:
-                    if value not in all_discriminator_values:
-                        all_discriminator_values.append(value)
+                all_discriminator_values.update(field.discriminator_values)
 
             all_credential_free_values = set()
             for _, field in group:
@@ -840,7 +858,7 @@ class CredentialsFieldInfo(BaseModel, Generic[CP, CT]):
                     discriminator=combined.discriminator,
                     discriminator_mapping=combined.discriminator_mapping,
                     discriminator_type_mapping=combined.discriminator_type_mapping,
-                    discriminator_values=set(all_discriminator_values),
+                    discriminator_values=all_discriminator_values,
                     credential_free_discriminator_values=all_credential_free_values,
                     is_auto_credential=combined.is_auto_credential,
                     credential_reference_only=all(
@@ -1037,6 +1055,25 @@ class CreditTransactionItem(UserCreditTransaction):
     charges: list[CreditHistoryCharge] = Field(default_factory=list)
     charges_total_count: int = 0
     charges_truncated: bool = False
+    initiated_by_user_id: str | None = Field(
+        default=None, description="Whose work an organization's charge was for"
+    )
+    initiated_by_name: str | None = None
+    initiated_by_you: bool = False
+    team_id: str | None = Field(
+        default=None,
+        description="The team the charged work was in; none at the organization's home",
+    )
+    team_name: str | None = None
+    details_hidden: bool = Field(
+        default=False,
+        description="Whether what the charge was for is withheld from this reader",
+    )
+
+
+# Which of an organization's charges a person sees (`backend.data.spend_view`):
+# their own, their teams' too, every charge, or every charge's money only.
+SpendViewKind = Literal["own", "teams", "org", "billing"]
 
 
 class TransactionHistory(BaseModel):
@@ -1044,6 +1081,10 @@ class TransactionHistory(BaseModel):
     next_transaction_time: datetime | None
     next_cursor: str | None = None
     snapshot_at: datetime | None = None
+    view: SpendViewKind | None = Field(
+        default=None,
+        description="Which charges an organization's history holds for its reader",
+    )
 
 
 class RefundRequest(BaseModel):
@@ -1111,6 +1152,11 @@ class NodeExecutionStats(BaseModel):
     billing_mode: Optional[str] = None
     auth_provider: Optional[str] = None
     execution_path: Optional[str] = None
+    # The model the run ran. An LLM block records the model it resolved when
+    # the run started (Block._execute: a switched-off model's fallback from
+    # its shutdown date), and billing and the cost log price and name that
+    # model, whatever the date when they read it. Codex records the model its
+    # provider reports. A merge keeps the first one (__iadd__).
     resolved_model: Optional[str] = None
     # Moderation fields
     cleared_inputs: Optional[dict[str, list[str]]] = None
@@ -1134,6 +1180,10 @@ class NodeExecutionStats(BaseModel):
             if current is None:
                 # Field doesn't exist yet or is None, just set it
                 setattr(self, key, value)
+            elif key == "resolved_model":
+                # The run is billed for the model it started on: merging in
+                # stats that name another model can't change it.
+                continue
             elif isinstance(value, dict) and isinstance(current, dict):
                 current.update(value)
             elif isinstance(value, (int, float)) and isinstance(current, (int, float)):
@@ -1183,24 +1233,6 @@ class GraphExecutionStats(BaseModel):
         default=False,
         description="Whether this execution was a dry-run simulation",
     )
-
-
-class UserExecutionSummaryStats(BaseModel):
-    """Summary of user statistics for a specific user."""
-
-    model_config = ConfigDict(
-        extra="allow",
-        arbitrary_types_allowed=True,
-    )
-
-    total_credits_used: float = Field(default=0)
-    total_executions: int = Field(default=0)
-    successful_runs: int = Field(default=0)
-    failed_runs: int = Field(default=0)
-    most_used_agent: str = Field(default="")
-    total_execution_time: float = Field(default=0)
-    average_execution_time: float = Field(default=0)
-    cost_breakdown: dict[str, float] = Field(default_factory=dict)
 
 
 class UserOnboarding(BaseModel):

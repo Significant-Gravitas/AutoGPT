@@ -4,6 +4,8 @@ from typing import TYPE_CHECKING, Optional, cast
 
 from pydantic import JsonValue
 
+from backend.data.tenancy import tenancy_for_new_row
+from backend.integrations.credential_lease import run_with_credential_lease_guard
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.util.settings import Config
 from backend.util.url_redaction import mask_credential
@@ -62,7 +64,8 @@ async def setup_webhook_for_block(
 
     ``organization_id``/``team_id`` should be the tenant of the graph/preset
     the webhook will trigger (resource-follows-parent), not the caller's
-    active org.
+    active org. Without an org it is the user's personal org, as for the
+    preset, and the webhook is looked up, registered and stored with that.
 
     Returns:
         Webhook: The created or found webhook object, if successful.
@@ -113,6 +116,7 @@ async def setup_webhook_for_block(
         logger.debug(f"Webhook events to subscribe to: {', '.join(events)}")
 
     # Check & process prerequisites for auto-setup webhooks
+    credentials_id: str | None = None
     if auto_setup_webhook := isinstance(trigger_base_config, BlockWebhookConfig):
         try:
             resource = trigger_base_config.resource_format.format(**trigger_config)
@@ -136,37 +140,57 @@ async def setup_webhook_for_block(
             credentials_meta := cast(dict, trigger_config.get(creds_field_name, None))
         ):
             return None, f"Cannot set up {provider.value} webhook without credentials"
-        elif not (
-            credentials := credentials
-            or await credentials_manager.get(user_id, credentials_meta["id"])
-        ):
-            raise ValueError(
-                f"Cannot set up {provider.value} webhook without credentials: "
-                f"credentials #{credentials_meta['id']} not found for user #{user_id}"
-            )
-        elif credentials.provider != provider:
-            raise ValueError(
-                f"Credentials #{credentials.id} do not match provider {provider.value}"
-            )
+        credentials_id = credentials_meta["id"]
     else:
         # not relevant for manual webhooks:
         resource = ""
         credentials = None
 
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
     webhooks_manager = get_webhook_manager(provider)
 
     # Find/make and attach a suitable webhook to the node
     if auto_setup_webhook:
-        assert credentials is not None
-        webhook = await webhooks_manager.get_suitable_auto_webhook(
-            user_id=user_id,
-            credentials=credentials,
-            webhook_type=trigger_base_config.webhook_type,
-            resource=resource,
-            events=events,
-            organization_id=organization_id,
-            team_id=team_id,
-        )
+        assert credentials_id is not None
+        try:
+            lease = await credentials_manager.scoped(organization_id).acquire_lease(
+                user_id, credentials_id
+            )
+        except ValueError as error:
+            raise ValueError(
+                f"Cannot set up {provider.value} webhook without credentials: "
+                f"credentials #{credentials_id} not found for user #{user_id}"
+            ) from error
+        try:
+            leased_credentials = lease.credentials
+            if leased_credentials.provider != provider:
+                raise ValueError(
+                    f"Credentials #{leased_credentials.id} do not match provider "
+                    f"{provider.value}"
+                )
+            if credentials is not None and (
+                credentials.id != leased_credentials.id
+                or credentials.provider != leased_credentials.provider
+            ):
+                raise ValueError(
+                    "Provided credentials do not match the selected credential"
+                )
+            webhook = await run_with_credential_lease_guard(
+                webhooks_manager.get_suitable_auto_webhook(
+                    user_id=user_id,
+                    credentials=leased_credentials,
+                    webhook_type=trigger_base_config.webhook_type,
+                    resource=resource,
+                    events=events,
+                    organization_id=organization_id,
+                    team_id=team_id,
+                ),
+                [lease],
+            )
+        finally:
+            await lease.release()
     else:
         # Manual webhook -> no credentials -> don't register but do create
         webhook = await webhooks_manager.get_manual_webhook(
@@ -187,6 +211,39 @@ async def setup_webhook_for_block(
         webhook.webhook_type,
     )
     return webhook, None
+
+
+async def prune_webhook_with_credential_lease(
+    user_id: str,
+    webhook: "Webhook",
+) -> bool:
+    manager = get_webhook_manager(webhook.provider)
+    if not webhook.credentials_id:
+        return await manager.prune_webhook_if_dangling(user_id, webhook.id, None)
+    try:
+        # A webhook registered earlier on a platform key must still deregister.
+        lease = await credentials_manager.scoped(webhook.organization_id).acquire_lease(
+            user_id,
+            webhook.credentials_id,
+            allow_sdk_default=True,
+        )
+    except ValueError:
+        return False
+    try:
+        credentials = lease.credentials
+        provider_value = getattr(webhook.provider, "value", webhook.provider)
+        if credentials.provider != provider_value:
+            return False
+        return await run_with_credential_lease_guard(
+            manager.prune_webhook_if_dangling(
+                user_id,
+                webhook.id,
+                credentials,
+            ),
+            [lease],
+        )
+    finally:
+        await lease.release()
 
 
 async def migrate_legacy_triggered_graphs():
@@ -218,6 +275,10 @@ async def migrate_legacy_triggered_graphs():
             if not (
                 (trigger_node := graph.webhook_input_node) and trigger_node.webhook_id
             ):
+                continue
+            # A team's or organization's graph has no person to own the
+            # preset; it postdates the legacy node webhooks this migrates.
+            if graph.user_id is None:
                 continue
 
             # Use trigger node's inputs for the preset

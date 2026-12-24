@@ -47,6 +47,19 @@ class ValidateAgentGraphTool(BaseTool):
         )
 
     @property
+    def external_description(self) -> str:
+        # fix_agent_graph isn't on the MCP server; the tools that save a
+        # workflow apply the same fixes.
+        return (
+            "Validate agent JSON for correctness: block_ids, links, required fields, "
+            "type compatibility, nested sink notation, prompt brace escaping, "
+            "and AgentExecutorBlock configs. On failure, fix what it reports and "
+            "validate again; tool:create_agent and tool:edit_agent apply the common "
+            "fixes automatically when they save. "
+            "Requires tool:get_agent_building_guide first (refuses otherwise)."
+        )
+
+    @property
     def requires_auth(self) -> bool:
         return False
 
@@ -87,7 +100,6 @@ class ValidateAgentGraphTool(BaseTool):
                 "at the workspace workflow file."
             ),
             missing_error="Missing or invalid agent_json parameter",
-            invalid_error="Missing or invalid agent_json parameter",
         )
         if resolve_error is not None:
             return resolve_error
@@ -105,7 +117,9 @@ class ValidateAgentGraphTool(BaseTool):
         try:
             blocks = get_blocks_as_dicts()
             validator = AgentValidator()
-            is_valid, error_message = validator.validate(agent_json, blocks)
+            is_valid, error_message = validator.validate(
+                agent_json, blocks, user_id=user_id
+            )
         except Exception as e:
             logger.error(f"Validation error: {e}", exc_info=True)
             return ErrorResponse(
@@ -127,11 +141,19 @@ class ValidateAgentGraphTool(BaseTool):
         errors = validator.errors if hasattr(validator, "errors") else []
         if not errors and error_message:
             errors = [error_message]
+            error_count = len(errors)
+        else:
+            error_count = validator.listed_error_count
+        # Past the cap the run stopped, so the count is a floor.
+        at_least = "at least " if validator.truncated else ""
 
         return ValidationResultResponse(
-            message=f"Found {len(errors)} validation error(s). Fix them and re-validate.",
+            message=(
+                f"Found {at_least}{error_count} validation error(s). "
+                "Fix them and re-validate."
+            ),
             valid=False,
             errors=errors,
-            error_count=len(errors),
+            error_count=error_count,
             session_id=session_id,
         )

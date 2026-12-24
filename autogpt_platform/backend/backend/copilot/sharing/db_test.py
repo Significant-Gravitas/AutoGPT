@@ -14,7 +14,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from prisma.enums import SharedVia
-from prisma.models import AgentGraphExecution, ChatLinkedShare
+from prisma.models import (
+    AgentGraphExecution,
+    ChatLinkedShare,
+)
 from prisma.models import ChatMessage as PrismaChatMessage
 from prisma.models import ChatSession as PrismaChatSession
 from prisma.models import (
@@ -25,7 +28,7 @@ from prisma.models import (
 )
 
 from backend.blocks._base import BlockType
-from backend.copilot.model import ChatMessage
+from backend.copilot.model import ONBOARDING_INTERVIEW_KIND, ChatMessage
 from backend.copilot.sharing.db import (
     _build_shared_execution_file_allowlist,
     _collect_execution_ids_from_messages,
@@ -63,6 +66,7 @@ def _mock_session(*, auto_share_executions: bool = False) -> PrismaChatSession:
         shareToken="token-A",
         sharedAt=now,
         autoShareExecutions=auto_share_executions,
+        organizationId="org-1",
     )
 
 
@@ -82,6 +86,7 @@ def _mock_execution(
         shareToken="token-exec",
         sharedAt=now,
         sharedVia=shared_via,
+        organizationId="org-1",
     )
 
 
@@ -105,6 +110,7 @@ class _TxStub:
 
     def __init__(self) -> None:
         self.tx = MagicMock(name="tx")
+        self.tx.query_raw = AsyncMock(return_value=[{"id": "locked"}])
 
     async def __aenter__(self):
         return self.tx
@@ -219,6 +225,9 @@ def mock_prisma_calls():
     ):
         msg_prisma.return_value.count = AsyncMock(return_value=0)
         msg_prisma.return_value.find_many = AsyncMock(return_value=[])
+        session_prisma.return_value.find_unique = AsyncMock(
+            return_value=_mock_session()
+        )
         workspace_prisma.return_value.find_unique = AsyncMock(return_value=None)
         workspace_file_prisma.return_value.find_many = AsyncMock(return_value=[])
         # Default no-op for the execution-file allowlist so tests that
@@ -458,6 +467,21 @@ class TestEnableChatShareState:
             await enable_chat_session_share(
                 SESSION_ID, "other-user", auto_share_executions=False
             )
+
+    @pytest.mark.asyncio
+    async def test_an_onboarding_interview_is_never_shared(self, mock_prisma_calls):
+        interview = _mock_session()
+        interview.metadata = {"kind": ONBOARDING_INTERVIEW_KIND}
+        mock_prisma_calls["session"].return_value.find_first = AsyncMock(
+            return_value=interview
+        )
+
+        with pytest.raises(ValueError, match="not found for user"):
+            await enable_chat_session_share(
+                SESSION_ID, USER_ID, auto_share_executions=False
+            )
+
+        mock_prisma_calls["session"].return_value.update.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_reshare_cascades_old_chat_link_executions_before_rekey(
@@ -790,7 +814,11 @@ class TestSharedExecutionFileAllowlist:
             },
             Input=None,
         )
-        execution = SimpleNamespace(NodeExecutions=[hidden_node, output_node])
+        execution = SimpleNamespace(
+            NodeExecutions=[hidden_node, output_node],
+            organizationId="org-1",
+            teamId=None,
+        )
 
         mock_prisma_calls["execution"].return_value.find_unique = AsyncMock(
             return_value=execution

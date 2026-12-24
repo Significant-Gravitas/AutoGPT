@@ -25,6 +25,8 @@ export interface UserSegment {
   sequence: number | null;
   /** `sent` is the turn's own prompt; `chip` a promoted follow-up. */
   origin: "sent" | "chip";
+  /** Number of drained user rows visible before this follow-up was queued. */
+  drainedBefore?: number;
   rawId: string | null;
   createdAt: string | null;
   /** The id of the row the backend writes for a send: null for a chip, a
@@ -187,10 +189,18 @@ export function turnRows(
         return locatePrompt(later, rows, start + 1)?.sequence ?? null;
       })
       .find((n): n is number => typeof n === "number") ?? Infinity;
-  const raw = rows.filter(
+  const inRange = rows.filter(
     (r) =>
       typeof r.sequence === "number" && r.sequence >= start && r.sequence < end,
   );
+  // A stopped turn's rows end with the marker its stop saves; a read that
+  // comes after it was saved can show the next turn's rows too.
+  const marker = seg.stopped
+    ? inRange.findIndex(
+        (r) => r.role === "assistant" && r.content === CANCELLED_MARKER,
+      )
+    : -1;
+  const raw = marker === -1 ? inRange : inRange.slice(0, marker + 1);
   return { start, raw, rows: raw.map(logRowFromPersisted) };
 }
 
@@ -267,24 +277,144 @@ export function withPromptRow(
   };
 }
 
-/** Rows persisted after the tail's end and before `start` that no segment holds. */
+/**
+ * Rows persisted after the tail's end and before `start` that no segment
+ * holds. None when the window starts past the tail's end: the rows it shows
+ * would follow the tail with a hole before them.
+ */
 export function gapSegment(
   segments: readonly Segment[],
   start: number,
   rows: readonly PersistedRow[],
+  windowStart = -Infinity,
 ): RowsSegment | null {
   const tailEnd = tailEndSequence(segments);
-  if (tailEnd === null) return null;
-  const gap = rows.filter(
-    (r) => (r.sequence ?? -1) > tailEnd && (r.sequence ?? -1) < start,
-  );
-  return gap.length
-    ? { kind: "rows", key: `rows:${gap[0].sequence}`, rows: gap }
-    : null;
+  if (tailEnd === null || windowStart > tailEnd + 1) return null;
+  return rowsBetween(tailEnd, start, rows);
 }
 
-export function tailEndSequence(segments: readonly Segment[]) {
-  const last = segments[segments.length - 1];
+/**
+ * Rows persisted between the tail before a prompt and the prompt's own row:
+ * another tab's or device's turn, which a tab that had not read it sent
+ * after. A tail that starts with the prompt owns every row from `ownedFrom`.
+ * None when the segment before ends at no known row, or the window starts
+ * past the gap.
+ */
+export function gapBeforePrompt(
+  segments: readonly Segment[],
+  index: number,
+  ownedFrom: number | null,
+  rows: readonly PersistedRow[],
+  windowStart: number,
+): RowsSegment | null {
+  const prompt = segments[index];
+  if (prompt?.kind !== "user" || prompt.sequence === null) return null;
+  const end =
+    index > 0
+      ? tailEndSequence(segments, index)
+      : ownedFrom === null
+        ? null
+        : ownedFrom - 1;
+  if (end === null || windowStart > end + 1) return null;
+  return rowsBetween(end, prompt.sequence, rows);
+}
+
+/**
+ * Rows persisted between the tail's end and a running turn the tab attaches
+ * to, which starts at `start`. From a window that starts past the tail's end,
+ * only the user rows that turn answers: the rows before them may begin
+ * inside another turn.
+ */
+export function gapBeforeTurn(
+  segments: readonly Segment[],
+  start: number,
+  rows: readonly PersistedRow[],
+  windowStart: number,
+): RowsSegment | null {
+  const tailEnd = tailEndSequence(segments);
+  if (tailEnd === null || windowStart <= tailEnd + 1)
+    return gapSegment(segments, start, rows, windowStart);
+  let first = start;
+  while (rows.some((r) => r.sequence === first - 1 && r.role === "user"))
+    first -= 1;
+  return rowsBetween(first - 1, start, rows);
+}
+
+/** The chips a turn already renders, one per matching user row. */
+export function drainedChips(segments: readonly Segment[]) {
+  const drained = new Set<UserSegment>();
+  const chips = new Map<string, UserSegment[]>();
+  // Pop the earliest chip first when several have the same text.
+  for (let i = segments.length - 1; i >= 0; i--) {
+    const seg = segments[i];
+    if (seg.kind !== "user" || seg.origin !== "chip") continue;
+    const text = textOf(seg.message);
+    const group = chips.get(text) ?? [];
+    group.push(seg);
+    chips.set(text, group);
+  }
+  if (!chips.size) return drained;
+
+  function take(text: string, rowIndex: number) {
+    const group = chips.get(text);
+    if (!group?.length) return false;
+    const chip = group[group.length - 1];
+    if ((chip.drainedBefore ?? 0) > rowIndex) return false;
+    group.pop();
+    drained.add(chip);
+    return true;
+  }
+
+  // Count the same user rows as drainedRowCount. A row already on screen
+  // when a chip was queued cannot stand in for that chip.
+  let count = 0;
+  for (const seg of segments) {
+    if (seg.kind !== "turn") continue;
+    for (const row of seg.log.rows) {
+      if (row.role !== "user") continue;
+      const index = count++;
+      if (take(row.content, index)) continue;
+      // A message can itself contain page or file markers. Prefer the
+      // longest queued text followed by a suffix from pending_message_text.
+      const text = row.content;
+      for (
+        let end = text.lastIndexOf("\n\n[");
+        end > 0;
+        end = text.lastIndexOf("\n\n[", end - 1)
+      ) {
+        if (
+          /^(?:Page URL: [^\n]+\](?=$|\n\n\[)|Page content\]\n|Attached files\]\n- file_id=)/.test(
+            text.slice(end + 3),
+          ) &&
+          take(text.slice(0, end), index)
+        )
+          break;
+      }
+    }
+  }
+  return drained;
+}
+
+function textOf(message: UIMessage) {
+  return message.parts
+    .map((part) => (part.type === "text" ? part.text : ""))
+    .join("");
+}
+
+export function tailEndSequence(
+  segments: readonly Segment[],
+  before = segments.length,
+) {
+  let index = before - 1;
+  let last = segments[index];
+  // Even a turn after the prompt can take an earlier chip. Match against
+  // the whole snapshot, but look for the boundary only before the prompt.
+  if (last?.kind === "user" && last.origin === "chip") {
+    const drained = drainedChips(segments);
+    while (last?.kind === "user" && drained.has(last)) {
+      last = segments[--index];
+    }
+  }
   if (!last) return null;
   if (last.kind === "rows")
     return last.rows[last.rows.length - 1]?.sequence ?? null;
@@ -393,9 +523,7 @@ export function locatePrompt(
 ) {
   if (seg.persistedId)
     return rows.find((r) => r.id === seg.persistedId) ?? null;
-  const text = seg.message.parts
-    .map((p) => (p.type === "text" ? p.text : ""))
-    .join("");
+  const text = textOf(seg.message);
   const row = rows.find(
     (r) =>
       r.role === "user" &&
@@ -468,6 +596,19 @@ function markerRow(key: string, content: string): LogRow {
     sequence: null,
     metadata: null,
   };
+}
+
+function rowsBetween(
+  after: number,
+  before: number,
+  rows: readonly PersistedRow[],
+): RowsSegment | null {
+  const gap = rows.filter(
+    (r) => (r.sequence ?? -1) > after && (r.sequence ?? -1) < before,
+  );
+  return gap.length
+    ? { kind: "rows", key: `rows:${gap[0].sequence}`, rows: gap }
+    : null;
 }
 
 function segmentStart(seg: Segment): number | null {

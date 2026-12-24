@@ -57,6 +57,25 @@ def test_parse_expert_maps_every_field_onto_the_roster_entry():
     assert entry["routines"][0]["session_mode"] == "THREAD"
 
 
+@pytest.mark.parametrize(
+    "fields, is_draft, access_flag",
+    [
+        ("", False, None),
+        ("status: live\n", False, None),
+        ("status: draft\n", True, None),
+        ("access_flag: expert-maria-beta\n", False, "expert-maria-beta"),
+        ("status: draft\naccess_flag: maria_beta\n", True, "maria_beta"),
+    ],
+)
+def test_status_and_access_flag_reach_the_roster_entry(
+    fields: str, is_draft: bool, access_flag: str | None
+):
+    entry = parse_expert(MINIMAL + fields)
+
+    assert entry.get("is_draft") is is_draft
+    assert entry.get("access_flag") == access_flag
+
+
 def test_a_key_that_disagrees_with_the_file_name_fails():
     with pytest.raises(RosterError, match="named for 'alex'"):
         parse_expert(MINIMAL, expected_key="alex")
@@ -70,6 +89,8 @@ def test_a_key_that_disagrees_with_the_file_name_fails():
         ("skills: [Not A Slug]", "not a valid skill slug"),
         ("extra_field: 1", "extra_field"),
         ("key: Maria", "key"),
+        ("status: retired", "status"),
+        ("access_flag: expert beta", "access_flag"),
     ],
 )
 def test_malformed_expert_files_fail(bad: str, message: str):

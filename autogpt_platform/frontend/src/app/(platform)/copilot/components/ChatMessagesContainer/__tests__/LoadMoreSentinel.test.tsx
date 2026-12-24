@@ -144,6 +144,40 @@ describe("LoadMoreSentinel", () => {
     expect(onLoadMore).not.toHaveBeenCalled();
   });
 
+  it("loads when the newest of several queued reports is in view", () => {
+    const onLoadMore = vi.fn();
+    render(
+      <LoadMoreSentinel
+        hasMore={true}
+        isLoading={false}
+        messageCount={5}
+        onLoadMore={onLoadMore}
+      />,
+    );
+    MockIntersectionObserver.lastCallback?.([
+      { isIntersecting: false },
+      { isIntersecting: true },
+    ]);
+    expect(onLoadMore).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits when the newest of several queued reports is out of view", () => {
+    const onLoadMore = vi.fn();
+    render(
+      <LoadMoreSentinel
+        hasMore={true}
+        isLoading={false}
+        messageCount={5}
+        onLoadMore={onLoadMore}
+      />,
+    );
+    MockIntersectionObserver.lastCallback?.([
+      { isIntersecting: true },
+      { isIntersecting: false },
+    ]);
+    expect(onLoadMore).not.toHaveBeenCalled();
+  });
+
   it("restores scroll position after older messages are prepended", () => {
     mockScrollEl.scrollHeight = 100;
     mockScrollEl.scrollTop = 0;

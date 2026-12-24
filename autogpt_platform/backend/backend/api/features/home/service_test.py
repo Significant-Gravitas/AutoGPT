@@ -10,6 +10,7 @@ from backend.copilot.scheduled_chats.service import PausedScheduledChat
 from backend.data.activity_event import ActivityEvent
 from backend.data.execution import ExecutionStatus, GraphExecutionMeta
 from backend.data.execution_cost_summary import UserExecutionCostSummary
+from backend.executor.scheduler import CopilotTurnJobInfo
 
 from .service import _get_pending_questions, _get_work_events, build_home_dashboard
 
@@ -48,6 +49,14 @@ def _cost_summary() -> UserExecutionCostSummary:
 
 @pytest.fixture
 def home_dependencies(mocker: MockerFixture):
+    mocker.patch(
+        "backend.api.features.home.service.get_user_team_ids",
+        AsyncMock(return_value=["team-1"]),
+    )
+    mocker.patch(
+        "backend.api.features.home.service.is_own_personal_org",
+        AsyncMock(return_value=True),
+    )
     mocker.patch(
         "backend.api.features.home.service.experts_db.list_experts",
         AsyncMock(return_value=[]),
@@ -277,9 +286,14 @@ async def test_activity_summary_surfaces_when_flag_enabled(
 
 
 @pytest.mark.asyncio
-async def test_schedules_stay_owner_scoped_inside_an_organization(
+async def test_schedules_receive_the_selected_organization_scope(
     mocker: MockerFixture, home_dependencies
 ) -> None:
+    # Home shows the workspace's runs, reviews and costs, so its schedules too.
+    mocker.patch(
+        "backend.api.features.home.service.get_user_team_ids",
+        AsyncMock(return_value=["team-1"]),
+    )
     scheduler = MagicMock()
     scheduler.get_execution_schedules = AsyncMock(return_value=[])
     mocker.patch(
@@ -292,12 +306,146 @@ async def test_schedules_stay_owner_scoped_inside_an_organization(
         AsyncMock(return_value=credit_model),
     )
 
-    await build_home_dashboard(user_id="user-1", ctx=_org_ctx(is_org_owner=True))
+    await build_home_dashboard(
+        user_id="user-1", organization_id="org-1", ctx=_org_ctx(is_org_owner=True)
+    )
 
-    # Executions, reviews and cost totals are personal, so a teammate's schedule
-    # would show an upcoming run whose outcome never lands anywhere else.
-    scheduler.get_execution_schedules.assert_awaited_once_with(user_id="user-1")
+    scheduler.get_execution_schedules.assert_awaited_once_with(
+        user_id="user-1",
+        organization_id="org-1",
+        team_ids=["team-1"],
+    )
     get_credit_model.assert_awaited_once_with("user-1", "org-1")
+
+
+@pytest.mark.asyncio
+async def test_team_organization_never_reads_a_personal_stored_briefing(
+    mocker: MockerFixture, home_dependencies
+) -> None:
+    own = mocker.patch(
+        "backend.api.features.home.service.is_own_personal_org",
+        AsyncMock(return_value=False),
+    )
+    briefing = mocker.patch(
+        "backend.api.features.home.service.briefing_db.get_briefing_for_date",
+        AsyncMock(return_value=MagicMock(content=_stored_briefing())),
+    )
+    work = mocker.patch(
+        "backend.api.features.home.service.activity_db.list_activity_events",
+        AsyncMock(return_value=[]),
+    )
+
+    dashboard = await build_home_dashboard(
+        user_id="user-1", organization_id="org-1", team_id="team-1"
+    )
+
+    # One check answers both the briefing and Recent work.
+    own.assert_awaited_once_with("user-1", "org-1")
+    briefing.assert_not_awaited()
+    work.assert_not_awaited()
+    assert dashboard.briefing.source == "live"
+
+
+@pytest.mark.asyncio
+async def test_own_personal_org_shows_its_briefing_and_work_after_one_check(
+    mocker: MockerFixture, home_dependencies
+) -> None:
+    own = mocker.patch(
+        "backend.api.features.home.service.is_own_personal_org",
+        AsyncMock(return_value=True),
+    )
+    _patch_stored_briefing(mocker, _stored_briefing().model_dump(mode="json"))
+    work = mocker.patch(
+        "backend.api.features.home.service.activity_db.list_activity_events",
+        AsyncMock(return_value=[]),
+    )
+
+    dashboard = await build_home_dashboard(
+        user_id="user-1",
+        organization_id="personal-org",
+        ctx=_org_ctx(org_id="personal-org", is_org_owner=True),
+    )
+
+    own.assert_awaited_once_with("user-1", "personal-org")
+    assert dashboard.briefing.source == "persisted"
+    work.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_workspace_check_hides_personal_items_and_keeps_the_page(
+    mocker: MockerFixture, home_dependencies
+) -> None:
+    mocker.patch(
+        "backend.api.features.home.service.is_own_personal_org",
+        AsyncMock(side_effect=RuntimeError("database is down")),
+    )
+    briefing = mocker.patch(
+        "backend.api.features.home.service.briefing_db.get_briefing_for_date",
+        AsyncMock(return_value=MagicMock(content=_stored_briefing())),
+    )
+    work = mocker.patch(
+        "backend.api.features.home.service.activity_db.list_activity_events",
+        AsyncMock(return_value=[]),
+    )
+
+    dashboard = await build_home_dashboard(user_id="user-1", organization_id="org-1")
+
+    briefing.assert_not_awaited()
+    work.assert_not_awaited()
+    assert dashboard.briefing.source == "live"
+    assert dashboard.briefing.outcomes[0].title == "Booked the flight."
+
+
+@pytest.mark.asyncio
+async def test_no_organization_needs_no_workspace_check(
+    mocker: MockerFixture, home_dependencies
+) -> None:
+    own = mocker.patch(
+        "backend.api.features.home.service.is_own_personal_org",
+        AsyncMock(return_value=False),
+    )
+    _patch_stored_briefing(mocker, _stored_briefing().model_dump(mode="json"))
+
+    dashboard = await build_home_dashboard(user_id="user-1")
+
+    own.assert_not_awaited()
+    assert dashboard.briefing.source == "persisted"
+
+
+@pytest.mark.asyncio
+async def test_home_passes_exact_workspace_scope_to_roster_and_library(
+    mocker: MockerFixture, home_dependencies
+) -> None:
+    mocker.patch(
+        "backend.api.features.home.service.is_own_personal_org",
+        AsyncMock(return_value=False),
+    )
+    experts = mocker.patch(
+        "backend.api.features.home.service.experts_db.list_experts",
+        AsyncMock(return_value=[]),
+    )
+    refs = mocker.patch(
+        "backend.api.features.home.service.library_db.get_library_agent_refs_by_graph_ids",
+        AsyncMock(return_value=[]),
+    )
+
+    await build_home_dashboard(
+        user_id="user-1", organization_id="org-1", team_id="team-1"
+    )
+
+    experts.assert_awaited_once_with(
+        "user-1",
+        organization_id="org-1",
+        team_id_restriction="team-1",
+        team_ids=["team-1"],
+    )
+    refs.assert_awaited_once_with(
+        "user-1",
+        ["graph-1"],
+        include_deleted=True,
+        organization_id="org-1",
+        team_id_restriction="team-1",
+    )
 
 
 @pytest.mark.asyncio
@@ -372,6 +520,60 @@ async def test_a_paused_scheduled_chat_needs_attention(
 
 
 @pytest.mark.asyncio
+async def test_a_paused_chat_shows_only_in_the_workspace_it_runs_in(
+    mocker: MockerFixture, home_dependencies
+) -> None:
+    mocker.patch(
+        "backend.api.features.home.service.get_user_team_ids",
+        AsyncMock(return_value=[]),
+    )
+    paused = [
+        PausedScheduledChat(
+            schedule_key=key,
+            title=key,
+            session_id=None,
+            reason="connection",
+            provider="discord",
+            summary="Paused: can't use Discord",
+            paused_at=datetime.now(timezone.utc),
+        )
+        for key in ("routine-here", "routine-elsewhere")
+    ]
+    mocker.patch(
+        "backend.api.features.home.service.scheduled_chats.list_paused_scheduled_chats",
+        AsyncMock(return_value=paused),
+    )
+    job = CopilotTurnJobInfo(
+        id="job-1",
+        name="Discord monitor",
+        next_run_time="2026-10-12T09:00:00+00:00",
+        user_id="user-1",
+        message="check",
+        routine_id="routine-here",
+        organization_id="org-1",
+    )
+    scheduler = MagicMock()
+    scheduler.get_execution_schedules = AsyncMock(return_value=[job])
+    mocker.patch(
+        "backend.api.features.home.service.get_scheduler_client", return_value=scheduler
+    )
+
+    dashboard = await build_home_dashboard(user_id="user-1", organization_id="org-1")
+
+    assert "paused-chat-routine-here" in [item.id for item in dashboard.attention]
+    assert "paused-chat-routine-elsewhere" not in [
+        item.id for item in dashboard.attention
+    ]
+    scheduler.get_execution_schedules.assert_any_await(
+        user_id="user-1",
+        kind="copilot_turn",
+        organization_id="org-1",
+        team_ids=[],
+        include_paused=True,
+    )
+
+
+@pytest.mark.asyncio
 async def test_a_paused_chat_read_that_fails_costs_only_those_items(
     mocker: MockerFixture, home_dependencies
 ) -> None:
@@ -397,10 +599,14 @@ class TestPendingQuestions:
             AsyncMock(return_value=["session-info"]),
         )
 
-        result = await _get_pending_questions(user_id="user-1")
+        result = await _get_pending_questions(
+            user_id="user-1", organization_id="org-1", team_ids=["team-1"]
+        )
 
         assert result == ["session-info"]
-        get_sessions.assert_awaited_once_with("user-1")
+        get_sessions.assert_awaited_once_with(
+            "user-1", organization_id="org-1", team_ids=["team-1"]
+        )
 
 
 def _org_ctx(
@@ -508,12 +714,14 @@ async def test_recent_work_drops_files_marked_as_ottos_own(mocker: MockerFixture
         AsyncMock(return_value=[sticker, scratchpad]),
     )
     internal = mocker.patch(
-        "backend.api.features.home.service.workspace_db.list_internal_file_ids",
+        "backend.api.features.home.service.workspace_db.list_hidden_file_ids",
         AsyncMock(return_value={"file-state"}),
     )
 
     events = await _get_work_events(
-        user_id="user-1", since=datetime(2026, 10, 16, tzinfo=timezone.utc)
+        user_id="user-1",
+        since=datetime(2026, 10, 16, tzinfo=timezone.utc),
+        personal_workspace=True,
     )
 
     assert [event.title for event in events] == ["sticker-01.png"]
@@ -532,12 +740,14 @@ async def test_recent_work_keeps_actions_when_the_file_check_fails(
         AsyncMock(return_value=[action, _file_event("e2", "sticker-01.png", "f1")]),
     )
     mocker.patch(
-        "backend.api.features.home.service.workspace_db.list_internal_file_ids",
+        "backend.api.features.home.service.workspace_db.list_hidden_file_ids",
         AsyncMock(side_effect=RuntimeError("database unavailable")),
     )
 
     events = await _get_work_events(
-        user_id="user-1", since=datetime(2026, 10, 16, tzinfo=timezone.utc)
+        user_id="user-1",
+        since=datetime(2026, 10, 16, tzinfo=timezone.utc),
+        personal_workspace=True,
     )
 
     assert [event.title for event in events] == ["Airtable Create Table"]

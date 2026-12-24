@@ -48,6 +48,17 @@ class WSRequestFailed(WSMessage):
     retryable: bool
 
 
+class WSAuthenticateData(pydantic.BaseModel):
+    token: str = pydantic.Field(min_length=1)
+
+
+class WSAuthenticateRequest(pydantic.BaseModel):
+    """A socket's first message: the session token it signs in with."""
+
+    method: Literal["authenticate"]
+    data: WSAuthenticateData
+
+
 # Ids are UUIDs; the bound keeps Redis channel names short.
 WS_ID_MAX_LENGTH = 128
 
@@ -57,7 +68,15 @@ class WSSubscribeGraphExecutionRequest(pydantic.BaseModel):
 
 
 class WSSubscribeGraphExecutionsRequest(pydantic.BaseModel):
+    """The web app from before organizations sends the workflow alone; its
+    subscription watches its user's personal organization's default team
+    (`backend.api.ws_api.handle_subscribe`)."""
+
     graph_id: str = pydantic.Field(max_length=WS_ID_MAX_LENGTH)
+    organization_id: str | None = pydantic.Field(
+        default=None, max_length=WS_ID_MAX_LENGTH
+    )
+    team_id: str | None = pydantic.Field(default=None, max_length=WS_ID_MAX_LENGTH)
 
 
 GraphCreationSource = Literal["builder", "upload"]
@@ -67,6 +86,14 @@ GraphExecutionSource = Literal["builder", "library", "onboarding"]
 class CreateGraph(pydantic.BaseModel):
     graph: Graph
     source: GraphCreationSource | None = None
+    team_id: Optional[str] = pydantic.Field(
+        default=None,
+        description=(
+            "Team to create the agent under. Must be a team in the caller's "
+            "org that the caller is an active member of. Omit to use the "
+            "active team from the request context, falling back to org-home."
+        ),
+    )
 
 
 class SetGraphActiveVersion(pydantic.BaseModel):
@@ -146,3 +173,8 @@ class OnboardingNotificationPayload(NotificationPayload):
 class CopilotCompletionPayload(NotificationPayload):
     session_id: str
     status: Literal["completed", "failed"]
+    # The person pressed Stop; the turn still reads as failed.
+    cancelled: bool = False
+    # What started the turn (`turn_tracing.turn_origin`): "chat" when someone
+    # sent a message. None when the path that ended the turn did not know.
+    turn_origin: str | None = None

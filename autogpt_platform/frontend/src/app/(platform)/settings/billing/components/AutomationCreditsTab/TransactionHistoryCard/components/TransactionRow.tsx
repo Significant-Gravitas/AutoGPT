@@ -13,6 +13,7 @@ import { cn } from "@/lib/utils";
 import {
   activityDescription,
   activityName,
+  chargedTo,
   formatActivityDate,
   isRunActive,
   libraryHref,
@@ -102,6 +103,14 @@ function TransactionActivity({ transaction }: { transaction: Transaction }) {
   const name = activityName(transaction);
   const posted = formatActivityDate(transaction.transaction_time);
   const agent = transaction.activity_type === "agent_run";
+  const detail = [
+    isRunActive(transaction)
+      ? statusLabel(transaction.execution_status || "")
+      : activityDescription(transaction),
+    chargedTo(transaction),
+  ]
+    .filter(Boolean)
+    .join(" · ");
   return (
     <div className="flex items-center gap-3">
       <span
@@ -118,20 +127,18 @@ function TransactionActivity({ transaction }: { transaction: Transaction }) {
         {href ? (
           <Link
             href={href}
-            // oxlint-disable-next-line design-system/no-restyle -- related-run links are brand-coloured; Link has no brand variant
-            className="inline-flex min-h-6 items-center break-words text-accent-strong"
+            tone="accent"
+            className="inline-flex min-h-6 items-center break-words"
           >
             {name}
           </Link>
         ) : (
-          <Text variant="body-medium" className="break-words">
+          <Text variant="body" weight="medium" className="break-words">
             {name}
           </Text>
         )}
         <Text variant="small" tone="secondary" className="mt-1">
-          {isRunActive(transaction)
-            ? statusLabel(transaction.execution_status || "")
-            : activityDescription(transaction)}
+          {detail}
         </Text>
         <Text
           variant="small"

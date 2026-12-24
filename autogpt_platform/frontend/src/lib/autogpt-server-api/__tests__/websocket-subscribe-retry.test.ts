@@ -16,7 +16,7 @@ interface Request {
 
 const GRAPH_1: Request = {
   method: "subscribe_graph_executions",
-  data: { graph_id: "graph-1" },
+  data: { graph_id: "graph-1", organization_id: null, team_id: null },
 };
 
 // What ws_api.py answers when Redis doesn't confirm a subscribe in time.
@@ -77,6 +77,8 @@ function failingFor(graphID: string, times: number) {
 function serve(socket: FakeWebSocket, answer: (request: Request) => unknown) {
   socket.send.mockImplementation((data: string) => {
     const request: Request = JSON.parse(data);
+    // Signing in gets no answer of its own: the pong after it confirms it.
+    if (request.method === "authenticate") return;
     const reply =
       request.method === "heartbeat"
         ? { method: "heartbeat", data: "pong" }
@@ -89,8 +91,11 @@ function serve(socket: FakeWebSocket, answer: (request: Request) => unknown) {
   });
 }
 
+// What the socket sent after signing in.
 function sent(socket: FakeWebSocket): Request[] {
-  return socket.send.mock.calls.map(([data]) => JSON.parse(data));
+  return socket.send.mock.calls
+    .map(([data]) => JSON.parse(data))
+    .filter((message) => message.method !== "authenticate");
 }
 
 function subscribes(socket: FakeWebSocket) {
@@ -128,7 +133,8 @@ describe("a subscribe the server could not complete", () => {
 
   function viewSubscribes() {
     api.onWebSocketConnect(
-      () => void api.subscribeToGraphExecutions("graph-1" as GraphID),
+      () =>
+        void api.subscribeToGraphExecutions("graph-1" as GraphID, null, null),
     );
   }
 
@@ -140,13 +146,13 @@ describe("a subscribe the server could not complete", () => {
     return socket;
   }
 
-  async function reconnect(answer: (request: Request) => unknown) {
+  async function reconnect(answer: (request: Request) => unknown, delay = 500) {
     const reconnected = vi.fn();
     api.onWebSocketReconnect(reconnected);
     viewSubscribes();
     const first = await accept(0, failing(0));
     first.serverClose(1011);
-    await vi.advanceTimersByTimeAsync(500);
+    await vi.advanceTimersByTimeAsync(delay);
     const second = await accept(1, answer);
     return { second, reconnected };
   }
@@ -174,7 +180,8 @@ describe("a subscribe the server could not complete", () => {
     const info = vi.spyOn(console, "info").mockImplementation(() => {});
     viewSubscribes();
     api.onWebSocketConnect(
-      () => void api.subscribeToGraphExecutions("graph-2" as GraphID),
+      () =>
+        void api.subscribeToGraphExecutions("graph-2" as GraphID, null, null),
     );
     await accept(0, failing(Infinity));
 
@@ -219,7 +226,7 @@ describe("a subscribe the server could not complete", () => {
     await vi.advanceTimersByTimeAsync(15_500);
     expect(subscribes(socket)).toHaveLength(6);
 
-    void api.subscribeToGraphExecutions("graph-1" as GraphID);
+    void api.subscribeToGraphExecutions("graph-1" as GraphID, null, null);
     await vi.advanceTimersByTimeAsync(500);
     expect(subscribes(socket)).toHaveLength(8);
     expect(warn).not.toHaveBeenCalled();
@@ -276,7 +283,8 @@ describe("a subscribe the server could not complete", () => {
   it("lets the views re-read at once after a reconnect, and again once its retry is confirmed", async () => {
     // A view whose subscription goes through, beside the one that fails.
     api.onWebSocketConnect(
-      () => void api.subscribeToGraphExecutions("graph-2" as GraphID),
+      () =>
+        void api.subscribeToGraphExecutions("graph-2" as GraphID, null, null),
     );
     const { second, reconnected } = await reconnect(failingFor("graph-1", 1));
     // The pong to the ordering ping is in: graph-2's views are fresh, while
@@ -304,7 +312,7 @@ describe("a subscribe the server could not complete", () => {
   it("sent during the reconnect spread, leaves the ordering ping to after it", async () => {
     // A 1 s spread; the first retry waits 750 ms.
     vi.spyOn(Math, "random").mockReturnValue(0.5);
-    const { second, reconnected } = await reconnect(failing(1));
+    const { second, reconnected } = await reconnect(failing(1), 750);
 
     await vi.advanceTimersByTimeAsync(1000);
     expect(sent(second).map((message) => message.method)).toEqual([
