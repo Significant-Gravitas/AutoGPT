@@ -45,7 +45,11 @@ from backend.integrations.creds_manager import (
     IntegrationCredentialsManager,
     register_creds_changed_hook,
 )
-from backend.integrations.expert_connections import granted_now, turn_connections
+from backend.integrations.expert_connections import (
+    granted_now,
+    one_look,
+    turn_connections,
+)
 from backend.integrations.oauth.refresh_failure import CredentialsNeedReconnectError
 from backend.integrations.providers import canonical_provider
 from backend.util.request import Requests
@@ -241,6 +245,9 @@ async def expert_allowed_ids(
     credentials granted to it.  ``None`` (no narrowing) outside an expert."""
     if expert_id is None:
         return None
+    if (actor := acting_team_expert()) and actor.expert_id == expert_id:
+        given = await turn_connections().store.get_all_creds(user_id)
+        return frozenset(c.id for c in given if not is_system_credential(c.id))
     return frozenset(
         await experts_db().expert_allowed_credential_ids(user_id, expert_id)
     )
@@ -581,17 +588,18 @@ async def placeholder_grants(
     failed refresh) is left out, and so is one outside the run's ceiling
     *providers* (``None``: every provider)."""
     grants: dict[str, str] = {}
-    for provider, _ in _permitted(providers):
-        scopes = (required_scopes or {}).get(provider, frozenset())
-        credential_id = await get_provider_credential_id(
-            user_id,
-            provider,
-            scopes,
-            (selected or {}).get(provider),
-            allowed_ids=allowed_ids,
-        )
-        if credential_id:
-            grants[provider] = credential_id
+    with one_look():
+        for provider, _ in _permitted(providers):
+            scopes = (required_scopes or {}).get(provider, frozenset())
+            credential_id = await get_provider_credential_id(
+                user_id,
+                provider,
+                scopes,
+                (selected or {}).get(provider),
+                allowed_ids=allowed_ids,
+            )
+            if credential_id:
+                grants[provider] = credential_id
     return grants
 
 

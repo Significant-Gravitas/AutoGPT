@@ -222,9 +222,11 @@ sits in the General team and is still theirs alone. `ownerType` decides.
   with its owner every time (`backend/data/team_expert_connections.py`), so one
   that was removed or moved is gone at the next call, in the middle of a turn
   too. It's looked at again after every wait for a lock or a refresh, and nothing
-  of it is cached. With organizations switched off for them, whoever manages the
-  experts can still take a connection back. Someone who only looks at the team sees which services, not which
-  accounts, and not the address of an MCP server the team added itself.
+  of it is cached: a swap or a shell command that asks about several reads them
+  once (`one_look`). With organizations switched off for them, whoever manages the
+  experts can still take a connection back. Someone who only looks at the team
+  sees which services, not which accounts, and not the address of an MCP server
+  the team added itself.
   Archiving the expert takes its connections away, and hiring it again doesn't
   bring them back.
 - **Never a person's own.** Where work starts (a chat turn, a tool, a run, a step
@@ -234,8 +236,9 @@ sits in the General team and is still theirs alone. `ownerType` decides.
   (`backend/integrations/expert_connections.py`) reads only what the expert was
   given, and the person's own store refuses to open
   (`PersonalConnectionsClosedError`). The expert's connections answer only for the
-  person who started the work. An expert that is gone, or a team's with nobody to
-  start it, is refused. `architecture_team_expert_connections_test.py`
+  person who started the work. A team's expert with nobody who may start its work
+  is refused, and a tool call says so. One whose row is gone was a person's own (a
+  team's is only ever archived), and its work goes on as before. `architecture_team_expert_connections_test.py`
   lists every module that opens a store and what a team's expert gets there.
 - **What that leaves out.** Its chats run on the platform's model, never on a
   member's ChatGPT or Copilot sign-in. Its shell holds no key: in a box

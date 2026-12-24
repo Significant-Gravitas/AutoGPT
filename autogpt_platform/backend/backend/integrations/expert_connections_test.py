@@ -1,3 +1,4 @@
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -37,6 +38,19 @@ async def test_whose_an_expert_is_is_asked_again_when_the_answer_is_lost(
 
 
 @pytest.mark.asyncio
+async def test_a_person_waits_a_moment_at_most_for_whose_an_expert_is(
+    asked: AsyncMock,
+) -> None:
+    """Every tool call and step of a person's own expert asks it too."""
+    asked.side_effect = httpx.ConnectError("gone")
+
+    async with asyncio.timeout(2):
+        with pytest.raises(httpx.ConnectError):
+            await expert_connections.team_expert_actor("user", "no-answer")
+    assert asked.await_count == 2
+
+
+@pytest.mark.asyncio
 async def test_nobody_starts_work_with_a_teams_expert(asked: AsyncMock) -> None:
     asked.side_effect = [True, False]
 
@@ -46,11 +60,10 @@ async def test_nobody_starts_work_with_a_teams_expert(asked: AsyncMock) -> None:
 
 
 @pytest.mark.asyncio
-async def test_an_expert_that_is_gone_is_nobodys_own(asked: AsyncMock) -> None:
+async def test_an_expert_that_is_gone_is_no_teams(asked: AsyncMock) -> None:
     asked.return_value = None
 
-    with pytest.raises(ExpertNotFoundError):
-        await expert_connections.team_expert_actor("user", "gone")
+    assert await expert_connections.team_expert_actor("user", "gone") is None
 
 
 @pytest.mark.asyncio

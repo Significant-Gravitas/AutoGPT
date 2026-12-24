@@ -645,7 +645,7 @@ class BaseTool:
                 tool_call_id=tool_call_id,
             ) as outcome,
         ):
-            output = await self._execute_as_the_expert(
+            output = await self._execute_as_its_expert(
                 user_id, session, tool_call_id, **kwargs
             )
             span.set_tag("copilot.tool.success", "true" if output.success else "false")
@@ -653,22 +653,31 @@ class BaseTool:
                 outcome.is_error = True
             return output
 
-    async def _execute_as_the_expert(
+    async def _execute_as_its_expert(
         self,
         user_id: str | None,
         session: ChatSession,
         tool_call_id: str,
         **kwargs,
     ) -> StreamToolOutputAvailable:
-        """As the team's expert the chat is with, where it is with one."""
+        """Runs the call as the chat's expert, if a team owns it. Nothing runs
+        when it can't be said whose connections the call may use."""
         try:
             actor = await team_expert_actor(user_id, session.expert_id)
-        except ExpertNotFoundError:
+        except ExpertNotFoundError as e:
+            mark_tool_raised(e)
+            return self._refused(
+                session, tool_call_id, "expert_unavailable", _EXPERT_GONE
+            )
+        except Exception as e:
+            logger.warning("Whose expert calls %s?", self.name, exc_info=True)
+            mark_tool_raised(e)
             return self._refused(
                 session,
                 tool_call_id,
-                "expert_unavailable",
-                _EXPERT_GONE,
+                "expert_unanswered",
+                "Which connections this expert may use could not be checked, so "
+                "nothing ran. Try again in a moment.",
             )
         with acting_as(actor):
             return await self._execute_checked(user_id, session, tool_call_id, **kwargs)

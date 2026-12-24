@@ -24,15 +24,20 @@ _OPENS_A_STORE = {
 }
 _ASKS_WHOSE = "turn_connections"
 
-# Asks `turn_connections`, so it reads a team's expert's or the person's own.
+# Asks `turn_connections`, so it reads a team's expert's or the person's own. How
+# often it also opens a person's own store by itself, and why it may.
 _BY_WHO_ACTS = {
-    "blocks/mcp/helpers.py",
-    "copilot/capabilities/resolve.py",
-    "copilot/integration_creds.py",
-    "copilot/tools/helpers.py",
-    "copilot/tools/utils.py",
-    "executor/run_credentials.py",
-    "executor/utils.py",
+    # Forgets a login its server refused. A team's is left alone before it.
+    "blocks/mcp/helpers.py": 1,
+    "copilot/capabilities/resolve.py": 0,
+    # The person's manager the module holds, which `turn_connections` swaps. The
+    # person's GitHub profile reads it too, once a team's was answered.
+    "copilot/integration_creds.py": 1,
+    "copilot/tools/helpers.py": 0,
+    # After a team's expert was answered with what it was given.
+    "copilot/tools/utils.py": 1,
+    "executor/run_credentials.py": 0,
+    "executor/utils.py": 1,
 }
 # Reads only a person's own, and why no team's expert needs it there.
 _PERSONS_ONLY = {
@@ -92,11 +97,11 @@ _READS_ROWS = {
 
 
 def test_every_reader_of_connections_says_what_a_teams_expert_gets():
-    opens, asks = set[str](), set[str]()
+    opens, asks = set[str](), dict[str, int]()
     for path, tree in _modules():
         names = _names(tree)
         if _ASKS_WHOSE in names:
-            asks.add(path)
+            asks[path] = _opened_by_itself(tree)
         elif names & _OPENS_A_STORE:
             opens.add(path)
     assert asks == _BY_WHO_ACTS
@@ -124,6 +129,24 @@ def test_only_the_store_layer_reads_connection_rows():
     assert (
         found == _READS_ROWS
     ), f"new: {sorted(found - _READS_ROWS)}, gone: {sorted(_READS_ROWS - found)}"
+
+
+def _opened_by_itself(tree: ast.AST) -> int:
+    """How many calls open a person's store other than to hand it to
+    `turn_connections`."""
+    calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)]
+    handed = {
+        id(arg) for call in calls if _called(call) == _ASKS_WHOSE for arg in call.args
+    }
+    return sum(
+        _called(call) in _OPENS_A_STORE and id(call) not in handed for call in calls
+    )
+
+
+def _called(call: ast.Call) -> str | None:
+    if isinstance(call.func, ast.Name):
+        return call.func.id
+    return call.func.attr if isinstance(call.func, ast.Attribute) else None
 
 
 def _modules():

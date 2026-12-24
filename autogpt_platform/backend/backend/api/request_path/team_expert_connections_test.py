@@ -24,20 +24,18 @@ import pytest_asyncio
 from prisma.enums import CredentialOwnerType, OwnerType, ResourceVisibility
 from pydantic import BaseModel, SecretStr
 
+from backend.api.features.experts import team_expert_grants
 from backend.api.request_path.conftest import Account, Accounts
 from backend.blocks.mcp.helpers import (
     auto_lookup_mcp_credential,
     invalidate_mcp_credential,
 )
-from backend.copilot import integration_creds, swap_credentials
+from backend.copilot import ai_spans, integration_creds, swap_credentials
 from backend.copilot.capabilities.resolve import load_connection_state
 from backend.copilot.gate import references
-from backend.copilot.tools import (
-    ayrshare_managed,
-    bash_exec,
-    e2b_sandbox,
-    team_expert_answers,
-)
+from backend.copilot.tools import ayrshare_managed
+from backend.copilot.tools import base as tools_base
+from backend.copilot.tools import bash_exec, e2b_sandbox, team_expert_answers
 from backend.copilot.tools._test_data import make_session
 from backend.copilot.tools.base import BaseTool
 from backend.copilot.tools.bash_exec_test import _make_sandbox
@@ -862,17 +860,8 @@ async def test_only_someone_in_the_team_starts_work_with_its_expert(
             await team_expert_actor(person.user_id, scene.expert_id)
     assert (await scene.actor(scene.lead)).team_id == scene.squad
 
-    mine = await prisma.expert.create(
-        data={
-            "ownerUserId": scene.member.user_id,
-            "organizationId": scene.org_id,
-            "teamId": scene.general,
-            "name": "Mine",
-            "role": "",
-            "identity": "x",
-        }
-    )
-    assert await team_expert_actor(scene.member.user_id, mine.id) is None
+    mine = await _own_expert(scene)
+    assert await team_expert_actor(scene.member.user_id, mine) is None
     assert await team_expert_actor(scene.member.user_id, None) is None
 
 
@@ -917,6 +906,82 @@ async def test_a_tool_and_a_step_run_as_the_teams_expert(scene: Scene) -> None:
     assert "closed" in str(answered.output)
     assert probe.seen == [await scene.actor()]
     assert await _step_runs_as(scene, scene.expert_id) == await scene.actor()
+
+
+@pytest.mark.parametrize("gone", ["archived", "deleted"])
+async def test_a_persons_expert_that_is_gone_works_as_it_did(
+    scene: Scene, gone: str
+) -> None:
+    """A chat or a run still names it: calls and steps go on as the person's, and
+    only what the expert itself was given can't be found."""
+    person = scene.member
+    mine = await _own_expert(scene)
+    if gone == "archived":
+        await prisma.expert.update(where={"id": mine}, data={"isArchived": True})
+    else:
+        await prisma.expert.delete(where={"id": mine})
+    session = make_session(
+        person.user_id,
+        expert_id=mine,
+        organization_id=scene.org_id,
+        team_id=scene.general,
+    )
+    probe = _Probe()
+    answered = await probe.execute(person.user_id, session, "call-1")
+    assert "opened" in str(answered.output)
+    assert probe.seen == [None]
+    assert await _step_runs_as(scene, mine) is None
+    if gone == "deleted":
+        with pytest.raises(ExpertNotFoundError):
+            await integration_creds.expert_allowed_ids(person.user_id, mine)
+
+
+async def test_a_call_that_may_not_run_as_the_expert_is_answered(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In the call's own span, as any failed call: the turn goes on."""
+    session = make_session(
+        scene.member.user_id,
+        expert_id=scene.expert_id,
+        organization_id=scene.org_id,
+        team_id=scene.squad,
+    )
+    sent = MagicMock()
+    monkeypatch.setattr(ai_spans, "turn_trace_id", lambda: "turn-1")
+    monkeypatch.setattr(ai_spans, "_send_span", sent)
+    probe = _Probe()
+    await prisma.expert.update(where={"id": scene.expert_id}, data={"isArchived": True})
+    refused = await probe.execute(scene.member.user_id, session, "call-1")
+    monkeypatch.setattr(
+        tools_base,
+        "team_expert_actor",
+        AsyncMock(side_effect=httpx.ConnectError("gone")),
+    )
+    unanswered = await probe.execute(scene.member.user_id, session, "call-2")
+
+    assert (refused.success, unanswered.success) == (False, False)
+    assert "archived it" in str(refused.output)
+    assert "could not be checked" in str(unanswered.output)
+    ended = [call.kwargs["outcome"] for call in sent.call_args_list]
+    assert [(outcome.is_error, outcome.error) for outcome in ended] == [
+        (True, "ExpertNotFoundError"),
+        (True, "ConnectError"),
+    ]
+    assert probe.seen == []
+
+
+async def _own_expert(scene: Scene) -> str:
+    mine = await prisma.expert.create(
+        data={
+            "ownerUserId": scene.member.user_id,
+            "organizationId": scene.org_id,
+            "teamId": scene.general,
+            "name": "Mine",
+            "role": "",
+            "identity": "x",
+        }
+    )
+    return mine.id
 
 
 async def _step_runs_as(scene: Scene, expert_id: str | None) -> TeamExpertActor | None:
@@ -1002,6 +1067,7 @@ async def test_the_shell_never_holds_a_teams_key(
         to_box.assert_not_awaited()
         identity.assert_not_awaited()
         assert "The shell can't use this expert's connection to GitHub" in ran.message
+        assert ".." not in ran.message
 
 
 async def test_a_members_own_git_name_is_not_put_on_the_experts_commits(
@@ -1048,6 +1114,37 @@ async def test_an_archived_expert_comes_back_without_its_connections(
     assert not await prisma.expertcredential.count(where={"expertId": scene.expert_id})
 
 
+async def test_a_connection_given_while_the_expert_is_archived_goes_with_it(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gift found the expert at work and isn't written yet when somebody
+    archives it: the archive waits for it, then takes it away."""
+    found, write = asyncio.Event(), asyncio.Event()
+    real = team_expert_grants.granted_rows
+
+    async def held(*args: Any) -> Any:
+        rows = await real(*args)
+        found.set()
+        await write.wait()
+        return rows
+
+    monkeypatch.setattr(team_expert_grants, "granted_rows", held)
+    lead = scene.headers(scene.lead)
+    give = {"credential_id": scene.github}
+    async with asyncio.timeout(30), asyncio.TaskGroup() as both:
+        giving = both.create_task(
+            api.post(scene.path("/connections"), json=give, headers=lead)
+        )
+        await found.wait()
+        archiving = both.create_task(api.delete(scene.path(), headers=lead))
+        # Without the wait it is through by now.
+        await asyncio.wait([archiving], timeout=1)
+        write.set()
+    assert archiving.result().status_code == 204, archiving.result().text
+    assert giving.result().status_code in (200, 404), giving.result().text
+    assert not await prisma.expertcredential.count(where={"expertId": scene.expert_id})
+
+
 @pytest.mark.parametrize("box", ["the expert's", "the chat's"])
 async def test_the_proxy_swaps_in_the_teams_key_and_no_persons(
     scene: Scene, opened: Opened, box: str
@@ -1086,6 +1183,56 @@ async def test_the_proxy_swaps_in_the_teams_key_and_no_persons(
     await _end(scene, "removed")
     assert await swapped() == {}
     assert opened.times == before
+
+
+async def test_a_swap_asks_as_often_for_two_connections_as_for_one(
+    scene: Scene, worker: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """And hands out none that went while it looked up another."""
+    both = sorted([scene.github, scene.org_github])
+    record = {
+        "owner": f"expert:{scene.expert_id}",
+        "user_id": scene.member.user_id,
+        "organization_id": scene.org_id,
+        "swaps": True,
+        "sandbox_id": "sb-1",
+    }
+    monkeypatch.setattr(
+        swap_credentials, "credential_record", AsyncMock(return_value=record)
+    )
+    monkeypatch.setattr(
+        swap_credentials, "granted_to_box", AsyncMock(return_value=set(both))
+    )
+
+    async def swapped() -> set[str]:
+        found = await swap_credentials.resolve_swap_credential(
+            scene.member.user_id, "github", "api.github.com", BOX
+        )
+        return set(found.values if found else {})
+
+    await _grant(scene, scene.github)
+    assert await swapped() == {scene.github}
+    worker.clear()
+    assert await swapped() == {scene.github}
+    for_one = list(worker)
+    await _grant(scene, scene.org_github)
+    worker.clear()
+    assert await swapped() == set(both)
+    assert worker == for_one
+    assert len(for_one) == 3
+
+    real = swap_credentials.get_provider_token
+
+    async def waits(*args: Any, **kwargs: Any) -> str | None:
+        token = await real(*args, **kwargs)
+        if kwargs["credential_id"] == both[1]:
+            await prisma.expertcredential.delete_many(
+                where={"expertId": scene.expert_id, "credentialId": both[0]}
+            )
+        return token
+
+    monkeypatch.setattr(swap_credentials, "get_provider_token", waits)
+    assert await swapped() == {both[1]}
 
 
 # ------------------------------------------------------------ what people read
