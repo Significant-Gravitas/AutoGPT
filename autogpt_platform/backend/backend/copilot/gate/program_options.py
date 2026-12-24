@@ -40,9 +40,9 @@ OptionKind = Literal[
 _TAKE_A_VALUE = frozenset({"valued", "module", "file", "eval", "script"})
 _LOADS = frozenset({"module", "file", "script"})
 # Stands after a command for the words it is given that are not in it: the items that
-# `xargs` reads. No word a shell reads is this one.
+# `xargs` reads, or files that `find` found. No word a shell reads is this one.
 ITEMS = "$\0"
-# Stands in a command for one of those, or for a file that `find` found.
+# Stands in a command for one of those.
 ITEM = "{}"
 
 

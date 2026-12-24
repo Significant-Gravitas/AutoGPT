@@ -81,6 +81,8 @@ def find_execs(
             continue
         end = _end_of_exec(words, at, plus=runs.startswith("-exec"))
         given = command.part(at, end)
+        if words[end : end + 1] == ["+"]:
+            given.words[-1] = ITEMS  # As many files at once as there is room for.
         (elsewhere if runs in _EXECDIR else in_its_folder).append(given)
         at = end + 1
     return in_its_folder, elsewhere

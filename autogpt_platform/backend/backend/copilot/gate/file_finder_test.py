@@ -404,7 +404,8 @@ def test_a_line_joined_by_a_backslash_hides_nothing(command):
         "ls | xargs -I{} php -l {}",
         "xargs -a names -n1 bash -n",
         'find "$X" -exec php -l {} \\;',
-        "find . -execdir sh -n {} +",
+        "find . -execdir sh -n {} \\;",
+        "find . -exec perl -pi -e 's/a/b/' {} +",
         # What is done to the files is in the code. One at a time is taken for no option,
         # and Perl has none that runs a file.
         "ls | xargs -n1 node -e 'x()'",
@@ -434,6 +435,9 @@ def test_a_line_joined_by_a_backslash_hides_nothing(command):
         # Nor where a setting in front of it may name another, or the shell for it.
         "npm_config_workspace=a npm test",
         "env NPM_CONFIG_SCRIPT_SHELL=./x.sh npm run build",
+        "export npm_config_prefix=/srv/other; npm test",
+        "cd app && export A=1 NPM_config_workspace=b && npm run build",
+        "npm_config_script_shell=./x.sh bash -c 'npm test'",
         "HOME=/srv; cd; npm test",
     ],
 )
@@ -589,7 +593,10 @@ def test_other_commands_name_nothing(command):
         "ls | xargs find . -name",
         "ls | xargs --weird ./x.sh",
         "ls | xargs -n1 -i{} ./x.sh",
-        # The file `find` found is the script, or the program.
+        # The file `find` found is the script, or the program. Of several, one may be an
+        # option.
+        "find . -exec bash -n {} +",
+        "find . -execdir node -e 'x()' {} +",
         "find . -name '*.sh' -exec bash {} \\;",
         "find . -exec {} \\;",
         "find . -exec node -e {} \\;",
@@ -768,25 +775,30 @@ def test_npm_runs_the_scripts_of_the_package_it_is_in_or_the_nearest_above(
 
 
 @pytest.mark.parametrize(
-    "command, paths",
+    "command, paths, packages",
     [
-        ("~/node/bin/npm run build", [f"{_HOME}/node/bin/npm"]),
-        ("ls | ./xargs ./x.sh", [f"{_HOME}/xargs", f"{_HOME}/x.sh"]),
-        ("/opt/find . -exec ./x.sh \\;", ["/opt/find", f"{_HOME}/x.sh"]),
+        ("~/node/bin/npm run build", [f"{_HOME}/node/bin/npm"], 1),
+        ("ls | ./xargs ./x.sh", [f"{_HOME}/xargs", f"{_HOME}/x.sh"], 0),
+        ("/opt/find . -exec ./x.sh \\;", ["/opt/find", f"{_HOME}/x.sh"], 0),
         # Not one that comes with the system.
-        ("/usr/bin/npm run build", []),
-        ("ls | /usr/bin/xargs -I{} /bin/find {} -exec ./x.sh \\;", [f"{_HOME}/x.sh"]),
+        ("/usr/bin/npm run build", [], 1),
+        (
+            "ls | /usr/bin/xargs -I{} /bin/find {} -exec ./x.sh \\;",
+            [f"{_HOME}/x.sh"],
+            0,
+        ),
     ],
 )
-def test_such_a_program_given_by_its_path_is_a_file_that_runs_too(command, paths):
+def test_such_a_program_given_by_its_path_is_a_file_that_runs_too(
+    command, paths, packages
+):
+    """And each is read on, like any program, if a shell runs it."""
     targets = run_targets(command)
     assert [target.paths[0] for target in targets.targets] == paths
+    assert {t.follow.kind for t in targets.targets if t.follow} <= {"program"}
+    assert all(target.follow for target in targets.targets)
     assert targets.unclear == []
-    assert len(targets.packages) == ("npm" in command)
-    # And is read on, like any program, if a shell runs it.
-    if len(paths) > 1 or "node" in command:
-        program = targets.targets[0].follow
-        assert program is not None and program.kind == "program"
+    assert len(targets.packages) == packages
 
 
 def test_only_so_many_places_are_looked_in_for_packages():

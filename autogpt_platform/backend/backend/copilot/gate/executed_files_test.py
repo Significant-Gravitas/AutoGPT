@@ -341,12 +341,13 @@ def test_a_run_that_cannot_be_told_is_unclear(command):
         ("xargs", []),
         ("xargs -0 -n 1", []),
         ("xargs --help ./x.sh", []),
+        # Before a `+`, `find` puts as many files as there is room for.
         (
             "find . -name '*.sh' -exec bash {} \\; -exec ./x.sh {} +",
-            [["bash", "{}"], ["./x.sh", "{}"]],
+            [["bash", "{}"], ["./x.sh", ITEMS]],
         ),
         # A `+` ends it only after a `{}`, and never an `-ok`.
-        ("find . -exec echo + a{} + b", [["echo", "+", "a{}"]]),
+        ("find . -exec echo + {} + b", [["echo", "+", ITEMS]]),
         ("find . -ok echo {} + \\; -print", [["echo", "{}", "+"]]),
         ("find . -exec echo", [["echo"]]),
         ("find . -type f", []),
@@ -389,7 +390,7 @@ def test_the_code_of_a_command_given_stays_with_its_word():
 def test_an_execdir_of_find_runs_elsewhere():
     run = run_of(_only_command_in("find . -execdir ./x.sh {} + -okdir ./y.sh \\;"))
     assert [command.words for command in run.elsewhere] == [
-        ["./x.sh", "{}"],
+        ["./x.sh", ITEMS],
         ["./y.sh"],
     ]
     assert run.commands == []

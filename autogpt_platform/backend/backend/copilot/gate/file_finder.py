@@ -159,10 +159,15 @@ class _Finder:
             return None
         found = read_commands(code, shell)
         on_path = _on_path(found.assigned, found.shell)
+        npm_set = shell.npm_set or any(map(_NPM_SETTING.match, found.assigned))
         for placed in found.commands:
             if self.too_many:
                 return found
-            changes = {"folders": placed.folders, "on_path": on_path}
+            changes = {
+                "folders": placed.folders,
+                "on_path": on_path,
+                "npm_set": npm_set,
+            }
             here = found.shell.model_copy(update=changes)
             try:
                 self._follow(placed.command, here)
@@ -184,8 +189,8 @@ class _Finder:
         sudo = sudo or "sudo" in map(posixpath.basename, command.words)
         started = shell.model_copy(update={"new_home": True}) if sudo else shell
         named = self._name(run, shell, started)
-        # A setting in front of npm may name another package, or what runs its scripts.
-        if run.package and not any(map(_NPM_SETTING.match, command.words)):
+        npm_set = shell.npm_set or any(map(_NPM_SETTING.match, command.words))
+        if run.package and not npm_set:
             self._name_package(run.package, shell, started)
         if run.reads:
             follow = Follow(kind=run.reads, shell=started)

@@ -80,6 +80,8 @@ class Shell(BaseModel):
     cdpath: bool = False
     # The folders on its PATH; None where they cannot be told.
     on_path: tuple[str, ...] | None = _ON_PATH
+    # It has a setting for npm, which may name another package, or what runs its scripts.
+    npm_set: bool = False
 
 
 class PlacedCommand(BaseModel):

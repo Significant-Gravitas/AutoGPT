@@ -40,6 +40,8 @@ def test_a_command_of_npm_runs_the_scripts_of_the_package_it_is_in(words):
         *["view react version", "config set a b", "ls --all", "exec -- tsc"],
         # Nor does one that runs in an installed package.
         *["explore jest -- ./x.sh", "edit jest"],
+        # The value of an option is no command.
+        "--prefix app",
     ],
 )
 def test_npm_given_no_command_that_runs_a_script_runs_none(words):
@@ -64,16 +66,11 @@ def test_a_word_after_an_option_of_npm_may_be_its_value():
         ("-prefix app test", "app"),
         ("--C app test", "app"),
         ("--prefix other -C app test", "app"),
-        # Its value is no command.
-        ("--prefix app", "app"),
     ],
 )
 def test_npm_told_the_folder_of_the_package_runs_that_ones_scripts(words, folder):
     package = npm_package(words.split())
-    if "test" in words or "run" in words:
-        assert package is not None and package.folder == folder
-    else:
-        assert package is None
+    assert package is not None and package.folder == folder
 
 
 @pytest.mark.parametrize(
