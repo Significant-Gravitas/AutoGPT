@@ -19,7 +19,9 @@ readonly workflow="platform-feature-flags-snapshot.yml"
 readonly checker=".github/workflows/scripts/feature_flag_check.py"
 readonly snapshot_dir="$RUNNER_TEMP/flag-snapshot"
 wait_seconds="${FLAG_REFRESH_WAIT:-420}"
-if [[ ! "$wait_seconds" =~ ^[0-9]+$ ]]; then
+if [[ "$wait_seconds" =~ ^[0-9]+$ ]]; then
+  wait_seconds=$((10#$wait_seconds)) # 08 is eight seconds, not bad octal
+else
   wait_seconds=420
 fi
 readonly wait_seconds
@@ -33,17 +35,18 @@ best_read=""
 # push one out of sight; if the list can't be read, the five newest eligible
 # runs are compared instead. Each download goes into a folder of its own,
 # since gh never overwrites a file, and a read time that isn't a plain UTC
-# timestamp is passed over.
+# timestamp is passed over. Each call to GitHub has a time limit; one that
+# runs out counts as failed.
 download_newest() {
   local eligible listed candidates run_id attempt read_at best=""
   lookup=$((lookup + 1))
   best_read=""
-  eligible=$(gh run list --repo "$GITHUB_REPOSITORY" \
+  eligible=$(timeout 60 gh run list --repo "$GITHUB_REPOSITORY" \
     --workflow "$workflow" --status completed --limit 200 \
     --json databaseId,headBranch,event,startedAt \
     --jq '[.[] | select((.headBranch == "dev" or .headBranch == "master") and (.event == "push" or .event == "schedule" or .event == "workflow_dispatch")) | {key: (.databaseId | tostring), value: .startedAt}] | from_entries') \
     || eligible="{}"
-  if listed=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=posthog-flag-keys&per_page=100" \
+  if listed=$(timeout 60 gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=posthog-flag-keys&per_page=100" \
     --jq '.artifacts[] | select(.expired | not) | {run: .workflow_run.id, at: .created_at}'); then
     candidates=$(printf '%s\n' "$listed" \
       | jq -rn --argjson started "$eligible" '[inputs | select($started[.run | tostring])] | group_by(.run) | map(max_by(.at)) | sort_by(.at) | reverse | .[:5][] | .run') \
@@ -54,7 +57,7 @@ download_newest() {
   fi
   for run_id in $candidates; do
     attempt="$RUNNER_TEMP/flag-snapshot-$lookup-from-$run_id"
-    if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
+    if timeout 30 gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
       --name posthog-flag-keys --dir "$attempt"; then
       read_at=$(jq -r '.read_at' "$attempt/posthog-flag-keys.json" 2>/dev/null) || read_at=""
       if [[ "$read_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
@@ -83,12 +86,14 @@ check_flags() {
 # since $1 (seconds since 1970) and not among the run ids in $2 (a JSON
 # list), as "<run id> <when it was asked for>", if there is one. Only runs on
 # dev or master read PostHog, so each is listed on its own: manual runs on
-# other branches can't crowd them out of the list.
+# other branches can't crowd them out of the list. Five more runs than those
+# in $2 are listed, so runs already looked at can't crowd them out either.
 asked_since() {
-  local branch
+  local branch limit
+  limit=$((5 + $(jq 'length' <<< "${2:-[]}")))
   for branch in dev master; do
     timeout 30 gh run list --repo "$GITHUB_REPOSITORY" --workflow "$workflow" \
-      --event workflow_dispatch --branch "$branch" --limit 5 --json databaseId,createdAt
+      --event workflow_dispatch --branch "$branch" --limit "$limit" --json databaseId,createdAt
   done | jq -rs --argjson since "$1" --argjson skip "${2:-[]}" '
     [.[][] | select((.createdAt | fromdateiso8601) >= $since and (.databaseId | IN($skip[]) | not))]
     | sort_by(.createdAt) | reverse | (first // empty)
@@ -121,8 +126,10 @@ if [ -n "$refresh" ]; then
   since="$asked_at"
   echo "A fresh read was asked for in the last 10 minutes (run $refresh); using that one."
 elif timeout 60 gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref dev; then
+  # 30 seconds' allowance for finding the new run; a fresh read is still
+  # one from after the request.
   window=$((now - 30))
-  since="$window"
+  since="$now"
   echo "Asked the snapshot workflow for a fresh read."
 else
   since=""

@@ -58,6 +58,9 @@ SNAPSHOT_VERSION = 1
 STAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 # PostHog is read once a day; two days leaves room for a late or failed read.
 SNAPSHOT_MAX_AGE = datetime.timedelta(hours=48)
+# A final look comes after the wait for a fresh read, within the job's 10
+# minutes, so a snapshot the first look could use, the final look still can.
+FINAL_LOOK_GRACE = datetime.timedelta(minutes=15)
 # Runner clocks differ by seconds; a snapshot dated further ahead is bad.
 CLOCK_SKEW = datetime.timedelta(minutes=5)
 SNAPSHOT_WORKFLOW = "AutoGPT Platform - PostHog Flag Snapshot"
@@ -681,7 +684,11 @@ def _set_output(env: Mapping[str, str], name: str, value: str) -> None:
 # --- The comparison -----------------------------------------------------------
 
 
-def load_snapshot(path: str, now: datetime.datetime) -> tuple[dict | None, str]:
+def load_snapshot(
+    path: str,
+    now: datetime.datetime,
+    max_age: datetime.timedelta = SNAPSHOT_MAX_AGE,
+) -> tuple[dict | None, str]:
     """The snapshot's projects, or None and why it can't be used."""
     if not path or not Path(path).is_file():
         return None, (
@@ -695,7 +702,7 @@ def load_snapshot(path: str, now: datetime.datetime) -> tuple[dict | None, str]:
             None,
             "The PostHog flag snapshot is unreadable, so this check compared nothing.",
         )
-    if now - read_at > SNAPSHOT_MAX_AGE:
+    if now - read_at > max_age:
         return None, (
             "The newest PostHog flag snapshot is more than "
             f"{int(SNAPSHOT_MAX_AGE.total_seconds()) // 3600} hours old, so this "
@@ -746,8 +753,10 @@ def check(
     out: Callable[[str], None],
 ) -> int:
     code = declared_flags(root)
-    projects, why = load_snapshot(env.get("FLAG_SNAPSHOT_PATH", ""), now)
-    if env.get("FLAG_CHECK_FINAL") != "1" and not code.errors and projects:
+    final = env.get("FLAG_CHECK_FINAL") == "1"
+    max_age = SNAPSHOT_MAX_AGE + (FINAL_LOOK_GRACE if final else datetime.timedelta())
+    projects, why = load_snapshot(env.get("FLAG_SNAPSHOT_PATH", ""), now, max_age)
+    if not final and not code.errors and projects:
         # A first look. When a fresh read might settle it, say so and stop
         # before any annotation, so a check the fresh read settles leaves none
         # behind. Errors in the code itself stand whatever PostHog says.

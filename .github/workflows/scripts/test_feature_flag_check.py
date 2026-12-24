@@ -563,6 +563,30 @@ class TestCheck(TempTree):
                 self.assertEqual(run.code, 0)
                 self.assertTrue(run.lines[-1].startswith("::warning::"), run.lines)
 
+    def test_the_final_look_can_use_the_snapshot_the_first_look_used(self):
+        # Just under two days old when the check began, just over by the end
+        # of its wait: a missing flag still fails rather than passing on a
+        # warning. Another quarter of an hour on, it is too old.
+        def aged(minutes: int) -> dict:
+            return snapshot_doc(
+                self.all_keys - {"b-flag"},
+                self.all_keys,
+                read_at=NOW - datetime.timedelta(hours=48, minutes=minutes),
+            )
+
+        final = self.check(aged(7))
+        first = self.check(aged(7), final=False)
+        later = self.check(aged(16))
+
+        self.assertEqual(final.code, 1)
+        self.assertIn(
+            "Feature flags the code declares but PostHog does not define:", final.lines
+        )
+        self.assertEqual(first.code, 0)
+        self.assertIn("more than 48 hours old", first.lines[-1])
+        self.assertEqual(later.code, 0)
+        self.assertIn("more than 48 hours old", later.lines[-1])
+
     def test_a_snapshot_a_day_and_a_half_old_still_counts(self):
         # Daily reads leave a snapshot up to a day old, more when one is late.
         older = snapshot_doc(
@@ -1372,9 +1396,13 @@ class TestWorkflows(unittest.TestCase):
         self.assertIn("env -u GH_TOKEN -u GITHUB_TOKEN FLAG_CHECK_MODE=check", text)
         self.assertIn('wait_seconds="${FLAG_REFRESH_WAIT:-420}"', text)
         self.assertNotIn("gh run watch", text)
-        # Each call to GitHub inside the wait has a time limit of its own.
+        # Each call to GitHub has a time limit of its own.
         self.assertIn("timeout 30 gh run list", text)
         self.assertIn("timeout 30 gh run view", text)
+        self.assertIn("timeout 60 gh workflow run", text)
+        self.assertIn("eligible=$(timeout 60 gh run list", text)
+        self.assertIn("listed=$(timeout 60 gh api --paginate", text)
+        self.assertIn("if timeout 30 gh run download", text)
 
     def test_every_action_is_pinned_and_checkout_keeps_no_token(self):
         for path in (CI_WORKFLOW, SNAPSHOT_WORKFLOW):
@@ -1780,7 +1808,9 @@ class TestSnapshotCheckScript(unittest.TestCase):
             env=env,
             capture_output=True,
             text=True,
-            timeout=60,
+            # A safety net, not a measure: each step starts a few processes,
+            # which is slow on Windows.
+            timeout=180,
         )
 
     def lines(self, name: str) -> list[str]:
@@ -2094,6 +2124,52 @@ class TestSnapshotCheckScript(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.lines("viewed"), ["901", "899"])
         self.assertEqual(self.lines("checks"), ["0:", "1:fresh"])
+
+    def test_five_cancelled_reads_cannot_hide_an_older_one_still_running(self):
+        # The five newest reads on dev each end cancelled with nothing in
+        # their place; a sixth, asked for 3 minutes ago, is still reading.
+        newest = [905, 904, 903, 902, 901]
+        self.github(
+            *self.schedule(1),
+            marks=[f"cancel-{n}" for n in newest] + ["late-899"],
+        )
+        asked = [dispatch(n, minutes_ago=1 + i / 10) for i, n in enumerate(newest)]
+        (self.fake / "dispatches.json").write_text(
+            json.dumps(asked + [dispatch(899, minutes_ago=3)]), encoding="utf-8"
+        )
+
+        result = self.run_script(flag_created=now_stamp(minutes_ago=4))
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.lines("viewed"), [str(n) for n in newest] + ["899"])
+        self.assertEqual(self.lines("checks"), ["0:", "1:fresh"])
+
+    def test_a_wait_with_a_leading_zero_is_read_as_decimal(self):
+        # 08 is not an octal number bash gives up on; it is eight seconds.
+        self.github(*self.schedule(1), marks=["queued-900", "real-sleep"])
+
+        result = self.run_script(flag_created=now_stamp(minutes_ago=1), wait="08")
+
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(self.lines("checks"), ["0:", "1:pending"])
+        self.assert_waited_within(8)
+
+    def test_a_snapshot_from_just_before_the_request_is_not_fresh(self):
+        # Read 10 seconds before this check asked for a read that never shows
+        # up: within the allowance for finding the new run, but not fresh.
+        just_before = now_stamp(minutes_ago=10 / 60)
+        runs = [snapshot_run(1, "master", "schedule", just_before)]
+        self.github(
+            runs,
+            [snapshot_artifact(1, just_before)],
+            {1: just_before},
+            marks=["no-run", "real-sleep"],
+        )
+
+        result = self.run_script(flag_created="9999-01-01T00:00:00Z", wait="2")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.lines("checks"), ["0:", "1:pending"])
 
     def test_the_checker_never_sees_the_github_token(self):
         self.github(*self.schedule(1))
