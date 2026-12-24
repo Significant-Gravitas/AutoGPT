@@ -914,7 +914,8 @@ class ReWOOPromptStrategy(BaseMultiStepPromptStrategy):
         """Leave the plan when one of its steps was not allowed to run.
 
         The plan would only propose the same step again, and later steps may need its
-        result. Let the model decide how to go on instead.
+        result. Let the model decide how to go on instead. The same goes for users who
+        reply instead of approving the step: the plan would not take that into account.
         """
         if not self.current_plan or self.current_phase != ReWOOPhase.EXECUTING:
             return

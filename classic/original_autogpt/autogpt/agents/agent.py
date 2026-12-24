@@ -455,7 +455,7 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
                     error=error_msg,
                 )
                 logger.debug(
-                    f"ReWOO: Recorded result for {step.variable_name}, "
+                    f"Recorded result for {step.variable_name}, "
                     f"step {plan.current_step_index + 1}/{len(plan.steps)}"
                 )
 
