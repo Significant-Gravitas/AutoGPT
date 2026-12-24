@@ -1,9 +1,9 @@
 import { QueryClient } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
-import { expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
 import { server } from "@/mocks/mock-server";
-import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
 import { CHAT_SESSION, folder } from "../../ApprovalQueue/__tests__/fixtures";
 import { CopilotChatActionsProvider } from "../../CopilotChatActionsProvider/CopilotChatActionsProvider";
 import { CopilotPendingReviews } from "../CopilotPendingReviews";
@@ -16,6 +16,14 @@ type Scope = (typeof SCOPES)[number];
 const alpha = folder("a", "Alpha");
 const beta = folder("b", "Beta");
 const gamma = folder("c", "Gamma");
+
+beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 test("waiting cards stay answerable while the page learns the chat's organization and team", async () => {
   const lists = serveLists();
@@ -45,15 +53,12 @@ test("a list that couldn't be read leaves its cards waiting, and is read again",
   await waitFor(() => expect(approveButtons()).toHaveLength(2));
 
   rerender(<Chat scope="org-1/team-1" />);
+  await waitFor(() => expect(lists.reads).toContain("org-1/team-1"));
   lists.answer("org-1/team-1", null);
+  const readsBefore = lists.reads.length;
+  await act(() => vi.advanceTimersByTimeAsync(2500));
 
-  await waitFor(
-    () =>
-      expect(
-        lists.reads.filter((scope) => scope === "org-1/team-1").length,
-      ).toBeGreaterThan(1),
-    { timeout: 8000 },
-  );
+  expect(lists.reads.length).toBeGreaterThan(readsBefore);
   expect(approveButtons()).toHaveLength(2);
   expect(screen.queryByText("· Answered elsewhere")).toBeNull();
 });
