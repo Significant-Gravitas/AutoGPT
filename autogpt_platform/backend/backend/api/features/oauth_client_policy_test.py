@@ -118,6 +118,8 @@ def test_only_antigravitys_remote_callback_is_listed_out_of_the_box():
         {"Muse": ["http://muse.ai/api/hatch/oauth/callback"]},
         {"Muse": ["https://Muse.ai/api/hatch/oauth/callback"]},
         {" ": [ANTIGRAVITY]},
+        {" Google Antigravity": [ANTIGRAVITY]},
+        {"x" * 101: [ANTIGRAVITY]},
         {"Nothing": []},
         {"Google Antigravity": [ANTIGRAVITY], "Copy": [ANTIGRAVITY]},
     ],

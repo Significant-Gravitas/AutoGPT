@@ -73,14 +73,18 @@ _LOOKALIKES = str.maketrans(
             "t": "тτᴛŧ",
             "U": "Սꓴ",
             "u": "սυᴜʋ",
+            "V": "ѴᏙꓦ",
+            "v": "ѵνᴠ",
+            "Y": "ҮΥᎩꓬ",
+            "y": "уүγʏ",
         }.items()
         for lookalike in lookalikes
     }
 )
 # A capital I reads as an l, and lowercasing makes it an i, so i, l, 1 and |
-# all compare as l; 0 compares as o. This errs toward refusing: OpenAL reads
-# as OpenAI too.
-_ASCII_LOOKALIKES = str.maketrans("i1|0", "lllo")
+# all compare as l; 0 compares as o; v compares as u, since υ and ʋ read as
+# either. This errs toward refusing: OpenAL reads as OpenAI too.
+_ASCII_LOOKALIKES = str.maketrans("i1|0v", "lllou")
 # Stands for a letter beyond ASCII the table doesn't know: ASCII's SUBSTITUTE,
 # which no name holds.
 _UNKNOWN = "\x1a"

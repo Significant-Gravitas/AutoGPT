@@ -85,16 +85,19 @@ async def test_one_address_gets_100_verified_registrations_an_hour(
     registered: list[str], caplog: pytest.LogCaptureFixture
 ):
     address = own_address()
-    for _ in range(oauth_registration._verified_ip_limiter.max_requests - 1):
+    for _ in range(oauth_registration._verified_ip_limiter.max_requests - 2):
         await oauth_registration._verified_ip_limiter.check(address)
 
-    hundredth = await _register(registered, address, [CALLBACK])
     with caplog.at_level(logging.WARNING, logger=oauth_registration.logger.name):
+        ninety_ninth = await _register(registered, address, [CALLBACK])
+        hundredth = await _register(registered, address, [CALLBACK])
         refused = await _register(registered, address, [CALLBACK])
 
+    assert ninety_ninth.status_code == 201, ninety_ninth.text
     assert hundredth.status_code == 201, hundredth.text
     assert refused.status_code == 429, refused.text
     assert int(refused.headers["Retry-After"]) > 0
+    # Once, on the registration that used the limit up, not on each refusal.
     assert _limit_warnings(caplog) == [
         f"Registrations as verified client {ANTIGRAVITY} reached the per-address "
         "limit"
@@ -106,23 +109,22 @@ async def test_one_address_gets_100_verified_registrations_an_hour(
 async def test_a_full_verified_client_leaves_every_other_client_registering(
     registered: list[str], caplog: pytest.LogCaptureFixture
 ):
-    for _ in range(oauth_registration._verified_client_limiter.max_requests):
+    for _ in range(oauth_registration._verified_client_limiter.max_requests - 1):
         await oauth_registration._verified_client_limiter.check(ANTIGRAVITY)
     address = own_address()
 
     with caplog.at_level(logging.WARNING, logger=oauth_registration.logger.name):
-        full = await _register(registered, address, [CALLBACK])
+        last = await _register(registered, address, [CALLBACK])
         # Its two callbacks share the one bucket.
-        full_too = await _register(registered, address, [OTHER_CALLBACK])
+        full = await _register(registered, address, [OTHER_CALLBACK])
         other_verified = await _register(registered, address, [MUSE_CALLBACK])
         ordinary = await _register(registered, address, [LOOPBACK])
 
+    assert last.status_code == 201, last.text
     assert full.status_code == 429, full.text
-    assert full_too.status_code == 429, full_too.text
     assert other_verified.status_code == 201, other_verified.text
     assert ordinary.status_code == 201, ordinary.text
-    # One warning for each refusal, and none for the others.
-    assert _limit_warnings(caplog) == 2 * [
+    assert _limit_warnings(caplog) == [
         f"Registrations as verified client {ANTIGRAVITY} reached the per-client "
         "limit"
     ]

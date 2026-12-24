@@ -110,6 +110,16 @@ METADATA = "invalid_client_metadata"
         ({"redirect_uris": [WEBSITE], "client_name": "ChatGPT connector"}, METADATA),
         ({"redirect_uris": [WEBSITE], "client_name": "AutoGPT Official"}, METADATA),
         ({"redirect_uris": [WEBSITE], "client_name": "Google Antigravity"}, METADATA),
+        # Stand-ins for its v and y: Greek upsilon and nu, Latin v with hook,
+        # Cyrillic u and Greek gamma.
+        ({"redirect_uris": [WEBSITE], "client_name": "Antigra\u03c5ity"}, METADATA),
+        ({"redirect_uris": [WEBSITE], "client_name": "Antigra\u028bity"}, METADATA),
+        ({"redirect_uris": [WEBSITE], "client_name": "Antigra\u03bdity"}, METADATA),
+        ({"redirect_uris": [WEBSITE], "client_name": "Antigravit\u0443"}, METADATA),
+        (
+            {"redirect_uris": [WEBSITE], "client_name": "Antigra\u03c5it\u03b3"},
+            METADATA,
+        ),
         ({"redirect_uris": [WEBSITE], "client_name": "Auto-GPT"}, METADATA),
         ({"redirect_uris": [WEBSITE], "client_name": "Otto"}, METADATA),
         ({"redirect_uris": [WEBSITE], "client_name": "ClaudeCode"}, METADATA),

@@ -1687,10 +1687,12 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         be written as a client sends it, and belongs to one named client."""
         seen: Set[str] = set()
         for name, callbacks in v.items():
-            if not name.strip() or not callbacks:
+            # The name is shown as the app's on the consent page.
+            if not name or name != name.strip() or len(name) > 100 or not callbacks:
                 raise ValueError(
-                    "Each oauth_verified_callback_clients entry needs a name and "
-                    "at least one callback"
+                    "Each oauth_verified_callback_clients entry needs a name of at "
+                    "most 100 characters, without surrounding spaces, and at least "
+                    "one callback"
                 )
             for url in callbacks:
                 if problem := exact_https_url_problem(url):

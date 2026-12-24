@@ -147,10 +147,11 @@ async def register_client(
     )
     # The hosts show which clients register this way, a verified one dropping
     # to the ordinary limits when its callbacks change among them.
+    # ascii(): an app link's host is the registrant's text.
     hosts = sorted({urlsplit(uri).hostname or uri for uri in app.redirect_uris})
     logger.info(
         f"OAuth client {app.client_id} registered itself, redirecting to "
-        + ", ".join(hosts)
+        + ", ".join(ascii(host) for host in hosts)
         + (f", as verified client {verified_client}" if verified_client else "")
     )
     return ClientRegistrationResponse(
@@ -175,18 +176,18 @@ async def _counted(ip: str, verified_client: Optional[str]) -> bool:
         (_verified_ip_limiter, ip, "per-address"),
         (_verified_client_limiter, verified_client, "per-client"),
     ):
-        try:
-            if await limiter.check(key) is None:
-                return False
-        except HTTPException as e:
-            # Read beside the registration lines, as a drop in them can be
-            # this rather than a changed callback. Nothing alerts on it.
-            if e.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
-                logger.warning(
-                    f"Registrations as verified client {verified_client} "
-                    f"reached the {which} limit"
-                )
-            raise
+        state = await limiter.check(key)
+        if state is None:
+            return False
+        # Once a window, on the registration that uses up the limit, so
+        # retries past it add nothing. Read beside the registration lines,
+        # as a drop in them can be this rather than a changed callback.
+        # Nothing alerts on it.
+        if state.remaining == 0:
+            logger.warning(
+                f"Registrations as verified client {verified_client} "
+                f"reached the {which} limit"
+            )
     return True
 
 
