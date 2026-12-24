@@ -4706,6 +4706,21 @@ class TestStripInjectedContext:
     def _msg(role: str, content):
         return {"role": role, "content": content}
 
+    @pytest.mark.parametrize("role", ["user", "assistant"])
+    def test_hides_whose_turn_it_was(self, role: str) -> None:
+        """Only the server reads the trees. The saved message keeps them."""
+        metadata = {
+            "held_call": {"outcome": "approved"},
+            HELD_IN_TREES_KEY: ["task-tree"],
+            TREE_KEY: "task-tree",
+        }
+        message = {**self._msg(role, "Done"), "metadata": metadata}
+
+        result = _strip_injected_context(message)
+
+        assert result["metadata"] == {"held_call": {"outcome": "approved"}}
+        assert message["metadata"] is metadata and len(metadata) == 3
+
     def test_strips_well_formed_prefix(self) -> None:
 
         original = "<user_context>\nbiz ctx\n</user_context>\n\nhello world"

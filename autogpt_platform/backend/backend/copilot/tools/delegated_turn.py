@@ -5,8 +5,9 @@ types there starts a turn of their own, and so can an approval card or a backgro
 subtask of theirs. None of that is the delegator's to read.
 
 Each row that starts a turn, or tells of one, names the tree of that turn
-(``TREE_KEY``), which is the task's for all the task opens. Rows from before that
-was kept are told by the ids in the results of the task's calls.
+(``TREE_KEY``), which is the task's for all the task opens. A turn for cards of the
+task and of the user runs in the tree of one of them, so what it opens is told by the
+ids in the results of the task's calls, as are rows from before trees were kept.
 """
 
 from itertools import groupby, takewhile
@@ -129,21 +130,43 @@ def _whose(
     tree: str | None,
 ) -> Owner:
     """Whose are the cards and the background work the rows *about* bring back."""
-    trees = [_trees_of(row) for row in about]
-    if tree and all(trees) and not any(None in each for each in trees):
-        own = [each == tree for each in sum(trees, [])]
-    else:
-        opened = _opened_by(
-            [row for row, owner in zip(rows[first:], owners) if owner == "task"]
-        )
-        own = [
-            name in opened
-            for row in about
-            if (name := answered_review_id(row) or _background(row))
-        ]
-    if not own:
+    mixed = "unclear" in owners
+    opened = _opened_by(rows[first:], owners, tree, mixed)
+    own: list[bool] = []
+    # Cards a wake is for whose tree does not tell. Each needs a result that does.
+    untold = 0
+    for row in about:
+        if task_id := _background(row):
+            own.append(task_id in opened)
+        elif is_result_row(row):
+            by_tree = _is_by_tree(row, tree, mixed)
+            untold -= by_tree is None
+            own.append(
+                answered_review_id(row) in opened if by_tree is None else by_tree
+            )
+        else:
+            by_trees = [_is_the_tasks(each, tree, mixed) for each in _trees_of(row)]
+            untold += by_trees.count(None)
+            own += [each for each in by_trees if each is not None]
+    if not own or untold > 0:
         return "unclear"
     return "task" if all(own) else "unclear" if any(own) else "other"
+
+
+def _is_the_tasks(tree_id: str | None, tree: str | None, mixed: bool) -> bool | None:
+    """Whether what was opened in *tree_id* is the task's, or None when that does not
+    tell. Another tree always tells. The task's own does not once a turn was *mixed*,
+    for cards of the user's too: it can have run in the task's tree."""
+    if not tree_id or not tree:
+        return None
+    if tree_id != tree:
+        return False
+    return None if mixed else True
+
+
+def _is_by_tree(row: ChatMessage, tree: str | None, mixed: bool) -> bool | None:
+    """``_is_the_tasks`` for the one card a late result is of."""
+    return _is_the_tasks(next(iter(_trees_of(row)), None), tree, mixed)
 
 
 def _trees_of(row: ChatMessage) -> list[str | None]:
@@ -159,16 +182,20 @@ def _background(row: ChatMessage) -> str | None:
     return (row.metadata or {}).get(BACKGROUND_TASK_KEY)
 
 
-def _opened_by(turn: list[ChatMessage]) -> set[str]:
-    """The approval cards and the background subtasks the calls *turn* made
-    opened, as their results name them. The late result of an approved call is a
-    user row, which only the gate marks as one. It counts when the turn opened its
-    card: a turn also takes up results of cards from before it."""
+def _opened_by(
+    rows: list[ChatMessage], owners: list[Owner], tree: str | None, mixed: bool
+) -> set[str]:
+    """The approval cards and the background subtasks the task's calls opened, as
+    their results name them. The late result of an approved call is a user row,
+    which only the gate marks as one. It counts when the card is the task's,
+    whichever turn took it up."""
     opened: set[str] = set()
-    for row in turn:
-        if row.role == "tool":
+    for row, owner in zip(rows, owners):
+        if row.role == "tool" and owner == "task":
             output = row.content or ""
-        elif answered_review_id(row) in opened:
+        elif is_result_row(row) and _is_by_tree(row, tree, mixed) is not False:
+            if answered_review_id(row) not in opened:
+                continue
             output = late_output(row)
         else:
             continue
