@@ -194,6 +194,34 @@ async def test_a_client_taken_off_the_list_stops_being_vouched_for_at_once(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_malformed_redirect_uri_is_refused_not_a_server_error(
+    registered: list[str],
+):
+    response = await _register(registered, own_address(), ["http://[::1/callback"])
+
+    assert response.status_code == 400, response.text
+    assert response.json()["error"] == "invalid_redirect_uri"
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_app_link_is_logged_by_its_scheme_alone(
+    registered: list[str], caplog: pytest.LogCaptureFixture
+):
+    with caplog.at_level(logging.INFO, logger=oauth_registration.logger.name):
+        response = await _register(
+            registered, own_address(), ["com.example.app:/oauth/callback?ref=abc123"]
+        )
+
+    assert response.status_code == 201, response.text
+    lines = [
+        r.getMessage() for r in caplog.records if "registered itself" in r.getMessage()
+    ]
+    assert len(lines) == 1
+    assert "'com.example.app:'" in lines[0]
+    assert "abc123" not in lines[0] and "/oauth/callback" not in lines[0]
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_verified_registrations_never_touch_the_shared_limit(
     registered: list[str],
 ):
