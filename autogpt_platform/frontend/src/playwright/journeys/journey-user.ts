@@ -192,7 +192,7 @@ export async function signIn(page: Page, user: JourneyUser) {
 
 // The app's sign-up, sign-in and /auth/callback do this before the user's
 // first page; among other things it creates their personal org.
-async function finishAccountSetup(page: Page) {
+export async function finishAccountSetup(page: Page) {
   const response = await page.request.post("/api/proxy/api/auth/user");
   expect(
     response.ok(),

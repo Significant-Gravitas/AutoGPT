@@ -11,6 +11,7 @@ from prisma.enums import BriefingFrequency
 from backend.api.features.integrations.sign_in_connection import (
     keep_held_sign_in_connection,
 )
+from backend.api.features.orgs.customer_setup import apply_customer_setup_at_sign_in
 from backend.api.model import (
     RecordUserConsentRequest,
     TimezoneResponse,
@@ -90,6 +91,10 @@ async def get_or_create_user_route(
     # A sign-up's Google or Microsoft connection waits for the account this
     # request sets up (integrations/sign_in_connection.py).
     await keep_held_sign_in_connection(user.id)
+    # A buyer an admin set up gets their organization, plan and credits here,
+    # before their first page. After account setup, so they have a personal
+    # organization and the proof of their address was just read afresh.
+    await apply_customer_setup_at_sign_in(user.id)
     # Every sign-in, the verification link's return included, pays a held grant,
     # after the request: a sweep that keeps failing must not fail the sign-in.
     spawn_background_task(_grant_held_rewards(user.id), name="grant-held-rewards")

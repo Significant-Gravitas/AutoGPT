@@ -17,16 +17,25 @@ def _row(expert_id: str = "expert-1", **overrides):
 
 
 def _expert_client(mocker, *, updated: int = 1, found=True, paused_at=None):
+    """The owner's expert, hired into an organization they still work in."""
     client = mocker.MagicMock()
     client.update_many = AsyncMock(return_value=updated)
     client.find_first = AsyncMock(
         return_value=(
-            SimpleNamespace(id="expert-1", schedulesPausedAt=paused_at)
+            SimpleNamespace(
+                id="expert-1",
+                schedulesPausedAt=paused_at,
+                organizationId="org-1",
+                teamId="team-1",
+            )
             if found
             else None
         )
     )
     mocker.patch.object(prisma.models.Expert, "prisma", return_value=client)
+    mocker.patch.object(
+        experts_db, "has_live_resource_access", AsyncMock(return_value=True)
+    )
     return client
 
 

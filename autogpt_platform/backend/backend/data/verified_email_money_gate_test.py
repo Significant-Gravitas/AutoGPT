@@ -149,6 +149,25 @@ async def test_a_cash_out_needs_a_proven_address(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_cash_out_asks_the_wallets_owner_for_the_proof(server: SpinTestServer):
+    """An organization's personal wallet names its owner, whose money it is."""
+    unproven = await _account(identity_verified=False)
+    proven = await _account(identity_verified=True)
+    try:
+        with pytest.raises(EmailNotVerifiedError):
+            await UserCredit(billing_user_id=unproven).top_up_refund(
+                proven, "pi_absent", {}
+            )
+        with pytest.raises(NotFoundError):
+            await UserCredit(billing_user_id=proven).top_up_refund(
+                unproven, "pi_absent", {}
+            )
+    finally:
+        await _cleanup(unproven)
+        await _cleanup(proven)
+
+
+@pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize("identity_verified,provider,refused", PROVEN_AND_UNPROVEN)
 async def test_an_onboarding_reward_needs_a_proven_address(
     server: SpinTestServer, identity_verified: bool, provider: str, refused: bool

@@ -96,6 +96,7 @@ it.each([401, 403, 429, 500, 502, 503, 504])(
     server.use(
       failing("credits/trial", status),
       plan("PRO"),
+      answer("chat/usage", 200, { tier: "PRO" }),
       answer("credits/invoices", 200, []),
     );
     await openBillingFor(WINDOW_MS);
@@ -117,6 +118,7 @@ it("keeps the plan to pick when the trial status of an account with no plan fail
   server.use(
     failing("credits/trial", 500),
     plan("NO_TIER"),
+    answer("chat/usage", 200, { tier: "NO_TIER" }),
     answer("credits/invoices", 200, []),
   );
   await openBillingFor(WINDOW_MS);

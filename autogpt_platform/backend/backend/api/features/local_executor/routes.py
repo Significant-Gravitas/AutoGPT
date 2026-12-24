@@ -45,7 +45,6 @@ from backend.copilot.model import (
     ChatSessionInfo,
     get_chat_session_metadata,
 )
-from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.copilot.sdk.computer_use_policy import computer_use_scope
 from backend.copilot.sdk.recording_tools import (
     RecordingStateUnavailable,
@@ -73,6 +72,7 @@ from backend.copilot.tools.local_pc_shim import (
     get_shim_manager,
 )
 from backend.copilot.tools.recording_models import RecordingReviewApplied
+from backend.data.entitlement import enforce_entitlement, enforce_payment_paywall
 
 router = APIRouter()
 router.include_router(websocket_router)
@@ -263,15 +263,17 @@ async def set_session_computer_use_consent(
 @router.post(
     "/api/copilot/sessions/{session_id}/executor/recording/start",
     tags=["copilot"],
-    dependencies=[Depends(enforce_payment_paywall)],
 )
 async def start_session_recording(
     session_id: SessionID,
     request: RecordingStartRequest,
     user_id: Annotated[str, Security(auth.get_user_id)],
+    ctx: Annotated[auth.RequestContext, Security(auth.get_request_context)],
 ) -> RecordingStartResponse:
-    """Request native shim consent, then start recording without exposing its token."""
-    shim = await _require_owned_shim(session_id, user_id, recording=True)
+    """Request native shim consent, then start recording without exposing its
+    token. A paid feature of the chat: the plan of the organization the chat
+    runs in decides, whichever one the request names."""
+    shim = await _require_owned_shim(session_id, user_id, recording=True, paid_from=ctx)
     _require_recording_capability(shim)
     try:
         recording_id = await start_recording(
@@ -503,9 +505,23 @@ async def _release_reviewed_local_shim(
 
 
 async def _require_owned_shim(
-    session_id: str, user_id: str, *, recording: bool = False
+    session_id: str,
+    user_id: str,
+    *,
+    recording: bool = False,
+    paid_from: auth.RequestContext | None = None,
 ) -> LocalPCShim:
+    """The chat's connected Local PC. *paid_from*, the request of a paid
+    feature, first has the plan of the organization the chat runs in decide,
+    whichever one the request names."""
     session = await _require_owned_session(session_id, user_id)
+    if paid_from is not None:
+        await enforce_entitlement(
+            user_id,
+            session.organization_id,
+            name_the_owner=True,
+            on_screen=paid_from.org_id,
+        )
     target = session.metadata.execution_target
     if target.kind != "local":
         raise HTTPException(

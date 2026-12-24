@@ -1,6 +1,11 @@
 import { getV2GetPendingMessages } from "@/app/api/__generated__/endpoints/chat/chat";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { isTransientRequestError } from "@/lib/transient-errors";
+import {
+  ORG_HEADER_NAME,
+  TEAM_HEADER_NAME,
+} from "@/services/org-team/header-names";
+import type { CopilotTenantScope } from "./helpers";
 import type { UIMessage } from "ai";
 import { useEffect, useInsertionEffect, useRef, useState } from "react";
 
@@ -26,7 +31,10 @@ interface QueuedMessage {
 
 type QueueUpdater = (prev: QueuedMessage[]) => QueuedMessage[];
 
+type ScopeRef = { current: CopilotTenantScope | undefined };
+
 interface Args {
+  sessionTenantScope: CopilotTenantScope | undefined;
   sessionId: string | null;
   status: ChatStatus;
   messages: UIMessage[];
@@ -66,13 +74,19 @@ type Promote = (drained: QueuedMessage[], flavour?: PromotionFlavour) => void;
  *        └────────────┘ 3. stream ends, hydration takes over
  */
 export function useCopilotPendingChips({
-  sessionId,
+  sessionId: requestedSessionId,
+  sessionTenantScope,
   status,
   messages,
   setMessages,
   appendLocalUserRows,
   drainedCount,
 }: Args) {
+  const scopeRef = useRef(sessionTenantScope);
+  useInsertionEffect(() => {
+    scopeRef.current = sessionTenantScope;
+  });
+  const sessionId = sessionTenantScope ? requestedSessionId : null;
   const promote: Promote = (drained, flavour) => {
     if (appendLocalUserRows) appendLocalUserRows(drained);
     else if (setMessages)
@@ -97,6 +111,7 @@ export function useCopilotPendingChips({
   const stopsInFlightRef = useRef(0);
 
   usePeekOnBoundary({
+    scopeRef,
     drainedCount,
     sessionId,
     status,
@@ -108,6 +123,7 @@ export function useCopilotPendingChips({
   });
 
   useAutoContinuePromotion({
+    scopeRef,
     sessionId,
     status,
     messages,
@@ -117,6 +133,7 @@ export function useCopilotPendingChips({
   });
 
   useMidTurnDrainPromotion({
+    scopeRef,
     sessionId,
     status,
     drainHintCount: drainedCount ?? countPendingDrainedHints(messages),
@@ -179,6 +196,7 @@ function withoutTexts(queue: QueuedMessage[], texts: readonly string[]) {
 // without a separate effect — one edge-triggered peek covers both cases.
 
 function usePeekOnBoundary({
+  scopeRef,
   drainedCount,
   sessionId,
   status,
@@ -188,6 +206,7 @@ function usePeekOnBoundary({
   promote,
   setQueue,
 }: {
+  scopeRef: ScopeRef;
   sessionId: string | null;
   status: ChatStatus;
   drainedCount?: number;
@@ -248,7 +267,10 @@ function usePeekOnBoundary({
     const inFlightIds = new Set(
       (sessionChanged ? [] : queueRef.current).map((entry) => entry.id),
     );
-    const peek = getV2GetPendingMessages(sessionId).then((res) => {
+    const peek = getV2GetPendingMessages(
+      sessionId,
+      pendingRequest(scopeRef.current),
+    ).then((res) => {
       if (prevSessionIdRef.current !== requestSessionId) return;
       if (peekSeq !== latestPeekSeqRef.current) return;
       if (stopsInFlightRef.current > 0) return;
@@ -310,6 +332,7 @@ function usePeekOnBoundary({
     });
     void peek.catch(ignoreExpectedPeekFailure);
   }, [
+    scopeRef,
     sessionId,
     status,
     queueRef,
@@ -349,6 +372,7 @@ function ignoreExpectedPeekFailure(error: unknown) {
 // after a mid-turn reload, once per peek). The buffer re-read decides.
 
 function useAutoContinuePromotion({
+  scopeRef,
   sessionId,
   status,
   messages,
@@ -356,6 +380,7 @@ function useAutoContinuePromotion({
   promote,
   setQueue,
 }: {
+  scopeRef: ScopeRef;
   sessionId: string | null;
   status: ChatStatus;
   messages: UIMessage[];
@@ -416,13 +441,14 @@ function useAutoContinuePromotion({
     const isCurrentSession = () =>
       latestSessionIdRef.current === requestSessionId;
     void pollBackendAndPromote(
+      scopeRef,
       sessionId,
       queue,
       (drained) => promoteRef.current(drained, "auto-continue"),
       setQueue,
       isCurrentSession,
     );
-  }, [messages, status, sessionId, queue, setQueue]);
+  }, [messages, status, sessionId, queue, setQueue, scopeRef]);
 }
 
 type PromotionFlavour = Parameters<typeof makePromotedUserBubble>[1];
@@ -497,6 +523,7 @@ function isPromotedBubbleFor(message: UIMessage, entryId: string): boolean {
 // harmless no-op rather than a double-render.
 
 function useMidTurnDrainPromotion({
+  scopeRef,
   sessionId,
   status,
   drainHintCount,
@@ -504,6 +531,7 @@ function useMidTurnDrainPromotion({
   promote,
   setQueue,
 }: {
+  scopeRef: ScopeRef;
   sessionId: string | null;
   status: ChatStatus;
   drainHintCount: number;
@@ -553,13 +581,14 @@ function useMidTurnDrainPromotion({
     const isCurrentSession = () =>
       latestSessionIdRef.current === requestSessionId;
     void pollBackendAndPromote(
+      scopeRef,
       sessionId,
       queue,
       (drained) => promoteRef.current(drained),
       setQueue,
       isCurrentSession,
     );
-  }, [drainHintCount, sessionId, status, queue, setQueue]);
+  }, [drainHintCount, sessionId, status, queue, setQueue, scopeRef]);
 
   // Backstop: a slow poll that catches a dropped hint.
   useEffect(() => {
@@ -572,6 +601,7 @@ function useMidTurnDrainPromotion({
       latestSessionIdRef.current === requestSessionId;
     const interval = setInterval(() => {
       void pollBackendAndPromote(
+        scopeRef,
         sessionId,
         queue,
         (drained) => promoteRef.current(drained),
@@ -580,7 +610,7 @@ function useMidTurnDrainPromotion({
       );
     }, MID_TURN_BACKSTOP_POLL_MS);
     return () => clearInterval(interval);
-  }, [sessionId, status, queue, setQueue]);
+  }, [sessionId, status, queue, setQueue, scopeRef]);
 }
 
 // Count ``data-pending-drained`` hint parts the backend emits at each
@@ -597,6 +627,7 @@ function countPendingDrainedHints(messages: UIMessage[]): number {
 }
 
 async function pollBackendAndPromote(
+  scopeRef: ScopeRef,
   sessionId: string,
   snapshotQueue: QueuedMessage[],
   promote: (drained: QueuedMessage[]) => void,
@@ -605,7 +636,10 @@ async function pollBackendAndPromote(
 ): Promise<void> {
   let backendCount: number;
   try {
-    const res = await getV2GetPendingMessages(sessionId);
+    const res = await getV2GetPendingMessages(
+      sessionId,
+      pendingRequest(scopeRef.current),
+    );
     if (res.status !== 200) return;
     backendCount = res.data.count;
   } catch {
@@ -642,4 +676,14 @@ async function pollBackendAndPromote(
   // Drop only the drained entries by id; entries appended after the
   // snapshot survive the in-flight poll race.
   setQueue((current) => current.filter((entry) => !drainedIds.has(entry.id)));
+}
+
+function pendingRequest(scope: CopilotTenantScope | undefined): RequestInit {
+  if (!scope) throw new Error("Conversation scope is not ready");
+  return {
+    headers: {
+      [ORG_HEADER_NAME]: scope.organizationId ?? "",
+      [TEAM_HEADER_NAME]: scope.teamId ?? "",
+    },
+  };
 }

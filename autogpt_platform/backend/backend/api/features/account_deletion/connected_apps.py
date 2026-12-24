@@ -8,7 +8,11 @@ from backend.api.features.integrations.router import (
     delete_and_revoke_credentials,
 )
 from backend.data.model import Credentials, is_sdk_default
-from backend.data.user import cleanup_user_managed_credentials
+from backend.data.user import (
+    cleanup_user_managed_credentials,
+    organizations_with_credentials,
+)
+from backend.integrations.credential_scope import credential_scope
 from backend.integrations.credentials_store import (
     is_system_credential,
 )
@@ -23,7 +27,8 @@ MAX_CONCURRENT_REVOKES = 10
 
 
 async def revoke_connected_apps(user_id: str) -> None:
-    """Delete each credential the user connected and revoke it at its provider.
+    """Delete each credential the user connected, in any organization, and
+    revoke it at its provider.
 
     Uses the same delete-then-revoke path as the "disconnect" button, with
     `force=True` so webhooks still in use by an agent are unlinked too, and a
@@ -41,16 +46,26 @@ async def revoke_connected_apps(user_id: str) -> None:
     all. An error listing the credentials or from the managed cleanup
     propagates, so the account stays open.
     """
-    credentials = await creds_manager.store.get_all_creds(user_id)
+    # Every list before the first revoke: one that can't be read leaves the
+    # account open with all its apps, not with some of them gone.
+    connected = [
+        (organization_id, credentials)
+        for organization_id in await organizations_with_credentials(user_id)
+        for credentials in await creds_manager.store.scoped(
+            organization_id
+        ).get_all_creds(user_id)
+        if _is_user_connected(credentials)
+    ]
     # At most a few provider calls at once: someone with many connected apps
     # shouldn't burst the HTTP pool or trip a provider's rate limit.
     slots = asyncio.Semaphore(MAX_CONCURRENT_REVOKES)
 
-    async def revoke(creds: Credentials) -> None:
+    async def revoke(organization_id: str, creds: Credentials) -> None:
         async with slots:
-            await _revoke_one(user_id, creds)
+            with credential_scope(organization_id):
+                await _revoke_one(user_id, creds)
 
-    await asyncio.gather(*(revoke(c) for c in credentials if _is_user_connected(c)))
+    await asyncio.gather(*(revoke(*one) for one in connected))
     await cleanup_user_managed_credentials(user_id)
 
 
