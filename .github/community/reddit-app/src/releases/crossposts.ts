@@ -45,6 +45,8 @@ function versionOfTitle(title: string): string {
 }
 
 async function save(run: Crossposts, original: string, record: CrosspostRecord): Promise<void> {
+  // As for a release's post: the note about a hold covers that hold only.
+  if (!record.held) delete record.heldNoted;
   run.records.set(original, record);
   await saveCrosspost(original, record);
 }

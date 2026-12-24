@@ -70,6 +70,9 @@ function blank(release: Release): ReleaseRecord {
 }
 
 async function save(run: Home, tag: string, record: ReleaseRecord): Promise<void> {
+  // Modmail's note about a hold covers that hold only, so a post that isn't
+  // held has none, and the next hold is noted again.
+  if (!record.held) delete record.heldNoted;
   run.records.set(tag, record);
   const json = JSON.stringify(record);
   if (run.stored.get(tag) === json) return;
@@ -166,8 +169,14 @@ function postsByItself(
   const age = run.deps.now() - published;
   if (age < FRESH_WINDOW) return "fresh";
   if (age >= CATCH_UP_WINDOW) return null;
-  if (record?.catchUp === pauses || (failingSince !== null && published > failingSince)) return "catch-up";
+  if (markedForCatchUp(record, release, pauses) || (failingSince !== null && published > failingSince)) return "catch-up";
   return null;
+}
+
+// The mark belongs to the GitHub release that earned it, not to its tag, and
+// lasts until a pause.
+function markedForCatchUp(record: ReleaseRecord | undefined, release: Release, pauses: number): boolean {
+  return record?.catchUp === pauses && record.releaseId === release.id;
 }
 
 // A release on GitHub's newest page, as the schedule sees it.
@@ -184,7 +193,7 @@ async function follow(run: Home, release: Release, failingSince: number | null, 
       // includes one from the outage that is still under 24 hours old.
       const fromOutage = failingSince !== null && Date.parse(release.publishedAt ?? "") > failingSince;
       let previous = record;
-      if ((byItself === "catch-up" || fromOutage) && record?.catchUp !== pauses) {
+      if ((byItself === "catch-up" || fromOutage) && !markedForCatchUp(record, release, pauses)) {
         previous = {
           ...(record ?? blank(release)),
           releaseId: release.id,

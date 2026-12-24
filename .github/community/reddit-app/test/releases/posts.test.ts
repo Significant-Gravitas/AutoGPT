@@ -341,6 +341,26 @@ describe("when GitHub fails", () => {
     expect(world.reddit.own().map((post) => post.title)).toEqual(["AutoGPT Platform v0.12.5 is out"]);
   });
 
+  test("a catch-up mark belongs to its release: another published later under the same tag doesn't inherit it", async () => {
+    const world = makeWorld();
+    await tick(world);
+    world.github.failing = 503;
+    await tick(world);
+    world.clock.now += 2 * DAY;
+    world.github.add(TAG, { hoursAgo: 30 });
+    world.github.failing = null;
+    world.reddit.failures.add("ownPosts");
+    await tick(world);
+
+    // The release is deleted, and another goes out under its tag after the outage.
+    world.github.remove(TAG);
+    world.github.add(TAG, { hoursAgo: 1 });
+    world.clock.now += DAY;
+    world.reddit.failures.delete("ownPosts");
+    await tick(world);
+    expect(world.reddit.own()).toEqual([]);
+  });
+
   test("a pause while that retry reads GitHub ends the catch-up", async () => {
     const world = makeWorld();
     await tick(world);
@@ -664,6 +684,26 @@ describe("when something goes wrong on Reddit", () => {
     expect(world.reddit.highlights.map((item) => item.postId)).toEqual([post.id]);
     expect(await record()).toMatchObject({ status: "posted", held: false, highlighted: true });
     expect(world.reddit.count("approve")).toBe(0);
+  });
+
+  test("a post held again after a moderator approved it, found by a sync, is noted again", async () => {
+    const world = makeWorld();
+    world.reddit.heldBy = "automod_filtered";
+    world.github.add(TAG);
+    await tick(world);
+    const [post] = world.reddit.own();
+    Object.assign(post, { removed: false, removedBy: undefined });
+    await tick(world);
+    expect(await record()).toMatchObject({ held: false });
+
+    Object.assign(post, { removed: true, removedBy: "automod_filtered" });
+    await menu(world, ENDPOINTS.syncForm, { tag: TAG });
+    expect(await record()).toMatchObject({ held: true });
+    await tick(world);
+    expect(subjects(world)).toEqual([
+      "The release post for AutoGPT Platform v0.12.5 is waiting for approval",
+      "The release post for AutoGPT Platform v0.12.5 is waiting for approval",
+    ]);
   });
 
   test("a held post's note that didn't go out goes on a later run, once", async () => {
