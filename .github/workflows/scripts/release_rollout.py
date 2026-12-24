@@ -157,12 +157,24 @@ class TransportError(Exception):
 class Response:
     status: int
     body: bytes
+    headers: Mapping[str, str] = dataclasses.field(default_factory=dict)
 
     def json(self):
         try:
             return json.loads(self.body or b"null")
         except ValueError:
             return None
+
+    def retry_after(self, default: float) -> float:
+        """The seconds a 429 asks to wait, from Retry-After, else *default*."""
+        for name, value in self.headers.items():
+            if name.lower() == "retry-after":
+                try:
+                    seconds = float(value)
+                except (TypeError, ValueError):
+                    return default  # an HTTP date; not worth reading here
+                return seconds if 0 <= seconds else default
+        return default
 
 
 Transport = Callable[[str, str, Mapping[str, str], "bytes | None"], Response]
@@ -185,13 +197,15 @@ def urllib_transport(
     )
     try:
         with opener.open(request, timeout=HTTP_TIMEOUT) as response:
-            return Response(response.status, response.read(MAX_BYTES))
+            return Response(
+                response.status, response.read(MAX_BYTES), dict(response.headers)
+            )
     except urllib.error.HTTPError as error:
         try:
             data = error.read(MAX_BYTES)
         except Exception:
             data = b""
-        return Response(error.code, data)
+        return Response(error.code, data, dict(error.headers or {}))
     except Exception:
         # The exception's text could name the URL, which may hold a token.
         raise TransportError() from None
@@ -827,10 +841,12 @@ class WorkloadToken:
             )
         self.trades += 1
         status = None
+        waited = 0.0
         for attempt in range(TRIES):
             # A fresh OIDC token for each offer: one PostHog turned away may
             # count as used.
             response = self._offer(self._oidc_token())
+            wait = RETRY_WAIT
             if response is not None:
                 status = response.status
                 data = response.json()
@@ -845,8 +861,13 @@ class WorkloadToken:
                     return token
                 if status != 429 and status < 500:
                     raise RolloutError(self._refusal(status, data))
-            if attempt + 1 < TRIES:
-                self.sleep(RETRY_WAIT)
+                if status == 429:
+                    # PostHog says how long its rate limit lasts.
+                    wait = response.retry_after(RETRY_WAIT)
+            if attempt + 1 == TRIES or waited + wait > RATE_LIMIT_BUDGET:
+                break
+            self.sleep(wait)
+            waited += wait
         if status is None:
             raise RolloutError("PostHog's token exchange: no answer.")
         raise RolloutError(f"PostHog's token exchange: the answer was {status}.")

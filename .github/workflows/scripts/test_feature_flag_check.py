@@ -542,7 +542,8 @@ class FakePostHog:
     ):
         self.pages = pages
         self.status = status
-        self.exchange = list(exchange or [])  # answers to give the exchange first
+        # Answers to give the exchange first; None lets that trade go through.
+        self.exchange = list(exchange or [])
         self.api = api
         self.requests: list[tuple[str, dict]] = []
         self.oidc_tokens: list[str] = []
@@ -559,8 +560,9 @@ class FakePostHog:
         if url == TOKEN_URL:
             form = dict(urllib.parse.parse_qsl(body.decode()))
             self.trades.append(form)
-            if self.exchange:
-                return self.exchange.pop(0)
+            answer = self.exchange.pop(0) if self.exchange else None
+            if answer is not None:
+                return answer
             token = f"phA{len(self.tokens) + 1}_" + "a" * 40
             self.tokens[token] = int(form["resource"].rsplit("/", 1)[1])
             return ffc.Response(200, json.dumps({"access_token": token}).encode())
@@ -586,6 +588,20 @@ class FakePostHog:
             index += 1
         page = pages[index] if index < len(pages) else {"results": [], "next": None}
         return ffc.Response(200, json.dumps(page).encode())
+
+
+def untrusted(code: str) -> "ffc.Response":
+    """PostHog's refusal when no trusted workload matches the job."""
+    return ffc.Response(
+        400,
+        json.dumps(
+            {
+                "error": "invalid_grant",
+                "error_code": code,
+                "error_description": "claims of someone@example.com",
+            }
+        ).encode(),
+    )
 
 
 def flag(key: str, **extra) -> dict:
@@ -787,21 +803,7 @@ class TestSnapshot(unittest.TestCase):
     def test_until_posthog_trusts_the_job_it_writes_nothing_and_passes(self):
         for code in ("workload_no_matching_policy", "workload_policy_request_pending"):
             with self.subTest(code):
-                posthog = FakePostHog(
-                    {},
-                    exchange=[
-                        ffc.Response(
-                            400,
-                            json.dumps(
-                                {
-                                    "error": "invalid_grant",
-                                    "error_code": code,
-                                    "error_description": "claims of someone@example.com",
-                                }
-                            ).encode(),
-                        )
-                    ],
-                )
+                posthog = FakePostHog({}, exchange=[untrusted(code), untrusted(code)])
 
                 run = Run(self.env, transport=posthog)
 
@@ -810,13 +812,40 @@ class TestSnapshot(unittest.TestCase):
                 self.assertFalse(self.path.exists())
                 self.assertFalse(self.output.exists())
                 self.assertEqual(
-                    run.lines[1:],
+                    [line for line in run.lines if not line.startswith("::add-mask::")],
                     [
                         f"::notice::PostHog doesn't trust this job for the Prod project ({code}): "
                         "add a trusted workload to project 117338 for "
-                        "Significant-Gravitas/AutoGPT in the feature-flag-check environment. "
-                        "No snapshot was written."
+                        "Significant-Gravitas/AutoGPT in the feature-flag-check environment.",
+                        f"::notice::PostHog doesn't trust this job for the Dev project ({code}): "
+                        "add a trusted workload to project 281733 for "
+                        "Significant-Gravitas/AutoGPT in the feature-flag-check environment.",
+                        "No snapshot was written.",
                     ],
+                )
+                self.assertNotIn("someone@example.com", run.text)
+
+    def test_trust_in_one_project_only_fails_before_reading_either(self):
+        for refused, trusted in (("Prod", "Dev (281733)"), ("Dev", "Prod (117338)")):
+            with self.subTest(refused=refused):
+                answers = [untrusted("workload_no_matching_policy")]
+                if refused == "Dev":
+                    answers.insert(0, None)  # Prod's trade goes through
+                posthog = FakePostHog({}, exchange=answers)
+
+                run = Run(self.env, transport=posthog)
+
+                self.assertEqual(run.code, 1)
+                # Neither project is read: a snapshot of one would pass for both.
+                self.assertEqual(posthog.requests, [])
+                self.assertFalse(self.path.exists())
+                errors = [line for line in run.lines if line.startswith("::error::")]
+                self.assertEqual(len(errors), 2)
+                self.assertIn(f"for the {refused} project", errors[0])
+                self.assertEqual(
+                    errors[1],
+                    f"::error::PostHog trusts this job for {trusted} only, so no "
+                    "snapshot was written: trust it in both projects, or in neither.",
                 )
 
     def test_a_refusal_of_the_trade_keeps_only_a_code_of_the_expected_form(self):

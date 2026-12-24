@@ -175,8 +175,11 @@ organization admin adds a trusted workload in each project, Dev (281733) and
 Prod (117338): repository `Significant-Gravitas/AutoGPT`, condition
 environment `feature-flag-check`, scope `feature_flag:read`. PostHog trusts
 that environment, which only `dev` and `master` can use, so its branch rule is
-what keeps other branches out. Until PostHog trusts the job, the snapshot job
-writes nothing and passes.
+what keeps other branches out. While PostHog trusts the job in neither
+project, the snapshot job writes nothing and passes. Trusted in only one, it
+fails, so add both workloads together. Removing both later turns the
+comparison off just as quietly: pull requests then warn once the last
+snapshot is a day old.
 
 Before adding the trusted workloads, check that both projects define every
 flag the code declares, in a state the backend can evaluate in memory. The

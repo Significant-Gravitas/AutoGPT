@@ -34,8 +34,9 @@ history. Feature flags themselves are described in
    says how many lines were cut.
 
 Runs that post to the same channel wait for each other, so a sheet's messages
-never mix with the weekly digest's. A `to` release older than `from_tag` is
-refused.
+never mix with the weekly digest's. The whole run waits, so a sheet is
+collected when its turn comes and reads the branch tip of that moment. A `to`
+release older than `from_tag` is refused.
 
 `target` **test** runs the script on `master` against the Dev PostHog project
 and posts to the test channel. It checks the script as merged: the job runs
@@ -181,11 +182,18 @@ employees-only flag as beta.
 | What happens | What the job does |
 |---|---|
 | PostHog's flag list can't be read | Posts one line saying the sheet or digest couldn't be built, with a link to the run, and fails |
-| PostHog doesn't trust the job | The same, and the line names the project, repository and environment to add a trusted workload for |
-| PostHog's token runs out mid-run | Trades a fresh OIDC token for a new one and carries on, up to five times a run |
-| The audit trail can't be read | Posts anyway, with a first line saying so, and warns. The sheet says "since unknown" for every date; the digest says changes of audience weren't read, rather than listing none |
+| PostHog doesn't trust the job when it reads the flag list | The same, and the line names the project, repository and environment to add a trusted workload for |
+| PostHog's token runs out mid-run | Trades a fresh OIDC token for a new one and carries on. A run gets at most five tokens, the first included |
+| PostHog rate-limits the token trade | Waits as long as PostHog's `Retry-After` says, up to a minute in all, then fails as above |
+| The audit trail can't be read | Posts anyway, with a first line saying so, and warns. The sheet says "since unknown" for every date; the digest says changes of audience weren't read, rather than listing none. If PostHog stopped trusting the job during the read, the warning in the run's log names the project, repository and environment |
 | The trail stops short of the range | Posts, with a first line saying how far back it reaches. The digest then shows no changes of audience, as each would start the week from the wrong audience. If the trail doesn't reach the week's end either, its release list says who has each flag as read, and says so |
 | Discord refuses or doesn't answer | Stops and fails; the run's log says how many messages went out |
 
 The job's log and summary hold only fixed text, counts, tags and dates. The
 sheet and digest themselves go only to the channel.
+
+To try a failed post again, check the channel first: messages that went out
+stay there, and a retry posts every message again. Re-running only the failed
+report job posts the facts collected the first time, which the run keeps for
+a week. Re-running every job collects them again: a sheet then reads its
+range's tip afresh, and a digest covers the last full week as of the re-run.

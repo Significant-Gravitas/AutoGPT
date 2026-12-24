@@ -15,8 +15,9 @@ name: AutoGPT Platform - PostHog Flag Snapshot
 # deleted in PostHog turns dev or master red.
 #
 # The schedule and the manual run work once this file is on master, the
-# default branch; until then every push to dev refreshes the snapshot. Until
-# PostHog trusts the job, it writes nothing and passes.
+# default branch; until then every push to dev refreshes the snapshot. While
+# PostHog trusts the job in neither project, it writes nothing and passes;
+# trusted in only one, it fails.
 
 on:
   push:

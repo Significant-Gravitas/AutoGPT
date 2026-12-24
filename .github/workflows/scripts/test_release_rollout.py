@@ -267,6 +267,36 @@ def run(env, services, sleeps=None):
     return code, lines
 
 
+# --- HTTP ---------------------------------------------------------------------------
+
+
+class TestRetryAfter(unittest.TestCase):
+    def test_retry_after_is_read_in_seconds_and_only_then(self):
+        for headers, expected in (
+            ({"Retry-After": "7"}, 7.0),
+            ({"retry-after": "0.5"}, 0.5),
+            ({"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}, 2.0),
+            ({"Retry-After": "-3"}, 2.0),
+            ({"Retry-After": "nan"}, 2.0),
+            ({}, 2.0),
+        ):
+            with self.subTest(headers=headers):
+                self.assertEqual(
+                    rr.Response(429, b"", headers).retry_after(2.0), expected
+                )
+
+    def test_the_transport_keeps_an_errors_headers(self):
+        opener = mock.Mock()
+        opener.open.side_effect = rr.urllib.error.HTTPError(
+            "https://x", 429, "Too Many Requests", {"Retry-After": "3"}, None
+        )
+        with mock.patch.object(rr.urllib.request, "build_opener", return_value=opener):
+            response = rr.urllib_transport("POST", rr.POSTHOG_TOKEN_URL, {}, b"x")
+
+        self.assertEqual(response.status, 429)
+        self.assertEqual(response.retry_after(2.0), 3.0)
+
+
 # --- Class rules ------------------------------------------------------------------
 
 
@@ -1728,6 +1758,7 @@ class TestSheet(RepoCase):
         )
 
         self.assertEqual(code, 0)
+        # A 429 without Retry-After waits as long as a server error does.
         self.assertEqual(sleeps, [2.0, 2.0])
         # A fresh OIDC token for each offer, in case a refused one is spent.
         self.assertEqual(
@@ -1735,6 +1766,58 @@ class TestSheet(RepoCase):
             services.oidc_tokens,
         )
         self.assertEqual(len(set(services.oidc_tokens)), 3)
+
+    def report_with_sleeps(self, services):
+        sleeps = []
+        code, _ = run(
+            {
+                "ROLLOUT_STEP": "report",
+                "ROLLOUT_ENVIRONMENT": "release-rollout",
+                "ROLLOUT_FACTS_PATH": str(self.facts_path),
+                **OIDC_ENV,
+                "DISCORD_ROLLOUT_WEBHOOK_URL": WEBHOOK,
+                "GITHUB_REPOSITORY": "Significant-Gravitas/AutoGPT",
+                "GITHUB_RUN_ID": "42",
+            },
+            services,
+            sleeps,
+        )
+        return code, sleeps
+
+    def test_a_rate_limited_trade_waits_as_long_as_posthog_asks(self):
+        self.collect()
+        services = posthog_for_the_fixture()
+        services.exchange = [rr.Response(429, b"", {"Retry-After": "7"})]
+
+        code, sleeps = self.report_with_sleeps(services)
+
+        self.assertEqual(code, 0)
+        self.assertEqual(sleeps, [7.0])
+
+    def test_rate_limits_past_a_minute_in_all_fail_instead_of_waiting(self):
+        self.collect()
+        for answers, waited in (
+            # Longer than the whole budget: no point waiting at all.
+            ([rr.Response(429, b"", {"retry-after": "120"})], []),
+            # The second wait would pass the budget.
+            ([rr.Response(429, b"", {"Retry-After": "40"})] * 2, [40.0]),
+        ):
+            with self.subTest(waited=waited):
+                services = posthog_for_the_fixture()
+                services.exchange = list(answers)
+
+                code, sleeps = self.report_with_sleeps(services)
+
+                self.assertEqual(code, 1)
+                self.assertEqual(sleeps, waited)
+                self.assertEqual(
+                    services.texts,
+                    [
+                        "```\nThe sheet could not be built: PostHog's token exchange: "
+                        "the answer was 429. "
+                        "Run: https://github.com/Significant-Gravitas/AutoGPT/actions/runs/42\n```"
+                    ],
+                )
 
     def test_a_test_run_reads_the_dev_project_and_says_so(self):
         self.collect()
@@ -2549,7 +2632,8 @@ class TestWorkflow(unittest.TestCase):
         self.assertRegex(upload["uses"], r"^actions/upload-artifact@[0-9a-f]{40}$")
         self.assertRegex(download["uses"], r"^actions/download-artifact@[0-9a-f]{40}$")
         self.assertEqual(upload["with"]["name"], download["with"]["name"])
-        self.assertEqual(upload["with"]["retention-days"], 1)
+        # A week: re-running only a failed report can still read them.
+        self.assertEqual(upload["with"]["retention-days"], 7)
         written = script_step(jobs["collect"], "collect")["env"]["ROLLOUT_FACTS_PATH"]
         read = script_step(jobs["report"], "report")["env"]["ROLLOUT_FACTS_PATH"]
         self.assertEqual(upload["with"]["path"], written)
@@ -2557,17 +2641,21 @@ class TestWorkflow(unittest.TestCase):
         self.assertEqual(written, read)
 
     def test_runs_that_post_to_one_channel_wait_in_one_queue(self):
-        job = load_workflow()["jobs"]["report"]
+        workflow = load_workflow()
 
-        # A scheduled digest and a production sheet share #eng-general.
+        # A scheduled digest and a production sheet share #eng-general. The
+        # whole run waits, so the facts are collected once its turn comes.
         self.assertEqual(
-            job["concurrency"],
+            workflow["concurrency"],
             {
                 "group": "release-rollout-${{ (github.event_name == 'schedule' || inputs.target == 'production') && 'production' || 'test' }}",
                 "cancel-in-progress": False,
                 "queue": "max",
             },
         )
+        # A job-level group of the same name would wait on its own run.
+        for job in workflow["jobs"].values():
+            self.assertNotIn("concurrency", job)
 
     def test_the_week_ends_at_the_schedules_own_time(self):
         minute, hour, _, _, weekday = load_workflow()["on"]["schedule"][0][

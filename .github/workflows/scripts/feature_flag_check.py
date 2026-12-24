@@ -566,9 +566,35 @@ def snapshot(
         return 2
     projects = {}
     try:
+        tokens: dict[str, str] = {}
+        untrusted: list[str] = []
         for name, (label, project_id) in PROJECTS.items():
-            token = workload_token(env, project_id, label, transport, out)
-            flags = read_project(project_id, label, token, transport)
+            try:
+                tokens[name] = workload_token(env, project_id, label, transport, out)
+            except NotTrusted as error:
+                untrusted.append(str(error))
+        if untrusted and not tokens:
+            # Trusted in neither project: not set up yet, or switched off on
+            # purpose. Nothing is written, and the pull request check warns
+            # and passes once the last snapshot is a day old.
+            for line in untrusted:
+                out(f"::notice::{line}")
+            out("No snapshot was written.")
+            return 0
+        if untrusted:
+            # Trusted in one project only: a setup left half done, or one
+            # workload removed. That fails, so it never passes for a check
+            # that still compares.
+            for line in untrusted:
+                out(f"::error::{line}")
+            trusted = _join([PROJECTS[name][0] for name in tokens])
+            out(
+                f"::error::PostHog trusts this job for {trusted} only, so no "
+                "snapshot was written: trust it in both projects, or in neither."
+            )
+            return 1
+        for name, (label, project_id) in PROJECTS.items():
+            flags = read_project(project_id, label, tokens[name], transport)
             projects[name] = {
                 "defined": sorted({digest(k) for k, _ in flags}),
                 "not_local": sorted({digest(k) for k, local in flags if not local}),
@@ -577,11 +603,6 @@ def snapshot(
                 f"{label}: {len(projects[name]['defined'])} flags defined, "
                 f"{len(projects[name]['not_local'])} outside local evaluation."
             )
-    except NotTrusted as error:
-        # No trusted workload yet: nothing is written, and the pull request
-        # check warns and passes without a snapshot.
-        out(f"::notice::{error} No snapshot was written.")
-        return 0
     except SnapshotError as error:
         out(f"::error::{error}")
         return 1

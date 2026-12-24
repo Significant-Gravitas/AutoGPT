@@ -45,6 +45,16 @@ on:
 
 permissions: {}
 
+# One run per channel at a time, so a scheduled digest and a production sheet
+# never interleave their messages. Others wait their turn, and no waiting run
+# is replaced by a newer one. The whole run waits, not just the post, so the
+# facts are collected once its turn comes and a sheet reads the branch tip of
+# the moment it is posted.
+concurrency:
+  group: release-rollout-${{ (github.event_name == 'schedule' || inputs.target == 'production') && 'production' || 'test' }}
+  cancel-in-progress: false
+  queue: max
+
 jobs:
   collect:
     if: github.repository == 'Significant-Gravitas/AutoGPT' && github.ref == 'refs/heads/master'
@@ -75,12 +85,13 @@ jobs:
         run: python3 -I .github/workflows/scripts/release_rollout.py
 
       # The facts are tags, dates, pull request numbers and titles, release
-      # highlights and flag keys: all public in this repository already.
+      # highlights and flag keys: all public in this repository already. Kept
+      # a week, so re-running only a failed report posts what was collected.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rollout-facts
           path: ${{ runner.temp }}/rollout/facts.json
-          retention-days: 1
+          retention-days: 7
           if-no-files-found: error
 
   report:
@@ -96,13 +107,6 @@ jobs:
     env:
       # The environment's name for the script: the same expression as above.
       ROLLOUT_ENVIRONMENT: ${{ (github.event_name == 'schedule' || inputs.target == 'production') && 'release-rollout' || 'release-rollout-test' }}
-    # One run per channel at a time, so a scheduled digest and a production
-    # sheet never interleave their messages. Others wait their turn, and no
-    # waiting run is replaced by a newer one.
-    concurrency:
-      group: release-rollout-${{ (github.event_name == 'schedule' || inputs.target == 'production') && 'production' || 'test' }}
-      cancel-in-progress: false
-      queue: max
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
