@@ -228,6 +228,28 @@ async def test_a_search_hit_with_another_number_is_not_taken_for_the_client(jobb
     assert (result["client_id"], result["created"]) == ("c", True)
 
 
+@pytest.mark.parametrize(
+    "contact",
+    [{"email": "sam@example.com"}, {"phone": "(555) 010-0100"}],
+    ids=["email", "phone"],
+)
+async def test_two_clients_sharing_a_contact_detail_are_not_chosen_between(
+    jobber, contact
+):
+    partner = {**EXISTING, "id": "client-2"}
+    jobber.return_value = reply({"clients": {"nodes": [EXISTING, partner]}})
+
+    with pytest.raises(JobberError, match="2 active clients"):
+        await run(
+            JobberCreateClientBlock(),
+            first_name="Sam",
+            street="123 Main St",
+            **contact,
+        )
+
+    jobber.assert_awaited_once()
+
+
 async def test_the_same_digits_in_another_country_are_another_number(jobber):
     abroad = {**EXISTING, "phones": [{"number": "+44 555 010 0100"}], "emails": []}
     jobber.side_effect = [

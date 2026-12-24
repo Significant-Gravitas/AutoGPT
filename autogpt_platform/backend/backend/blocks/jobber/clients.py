@@ -292,9 +292,17 @@ class JobberCreateClientBlock(Block):
                 {"search": term},
             )
             found = parse(_Candidates, data.get("clients"))
-            for client in found.nodes:
-                if matches(wanted, client):
-                    return client.as_new_client()
+            same = [client for client in found.nodes if matches(wanted, client)]
+            if len(same) > 1:
+                # People in one household or office can share a phone or email.
+                raise JobberError(
+                    f"Jobber has {len(same)} active clients with this email or "
+                    "phone. Find the right one with Find Jobber Clients, then use "
+                    "their client ID to add the property or request.",
+                    422,
+                )
+            if same:
+                return same[0].as_new_client()
         return None
 
     @staticmethod
