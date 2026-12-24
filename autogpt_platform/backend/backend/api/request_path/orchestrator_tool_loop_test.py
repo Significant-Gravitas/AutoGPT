@@ -48,7 +48,9 @@ class _FakeOpenAI:
         if turn <= len(self.calls):
             [tool] = body["tools"]
             # The tool's own parameter names, matched by how each pin ends.
-            names = {name.split("_")[-1]: name for name in tool["parameters"]["properties"]}
+            names = {
+                name.split("_")[-1]: name for name in tool["parameters"]["properties"]
+            }
             output: dict[str, Any] = {
                 "type": "function_call",
                 "id": f"fc_{turn}",
@@ -65,7 +67,9 @@ class _FakeOpenAI:
                 "id": "msg_1",
                 "role": "assistant",
                 "status": "completed",
-                "content": [{"type": "output_text", "text": "Done.", "annotations": []}],
+                "content": [
+                    {"type": "output_text", "text": "Done.", "annotations": []}
+                ],
             }
         return web.json_response(
             {
