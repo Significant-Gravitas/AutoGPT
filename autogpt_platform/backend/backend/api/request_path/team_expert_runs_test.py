@@ -619,7 +619,7 @@ async def test_entries_made_hidden_before_are_shown(
     accounts: Accounts, scene: Scene
 ) -> None:
     another = await accounts.workflow(scene.admin, scene.org_id, scene.squad)
-    theirs = {"teamId": scene.squad}
+    theirs = {"teamId": scene.squad, "userId": None}
     await db.libraryagent.update_many(where=theirs, data={"isHidden": True})
     made_by_the_team = await db.libraryagent.create(
         data={
