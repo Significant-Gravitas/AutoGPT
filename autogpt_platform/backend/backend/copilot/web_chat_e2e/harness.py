@@ -35,6 +35,7 @@ from backend.copilot import participants_db, rate_limit, stream_registry
 from backend.copilot.config import ChatConfig
 from backend.copilot.model import (
     ChatMessage,
+    LocalExecutionTargetMetadata,
     append_and_save_message,
     create_chat_session,
     invalidate_session_cache,
@@ -51,6 +52,7 @@ from backend.data.user import get_or_create_user
 from backend.util.background import _background_tasks
 from backend.util.settings import BehaveAs, Settings
 
+from .computer import connected_computer, register_local_pc_app
 from .records import UNRECORDED_HEADERS, recorded
 from .transport import StreamingASGITransport, opens_a_turn, read_frames
 from .turns import TurnTap
@@ -124,6 +126,10 @@ class World:
         self._templates: list[str] = []
         self._experts: list[str] = []
         self._orgs: list[str] = []
+        # The computer each Local PC chat works on, and the Local PC app when
+        # the scenario registered it.
+        self._computers: dict[str, str] = {}
+        self._local_pc_app: str | None = None
         self.chats: set[str] = set()
         # Settings an operator sets: payment on the platform's model, and the
         # environment's per-flag overrides.
@@ -332,6 +338,36 @@ class World:
         )
         self.chats.add(made.session_id)
         return self.name(made.session_id, f"<{label}>")
+
+    async def chat_on_local_pc(self, owner: Account, label: str) -> str:
+        """A Local PC chat of ``owner``'s, working in a folder on their
+        computer, made in the data layer: picking the folder takes the
+        desktop app."""
+        machine_id = self.name(f"machine-{uuid.uuid4().hex[:12]}", "<computer>")
+        made = await create_chat_session(
+            owner.user_id,
+            dry_run=False,
+            execution_target=LocalExecutionTargetMetadata(
+                machine_id=machine_id,
+                directory_ref=self.name(str(uuid.uuid4()), "<folder>"),
+                allowed_root="/home/you/work",
+                root_fingerprint="0" * 64,
+                root_grant="folder-grant",
+            ),
+        )
+        self.chats.add(made.session_id)
+        self._computers[made.session_id] = machine_id
+        await self._name_workspace(owner, made.session_id)
+        return self.name(made.session_id, f"<{label}>")
+
+    @asynccontextmanager
+    async def computer(self, owner: Account, chat_id: str) -> AsyncIterator[None]:
+        """The computer ``owner``'s Local PC chat works on, connected as the
+        desktop app connects it for as long as the block runs, then gone."""
+        if self._local_pc_app is None:
+            self._local_pc_app = await register_local_pc_app()
+        async with connected_computer(app, owner.user_id, self._computers[chat_id]):
+            yield
 
     async def _name_workspace(self, owner: Account, chat_id: str) -> None:
         """Name the organization and team the chat was made in after its
@@ -600,6 +636,12 @@ class World:
         await prisma.models.Organization.prisma().delete_many(
             where={"id": {"in": self._orgs}}
         )
+        # Only a Local PC app this scenario registered; its tokens went with
+        # their accounts.
+        if self._local_pc_app is not None:
+            await prisma.models.OAuthApplication.prisma().delete_many(
+                where={"id": self._local_pc_app}
+            )
 
 
 def _running_listeners() -> list[asyncio.Task[Any]]:
