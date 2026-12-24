@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timedelta, timezone
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -274,21 +275,29 @@ class JobberCreateClientBlock(Block):
         # Jobber may store a number formatted differently from the one given,
         # so a phone is also searched for by its digits alone.
         terms = dict.fromkeys(term for term in (email, phone, _digits(phone)) if term)
+        # Jobber's search takes several seconds to include a new client, so
+        # clients added in the last few minutes are listed beside each search.
+        since = datetime.now(timezone.utc) - timedelta(minutes=2)
         by_email: dict[str, _Candidate] = {}
         by_phone: dict[str, _Candidate] = {}
         for term in terms:
             data = await api.read(
-                """query FindDuplicate($search: String!) {
+                """query FindDuplicate($search: String!, $since: ISO8601DateTime!) {
                   clients(searchTerm: $search, first: 20, filter: { isArchived: false }) {
-                    nodes {
-                      id jobberWebUri emails { address } phones { number }
-                      clientProperties(first: 2) { nodes { id } }
-                    }
+                    nodes { ...Candidate }
                   }
+                  recent: clients(
+                    first: 20, filter: { isArchived: false, createdAt: { after: $since } }
+                  ) { nodes { ...Candidate } }
+                }
+                fragment Candidate on Client {
+                  id jobberWebUri emails { address } phones { number }
+                  clientProperties(first: 2) { nodes { id } }
                 }""",
-                {"search": term},
+                {"search": term, "since": since.isoformat(timespec="seconds")},
             )
-            for client in parse(_Candidates, data.get("clients")).nodes:
+            found = parse(_Duplicates, data)
+            for client in found.clients.nodes + found.recent.nodes:
                 if email and _same_email(email, client):
                     by_email[client.id] = client
                 if phone and _same_phone(phone, client):
@@ -642,6 +651,11 @@ class _Candidate(BaseModel):
 
 class _Candidates(BaseModel):
     nodes: list[_Candidate]
+
+
+class _Duplicates(BaseModel):
+    clients: _Candidates
+    recent: _Candidates
 
 
 class _CreatedProperties(BaseModel):

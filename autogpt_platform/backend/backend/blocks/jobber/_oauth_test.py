@@ -227,6 +227,28 @@ async def test_a_token_warning_is_logged_without_the_tokens(post, caplog):
     assert "new-refresh" not in caplog.text
 
 
+@pytest.mark.parametrize(
+    "text, code",
+    [
+        ("The provided refresh token is not valid.", "invalid_grant"),
+        (
+            "The provided client id and secret do not match an existing application",
+            "invalid_client",
+        ),
+        ("Something else", None),
+    ],
+)
+async def test_jobbers_plain_text_refusals_are_understood(post, text, code):
+    """Jobber's token endpoint answers a refusal in plain text, not JSON."""
+    post.return_value = Mock(ok=False, status=401, content=text.encode())
+
+    with pytest.raises(OAuthTokenRequestError) as caught:
+        await handler().refresh_tokens(connected())
+
+    assert caught.value.error_code == code
+    assert text not in str(caught.value)
+
+
 @pytest.mark.parametrize("expires_at", [None, 1], ids=["current", "expired"])
 async def test_removing_a_connection_leaves_the_jobber_account_connected(
     post, expires_at

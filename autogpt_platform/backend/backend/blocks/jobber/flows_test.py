@@ -2,6 +2,7 @@
 find or add a client, pick or add a property, open a request, and read the
 client's jobs and invoices."""
 
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -61,6 +62,9 @@ REQUEST = {
 
 
 def reply(data: dict[str, Any]) -> Mock:
+    if "clients" in data:
+        # The duplicate check also lists clients added moments ago.
+        data = {"recent": {"nodes": []}, **data}
     response = Mock(ok=True, status=200)
     response.content = json.dumps({"data": data}).encode()
     return response
@@ -139,9 +143,9 @@ async def test_a_new_lead_becomes_a_client_with_a_service_request(jobber):
     assert request["request"].status == "new"
     by_email, by_phone, by_digits, create, open_request = sent(jobber)
     assert "isArchived: false" in by_email["query"]
-    assert by_email["variables"] == {"search": "sam@example.com"}
-    assert by_phone["variables"] == {"search": "555-010-0100"}
-    assert by_digits["variables"] == {"search": "5550100100"}
+    assert by_email["variables"]["search"] == "sam@example.com"
+    assert by_phone["variables"]["search"] == "555-010-0100"
+    assert by_digits["variables"]["search"] == "5550100100"
     assert create["variables"]["input"] == {
         "firstName": "Sam",
         "lastName": "Patel",
@@ -204,9 +208,9 @@ async def test_a_phone_written_differently_is_also_searched_for_by_its_digits(
     )
 
     assert (result["client_id"], result["created"]) == ("client-1", False)
-    assert [body["variables"] for body in sent(jobber)] == [
-        {"search": "+1 555 010 0100"},
-        {"search": "5550100100"},
+    assert [body["variables"]["search"] for body in sent(jobber)] == [
+        "+1 555 010 0100",
+        "5550100100",
     ]
 
 
@@ -248,6 +252,24 @@ async def test_two_clients_sharing_a_contact_detail_are_not_chosen_between(
         )
 
     assert all("mutation" not in body["query"] for body in sent(jobber))
+
+
+async def test_a_client_added_moments_ago_is_found_before_jobber_can_search_for_them(
+    jobber,
+):
+    other = {**EXISTING, "id": "client-2", "emails": [], "phones": []}
+    jobber.return_value = reply(
+        {"clients": {"nodes": []}, "recent": {"nodes": [other, EXISTING]}}
+    )
+
+    result = await run(
+        JobberCreateClientBlock(), first_name="Sam", email="sam@example.com"
+    )
+
+    assert (result["client_id"], result["created"]) == ("client-1", False)
+    (body,) = sent(jobber)
+    since = datetime.fromisoformat(body["variables"]["since"])
+    assert timedelta(0) < datetime.now(timezone.utc) - since < timedelta(minutes=10)
 
 
 async def test_an_email_and_a_phone_of_different_clients_are_not_chosen_between(jobber):
@@ -861,7 +883,8 @@ async def test_invoices_come_newest_first_with_what_is_still_owed(jobber):
     }
     body = sent(jobber)[0]
     assert "filter: { clientId: $clientId }" in body["query"]
-    assert "key: ISSUED_DATE, direction: DESCENDING" in body["query"]
+    # A draft has no issued date to sort by.
+    assert "key: CREATED_AT, direction: DESCENDING" in body["query"]
     assert body["variables"] == {"clientId": "client-1", "first": 20, "after": "c1"}
 
 

@@ -195,7 +195,8 @@ def _raise_for_token_error(response: Response) -> None:
     try:
         refusal = _TokenRefusal.model_validate_json(response.content)
     except ValidationError:
-        refusal = _TokenRefusal()
+        # Jobber answers most refusals in plain text.
+        refusal = _TokenRefusal(message=response.content.decode(errors="replace"))
     text = f"{refusal.error_description} {refusal.message}".lower()
     if refusal.error == "invalid_grant" or "refresh token is not valid" in text:
         # An expired, revoked or already-rotated grant: only a new sign-in helps.

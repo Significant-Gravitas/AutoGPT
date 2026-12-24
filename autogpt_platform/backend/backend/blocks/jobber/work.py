@@ -258,7 +258,7 @@ class JobberListClientInvoicesBlock(Block):
               client(id: $clientId) {{ id }}
               invoices(
                 filter: {{ clientId: $clientId }},
-                sort: [{{ key: ISSUED_DATE, direction: DESCENDING }}],
+                sort: [{{ key: CREATED_AT, direction: DESCENDING }}],
                 first: $first, after: $after
               ) {{
                 nodes {{ {INVOICE_FIELDS} }}
