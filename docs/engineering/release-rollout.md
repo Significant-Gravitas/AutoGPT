@@ -143,21 +143,35 @@ before publishing.
 | `release-rollout` | `master` only | Prod (117338) | #eng-general |
 | `release-rollout-test` | `master` only | Dev (281733) | a channel in the private test server |
 
-Each environment holds two secrets:
+No PostHog key is stored anywhere. The report job asks GitHub for an OIDC
+token and trades it with PostHog for a token that reads one project for a few
+minutes, through PostHog's
+[workload identity](https://posthog.com/docs/workload-identity). PostHog gives
+that token the scopes of a trusted workload, which an organization admin adds
+in each project:
 
-- `POSTHOG_FLAGS_READ_KEY`: a PostHog personal API key with only the
-  `feature_flag:read` and `activity_log:read` scopes, limited to that
-  environment's project.
-- `DISCORD_ROLLOUT_WEBHOOK_URL`: the channel's webhook.
+| PostHog project | Repository | Condition | Scopes |
+|---|---|---|---|
+| Prod (117338) | `Significant-Gravitas/AutoGPT` | environment `release-rollout` | `feature_flag:read`, `activity_log:read` |
+| Dev (281733) | `Significant-Gravitas/AutoGPT` | environment `release-rollout-test` | `feature_flag:read`, `activity_log:read` |
 
-Without either secret, the report step reads nothing from PostHog, posts
-nothing and passes. The collect step still runs first: it reads git and, for a
-digest, GitHub's release list, and the job fails if that does. The weekly
-schedule uses `release-rollout`, so it starts posting once those secrets
-exist.
+PostHog trusts the environment, so the environment's branch rule is what keeps
+other branches out: keep both on `master` only. GitHub creates an environment
+a job names without any rules, so set the rule before adding the trusted
+workload. Only the report job is in an environment; the collect job, which
+reads git history, can't ask for an OIDC token at all.
 
-To rotate a key or a webhook, make the new one, replace the secret, then delete
-the old one.
+Each environment holds one secret, `DISCORD_ROLLOUT_WEBHOOK_URL`: the
+channel's webhook. Discord has nothing like workload identity. Without the
+webhook, the report job reads nothing from PostHog, posts nothing and passes.
+The collect job still runs first: it reads git and, for a digest, GitHub's
+release list, and the run fails if that does. The weekly schedule uses
+`release-rollout`, so it starts posting once that secret exists.
+
+To rotate the webhook, make a new one, replace the secret, then delete the old
+one. Nothing needs rotating on the PostHog side: each token lasts minutes, and
+disabling or deleting the trusted workload stops its tokens within about ten
+seconds.
 
 The Dev project has no employees cohort, so a test run shows an
 employees-only flag as beta.
@@ -167,6 +181,8 @@ employees-only flag as beta.
 | What happens | What the job does |
 |---|---|
 | PostHog's flag list can't be read | Posts one line saying the sheet or digest couldn't be built, with a link to the run, and fails |
+| PostHog doesn't trust the job | The same, and the line names the project, repository and environment to add a trusted workload for |
+| PostHog's token runs out mid-run | Trades a fresh OIDC token for a new one and carries on, up to five times a run |
 | The audit trail can't be read | Posts anyway, with a first line saying so, and warns. The sheet says "since unknown" for every date; the digest says changes of audience weren't read, rather than listing none |
 | The trail stops short of the range | Posts, with a first line saying how far back it reaches. The digest then shows no changes of audience, as each would start the week from the wrong audience. If the trail doesn't reach the week's end either, its release list says who has each flag as read, and says so |
 | Discord refuses or doesn't answer | Stops and fails; the run's log says how many messages went out |

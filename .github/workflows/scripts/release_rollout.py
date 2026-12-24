@@ -1,12 +1,13 @@
 """Write the rollout sheet and the weekly shipped digest, and post them to the team.
 
 `.github/workflows/platform-release-rollout.yml` runs this on `master` in two
-steps. With ROLLOUT_STEP=collect it reads only the repository and GitHub's
-release list and writes a facts file; that step holds only the job's
-read-only GitHub token. With
-ROLLOUT_STEP=report it reads the facts file and PostHog's flags, builds the
-text and posts it to a team Discord channel as code blocks; that step runs no
-git command.
+jobs. With ROLLOUT_STEP=collect it reads only the repository and GitHub's
+release list and writes a facts file; that job holds only a read-only GitHub
+token. With ROLLOUT_STEP=report it reads the facts file and PostHog's flags,
+builds the text and posts it to a team Discord channel as code blocks; that
+job runs no git command. No PostHog key is stored anywhere: the report job
+trades its GitHub OIDC token for a PostHog token that lasts minutes
+(PostHog's workload identity).
 
 - The rollout sheet (ROLLOUT_MODE=sheet) says which flags are not on for
   everyone, since when, and which pull requests in a release range touch
@@ -31,6 +32,7 @@ import sys
 import time
 import unicodedata
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Callable, Iterator, Mapping
@@ -40,6 +42,19 @@ RELEASE_URL = f"https://github.com/{REPOSITORY}/releases/tag/"
 GITHUB_API = "https://api.github.com"
 POSTHOG_HOST = "https://eu.posthog.com"
 DISCORD_API = "https://discord.com/api/v10"
+
+# PostHog's workload identity: the job asks GitHub for an OIDC token whose
+# audience is PostHog, and trades it here (RFC 8693) for a token that reads
+# one project with the scopes of the trusted workload PostHog matched.
+POSTHOG_TOKEN_URL = f"{POSTHOG_HOST}/oauth/token/"
+TOKEN_EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange"
+ID_TOKEN = "urn:ietf:params:oauth:token-type:id_token"
+WORKLOAD_ERROR_RE = re.compile(r"workload_[a-z_]{1,60}|temporarily_unavailable")
+# PostHog answers these when no trusted workload matches the job yet.
+NOT_TRUSTED = ("workload_no_matching_policy", "workload_policy_request_pending")
+# PostHog's token lasts at most 10 minutes and never past GitHub's, which
+# lasts about 5, so a long run trades again. This bounds how often.
+MAX_TRADES = 5
 
 # Environment -> (PostHog project id, how the text names it). The project is
 # never taken from an input.
@@ -127,6 +142,10 @@ class RolloutError(Exception):
     """A failure whose message is fixed text, safe for the public log."""
 
 
+class Unauthorized(RolloutError):
+    """The answer was 401: the credential was refused, or had run out."""
+
+
 class TransportError(Exception):
     """A request got no HTTP response."""
 
@@ -199,6 +218,8 @@ def get_json(
                 if data is None:
                     raise RolloutError(f"{what} was not JSON.")
                 return data
+            if status == 401:
+                raise Unauthorized(f"{what}: the answer was 401.")
             if status != 429 and status < 500:
                 raise RolloutError(f"{what}: the answer was {status}.")
         if attempt + 1 < TRIES:
@@ -767,16 +788,153 @@ class Trail:
     complete: bool = True  # False when the page limit stopped it short of the horizon
 
 
-class PostHog:
-    def __init__(self, project_id: int, key: str, transport: Transport, sleep):
-        self.base = f"{POSTHOG_HOST}/api/projects/{project_id}"
-        self.headers = {
-            "Authorization": f"Bearer {key}",
+class WorkloadToken:
+    """A PostHog token for one project, traded for the job's GitHub OIDC
+    token, so no PostHog key is stored. PostHog gives it the scopes of the
+    trusted workload that matches this repository and the job's environment.
+
+    Both tokens are masked in the log the moment they arrive.
+    """
+
+    def __init__(
+        self,
+        env: Mapping[str, str],
+        project_id: int,
+        environment: str,
+        transport: Transport,
+        sleep,
+        out,
+    ):
+        # GitHub sets both for a job with the id-token: write permission.
+        self.request_url = env.get("ACTIONS_ID_TOKEN_REQUEST_URL", "")
+        self.request_token = env.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "")
+        self.project_id = project_id
+        self.environment = environment
+        self.transport = transport
+        self.sleep = sleep
+        self.out = out
+        self.value = ""
+        self.trades = 0
+
+    def get(self) -> str:
+        return self.value or self.renew()
+
+    def renew(self) -> str:
+        """Trade a fresh OIDC token for a fresh PostHog token."""
+        if self.trades >= MAX_TRADES:
+            raise RolloutError(
+                f"Stopped after trading for {MAX_TRADES} PostHog tokens in one run."
+            )
+        self.trades += 1
+        status = None
+        for attempt in range(TRIES):
+            # A fresh OIDC token for each offer: one PostHog turned away may
+            # count as used.
+            response = self._offer(self._oidc_token())
+            if response is not None:
+                status = response.status
+                data = response.json()
+                if status == 200:
+                    token = data.get("access_token") if isinstance(data, dict) else None
+                    if not isinstance(token, str) or not token:
+                        raise RolloutError(
+                            "PostHog's token exchange answer held no token."
+                        )
+                    self.out(f"::add-mask::{token}")
+                    self.value = token
+                    return token
+                if status != 429 and status < 500:
+                    raise RolloutError(self._refusal(status, data))
+            if attempt + 1 < TRIES:
+                self.sleep(RETRY_WAIT)
+        if status is None:
+            raise RolloutError("PostHog's token exchange: no answer.")
+        raise RolloutError(f"PostHog's token exchange: the answer was {status}.")
+
+    def _oidc_token(self) -> str:
+        if not self.request_url.startswith("https://") or not self.request_token:
+            raise RolloutError(
+                "The job can't ask GitHub for an OIDC token: it needs the id-token: write permission."
+            )
+        separator = "&" if "?" in self.request_url else "?"
+        url = (
+            self.request_url
+            + separator
+            + urllib.parse.urlencode({"audience": POSTHOG_HOST})
+        )
+        headers = {
+            "Authorization": f"Bearer {self.request_token}",
             "Accept": "application/json",
             "User-Agent": API_USER_AGENT,
         }
+        data = get_json(self.transport, self.sleep, url, headers, "GitHub's OIDC token")
+        token = data.get("value") if isinstance(data, dict) else None
+        if not isinstance(token, str) or not token:
+            raise RolloutError("GitHub's OIDC token answer held no token.")
+        self.out(f"::add-mask::{token}")
+        return token
+
+    def _offer(self, oidc_token: str) -> Response | None:
+        """PostHog's answer to one trade, or None if it gave none."""
+        body = urllib.parse.urlencode(
+            {
+                "grant_type": TOKEN_EXCHANGE,
+                "subject_token_type": ID_TOKEN,
+                "subject_token": oidc_token,
+                "resource": f"{POSTHOG_HOST}/api/projects/{self.project_id}",
+            }
+        ).encode()
+        headers = {
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Accept": "application/json",
+            "User-Agent": API_USER_AGENT,
+        }
+        try:
+            return self.transport("POST", POSTHOG_TOKEN_URL, headers, body)
+        except TransportError:
+            return None
+
+    def _refusal(self, status: int, data) -> str:
+        """Fixed text for a refusal. Only PostHog's error code is kept, and
+        only when it has the expected form: the rest of the answer can echo
+        the job's claims."""
+        code = data.get("error_code") if isinstance(data, dict) else None
+        if not isinstance(code, str) or not WORKLOAD_ERROR_RE.fullmatch(code):
+            return f"PostHog's token exchange: the answer was {status}."
+        if code in NOT_TRUSTED:
+            return (
+                f"PostHog doesn't trust this job ({code}): add a trusted workload "
+                f"to project {self.project_id} for {REPOSITORY} in the "
+                f"{self.environment} environment."
+            )
+        return f"PostHog refused the job's OIDC token ({code})."
+
+
+class PostHog:
+    def __init__(
+        self, project_id: int, token: WorkloadToken, transport: Transport, sleep
+    ):
+        self.base = f"{POSTHOG_HOST}/api/projects/{project_id}"
+        self.token = token
         self.transport = transport
         self.sleep = sleep
+
+    def _headers(self, token: str) -> dict[str, str]:
+        return {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/json",
+            "User-Agent": API_USER_AGENT,
+        }
+
+    def _get(self, url: str, what: str):
+        headers = self._headers(self.token.get())
+        try:
+            return get_json(self.transport, self.sleep, url, headers, what)
+        except Unauthorized:
+            # The token lasts minutes, so a 401 most likely means it ran out:
+            # trade for a new one and ask once more.
+            headers = self._headers(self.token.renew())
+            return get_json(self.transport, self.sleep, url, headers, what)
 
     def flags(self) -> list[FlagDef]:
         """Every flag the project defines, archived ones included. The list
@@ -798,9 +956,7 @@ class PostHog:
                 f"{self.base}/feature_flags/?archived={archived}"
                 f"&limit={FLAG_PAGE_SIZE}&offset={offset}"
             )
-            data = get_json(
-                self.transport, self.sleep, url, self.headers, "PostHog's flag list"
-            )
+            data = self._get(url, "PostHog's flag list")
             results = data.get("results") if isinstance(data, dict) else None
             if not isinstance(results, list):
                 raise RolloutError("PostHog's flag list was not the expected JSON.")
@@ -819,9 +975,7 @@ class PostHog:
         oldest = None
         for page in range(1, MAX_ACTIVITY_PAGES + 1):
             url = f"{self.base}/feature_flags/activity/?limit={ACTIVITY_PAGE_SIZE}&page={page}"
-            data = get_json(
-                self.transport, self.sleep, url, self.headers, "PostHog's audit trail"
-            )
+            data = self._get(url, "PostHog's audit trail")
             results = data.get("results") if isinstance(data, dict) else None
             if not isinstance(results, list):
                 raise RolloutError("PostHog's audit trail was not the expected JSON.")
@@ -1706,20 +1860,17 @@ def report(
     mode = facts["mode"]
     project_id, where = ENVIRONMENTS[environment]
     webhook_url = env.get("DISCORD_ROLLOUT_WEBHOOK_URL", "").strip()
-    key = env.get("POSTHOG_FLAGS_READ_KEY", "").strip()
-    if not webhook_url or not key:
-        missing = (
-            "DISCORD_ROLLOUT_WEBHOOK_URL"
-            if not webhook_url
-            else "POSTHOG_FLAGS_READ_KEY"
-        )
+    if not webhook_url:
         out(
-            f"::notice::{environment} has no {missing} secret, so nothing was read or posted."
+            f"::notice::{environment} has no DISCORD_ROLLOUT_WEBHOOK_URL secret, so nothing was read or posted."
         )
         return 0
     webhook = Webhook(webhook_url, transport, sleep)
     webhook.mask(out)
-    posthog = PostHog(project_id, key, transport, sleep)
+    # The first read trades for the token, so a refusal is posted like any
+    # other failure to read the flag list.
+    token = WorkloadToken(env, project_id, environment, transport, sleep, out)
+    posthog = PostHog(project_id, token, transport, sleep)
     try:
         flags = {flag.key: flag for flag in posthog.flags()}
     except RolloutError as error:
