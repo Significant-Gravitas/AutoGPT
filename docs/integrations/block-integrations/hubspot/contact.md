@@ -1,7 +1,16 @@
+---
+description: Create, update and retrieve contact records in the HubSpot CRM.
+layout:
+  description:
+    visible: false
+---
+
 # HubSpot Contact
 <!-- MANUAL: file_description -->
 Blocks for managing HubSpot contact records in the CRM.
 <!-- END MANUAL -->
+
+[HubSpot on AutoGPT](https://agpt.co/integrations/hubspot/)
 
 ## Hub Spot Contact
 

@@ -36,6 +36,7 @@ from backend.api.features.experts.models import Expert
 from backend.copilot.active_turns import spawn_limit_message
 from backend.copilot.budget_signal import build_spawn_state_note
 from backend.copilot.context import get_current_permissions
+from backend.copilot.expert_reach import reaches_expert, still_reaches
 from backend.copilot.gate import child_autopilot_mode
 from backend.copilot.model import (
     ChatSession,
@@ -50,10 +51,15 @@ from backend.copilot.sdk.session_waiter import (
 )
 from backend.copilot.tree import SpawnRequest
 from backend.data.db_accessors import experts_db
+from backend.data.tenancy import ResourceAccess
 
 from .base import BaseTool
 from .expert_delegation import (
+    DELEGATED_TASK_KEY,
     chain_refusal,
+    delegation_call_id,
+    is_card_retry,
+    is_first_task,
     resolve_target_expert,
     safe_caller_name,
     sent_from_metadata,
@@ -67,6 +73,7 @@ from .run_sub_session import (
     list_sub_workspace_files,
     response_from_outcome,
 )
+from .stopped_sub_session import stopped_response, stopped_while_waiting
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +88,13 @@ class DelegateToExpertTool(BaseTool):
     @property
     def requires_auth(self) -> bool:
         return True
+
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "create"
+
+    def additional_resource_accesses(self, **kwargs) -> tuple[ResourceAccess, ...]:
+        return ("execute",)
 
     @property
     def description(self) -> str:
@@ -207,7 +221,7 @@ class DelegateToExpertTool(BaseTool):
     ) -> Expert | ErrorResponse:
         """Resolve the teammate, refusing anyone who can't safely take work."""
         try:
-            target = await resolve_target_expert(user_id, target_id)
+            target = await resolve_target_expert(user_id, target_id, session)
         except Exception as e:
             logger.warning(f"Delegate target lookup failed for {target_id}: {e}")
             return self._error(
@@ -215,7 +229,15 @@ class DelegateToExpertTool(BaseTool):
             )
         if target is None or target.is_archived:
             return self._error(
-                await unknown_target_message(user_id, target_id, session.expert_id),
+                await unknown_target_message(
+                    user_id, target_id, session.expert_id, session
+                ),
+                session,
+            )
+        if not await reaches_expert(user_id, target, session):
+            return self._error(
+                f"No active expert with id {target_id} you can work with here. Pick one "
+                "of the teammates listed in your team context.",
                 session,
             )
         if (paused := paused_refusal(target)) is not None:
@@ -252,6 +274,14 @@ async def start_delegation(
     The part of ``delegate_to_expert`` after its checks. The caller has
     already resolved *target* and cleared ``chain_refusal``.
     """
+    # Only the hire card's own hand-off introduces a new expert. Its Try again
+    # arrives here through Otto; any other delegation just starts the work.
+    # Read before the thread opens: once it exists, every expert has a chat.
+    first_task = (
+        not delegated_session_id
+        and is_card_retry(session, target.name)
+        and await is_first_task(user_id, target.id)
+    )
     inner_session_id = await _resolve_session(
         user_id=user_id,
         session=session,
@@ -269,6 +299,7 @@ async def start_delegation(
         system_context=system_context,
         opened_here=not delegated_session_id,
         wait_for_result=wait_for_result,
+        first_task=first_task,
     )
 
 
@@ -282,6 +313,7 @@ async def run_delegated_turn(
     system_context: str = "",
     opened_here: bool,
     wait_for_result: int,
+    first_task: bool = False,
 ) -> ToolResponseBase:
     """Queue *prompt* on a delegation thread and report what happened.
 
@@ -290,25 +322,33 @@ async def run_delegated_turn(
     task handed to a new hire runs exactly like any other delegation: same
     provenance, permissions, mode and result contract. ``opened_here``
     drops a thread this call opened when its turn never reached it
-    (``TurnNotDispatched`` is re-raised after).
+    (``TurnNotDispatched`` is re-raised after). ``first_task`` marks the
+    expert's first turn ever, in any chat (see ``_FIRST_TASK_NOTE``).
     """
-    caller = await _caller_name(user_id, session.expert_id)
+    caller = await _caller_name(user_id, session.expert_id, session)
     started_at = time.monotonic()
     try:
         outcome, result = await run_copilot_turn_via_queue(
             session_id=inner_session_id,
             user_id=user_id,
-            message=_handoff_message(caller, system_context, prompt),
+            message=_handoff_message(
+                caller, system_context, prompt, first_task=first_task
+            ),
             timeout=max(0, min(wait_for_result, MAX_SUB_SESSION_WAIT_SECONDS)),
             permissions=get_current_permissions(),
             tool_call_id=(
-                f"delegate:{session.session_id}" if session.session_id else "delegate"
+                delegation_call_id(session.session_id)
+                if session.session_id
+                else "delegate"
             ),
             tool_name="delegate_to_expert",
             # A teammate keeps their own teammates; depth still bounds the chain.
             spawn=SpawnRequest(may_spawn=True),
             allow_queue=False,
-            message_metadata=sent_from_metadata(session, caller),
+            message_metadata={
+                **sent_from_metadata(session, caller),
+                DELEGATED_TASK_KEY: True,
+            },
         )
     except TurnNotDispatched:
         # Nothing reached the queue, so a thread opened for this task is
@@ -332,19 +372,41 @@ async def run_delegated_turn(
             ),
             session,
         )
+    if outcome == "completed" and not await still_reaches(
+        user_id, inner_session_id, session
+    ):
+        return _error(
+            f"{target.name} finished, but this chat can't read the answer any "
+            "more. The user finds it in their chat with the expert, if they can "
+            "still open that.",
+            session,
+        )
     workspace_files = (
         await list_sub_workspace_files(user_id, inner_session_id)
         if outcome == "completed"
         else None
     )
-    delegated = response_from_outcome(
-        outcome=outcome,
-        result=result,
-        inner_session_id=inner_session_id,
-        parent_session_id=session.session_id,
-        elapsed=elapsed,
-        workspace_files=workspace_files,
-        actor=target.name,
+    stopped = await stopped_while_waiting(outcome, inner_session_id)
+    delegated = (
+        stopped_response(
+            stopped,
+            parent_session_id=session.session_id,
+            actor=target.name,
+            borrowed=True,
+            elapsed=elapsed,
+        )
+        if stopped is not None
+        else response_from_outcome(
+            outcome=outcome,
+            result=result,
+            inner_session_id=inner_session_id,
+            parent_session_id=session.session_id,
+            elapsed=elapsed,
+            workspace_files=workspace_files,
+            actor=target.name,
+            organization_id=target.organization_id,
+            team_id=target.team_id,
+        )
     )
     delegated.message += await _spawn_note()
     return apply_delegated_expert(
@@ -402,6 +464,9 @@ async def _resolve_session(
     if (
         prior is None
         or prior.user_id != user_id
+        # A thread with an expert is in the expert's place, not this chat's.
+        or (prior.organization_id, prior.team_id)
+        != (target.organization_id, target.team_id)
         or prior.expert_id != target.id
         or prior.metadata.delegated_by_session_id != session.session_id
         or prior.metadata.handed_off_from_expert_id is not None
@@ -433,6 +498,8 @@ async def open_delegation_thread(
     new_session = await create_chat_session(
         user_id,
         dry_run=session.dry_run,
+        organization_id=session.organization_id,
+        team_id=session.team_id,
         llm_auth_provider=session.metadata.llm_auth_provider,
         llm_credential_id=session.metadata.llm_credential_id,
         expert_id=target.id,
@@ -446,7 +513,9 @@ async def open_delegation_thread(
     return new_session.session_id
 
 
-async def _caller_name(user_id: str, caller_expert_id: str | None) -> str:
+async def _caller_name(
+    user_id: str, caller_expert_id: str | None, session: ChatSession
+) -> str:
     """Who to introduce the hand-off as. Plain sessions are Otto."""
     if caller_expert_id is None:
         return "Otto"
@@ -457,10 +526,25 @@ async def _caller_name(user_id: str, caller_expert_id: str | None) -> str:
     except Exception as e:
         logger.warning(f"Delegating expert lookup failed: {e}")
         return "a teammate"
-    return caller.name if caller else "a teammate"
+    if caller is None or not await reaches_expert(user_id, caller, session):
+        return "a teammate"
+    return caller.name
 
 
-def _handoff_message(caller: str, system_context: str, prompt: str) -> str:
+# An expert's first task from the hire card is also the user's first look at
+# them, so they open with a one-line hello and then do the work in the same
+# reply. Only the card's hand-off (and its Try again) adds this; a task from a
+# teammate or a routine just starts.
+_FIRST_TASK_NOTE = (
+    "[This is your first task since joining the team, and the user reads this "
+    "thread: open with one line introducing yourself to them, then do the "
+    "task.]"
+)
+
+
+def _handoff_message(
+    caller: str, system_context: str, prompt: str, *, first_task: bool = False
+) -> str:
     """Frame the task so the teammate knows a colleague — not the user — asked.
 
     Without this the delegated prompt reads as the user speaking, and the
@@ -474,6 +558,8 @@ def _handoff_message(caller: str, system_context: str, prompt: str) -> str:
         "final message. If the task needs something only the user can "
         "provide, say what is missing instead of guessing.]"
     )
+    if first_task:
+        preamble += f"\n\n{_FIRST_TASK_NOTE}"
     if system_context.strip():
         preamble += f"\n\n[Context: {system_context.strip()}]"
     return f"{preamble}\n\n{prompt}"

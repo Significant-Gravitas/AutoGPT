@@ -1,9 +1,8 @@
 "use client";
 
-import {
-  COPILOT_GATE_NODE_PREFIX,
-  PendingReviewsList,
-} from "@/components/organisms/PendingReviewsList/PendingReviewsList";
+import { useEffect, useRef } from "react";
+import { PendingReviewsList } from "@/components/organisms/PendingReviewsList/PendingReviewsList";
+import { COPILOT_GATE_NODE_PREFIX } from "@/components/organisms/PendingReviewsList/helpers";
 import { useCopilotChatActions } from "../CopilotChatActionsProvider/useCopilotChatActions";
 import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
 import type { ExpertIdentity } from "../../useExpertMap";
@@ -12,7 +11,7 @@ import { ApprovalQueue } from "../ApprovalQueue/ApprovalQueue";
 import { isGateReview, toApprovalItem } from "../ApprovalQueue/helpers";
 import { useCopilotPendingReviews } from "./useCopilotPendingReviews";
 
-type Props =
+type Props = { organizationId: string | null; teamId: string | null } & (
   | { runs: RunReviewTarget[] }
   | {
       chatSessionId: string;
@@ -21,7 +20,8 @@ type Props =
       expertName?: string | null;
       // Its avatar in the review dialog.
       expert?: ExpertIdentity | null;
-    };
+    }
+);
 
 /**
  * Renders the chat's pending reviews, or those of the agent runs it started:
@@ -43,9 +43,24 @@ export function CopilotPendingReviews(props: Props) {
     (r) => !r.node_exec_id.startsWith(COPILOT_GATE_NODE_PREFIX),
   );
 
+  // The cards leave the screen with their chat. An answer that lands later
+  // must not make the chat now open look for a turn it doesn't have; the
+  // card's own chat finds its turn when it opens again.
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  function followTurn() {
+    if (isMountedRef.current) onBackendTurn?.();
+  }
+
   async function handleHeldCallAnswered(turnFollows: boolean) {
     await refetch();
-    if (turnFollows) onBackendTurn?.();
+    if (turnFollows) followTurn();
   }
 
   async function handleReviewComplete() {
@@ -96,7 +111,7 @@ export function CopilotPendingReviews(props: Props) {
             : null
         }
         onAnswered={handleHeldCallAnswered}
-        onContinued={() => onBackendTurn?.()}
+        onContinued={followTurn}
       />
       {otherReviews.length > 0 && (
         <PendingReviewsList

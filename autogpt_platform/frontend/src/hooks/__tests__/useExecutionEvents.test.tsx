@@ -7,6 +7,7 @@ type MessageHandler = (execution: GraphExecution) => void;
 const messageHandlers = new Set<MessageHandler>();
 const connectHandlers = new Set<() => void>();
 const disconnectHandlers = new Set<() => void>();
+const reconnectHandlers = new Set<() => void>();
 const subscribeToGraphExecutions = vi.fn(() => Promise.resolve());
 const onWebSocketConnect = vi.fn((handler: () => void) => {
   connectHandlers.add(handler);
@@ -18,6 +19,10 @@ const fakeAPI = {
   onWebSocketDisconnect: (handler: () => void) => {
     disconnectHandlers.add(handler);
     return () => disconnectHandlers.delete(handler);
+  },
+  onWebSocketReconnect: (handler: () => void) => {
+    reconnectHandlers.add(handler);
+    return () => reconnectHandlers.delete(handler);
   },
   subscribeToGraphExecutions,
   connectWebSocket: vi.fn(() => Promise.resolve()),
@@ -36,8 +41,21 @@ import {
   useExecutionEvents,
 } from "../useExecutionEvents";
 
-function makeExecution(graphID: string, id: string) {
-  return { id, graph_id: graphID } as unknown as GraphExecution;
+function makeExecution(
+  graphID: string,
+  id: string,
+  scope: { organization_id?: string; team_id?: string } = {},
+) {
+  return { id, graph_id: graphID, ...scope } as unknown as GraphExecution;
+}
+
+// Graphs in the personal scope, as a list the caller rebuilds every render.
+function personal(graphIds: string[]) {
+  return graphIds.map((graphId) => ({
+    graphId,
+    organizationId: null,
+    teamId: null,
+  }));
 }
 
 function emit(execution: GraphExecution) {
@@ -50,14 +68,15 @@ beforeEach(() => {
   messageHandlers.clear();
   connectHandlers.clear();
   disconnectHandlers.clear();
+  reconnectHandlers.clear();
   subscribeToGraphExecutions.mockClear();
   onWebSocketConnect.mockClear();
 });
 
 describe("useExecutionEvents subscriptions", () => {
-  test("a re-render with an equal but new graphIds array does not re-subscribe", () => {
+  test("a re-render with an equal but new graphScopes array does not re-subscribe", () => {
     const { rerender } = renderHook(
-      ({ graphIds }) => useExecutionEvents({ graphIds }),
+      ({ graphIds }) => useExecutionEvents({ graphScopes: personal(graphIds) }),
       { initialProps: { graphIds: ["graph-a", "graph-b"] } },
     );
     expect(subscribeToGraphExecutions).toHaveBeenCalledTimes(2);
@@ -71,15 +90,15 @@ describe("useExecutionEvents subscriptions", () => {
 
   test("a changed graph ID list subscribes again", () => {
     const { rerender } = renderHook(
-      ({ graphIds }) => useExecutionEvents({ graphIds }),
+      ({ graphIds }) => useExecutionEvents({ graphScopes: personal(graphIds) }),
       { initialProps: { graphIds: ["graph-a"] } },
     );
     rerender({ graphIds: ["graph-a", "graph-b"] });
 
     expect(subscribeToGraphExecutions.mock.calls).toEqual([
-      ["graph-a"],
-      ["graph-a"],
-      ["graph-b"],
+      ["graph-a", null, null],
+      ["graph-a", null, null],
+      ["graph-b", null, null],
     ]);
   });
 
@@ -88,19 +107,21 @@ describe("useExecutionEvents subscriptions", () => {
       { length: MAX_GRAPH_SUBSCRIPTIONS + 100 },
       (_, i) => `graph-${i}`,
     );
-    renderHook(() => useExecutionEvents({ graphIds }));
+    renderHook(() => useExecutionEvents({ graphScopes: personal(graphIds) }));
 
     expect(subscribeToGraphExecutions).toHaveBeenCalledTimes(
       MAX_GRAPH_SUBSCRIPTIONS,
     );
     expect(subscribeToGraphExecutions).not.toHaveBeenCalledWith(
       `graph-${MAX_GRAPH_SUBSCRIPTIONS}`,
+      null,
+      null,
     );
   });
 
   test("subscribes again on a new connection after the socket drops", () => {
     const { rerender } = renderHook(
-      ({ graphIds }) => useExecutionEvents({ graphIds }),
+      ({ graphIds }) => useExecutionEvents({ graphScopes: personal(graphIds) }),
       { initialProps: { graphIds: ["graph-a", "graph-b"] } },
     );
 
@@ -111,15 +132,53 @@ describe("useExecutionEvents subscriptions", () => {
     rerender({ graphIds: ["graph-a", "graph-b"] });
 
     expect(subscribeToGraphExecutions.mock.calls).toEqual([
-      ["graph-a"],
-      ["graph-b"],
-      ["graph-a"],
-      ["graph-b"],
+      ["graph-a", null, null],
+      ["graph-b", null, null],
+      ["graph-a", null, null],
+      ["graph-b", null, null],
     ]);
   });
 
+  test("onReconnect runs once per reconnect, not when the subscription is set up again", () => {
+    const onReconnect = vi.fn();
+    const { rerender } = renderHook(
+      ({ graphIds }) =>
+        useExecutionEvents({ graphScopes: personal(graphIds), onReconnect }),
+      { initialProps: { graphIds: ["graph-a"] } },
+    );
+    rerender({ graphIds: ["graph-a", "graph-b"] });
+    expect(onReconnect).not.toHaveBeenCalled();
+
+    act(() => {
+      disconnectHandlers.forEach((handler) => handler());
+      connectHandlers.forEach((handler) => handler());
+      reconnectHandlers.forEach((handler) => handler());
+    });
+
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+  });
+
+  test("a disabled subscription does not ask for a refetch on reconnect", () => {
+    const onReconnect = vi.fn();
+    renderHook(() =>
+      useExecutionEvents({
+        graphScopes: personal(["graph-a"]),
+        enabled: false,
+        onReconnect,
+      }),
+    );
+
+    act(() => {
+      reconnectHandlers.forEach((handler) => handler());
+    });
+
+    expect(onReconnect).not.toHaveBeenCalled();
+  });
+
   test("a second connect on the same connection does not subscribe twice", () => {
-    renderHook(() => useExecutionEvents({ graphIds: ["graph-a"] }));
+    renderHook(() =>
+      useExecutionEvents({ graphScopes: personal(["graph-a"]) }),
+    );
 
     act(() => {
       connectHandlers.forEach((handler) => handler());
@@ -131,7 +190,10 @@ describe("useExecutionEvents subscriptions", () => {
   test("only events for the subscribed graphs reach the handler", () => {
     const onExecutionUpdate = vi.fn();
     renderHook(() =>
-      useExecutionEvents({ graphIds: ["graph-a"], onExecutionUpdate }),
+      useExecutionEvents({
+        graphScopes: personal(["graph-a"]),
+        onExecutionUpdate,
+      }),
     );
 
     emit(makeExecution("graph-b", "run-1"));
@@ -139,6 +201,38 @@ describe("useExecutionEvents subscriptions", () => {
 
     expect(onExecutionUpdate.mock.calls).toEqual([
       [makeExecution("graph-a", "run-2")],
+    ]);
+  });
+
+  test("subscribes in the graph's scope and ignores its runs in other scopes", () => {
+    const onExecutionUpdate = vi.fn();
+    renderHook(() =>
+      useExecutionEvents({
+        graphId: "graph-a",
+        organizationId: "org-1",
+        teamId: "team-1",
+        onExecutionUpdate,
+      }),
+    );
+
+    emit(makeExecution("graph-a", "run-1", { organization_id: "org-2" }));
+    emit(
+      makeExecution("graph-a", "run-2", {
+        organization_id: "org-1",
+        team_id: "team-1",
+      }),
+    );
+
+    expect(subscribeToGraphExecutions.mock.calls).toEqual([
+      ["graph-a", "org-1", "team-1"],
+    ]);
+    expect(onExecutionUpdate.mock.calls).toEqual([
+      [
+        makeExecution("graph-a", "run-2", {
+          organization_id: "org-1",
+          team_id: "team-1",
+        }),
+      ],
     ]);
   });
 });

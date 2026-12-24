@@ -18,6 +18,7 @@ import stat
 import sys
 import time
 import uuid
+from asyncio import sleep
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
@@ -43,6 +44,10 @@ from claude_agent_sdk import (
 from claude_agent_sdk.types import SystemPromptPreset
 from pydantic import BaseModel
 
+from backend.api.features.local_executor.consent import is_computer_use_approved
+from backend.api.features.local_executor.gating import is_computer_use_enabled
+from backend.copilot.local_executor import build_local_pc_env_context
+from backend.copilot.sdk.computer_use_policy import guard_scope, local_pc_tool_names
 from backend.blocks.desktop._common import workspace_volume_mounts
 from backend.copilot.graphiti import context_refresh
 from backend.copilot.model_router import (
@@ -52,11 +57,12 @@ from backend.copilot.model_router import (
     resolve_model_route,
 )
 from backend.copilot.ai_spans import stamp_turn_trace_id
-from backend.copilot.budget_gate import gate_auto_continue
+from backend.copilot.budget_gate import AutoContinueGate, gate_auto_continue
 from backend.copilot.budget_signal import build_turn_budget_block
 from backend.copilot.sandbox_status import build_sandbox_replaced_notice
 from backend.copilot.continuation import as_model_prompt
 from backend.copilot.expert_check import forget_expert_checks
+from backend.copilot.expert_reach import own_team_only
 from backend.copilot.cli_session_entry import rewrite_user_entry
 from backend.copilot.legacy_first_turn_memory import without_stored_first_turn_memory
 from backend.copilot.graphiti.context import fetch_warm_context
@@ -66,12 +72,18 @@ from backend.copilot.graphiti.context_marker import (
     strip_injected_memory_text,
 )
 from backend.copilot.host_fs import cli_tmpdir, save_new_file
-from backend.copilot.markers import append_error_marker
-from backend.copilot.provider_failure import ProviderFailure
+from backend.copilot.markers import append_error_marker, is_error_marker
+from backend.copilot.pending_message_recovery import (
+    recover_pending_on_failure,
+    restore_pending_messages,
+)
+from backend.copilot.pending_message_reconciliation import partition_pending_by_history
+from backend.copilot.provider_failure import STOP_KINDS, ProviderFailure
 from backend.copilot.segments import Segment, stamp_segment
 from backend.copilot.tools.skill_matching import build_matched_skills_notice
 from backend.copilot.graphiti.ingest import enqueue_conversation_turn
 from backend.copilot.learning.capture import capture_chat_turn, find_initiating_user_row
+from backend.copilot.multiplayer_prompt import multiplayer_supplement
 from backend.copilot.sdk.cli_prelaunch import CLIPrelaunch
 from backend.copilot.sdk.codex_compat_gateway import (
     GATEWAY_REFUSED_CODE,
@@ -87,12 +99,14 @@ from backend.copilot.tool_display import tool_calls_for_provider
 from backend.copilot.credit_billing import credit_billed_turn, wait_for_cost
 from backend.copilot.turn_budget import resolve_turn_budget
 from backend.copilot.turn_pause import TurnPause, append_pause_marker
-from backend.data.db_accessors import chat_db
+from backend.data.db_accessors import chat_db, detached_context
+from backend.copilot.graphiti.rollout import shared_memory_enabled
 from backend.data.redis_client import get_redis_async
 from backend.executor.cluster_lock import AsyncClusterLock
 from backend.integrations.codex.models import CodexReasoningEffort, CodexTokenUsage
 from backend.integrations.codex.transport import CodexCredentialLease
 from backend.integrations.credential_lease import CredentialLease
+from backend.util.feature_flag import Flag, is_feature_enabled
 from backend.util.exceptions import NotFoundError
 from backend.copilot.gate import active_mode
 from backend.copilot.gate.held import resolve_answered
@@ -107,9 +121,11 @@ from backend.util.prompt import (
     estimate_token_count,
     get_compression_target,
 )
+from backend.util.sandbox_limits import SandboxLimitError
 
 from ..config import ChatConfig, CopilotLLMModel
 from ..constants import (
+    AUTOPILOT_NAME,
     COPILOT_ERROR_PREFIX,
     COPILOT_RETRYABLE_ERROR_PREFIX,
     FRIENDLY_TRANSIENT_MSG,
@@ -120,8 +136,13 @@ from ..constants import (
     is_transient_api_error,
     is_transient_assistant_error,
 )
-from ..session_cleanup import prune_orphan_tool_calls
-from ..context import encode_cwd_for_cli, get_workspace_manager, is_unattended_turn
+from ..session_cleanup import prune_orphan_tool_calls, with_paired_tool_results
+from ..context import (
+    encode_cwd_for_cli,
+    get_current_turn_id,
+    get_workspace_manager,
+    is_unattended_turn,
+)
 from ..hidden_rows import visible_to_model
 from ..model_normalize import normalize_model_for_transport
 from backend.data.llm_registry.llm_models import MODEL_DATE_SUFFIX_RE
@@ -132,10 +153,19 @@ from ..moonshot import (
 from ..model import (
     ChatMessage,
     ChatSession,
+    LocalExecutionTargetMetadata,
     clear_pending_question,
     get_chat_session,
     maybe_append_user_message,
     upsert_chat_session,
+)
+from ..onboarding_interview import (
+    build_interview_state_block,
+    get_interview_detected_tools,
+    get_onboarding_interview_supplement,
+    interview_is_over,
+    analytics_surface,
+    is_onboarding_interview,
 )
 from ..pending_message_helpers import (
     combine_pending_with_current,
@@ -149,7 +179,6 @@ from ..pending_message_helpers import (
 from ..pending_messages import (
     PendingMessage,
     drain_pending_for_persist,
-    push_pending_message,
 )
 from ..permissions import (
     CopilotPermissions,
@@ -160,11 +189,12 @@ from ..permissions import (
 from ..prompting import (
     approval_mode_supplement,
     get_chat_platform_supplement,
+    get_graphiti_supplement,
+    get_local_pc_sdk_supplement,
     get_provider_ceiling_supplement,
     get_delegation_supplement,
     get_expert_oversight_supplement,
     get_team_building_supplement,
-    get_graphiti_supplement,
     get_sdk_supplement,
 )
 from ..response_model import (
@@ -197,9 +227,10 @@ from ..builder_context import (
     build_builder_system_prompt_suffix,
 )
 from ..expert_context import build_expert_identity_suffix
-from ..expert_kickoff import is_expert_kickoff_turn
+from ..expert_kickoff import is_expert_kickoff_turn, is_hidden_chat_message
 from ..service import (
     _build_system_prompt,
+    _set_expert_kickoff_title,
     _update_title_async,
     first_message_expert_context,
     inject_user_context,
@@ -215,24 +246,36 @@ from ..token_tracking import persist_and_record_usage
 from ..tools import (
     ToolGroup,
     expert_tool_disabled_groups,
+    interview_disabled_tools,
     kickoff_turn_disabled_tools,
     origin_disabled_tools,
     tool_names_in_groups,
 )
+from ..tools.render_ui import render_ui_disabled_tools
 from ..tools.e2b_sandbox import (
+    SandboxUnavailableError,
     forget_turn_ceiling,
     get_or_create_sandbox,
     pause_sandbox_direct,
 )
+from ..tools.local_pc_machine import (
+    MachineRootGrantRefusedError,
+    MachineSessionBinding,
+    detach_machine_session,
+    get_machine_presence,
+    restore_machine_session,
+)
+from ..tools.local_pc_shim import LocalPCShim, get_shim_manager
 from ..tools.sandbox import WORKSPACE_PREFIX, make_session_path
 from ..tools.seen_capabilities import build_seen_capabilities_notice
 from ..tools.session_context import build_session_context
-from ..tools.skills import build_skills_context, build_skills_update_notice
+from ..tools.skills import build_skills_update_notice, skills_context_block
 from ..tracking import track_user_message
 from ..transcript import (
     _run_compression,
     TranscriptDownload,
     cleanup_stale_project_dirs,
+    clear_project_dir,
     cli_session_path,
     compact_transcript,
     delete_transcript,
@@ -256,9 +299,13 @@ from .compaction import (
     transcript_stats,
 )
 from .cli_io import send_user_blocks, send_user_text
-from .env import DISABLE_SLASH_COMMANDS_FLAG, cli_prompt_text
+from .env import (
+    DISABLE_SLASH_COMMANDS_FLAG,
+    SYSTEM_PROMPT_SNAPSHOT_FLAG,
+    cli_prompt_text,
+)
 from .env import build_sdk_env  # noqa: F401 — re-export for backward compat
-from .first_turn_context import FirstTurnContext
+from .first_turn_context import FirstTurnContext, context_after_compaction
 from .governor import TurnGovernor
 from .launch_env import launch_options
 from .openrouter_cost import TurnGenerations, record_turn_cost_from_openrouter
@@ -270,6 +317,7 @@ from .tool_adapter import (
     create_copilot_mcp_server,
     get_copilot_tool_names,
     get_sdk_disallowed_tools,
+    held_call_handlers,
     reset_pending_tool_outputs,
     reset_stash_event,
     reset_tool_failure_counters,
@@ -322,6 +370,8 @@ _CIRCUIT_BREAKER_ERROR_MSG = (
 # 2 h hard cap (lets long sub-AutoPilots run, still backstops a hung tool).
 _IDLE_TIMEOUT_SECONDS = 30 * 60
 _HUNG_TOOL_CAP_SECONDS = HUNG_TOOL_CAP_SECONDS
+# How long a stopped turn's CLI gets to answer the interrupt before its close.
+_CLI_INTERRUPT_SECONDS = 2.0
 
 
 @dataclass
@@ -345,6 +395,8 @@ class _SDKLoopState:
     # error context would be silently dropped.
     stream_error_msg: str | None = None
     stream_error_code: str | None = None
+    # False for a failure no retry can clear: the card offers no Try Again.
+    stream_error_retryable: bool = True
     # A billing refusal was seen; the loop reads on only to the
     # ``ResultMessage``, which carries the usage of the rounds already served.
     provider_refused: bool = False
@@ -383,7 +435,7 @@ async def _measure_sdk_compaction(
     """
     # Let a PreCompact hook that raced this message land before we look —
     # ``emit_end_if_ready`` yields for the same reason.
-    await asyncio.sleep(0)
+    await sleep(0)
     path = ctx.compaction.pending_transcript_path
     if path is None:
         return False, None, None
@@ -522,14 +574,27 @@ async def _consume_sdk_until_done(
         # output count arrives. Metering must never fail the turn it meters;
         # the CLI's own budget and turn limits still back it up.
         if state.governor is not None:
+            stop = False
             try:
                 state.governor.observe(sdk_msg)
+                await state.governor.keep_up()
+                stop = state.governor.stop()
             except Exception:
                 logger.warning(
                     "%s Turn governor could not meter a message",
                     ctx.log_prefix,
                     exc_info=True,
                 )
+            if stop:
+                # Spent past what a credit-billed turn holds: its CLI backstop
+                # sits on the most it may hold, so the turn ends here.
+                logger.info(f"{ctx.log_prefix} Turn spent what it holds; interrupting")
+                try:
+                    await client.interrupt()
+                except Exception as exc:
+                    logger.warning(
+                        f"{ctx.log_prefix} Interrupt at the turn's hold failed: {exc}"
+                    )
 
         if loop_state.provider_refused:
             if isinstance(sdk_msg, ResultMessage):
@@ -566,7 +631,13 @@ async def _consume_sdk_until_done(
         if isinstance(sdk_msg, AssistantMessage) and sdk_error:
             error_text = str(sdk_error)
             error_preview = str(sdk_msg.content)[:500]
-            logger.error(
+            named = _named_stop(ctx)
+            logger.log(
+                (
+                    logging.WARNING
+                    if named is not None and named.expected
+                    else logging.ERROR
+                ),
                 "[SDK] [%s] AssistantMessage has error=%s, "
                 "content_blocks=%d, content_preview=%s",
                 ctx.session_id[:12],
@@ -596,6 +667,17 @@ async def _consume_sdk_until_done(
                 )
                 raise RuntimeError("Prompt is too long")
 
+            # A failure the gateway named and no retry can clear (a spent
+            # quota, an expired login) ends the turn under its own name.
+            # Judged before the transient check, which reads its 429 as a
+            # passing glitch and relaunches the turn to ask again.
+            if named is not None:
+                loop_state.stream_error_msg = named.message
+                loop_state.stream_error_code = named.kind.value
+                loop_state.stream_error_retryable = False
+                loop_state.ended_with_stream_error = True
+                break
+
             # Intercept transient API errors (5xx, overloaded, 429,
             # socket closed, ECONNRESET) — replace the raw message with
             # a user-friendly error text and use the retryable error
@@ -621,8 +703,8 @@ async def _consume_sdk_until_done(
             # Our own gateway refusing a request is a defect on our side, so
             # its sentence is not an answer: forwarded, the turn reads as a
             # successful reply of "API Error: 409 …" and nothing retries it.
-            # Judged after the transient check, which owns a provider failure
-            # the gateway relayed.
+            # Judged after the checks above, which own a provider failure the
+            # gateway relayed.
             refusal = (
                 ctx.codex_gateway.last_refusal
                 if ctx.codex_gateway is not None
@@ -675,7 +757,7 @@ async def _consume_sdk_until_done(
             and not is_tool_only
         ):
             if await wait_for_stash():
-                await asyncio.sleep(0)
+                await sleep(0)
             else:
                 logger.warning(
                     "%s Timed out waiting for PostToolUse "
@@ -875,15 +957,19 @@ async def _consume_sdk_until_done(
                 and dispatched is not None
                 and acc.has_tool_results
             ):
-                followup_drained = await drain_pending_for_persist(
-                    ctx.session.session_id
-                )
-                if followup_drained and await persist_pending_as_user_rows(
-                    ctx.session,
-                    state.transcript_builder,
-                    followup_drained,
-                    log_prefix=ctx.log_prefix,
-                ):
+                async with recover_pending_on_failure(
+                    ctx.session.session_id,
+                    drain_pending_for_persist(ctx.session.session_id),
+                ) as followup_drained:
+                    persisted = bool(
+                        followup_drained
+                    ) and await persist_pending_as_user_rows(
+                        ctx.session,
+                        state.transcript_builder,
+                        followup_drained,
+                        log_prefix=ctx.log_prefix,
+                    )
+                if persisted:
                     # Track CLI-JSONL-invisible rows so the upload
                     # watermark excludes them and the next turn's
                     # detect_gap picks them up as gap-fill.
@@ -1065,6 +1151,18 @@ def _hidden_short_names_for_permissions(
     list entirely so it never reaches for the blocked name.
     """
     return denied_tool_names(permissions)
+
+
+def _hidden_short_names_for_local_pc(shim: LocalPCShim) -> frozenset[str]:
+    # start_desktop would start a cloud box, which is not the user's computer
+    # that every other tool in a Local PC chat works on; desktop_browser
+    # drives that box's browser.
+    hidden: set[str] = {"start_desktop", "desktop_browser"}
+    if "shell" not in shim.capability_set:
+        hidden.update({"bash_exec", "grep"})
+    elif shim.platform.lower() == "windows":
+        hidden.add("grep")
+    return frozenset(hidden)
 
 
 def _strip_synthetic_reprompt_from_cli_jsonl(content: bytes) -> bytes:
@@ -1298,6 +1396,7 @@ _EXPECTED_STOP_CODES: frozenset[str] = frozenset(
 # after it has persisted the history marker, rather than the attempt.
 _OUTER_LOOP_YIELDS_ERROR_CODES: frozenset[str] = frozenset(
     {"transient_api_error", PROVIDER_UNAVAILABLE_CODE, GATEWAY_REFUSED_CODE}
+    | {kind.value for kind in STOP_KINDS}
 )
 
 
@@ -1764,13 +1863,16 @@ def _provider_failure_for(ctx: "_StreamContext") -> ProviderFailure | None:
     return gateway.last_failure if gateway is not None else None
 
 
-def _is_error_marker(msg: ChatMessage) -> bool:
-    """True if *msg* is an error marker emitted by ``_append_error_marker``."""
-    if msg.role != "assistant" or not msg.content:
-        return False
-    return msg.content.startswith(COPILOT_ERROR_PREFIX) or msg.content.startswith(
-        COPILOT_RETRYABLE_ERROR_PREFIX
-    )
+def _named_stop(ctx: "_StreamContext") -> ProviderFailure | None:
+    """The gateway's named failure, when no retry can clear it.
+
+    Read before anything that retries an attempt. By the time a spent quota
+    or an expired login reaches the CLI's error text it reads like a passing
+    glitch, a 429 or "rate limit", and a retry only asks again for something
+    that won't change for hours or days.
+    """
+    failure = _provider_failure_for(ctx)
+    return None if failure is None or failure.retryable else failure
 
 
 def _has_trailing_marker(session: ChatSession | None) -> bool:
@@ -1786,7 +1888,7 @@ def _has_trailing_marker(session: ChatSession | None) -> bool:
     if last.role != "assistant" or not last.content:
         return False
     return (
-        _is_error_marker(last)
+        is_error_marker(last)
         or last.content == STREAM_INCOMPLETE_MARKER
         or last.content == STREAM_ERROR_MARKER
     )
@@ -1814,6 +1916,8 @@ class _InterruptedAttempt:
     # the client-facing StreamError. Transient errors deliberately suppress
     # the early StreamError flash and rely on this post-loop emit.
     handled_error: "_HandledErrorInfo | None" = None
+    # How many messages the last capture left.
+    rolled_back_to: int = 0
 
     def capture(
         self,
@@ -1834,12 +1938,22 @@ class _InterruptedAttempt:
         """
         tail = list(session.messages[pre_attempt_msg_count:])
         while tail and (
-            _is_error_marker(tail[-1]) or tail[-1].content == STREAM_ERROR_MARKER
+            is_error_marker(tail[-1]) or tail[-1].content == STREAM_ERROR_MARKER
         ):
             tail.pop()
         self.partial = tail
-        session.messages = session.messages[:pre_attempt_msg_count]
+        self.rolled_back_to = pre_attempt_msg_count
+        # In place: the executor's own session shares this list (a save can hand
+        # the turn a shallow copy), and it reads what the turn read off it.
+        del session.messages[pre_attempt_msg_count:]
         transcript_builder.restore(transcript_snap)
+
+    def put_back(self, session: ChatSession) -> None:
+        """Undo the last capture, for a turn closed before its retry has added
+        anything: rows it had saved are still its own."""
+        if len(session.messages) == self.rolled_back_to:
+            session.messages.extend(self.partial)
+            self.partial = []
 
     def clear(self) -> None:
         """Drop captured state — used on successful retry."""
@@ -1879,6 +1993,20 @@ class _InterruptedAttempt:
             failure=failure,
         )
         return events
+
+
+def _executor_supplement(
+    session: "ChatSession", *, use_e2b: bool, provider_supplement: str
+) -> str:
+    """Tool notes for the box this turn runs on. The first launch and a
+    building-mode restart build the prompt the same way, so the cached prefix
+    holds across the restart."""
+    if session.metadata.execution_target.kind == "local":
+        return get_local_pc_sdk_supplement()
+    return (
+        get_sdk_supplement(use_e2b=use_e2b, expert_session=bool(session.expert_id))
+        + provider_supplement
+    )
 
 
 async def _apply_building_mode_restart(
@@ -1938,12 +2066,14 @@ async def _apply_building_mode_restart(
     # of the turn.
     system_prompt = (
         base_system_prompt
-        + get_sdk_supplement(use_e2b=use_e2b, expert_session=bool(session.expert_id))
-        + provider_supplement
+        + _executor_supplement(
+            session, use_e2b=use_e2b, provider_supplement=provider_supplement
+        )
         + delegation_supplement
         + oversight_supplement
         + team_building_supplement
         + get_chat_platform_supplement(session.metadata.source_platform)
+        + get_onboarding_interview_supplement(session.metadata.kind)
         + graphiti_supplement
         + auto_mode_supplement
         + building_suffix
@@ -1954,9 +2084,8 @@ async def _apply_building_mode_restart(
         system_prompt,
         cross_user_cache=config.claude_agent_cross_user_prompt_cache,
     )
-    # Resume the CLI session the interrupted run was writing —
-    # spike-verified: --resume accepts a changed append and the
-    # new content is live on the resumed turn.
+    # Resume the CLI session the interrupted run was writing; with the
+    # prompt snapshot off, the rebuilt prompt is live on the resumed turn.
     sdk_options_restart.resume = session_id
     sdk_options_restart.session_id = None
     state.options = sdk_options_restart
@@ -2597,7 +2726,7 @@ async def _do_transient_backoff(
     if ctx.sdk_cwd and fresh_session and state.options.resume is None:
         delete_stale_cli_session_file(ctx.sdk_cwd, fresh_session, ctx.log_prefix)
     yield StreamStatus(message=f"Connection interrupted, retrying in {backoff}s…")
-    await asyncio.sleep(backoff)
+    await sleep(backoff)
     _fresh_adapter(state, ctx.message_id, ctx.session_id)
 
 
@@ -3403,6 +3532,9 @@ def _session_messages_to_transcript(messages: list[ChatMessage]) -> str:
     :func:`_format_conversation_context` (which caps tool results at 500 chars
     and discards structural linkage).
 
+    Every call gets exactly one result (``with_paired_tool_results``): a model
+    provider refuses a history with an open call.
+
     Args:
         messages: Prior session messages, typically ``session.messages[:-1]``
             (all turns except the current user query).
@@ -3412,7 +3544,7 @@ def _session_messages_to_transcript(messages: list[ChatMessage]) -> str:
         ``ClaudeAgentOptions.resume``.  Returns an empty string if the input
         list is empty after filtering compaction entries.
     """
-    filtered = filter_compaction_messages(messages)
+    filtered = with_paired_tool_results(filter_compaction_messages(messages))
     if not filtered:
         return ""
     builder = TranscriptBuilder()
@@ -3440,17 +3572,11 @@ def _session_messages_to_transcript(messages: list[ChatMessage]) -> str:
                 )
             if blocks:
                 builder.append_assistant(blocks)
-        elif msg.role == "tool":
-            if msg.tool_call_id:
-                builder.append_tool_result(
-                    tool_use_id=msg.tool_call_id,
-                    content=msg.content or "",
-                )
-            else:
-                # Malformed tool message — no tool_call_id to link to an
-                # assistant tool_use block.  Skip to avoid an unmatched
-                # tool_result entry in the builder (which would confuse --resume).
-                logger.warning("[SDK] Skipping tool gap message with no tool_call_id")
+        elif msg.role == "tool" and msg.tool_call_id:
+            builder.append_tool_result(
+                tool_use_id=msg.tool_call_id,
+                content=msg.content or "",
+            )
     return builder.to_jsonl()
 
 
@@ -4031,6 +4157,8 @@ def _dispatch_response(
             if not acc.has_appended_assistant:
                 ctx.session.messages.append(acc.assistant_response)
                 acc.has_appended_assistant = True
+                # This row follows the results; the next delta extends it.
+                acc.has_tool_results = False
 
     elif isinstance(response, StreamToolDisplayAvailable):
         display = response.data
@@ -4065,6 +4193,7 @@ def _dispatch_response(
         if not acc.has_appended_assistant:
             ctx.session.messages.append(acc.assistant_response)
             acc.has_appended_assistant = True
+            acc.has_tool_results = False
 
     elif isinstance(response, StreamToolOutputAvailable):
         # Dedupe: the response adapter can emit the same tool_use_id more than
@@ -4095,6 +4224,7 @@ def _dispatch_response(
             if isinstance(response.output, str)
             else json.dumps(response.output, ensure_ascii=False)
         )
+        _drop_unused_placeholder(acc, ctx.session)
         ctx.session.messages.append(
             ChatMessage(
                 role="tool",
@@ -4113,9 +4243,31 @@ def _dispatch_response(
         acc.has_tool_results = True
 
     elif isinstance(response, StreamFinish):
+        _drop_unused_placeholder(acc, ctx.session)
         acc.stream_completed = True
 
     return response
+
+
+def _drop_unused_placeholder(acc: "_StreamAccumulator", session: ChatSession) -> None:
+    """Remove the pre-created assistant row that no text or tool call landed in.
+
+    Saved, it is an empty row the stream never carried, so every client's
+    rows for the turn sit one off from the saved ones.
+    """
+    placeholder = acc.assistant_response
+    if (
+        not acc.has_appended_assistant
+        or placeholder.sequence is not None
+        or placeholder.content
+        or placeholder.tool_calls
+    ):
+        return
+    for index in range(len(session.messages) - 1, -1, -1):
+        if session.messages[index] is placeholder:
+            del session.messages[index]
+            acc.has_appended_assistant = False
+            return
 
 
 class _BuildingModeRestart(Exception):
@@ -4302,7 +4454,7 @@ def _check_empty_tool_breaker(
 async def _run_stream_attempt(
     ctx: _StreamContext,
     state: "_RetryState",
-) -> AsyncIterator[StreamBaseResponse]:
+) -> AsyncGenerator[StreamBaseResponse, None]:
     """Run one SDK streaming attempt.
 
     Opens a `ClaudeSDKClient`, sends the query, iterates SDK messages with
@@ -4364,6 +4516,11 @@ async def _run_stream_attempt(
         options=launch_options(state.options), transport=transport
     )
     client = await sdk_client.__aenter__()
+    # Before the ``try``: its ``finally`` reads how the attempt ended.
+    loop_state = _SDKLoopState(
+        last_real_msg_time=time.monotonic(),
+        last_flush_time=time.monotonic(),
+    )
     try:
         logger.info(
             "%s Sending query — resume=%s, total_msgs=%d, "
@@ -4401,11 +4558,6 @@ async def _run_stream_attempt(
         else:
             await send_user_text(client, state.query_message, ctx.session_id)
             state.transcript_builder.append_user(content=ctx.current_message)
-
-        loop_state = _SDKLoopState(
-            last_real_msg_time=time.monotonic(),
-            last_flush_time=time.monotonic(),
-        )
 
         async for ev in _consume_sdk_until_done(client, ctx, state, acc, loop_state):
             yield ev
@@ -4462,8 +4614,27 @@ async def _run_stream_attempt(
                 client, ctx, state, acc, loop_state
             ):
                 yield ev
+    except (asyncio.CancelledError, GeneratorExit):
+        # The CLI replies on through a closed stdin, so the close would wait out
+        # its grace and then SIGTERM it; interrupted, it drops the reply at once.
+        try:
+            async with asyncio.timeout(_CLI_INTERRUPT_SECONDS):
+                await client.interrupt()
+        except Exception:
+            logger.debug(
+                "%s CLI interrupt failed or timed out", ctx.log_prefix, exc_info=True
+            )
+        raise
     finally:
         await _safe_close_sdk_client(sdk_client, ctx.log_prefix)
+        # A stopped attempt gets no ResultMessage; the CLI saved its spend as it
+        # exited. An attempt that raised an error is the retry loop's to absorb.
+        if (
+            isinstance(sys.exception(), (asyncio.CancelledError, GeneratorExit))
+            and not acc.stream_completed
+            and not loop_state.ended_with_stream_error
+        ):
+            await _record_unreported_cli_spend(ctx, state)
 
     # --- Post-stream processing (only on success) ---
     if state.adapter.has_unresolved_tool_calls:
@@ -4499,17 +4670,7 @@ async def _run_stream_attempt(
 
     hangup_pause: TurnPause | None = None
     if not acc.stream_completed and not loop_state.ended_with_stream_error:
-        snapshot = await asyncio.to_thread(
-            read_cli_session_usage,
-            ctx.sdk_cwd,
-            state.options.resume or state.options.session_id or ctx.session_id,
-            ctx.log_prefix,
-        )
-        state.usage.record_unreported(
-            snapshot,
-            state.observed_model or getattr(state.options, "model", None),
-            ctx.log_prefix,
-        )
+        await _record_unreported_cli_spend(ctx, state)
         # User cancels raise ``asyncio.CancelledError`` upstream; reaching this
         # branch means the CLI hung up — per-query budget exhausted, max_turns,
         # OOM, or crash — without ever emitting a ResultMessage.
@@ -4527,7 +4688,7 @@ async def _run_stream_attempt(
             state.governor.hangup_pause() if state.governor is not None else None
         )
         if hangup_pause is not None:
-            yield StreamTurnPaused(pause=hangup_pause.as_part())
+            yield StreamTurnPaused.of(hangup_pause)
         else:
             notice_block_id = str(uuid.uuid4())
             yield StreamTextStart(id=notice_block_id)
@@ -4566,10 +4727,28 @@ async def _run_stream_attempt(
             "Stream error handled",
             error_msg=loop_state.stream_error_msg,
             code=loop_state.stream_error_code,
+            retryable=loop_state.stream_error_retryable,
             already_yielded=(
                 loop_state.stream_error_code not in _OUTER_LOOP_YIELDS_ERROR_CODES
             ),
         )
+
+
+async def _record_unreported_cli_spend(
+    ctx: _StreamContext, state: "_RetryState"
+) -> None:
+    """Charge what the CLI saved in its session file beyond the results seen."""
+    snapshot = await asyncio.to_thread(
+        read_cli_session_usage,
+        ctx.sdk_cwd,
+        state.options.resume or state.options.session_id or ctx.session_id,
+        ctx.log_prefix,
+    )
+    state.usage.record_unreported(
+        snapshot,
+        state.observed_model or getattr(state.options, "model", None),
+        ctx.log_prefix,
+    )
 
 
 async def _seed_transcript(
@@ -4656,6 +4835,17 @@ async def _restore_cli_session_for_turn(
     caller to merge into its local variables.
     """
     result = _RestoreResult()
+
+    if len(session.messages) <= 1 and sdk_cwd:
+        # A chat's first turn has nothing of its own here yet, and the CLI refuses
+        # an id it already has a transcript for. The turn holds the chat's lock,
+        # so no other one is using the folder. Only the rename has to happen
+        # under that lock: a cancel can end the turn while the delete goes on.
+        if cleared := clear_project_dir(encode_cwd_for_cli(sdk_cwd)):
+            await asyncio.to_thread(shutil.rmtree, cleared, True)
+        else:
+            # Should the rename have failed, this alone lets the CLI start.
+            delete_stale_cli_session_file(sdk_cwd, session_id, log_prefix)
 
     if not (config.claude_agent_use_resume and user_id and len(session.messages) > 1):
         return result
@@ -4787,6 +4977,220 @@ async def _maybe_prepend_builder_context(
     return block + query_message if block else query_message
 
 
+async def _maybe_prepend_interview_state(
+    session: ChatSession, user_id: str | None, query_message: str
+) -> str:
+    """Prepend an onboarding interview's per-turn ``<interview_state>`` block.
+
+    Same query-only contract as ``<builder_context>``: re-derived on every
+    send from the session's rows and never written into them. On every turn
+    an interview runs, user turn or not, so none reaches the model without
+    its place in the interview; a no-op for every other kind of session.
+    """
+    if not is_onboarding_interview(session):
+        return query_message
+    detected_tools = await get_interview_detected_tools(user_id)
+    return (
+        build_interview_state_block(session, detected_tools=detected_tools)
+        + query_message
+    )
+
+
+# What a Local PC chat says when its computer refuses the chat's folder grant.
+_LOCAL_PC_FOLDER_CHANGED = (
+    "The folder this chat uses on your computer was moved or replaced, or "
+    f"can't be reached, so {AUTOPILOT_NAME} can't work in it. Start a new chat "
+    "and pick the folder again."
+)
+
+
+async def _setup_local_pc_executor(
+    session_id: str,
+    user_id: str | None,
+    chat_config: ChatConfig,
+    execution_target: LocalExecutionTargetMetadata,
+) -> LocalPCShim | None:
+    """Connect the turn to the Local PC this chat is bound to, or None.
+
+    Never falls back to the cloud: a Local PC chat whose machine is not
+    connected (or does not match its binding) gets no executor at all, and
+    the caller fails the turn.
+
+    Raises MachineRootGrantRefusedError when the machine is connected and
+    refuses the chat's folder grant, which no reconnect fixes.
+    """
+    if not user_id:
+        return None
+    local_pc_enabled = await is_feature_enabled(
+        Flag.LOCAL_PC_EXECUTOR,
+        user_id or "anonymous",
+        default=False,
+    )
+    if local_pc_enabled:
+        # Where RESTORE_SESSION asked the computer to attach this chat: a setup
+        # that fails after that detaches it again, as the end of a turn does.
+        restored_on = None
+        refused_grant: MachineRootGrantRefusedError | None = None
+        try:
+            manager = get_shim_manager()
+            hello = await manager.get_hello_async(session_id)
+            if hello is not None and (
+                hello.machine_id != execution_target.machine_id
+                or hello.allowed_root != execution_target.allowed_root
+            ):
+                mismatched = await manager.get_or_create_shim_for_session(
+                    session_id, timeout=1.0
+                )
+                await mismatched.kill()
+                hello = None
+            if hello is None:
+                presence = await get_machine_presence(
+                    user_id,
+                    chat_config.local_pc_executor_oauth_client_id,
+                    execution_target.machine_id,
+                )
+                binding = MachineSessionBinding(
+                    session_id=session_id,
+                    allowed_root=execution_target.allowed_root,
+                    fingerprint=execution_target.root_fingerprint,
+                    revision=execution_target.revision,
+                    root_grant=execution_target.root_grant,
+                )
+                restored_on = presence
+                restored = await restore_machine_session(presence, binding)
+                if restored != binding:
+                    raise ConnectionError(
+                        "The Local PC executor restored a different binding"
+                    )
+            shim = await LocalPCShim.for_session(
+                session_id,
+                manager=manager,
+                connect_timeout=30.0,
+            )
+            if (
+                shim.machine_id != execution_target.machine_id
+                or shim.allowed_root != execution_target.allowed_root
+            ):
+                await shim.kill()
+                raise ConnectionError(
+                    "The Local PC executor data channel does not match the session binding"
+                )
+        except MachineRootGrantRefusedError as refused:
+            # The person's folder changed, not a platform fault: no error log.
+            refused_grant = refused
+            logger.info(
+                "[LocalPC] [%s] The computer refused the chat's folder grant: %s",
+                session_id[:12],
+                refused,
+            )
+        except Exception as shim_err:
+            logger.error(
+                "[LocalPC] [%s] Shim connection failed: %s",
+                session_id[:12],
+                shim_err,
+            )
+        else:
+            logger.info(
+                "[LocalPC] [%s] routed to shim (platform=%s arch=%s)",
+                session_id[:12],
+                shim.platform or "?",
+                shim.arch or "?",
+            )
+            return shim
+        if restored_on is not None:
+            try:
+                await detach_machine_session(restored_on, session_id)
+            except Exception:
+                logger.warning(
+                    "[LocalPC] [%s] Failed to detach the session after a failed setup",
+                    session_id[:12],
+                    exc_info=True,
+                )
+        if refused_grant is not None:
+            raise refused_grant
+        return None
+    logger.debug(
+        "[LocalPC] [%s] session is local but the flag is off for user %s",
+        session_id[:12],
+        (user_id or "anonymous")[:12],
+    )
+    return None
+
+
+async def _detach_turn_local_executor(
+    shim: LocalPCShim,
+    session: ChatSession,
+    user_id: str | None,
+    chat_config: ChatConfig,
+) -> None:
+    cleanup_task = asyncio.create_task(
+        _detach_turn_local_executor_unshielded(
+            shim,
+            session,
+            user_id,
+            chat_config,
+        )
+    )
+    try:
+        await asyncio.shield(cleanup_task)
+    except asyncio.CancelledError:
+        await cleanup_task
+        raise
+
+
+async def _detach_turn_local_executor_unshielded(
+    shim: LocalPCShim,
+    session: ChatSession,
+    user_id: str | None,
+    chat_config: ChatConfig,
+) -> None:
+    target = session.metadata.execution_target
+    if not user_id or target.kind != "local":
+        await shim.kill()
+        return
+    try:
+        presence = await get_machine_presence(
+            user_id,
+            chat_config.local_pc_executor_oauth_client_id,
+            target.machine_id,
+        )
+        await detach_machine_session(presence, session.session_id)
+    except Exception:
+        logger.warning(
+            "[LocalPC] [%s] Failed to detach idle session",
+            session.session_id[:12],
+            exc_info=True,
+        )
+    finally:
+        await shim.kill()
+
+
+async def _is_local_pc_computer_approved(
+    sandbox: Any | None,
+    session_id: str,
+    user_id: str | None,
+) -> bool:
+    if not (
+        user_id
+        and isinstance(sandbox, LocalPCShim)
+        and "computer_use" in sandbox.capability_set
+        and await is_computer_use_enabled(user_id)
+    ):
+        return False
+    guard = sandbox.capture_connection_guard()
+    scope = guard_scope(guard, sandbox.capability_set)
+    if scope is None:
+        return False
+    approved = await is_computer_use_approved(
+        session_id,
+        user_id,
+        machine_id=scope.machine_id,
+        driver=scope.driver,
+        tools=scope.tools,
+    )
+    return approved and sandbox.connection_guard_matches(guard)
+
+
 async def _maybe_prepend_skills_update(
     session: ChatSession,
     user_id: str | None,
@@ -4813,6 +5217,7 @@ async def _maybe_prepend_skills_update(
             prior_contents=[
                 m.content or "" for m in session.messages if m.role == "user"
             ],
+            organization_id=session.organization_id,
         )
     except Exception:
         logger.exception("[skills] failed to build skills update notice")
@@ -4836,6 +5241,8 @@ def _start_follow_up_warm_context(
     user_id: str | None,
     expert_id: str | None,
     current_message: str,
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> context_refresh.PendingRefresh | None:
     """Start the SECRT-2378 refresh before the query is built.
 
@@ -4859,7 +5266,13 @@ def _start_follow_up_warm_context(
     """
     if not (graphiti_enabled and has_history and is_user_message and user_id):
         return None
-    return context_refresh.start_refresh(user_id, current_message, expert_id=expert_id)
+    return context_refresh.start_refresh(
+        user_id,
+        current_message,
+        expert_id=expert_id,
+        organization_id=organization_id,
+        team_id=team_id,
+    )
 
 
 async def _append_warm_context(
@@ -4874,6 +5287,8 @@ async def _append_warm_context(
     was_compacted: bool,
     pending: context_refresh.PendingRefresh | None = None,
     first_turn_block: str | None = None,
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> str:
     """Append this send's warm-context block to *query_message*, marked.
 
@@ -4898,7 +5313,8 @@ async def _append_warm_context(
     query goes out without a block. No-op on non-user turns and when Graphiti
     is disabled. ``expert_id`` scopes the refresh to the memory owner the
     first turn's fetch read, so an expert chat never refreshes from the
-    user's personal graph.
+    user's personal graph, and ``organization_id`` / ``team_id`` to the
+    session's organization and team, as the first turn's fetch read them.
 
     The block goes into the query only. Neither the stored user message nor
     the transcript builder holds it, and ``_strip_ephemeral_memory_from_cli_jsonl``
@@ -4916,6 +5332,8 @@ async def _append_warm_context(
             user_id,
             current_message,
             expert_id=expert_id,
+            organization_id=organization_id,
+            team_id=team_id,
             force=was_compacted or not has_history,
         )
     if pending is None:
@@ -5013,7 +5431,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             (``backend/copilot/load_test.py``).
     """
     if session is None:
-        session = await get_chat_session(session_id, user_id)
+        session = await get_chat_session(session_id, user_id, participants=True)
 
     if not session:
         raise NotFoundError(
@@ -5035,12 +5453,6 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
     # by the current turn and get model/routing_source at persist time.
     # Pre-feature history rows (NULL model) must never be back-stamped.
     routing_source: "RoutingSource" = "env"
-
-    # The session row is the tenancy anchor; the turn entry's org/team only
-    # backfills sessions created before org tagging (pre-migration rows).
-    if session.organization_id is None and organization_id:
-        session.organization_id = organization_id
-        session.team_id = team_id
 
     # Clean up ALL trailing error markers from previous turn before starting
     # a new turn.  Multiple markers can accumulate when a mid-stream error is
@@ -5115,6 +5527,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             expert_id=session.expert_id,
             origin=session.metadata.origin,
             source_platform=session.metadata.source_platform,
+            surface=analytics_surface(session),
         )
 
     # Structured log prefix: [SDK][<session>][T<turn>]
@@ -5162,14 +5575,23 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         ]
         if len(user_messages) == 1:
             first_message = user_messages[0].content or message or ""
-            if first_message:
+            # A hire's kickoff is a prompt the server wrote: the chat is
+            # titled after the expert instead of from that prompt.
+            if is_expert_kickoff_turn(session):
+                task = asyncio.create_task(
+                    _set_expert_kickoff_title(session_id, user_id, session.expert_id)
+                )
+                _background_tasks.add(task)
+                task.add_done_callback(_background_tasks.discard)
+            elif first_message:
                 task = asyncio.create_task(
                     _update_title_async(
                         session_id,
                         first_message,
                         user_id,
                         bridge_origin=session.metadata.source_platform is not None,
-                    )
+                    ),
+                    context=detached_context(),
                 )
                 _background_tasks.add(task)
                 task.add_done_callback(_background_tasks.discard)
@@ -5230,6 +5652,12 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
     learning_turn_start = len(session.messages)
     learning_initiating_user = find_initiating_user_row(session, message)
     learning_initiating_text = message
+    # A hidden row (a kickoff the server wrote) is not the user's words, so
+    # this turn is not remembered or learned from as if it were.
+    from_hidden_row = is_hidden_chat_message(message_metadata) or (
+        learning_initiating_user is not None
+        and is_hidden_chat_message(learning_initiating_user.metadata)
+    )
     # State of the latest failed attempt: rolled-back messages + any
     # _HandledStreamError info to emit on final-failure exit. The retry loop
     # mutates this via capture()/clear(); the post-loop block calls
@@ -5272,7 +5700,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
 
     # Make sure there is no more code between the lock acquisition and try-block.
     try:
-        # Build system prompt (reuses non-SDK path with Langfuse prompt
+        # Build system prompt (reuses non-SDK path with PostHog prompt
         # management).
         # Pre-compute the cwd here so the exact working directory path can be
         # injected into the supplement instead of the generic placeholder.
@@ -5300,17 +5728,30 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         )
 
         # --- Run independent async I/O operations in parallel ---
-        # E2B sandbox setup, system prompt build (Langfuse prompt + DB), Graphiti
+        # E2B sandbox setup, system prompt build (PostHog prompt + DB), Graphiti
         # warm-context, and CLI session restore are all independent network
         # calls. Running them concurrently saves ~500-1000ms vs sequential.
 
         # Captured outside the closure: `session` is narrowed to ChatSession
         # here, but that narrowing does not carry into nested functions.
         owner_expert_id = session.expert_id
+        execution_target = session.metadata.execution_target
+        e2b_refusal: SandboxLimitError | SandboxUnavailableError | None = None
+        local_pc_folder_refused = False
 
         async def _setup_e2b():
-            """Set up E2B sandbox if configured, return sandbox or None."""
-            nonlocal e2b_sandbox
+            """Set up the turn's executor: the bound Local PC for a Local PC
+            chat, otherwise the E2B sandbox if configured. Returns it or None."""
+            nonlocal e2b_sandbox, e2b_refusal, local_pc_folder_refused
+            if execution_target.kind == "local":
+                try:
+                    e2b_sandbox = await _setup_local_pc_executor(
+                        session_id, user_id, config, execution_target
+                    )
+                except MachineRootGrantRefusedError:
+                    local_pc_folder_refused = True
+                    return None
+                return e2b_sandbox
             if not (e2b_api_key := config.active_e2b_api_key):
                 if config.use_e2b_sandbox:
                     logger.warning(
@@ -5337,6 +5778,10 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 # setup leg fails, the finally below still pauses it and
                 # releases the expert's turn slot instead of leaking both.
                 e2b_sandbox = sandbox
+            except SandboxLimitError as refusal:
+                e2b_refusal = refusal
+                await forget_turn_ceiling(session_id, owner_expert_id)
+                return None
             except Exception as e2b_err:
                 logger.error(
                     "[E2B] [%s] Setup failed: %s",
@@ -5344,6 +5789,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     e2b_err,
                     exc_info=True,
                 )
+                e2b_refusal = SandboxUnavailableError()
                 await forget_turn_ceiling(session_id, owner_expert_id)
                 return None
 
@@ -5359,13 +5805,28 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         if not has_history and persisted_invocation is None:
             first_turn_context = FirstTurnContext(
                 (
-                    build_session_context(session_id=session_id, user_id=user_id)
+                    build_session_context(
+                        session_id=session_id,
+                        user_id=user_id,
+                        organization_id=session.organization_id,
+                        team_id=session.team_id,
+                        expert_id=session.expert_id,
+                    )
                     if user_id
                     else None
                 ),
-                build_skills_context(user_id, expert_id=session.expert_id),
+                skills_context_block(
+                    user_id,
+                    expert_id=session.expert_id,
+                    organization_id=session.organization_id,
+                ),
                 first_message_expert_context(
-                    user_id, session.expert_id, session.messages
+                    user_id,
+                    session.expert_id,
+                    session.messages,
+                    organization_id=session.organization_id,
+                    team_id=session.team_id,
+                    others_read=own_team_only(session, envelope),
                 ),
             )
 
@@ -5403,13 +5864,54 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             with contextlib.suppress(BaseException):
                 e2b_sandbox = await e2b_task
             raise
-        graphiti_enabled = _graphiti_enabled(user_id)
+        graphiti_enabled = _graphiti_enabled(user_id, session)
         e2b_sandbox = await e2b_task
+        setup_failure: StreamError | None = None
+        if e2b_refusal is not None:
+            # E2B is configured but the box did not start: the turn ends here
+            # rather than running its commands on the local fallback.  The
+            # finally below saves the marker, so a reloaded chat shows why.
+            _append_error_marker(session, str(e2b_refusal), retryable=True)
+            setup_failure = StreamError(
+                errorText=str(e2b_refusal), code=e2b_refusal.code
+            )
+        elif local_pc_folder_refused:
+            # The computer is connected, and a folder attaches only when a
+            # chat is created: nothing in this chat can put it right. The
+            # finally below saves the marker, so a reloaded chat still says why.
+            _append_error_marker(session, _LOCAL_PC_FOLDER_CHANGED)
+            setup_failure = StreamError(
+                errorText=_LOCAL_PC_FOLDER_CHANGED, code="local_pc_folder_changed"
+            )
+        elif execution_target.kind == "local" and e2b_sandbox is None:
+            setup_failure = StreamError(
+                errorText=(
+                    "Your Local PC executor is not connected. Start it for this "
+                    "chat session and try again."
+                ),
+                code="local_pc_executor_unavailable",
+            )
+        if setup_failure is not None:
+            if continued_pending and any(pm.model_image for pm in continued_pending):
+                # Its rows were saved as text only; requeued, the next turn's
+                # drain finds them saved and attaches just their images.
+                try:
+                    await restore_pending_messages(session_id, continued_pending)
+                except Exception:
+                    logger.exception(f"{log_prefix} Could not requeue image batch")
+            yield setup_failure
+            return
 
+        is_local_pc = isinstance(e2b_sandbox, LocalPCShim)
         use_e2b = e2b_sandbox is not None
         # Append appropriate supplement (Claude gets tool schemas automatically)
 
-        graphiti_supplement = get_graphiti_supplement() if graphiti_enabled else ""
+        shared_memory = graphiti_enabled and await shared_memory_enabled(user_id)
+        graphiti_supplement = (
+            get_graphiti_supplement(shared_memory=shared_memory)
+            if graphiti_enabled
+            else ""
+        )
         auto_mode_supplement = approval_mode_supplement(
             await active_mode(user_id, session),
             interactive=not is_unattended_turn(),
@@ -5444,18 +5946,20 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         provider_supplement = get_provider_ceiling_supplement(permissions)
         system_prompt = (
             base_system_prompt
-            + get_sdk_supplement(
-                use_e2b=use_e2b, expert_session=bool(session.expert_id)
+            + _executor_supplement(
+                session, use_e2b=use_e2b, provider_supplement=provider_supplement
             )
-            + provider_supplement
             + delegation_supplement
             + oversight_supplement
             + team_building_supplement
             + chat_platform_supplement
+            # Empty unless the session is an onboarding interview.
+            + get_onboarding_interview_supplement(session.metadata.kind)
             + graphiti_supplement
             + auto_mode_supplement
             + builder_session_suffix
             + expert_session_suffix
+            + await multiplayer_supplement(session, user_id)
         )
 
         transcript_content = _restore.transcript_content
@@ -5491,6 +5995,43 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 "Claude Code CLI subscription (requires `claude login`)."
             )
 
+        # Compute the computer-use gate once — reused for both the MCP-tool
+        # registration (below) and the CLI beta env var (further down).
+        # Conditions: the computer-use flag + per-session allow + the active
+        # executor is a LocalPCShim that advertised the ``computer_use``
+        # capability in HELLO. If any check fails, the LLM still sees no local_pc_*
+        # tools registered, and the CLI subprocess gets the OpenRouter-safe
+        # default env (CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1).
+        use_local_pc_computer = await _is_local_pc_computer_approved(
+            e2b_sandbox,
+            session_id,
+            user_id,
+        )
+        local_pc_computer_tool_names: frozenset[str] | None = None
+        if use_local_pc_computer and isinstance(e2b_sandbox, LocalPCShim):
+            local_pc_computer_tool_names = local_pc_tool_names(
+                guard_scope(
+                    e2b_sandbox.capture_connection_guard(),
+                    e2b_sandbox.capability_set,
+                )
+            )
+
+        # Workflow-recording gate — same shape as the computer-use gate, but
+        # behind the WORKFLOW_RECORDING flag (default off, per-user rollout).
+        # Requires the Local PC shim and its `recording` capability (the shim
+        # connects only for users the LOCAL_PC_EXECUTOR flag lets in).
+        # Handler-level gating in recording_tools fails closed if this is wrong.
+        use_recording = bool(
+            isinstance(e2b_sandbox, LocalPCShim)
+            and "recording" in (e2b_sandbox.capabilities or [])
+        )
+        if use_recording:
+            use_recording = await is_feature_enabled(
+                Flag.WORKFLOW_RECORDING,
+                user_id or "anonymous",
+                default=False,
+            )
+
         disabled_tool_groups: list[ToolGroup] = []
         if not graphiti_enabled:
             disabled_tool_groups.append("graphiti")
@@ -5524,13 +6065,22 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             else frozenset()
         )
         # A machine-authored session cannot staff the team, so it is not
-        # offered the proposal tools its own guard would refuse.
+        # offered the proposal tools its own guard would refuse. The
+        # onboarding interview's own tools are hidden from every other kind of
+        # session.
         hidden_tools = (
             _hidden_short_names_for_permissions(permissions)
             | tool_names_in_groups(disabled_tool_groups)
             | {"get_agent_building_guide"}
             | kickoff_hidden
             | origin_disabled_tools(session.metadata.origin)
+            | interview_disabled_tools(session.metadata.kind)
+            | (
+                _hidden_short_names_for_local_pc(e2b_sandbox)
+                if isinstance(e2b_sandbox, LocalPCShim)
+                else frozenset()
+            )
+            | render_ui_disabled_tools(session)
         )
         # run_capability reaches deferred tools by id; the same hidden set
         # must bound it, so it travels with the turn's execution context.
@@ -5546,6 +6096,10 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         mcp_server = create_copilot_mcp_server(
             use_e2b=use_e2b,
             hidden_tool_names=hidden_tools,
+            shared_memory=shared_memory,
+            use_local_pc_computer=use_local_pc_computer,
+            local_pc_computer_tool_names=local_pc_computer_tool_names,
+            use_recording=use_recording,
             tool_display_bridge=tool_display_bridge,
         )
 
@@ -5573,12 +6127,25 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             )
             fallback_model = _resolve_fallback_model()
 
+        # Opt the CLI subprocess into the Anthropic ``computer-use-2025-11-24``
+        # beta (via ANTHROPIC_BETAS) under the same gate that exposes the
+        # local_pc_* MCP tools. build_sdk_env applies the final
+        # OpenRouter-compatibility guard internally — OpenRouter rejects
+        # Anthropic beta headers, so OpenRouter mode keeps the strip flag
+        # regardless of what we pass here.
+        if use_local_pc_computer:
+            logger.info(
+                "[LocalPC] [%s] computer-use beta enabled for CLI subprocess",
+                session_id[:12],
+            )
+
         # sdk_cwd also names the CLI's temp dir, beside it (see build_sdk_env).
         sdk_env = build_sdk_env(
             session_id=session_id,
             user_id=user_id,
             sdk_cwd=sdk_cwd,
             model=_resolve_env_model(sdk_model, fallback_model),
+            enable_computer_use_beta=use_local_pc_computer,
             codex_gateway_url=(codex_gateway.base_url if codex_gateway else None),
             codex_gateway_token=(codex_gateway.auth_token if codex_gateway else None),
             stand_in_model_url=stand_in_model_url,
@@ -5589,8 +6156,10 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
 
         # Lands the turn with a checkpoint near its budget or step check-in.
         # A ChatGPT subscription pays for its own turns, so it gets the
-        # check-in only. A turn billed to credits gets what its balance covers.
+        # check-in only. A turn billed to credits gets what it holds of its
+        # balance.
         credit_turn = credit_billed_turn(user_id)
+        growing = None if is_codex_transport else credit_turn
         governor = TurnGovernor(
             budget=(
                 None
@@ -5598,25 +6167,52 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 else (
                     credit_turn.budget
                     if credit_turn is not None
-                    else await resolve_turn_budget(user_id)
+                    else await resolve_turn_budget(user_id, session.organization_id)
                 )
             ),
             step_checkin=config.sdk_step_checkin,
+            # It holds the balance a step at a time, so its budget grows.
+            grow=growing.grow if growing is not None else None,
+            room=growing.model_room_usd if growing is not None else None,
         )
 
         if permissions is not None:
             allowed, disallowed = apply_tool_permissions(
-                permissions, use_e2b=use_e2b, disabled_groups=disabled_tool_groups
+                permissions,
+                use_e2b=use_e2b,
+                disabled_groups=disabled_tool_groups,
+                hidden_tool_names=hidden_tools,
+                use_local_pc_computer=use_local_pc_computer,
+                local_pc_computer_tool_names=local_pc_computer_tool_names,
+                use_recording=use_recording,
             )
         else:
             allowed = get_copilot_tool_names(
-                use_e2b=use_e2b, disabled_groups=disabled_tool_groups
+                use_e2b=use_e2b,
+                disabled_groups=disabled_tool_groups,
+                hidden_tool_names=hidden_tools,
+                use_local_pc_computer=use_local_pc_computer,
+                local_pc_computer_tool_names=local_pc_computer_tool_names,
+                use_recording=use_recording,
             )
             disallowed = get_sdk_disallowed_tools()
 
         if kickoff_hidden:
             kickoff_hidden_mcp = {f"{MCP_TOOL_PREFIX}{n}" for n in kickoff_hidden}
             allowed = [n for n in allowed if n not in kickoff_hidden_mcp]
+
+        # The ``<env_context>`` body of the first user message: the Local PC
+        # machine, or the working directory a non-E2B turn's file tools
+        # resolve against. The re-send after a compaction names it again.
+        env_ctx_content = ""
+        if is_local_pc:
+            env_ctx_content = build_local_pc_env_context(
+                platform=e2b_sandbox.platform,
+                arch=e2b_sandbox.arch,
+                allowed_root=e2b_sandbox.allowed_root,
+            )
+        elif not use_e2b and sdk_cwd:
+            env_ctx_content = f"working_dir: {sdk_cwd}"
 
         security_hooks = create_security_hooks(
             user_id,
@@ -5627,6 +6223,16 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             governor=governor,
             builtin_tool_spans=config.posthog_builtin_tool_spans,
             allowed_tools=allowed,
+            # Compaction replaces the first user message with a summary;
+            # the SessionStart hook hands its blocks back, rebuilt.
+            context_after_compaction=functools.partial(
+                context_after_compaction,
+                session,
+                user_id,
+                env_ctx=env_ctx_content,
+                hidden_tools=hidden_tools,
+                log_prefix=log_prefix,
+            ),
         )
 
         # Bound before ``CLIPrelaunch`` spawns the CLI: the SDK reads its stderr
@@ -5676,7 +6282,11 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             # compaction thrash on the very first turn.  Prod containers
             # have a clean HOME, so this is a no-op there.
             setting_sources=[],
-            extra_args={"strict-mcp-config": None, DISABLE_SLASH_COMMANDS_FLAG: None},
+            extra_args={
+                "strict-mcp-config": None,
+                DISABLE_SLASH_COMMANDS_FLAG: None,
+                SYSTEM_PROMPT_SNAPSHOT_FLAG: "off",
+            },
             # The CLI hands every prompt to the model exactly as written.
             verbatim_prompts=True,
             allowed_tools=allowed,
@@ -5805,22 +6415,18 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
 
         # Answered cards first: their results ride the same fold as pending.
         async for held_status in resolve_answered(
-            user_id, session, unsaved_held.append, cap=cap_late_tool_result
+            user_id,
+            session,
+            unsaved_held.append,
+            cap=cap_late_tool_result,
+            mcp_handlers=held_call_handlers(
+                use_local_pc_computer=use_local_pc_computer,
+                use_recording=use_recording,
+                local_pc_computer_tool_names=local_pc_computer_tool_names,
+                hidden_tool_names=hidden_tools,
+            ),
         ):
             yield held_status
-        pending_messages: list[PendingMessage] = [*unsaved_held]
-        pending_messages += await drain_pending_safe(session_id, log_prefix)
-        if pending_messages:
-            logger.info(
-                "%s Draining %d pending message(s) at turn start",
-                log_prefix,
-                len(pending_messages),
-            )
-            # NOTE: combining and per-row persistence both happen *after*
-            # ``inject_user_context`` below — see the comment near that
-            # call.  At this point ``current_message`` is still the
-            # original turn-starting send (no pending text yet).
-
         if not current_message.strip():
             yield StreamError(
                 errorText="Message cannot be empty.",
@@ -5828,137 +6434,161 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             )
             return
 
-        # Strip any user-injected <user_context> tags from current_message.
-        # On --resume, current_message may come from session history which was
-        # already sanitized on the original turn; strip again as defence-in-depth.
-        current_message = strip_user_context_tags(current_message)
-        if not is_user_message:
-            # A continuation note is stored as a system row; the model gets
-            # its instruction without the rendering marker.
-            current_message = as_model_prompt(current_message)
-        # What memory is searched with: the user's own words (and any pending
-        # messages folded in below), never the context blocks
-        # ``inject_user_context`` puts in front of them on a first turn.
-        recall_message = current_message
-        if persisted_invocation is not None:
-            current_message = persisted_invocation
-
-        # On the first turn inject user context into the message before building
-        # the query so that _build_query_message sees the full prefixed content.
-        # The system prompt is now static (same for all users) so the LLM can
-        # cache it across sessions.
-        #
-        # On resume (has_history=True) we intentionally skip re-injection: the
-        # transcript already contains the <user_context> prefix and its
-        # siblings from the original turn (persisted to the DB via
-        # inject_user_context), so the SDK replay carries context continuity
-        # without us prepending them again. Warm context is not among them:
-        # no turn persists its memory block, and every send carries its own
-        # (``_append_warm_context`` below).
-        # Only a first turn (no history) started its context reads.
-        if first_turn_context is not None:
-            # Build env_ctx for the working directory and pass it into
-            # inject_user_context so it is prepended AFTER
-            # sanitize_user_supplied_context runs — preventing the trusted
-            # <env_context> block from being stripped by the sanitizer.
-            env_ctx_content = ""
-            if not use_e2b and sdk_cwd:
-                env_ctx_content = f"working_dir: {sdk_cwd}"
-            # The session block lands in the per-turn user message (after
-            # the last cache breakpoint) so it does NOT bust the
-            # cross-session prefix cache. A failed skills read leaves the
-            # index empty rather than blocking the turn.
-            (
-                session_ctx_content,
-                skills_ctx_content,
-                expert_ctx_content,
-            ) = await first_turn_context.results()
-            # Pass env_ctx and its siblings to inject_user_context so they are
-            # prepended AFTER sanitize_user_supplied_context runs — preventing
-            # trusted server-injected blocks from being stripped by the sanitizer.
-            # inject_user_context persists the fully prefixed message to DB.
-            # The first turn's warm context (``warm_ctx_task``) is not passed: it
-            # goes into the query only, marked, like every later turn's block
-            # (``_append_warm_context`` below), so a fact forgotten later in
-            # the session is in no stored message and no uploaded transcript.
-            prefixed_message = await inject_user_context(
-                understanding,
-                current_message,
+        # The turn's first look at the follow-up queue. A redelivered turn runs
+        # again under the same turn id, after an attempt that may have closed
+        # the queue at its last look and then died, so this look reopens it
+        # for the turn first (#17247).
+        async with recover_pending_on_failure(
+            session_id,
+            drain_pending_safe(
                 session_id,
-                session.messages,
-                env_ctx=env_ctx_content,
-                session_ctx=session_ctx_content,
-                skills_ctx=skills_ctx_content,
-                user_id=user_id,
-                expert_id=session.expert_id,
-                expert_ctx=expert_ctx_content,
+                log_prefix,
+                drain_backlog=True,
+                open_for_turn=get_current_turn_id(),
+            ),
+        ) as drained_pending:
+            pending_messages: list[PendingMessage] = [*unsaved_held, *drained_pending]
+            pending_messages, recovered_in_history = partition_pending_by_history(
+                session, pending_messages
             )
-            if prefixed_message is not None:
-                current_message = prefixed_message
+            if pending_messages:
+                logger.info(
+                    "%s Draining %d pending message(s) at turn start",
+                    log_prefix,
+                    len(pending_messages),
+                )
+                # NOTE: combining and per-row persistence both happen *after*
+                # ``inject_user_context`` below — see the comment near that
+                # call.  At this point ``current_message`` is still the
+                # original turn-starting send (no pending text yet).
 
-        # A ``/skill-name arguments`` send carries the skill's instructions
-        # into this turn and every later one. Same row as the injection
-        # above, and before pending messages are folded in for the same
-        # reason.
-        if is_user_message and not continued_pending:
-            invoked_message = await inject_skill_invocation(
-                current_message,
-                session_id,
-                session.messages,
-                user_id=user_id,
-                expert_id=session.expert_id,
-            )
-            if invoked_message is not None:
-                current_message = invoked_message
+            # Strip any user-injected <user_context> tags from current_message.
+            # On --resume, current_message may come from session history which was
+            # already sanitized on the original turn; strip again as defence-in-depth.
+            current_message = strip_user_context_tags(current_message)
+            if not is_user_message:
+                # A continuation note is stored as a system row; the model gets
+                # its instruction without the rendering marker.
+                current_message = as_model_prompt(current_message)
+            # What memory is searched with: the user's own words (and any pending
+            # messages folded in below), never the context blocks
+            # ``inject_user_context`` puts in front of them on a first turn.
+            recall_message = current_message
+            if persisted_invocation is not None:
+                current_message = persisted_invocation
 
-        # Now that ``inject_user_context`` has wrapped + persisted the
-        # ORIGINAL turn-starting send into its row, fold any pending
-        # chips into the prompt the model sees AND persist each pending
-        # message as its own raw-text user row in the DB.  Order matters
-        # because:
-        #
-        #   - inject targets the last user row (= routes.py-saved row at
-        #     this point) and writes envelopes + the value passed in.
-        #     If we'd combined first, the wrapped row would carry the
-        #     chip text too, and persisting the chip as a separate row
-        #     below would make the chip appear twice in the UI.
-        #   - inject targets the last user row.  If we'd persisted
-        #     pending rows first, inject would land on a pending row
-        #     instead of the original send.
-        #
-        # ``transcript_builder=None``: the model still sees the combined
-        # text below as a single user turn that gets written to the
-        # transcript at turn-end via ``append_user(current_message)``.
-        # Adding each pending to the transcript here would triple-count
-        # them in the next turn's ``--resume`` context.
-        if pending_messages:
-            # Persist FIRST.  Only fold pending into the model's prompt
-            # when persistence succeeded — if the helper rolled back and
-            # re-queued the pending into Redis, leaving ``current_message``
-            # untouched ensures the NEXT turn's drain doesn't double-
-            # combine (re-queued pending + combined-from-this-turn) into
-            # the model's context.
-            # The helper appends the rows before its first await, so from here
-            # the turn's own save, or its re-queue, carries the held results.
-            unsaved_held = []
-            persisted_ok = await persist_pending_as_user_rows(
-                session,
-                None,
-                pending_messages,
-                log_prefix=log_prefix,
-            )
-            if persisted_ok:
-                yield drained_rows_entry(pending_messages)
-                current_message = combine_pending_with_current(
-                    pending_messages,
+            # On the first turn inject user context into the message before building
+            # the query so that _build_query_message sees the full prefixed content.
+            # The system prompt is now static (same for all users) so the LLM can
+            # cache it across sessions.
+            #
+            # On resume (has_history=True) we intentionally skip re-injection: the
+            # transcript already contains the <user_context> prefix and its
+            # siblings from the original turn (persisted to the DB via
+            # inject_user_context), so the SDK replay carries context continuity
+            # without us prepending them again. Warm context is not among them:
+            # no turn persists its memory block, and every send carries its own
+            # (``_append_warm_context`` below).
+            # Only a first turn (no history) started its context reads.
+            if first_turn_context is not None:
+                # The session block lands in the per-turn user message (after
+                # the last cache breakpoint) so it does NOT bust the
+                # cross-session prefix cache. A failed skills read leaves the
+                # index empty rather than blocking the turn.
+                (
+                    session_ctx_content,
+                    skills_block,
+                    expert_blocks,
+                ) = await first_turn_context.results()
+                # Pass env_ctx and its siblings to inject_user_context so they are
+                # prepended AFTER sanitize_user_supplied_context runs — preventing
+                # trusted server-injected blocks from being stripped by the sanitizer.
+                # inject_user_context persists the fully prefixed message to DB.
+                # The first turn's warm context (``warm_ctx_task``) is not passed: it
+                # goes into the query only, marked, like every later turn's block
+                # (``_append_warm_context`` below), so a fact forgotten later in
+                # the session is in no stored message and no uploaded transcript.
+                prefixed_message = await inject_user_context(
+                    understanding,
                     current_message,
-                    request_arrival_at=request_arrival_at,
+                    session_id,
+                    session.messages,
+                    env_ctx=env_ctx_content,
+                    session_ctx=session_ctx_content,
+                    skills_ctx=skills_block.body if skills_block else "",
+                    user_id=user_id,
+                    expert_id=session.expert_id,
+                    organization_id=session.organization_id,
+                    team_id=session.team_id,
+                    others_read=own_team_only(session, envelope),
+                    expert_blocks=expert_blocks,
                 )
-                recall_message = combine_pending_with_current(
+                if prefixed_message is not None:
+                    current_message = prefixed_message
+
+            # A ``/skill-name arguments`` send carries the skill's instructions
+            # into this turn and every later one. Same row as the injection
+            # above, and before pending messages are folded in for the same
+            # reason.
+            if is_user_message and not continued_pending:
+                invoked_message = await inject_skill_invocation(
+                    current_message,
+                    session_id,
+                    session.messages,
+                    user_id=user_id,
+                    expert_id=session.expert_id,
+                    organization_id=session.organization_id,
+                )
+                if invoked_message is not None:
+                    current_message = invoked_message
+
+            # Now that ``inject_user_context`` has wrapped + persisted the
+            # ORIGINAL turn-starting send into its row, fold any pending
+            # chips into the prompt the model sees AND persist each pending
+            # message as its own raw-text user row in the DB.  Order matters
+            # because:
+            #
+            #   - inject targets the last user row (= routes.py-saved row at
+            #     this point) and writes envelopes + the value passed in.
+            #     If we'd combined first, the wrapped row would carry the
+            #     chip text too, and persisting the chip as a separate row
+            #     below would make the chip appear twice in the UI.
+            #   - inject targets the last user row.  If we'd persisted
+            #     pending rows first, inject would land on a pending row
+            #     instead of the original send.
+            #
+            # ``transcript_builder=None``: the model still sees the combined
+            # text below as a single user turn that gets written to the
+            # transcript at turn-end via ``append_user(current_message)``.
+            # Adding each pending to the transcript here would triple-count
+            # them in the next turn's ``--resume`` context.
+            persisted_ok = False
+            if pending_messages:
+                # Persist FIRST.  Only fold pending into the model's prompt
+                # when persistence succeeded — if the helper rolled back and
+                # re-queued the pending into Redis, leaving ``current_message``
+                # untouched ensures the NEXT turn's drain doesn't double-
+                # combine (re-queued pending + combined-from-this-turn) into
+                # the model's context.
+                persisted_ok = await persist_pending_as_user_rows(
+                    session,
+                    None,
                     pending_messages,
-                    recall_message,
-                    request_arrival_at=request_arrival_at,
+                    log_prefix=log_prefix,
                 )
+                unsaved_held = []
+        if persisted_ok:
+            yield drained_rows_entry(pending_messages)
+            current_message = combine_pending_with_current(
+                pending_messages,
+                current_message,
+                request_arrival_at=request_arrival_at,
+            )
+            recall_message = combine_pending_with_current(
+                pending_messages,
+                recall_message,
+                request_arrival_at=request_arrival_at,
+            )
 
         # SECRT-2378: start the follow-up warm-context refresh HERE rather
         # than at the injection point below — ``recall_message`` is final
@@ -5972,6 +6602,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             user_id=user_id,
             expert_id=session.expert_id,
             current_message=recall_message,
+            organization_id=session.organization_id,
+            team_id=session.team_id,
         )
         # The turn's warm-context inputs, bound once for every send of its
         # query.
@@ -5983,6 +6615,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             user_id=user_id,
             expert_id=session.expert_id,
             current_message=recall_message,
+            organization_id=session.organization_id,
+            team_id=session.team_id,
         )
 
         forecast = _expect_pre_query_compaction(
@@ -6002,9 +6636,11 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         # never to ``current_message``: that is what the transcript records and
         # the next turn replays, and it must not accumulate one stale figure
         # per turn.
-        budget_status = await build_turn_budget_block(envelope, user_id)
+        budget_status = await build_turn_budget_block(
+            envelope, user_id, session.organization_id
+        )
         # Same rule: true of this turn only, so never in ``current_message``.
-        if use_e2b:
+        if use_e2b and not is_local_pc:
             budget_status += await build_sandbox_replaced_notice(session_id)
 
         matched_skills_notice = (
@@ -6049,7 +6685,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         )
         attachments.image_blocks.extend(
             pm.model_image.anthropic()
-            for pm in continued_pending or []
+            for pm in [*(continued_pending or []), *recovered_in_history]
             if pm.model_image
         )
         if pending_messages and persisted_ok:
@@ -6069,6 +6705,11 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         # transcript: the snapshot is stale-by-definition after the turn ends.
         query_message = await _maybe_prepend_builder_context(
             session, user_id, is_user_message, query_message
+        )
+        # An onboarding interview's reply count, wrap-up and goodbye — same
+        # contract.
+        query_message = await _maybe_prepend_interview_state(
+            session, user_id, query_message
         )
         # Skill-drift notice — same query-only contract as builder
         # context: never persisted, re-diffed every turn.
@@ -6305,6 +6946,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 state.query_message = await _maybe_prepend_builder_context(
                     session, user_id, is_user_message, state.query_message
                 )
+                state.query_message = await _maybe_prepend_interview_state(
+                    session, user_id, state.query_message
+                )
                 state.query_message = await _maybe_prepend_skills_update(
                     session, user_id, is_user_message, state.query_message
                 )
@@ -6335,8 +6979,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             transcript_snap = state.transcript_builder.snapshot()
             events_yielded = 0
 
+            attempt_events = _run_stream_attempt(stream_ctx, state)
             try:
-                async for event in _run_stream_attempt(stream_ctx, state):
+                async for event in attempt_events:
                     if not isinstance(event, _EPHEMERAL_EVENT_TYPES):
                         events_yielded += 1
                     # Emit a one-time StreamStatus when the SDK switches
@@ -6473,6 +7118,19 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     transcript_snap,
                     pre_attempt_msg_count,
                 )
+                # However the attempt surfaced it, a failure the gateway named
+                # and no retry or compaction can clear ends the turn as itself.
+                named = _named_stop(stream_ctx)
+                if named is not None:
+                    interrupted.handled_error = _HandledErrorInfo(
+                        error_msg=named.message,
+                        code=named.kind.value,
+                        retryable=False,
+                        already_yielded=False,
+                    )
+                    skip_transcript_upload = True
+                    ended_with_stream_error = True
+                    break
                 if events_yielded > 0:
                     # Events were already sent to the frontend and cannot be
                     # unsent.  Retrying would produce duplicate/inconsistent
@@ -6524,6 +7182,10 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     break
                 attempt += 1  # advance to next context-level attempt
                 continue
+            finally:
+                # A Stop that lands outside the attempt still interrupts and
+                # closes its CLI here, before the stream's lock is released.
+                await attempt_events.aclose()
         else:
             # while condition became False — all attempts exhausted without
             # break.  skip_transcript_upload is already set by _reduce_context
@@ -6587,35 +7249,35 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     and interrupted.handled_error.already_yielded
                 )
                 if not already_yielded:
+                    # A turn that stopped on the gateway's named failure sends
+                    # the envelope just ahead of the error it explains, as an
+                    # attempt's own error does.
+                    if (
+                        provider_failure is not None
+                        and failure.code == provider_failure.kind.value
+                    ):
+                        yield StreamProviderFailure(failure=provider_failure.as_part())
                     yield StreamError(errorText=failure.display_msg, code=failure.code)
-
-        # Copy token usage from retry state to outer-scope accumulators
-        # so the finally block can persist them.
-        if state is not None:
-            turn_prompt_tokens = state.usage.prompt_tokens
-            turn_completion_tokens = state.usage.completion_tokens
-            turn_cache_read_tokens = state.usage.cache_read_tokens
-            turn_cache_creation_tokens = state.usage.cache_creation_tokens
-            turn_cost_usd = state.usage.cost_usd
 
         # Emit token usage to the client (must be in try to reach SSE stream).
         # Session persistence of usage is in finally to stay consistent with
         # rate-limit recording even if an exception interrupts between here
         # and the finally block.
-        if turn_prompt_tokens > 0 or turn_completion_tokens > 0:
+        if state is not None and (
+            state.usage.prompt_tokens > 0 or state.usage.completion_tokens > 0
+        ):
             # total_tokens = prompt (uncached input) + completion (output).
             # Cache tokens are tracked separately and excluded from total
             # so that the semantics match the baseline path (OpenRouter)
             # which folds cache into prompt_tokens. Keeping total_tokens
             # = prompt + completion everywhere makes cross-path comparisons
             # and session-level aggregation consistent.
-            total_tokens = turn_prompt_tokens + turn_completion_tokens
             yield StreamUsage(
-                prompt_tokens=turn_prompt_tokens,
-                completion_tokens=turn_completion_tokens,
-                total_tokens=total_tokens,
-                cache_read_tokens=turn_cache_read_tokens,
-                cache_creation_tokens=turn_cache_creation_tokens,
+                prompt_tokens=state.usage.prompt_tokens,
+                completion_tokens=state.usage.completion_tokens,
+                total_tokens=state.usage.prompt_tokens + state.usage.completion_tokens,
+                cache_read_tokens=state.usage.cache_read_tokens,
+                cache_creation_tokens=state.usage.cache_creation_tokens,
             )
 
         if ended_with_stream_error:
@@ -6643,6 +7305,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         # async generators.  Without this, the lock stays held for its full TTL
         # and the user sees "Another stream is already active" on every retry.
         logger.warning("%s GeneratorExit — releasing stream lock", log_prefix)
+        interrupted.put_back(session)
         await lock.release()
         await persist_unfolded_rows(session, unsaved_held, log_prefix=log_prefix)
         raise
@@ -6734,6 +7397,15 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             # turn (see drain_pending_messages call above), so there's
             # nothing to clean up here — any message pushed after that
             # point belongs to the next turn.
+
+            # Here, not at the end of the try: a stopped or failed turn is
+            # charged for the model calls it made too.
+            if state is not None:
+                turn_prompt_tokens = state.usage.prompt_tokens
+                turn_completion_tokens = state.usage.completion_tokens
+                turn_cache_read_tokens = state.usage.cache_read_tokens
+                turn_cache_creation_tokens = state.usage.cache_creation_tokens
+                turn_cost_usd = state.usage.cost_usd
 
             if codex_gateway is not None:
                 deferred_codex_cleanup_error = await _close_codex_gateway_for_finally(
@@ -6914,7 +7586,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         # _background_tasks to prevent garbage collection.
         # Use pause_sandbox_direct to skip the Redis lookup and reconnect
         # round-trip — e2b_sandbox is the live object from this turn.
-        if e2b_sandbox is not None:
+        if e2b_sandbox is not None and not isinstance(e2b_sandbox, LocalPCShim):
             task = asyncio.create_task(
                 pause_sandbox_direct(
                     e2b_sandbox,
@@ -6924,34 +7596,25 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             )
             _background_tasks.add(task)
             task.add_done_callback(_background_tasks.discard)
+        elif isinstance(e2b_sandbox, LocalPCShim) and session is not None:
+            await _detach_turn_local_executor(e2b_sandbox, session, user_id, config)
 
         # --- Graphiti: ingest conversation turn for temporal memory ---
-        if _graphiti_ingest_allowed(
+        if not from_hidden_row and _graphiti_ingest_allowed(
             expert_identity_validated=expert_identity_validated,
             graphiti_enabled=graphiti_enabled,
             user_id=user_id,
             message=message,
             is_user_message=is_user_message,
         ):
-            # Extract last assistant message from THIS TURN only (not all
-            # session history) to avoid distilling stale content from prior
-            # turns when the current turn errors before producing output.
-            _this_turn_msgs = (
-                session.messages[pre_attempt_msg_count:] if session else []
-            )
-            _assistant_msgs = [
-                m.content or "" for m in _this_turn_msgs if m.role == "assistant"
-            ]
-            _last_assistant = _assistant_msgs[-1] if _assistant_msgs else ""
-
             _ingest_task = asyncio.create_task(
                 _enqueue_graphiti_turn(
                     user_id,
                     session,
                     session_id,
                     message,
-                    _last_assistant,
-                )
+                ),
+                context=detached_context(),
             )
             _background_tasks.add(_ingest_task)
             _ingest_task.add_done_callback(_background_tasks.discard)
@@ -6960,7 +7623,13 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         # Independent of Graphiti: a memory-service failure must not change
         # what the nightly learner can consider. Fire-and-forget; the
         # helper honors the user's learning preferences and never raises.
-        if expert_identity_validated and user_id and message and is_user_message:
+        if (
+            expert_identity_validated
+            and user_id
+            and message
+            and is_user_message
+            and not from_hidden_row
+        ):
             _capture_task = asyncio.create_task(
                 capture_chat_turn(
                     user_id,
@@ -7124,15 +7793,28 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
     # Nor does a platform turn the allowance can no longer cover: nobody
     # pressed send for the continuation, so nothing else would check it. The
     # queued messages stay queued and a not-started pause takes their place.
+    #
+    # This drain is the turn's last look at the queue. Finding it empty, it
+    # closes the queue to this turn (the executor's turn id) in the same Redis
+    # step, so a follow-up sent from here until the turn is marked done is
+    # refused with a 409 (the client then sends it as a new turn) rather than
+    # accepted into a queue no turn will drain again (#17247).
     # -------------------------------------------------------------------------
     if not ended_with_stream_error and not (governor is not None and governor.landed):
-        auto_continue = await gate_auto_continue(
-            session, user_id, platform_billed=not is_codex_transport
-        )
+        if is_onboarding_interview(session) and interview_is_over(session):
+            # An interview that has said goodbye takes no more turns, from
+            # any route; what was queued during the goodbye stays queued.
+            auto_continue = AutoContinueGate(proceed=False)
+        else:
+            auto_continue = await gate_auto_continue(
+                session, user_id, platform_billed=not is_codex_transport
+            )
         if auto_continue.pause is not None:
-            yield StreamTurnPaused(pause=auto_continue.pause.as_part())
+            yield StreamTurnPaused.of(auto_continue.pause)
         _auto_pending_messages = (
-            await drain_pending_safe(session_id, log_prefix)
+            await drain_pending_safe(
+                session_id, log_prefix, close_for_turn=get_current_turn_id()
+            )
             if auto_continue.proceed
             else []
         )
@@ -7169,14 +7851,12 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     reason,
                     len(_auto_pending_messages),
                 )
-                for _pm in _auto_pending_messages:
-                    try:
-                        await push_pending_message(session_id, _pm)
-                    except Exception:
-                        logger.exception(
-                            "%s Failed to re-queue auto-continue message",
-                            log_prefix,
-                        )
+                try:
+                    await restore_pending_messages(session_id, _auto_pending_messages)
+                except Exception:
+                    logger.exception(
+                        "%s Failed to restore auto-continue batch", log_prefix
+                    )
 
             try:
                 async for event in stream_chat_completion_sdk(
@@ -7226,10 +7906,13 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 return
 
 
-def _graphiti_enabled(user_id: str | None) -> bool:
-    """Memory is on for every signed-in user. The setup reads it without
-    waiting for a first turn's recall (``_fetch_graphiti_context``)."""
-    return bool(user_id)
+def _graphiti_enabled(user_id: str | None, session: ChatSession) -> bool:
+    """Private memory is unavailable to multiplayer chats and onboarding interviews."""
+    return (
+        bool(user_id)
+        and not session.is_multiplayer
+        and not is_onboarding_interview(session)
+    )
 
 
 async def _fetch_graphiti_context(
@@ -7247,13 +7930,19 @@ async def _fetch_graphiti_context(
     never stored in the user's message. Skips the fetch on follow-up turns
     (history > 1 message) and when the user is anonymous.
     """
-    if not _graphiti_enabled(user_id):
+    if not _graphiti_enabled(user_id, session):
         return False, ""
     if not (user_id and len(session.messages) <= 1):
         return True, ""
 
     ctx = (
-        await fetch_warm_context(user_id, message or "", expert_id=session.expert_id)
+        await fetch_warm_context(
+            user_id,
+            message or "",
+            expert_id=session.expert_id,
+            organization_id=session.organization_id,
+            team_id=session.team_id,
+        )
         or ""
     )
     return True, ctx
@@ -7281,14 +7970,13 @@ async def _enqueue_graphiti_turn(
     session: ChatSession,
     session_id: str,
     message: str,
-    assistant_msg: str,
 ) -> None:
     await enqueue_conversation_turn(
         user_id,
         session_id,
         message,
-        assistant_msg=assistant_msg,
         expert_id=session.expert_id,
+        organization_id=session.organization_id,
         bridge_origin=session.metadata.source_platform is not None,
     )
 

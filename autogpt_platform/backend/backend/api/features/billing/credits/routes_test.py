@@ -1,6 +1,7 @@
 """Tests for the credit ledger routes."""
 
 import json
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from unittest.mock import ANY, AsyncMock, MagicMock, Mock
 
@@ -14,7 +15,13 @@ from autogpt_libs.auth.models import RequestContext
 from fastapi.routing import APIRoute
 from pytest_snapshot.plugin import Snapshot
 
-from backend.api.features.billing.credits.routes import get_credit_history, router
+from backend.api.features.billing.credits.routes import (
+    TEAM_ORG_CHECKOUT_REFUSED,
+    TEAM_ORG_REFUND_REFUSED,
+    TEAM_ORG_TOP_UP_REFUSED,
+    get_credit_history,
+    router,
+)
 from backend.api.rest_api import app as real_app
 from backend.api.utils.exceptions import add_exception_handlers
 from backend.data.credit import (
@@ -24,6 +31,8 @@ from backend.data.credit import (
     UserCreditBase,
 )
 from backend.data.model import TransactionHistory
+from backend.data.org_credit import OrgCreditModel
+from backend.data.spend_view import SpendView
 
 app = fastapi.FastAPI()
 app.include_router(router)
@@ -58,11 +67,41 @@ def setup_app_auth(mock_jwt_user, test_user_id):
     app.dependency_overrides.clear()
 
 
+@asynccontextmanager
+async def _live_access_held(*_args, **_kwargs):
+    yield True
+
+
+@asynccontextmanager
+async def _spend_view_held(user_id: str, organization_id: str, **_kwargs):
+    yield SpendView(user_id=user_id, organization_id=organization_id, kind="own")
+
+
+@pytest.fixture(autouse=True)
+def _live_access(monkeypatch):
+    """The role check on the faked context still runs; only its live re-check
+    against the database is held open, since these TestClient requests have no
+    database (as in v1_credits_authz_test)."""
+    monkeypatch.setattr(
+        "backend.api.live_auth.live_org_permission_barrier", _live_access_held
+    )
+    monkeypatch.setattr("backend.api.live_auth.live_spend_view", _spend_view_held)
+
+
 @pytest.fixture(autouse=True)
 def track_checkout_started(mocker: pytest_mock.MockFixture) -> AsyncMock:
     """Keep analytics off the network and let tests assert the event."""
     return mocker.patch(
         "backend.api.features.billing.credits.routes.track_checkout_started",
+        new_callable=AsyncMock,
+    )
+
+
+@pytest.fixture(autouse=True)
+def account_open(mocker: pytest_mock.MockFixture) -> AsyncMock:
+    """The auto top-up route asks the database whether the account is closed."""
+    return mocker.patch(
+        "backend.api.features.billing.credits.routes.refuse_closed_account",
         new_callable=AsyncMock,
     )
 
@@ -242,6 +281,26 @@ def test_request_top_up_without_a_checkout_sends_no_checkout_started(
     track_checkout_started.assert_not_awaited()
 
 
+def test_request_top_up_in_a_team_organization_says_autogpt_adds_its_credits(
+    mocker: pytest_mock.MockFixture,
+    track_checkout_started: AsyncMock,
+) -> None:
+    """A team organization has no checkout of its own, so its billing
+    manager hears why instead of a server error."""
+    mocker.patch(
+        "backend.api.features.billing.credits.routes.get_credit_model",
+        AsyncMock(return_value=OrgCreditModel("team-org")),
+    )
+
+    response = client.post(
+        "/credits", json={"credit_amount": 500, "surface": "billing"}
+    )
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": TEAM_ORG_TOP_UP_REFUSED}
+    track_checkout_started.assert_not_awaited()
+
+
 def test_request_top_up_forwards_datafast_headers(
     mocker: pytest_mock.MockFixture,
 ) -> None:
@@ -331,6 +390,55 @@ def test_configure_auto_top_up(
     # This should succeed with our fix, but would have failed before with the enum casting error
     assert response.status_code == 200
     assert response.json() == "Auto top-up settings updated"
+
+
+def test_a_closed_account_cannot_set_auto_top_up(
+    mocker: pytest_mock.MockFixture, account_open: AsyncMock
+) -> None:
+    """Closing switched it off; for a few seconds after the close another
+    worker's cache can still let an old token through."""
+    account_open.side_effect = fastapi.HTTPException(
+        status_code=401, detail="This account is closed."
+    )
+    saved = mocker.patch("backend.api.features.billing.credits.routes.set_auto_top_up")
+    model = mocker.AsyncMock()
+    mocker.patch(
+        "backend.api.features.billing.credits.routes.get_credit_model",
+        return_value=model,
+    )
+
+    response = client.post(
+        "/credits/auto-top-up", json={"threshold": 1000, "amount": 1000}
+    )
+
+    assert response.status_code == 401
+    model.top_up_credits.assert_not_called()
+    saved.assert_not_called()
+
+
+def test_auto_top_up_set_as_the_account_closed_is_switched_off(
+    mocker: pytest_mock.MockFixture, account_open: AsyncMock
+) -> None:
+    """The account closed while the request ran: closing's sweep may have
+    switched auto top-up off already, so the write is undone here."""
+    account_open.side_effect = [
+        None,
+        fastapi.HTTPException(status_code=401, detail="This account is closed."),
+    ]
+    saved = mocker.patch("backend.api.features.billing.credits.routes.set_auto_top_up")
+    model = mocker.AsyncMock()
+    model.get_credits.return_value = 5000
+    mocker.patch(
+        "backend.api.features.billing.credits.routes.get_credit_model",
+        return_value=model,
+    )
+
+    response = client.post(
+        "/credits/auto-top-up", json={"threshold": 1000, "amount": 1000}
+    )
+
+    assert response.status_code == 401
+    assert saved.await_args_list[-1].args[1] == AutoTopUpConfig(threshold=0, amount=0)
 
 
 def test_configure_auto_top_up_refuses_when_model_has_no_payment_path(
@@ -539,6 +647,38 @@ def test_refund_top_up_forwards_the_transaction_key_and_metadata(
     args = credit_model.top_up_refund.await_args.args
     assert args[1] == "txn-1"
     assert args[2] == {"reason": "duplicate"}
+
+
+def test_refund_in_a_team_organization_says_to_contact_autogpt(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """A team organization's credits are added by AutoGPT, so its billing
+    manager hears where a refund goes instead of a server error."""
+    mocker.patch(
+        "backend.api.features.billing.credits.routes.get_credit_model",
+        AsyncMock(return_value=OrgCreditModel("team-org")),
+    )
+
+    response = client.post("/credits/txn-1/refund", json={"reason": "duplicate"})
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": TEAM_ORG_REFUND_REFUSED}
+
+
+def test_fulfill_checkout_in_a_team_organization_says_there_is_none(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """A team organization has no checkout of its own, so finishing one there
+    is refused with a reason instead of a server error."""
+    mocker.patch(
+        "backend.api.features.billing.credits.routes.get_credit_model",
+        AsyncMock(return_value=OrgCreditModel("team-org")),
+    )
+
+    response = client.patch("/credits")
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": TEAM_ORG_CHECKOUT_REFUSED}
 
 
 def test_fulfill_checkout_credits_the_calling_user(
@@ -829,6 +969,47 @@ def test_top_up_at_stripes_ceiling_reaches_stripe(handled_client, mocker):
     assert line_item["price_data"]["unit_amount"] == MAX_TOP_UP_AMOUNT
 
 
+def test_a_closed_account_gets_no_top_up_checkout(handled_client, mocker):
+    """Asked of the database first: for a few seconds after the close,
+    another worker's cache can still let an old token through."""
+    stripe_create, add_transaction = _real_top_up_path(mocker)
+    mocker.patch(
+        "backend.data.account_deletion.is_account_closed",
+        AsyncMock(return_value=True),
+    )
+
+    response = handled_client.post("/credits", json={"credit_amount": 500})
+
+    assert (response.status_code, response.json()) == (
+        401,
+        {"detail": "This account is closed."},
+    )
+    stripe_create.assert_not_called()
+    add_transaction.assert_not_called()
+
+
+def test_a_top_up_checkout_made_as_the_account_closed_is_expired(
+    handled_client, mocker
+):
+    """The account closed while Stripe made the Checkout: closing's sweep may
+    have run already, so the Checkout is expired here and never recorded."""
+    _, add_transaction = _real_top_up_path(mocker)
+    mocker.patch(
+        "backend.data.account_deletion.is_account_closed",
+        AsyncMock(side_effect=[False, True]),
+    )
+    expire = mocker.patch(
+        "backend.data.subscription_checkout.stripe.checkout.Session.expire_async",
+        AsyncMock(),
+    )
+
+    response = handled_client.post("/credits", json={"credit_amount": 500})
+
+    assert response.status_code == 401
+    expire.assert_awaited_once_with("cs_test_topup")
+    add_transaction.assert_not_called()
+
+
 @pytest.mark.parametrize("amount", [MAX_TOP_UP_AMOUNT + 100, 2_147_483_700])
 def test_top_up_beyond_stripes_ceiling_is_refused_before_stripe(
     handled_client, mocker, amount
@@ -861,6 +1042,10 @@ def _real_top_up_path(mocker: pytest_mock.MockFixture) -> tuple[AsyncMock, Async
     mocker.patch(
         "backend.data.credit.get_feature_flag_value", AsyncMock(return_value=None)
     )
+    mocker.patch(
+        "backend.data.account_deletion.is_account_closed",
+        AsyncMock(return_value=False),
+    )
     session = MagicMock(id="cs_test_topup", url="https://checkout.stripe.com/c/cs")
     stripe_create = mocker.patch(
         "backend.data.credit.stripe.checkout.Session.create_async",
@@ -879,8 +1064,9 @@ async def test_history_route_forwards_cursor_and_org_context(monkeypatch):
     monkeypatch.setattr(
         "backend.api.features.billing.credits.routes.get_credit_model", get_model
     )
+    view = SpendView(user_id="user", organization_id="org", kind="teams")
     result = await get_credit_history(
-        user_id="user", ctx=HISTORY_CONTEXT, cursor="cursor", transaction_count_limit=50
+        user_id="user", view=view, cursor="cursor", transaction_count_limit=50
     )
     get_model.assert_awaited_once_with("user", "org")
     model.get_transaction_history.assert_awaited_once_with(
@@ -890,5 +1076,6 @@ async def test_history_route_forwards_cursor_and_org_context(monkeypatch):
         transaction_type=None,
         cursor="cursor",
         viewer_organization_id="org",
+        spend_view=view,
     )
     assert result.transactions == []

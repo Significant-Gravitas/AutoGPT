@@ -2,6 +2,7 @@ import { environment } from "@/services/environment";
 import { Key, storage } from "@/services/storage/local-storage";
 
 export const PROTECTED_PAGES = [
+  "/account-closed",
   "/auth/authorize",
   "/auth/integrations",
   "/copilot",
@@ -10,9 +11,11 @@ export const PROTECTED_PAGES = [
   "/build",
   "/onboarding",
   "/profile",
+  "/raise",
   "/library",
   "/settings",
   "/team",
+  "/teams",
 ] as const;
 
 export const ADMIN_PAGES = ["/admin"] as const;

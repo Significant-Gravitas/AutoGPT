@@ -1,4 +1,5 @@
-import { useListExpertIdentities } from "@/app/api/__generated__/endpoints/experts/experts";
+import { useListExpertIdentities } from "@/services/experts/scoped-queries";
+import type { PrivateResourceScope } from "@/services/org-team/private-resource-scope";
 import { useMemo } from "react";
 import type { AutopilotMode } from "./autopilotModeStore";
 
@@ -20,6 +21,8 @@ export interface ExpertIdentity {
   readOnlyReason: ExpertReadOnlyReason | null;
   /** The approval mode a new chat with this expert starts on. */
   autopilotMode?: AutopilotMode | null;
+  /** When they joined the team, where the roster says. */
+  createdAt?: Date | null;
 }
 
 export type ExpertIdentityMap = Map<string, ExpertIdentity>;
@@ -64,6 +67,14 @@ export function resolveExpertIdentity(
   };
 }
 
+// Typed as a Date, but only the response transformer makes it one, and only
+// for a Z-suffixed string; read either, and drop what doesn't parse.
+function joinedAt(value: Date | string | null | undefined): Date | null {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
 /**
  * Identity map for expert-scoped chat sessions.
  *
@@ -73,13 +84,21 @@ export function resolveExpertIdentity(
  * refetch fails. Consumers that present experts as addressable receive the
  * separate `activeExperts` projection instead of iterating this map.
  */
-export function useExpertMap() {
-  const expertsQuery = useListExpertIdentities({
-    query: {
-      select: (response) =>
-        response.status === 200 ? response.data : undefined,
+export function useExpertMap(
+  scope?: PrivateResourceScope,
+  { enabled = true }: { enabled?: boolean } = {},
+) {
+  const expertsQuery = useListExpertIdentities(
+    {
+      query: {
+        enabled,
+        select: (response) =>
+          response.status === 200 ? response.data : undefined,
+      },
     },
-  });
+    undefined,
+    scope,
+  );
 
   // Memoized on purpose: the identities read out of this map are passed as
   // props (`expertIdentity`) down the whole chat tree, so rebuilding it every
@@ -104,6 +123,7 @@ export function useExpertMap() {
       isArchived: expert.is_archived,
       readOnlyReason: expert.is_archived ? ("fired" as const) : null,
       autopilotMode: expert.autopilot_mode ?? null,
+      createdAt: joinedAt(expert.created_at),
     }));
     const activeExperts = identities.filter((expert) => !expert.isArchived);
     return {

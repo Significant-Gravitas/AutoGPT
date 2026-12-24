@@ -4,9 +4,12 @@ import {
   screen,
   waitFor,
 } from "@/tests/integrations/test-utils";
+import { getListExpertIdentitiesQueryKey } from "@/app/api/__generated__/endpoints/experts/experts";
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import type { ToolUIPart } from "ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SESSION_LIST_QUERY_KEY } from "../../../useSessionList";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useCopilotUIStore } from "../../../store";
 import { CopilotChatActionsProvider } from "../../CopilotChatActionsProvider/CopilotChatActionsProvider";
@@ -24,7 +27,7 @@ vi.mock("@/components/molecules/Toast/use-toast", () => ({
   useToast: () => ({ toast: vi.fn(), dismiss: vi.fn() }),
 }));
 
-vi.mock("../../../tools/GenericTool/GenericTool", () => ({
+vi.mock("../../GenericTool/GenericTool", () => ({
   GenericTool: () => <div data-testid="generic-tool" />,
 }));
 
@@ -78,6 +81,42 @@ describe("expert change cards", () => {
     expect(screen.queryByText(/Weekly budget/)).toBeNull();
   });
 
+  it("shows a proposed expert's job title, else their role's title", () => {
+    const { rerender } = render(
+      <ExpertChangeCard
+        output={{
+          type: "expert_change_proposed",
+          applied: false,
+          confirmation_id: "c-1",
+          preview: {
+            kind: "hire",
+            name: "Ada",
+            role: "Market & Competitor Intelligence",
+            job_title: "Lead Market Analyst",
+          },
+        }}
+      />,
+    );
+    expect(screen.getByText("Lead Market Analyst")).toBeDefined();
+
+    rerender(
+      <ExpertChangeCard
+        output={{
+          type: "expert_change_proposed",
+          applied: false,
+          confirmation_id: "c-1",
+          preview: {
+            kind: "hire",
+            name: "Ada",
+            role: "Market & Competitor Intelligence",
+          },
+        }}
+      />,
+    );
+    expect(screen.getByText("Market Research Analyst")).toBeDefined();
+    expect(screen.queryByText("Market & Competitor Intelligence")).toBeNull();
+  });
+
   it("opens the full charter in the side panel from Show more", async () => {
     const user = userEvent.setup();
     render(
@@ -115,6 +154,34 @@ describe("expert change cards", () => {
       applied: false,
     });
     expect(screen.queryByText("You group the morning inbox.")).toBeNull();
+  });
+
+  it("hands the side panel the job title the card shows", async () => {
+    const user = userEvent.setup();
+    render(
+      <ExpertChangeCard
+        artifactId="call-raise"
+        output={{
+          type: "expert_change_proposed",
+          applied: false,
+          preview: {
+            kind: "raise",
+            name: "Nadia",
+            role: "Operations",
+            job_title: "Chief of Staff",
+            tagline: "Keeps the week on track.",
+            about: "You run the weekly plan.",
+          },
+        }}
+      />,
+    );
+
+    expect(screen.getByText("Chief of Staff")).toBeDefined();
+    await user.click(screen.getByRole("button", { name: "Details" }));
+
+    expect(
+      useCopilotUIStore.getState().artifactPanel.activeArtifact?.expert,
+    ).toMatchObject({ role: "Operations", jobTitle: "Chief of Staff" });
   });
 
   it("keeps the charter under Show more when the panel is unavailable", async () => {
@@ -237,7 +304,10 @@ describe("expert change cards", () => {
     expect(screen.getByText("Inbox triage")).toBeDefined();
     expect(screen.queryByText("Raised")).toBeNull();
     expect(screen.queryByText(/Couldn't set up/)).toBeNull();
-    expect(screen.queryByRole("link")).toBeNull();
+    // The one way on: no chat exists yet, so the card opens the first one.
+    expect(
+      screen.getByRole("link", { name: "Chat with Otto" }).getAttribute("href"),
+    ).toBe("/copilot?expertId=exp-otto&kickoff=1");
   });
 
   it("renders a handoff as the receiving teammate's sub-session", () => {
@@ -599,5 +669,103 @@ describe("expert approval", () => {
     expect(card).not.toBeNull();
     expect(card?.textContent).toContain("1 of 2");
     expect(card?.textContent).toContain("Approve");
+  });
+});
+
+describe("refreshing the team when a new expert lands", () => {
+  // SECRT-3401: the sidebar lists a new expert, and their chat link only
+  // works, once the roster knows them; neither should need a reload.
+  const appliedRaise = expertPart(
+    "output-available",
+    {
+      type: "expert_change_applied",
+      applied: true,
+      kind: "raise",
+      expert: { id: "exp-1", name: "Otto", role: "Inbox triage" },
+    },
+    "call-confirm",
+  );
+
+  function invalidations(calls: unknown[][]) {
+    return calls.map((call) =>
+      JSON.stringify((call[0] as { queryKey?: unknown }).queryKey),
+    );
+  }
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it("refreshes the roster and the chat list when a confirm lands", async () => {
+    const invalidate = vi.spyOn(QueryClient.prototype, "invalidateQueries");
+    const { rerender } = render(
+      <ExpertChangeGroup
+        parts={[expertPart("input-available", undefined, "call-confirm")]}
+        isCurrentlyStreaming
+      />,
+    );
+    expect(invalidate).not.toHaveBeenCalled();
+
+    rerender(<ExpertChangeGroup parts={[appliedRaise]} isCurrentlyStreaming />);
+
+    await waitFor(() =>
+      expect(invalidations(invalidate.mock.calls)).toEqual(
+        expect.arrayContaining([
+          JSON.stringify(getListExpertIdentitiesQueryKey()),
+          JSON.stringify(SESSION_LIST_QUERY_KEY),
+        ]),
+      ),
+    );
+  });
+
+  it("refreshes when a held confirm lands on an earlier message", async () => {
+    // Approved in text, the confirm is held and its result swaps into the
+    // older message later, with nothing streaming there.
+    const invalidate = vi.spyOn(QueryClient.prototype, "invalidateQueries");
+    const { rerender } = render(
+      <ExpertChangeGroup
+        parts={[expertPart("input-available", undefined, "call-confirm")]}
+      />,
+    );
+    expect(invalidate).not.toHaveBeenCalled();
+
+    rerender(<ExpertChangeGroup parts={[appliedRaise]} />);
+
+    await waitFor(() =>
+      expect(invalidations(invalidate.mock.calls)).toEqual(
+        expect.arrayContaining([
+          JSON.stringify(getListExpertIdentitiesQueryKey()),
+          JSON.stringify(SESSION_LIST_QUERY_KEY),
+        ]),
+      ),
+    );
+  });
+
+  it("leaves the team alone when an old chat opens on an applied card", async () => {
+    const invalidate = vi.spyOn(QueryClient.prototype, "invalidateQueries");
+    render(<ExpertChangeGroup parts={[appliedRaise]} />);
+
+    expect(await screen.findByText("Expert created")).toBeDefined();
+    expect(invalidate).not.toHaveBeenCalled();
+  });
+
+  it("leaves the team alone on a read-only transcript", async () => {
+    const invalidate = vi.spyOn(QueryClient.prototype, "invalidateQueries");
+    const { rerender } = render(
+      <ExpertChangeGroup
+        parts={[expertPart("input-available", undefined, "call-confirm")]}
+        isCurrentlyStreaming
+        readOnly
+      />,
+    );
+
+    rerender(
+      <ExpertChangeGroup
+        parts={[appliedRaise]}
+        isCurrentlyStreaming
+        readOnly
+      />,
+    );
+
+    expect(await screen.findByText("Expert created")).toBeDefined();
+    expect(invalidate).not.toHaveBeenCalled();
   });
 });

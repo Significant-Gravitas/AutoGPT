@@ -103,6 +103,11 @@ def _stub_cancel_pending_trial(mocker: pytest_mock.MockFixture) -> None:
         new_callable=AsyncMock,
         return_value=None,
     )
+    mocker.patch(
+        "backend.api.features.billing.subscriptions.routes.end_trial_without_card",
+        new_callable=AsyncMock,
+        return_value=False,
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -1491,7 +1496,7 @@ def test_stripe_webhook_paid_invoice_reconciles_the_wallet_payment_first(
         else {"object": "invoice_payment", "invoice": "in_test"}
     )
     event = {"type": event_type, "data": {"object": data_object}}
-    mocker.patch.object(
+    retrieve = mocker.patch.object(
         stripe.Invoice, "retrieve_async", AsyncMock(return_value=invoice_obj)
     )
 
@@ -1526,6 +1531,9 @@ def test_stripe_webhook_paid_invoice_reconciles_the_wallet_payment_first(
     assert response.status_code == 200
     assert [c.args[0] for c in calls.call_args_list] == ["refund", "success"]
     calls.assert_any_call("refund", invoice_obj)
+    if event_type == "invoice_payment.paid":
+        # Its payments say whether it was paid out of band.
+        retrieve.assert_awaited_once_with("in_test", expand=["payments"])
 
 
 def test_update_subscription_tier_paid_to_paid_modifies_subscription(

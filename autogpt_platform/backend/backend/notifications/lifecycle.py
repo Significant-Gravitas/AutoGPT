@@ -28,6 +28,7 @@ from prisma.enums import NotificationType
 from backend.data.credit import (
     REPLACED_PLAN_CANCELLATION_COMMENT,
     _invoice_subscription_id,
+    is_account_deletion_cancellation,
 )
 from backend.data.notifications import (
     AudienceAction,
@@ -39,7 +40,8 @@ from backend.data.notifications import (
     SubscriptionResumedData,
     SubscriptionWelcomeData,
 )
-from backend.data.stripe_client import stripe_call
+from backend.data.stripe_billing_period import billing_period
+from backend.data.stripe_client import stripe_call, stripe_dict
 from backend.data.user import BillingEmailRecipient
 from backend.notifications.audience_enrichment import billing_country
 from backend.notifications.consent import audience_change_allowed
@@ -53,6 +55,7 @@ from backend.notifications.lifecycle_plan import (
     plan_from_subscription,
     tier_and_cycle_from_subscription,
 )
+from backend.notifications.payment_failure_analytics import track_renewal_failed
 from backend.notifications.queue import queue_audience_change, queue_notification_async
 from backend.notifications.recipient import first_name
 from backend.notifications.subscriber_fields import audience_event
@@ -104,14 +107,14 @@ async def send_welcome_for_session(session_id: str) -> None:
     Raises on failure so the consumer retries; `on_checkout_completed` is
     idempotent via the `welcomeEmailSentAt` claim.
     """
-    session = dict(
+    session = stripe_dict(
         await stripe_call(stripe.checkout.Session.retrieve_async, session_id)
     )
     subscription_id = session.get("subscription")
     if not subscription_id:
         logger.info(f"Checkout {session_id} has no subscription; nothing to welcome")
         return
-    subscription = dict(
+    subscription = stripe_dict(
         await stripe_call(stripe.Subscription.retrieve_async, str(subscription_id))
     )
     await on_checkout_completed(session, subscription)
@@ -150,7 +153,7 @@ async def on_checkout_completed(session: dict, subscription: dict) -> None:
                 data=SubscriptionWelcomeData(
                     user_name=_greeting_name(user),
                     plan=plan,
-                    renews_label=format_date(subscription.get("current_period_end")),
+                    renews_label=format_date(billing_period(subscription).end),
                     experts_enabled=True,
                 ),
             )
@@ -183,13 +186,16 @@ async def on_checkout_completed(session: dict, subscription: dict) -> None:
 async def on_payment_failed(invoice: dict, *, attempted_at: int | None = None) -> None:
     """First failed charge → a calm heads-up. Retries exhausted → the final
     notice. Nothing at all during Stripe's automatic retries, which re-fire
-    this same event."""
+    this same event. The first failed charge also tells PostHog why it
+    failed, whichever email it sends."""
     final = False
     if not invoice.get("next_payment_attempt"):
         sub_id = _invoice_subscription_id(invoice)
         if not sub_id:
             return
-        subscription = await stripe_call(stripe.Subscription.retrieve_async, sub_id)
+        subscription = stripe_dict(
+            await stripe_call(stripe.Subscription.retrieve_async, sub_id)
+        )
         status = subscription.get("status")
         if status not in ("past_due", "unpaid"):
             return
@@ -230,6 +236,7 @@ async def on_payment_failed(invoice: dict, *, attempted_at: int | None = None) -
             ),
             claim_key,
         )
+        await track_renewal_failed(user.id, invoice)
         return
 
     claim_key = f"final_notice:{invoice_id}"
@@ -253,11 +260,16 @@ async def on_payment_failed(invoice: dict, *, attempted_at: int | None = None) -
         ),
         claim_key,
     )
+    if int(invoice.get("attempt_count") or 0) == 1:
+        # A charge Stripe will not retry fails for good on its first attempt.
+        await track_renewal_failed(user.id, invoice)
 
 
 async def on_subscription_updated(subscription: dict, previous: dict) -> None:
     """Only the cancel_at_period_end flip matters here; this event fires for
     many unrelated changes."""
+    if _ended_by_account_deletion(subscription):
+        return
     if await on_trial_subscription_updated(subscription, previous):
         return
     if "cancel_at_period_end" not in previous:
@@ -272,7 +284,7 @@ async def on_subscription_updated(subscription: dict, previous: dict) -> None:
         return
 
     sub_id = str(subscription.get("id") or "")
-    period_end = subscription.get("current_period_end")
+    period_end = billing_period(subscription).end
     plan = await plan_from_subscription(subscription)
 
     # The cancellation episode, not the billing period: cancel → resume →
@@ -321,7 +333,10 @@ async def on_subscription_updated(subscription: dict, previous: dict) -> None:
 
 async def on_subscription_deleted(subscription: dict) -> None:
     """Two roads lead here — a cancellation reaching period end, and dunning
-    exhaustion — so the copy branches on which one the customer took."""
+    exhaustion — so the copy branches on which one the customer took. A third,
+    the account deletion, ends without a word: it sends its own confirmation."""
+    if _ended_by_account_deletion(subscription):
+        return
     details = subscription.get("cancellation_details") or {}
     if details.get("comment") == REPLACED_PLAN_CANCELLATION_COMMENT:
         # Ended because the customer has another plan; they did not leave.
@@ -364,6 +379,19 @@ async def on_subscription_deleted(subscription: dict) -> None:
     event = audience_event(AudienceAction.REMOVE_CHANGELOG, user.email, user.id)
     if event is not None:
         await queue_audience_change(event)
+
+
+def _ended_by_account_deletion(subscription: dict) -> bool:
+    """No ended, cancelled or trial email, no MailerLite move and no churn
+    event for an account that is being erased: the deletion sends the only
+    email, and analytics counts it anonymously."""
+    if not is_account_deletion_cancellation(subscription):
+        return False
+    logger.info(
+        f"Subscription {subscription.get('id')} ended with its account; "
+        "skipping its lifecycle email and audience change"
+    )
+    return True
 
 
 def _churn_reason(subscription: dict) -> str | None:

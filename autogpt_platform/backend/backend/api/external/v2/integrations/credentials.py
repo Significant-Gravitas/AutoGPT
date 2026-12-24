@@ -5,24 +5,37 @@ Provides endpoints for managing integration credentials.
 """
 
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Annotated, Optional
 from uuid import uuid4
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Security
+from autogpt_libs.auth.permissions import OrgAction, TeamAction
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Security
 from prisma.enums import APIKeyPermission
 from pydantic import SecretStr
 from starlette import status
 
-from backend.api.features.integrations.router import delete_credentials_and_dependents
+from backend.api.features.integrations.router import delete_and_revoke_credentials
 from backend.data.model import (
     APIKeyCredentials,
     HostScopedCredentials,
     UserPasswordCredentials,
     is_sdk_default,
 )
+from backend.data.tenancy import (
+    live_resource_access_barrier,
+    live_resource_permission_barrier,
+)
+from backend.integrations.credential_input import (
+    InvalidCredentialInputError,
+    normalize_user_supplied_credentials,
+)
+from backend.integrations.credential_scope import credential_scope
 from backend.integrations.credentials_store import is_system_credential
 from backend.integrations.providers import ProviderName
 from backend.util.exceptions import NeedConfirmation
+from backend.util.product_analytics import track_integration_connected
 
 from ..models import CredentialCreateRequest, CredentialInfo
 from ..pagination import Page, PageRequest, page_request
@@ -32,6 +45,42 @@ from .helpers import creds_manager
 logger = logging.getLogger(__name__)
 
 credentials_router = APIRouter()
+
+
+@asynccontextmanager
+async def _credential_view(auth: TenantContext) -> AsyncIterator[None]:
+    """A read of the connections the credential's owner keeps in the
+    organization it acts in (`credential_scope`), as v1 reads them."""
+    async with live_resource_access_barrier(
+        auth.user_id, auth.organization_id, auth.team_id_restriction, "view"
+    ) as allowed:
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Credential metadata access was revoked",
+            )
+        with credential_scope(auth.organization_id):
+            yield
+
+
+@asynccontextmanager
+async def _credential_action(auth: TenantContext) -> AsyncIterator[None]:
+    """A change to those connections, by a role that manages them there
+    (`MANAGE_CREDENTIALS`), as v1 makes it."""
+    async with live_resource_permission_barrier(
+        auth.user_id,
+        auth.organization_id,
+        auth.team_id_restriction,
+        OrgAction.MANAGE_CREDENTIALS,
+        TeamAction.MANAGE_CREDENTIALS,
+    ) as allowed:
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Credential management access was revoked",
+            )
+        with credential_scope(auth.organization_id):
+            yield
 
 
 @credentials_router.get(
@@ -50,7 +99,8 @@ async def list_credentials(
     ),
 ) -> Page[CredentialInfo]:
     """List integration credentials for the authenticated user."""
-    credentials = await creds_manager.store.get_all_creds(auth.user_id)
+    async with _credential_view(auth):
+        credentials = await creds_manager.store.get_all_creds(auth.user_id)
 
     if provider:
         credentials = [c for c in credentials if c.provider.lower() == provider.lower()]
@@ -84,6 +134,9 @@ async def create_credential(
             provider=request.provider,
             title=request.title,
             api_key=SecretStr(request.api_key),
+            expires_at=(
+                int(request.expires_at.timestamp()) if request.expires_at else None
+            ),
         )
     elif request.type == "user_password":
         credentials = UserPasswordCredentials(
@@ -103,7 +156,22 @@ async def create_credential(
             headers={k: SecretStr(v) for k, v in request.headers.items()},
         )
 
-    await creds_manager.create(auth.user_id, credentials)
+    try:
+        normalize_user_supplied_credentials(credentials)
+    except InvalidCredentialInputError as e:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e)
+        )
+
+    async with _credential_action(auth):
+        await creds_manager.create(auth.user_id, credentials)
+    track_integration_connected(
+        user_id=auth.user_id,
+        provider=credentials.provider,
+        credential_type=credentials.type,
+        method="manual",
+        surface="api",
+    )
     return CredentialInfo.from_internal(credentials)
 
 
@@ -114,7 +182,6 @@ async def create_credential(
     status_code=status.HTTP_204_NO_CONTENT,
 )
 async def delete_credential(
-    request: Request,
     credential_id: str,
     force: Annotated[
         bool,
@@ -139,38 +206,44 @@ async def delete_credential(
     Platform-provided credentials cannot be deleted. Any agents using this
     credential will fail on their next run.
     """
-    # An SDK default is not the caller's credential at all, so it is not there
-    # to find; a system or AutoGPT-managed one is, and refusing says so.
+    # A refused SDK default is not usable by anyone, so it is not there to find.
+    # The platform's own keys (system credentials, including runnable SDK
+    # defaults) and AutoGPT-managed ones are, and refusing says so.
+    if is_system_credential(credential_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Platform-managed credentials cannot be deleted",
+        )
     if is_sdk_default(credential_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Credential #{credential_id} not found",
         )
 
-    existing = await creds_manager.store.get_creds_by_id(
-        user_id=auth.user_id, credentials_id=credential_id
-    )
-    if not existing:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Credential #{credential_id} not found",
+    async with _credential_action(auth):
+        existing = await creds_manager.store.get_creds_by_id(
+            user_id=auth.user_id, credentials_id=credential_id
         )
-    if is_system_credential(credential_id) or existing.is_managed:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Platform-managed credentials cannot be deleted",
-        )
+        if not existing:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Credential #{credential_id} not found",
+            )
+        if is_system_credential(credential_id) or existing.is_managed:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Platform-managed credentials cannot be deleted",
+            )
 
-    try:
-        await delete_credentials_and_dependents(
-            request,
-            auth.user_id,
-            existing,
-            ProviderName(existing.provider),
-            force,
-        )
-    except NeedConfirmation as e:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"{e}. Pass force=true to delete it anyway.",
-        )
+        try:
+            await delete_and_revoke_credentials(
+                auth.user_id,
+                existing,
+                ProviderName(existing.provider),
+                force=force,
+            )
+        except NeedConfirmation as e:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"{e}. Pass force=true to delete it anyway.",
+            )

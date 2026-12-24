@@ -3,9 +3,12 @@
 
 import hashlib
 import json
+import logging
 import os
 import shutil
 import tempfile
+from contextlib import contextmanager
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -52,6 +55,7 @@ from backend.copilot.tools.skills import (
     StoredSkill,
     StoreSkillResponse,
     StoreSkillTool,
+    _claim_skills_cache,
     _is_safe_relative,
     _list_user_skills_from_workspace,
     _read_skills_cache,
@@ -83,6 +87,18 @@ from backend.util.exceptions import ConflictError
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def registry_scope_boundary(monkeypatch):
+    monkeypatch.setattr(
+        "backend.copilot.tools.skills.skill_learning_db",
+        lambda: MagicMock(
+            resolve_skill_registry_scope=AsyncMock(
+                return_value=SimpleNamespace(organization_id=None, team_id=None)
+            )
+        ),
+    )
 
 
 def test_max_skills_per_expert_cap_constant():
@@ -281,7 +297,14 @@ class _FakeWorkspaceManager:
         self.scanned[path] = frozenset(scanned_checksums)
 
     async def write_skill_package(
-        self, *, root, files, removed_paths, scanned_checksums=(), config=None
+        self,
+        *,
+        root,
+        files,
+        removed_paths,
+        scanned_checksums=(),
+        config=None,
+        on_change=None,
     ):
         """All or nothing, as the real manager's single transaction is: a
         failure part-way puts every file back as it was."""
@@ -296,6 +319,8 @@ class _FakeWorkspaceManager:
         except Exception:
             self.files, self.metadata, self.scanned = before
             raise
+        if on_change is not None:
+            on_change()
 
     async def _write_package_item(self, item, scanned_checksums):
         await self.write_file(
@@ -406,6 +431,14 @@ class _patch_skills_path:
         self.skill_db.find_version_by_hash = AsyncMock(return_value=None)
         self.workdir = tempfile.mkdtemp(prefix="copilot-skills-test-")
         self._patches = [
+            patch(
+                "backend.copilot.tools.skills.skill_learning_db",
+                return_value=MagicMock(
+                    resolve_skill_registry_scope=AsyncMock(
+                        return_value=SimpleNamespace(organization_id=None, team_id=None)
+                    )
+                ),
+            ),
             patch(
                 "backend.copilot.learning.publish.reconcile_skill_for_read", AsyncMock()
             ),
@@ -589,6 +622,95 @@ async def test_store_skill_rejects_oversized_trigger():
     assert "trigger" in result.message
 
 
+@pytest.mark.parametrize(
+    "over_cap",
+    [
+        {"description": "<" * (MAX_DESCRIPTION_CHARS + 1)},
+        {"body": "<" * (MAX_BODY_CHARS + 1)},
+        {"triggers": ["<" * (MAX_TRIGGER_CHARS + 1)]},
+        {"triggers": ["<"] * (MAX_TRIGGERS + 1)},
+    ],
+    ids=["description", "body", "trigger", "trigger-count"],
+)
+@pytest.mark.asyncio
+async def test_store_skill_checks_caps_before_stripping_server_tags(over_cap: dict):
+    """Text over a cap is refused as submitted, before server tags are stripped."""
+    fields = {"description": "ok", "body": "ok", **over_cap}
+    with (
+        patch.object(
+            skills,
+            "strip_server_injected_tags",
+            wraps=skills.strip_server_injected_tags,
+        ) as strip,
+        pytest.raises(ValueError),
+    ):
+        await store_user_skill("user-1", name="foo", **fields)
+    strip.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "fields,limit,measured,cap",
+    [
+        (
+            {"description": "d" * (MAX_DESCRIPTION_CHARS + 1), "body": "ok"},
+            "description_chars",
+            MAX_DESCRIPTION_CHARS + 1,
+            MAX_DESCRIPTION_CHARS,
+        ),
+        (
+            {"description": "ok", "body": "b" * (MAX_BODY_CHARS + 1)},
+            "body_chars",
+            MAX_BODY_CHARS + 1,
+            MAX_BODY_CHARS,
+        ),
+        (
+            {"description": "ok", "body": "ok", "triggers": ["t"] * (MAX_TRIGGERS + 1)},
+            "triggers",
+            MAX_TRIGGERS + 1,
+            MAX_TRIGGERS,
+        ),
+        (
+            {
+                "description": "ok",
+                "body": "ok",
+                "triggers": ["t" * (MAX_TRIGGER_CHARS + 1)],
+            },
+            "trigger_chars",
+            MAX_TRIGGER_CHARS + 1,
+            MAX_TRIGGER_CHARS,
+        ),
+    ],
+    ids=["description", "body", "trigger-count", "trigger"],
+)
+@pytest.mark.asyncio
+async def test_a_cap_a_user_hits_is_reported(
+    caplog, fields: dict, limit: str, measured: int, cap: int
+):
+    """A user who hits one of these caps must not go unnoticed, and the report
+    carries the size but never what they wrote."""
+    with caplog.at_level(logging.ERROR, logger=skills.__name__):
+        with pytest.raises(ValueError):
+            await store_user_skill("user-1", name="foo", **fields)
+    hits = [
+        r for r in caplog.records if r.getMessage() == "Skill content limit reached"
+    ]
+    assert len(hits) == 1
+    assert (hits[0].user_id, hits[0].limit) == ("user-1", limit)
+    assert (hits[0].measured, hits[0].cap) == (measured, cap)
+    assert "ttttt" not in caplog.text and "bbbbb" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_store_skill_rejects_a_body_the_strip_leaves_empty():
+    with pytest.raises(ValueError, match="body is required"):
+        await store_user_skill(
+            "user-1",
+            name="foo",
+            description="ok",
+            body="<env_context>\n/etc\n</env_context>",
+        )
+
+
 @pytest.mark.asyncio
 async def test_store_skill_happy_path_writes_to_workspace():
     """End-to-end: store_skill writes SKILL.md to the workspace and
@@ -749,8 +871,12 @@ async def test_the_saved_skill_limit_asks_the_workspace_about_the_root(
     )
 
     assert await saved_skill_limit_reached("user-1", expert_id, "new-skill")
-    workspaces.get_workspace_file_by_path.assert_awaited_once_with("workspace-1", path)
-    room.assert_awaited_once_with("workspace-1", path, origin)
+    workspaces.get_workspace_file_by_path.assert_awaited_once_with(
+        "workspace-1", path, organization_id=None, team_id=None
+    )
+    room.assert_awaited_once_with(
+        "workspace-1", path, origin, organization_id=None, team_id=None
+    )
 
 
 @pytest.mark.asyncio
@@ -946,16 +1072,57 @@ async def test_copy_to_expert_keeps_the_installed_origin():
 class _FakeRedis:
     def __init__(self):
         self.store: dict[str, str] = {}
+        self.ttls: dict[str, int | None] = {}
 
     async def get(self, key):
         return self.store.get(key)
 
-    async def set(self, key, value, ex=None):
+    async def set(self, key, value, ex=None, nx=False):
+        # redis-py: None when nx refuses a held key, True when set.
+        if nx and key in self.store:
+            return None
         self.store[key] = value
+        self.ttls[key] = ex
+        return True
 
     async def delete(self, *keys):
         for key in keys:
             self.store.pop(key, None)
+
+    async def eval(self, script, numkeys, key, claim, *args):
+        # The index's two scripts: write, or release, only while the rebuild's
+        # claim holds.
+        assert script in (skills._WRITE_IF_CLAIMED, skills._RELEASE_IF_CLAIMED)
+        if self.store.get(key) != claim:
+            return 0
+        if script == skills._RELEASE_IF_CLAIMED:
+            await self.delete(key)
+            return 1
+        value, ttl = args
+        await self.set(key, value, ex=ttl)
+        return True
+
+
+@contextmanager
+def _cached_skills(fake: _FakeWorkspaceManager):
+    """``_patch_skills_path`` with a skill index cache that keeps what it is
+    given, and expert rows that list nothing for the heal to copy. Yields the
+    cache."""
+    redis = _FakeRedis()
+    experts = MagicMock()
+    experts.get_expert = AsyncMock(return_value=MagicMock(skills=[]))
+    experts.add_expert_skill_name = AsyncMock()
+    experts.add_expert_skill_names = AsyncMock()
+    experts.remove_expert_skill_name = AsyncMock()
+    with (
+        _patch_skills_path(fake),
+        patch(
+            "backend.copilot.tools.skills.get_redis_async",
+            new=AsyncMock(return_value=redis),
+        ),
+        patch("backend.copilot.tools.skills.experts_db", return_value=experts),
+    ):
+        yield redis
 
 
 @pytest.mark.asyncio
@@ -966,6 +1133,8 @@ async def test_origin_survives_the_index_cache():
         "backend.copilot.tools.skills.get_redis_async",
         new=AsyncMock(return_value=_FakeRedis()),
     ):
+        claim = await _claim_skills_cache("user-1")
+        assert claim is not None
         await _write_skills_cache(
             "user-1",
             [
@@ -980,6 +1149,7 @@ async def test_origin_survives_the_index_cache():
                 ),
                 ParsedSkill(name="legacy", description="d", body=""),
             ],
+            claim=claim,
         )
         cached = await _read_skills_cache("user-1")
     assert cached is not None
@@ -1609,19 +1779,6 @@ async def test_skills_update_notice_truncates_long_added_lists():
     assert "list_skills" in notice
 
 
-@pytest.mark.asyncio
-async def test_skills_update_notice_empty_when_flag_disabled():
-    """The COPILOT_SKILLS kill-switch suppresses the notice like the index."""
-    with patch(
-        "backend.copilot.tools.skills.is_skills_feature_enabled",
-        new=AsyncMock(return_value=False),
-    ):
-        result = await build_skills_update_notice(
-            "user-1", prior_contents=["<available_skills>\n</available_skills>\n\nhi"]
-        )
-    assert result == ""
-
-
 # ---------------------------------------------------------------------------
 # Engine prepend wiring (SDK helper + baseline helper)
 # ---------------------------------------------------------------------------
@@ -2026,37 +2183,14 @@ async def test_read_user_skill_with_body_returns_full_text():
     assert "# Body" in result.body
 
 
-# ---------------------------------------------------------------------------
-# COPILOT_SKILLS PostHog kill-switch — default-on; flag-off must collapse
-# the per-turn ``<available_skills>`` block to empty AND make every MCP tool
-# return a structured ``feature_disabled`` error.  This is the rollback story
-# if the feature regresses in prod.
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.asyncio
-async def test_build_skills_context_empty_when_flag_disabled():
-    with patch(
-        "backend.copilot.tools.skills.is_skills_feature_enabled",
-        new=AsyncMock(return_value=False),
-    ):
-        result = await build_skills_context("user-1")
-
-    assert result == ""
-
-
-@pytest.mark.asyncio
-async def test_build_skills_context_normal_when_flag_enabled():
+async def test_build_skills_context_lists_user_skill():
     fake_manager = _FakeWorkspaceManager()
     fake_manager.files["/skills/x/SKILL.md"] = render_skill_markdown(
         ParsedSkill(name="x", description="ok", body="b")
     ).encode()
     with (
         _patch_skills_path(fake_manager),
-        patch(
-            "backend.copilot.tools.skills.is_skills_feature_enabled",
-            new=AsyncMock(return_value=True),
-        ),
         patch(
             "backend.copilot.tools.skills._read_skills_cache",
             new=AsyncMock(return_value=None),
@@ -2069,40 +2203,6 @@ async def test_build_skills_context_normal_when_flag_enabled():
         result = await build_skills_context("user-1")
 
     assert "name: x" in result
-
-
-@pytest.mark.asyncio
-async def test_store_skill_returns_feature_disabled_when_flag_off():
-    tool = StoreSkillTool()
-    session = _make_session()
-    with patch(
-        "backend.copilot.tools.skills.is_skills_feature_enabled",
-        new=AsyncMock(return_value=False),
-    ):
-        result = await tool._execute(
-            user_id="user-1",
-            session=session,
-            name="x",
-            description="d",
-            body="b",
-        )
-
-    assert isinstance(result, ErrorResponse)
-    assert result.error == "feature_disabled"
-
-
-@pytest.mark.asyncio
-async def test_list_skills_returns_feature_disabled_when_flag_off():
-    tool = ListSkillsTool()
-    session = _make_session()
-    with patch(
-        "backend.copilot.tools.skills.is_skills_feature_enabled",
-        new=AsyncMock(return_value=False),
-    ):
-        result = await tool._execute(user_id="user-1", session=session)
-
-    assert isinstance(result, ErrorResponse)
-    assert result.error == "feature_disabled"
 
 
 # ---------------------------------------------------------------------------
@@ -3487,10 +3587,11 @@ async def test_alias_index_survives_storage_fallback_and_cache(legacy):
     assert entries[0].aliases == ("report", "team:report")
     assert entries[0].extra["user-invocable"] is False
     assert read.await_count == int(legacy)
-    redis = AsyncMock()
+    redis = _FakeRedis()
     with patch.object(skills, "get_redis_async", AsyncMock(return_value=redis)):
-        await skills._write_skills_cache("user-1", entries)
-        redis.get.return_value = redis.set.await_args.args[1]
+        claim = await _claim_skills_cache("user-1")
+        assert claim is not None
+        await skills._write_skills_cache("user-1", entries, claim=claim)
         assert await skills._read_skills_cache("user-1") == entries
 
 
@@ -3538,7 +3639,6 @@ async def test_unknown_command_does_not_read_workspace_skill_files(warm_cache):
         _patch_skills_path(fake),
         patch.object(skills, "get_redis_async", AsyncMock(return_value=redis)),
         patch.object(si, "resolve_skill_scope", AsyncMock(return_value=None)),
-        patch.object(si, "is_skills_feature_enabled", AsyncMock(return_value=True)),
     ):
         for message in ("/me", "/done", "/typo", "/foo:bar"):
             assert (

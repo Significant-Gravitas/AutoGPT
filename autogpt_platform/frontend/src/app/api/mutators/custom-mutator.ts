@@ -1,18 +1,23 @@
 import {
   ApiError,
+  AuthTokenUnavailableError,
   createRequestHeaders,
   getServerAuthToken,
 } from "@/lib/autogpt-server-api/helpers";
 import * as Sentry from "@sentry/nextjs";
 
-import {
-  isAccountBannedResponse,
-  signOutBannedAccount,
-} from "@/lib/auth/account-banned";
+import { handleRefusedAccount } from "@/lib/auth/account-banned";
+import { parseExactJSON } from "@/lib/exact-json";
 import { getSystemHeaders } from "@/lib/impersonation";
 import { getDatafastAttribution } from "@/services/analytics/datafast-attribution";
 import { getPostHogSessionHeader } from "@/services/analytics/posthog-request-context";
 import { environment } from "@/services/environment";
+import {
+  getOrgContextHeaders,
+  ORG_HEADER_NAME,
+  TEAM_HEADER_NAME,
+} from "@/services/org-team/headers";
+import { handleRefusedScope } from "@/services/org-team/lost-organization";
 import { transformDates } from "./date-transformer";
 import {
   fetchWithFailureLog,
@@ -43,7 +48,7 @@ const getBody = async <T>(c: Response | Request): Promise<T> => {
   const contentType = c.headers.get("content-type");
 
   if (contentType && contentType.includes("application/json")) {
-    return c.json();
+    return parseExactJSON(await c.text()) as T;
   }
 
   if (
@@ -77,6 +82,24 @@ export const customMutator = async <
     ...((requestOptions.headers as Record<string, string>) || {}),
   };
 
+  // A create flow can pin an explicit team (X-Team-Id: <id>) or force org-home
+  // scope (X-Team-Id: "" sentinel) via Orval's request options. The empty
+  // sentinel means "ignore the active-team context and create in org-home";
+  // strip it here so an empty value never reaches the backend on any path.
+  const requestHeaders = requestOptions.headers as
+    | Record<string, string>
+    | undefined;
+  const perRequestOrgId = requestHeaders?.[ORG_HEADER_NAME];
+  const perRequestTeamId = requestHeaders?.[TEAM_HEADER_NAME];
+  const forcePersonalScope = perRequestOrgId === "";
+  const forceOrgHome = perRequestTeamId === "";
+  if (forcePersonalScope) {
+    delete headers[ORG_HEADER_NAME];
+  }
+  if (forceOrgHome) {
+    delete headers[TEAM_HEADER_NAME];
+  }
+
   if (environment.isClientSide()) {
     const traceData = Sentry.getTraceData?.() ?? {};
     for (const [key, value] of Object.entries(traceData)) {
@@ -87,6 +110,22 @@ export const customMutator = async <
     Object.assign(headers, getSystemHeaders());
     Object.assign(headers, getDatafastAttribution());
     Object.assign(headers, getPostHogSessionHeader());
+    // Active org/team context — the backend scopes tenancy by these headers
+    // (personal-org fallback when absent).
+    Object.assign(headers, getOrgContextHeaders());
+    // A per-request team choice wins over the store-derived context: an
+    // explicit id pins that team; the org-home sentinel drops the team header
+    // so the create lands in org-home even when a team is active in the nav.
+    if (forcePersonalScope) {
+      delete headers[ORG_HEADER_NAME];
+    } else if (perRequestOrgId) {
+      headers[ORG_HEADER_NAME] = perRequestOrgId;
+    }
+    if (forceOrgHome) {
+      delete headers[TEAM_HEADER_NAME];
+    } else if (perRequestTeamId) {
+      headers[TEAM_HEADER_NAME] = perRequestTeamId;
+    }
   }
 
   const isFormData = data instanceof FormData;
@@ -115,6 +154,8 @@ export const customMutator = async <
       const authHeaders = createRequestHeaders(token, !!data, contentType);
       headers = { ...headers, ...authHeaders };
     } catch (error) {
+      // A signed-in request must not go out without its token.
+      if (error instanceof AuthTokenUnavailableError) throw error;
       console.warn("Failed to get server auth token:", error);
     }
   }
@@ -183,9 +224,13 @@ export const customMutator = async <
       logServerRequestFailure(failure);
     } else {
       logClientRequestFailure(failure);
-      if (isAccountBannedResponse(response.status, responseData)) {
-        signOutBannedAccount();
-      }
+      handleRefusedAccount(response.status, responseData);
+      handleRefusedScope(
+        response.status,
+        responseData,
+        headers[ORG_HEADER_NAME],
+        headers[TEAM_HEADER_NAME],
+      );
     }
 
     throw new ApiError(errorMessage, response.status, responseData);

@@ -1,5 +1,6 @@
 "use client";
 
+import { OverflowText } from "@/components/atoms/OverflowText/OverflowText";
 import type { WorkspaceFileItem } from "@/app/api/__generated__/models/workspaceFileItem";
 import { Text } from "@/components/atoms/Text/Text";
 import {
@@ -17,6 +18,7 @@ import { RenameFileDialog } from "../../RenameFileDialog/RenameFileDialog";
 import { useFileDrag } from "../../WorkspaceFolders/useFileDrag";
 import { ExpertBadge } from "../ExpertBadge";
 import { FileActionsMenu } from "../FileActionsMenu";
+import { FileSource } from "../FileSource";
 import { formatDayLabel, formatFileSize, formatFullDate } from "../helpers";
 import { FilePreviewCard } from "./FilePreviewCard";
 import { FileThumbnail } from "./FileThumbnail";
@@ -30,6 +32,8 @@ import {
 
 interface Props {
   file: WorkspaceFileItem;
+  /** The folder the listing is scoped to; `null` outside any folder. */
+  currentFolderId: string | null;
   onOpen: (file: WorkspaceFileItem) => void;
   /** Position in the list; drives the small entrance stagger. */
   index?: number;
@@ -46,6 +50,7 @@ const PREVIEW_DELAY_MS = 450;
 
 export function FileRow({
   file,
+  currentFolderId,
   onOpen,
   index = 0,
   isSelected,
@@ -105,44 +110,53 @@ export function FileRow({
             <Icon icon={Tick02Icon} size={20} />
           </span>
         </button>
-        <Tooltip delayDuration={PREVIEW_DELAY_MS}>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              className={NAME_BUTTON_CLASS}
-              data-testid="artifacts-card-open"
-            >
-              <Text
-                variant="body-medium"
-                as="span"
-                tone="primary"
-                className="truncate"
+        <div className="flex min-w-0 flex-col">
+          <Tooltip delayDuration={PREVIEW_DELAY_MS}>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                className={NAME_BUTTON_CLASS}
+                data-testid="artifacts-card-open"
               >
-                {file.name}
-              </Text>
-              <ExpertBadge expertId={file.expert_id} className="shrink-0" />
-            </button>
-          </TooltipTrigger>
-          <TooltipPortal>
-            {/* aria-label keeps Radix from mirroring the whole card into its
+                <OverflowText
+                  value={file.name}
+                  variant="body"
+                  weight="medium"
+                  tone="primary"
+                  overflow="middle"
+                  // The preview this button opens shows the whole name; a
+                  // second tooltip on the name would close it.
+                  tooltip={false}
+                />
+                <ExpertBadge expertId={file.expert_id} className="shrink-0" />
+              </button>
+            </TooltipTrigger>
+            <TooltipPortal>
+              {/* aria-label keeps Radix from mirroring the whole card into its
               visually-hidden tooltip copy (which would fetch previews twice). */}
-            <TooltipContent
-              aria-label={`Preview of ${file.name}`}
-              side="right"
-              align="center"
-              sideOffset={16}
-              collisionPadding={16}
-              // oxlint-disable-next-line design-system/no-restyle -- the hover preview is a card, which the tooltip atom has no variant for
-              className="max-w-none rounded-2xl border border-border-base bg-surface p-0 text-body text-foreground-strong shadow-xl shadow-scrim/10 outline-none"
-            >
-              <FilePreviewCard file={file} />
-            </TooltipContent>
-          </TooltipPortal>
-        </Tooltip>
+              <TooltipContent
+                aria-label={`Preview of ${file.name}`}
+                side="right"
+                align="center"
+                sideOffset={16}
+                collisionPadding={16}
+                // oxlint-disable-next-line design-system/no-restyle -- the hover preview is a card, which the tooltip atom has no variant for
+                className="max-w-none rounded-2xl border border-border-base bg-surface p-0 text-body text-foreground-strong shadow-xl shadow-scrim/10 outline-none"
+              >
+                <FilePreviewCard file={file} />
+              </TooltipContent>
+            </TooltipPortal>
+          </Tooltip>
+          <FileSource
+            file={file}
+            currentFolderId={currentFolderId}
+            className="-mt-1.5 mb-2.5"
+          />
+        </div>
         <button
           type="button"
           aria-label={`Rename ${file.name}`}
-          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-foreground-subtle opacity-0 transition-opacity group-hover:opacity-100 hover:bg-surface-hover hover:text-foreground-strong focus-visible:opacity-100"
+          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-pill text-foreground-subtle opacity-0 transition-opacity group-hover:opacity-100 hover:bg-surface-hover hover:text-foreground-strong focus-visible:opacity-100"
           onClick={(e) => {
             e.stopPropagation();
             setIsRenameOpen(true);

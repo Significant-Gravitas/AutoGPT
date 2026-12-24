@@ -1,6 +1,7 @@
-"""Tests for execute_block, prepare_block_for_execution, and check_hitl_review."""
+"""Tests for execute_block and prepare_block_for_execution."""
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
 from typing import Any, ClassVar, Literal
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -9,7 +10,10 @@ import pytest
 from pydantic import SecretStr
 
 from backend.blocks._base import BlockType
+from backend.blocks.apollo.models import Contact
+from backend.blocks.basic import StoreValueBlock
 from backend.blocks.exa.search import ExaSearchBlock
+from backend.blocks.google._drive import GoogleDriveFile
 from backend.copilot.constants import COPILOT_NODE_PREFIX, COPILOT_SESSION_PREFIX
 from backend.copilot.context import set_turn_unattended
 from backend.copilot.credential_selection import CredentialPin, set_turn_credential_pins
@@ -18,7 +22,6 @@ from backend.copilot.rate_limit import UserPaywalledError
 from backend.copilot.tools.helpers import (
     BlockPreparation,
     _single_provider,
-    check_hitl_review,
     check_spend_approval,
     execute_block,
     get_block_provider,
@@ -32,7 +35,6 @@ from backend.copilot.tools.models import (
     BlockOutputResponse,
     ErrorResponse,
     InputValidationErrorResponse,
-    ReviewRequiredResponse,
     SetupRequirementsResponse,
 )
 from backend.data.model import (
@@ -53,6 +55,18 @@ _SESSION = "test-session-helpers"
 # Error-log markers for a run whose charge went wrong, the old one included,
 # so a test asserting none were logged also holds against older code.
 _CHARGE_LOGS = ("BILLING_LEAK", "SPEND_METERING_MISSED")
+
+
+def _credential_lease(credentials):
+    lease = MagicMock(credentials=credentials, is_active=True)
+    lease.release = AsyncMock()
+    lease.validate = AsyncMock()
+
+    async def wait_for_failure():
+        await asyncio.Event().wait()
+
+    lease.wait_for_failure = wait_for_failure
+    return lease
 
 
 class TestGetBlockProvider:
@@ -230,7 +244,11 @@ class TestExecuteBlockCreditCharging:
             type=exa_credentials.type,
         )
         creds_manager_cls = MagicMock()
-        creds_manager_cls.return_value.get = AsyncMock(return_value=exa_credentials)
+        creds_manager = creds_manager_cls.return_value
+        creds_manager.scoped.return_value = creds_manager
+        creds_manager.acquire_lease = AsyncMock(
+            return_value=_credential_lease(exa_credentials)
+        )
         priced: list[dict] = []
 
         def _price(_block, input_data, **_kwargs):
@@ -699,20 +717,17 @@ class TestNewlyRegisteredBlockCosts:
         assert BLOCK_COSTS[ValidateEmailsBlock][0].cost_amount == 150
 
     def test_claude_code_block_registered(self):
-        """ClaudeCodeBlock spawns an E2B sandbox + runs Claude inside it.
-
-        Claude Code CLI returns ``total_cost_usd`` on every response; the
-        block pipes it into execution_stats and bills via COST_USD 150 cr/$
-        (1.5× margin matching TOKEN_COST).
-        """
+        """ClaudeCodeBlock is billed for the platform's E2B sandbox by walltime,
+        at the other E2B blocks' 1 credit per 10 seconds."""
         from backend.blocks._base import BlockCostType
         from backend.blocks.claude_code import ClaudeCodeBlock
         from backend.data.block_cost_config import BLOCK_COSTS
 
         assert ClaudeCodeBlock in BLOCK_COSTS
         entry = BLOCK_COSTS[ClaudeCodeBlock][0]
-        assert entry.cost_type == BlockCostType.COST_USD
-        assert entry.cost_amount == 150
+        assert entry.cost_type == BlockCostType.SECOND
+        assert entry.cost_amount == 1
+        assert entry.cost_divisor == 10
         # Filter keys on `e2b_credentials` (not `credentials`) — verifies the
         # cost gate matches the block's actual input field name.
         assert "e2b_credentials" in entry.cost_filter
@@ -1128,7 +1143,8 @@ async def test_prepare_block_not_found() -> None:
 
 @pytest.mark.asyncio
 async def test_prepare_block_disabled() -> None:
-    block = _make_simple_block(disabled=True)
+    block = StoreValueBlock()
+    block.disabled = True
     excl_ids, excl_types = _patch_excluded()
     with (
         patch("backend.copilot.tools.helpers.get_block", return_value=block),
@@ -1144,7 +1160,7 @@ async def test_prepare_block_disabled() -> None:
             dry_run=False,
         )
     assert isinstance(result, ErrorResponse)
-    assert "disabled" in result.message
+    assert result.message == block.disabled_message()
 
 
 @pytest.mark.asyncio
@@ -1235,116 +1251,6 @@ async def test_prepare_block_success_returns_preparation() -> None:
     assert isinstance(result, BlockPreparation)
     assert result.required_non_credential_keys == {"text"}
     assert result.provided_input_keys == {"text"}
-
-
-# ---------------------------------------------------------------------------
-# check_hitl_review tests
-# ---------------------------------------------------------------------------
-
-
-def _make_hitl_prep(
-    block_id: str = "blk-hitl",
-    input_data: dict | None = None,
-    session_id: str = "hitl-sess",
-    needs_review: bool = False,
-) -> BlockPreparation:
-    block = MagicMock()
-    block.id = block_id
-    block.name = "HITL Block"
-    data = input_data if input_data is not None else {"action": "delete"}
-    block.is_block_exec_need_review = AsyncMock(return_value=(needs_review, data))
-    return BlockPreparation(
-        block=block,
-        block_id=block_id,
-        input_data=data,
-        matched_credentials={},
-        input_schema={},
-        credentials_fields=set(),
-        required_non_credential_keys=set(),
-        provided_input_keys=set(),
-        synthetic_graph_id=f"{COPILOT_SESSION_PREFIX}{session_id}",
-        synthetic_node_id=f"{COPILOT_NODE_PREFIX}{block_id}",
-    )
-
-
-@pytest.mark.asyncio
-async def test_check_hitl_no_review_needed() -> None:
-    prep = _make_hitl_prep(input_data={"action": "read"}, needs_review=False)
-    mock_rdb = MagicMock()
-    mock_rdb.get_pending_reviews_for_chat_session = AsyncMock(return_value=[])
-
-    with patch("backend.copilot.tools.helpers.review_db", return_value=mock_rdb):
-        result = await check_hitl_review(prep, "user1", "hitl-sess")
-
-    assert isinstance(result, tuple)
-    node_exec_id, returned_data = result
-    assert node_exec_id.startswith(f"{COPILOT_NODE_PREFIX}blk-hitl")
-    assert returned_data == {"action": "read"}
-
-
-@pytest.mark.asyncio
-async def test_check_hitl_review_required() -> None:
-    prep = _make_hitl_prep(input_data={"action": "delete"}, needs_review=True)
-    mock_rdb = MagicMock()
-    mock_rdb.get_pending_reviews_for_chat_session = AsyncMock(return_value=[])
-
-    with patch("backend.copilot.tools.helpers.review_db", return_value=mock_rdb):
-        result = await check_hitl_review(prep, "user1", "hitl-sess")
-
-    assert isinstance(result, ReviewRequiredResponse)
-    assert result.block_id == "blk-hitl"
-    assert "graph_exec_id" not in result.model_dump()
-    kwargs = prep.block.is_block_exec_need_review.await_args.kwargs
-    assert (kwargs["graph_exec_id"], kwargs["graph_id"]) == (None, None)
-    assert kwargs["is_graph_execution"] is False
-    assert kwargs["execution_context"].session_id == "hitl-sess"
-    assert kwargs["execution_context"].graph_exec_id is None
-    mock_rdb.get_pending_reviews_for_chat_session.assert_awaited_once_with(
-        "hitl-sess", "user1"
-    )
-
-
-@pytest.mark.asyncio
-async def test_check_hitl_reuses_existing_waiting_review() -> None:
-    prep = _make_hitl_prep(input_data={"action": "delete"}, needs_review=False)
-
-    existing = MagicMock()
-    existing.node_id = prep.synthetic_node_id
-    existing.status.value = "WAITING"
-    existing.payload = {"action": "delete"}
-    existing.node_exec_id = "existing-review-42"
-
-    mock_rdb = MagicMock()
-    mock_rdb.get_pending_reviews_for_chat_session = AsyncMock(return_value=[existing])
-
-    with patch("backend.copilot.tools.helpers.review_db", return_value=mock_rdb):
-        result = await check_hitl_review(prep, "user1", "hitl-sess")
-
-    assert isinstance(result, ReviewRequiredResponse)
-    assert result.review_id == "existing-review-42"
-
-
-@pytest.mark.asyncio
-async def test_check_hitl_does_not_reuse_a_review_whose_input_differs_in_type() -> None:
-    """Python's ``1 == True``, but the block receives ``true``: the waiting
-    review shows ``1``, so the call with ``true`` gets a review of its own."""
-    prep = _make_hitl_prep(input_data={"force": True}, needs_review=True)
-
-    existing = MagicMock()
-    existing.node_id = prep.synthetic_node_id
-    existing.status.value = "WAITING"
-    existing.payload = {"force": 1}
-    existing.node_exec_id = "existing-review-42"
-
-    mock_rdb = MagicMock()
-    mock_rdb.get_pending_reviews_for_chat_session = AsyncMock(return_value=[existing])
-
-    with patch("backend.copilot.tools.helpers.review_db", return_value=mock_rdb):
-        result = await check_hitl_review(prep, "user1", "hitl-sess")
-
-    assert isinstance(result, ReviewRequiredResponse)
-    assert result.review_id != "existing-review-42"
-    prep.block.is_block_exec_need_review.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -1618,11 +1524,14 @@ class TestExecuteBlockAutoCredentials:
         """Drive file with valid _credentials_id → block executes with creds injected."""
         block = _make_block_with_auto_creds()
         credit_patch, _mock_credit = _patch_credit_db()
-        mock_creds = MagicMock(id="cred-id-123", provider="google")
-        mock_lock = AsyncMock()
+        mock_creds = MagicMock(id="cred-id-123", provider="google", type="oauth2")
+        mock_lease = _credential_lease(mock_creds)
         creds_manager_cls = MagicMock()
-        creds_manager_cls.return_value.acquire = AsyncMock(
-            return_value=(mock_creds, mock_lock)
+        creds_manager_cls.return_value.scoped.return_value = (
+            creds_manager_cls.return_value
+        )
+        creds_manager_cls.return_value.acquire_lease = AsyncMock(
+            return_value=mock_lease
         )
         creds_manager_cls.return_value.get = AsyncMock(return_value=None)
 
@@ -1655,10 +1564,10 @@ class TestExecuteBlockAutoCredentials:
 
         assert isinstance(result, BlockOutputResponse)
         assert result.success is True
-        creds_manager_cls.return_value.acquire.assert_awaited_once_with(
+        creds_manager_cls.return_value.acquire_lease.assert_awaited_once_with(
             _USER, "cred-id-123"
         )
-        mock_lock.release.assert_awaited_once()
+        mock_lease.release.assert_awaited_once()
 
     async def test_missing_credentials_id_returns_setup_requirements(self):
         """Drive field without _credentials_id → SetupRequirementsResponse
@@ -1700,7 +1609,10 @@ class TestExecuteBlockAutoCredentials:
         block = _make_block_with_auto_creds()
         credit_patch, _ = _patch_credit_db()
         creds_manager_cls = MagicMock()
-        creds_manager_cls.return_value.acquire = AsyncMock()
+        creds_manager_cls.return_value.scoped.return_value = (
+            creds_manager_cls.return_value
+        )
+        creds_manager_cls.return_value.acquire_lease = AsyncMock()
         creds_manager_cls.return_value.get = AsyncMock(return_value=None)
 
         with (
@@ -1731,7 +1643,7 @@ class TestExecuteBlockAutoCredentials:
             )
 
         assert isinstance(result, BlockOutputResponse)
-        creds_manager_cls.return_value.acquire.assert_not_awaited()
+        creds_manager_cls.return_value.acquire_lease.assert_not_awaited()
 
     async def test_no_file_selected_returns_setup_requirements(self):
         """Drive field provided as None → SetupRequirementsResponse."""
@@ -1779,17 +1691,20 @@ class TestExecuteBlockAutoCredentials:
         assert isinstance(result, ErrorResponse) and "re-select" in result.message
         assert result.outside == ()
 
-    async def test_auto_cred_locks_released_when_coerce_raises(self):
+    async def test_auto_credential_leases_released_when_coerce_raises(self):
         """Regression guard for Sentry r3135420231: if coerce_inputs_to_schema
         raises between acquire_auto_credentials and the inner wait_for try,
-        the auto-cred locks must still be released."""
+        the auto-credential leases must still be released."""
         block = _make_block_with_auto_creds()
         credit_patch, _ = _patch_credit_db()
-        mock_creds = MagicMock(id="cred-id-123", provider="google")
-        mock_lock = AsyncMock()
+        mock_creds = MagicMock(id="cred-id-123", provider="google", type="oauth2")
+        mock_lease = _credential_lease(mock_creds)
         creds_manager_cls = MagicMock()
-        creds_manager_cls.return_value.acquire = AsyncMock(
-            return_value=(mock_creds, mock_lock)
+        creds_manager_cls.return_value.scoped.return_value = (
+            creds_manager_cls.return_value
+        )
+        creds_manager_cls.return_value.acquire_lease = AsyncMock(
+            return_value=mock_lease
         )
         creds_manager_cls.return_value.get = AsyncMock(return_value=None)
 
@@ -1824,14 +1739,14 @@ class TestExecuteBlockAutoCredentials:
                 dry_run=False,
             )
 
-        # Exception propagates to the outer ErrorResponse path, but the lock
-        # must have been released on the way out (not stranded in Redis).
+        # Exception propagates to the outer ErrorResponse path, but the lease
+        # must have been released on the way out.
         assert isinstance(result, ErrorResponse)
-        mock_lock.release.assert_awaited_once()
+        mock_lease.release.assert_awaited_once()
 
-    async def test_auto_cred_locks_released_on_insufficient_credits(self):
-        """Early-return from the refused debit must still release auto-cred
-        locks (same r3135420231 surface, different trigger)."""
+    async def test_auto_credential_leases_released_on_insufficient_credits(self):
+        """Early-return from the refused debit must still release
+        auto-credential leases (same r3135420231 surface, different trigger)."""
         block = _make_block_with_auto_creds()
         # the debit refuses → early return ErrorResponse before the block runs
         credit_patch, _ = _patch_credit_db(
@@ -1840,11 +1755,14 @@ class TestExecuteBlockAutoCredentials:
                 "Low balance", _USER, 0, 10
             ),
         )
-        mock_creds = MagicMock(id="cred-id-123", provider="google")
-        mock_lock = AsyncMock()
+        mock_creds = MagicMock(id="cred-id-123", provider="google", type="oauth2")
+        mock_lease = _credential_lease(mock_creds)
         creds_manager_cls = MagicMock()
-        creds_manager_cls.return_value.acquire = AsyncMock(
-            return_value=(mock_creds, mock_lock)
+        creds_manager_cls.return_value.scoped.return_value = (
+            creds_manager_cls.return_value
+        )
+        creds_manager_cls.return_value.acquire_lease = AsyncMock(
+            return_value=mock_lease
         )
         creds_manager_cls.return_value.get = AsyncMock(return_value=None)
 
@@ -1882,7 +1800,7 @@ class TestExecuteBlockAutoCredentials:
         assert isinstance(result, ErrorResponse)
         assert "Insufficient credits" in result.message
         assert block.runs == 0
-        mock_lock.release.assert_awaited_once()
+        mock_lease.release.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -1891,9 +1809,9 @@ class TestExecuteBlockCredentialLeases:
         block = _make_block()
         captured: dict[str, Any] = {}
         credentials = MagicMock(id="cred-1", provider="codex", type="oauth2")
-        lease = MagicMock(credentials=credentials)
-        lease.release = AsyncMock()
+        lease = _credential_lease(credentials)
         manager = MagicMock()
+        manager.scoped.return_value = manager
         manager.acquire_lease = AsyncMock(return_value=lease)
         manager.get = AsyncMock(return_value=credentials)
         credit_patch, _ = _patch_credit_db()
@@ -1937,9 +1855,9 @@ class TestExecuteBlockCredentialLeases:
     async def test_codex_entitlement_is_checked_against_acquired_credentials(self):
         block = _make_block()
         credentials = MagicMock(id="cred-1", provider="codex", type="oauth2")
-        lease = MagicMock(credentials=credentials)
-        lease.release = AsyncMock()
+        lease = _credential_lease(credentials)
         manager = MagicMock()
+        manager.scoped.return_value = manager
         manager.acquire_lease = AsyncMock(return_value=lease)
         credit_patch, _ = _patch_credit_db()
         credential_meta = CredentialsMetaInput[
@@ -1980,9 +1898,10 @@ class TestExecuteBlockCredentialLeases:
     async def test_credential_metadata_cannot_hide_authoritative_codex_provider(self):
         block = _make_block()
         credentials = MagicMock(id="cred-1", provider="codex", type="oauth2")
+        lease = _credential_lease(credentials)
         manager = MagicMock()
-        manager.get = AsyncMock(return_value=credentials)
-        manager.acquire_lease = AsyncMock()
+        manager.scoped.return_value = manager
+        manager.acquire_lease = AsyncMock(return_value=lease)
         credit_patch, _ = _patch_credit_db()
         credential_meta = CredentialsMetaInput[
             Literal[ProviderName.OPENAI, ProviderName.CODEX],
@@ -2017,15 +1936,17 @@ class TestExecuteBlockCredentialLeases:
         assert isinstance(result, ErrorResponse)
         assert "Failed to retrieve credentials" in result.message
         gate.assert_not_awaited()
-        manager.acquire_lease.assert_not_awaited()
+        manager.acquire_lease.assert_awaited_once_with(_USER, "cred-1")
+        lease.release.assert_awaited_once()
 
-    async def test_ordinary_credentials_keep_nonlocking_lookup(self):
+    async def test_ordinary_credentials_are_leased_and_released(self):
         block = _make_block()
         captured: dict[str, Any] = {}
         credentials = MagicMock(id="cred-1", provider="openai", type="api_key")
+        lease = _credential_lease(credentials)
         manager = MagicMock()
-        manager.acquire_lease = AsyncMock()
-        manager.get = AsyncMock(return_value=credentials)
+        manager.scoped.return_value = manager
+        manager.acquire_lease = AsyncMock(return_value=lease)
         credit_patch, _ = _patch_credit_db()
 
         async def execute(_input_data: dict, **kwargs: Any):
@@ -2059,16 +1980,16 @@ class TestExecuteBlockCredentialLeases:
 
         assert isinstance(result, BlockOutputResponse)
         assert captured["credentials"] is credentials
-        assert "credential_leases" not in captured
-        manager.get.assert_awaited_once_with(_USER, "cred-1", lock=False)
-        manager.acquire_lease.assert_not_awaited()
+        assert captured["credential_leases"] == {"credentials": lease}
+        manager.acquire_lease.assert_awaited_once_with(_USER, "cred-1")
+        lease.release.assert_awaited_once()
 
     async def test_regular_lease_is_released_when_input_coercion_fails(self):
         block = _make_block()
         credentials = MagicMock(id="cred-1", provider="codex", type="oauth2")
-        lease = MagicMock(credentials=credentials)
-        lease.release = AsyncMock()
+        lease = _credential_lease(credentials)
         manager = MagicMock()
+        manager.scoped.return_value = manager
         manager.acquire_lease = AsyncMock(return_value=lease)
         manager.get = AsyncMock(return_value=credentials)
         credit_patch, _ = _patch_credit_db()
@@ -2331,6 +2252,214 @@ async def _store_workspace_file(path: str):
         )
 
 
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_drive_file_from_one_block_runs_the_next_without_the_picker():
+    """The model passes a Drive file on as it read it in a block's output.
+    Encoded by alias, as stored graph outputs are, it keeps the
+    `_credentials_id` the next block's picker field authenticates with."""
+    producer = _make_block()
+
+    async def _execute(
+        input_data: dict, **kwargs: Any
+    ) -> AsyncIterator[tuple[str, Any]]:
+        yield "file", GoogleDriveFile.model_validate(
+            {
+                "id": "file-1",
+                "name": "Q3 report",
+                "mimeType": "application/vnd.google-apps.spreadsheet",
+                "_credentials_id": "cred-1",
+            }
+        )
+
+    producer.execute = _execute
+    creds_manager_cls = MagicMock()
+    creds_manager_cls.return_value.scoped.return_value = creds_manager_cls.return_value
+    creds_manager_cls.return_value.acquire_lease = AsyncMock(
+        return_value=_credential_lease(
+            MagicMock(id="cred-1", provider="google", type="oauth2")
+        )
+    )
+    creds_manager_cls.return_value.get = AsyncMock(return_value=None)
+    credit_patch, _ = _patch_credit_db()
+    with (
+        _patch_workspace(),
+        patch("backend.copilot.tools.helpers.block_usage_cost", return_value=(0, {})),
+        credit_patch,
+        patch(
+            "backend.copilot.tools.helpers.IntegrationCredentialsManager",
+            creds_manager_cls,
+        ),
+    ):
+        produced = await execute_block(
+            block=producer,
+            block_id="block-1",
+            input_data={},
+            user_id=_USER,
+            session_id=_SESSION,
+            node_exec_id="exec-produce",
+            matched_credentials={},
+            dry_run=False,
+        )
+        assert isinstance(produced, BlockOutputResponse)
+        # The content judge locates the declared outside parts as placed.
+        assert produced.outside == (produced.outputs,)
+        seen = json.loads(produced.model_dump_json(exclude_none=True))
+
+        consumed = await execute_block(
+            block=_make_block_with_auto_creds(),
+            block_id="drive-consumer",
+            input_data={"spreadsheet": seen["outputs"]["file"][0], "range": "A1"},
+            user_id=_USER,
+            session_id=_SESSION,
+            node_exec_id="exec-consume",
+            matched_credentials={},
+            dry_run=False,
+        )
+
+    assert isinstance(consumed, BlockOutputResponse)
+    creds_manager_cls.return_value.acquire_lease.assert_awaited_once_with(
+        _USER, "cred-1"
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("dry_run", [False, True])
+async def test_output_keys_starting_with_sa_are_kept(dry_run: bool):
+    """The encoder drops keys starting with `_sa` unless told not to."""
+    value = {"_sales_total": 42, "rows": [{"_sa_region": "EMEA"}]}
+
+    async def _yield_value(*args: Any, **kwargs: Any):
+        yield "result", value
+
+    block = _make_block()
+    block.execute = _yield_value
+    credit_patch, _ = _patch_credit_db()
+    with (
+        _patch_workspace(),
+        patch("backend.copilot.tools.helpers.block_usage_cost", return_value=(0, {})),
+        credit_patch,
+        patch("backend.copilot.tools.helpers.simulate_block", _yield_value),
+    ):
+        response = await execute_block(
+            block=block,
+            block_id="block-1",
+            input_data={},
+            user_id=_USER,
+            session_id=_SESSION,
+            node_exec_id="exec-1",
+            matched_credentials={},
+            dry_run=dry_run,
+        )
+
+    assert isinstance(response, BlockOutputResponse)
+    assert bool(response.is_dry_run) is dry_run
+    assert response.outputs == {"result": [value]}
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("dry_run", [False, True])
+async def test_unset_output_fields_are_left_out(dry_run: bool):
+    """The response dump leaves out unset model fields, but not unset fields
+    inside the encoded outputs, so the encoder must: a Drive file with no
+    credential would otherwise carry `_credentials_id: null`, which the next
+    block reads as a chained file instead of showing the picker."""
+    file = GoogleDriveFile.model_validate({"id": "file-1", "name": "Q3 report"})
+
+    async def _yield_file(*args: Any, **kwargs: Any):
+        yield "file", file
+
+    block = _make_block()
+    block.execute = _yield_file
+    credit_patch, _ = _patch_credit_db()
+    with (
+        _patch_workspace(),
+        patch("backend.copilot.tools.helpers.block_usage_cost", return_value=(0, {})),
+        credit_patch,
+        patch("backend.copilot.tools.helpers.simulate_block", _yield_file),
+    ):
+        response = await execute_block(
+            block=block,
+            block_id="block-1",
+            input_data={},
+            user_id=_USER,
+            session_id=_SESSION,
+            node_exec_id="exec-1",
+            matched_credentials={},
+            dry_run=dry_run,
+        )
+
+    assert isinstance(response, BlockOutputResponse)
+    assert response.outputs == {"file": [{"id": "file-1", "name": "Q3 report"}]}
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("dry_run", [False, True])
+async def test_an_explicit_none_in_an_output_is_kept(dry_run: bool):
+    """Only a model's unset fields are left out: a None a block puts in a
+    plain dict is data, and a consumer may treat it apart from a missing key."""
+    value = {"status": None, "nested": {"reason": None}}
+
+    async def _yield_value(*args: Any, **kwargs: Any):
+        yield "result", value
+
+    block = _make_block()
+    block.execute = _yield_value
+    credit_patch, _ = _patch_credit_db()
+    with (
+        _patch_workspace(),
+        patch("backend.copilot.tools.helpers.block_usage_cost", return_value=(0, {})),
+        credit_patch,
+        patch("backend.copilot.tools.helpers.simulate_block", _yield_value),
+    ):
+        response = await execute_block(
+            block=block,
+            block_id="block-1",
+            input_data={},
+            user_id=_USER,
+            session_id=_SESSION,
+            node_exec_id="exec-1",
+            matched_credentials={},
+            dry_run=dry_run,
+        )
+
+    assert isinstance(response, BlockOutputResponse)
+    assert response.outputs == {"result": [value]}
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("dry_run", [False, True])
+async def test_a_field_left_at_its_default_is_kept(dry_run: bool):
+    """Apollo's models override ``model_dump`` to drop fields equal to their
+    defaults; the outputs are dumped as the response dump did, without it."""
+    contact = Contact.model_validate({"id": "c-1", "free_domain": True})
+
+    async def _yield_contact(*args: Any, **kwargs: Any):
+        yield "contact", contact
+
+    block = _make_block()
+    block.execute = _yield_contact
+    credit_patch, _ = _patch_credit_db()
+    with (
+        _patch_workspace(),
+        patch("backend.copilot.tools.helpers.block_usage_cost", return_value=(0, {})),
+        credit_patch,
+        patch("backend.copilot.tools.helpers.simulate_block", _yield_contact),
+    ):
+        response = await execute_block(
+            block=block,
+            block_id="block-1",
+            input_data={},
+            user_id=_USER,
+            session_id=_SESSION,
+            node_exec_id="exec-1",
+            matched_credentials={},
+            dry_run=dry_run,
+        )
+
+    assert isinstance(response, BlockOutputResponse)
+    assert response.outputs["contact"][0]["free_domain"] is True
+
+
 # ---------------------------------------------------------------------------
 # Credential choice on unattended turns (SECRT-2804)
 # ---------------------------------------------------------------------------
@@ -2373,6 +2502,7 @@ async def _prepare_exa_search(
             ),
         ):
             creds_mgr.return_value.store = AsyncMock()
+            creds_mgr.return_value.scoped.return_value = creds_mgr.return_value
             # The store lists the user's own credentials first, oldest first,
             # then the platform's.
             creds_mgr.return_value.store.get_all_creds.return_value = [

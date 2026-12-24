@@ -79,7 +79,13 @@ function makeCallbackRequest(
   path = "/auth/callback",
   headers: Record<string, string> = {},
 ): Request {
-  return new Request(`${origin}${path}`, { headers });
+  const request = new Request(`${origin}${path}`);
+  // Set afterwards: the test DOM's Request drops the headers only a browser
+  // may send.
+  for (const [name, value] of Object.entries(headers)) {
+    request.headers.set(name, value);
+  }
+  return request;
 }
 
 // Shape of the backend provisioning call the route feeds to wasAccountCreated.
@@ -145,6 +151,28 @@ describe("auth callback GET — session handling", () => {
     expect(revalidatePathMock).toHaveBeenCalledWith("/onboarding", "layout");
   });
 
+  it("answers only a page load", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    loggedInWithCompletedSetup();
+
+    const notOpened: Record<string, string>[] = [
+      { "Sec-Fetch-Dest": "image" },
+      { "Sec-Fetch-Dest": "document", "Sec-Purpose": "prefetch;prerender" },
+    ];
+    for (const headers of notOpened) {
+      const refused = await GET(makeCallbackRequest("/auth/callback", headers));
+      expect(refused.status).toBe(403);
+      expect(refused.headers.get("cache-control")).toBe("no-store");
+    }
+    expect(postV1GetOrCreateUserMock).not.toHaveBeenCalled();
+    expect(rollbackSessionMock).not.toHaveBeenCalled();
+
+    const followed = await GET(
+      makeCallbackRequest("/auth/callback", { "Sec-Fetch-Dest": "document" }),
+    );
+    expect(followed.headers.get("location")).toBe(`${origin}/copilot`);
+  });
+
   it("sends already-onboarded users to copilot", async () => {
     vi.stubEnv("NODE_ENV", "development");
     loggedInWithCompletedSetup();
@@ -153,6 +181,26 @@ describe("auth callback GET — session handling", () => {
 
     expect(response.headers.get("location")).toBe(`${origin}/copilot`);
     expect(revalidatePathMock).toHaveBeenCalledWith("/copilot", "layout");
+  });
+});
+
+describe("auth callback GET — Continue with Microsoft", () => {
+  beforeEach(() => {
+    vi.stubEnv("NODE_ENV", "development");
+  });
+
+  it("sends a new account to onboarding, which offers the Microsoft 365 connection", async () => {
+    getServerSessionMock.mockResolvedValue({ user: { id: "user-1" } });
+    postV1GetOrCreateUserMock.mockResolvedValue(provisioningResponse(true));
+    getOnboardingStatusMock.mockResolvedValue({ shouldShowOnboarding: true });
+
+    const response = await GET(
+      makeCallbackRequest("/auth/callback?provider=microsoft"),
+    );
+
+    expect(response.headers.get("location")).toBe(`${origin}/onboarding`);
+    expect(revalidatePathMock).toHaveBeenCalledWith("/onboarding", "layout");
+    expect(scheduleAccountCreatedGoalMock).toHaveBeenCalledWith("microsoft");
   });
 });
 
@@ -497,6 +545,81 @@ describe("auth callback GET — redirect target resolution", () => {
 // SECRT-3384: Google sign-up and the email verification link both carry the
 // `next` the user signed up with. When that only names the default landing
 // page, a new account goes to onboarding instead of Home.
+// SECRT-3983: an app's approval page asked for the sign-in. The app checks
+// `state` and `code_challenge` when the answer reaches it, so the address goes
+// back out exactly as it came in.
+describe("auth callback GET — back to an app's approval page", () => {
+  const approval =
+    "/auth/authorize?response_type=code&client_id=autogpt-local-executor&redirect_uri=http%3A%2F%2Flocalhost%3A41899%2Fcallback&scope=CONNECT_LOCAL_EXECUTOR&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&state=af0ifjsldkj";
+  const next = `next=${encodeURIComponent(approval)}`;
+
+  beforeEach(() => {
+    vi.stubEnv("NODE_ENV", "development");
+  });
+
+  it.each([
+    ["Google", `/auth/callback?${next}`],
+    ["Microsoft", `/auth/callback?provider=microsoft&${next}`],
+    [
+      "an emailed code after Microsoft",
+      `/auth/callback?provider=microsoft&${next}`,
+    ],
+    ["an email verification link", `/auth/callback?method=email&${next}`],
+  ])("sends a sign-in by %s on to it, unchanged", async (_way, path) => {
+    loggedInWithCompletedSetup();
+
+    const response = await GET(makeCallbackRequest(path));
+
+    expect(response.headers.get("location")).toBe(`${origin}${approval}`);
+    expect(revalidatePathMock).toHaveBeenCalledWith(
+      "/auth/authorize",
+      "layout",
+    );
+  });
+
+  it.each([
+    ["Google", `/auth/callback?${next}`],
+    ["an email verification link", `/auth/callback?method=email&${next}`],
+  ])(
+    "sends a new account made by %s there, ahead of onboarding",
+    async (_way, path) => {
+      getServerSessionMock.mockResolvedValue({ user: { id: "user-1" } });
+      postV1GetOrCreateUserMock.mockResolvedValue(provisioningResponse(true));
+      getOnboardingStatusMock.mockResolvedValue({ shouldShowOnboarding: true });
+
+      const response = await GET(makeCallbackRequest(path));
+
+      expect(response.headers.get("location")).toBe(`${origin}${approval}`);
+    },
+  );
+
+  it("keeps it for the login page when the verification link was already used", async () => {
+    getServerSessionMock.mockResolvedValue(null);
+
+    const response = await GET(
+      makeCallbackRequest(`/auth/callback?method=email&${next}&error=x`),
+    );
+
+    const login = new URL(response.headers.get("location") ?? "");
+    expect(login.origin).toBe(origin);
+    expect(login.pathname).toBe("/login");
+    expect(login.searchParams.get("next")).toBe(approval);
+  });
+
+  it.each(["/.//evil.example", "/%2e//evil.example", "/x/..//evil.example"])(
+    "does not follow %s, whose path parses to another site's",
+    async (value) => {
+      loggedInWithCompletedSetup();
+
+      const response = await GET(
+        makeCallbackRequest(`/auth/callback?next=${encodeURIComponent(value)}`),
+      );
+
+      expect(response.headers.get("location")).toBe(`${origin}/copilot`);
+    },
+  );
+});
+
 describe("auth callback GET — default landing next", () => {
   beforeEach(() => {
     vi.stubEnv("NODE_ENV", "development");
@@ -583,6 +706,24 @@ describe("auth callback GET — user creation failures", () => {
     expect(response.headers.get("location")).toBe(
       "https://autogpt.example.com/error?message=auth-token-invalid",
     );
+  });
+
+  it("keeps a closed account signed in and sends it to the keep-account screen", async () => {
+    // Every backend route answers a deleted account this way for the 14 days
+    // its owner can still keep it; signing in is how they keep it.
+    vi.stubEnv("BETTER_AUTH_URL", "https://autogpt.example.com");
+    postV1GetOrCreateUserMock.mockRejectedValue(
+      new ApiError("This account is closed.", 401, {
+        detail: "This account is closed.",
+      }),
+    );
+
+    const response = await GET(makeCallbackRequest("/auth/callback?next=/x"));
+
+    expect(response.headers.get("location")).toBe(
+      "https://autogpt.example.com/account-closed",
+    );
+    expect(rollbackSessionMock).not.toHaveBeenCalled();
   });
 
   it("redirects to server-error when the backend rejects with a 5xx status", async () => {

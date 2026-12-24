@@ -5,16 +5,24 @@ All context variables and their accessors live here so that
 without creating circular dependencies.
 """
 
+from __future__ import annotations
+
 import asyncio
+import ntpath
 import os
+import posixpath
 import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeAlias
 
-from backend.copilot.model import ChatSession
-from backend.data.db_accessors import workspace_db
+from typing_extensions import TypeIs
+
+from backend.copilot.local_executor import LocalPCExecutorMarker
+from backend.copilot.model import ChatSession, ChatSessionInfo
+from backend.data.db_accessors import chat_db, workspace_db
+from backend.data.tenancy import ResourceAccess
 from backend.data.workspace_scope import WorkspaceAccessDeniedError, WorkspaceScope
 from backend.util.workspace import WorkspaceManager
 
@@ -22,7 +30,12 @@ if TYPE_CHECKING:
     from e2b import AsyncSandbox
 
     from backend.copilot.permissions import CopilotPermissions
+    from backend.copilot.tools.local_pc_shim import LocalPCShim
     from backend.copilot.tree import TurnEnvelope
+
+    ExecutorSandbox: TypeAlias = AsyncSandbox | LocalPCShim
+else:
+    ExecutorSandbox = object
 
 
 # Allowed base directory for the Read tool.  Public so service.py can use it
@@ -31,6 +44,9 @@ if TYPE_CHECKING:
 # projects_base() function.
 _config_dir = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
 SDK_PROJECTS_DIR = os.path.realpath(os.path.join(_config_dir, "projects"))
+
+# Linux's PATH_MAX: no host file has a longer path, so none needs resolving.
+MAX_LOCAL_PATH_LENGTH = 4096
 
 # Compiled UUID pattern for validating conversation directory names.
 # Kept as a module-level constant so the security-relevant pattern is easy
@@ -47,7 +63,7 @@ _current_turn_id: ContextVar[str | None] = ContextVar("current_turn_id", default
 _current_session: ContextVar[ChatSession | None] = ContextVar(
     "current_session", default=None
 )
-_current_sandbox: ContextVar["AsyncSandbox | None"] = ContextVar(
+_current_sandbox: ContextVar[ExecutorSandbox | None] = ContextVar(
     "_current_sandbox", default=None
 )
 _current_sdk_cwd: ContextVar[str] = ContextVar("_current_sdk_cwd", default="")
@@ -184,7 +200,7 @@ _encode_cwd_for_cli = encode_cwd_for_cli
 def set_execution_context(
     user_id: str | None,
     session: ChatSession | None,
-    sandbox: "AsyncSandbox | None" = None,
+    sandbox: ExecutorSandbox | None = None,
     sdk_cwd: str | None = None,
     permissions: "CopilotPermissions | None" = None,
     envelope: "TurnEnvelope | None" = None,
@@ -226,6 +242,11 @@ def get_current_envelope() -> "TurnEnvelope | None":
     return _current_envelope.get()
 
 
+def set_current_envelope(envelope: "TurnEnvelope") -> None:
+    """Replace it with a narrower one, for the call that asks and what it starts."""
+    _current_envelope.set(envelope)
+
+
 def get_current_hidden_tools() -> frozenset[str]:
     """Short tool names hidden from the model this turn."""
     return _current_hidden_tools.get()
@@ -238,7 +259,7 @@ def set_turn_unattended(session: ChatSession, *, scheduled: bool) -> None:
     Nobody is when the scheduler fired the turn, even into the user's own
     chat, or when an automation opened the chat: a scheduled run's own chat, a
     sub-session, a graph's AutoPilot block. A legacy chat without an origin
-    counts as watched, the way ``pauses_irreversible_actions`` reads it.
+    counts as watched.
     """
     _current_turn_unattended.set(scheduled or session.metadata.origin == "automation")
 
@@ -248,7 +269,7 @@ def is_unattended_turn() -> bool:
     return _current_turn_unattended.get()
 
 
-def get_current_sandbox() -> "AsyncSandbox | None":
+def get_current_sandbox() -> ExecutorSandbox | None:
     """Return the E2B sandbox for the current session, or None if not active."""
     return _current_sandbox.get()
 
@@ -275,6 +296,35 @@ E2B_ALLOWED_DIRS: tuple[str, ...] = (E2B_WORKDIR, "/tmp")
 E2B_ALLOWED_DIRS_STR: str = " or ".join(E2B_ALLOWED_DIRS)
 
 
+def is_local_pc_executor(sandbox: object | None) -> TypeIs[LocalPCShim]:
+    """Narrow an executor union to the Local PC adapter."""
+    return isinstance(sandbox, LocalPCExecutorMarker)
+
+
+def get_workdir(sandbox: ExecutorSandbox | None) -> str:
+    """Return the active executor's working directory.
+
+    LocalPCShim advertises its `allowed_root` in HELLO; E2B uses the fixed
+    `/home/user`. Falls back to `E2B_WORKDIR` when no sandbox is set so
+    legacy callsites keep their prior behavior.
+    """
+    if is_local_pc_executor(sandbox) and sandbox.allowed_root:
+        return sandbox.allowed_root
+    return E2B_WORKDIR
+
+
+def get_allowed_dirs(sandbox: ExecutorSandbox | None) -> tuple[str, ...]:
+    """Return the active executor's allowed directories.
+
+    E2B exposes both `/home/user` and `/tmp`. LocalPCShim exposes only
+    the advertised `allowed_root` — no implicit `/tmp` access for the local
+    machine.
+    """
+    if is_local_pc_executor(sandbox) and sandbox.allowed_root:
+        return (sandbox.allowed_root,)
+    return E2B_ALLOWED_DIRS
+
+
 def is_within_allowed_dirs(path: str) -> bool:
     """Return True if *path* is within one of the allowed sandbox directories."""
     for allowed in E2B_ALLOWED_DIRS:
@@ -294,7 +344,7 @@ def is_sdk_tool_path(path: str) -> bool:
     excludes ``sdk_cwd`` paths because those are the agent's working directory,
     which in E2B mode is the sandbox, not the host.
     """
-    if not path:
+    if not path or len(path) > MAX_LOCAL_PATH_LENGTH:
         return False
 
     if path.startswith("~"):
@@ -321,6 +371,43 @@ def is_sdk_tool_path(path: str) -> bool:
         len(parts) >= 3
         and _UUID_RE.match(parts[0]) is not None
         and parts[1] in ("tool-results", "tool-outputs")
+    )
+
+
+def resolve_executor_path(path: str, sandbox: ExecutorSandbox | None) -> str:
+    """Normalise *path* against the active executor's workdir + allowed dirs.
+
+    For LocalPCShim: resolves relative paths against `shim.allowed_root` and
+    validates against `(shim.allowed_root,)`. Note this is the platform-side
+    lexical check only — the shim itself enforces the real path jail per
+    autogpt-local-executor/docs/CROSS_PLATFORM.md (realpath + case-fold per FS
+    + reserved-name + ADS
+    rejection). Platform-side validation here is best-effort and catches
+    obvious-bad inputs before a wire roundtrip.
+
+    For E2B: equivalent to :func:`resolve_sandbox_path`.
+
+    Raises :class:`ValueError` on a lexical jail-escape.
+    """
+    workdir = get_workdir(sandbox)
+    allowed = get_allowed_dirs(sandbox)
+    windows = is_local_pc_executor(sandbox) and sandbox.platform.lower() == "windows"
+    path_module = ntpath if windows else posixpath
+    candidate = path if path_module.isabs(path) else path_module.join(workdir, path)
+    normalized = path_module.normpath(candidate)
+    for root in allowed:
+        normalized_root = path_module.normpath(root)
+        try:
+            common = path_module.commonpath((normalized_root, normalized))
+        except ValueError:
+            continue
+        if windows:
+            if ntpath.normcase(common) == ntpath.normcase(normalized_root):
+                return normalized
+        elif common == normalized_root:
+            return normalized
+    raise ValueError(
+        f"Path must be within {' or '.join(allowed)}: {path_module.basename(path)}"
     )
 
 
@@ -496,19 +583,69 @@ async def current_workspace_scope(
     return scope.with_session(session.session_id)
 
 
-async def get_workspace_manager(user_id: str, session_id: str) -> WorkspaceManager:
+async def get_workspace_manager(
+    user_id: str,
+    session_id: str,
+    *,
+    access: ResourceAccess = "execute",
+) -> WorkspaceManager:
     """Create a session-scoped :class:`WorkspaceManager`.
 
     Placed here (rather than in ``tools/workspace_files``) so that modules
     like ``sdk/file_ref`` can import it without triggering the heavy
     ``tools/__init__`` import chain. Expert turns get a manager confined to
-    the expert's resolved scope (see :func:`current_workspace_scope`).
+    the expert's resolved scope (see :func:`current_workspace_scope`). An MCP
+    call gets one at the workspace root instead (see :func:`_folder_session`).
     """
-    workspace, scope = await asyncio.gather(
+    workspace, scope, session = await asyncio.gather(
         workspace_db().get_or_create_workspace(user_id),
         current_workspace_scope(user_id, session_id),
+        _chat_session(session_id),
     )
-    return WorkspaceManager(user_id, workspace.id, session_id, scope=scope)
+    if session is None or session.user_id != user_id:
+        raise ValueError("Chat session not found")
+    return WorkspaceManager(
+        user_id,
+        workspace.id,
+        _folder_session(session_id),
+        organization_id=session.organization_id,
+        team_id=session.team_id,
+        access=access,
+        scope=scope,
+    )
+
+
+async def _chat_session(session_id: str) -> ChatSessionInfo | None:
+    """The chat *session_id* names: an MCP call's own executing session, else
+    its stored row. An MCP call runs in a session made for that call alone,
+    which is never stored, so only the executing session can answer for it."""
+    _, executing = get_execution_context()
+    if (
+        executing is not None
+        and executing.external_caller
+        and executing.session_id == session_id
+    ):
+        return executing
+    return await chat_db().get_chat_session_metadata(session_id)
+
+
+def _folder_session(session_id: str) -> str | None:
+    """The session whose folder paths resolve under, or ``None`` for the
+    workspace root.
+
+    An MCP call runs in a session made for that call alone, so in its folder
+    a file saved by one call is gone by the next. It works from the root
+    instead, as the v2 files API does, where its files keep their names. A
+    caller that names another session on purpose keeps that session's folder.
+    """
+    _, session = get_execution_context()
+    if (
+        session is not None
+        and session.external_caller
+        and session_id == session.session_id
+    ):
+        return None
+    return session_id
 
 
 def is_allowed_local_path(path: str, sdk_cwd: str | None = None) -> bool:
@@ -527,7 +664,7 @@ def resolve_allowed_local_path(path: str, sdk_cwd: str | None = None) -> str | N
       The SDK nests tool-results under a conversation UUID directory;
       the UUID segment is validated with ``_UUID_RE``.
     """
-    if not path:
+    if not path or len(path) > MAX_LOCAL_PATH_LENGTH:
         return None
 
     if path.startswith("~"):

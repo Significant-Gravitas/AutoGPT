@@ -110,9 +110,11 @@ def _mock_execution_database(mocker: MockerFixture, graph: GraphModel):
         return_value=database,
     )
     mocker.patch(
-        "backend.executor.utils.is_user_paywalled", AsyncMock(return_value=False)
+        "backend.executor.utils.require_entitlement", AsyncMock(return_value=None)
     )
-    mocker.patch("backend.executor.utils.is_user_banned", AsyncMock(return_value=False))
+    mocker.patch(
+        "backend.executor.utils.is_user_refused", AsyncMock(return_value=False)
+    )
     mocker.patch(
         "backend.executor.utils._construct_starting_node_execution_input",
         AsyncMock(return_value=([], set())),
@@ -146,3 +148,5 @@ def _mock_version_access(
         "backend.data.graph.is_graph_published_in_marketplace",
         AsyncMock(return_value=False),
     )
+    # No team holds a grant on the workflow: only the library entry gives access.
+    mocker.patch("backend.data.graph.resolve_graph_grants", AsyncMock(return_value=[]))

@@ -2,6 +2,7 @@
 the same service as the web app, so a revoked share can't keep its files
 downloadable."""
 
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -63,6 +64,7 @@ def run_db(mocker: pytest_mock.MockFixture) -> SimpleNamespace:
     db = SimpleNamespace(
         calls=calls,
         get_graph_execution=AsyncMock(return_value=_run()),
+        get_graph_execution_meta=AsyncMock(return_value=_run()),
         delete_shared_execution_files=recorder("delete_files"),
         update_graph_execution_share_status=recorder("update_share"),
         create_shared_execution_files=recorder("create_files"),
@@ -71,6 +73,22 @@ def run_db(mocker: pytest_mock.MockFixture) -> SimpleNamespace:
     for name, value in vars(db).items():
         if name != "calls":
             mocker.patch.object(execution_db, name, new=value)
+    # The role in the run's own org and team, read from membership rows, and
+    # for a delete under the scope's locks.
+    mocker.patch(
+        "backend.api.features.graph_executions.sharing"
+        ".require_role_where_resource_lives",
+        new=AsyncMock(),
+    )
+
+    @asynccontextmanager
+    async def allowed(*_args, **_kwargs):
+        yield
+
+    mocker.patch(
+        "backend.api.features.graph_executions.sharing.live_resource_delete_barrier",
+        new=allowed,
+    )
     return db
 
 
@@ -117,9 +135,9 @@ async def test_deleting_a_run_revokes_its_file_downloads(run_db) -> None:
 async def test_writes_refuse_a_teammates_run(
     run_db, mocker: pytest_mock.MockFixture, write
 ) -> None:
-    """A teammate's run in the same organization is visible to reads, but the
-    writes beneath these routes are its owner's: none happens, and the caller
-    gets 403."""
+    """A teammate's run shared with the team or the organization is visible to
+    reads, but the writes beneath these routes are its owner's: none happens,
+    and the caller gets 403. (A run nobody shared isn't found at all.)"""
     run_db.get_graph_execution.return_value = _run().model_copy(
         update={"user_id": "teammate"}
     )

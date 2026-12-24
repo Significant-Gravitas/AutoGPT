@@ -9,6 +9,7 @@ import { TopUpPromptProvider } from "@/components/layout/TopUpPrompt/TopUpPrompt
 import { ChangelogPopup } from "@/components/molecules/ChangelogPopup/ChangelogPopup";
 import {
   getPersistedSidebarOpen,
+  getPersistedSidebarWidth,
   SidebarInset,
   SidebarProvider,
   SidebarTrigger,
@@ -20,6 +21,8 @@ import { ContextualTips } from "../components/ContextualTips/ContextualTips";
 import { FirstRunTour } from "../components/FirstRunTour/FirstRunTour";
 import { useFirstRunTourStore } from "../components/FirstRunTour/store";
 import { GlobalSearchOverlay } from "../components/GlobalSearchModal/GlobalSearchOverlay";
+import { NpsPrompt } from "../components/NpsPrompt/NpsPrompt";
+import { OrgPlanBanner } from "../components/OrgPlanBanner/OrgPlanBanner";
 import { PaywallGate } from "../PaywallGate/PaywallGate";
 import { ArtifactsPanelNavCollapse } from "./components/ArtifactsPanelNavCollapse/ArtifactsPanelNavCollapse";
 import { BuilderSidebarAutoClose } from "./components/BuilderSidebarAutoClose/BuilderSidebarAutoClose";
@@ -32,9 +35,36 @@ interface Props {
   children: ReactNode;
   // The request's sidebar cookie, for a server render.
   persistedSidebarOpen?: boolean;
+  // The request's sidebar width cookie, in pixels.
+  persistedSidebarWidth?: number;
 }
 
-export function PlatformChrome({ children, persistedSidebarOpen }: Props) {
+// The provider and the NPS card sit above the shell's branches: moving between
+// them (into settings, say) remounts everything below, and an NPS card that
+// goes away can't come back, because its one showing is already used.
+export function PlatformChrome({
+  children,
+  persistedSidebarOpen,
+  persistedSidebarWidth,
+}: Props) {
+  return (
+    <TopUpPromptProvider>
+      <PlatformShell
+        persistedSidebarOpen={persistedSidebarOpen}
+        persistedSidebarWidth={persistedSidebarWidth}
+      >
+        {children}
+      </PlatformShell>
+      <NpsPrompt />
+    </TopUpPromptProvider>
+  );
+}
+
+function PlatformShell({
+  children,
+  persistedSidebarOpen,
+  persistedSidebarWidth,
+}: Props) {
   const {
     showAppSidebar,
     showChangelog,
@@ -42,6 +72,7 @@ export function PlatformChrome({ children, persistedSidebarOpen }: Props) {
     overlayInsetHeader,
     hasInsetHeaderTitle,
     isBuilderRoute,
+    showOrgPlanBanner,
   } = usePlatformChrome();
   // Not mounted under the walkthrough: on a phone it lands inside the
   // walkthrough's window, over what it points at. It mounts, with its own
@@ -50,18 +81,20 @@ export function PlatformChrome({ children, persistedSidebarOpen }: Props) {
     (state) => state.source !== null,
   );
 
-  const content = (
-    <TopUpPromptProvider>
-      <PaywallGate>{children}</PaywallGate>
-    </TopUpPromptProvider>
-  );
+  const content = <PaywallGate>{children}</PaywallGate>;
 
   // Logged-out marketplace visitors get public navigation and a trial CTA.
   if (showTourSidebar) {
     return (
-      <SidebarProvider style={{ "--sidebar-width": "19rem" } as CSSProperties}>
+      <SidebarProvider
+        style={
+          {
+            "--sidebar-width": "var(--shell-sidebar-width-tour)",
+          } as CSSProperties
+        }
+      >
         <TourSidebar variant="marketplace" />
-        <SidebarInset className="bg-surface-muted">
+        <SidebarInset surface="muted">
           <div className="flex shrink-0 items-center px-4 pt-4 md:hidden">
             <SidebarTrigger />
           </div>
@@ -79,8 +112,12 @@ export function PlatformChrome({ children, persistedSidebarOpen }: Props) {
     return (
       <SidebarProvider
         persistState
+        resizable
+        defaultWidth={getPersistedSidebarWidth() ?? persistedSidebarWidth}
         defaultOpen={!isBuilderRoute && openOutsideBuilder}
-        style={{ "--sidebar-width": "18.25rem" } as CSSProperties}
+        style={
+          { "--sidebar-width": "var(--shell-sidebar-width)" } as CSSProperties
+        }
       >
         <BuilderSidebarAutoClose openOutsideBuilder={openOutsideBuilder} />
         <ArtifactsPanelNavCollapse />
@@ -88,7 +125,7 @@ export function PlatformChrome({ children, persistedSidebarOpen }: Props) {
         {showChangelog && !isFirstRunTourOpen ? <ChangelogPopup /> : null}
         <FirstRunTour />
         <ContextualTips />
-        <SidebarInset className="bg-surface-muted">
+        <SidebarInset surface="muted">
           <header
             className={cn(
               "flex shrink-0 items-center pt-6 pb-4",
@@ -96,8 +133,8 @@ export function PlatformChrome({ children, persistedSidebarOpen }: Props) {
               // instead of reserving vertical space, so the chat scrolls to
               // the viewport top underneath it.
               overlayInsetHeader
-                ? "pointer-events-none absolute inset-x-0 top-0 z-40"
-                : "relative z-10",
+                ? "pointer-events-none absolute inset-x-0 top-0 z-header"
+                : "relative z-raised",
               !overlayInsetHeader && !hasInsetHeaderTitle && "md:hidden",
             )}
           >
@@ -108,6 +145,15 @@ export function PlatformChrome({ children, persistedSidebarOpen }: Props) {
             </div>
           </header>
           <AdminImpersonationBanner />
+          {showOrgPlanBanner ? (
+            <OrgPlanBanner
+              className={cn(
+                "mx-auto w-full max-w-7xl px-6 pb-4 md:px-8",
+                // Titleless pages collapse the header on desktop.
+                !hasInsetHeaderTitle && "md:pt-4",
+              )}
+            />
+          ) : null}
           <GlobalSearchOverlay />
           <AppSidebarToggleProvider>
             <section className="flex-1">{content}</section>

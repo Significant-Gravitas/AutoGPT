@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from unittest.mock import AsyncMock
@@ -8,8 +9,10 @@ from httpx import ASGITransport, AsyncClient
 from prisma.enums import APIKeyPermission, APIKeyStatus
 from prisma.models import OAuthAccessToken, OAuthApplication
 
-from backend.api.external import rate_limit
+from backend.api import org_rollout
+from backend.api.external import middleware, rate_limit
 from backend.api.external.fastapi_app import external_api
+from backend.api.external.v1 import routes
 from backend.api.external.v1.routes import UserInfoResponse
 from backend.data.auth import api_key
 from backend.data.auth.api_key import APIKeyInfoWithHash
@@ -55,8 +58,10 @@ def v1_tokens(v1_key_rows):
         scopes=list(APIKeyPermission),
         ownerId=v1_key_rows[0].user_id,
         isActive=True,
+        isPublic=False,
         createdAt=now,
         updatedAt=now,
+        lastUsedAt=now,
     )
     return {
         f"agpt_xt_test-{i}": OAuthAccessToken(
@@ -75,8 +80,12 @@ def v1_tokens(v1_key_rows):
 
 @pytest.fixture
 def v1_auth_storage(mocker, v1_key_rows, v1_tokens):
-    async def keys_by_head(head):
-        return [row for row in v1_key_rows if row.head == head]
+    async def keys_by_head(head, tail=None):
+        return [
+            row
+            for row in v1_key_rows
+            if row.head == head and (tail is None or row.tail == tail)
+        ]
 
     async def token_by_hash(*, where, include):
         return next(
@@ -100,7 +109,48 @@ def v1_clock(mocker):
 
 
 @pytest.fixture
-async def v1_client(mocker, v1_auth_storage, v1_clock):
+def v1_personal_scope(mocker):
+    """A credential acts where it was issued, or in its owner's personal
+    organization and default team, re-checked live against the database.
+    These tests have neither the rows nor a database, so the lookups are
+    stubbed: the owner is an active member unless a test stubs
+    `is_active_member` itself. The refusal rules stay real."""
+
+    async def default_team(user_id: str) -> tuple[str, str]:
+        return f"org-{user_id}", f"team-{user_id}"
+
+    @asynccontextmanager
+    async def allow(*_args, **_kwargs):
+        yield True
+
+    mocker.patch.object(org_rollout, "get_user_default_team", side_effect=default_team)
+    mocker.patch.object(middleware, "_live_authorization_principal", allow)
+    mocker.patch.object(middleware, "has_live_resource_access", return_value=True)
+    mocker.patch.object(middleware, "has_live_resource_permission", return_value=True)
+    mocker.patch.object(middleware, "is_active_member", AsyncMock(return_value=True))
+    middleware.holds_membership.cache_clear()
+    mocker.patch.object(routes, "live_resource_access_barrier", allow)
+
+
+@pytest.fixture
+def v1_admission(mocker) -> AsyncMock:
+    """The API-key auth admission limiter, patched at the names middleware.py
+    calls: it reserves nothing and never throttles, so a request carrying a
+    key doesn't reach Redis. A test that wants a throttle sets the returned
+    mock's side_effect."""
+    mocker.patch.object(
+        middleware, "refund_api_key_validate_rate_limit", new_callable=AsyncMock
+    )
+    return mocker.patch.object(
+        middleware,
+        "enforce_api_key_validate_rate_limit",
+        new_callable=AsyncMock,
+        return_value=None,
+    )
+
+
+@pytest.fixture
+async def v1_client(mocker, v1_auth_storage, v1_clock, v1_admission, v1_personal_scope):
     async def user_by_id(user_id):
         return UserInfoResponse(
             id=user_id, name="Test user", email="test@example.com", timezone="UTC"

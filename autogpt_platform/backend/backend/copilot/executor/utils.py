@@ -9,7 +9,7 @@
 import logging
 import time
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
@@ -28,6 +28,7 @@ from backend.copilot.config import CopilotLlmAuthProvider, CopilotLLMModel
 from backend.copilot.context import get_current_envelope
 from backend.copilot.credential_selection import CredentialPins
 from backend.copilot.llm_attribution import turn_trace_id
+from backend.copilot.org_cost_context import capture_org_cost_context
 from backend.copilot.permissions import CopilotPermissions
 from backend.copilot.tree import (
     SpawnRequest,
@@ -40,15 +41,14 @@ from backend.copilot.tree import (
     release_turn,
     root_envelope,
 )
-from backend.copilot.trial_cost_context import TrialCostContext, capture_cost_context
+from backend.copilot.trial_cost_context import TrialCostContext
 from backend.data.db_accessors import chat_db
 from backend.data.rabbitmq import Exchange, ExchangeType, Queue, RabbitMQConfig
+from backend.data.tenancy import live_resource_access_barrier
 from backend.util import tracing
+from backend.util.exceptions import NotAuthorizedError
 from backend.util.logging import TruncatedLogger, is_structured_logging_enabled
 from backend.util.settings import Config
-
-if TYPE_CHECKING:
-    from pika.adapters.blocking_connection import BlockingChannel
 
 logger = logging.getLogger(__name__)
 
@@ -118,21 +118,25 @@ COPILOT_CANCEL_EXCHANGE = Exchange(
     durable=True,
     auto_delete=False,
 )
-# Pre-2026-09 topology: one durable queue bound to the fanout and consumed by
-# every pod, so RabbitMQ round-robined each cancel to a single arbitrary pod.
-# Old-image pods keep draining it through a rollout; the reaper below deletes it
-# once none is left, so no operator step is needed on any install.
+# The pre-2026-09 queue every pod shared, so each cancel reached one of them; the
+# executor's reaper deletes it once no old-image pod drains it.
 LEGACY_COPILOT_CANCEL_QUEUE_NAME = "copilot_cancel_queue_v2"
-COPILOT_CANCEL_QUEUE_PREFIX = "copilot_cancel.pod"
-
-# Only waits for the last old-image pod to drain, which is a rollout-scale
-# event; costs one passive declare per pod per interval.
-LEGACY_CANCEL_QUEUE_REAP_INTERVAL_SECONDS = 5 * 60
 
 
 def get_session_lock_key(session_id: str) -> str:
     """Redis key for the per-session cluster lock held by the executing pod."""
     return f"copilot:session:{session_id}:lock"
+
+
+# Outlasts any wait on it: a Stop's hold ends within seconds.
+SESSION_RELEASED_TTL_SECONDS = 60
+
+
+def get_session_released_key(session_id: str) -> str:
+    """Redis key naming the last turn an executor let go of for this chat. The
+    lock key is no such signal: completing a turn deletes it while the pod
+    still holds the chat, and a later turn sent to that pod is dropped."""
+    return f"copilot:session:{session_id}:released"
 
 
 # CoPilot operations can include extended thinking and agent generation
@@ -189,7 +193,7 @@ def create_copilot_queue_config() -> RabbitMQConfig:
     )
     # No cancel queue here: it is per-pod, exclusive to the consuming
     # connection, and declared by the consumer itself in
-    # ``declare_pod_cancel_queue``. Declaring it in the shared config would
+    # ``declare_broadcast_queue``. Declaring it in the shared config would
     # bind one queue for the whole fleet again, and every other holder of this
     # config (the API, which only publishes) would own a queue nobody drains.
     return RabbitMQConfig(
@@ -197,74 +201,6 @@ def create_copilot_queue_config() -> RabbitMQConfig:
         exchanges=[COPILOT_EXECUTION_EXCHANGE, COPILOT_CANCEL_EXCHANGE],
         queues=[run_queue],
     )
-
-
-def declare_pod_cancel_queue(channel: "BlockingChannel", executor_id: str) -> str:
-    """Give this pod its own queue on the cancel fanout and return its name.
-
-    A fanout reaches every pod only when every pod owns a queue: consumers on
-    one shared queue get round-robined, so a cancel lands on one arbitrary pod
-    and the pod actually running that session never hears it. Exclusive and
-    auto-delete, so the queue dies with the connection that declared it.
-    """
-    queue_name = f"{COPILOT_CANCEL_QUEUE_PREFIX}.{executor_id}.{uuid4().hex[:8]}"
-    channel.queue_declare(
-        queue=queue_name, durable=False, exclusive=True, auto_delete=True
-    )
-    channel.queue_bind(
-        queue=queue_name, exchange=COPILOT_CANCEL_EXCHANGE.name, routing_key=""
-    )
-    return queue_name
-
-
-def start_legacy_cancel_queue_reaper(channel: "BlockingChannel") -> None:
-    """Delete the retired fleet-wide cancel queue once no pod is draining it.
-
-    Runs now and every few minutes after, on the consumer's own connection:
-    a pika ``BlockingConnection`` is not thread-safe, and ``call_later`` fires
-    from inside ``start_consuming``. An old-image pod that reconnects declares
-    that queue again, so the pass repeats for as long as this consumer lives.
-    """
-    reap_legacy_cancel_queue(channel)
-    try:
-        channel.connection.call_later(
-            LEGACY_CANCEL_QUEUE_REAP_INTERVAL_SECONDS,
-            lambda: start_legacy_cancel_queue_reaper(channel),
-        )
-    except Exception as e:
-        logger.debug(f"Legacy cancel queue reaper not re-armed: {e}")
-
-
-def reap_legacy_cancel_queue(channel: "BlockingChannel") -> bool:
-    """Delete the legacy cancel queue if it exists and nothing consumes it.
-
-    The consumer count is the rollout gate: while an old-image pod still drains
-    that queue, deleting it would take its cancels away. Runs on a scratch
-    channel because a 404 from the passive declare closes the channel it
-    arrives on, and the caller's is carrying the consumer.
-    """
-    try:
-        scratch = channel.connection.channel()
-    except Exception:
-        logger.warning("Could not open a channel to reap the legacy cancel queue")
-        return False
-    try:
-        queue = scratch.queue_declare(
-            queue=LEGACY_COPILOT_CANCEL_QUEUE_NAME, passive=True
-        ).method
-        if queue.consumer_count:
-            return False
-        # Check-then-act, because RabbitMQ refuses `if_unused` on a quorum queue:
-        # a pod that re-consumes in the gap re-declares it when it reconnects.
-        scratch.queue_delete(queue=LEGACY_COPILOT_CANCEL_QUEUE_NAME)
-        logger.info(f"Deleted retired queue {LEGACY_COPILOT_CANCEL_QUEUE_NAME}")
-        return True
-    except Exception as e:
-        logger.debug(f"{LEGACY_COPILOT_CANCEL_QUEUE_NAME} not reaped: {e}")
-        return False
-    finally:
-        if scratch.is_open:
-            scratch.close()
 
 
 # ============ Message Models ============ #
@@ -486,7 +422,7 @@ async def enqueue_copilot_turn(
             else tracing.trace_propagation_headers()
         ),
         enqueued_at=time.time(),
-        cost_context=await capture_cost_context(user_id),
+        cost_context=await capture_org_cost_context(user_id, organization_id),
         tool_name=tool_name,
     )
 
@@ -573,8 +509,13 @@ async def schedule_turn(
 
     if user_id:
         inflight_cap = get_inflight_turn_limit()
-        if await count_inflight_turns(user_id) >= inflight_cap:
-            raise ConcurrentTurnLimitError(inflight_turn_limit_message(inflight_cap))
+        inflight = await count_inflight_turns(user_id)
+        if inflight >= inflight_cap:
+            raise ConcurrentTurnLimitError(
+                inflight_turn_limit_message(inflight_cap),
+                cap=inflight_cap,
+                used=inflight,
+            )
 
     capacity = get_delegated_turn_limit() if delegated else get_inflight_turn_limit()
     async with acquire_turn_slot(user_id, session_id, capacity=capacity) as slot:
@@ -605,6 +546,49 @@ async def schedule_turn(
             scheduled=scheduled,
             impersonated=impersonated,
         )
+
+
+async def schedule_turn_if_live(
+    *,
+    session_id: str,
+    user_id: str,
+    turn_id: str,
+    message: str,
+    tool_call_id: str,
+    tool_name: str,
+    is_user_message: bool,
+    organization_id: str | None,
+    team_id: str | None,
+    llm_auth_provider: CopilotLlmAuthProvider,
+    llm_credential_id: str | None,
+    unattended: bool = False,
+    credential_pins: CredentialPins | None = None,
+    permissions: CopilotPermissions | None = None,
+    scheduled: ScheduledTurnOrigin | None = None,
+) -> bool:
+    async with live_resource_access_barrier(
+        user_id, organization_id, team_id, "execute"
+    ) as allowed:
+        if not allowed:
+            return False
+        await schedule_turn(
+            session_id=session_id,
+            user_id=user_id,
+            turn_id=turn_id,
+            message=message,
+            tool_call_id=tool_call_id,
+            tool_name=tool_name,
+            is_user_message=is_user_message,
+            organization_id=organization_id,
+            team_id=team_id,
+            llm_auth_provider=llm_auth_provider,
+            llm_credential_id=llm_credential_id,
+            unattended=unattended,
+            credential_pins=credential_pins,
+            permissions=permissions,
+            scheduled=scheduled,
+        )
+        return True
 
 
 async def dispatch_turn(
@@ -676,10 +660,16 @@ async def dispatch_turn(
     trace_headers = None if admitted_here and not root else {}
     if envelope is None:
         envelope = await _admitted_turn_envelope(
-            turn_id, session_id, user_id, permissions, spawn, root=root
+            turn_id,
+            session_id,
+            user_id,
+            permissions,
+            spawn,
+            root=root,
+            org_id=organization_id,
         )
     else:
-        await readmit_turn(envelope, user_id=user_id)
+        await readmit_turn(envelope, user_id=user_id, org_id=organization_id)
         envelope = narrowed_by(envelope, permissions)
 
     # Everything after the admit above runs inside the try: the tree's node
@@ -701,8 +691,11 @@ async def dispatch_turn(
         # tree's node count, so anything that can raise between there and the
         # finally must be covered by ``release_turn``.
         permissions = _narrow_permissions(permissions, envelope)
-        if user_id and not await chat_db().record_chat_session_turn(
-            session_id, user_id, turn_id
+        # The chat's turn record and stream are its slot holder's, which is the
+        # creator even when someone else in a multiplayer chat sent this turn.
+        slot_user_id = slot.user_id or user_id
+        if slot_user_id and not await chat_db().record_chat_session_turn(
+            session_id, slot_user_id, turn_id
         ):
             # Stop already released this slot; rollback must not release its successor.
             slot.keep()
@@ -710,10 +703,11 @@ async def dispatch_turn(
         registration_started = True
         await stream_registry.create_session(
             session_id=session_id,
-            user_id=user_id,
+            user_id=slot_user_id,
             tool_call_id=tool_call_id,
             tool_name=tool_name,
             turn_id=turn_id,
+            actor_user_id=user_id if user_id != slot_user_id else None,
         )
         await enqueue_copilot_turn(
             session_id=session_id,
@@ -773,6 +767,8 @@ async def queue_spawned_turn(
     message: str,
     tool_call_id: str,
     tool_name: str,
+    organization_id: str | None,
+    team_id: str | None,
     llm_auth_provider: CopilotLlmAuthProvider,
     llm_credential_id: str | None,
     permissions: CopilotPermissions | None,
@@ -791,8 +787,11 @@ async def queue_spawned_turn(
     from backend.copilot.turn_queue import count_inflight_turns, enqueue_turn
 
     inflight_cap = get_inflight_turn_limit()
-    if await count_inflight_turns(user_id) >= inflight_cap:
-        raise ConcurrentTurnLimitError(inflight_turn_limit_message(inflight_cap))
+    inflight = await count_inflight_turns(user_id)
+    if inflight >= inflight_cap:
+        raise ConcurrentTurnLimitError(
+            inflight_turn_limit_message(inflight_cap), cap=inflight_cap, used=inflight
+        )
     envelope = await _admitted_turn_envelope(
         str(uuid4()), session_id, user_id, permissions, spawn
     )
@@ -802,6 +801,8 @@ async def queue_spawned_turn(
             session_id=session_id,
             message=message,
             message_metadata=message_metadata,
+            organization_id=organization_id,
+            team_id=team_id,
             llm_auth_provider=llm_auth_provider,
             llm_credential_id=llm_credential_id,
             permissions=(
@@ -826,9 +827,11 @@ async def _admitted_turn_envelope(
     spawn: SpawnRequest | None,
     *,
     root: bool = False,
+    org_id: str | None = None,
 ) -> TurnEnvelope:
     """Derive this turn's envelope from the running turn's (a child) or mint
-    a root, then admit it against the tree ledger.
+    a root, then admit it against the tree ledger, whose ceiling is the tier
+    the user works under in *org_id*.
 
     The spawner's envelope comes from the executor contextvar, so a caller
     outside any turn — the HTTP route, the scheduler, a graph block — is a
@@ -860,7 +863,7 @@ async def _admitted_turn_envelope(
                 "ai_parent_span_id": current_span_id(),
             }
         )
-    await admit_turn(envelope, user_id=user_id)
+    await admit_turn(envelope, user_id=user_id, org_id=org_id)
     return envelope
 
 
@@ -876,8 +879,8 @@ def _narrow_permissions(
     if permissions is None:
         return narrowed
     providers, providers_exclude = permissions.flattened_providers()
-    # The caller's ``_parent`` is dropped on purpose: it belongs to the
-    # spawner's turn, and the envelope is already the narrower bound.
+    # The caller's ``_parent`` is dropped on purpose: the envelope bounds the
+    # tools, and the block and provider ceilings are written out below.
     #
     # ``tools_exclude`` is carried, never hardcoded: an empty envelope encodes
     # deny-all as a blacklist of every tool, and forcing ``False`` here would
@@ -888,6 +891,7 @@ def _narrow_permissions(
         tools_exclude=narrowed.tools_exclude,
         blocks=permissions.blocks,
         blocks_exclude=permissions.blocks_exclude,
+        block_ceilings=permissions.block_ceilings,
         # The effective ceiling, parents included: this instance crosses the
         # queue, where ``_parent`` does not.
         providers=providers,
@@ -909,6 +913,73 @@ async def schedule_chat_turn(
     expert_id: str | None = None,
     session_origin: str | None = None,
     session_source_platform: str | None = None,
+    session_surface: str | None = None,
+    context: dict[str, str] | None = None,
+    voice: bool = False,
+    file_ids: list[str] | None = None,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    model: CopilotLLMModel | None = None,
+    llm_auth_provider: CopilotLlmAuthProvider = "platform",
+    llm_credential_id: str | None = None,
+    permissions: CopilotPermissions | None = None,
+    request_arrival_at: float = 0.0,
+    impersonated: bool = False,
+    slot_user_id: str | None = None,
+) -> str | None:
+    """``slot_user_id`` is the chat's creator when someone else in a
+    multiplayer chat sends: the chat's running slot is theirs, while the
+    turn runs as ``user_id``."""
+    async with live_resource_access_barrier(
+        user_id, organization_id, team_id, "execute"
+    ) as allowed:
+        if not allowed:
+            raise NotAuthorizedError("Resource scope is inactive")
+        return await _schedule_chat_turn_locked(
+            session_id=session_id,
+            user_id=user_id,
+            slot_user_id=slot_user_id,
+            message=message,
+            message_id=message_id,
+            message_metadata=message_metadata,
+            message_already_persisted=message_already_persisted,
+            require_fresh_slot=require_fresh_slot,
+            dedupe_content=dedupe_content,
+            is_user_message=is_user_message,
+            expert_id=expert_id,
+            session_origin=session_origin,
+            session_source_platform=session_source_platform,
+            session_surface=session_surface,
+            context=context,
+            voice=voice,
+            file_ids=file_ids,
+            organization_id=organization_id,
+            team_id=team_id,
+            model=model,
+            llm_auth_provider=llm_auth_provider,
+            llm_credential_id=llm_credential_id,
+            permissions=permissions,
+            request_arrival_at=request_arrival_at,
+            impersonated=impersonated,
+        )
+
+
+async def _schedule_chat_turn_locked(
+    *,
+    session_id: str,
+    user_id: str,
+    slot_user_id: str | None = None,
+    message: str,
+    message_id: str | None = None,
+    message_metadata: dict[str, Any] | None = None,
+    message_already_persisted: bool = False,
+    require_fresh_slot: bool = False,
+    dedupe_content: bool = True,
+    is_user_message: bool = True,
+    expert_id: str | None = None,
+    session_origin: str | None = None,
+    session_source_platform: str | None = None,
+    session_surface: str | None = None,
     context: dict[str, str] | None = None,
     voice: bool = False,
     file_ids: list[str] | None = None,
@@ -964,16 +1035,15 @@ async def schedule_chat_turn(
         # display stripper would take the user's own text with it.
         message = VOICE_TURN_PREFIX + strip_server_injected_tags(message)
 
-    async with acquire_turn_slot(user_id, session_id) as slot:
+    async with acquire_turn_slot(slot_user_id or user_id, session_id) as slot:
         if (message_already_persisted or require_fresh_slot) and not slot.admitted:
             return None
         if user_id and not slot.admitted:
-            # Two sends of one text racing past the in-flight check: the
-            # second only refreshed the first's slot, so it rides that turn,
-            # as the save below would collapse it. Any other text is refused
-            # before it is saved, so the client keeps its message and its id.
+            # Legacy sends may ride the turn holding the same text. A distinct
+            # client message ID must stay retryable even when its text matches.
             if (
-                message
+                dedupe_content
+                and message
                 and not message_already_persisted
                 and await _repeats_trailing_message(
                     session_id, message, is_user_message
@@ -988,9 +1058,8 @@ async def schedule_chat_turn(
                 role="user" if is_user_message else "assistant",
                 content=message,
                 metadata=message_metadata,
+                author_user_id=(user_id or None) if is_user_message else None,
             )
-            # A refreshed slot means a turn already runs for this chat, so the
-            # same text again is a double send, whatever id it carries.
             is_duplicate = (
                 await append_and_save_message(
                     session_id,
@@ -1006,6 +1075,7 @@ async def schedule_chat_turn(
                     expert_id=expert_id,
                     origin=session_origin,
                     source_platform=session_source_platform,
+                    surface=session_surface,
                 )
 
         if is_duplicate:
@@ -1028,6 +1098,9 @@ async def schedule_chat_turn(
             llm_credential_id=llm_credential_id,
             permissions=permissions,
             request_arrival_at=request_arrival_at,
+            # The row's metadata rides with the turn, so the engine knows a
+            # row it finds stored, such as a hidden kickoff, for what it is.
+            message_metadata=message_metadata,
             impersonated=impersonated,
         )
         return turn_id

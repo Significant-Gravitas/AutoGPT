@@ -9,6 +9,8 @@ import { parseSessionIDs } from "./helpers";
 export interface DeleteTarget {
   id: string;
   title: string | null | undefined;
+  organizationId: string | null;
+  teamId: string | null;
 }
 
 /**
@@ -27,6 +29,7 @@ export interface ExpertArtifact {
   kind: "hire" | "raise" | "update" | null;
   name: string;
   role: string | null;
+  jobTitle?: string | null;
   color: string | null;
   tagline: string | null;
   about: string | null;
@@ -63,6 +66,13 @@ export interface ArtifactRef {
    *  showed it. Versions sharing this are one document to the panel: same place
    *  on the page, same source view. */
   documentId?: string;
+  organizationId?: string | null;
+  teamId?: string | null;
+}
+
+interface ArtifactTenantScope {
+  organizationId: string | null;
+  teamId: string | null;
 }
 
 /** The live desktop behind a chat, as `start_desktop` reports it. */
@@ -115,6 +125,18 @@ export interface ContextPanelExpert {
   id: string;
   name: string;
 }
+
+export type NewChatExecutionTarget =
+  | { kind: "cloud" }
+  | {
+      kind: "local";
+      machineID: string | null;
+      machineLabel: string | null;
+      connectionID: string | null;
+      browseID: string | null;
+      directoryRef: string | null;
+      displayPath: string | null;
+    };
 
 const isClient = typeof window !== "undefined";
 
@@ -259,6 +281,8 @@ interface CopilotUIState {
   toggleSound: () => void;
 
   // Artifact panel
+  artifactTenantScope: ArtifactTenantScope | null;
+  setArtifactTenantScope: (scope: ArtifactTenantScope | null) => void;
   artifactPanel: ArtifactPanelState;
   // `persist: false` skips the localStorage write — used by the public
   // /tour demo so a scripted open/close never leaks into the panel state
@@ -319,6 +343,14 @@ interface CopilotUIState {
   isDryRun: boolean;
   setIsDryRun: (enabled: boolean) => void;
 
+  newChatExecutionTarget: NewChatExecutionTarget;
+  setNewChatExecutionTarget: (target: NewChatExecutionTarget) => void;
+  resetNewChatExecutionTarget: () => void;
+  isExecutionTargetPickerOpen: boolean;
+  setExecutionTargetPickerOpen: (open: boolean) => void;
+  executionTargetError: string | null;
+  setExecutionTargetError: (error: string | null) => void;
+
   clearCopilotLocalData: () => void;
 }
 
@@ -332,6 +364,22 @@ let _autoOpenUserClosed = false;
 // Whether the computer face was opened over a closed panel, so leaving it
 // closes the panel again instead of revealing a tab nobody had open.
 let _computerOverClosedPanel = false;
+
+function sameArtifactScope(a: ArtifactRef, b: ArtifactRef) {
+  return a.organizationId === b.organizationId && a.teamId === b.teamId;
+}
+
+function withArtifactScope(
+  ref: ArtifactRef,
+  scope: ArtifactTenantScope | null,
+): ArtifactRef {
+  if ("organizationId" in ref || "teamId" in ref || scope === null) return ref;
+  return {
+    ...ref,
+    organizationId: scope.organizationId,
+    teamId: scope.teamId,
+  };
+}
 
 export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
   initialPrompt: null,
@@ -431,6 +479,25 @@ export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
     }),
 
   // Artifact panel
+  artifactTenantScope: null,
+  setArtifactTenantScope: (scope) =>
+    set((state) => {
+      if (
+        state.artifactTenantScope?.organizationId === scope?.organizationId &&
+        state.artifactTenantScope?.teamId === scope?.teamId
+      ) {
+        return state;
+      }
+      return {
+        artifactTenantScope: scope,
+        artifactPanel: {
+          ...state.artifactPanel,
+          activeArtifact: null,
+          history: [],
+          lastArtifact: null,
+        },
+      };
+    }),
   artifactPanel: {
     isOpen: getPersistedOpen(),
     activeArtifact: null,
@@ -443,11 +510,16 @@ export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
   },
   openArtifact: (ref, opts) =>
     set((state) => {
+      const scopedRef = withArtifactScope(ref, state.artifactTenantScope);
       const { activeArtifact, history: prevHistory } = state.artifactPanel;
       const topOfHistory = prevHistory[prevHistory.length - 1];
-      const isReturningToTop = topOfHistory?.id === ref.id;
+      const isReturningToTop =
+        topOfHistory?.id === scopedRef.id &&
+        sameArtifactScope(topOfHistory, scopedRef);
       const shouldPushHistory =
-        activeArtifact != null && activeArtifact.id !== ref.id;
+        activeArtifact != null &&
+        (activeArtifact.id !== scopedRef.id ||
+          !sameArtifactScope(activeArtifact, scopedRef));
       const MAX_HISTORY = 25;
       const history = isReturningToTop
         ? prevHistory.slice(0, -1)
@@ -458,12 +530,17 @@ export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
         storage.set(Key.COPILOT_CONTEXT_PANEL_OPEN, "true");
       // A card for the version already open must not make it a new document.
       const documentId =
-        activeArtifact?.id === ref.id ? activeArtifact.documentId : undefined;
+        activeArtifact?.id === scopedRef.id &&
+        sameArtifactScope(activeArtifact, scopedRef)
+          ? activeArtifact.documentId
+          : undefined;
       return {
         artifactPanel: {
           ...state.artifactPanel,
           isOpen: true,
-          activeArtifact: documentId ? { ...ref, documentId } : ref,
+          activeArtifact: documentId
+            ? { ...scopedRef, documentId, sourceUrl: activeArtifact!.sourceUrl }
+            : scopedRef,
           history,
           mode: "artifact",
           // A document opened over the computer face takes the panel; the
@@ -610,15 +687,13 @@ export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
     }),
   followArtifactOverwrite: (replacedFileId, next) => {
     const { activeArtifact, history } = get().artifactPanel;
-    const isHeld =
-      activeArtifact?.id === replacedFileId ||
-      history.some((ref) => ref.id === replacedFileId);
-    if (!isHeld) return;
-    forgetArtifactContent(replacedFileId);
+    const matches = (ref: ArtifactRef) =>
+      ref.id === replacedFileId && sameArtifactScope(ref, next);
+    if (!(activeArtifact && matches(activeArtifact)) && !history.some(matches))
+      return;
+    forgetArtifactContent({ ...next, id: replacedFileId });
     const follow = (ref: ArtifactRef) =>
-      ref.id === replacedFileId
-        ? { ...next, documentId: ref.documentId ?? ref.id }
-        : ref;
+      matches(ref) ? { ...next, documentId: ref.documentId ?? ref.id } : ref;
     const followedActive = activeArtifact && follow(activeArtifact);
     set((state) => ({
       artifactPanel: {
@@ -756,7 +831,10 @@ export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
       const active = get().artifactPanel.activeArtifact;
       if (active?.id === ref.id && !active.mimeType && ref.mimeType) {
         set((state) => ({
-          artifactPanel: { ...state.artifactPanel, activeArtifact: ref },
+          artifactPanel: {
+            ...state.artifactPanel,
+            activeArtifact: withArtifactScope(ref, state.artifactTenantScope),
+          },
         }));
       }
       return;
@@ -799,6 +877,21 @@ export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
     set({ isDryRun: enabled });
   },
 
+  newChatExecutionTarget: { kind: "cloud" },
+  setNewChatExecutionTarget: (target) =>
+    set({ newChatExecutionTarget: target }),
+  resetNewChatExecutionTarget: () =>
+    set({
+      newChatExecutionTarget: { kind: "cloud" },
+      isExecutionTargetPickerOpen: false,
+      executionTargetError: null,
+    }),
+  isExecutionTargetPickerOpen: false,
+  setExecutionTargetPickerOpen: (open) =>
+    set({ isExecutionTargetPickerOpen: open }),
+  executionTargetError: null,
+  setExecutionTargetError: (error) => set({ executionTargetError: error }),
+
   clearCopilotLocalData: () => {
     clearContentCache();
     _autoOpenKnownIds.clear();
@@ -818,6 +911,7 @@ export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
     // was removed does not keep a dead entry forever.
     storage.clean(Key.COPILOT_MODE);
     storage.clean(Key.COPILOT_MODEL);
+    storage.clean(Key.COPILOT_LOCAL_PC_WARNING_ACKED);
     set({
       completedSessionIDs: new Set<string>(),
       contextPanelWidth: DEFAULT_PANEL_WIDTH,
@@ -840,6 +934,9 @@ export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
       copilotLlmModel: "standard",
       copilotLlmAuth: null,
       isDryRun: false,
+      newChatExecutionTarget: { kind: "cloud" },
+      isExecutionTargetPickerOpen: false,
+      executionTargetError: null,
     });
   },
 }));

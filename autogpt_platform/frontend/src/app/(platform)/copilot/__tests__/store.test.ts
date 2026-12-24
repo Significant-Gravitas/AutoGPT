@@ -24,6 +24,7 @@ function makeArtifact(id: string, title = `file-${id}`): ArtifactRef {
 
 function resetStore() {
   useCopilotUIStore.setState({
+    artifactTenantScope: null,
     artifactPanel: {
       isOpen: false,
       activeArtifact: null,
@@ -337,6 +338,59 @@ describe("useCopilotUIStore", () => {
       isNotificationsEnabled: false,
       isSoundEnabled: true,
       copilotLlmModel: "standard",
+      newChatExecutionTarget: { kind: "cloud" },
+      isExecutionTargetPickerOpen: false,
+      executionTargetError: null,
+    });
+  });
+
+  describe("new chat execution target", () => {
+    it("defaults to Cloud", () => {
+      expect(useCopilotUIStore.getState().newChatExecutionTarget).toEqual({
+        kind: "cloud",
+      });
+    });
+
+    it("keeps Local PC folder references in memory only", () => {
+      useCopilotUIStore.getState().setNewChatExecutionTarget({
+        kind: "local",
+        machineID: "machine-1",
+        machineLabel: "Workstation",
+        connectionID: "connection-1",
+        browseID: "browse-1",
+        directoryRef: "directory-1",
+        displayPath: "C:\\Users\\Ada\\Projects",
+      });
+
+      expect(window.localStorage.length).toBe(0);
+      expect(useCopilotUIStore.getState().newChatExecutionTarget).toMatchObject(
+        {
+          kind: "local",
+          directoryRef: "directory-1",
+        },
+      );
+    });
+
+    it("resets each new chat to Cloud and closes the folder picker", () => {
+      useCopilotUIStore.getState().setNewChatExecutionTarget({
+        kind: "local",
+        machineID: "machine-1",
+        machineLabel: "Workstation",
+        connectionID: "connection-1",
+        browseID: "browse-1",
+        directoryRef: "directory-1",
+        displayPath: "C:\\Users\\Ada\\Projects",
+      });
+      useCopilotUIStore.getState().setExecutionTargetPickerOpen(true);
+      useCopilotUIStore.getState().setExecutionTargetError("Stale folder");
+
+      useCopilotUIStore.getState().resetNewChatExecutionTarget();
+
+      expect(useCopilotUIStore.getState()).toMatchObject({
+        newChatExecutionTarget: { kind: "cloud" },
+        isExecutionTargetPickerOpen: false,
+        executionTargetError: null,
+      });
     });
   });
 
@@ -360,12 +414,17 @@ describe("useCopilotUIStore", () => {
     });
 
     it("sets and clears a delete target", () => {
-      useCopilotUIStore
-        .getState()
-        .setSessionToDelete({ id: "abc", title: "Test" });
+      useCopilotUIStore.getState().setSessionToDelete({
+        id: "abc",
+        title: "Test",
+        organizationId: "org-a",
+        teamId: "team-a",
+      });
       expect(useCopilotUIStore.getState().sessionToDelete).toEqual({
         id: "abc",
         title: "Test",
+        organizationId: "org-a",
+        teamId: "team-a",
       });
 
       useCopilotUIStore.getState().setSessionToDelete(null);
@@ -529,6 +588,7 @@ describe("useCopilotUIStore", () => {
       useCopilotUIStore.getState().setNotificationsEnabled(true);
       useCopilotUIStore.getState().toggleSound();
       useCopilotUIStore.getState().addCompletedSession("s1");
+      window.localStorage.setItem("copilot-local-pc-warning-acked", "true");
 
       useCopilotUIStore.getState().clearCopilotLocalData();
 
@@ -547,6 +607,9 @@ describe("useCopilotUIStore", () => {
       expect(window.localStorage.getItem("copilot-model")).toBeNull();
       expect(
         window.localStorage.getItem("copilot-completed-sessions"),
+      ).toBeNull();
+      expect(
+        window.localStorage.getItem("copilot-local-pc-warning-acked"),
       ).toBeNull();
     });
   });
@@ -616,5 +679,45 @@ describe("lastArtifact session scoping", () => {
     useCopilotUIStore.getState().toggleContextPanelTab("artifacts");
     useCopilotUIStore.getState().toggleContextPanelTab("artifacts");
     expect(useCopilotUIStore.getState().artifactPanel.lastArtifact).toBeNull();
+  });
+});
+
+describe("saved artifact scope through overwrites", () => {
+  beforeEach(resetStore);
+  it.each([null, "org-a"])(
+    "retains saved scope %s after navigation",
+    (organizationId) => {
+      const scope = { organizationId, teamId: "team-a" };
+      const old = { ...makeArtifact("v1"), ...scope };
+      useCopilotUIStore.getState().openArtifact(old);
+      useCopilotUIStore.setState({
+        artifactTenantScope: { organizationId: "org-nav", teamId: "team-nav" },
+      });
+      useCopilotUIStore
+        .getState()
+        .followArtifactOverwrite("v1", { ...makeArtifact("v2"), ...scope });
+      expect(
+        useCopilotUIStore.getState().artifactPanel.activeArtifact,
+      ).toMatchObject({
+        id: "v2",
+        documentId: "v1",
+        ...scope,
+      });
+    },
+  );
+  it("ignores an overwrite from another team even when the file id matches", () => {
+    const old = {
+      ...makeArtifact("v1"),
+      organizationId: "org-a",
+      teamId: "team-a",
+    };
+    useCopilotUIStore.getState().openArtifact(old);
+    const before = useCopilotUIStore.getState().artifactPanel;
+    useCopilotUIStore.getState().followArtifactOverwrite("v1", {
+      ...makeArtifact("v2"),
+      organizationId: "org-a",
+      teamId: "team-b",
+    });
+    expect(useCopilotUIStore.getState().artifactPanel).toBe(before);
   });
 });

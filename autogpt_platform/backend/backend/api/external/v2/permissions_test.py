@@ -6,6 +6,8 @@ data, spend platform money, or destroy platform state that its scopes never
 mentioned. Each test here pins one such hole shut.
 """
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Optional
 from unittest import mock
@@ -14,6 +16,7 @@ import fastapi
 import fastapi.testclient
 import pytest
 import pytest_mock
+from autogpt_libs.auth import forget_account_state, remember_account_closed
 from prisma.enums import APIKeyPermission, ContentType
 from pydantic import SecretStr
 
@@ -21,6 +24,7 @@ from backend.api.external.v2.errors import add_v2_exception_handlers
 from backend.api.external.v2.models import SearchContentType
 from backend.api.external.v2.pagination import PageRequest
 from backend.api.external.v2.tenancy import TenantContext, require_auth
+from backend.api.org_rollout import CredentialScope
 from backend.data.auth.base import APIAuthorizationInfo
 from backend.data.auth.oauth import ACCESS_TOKEN_PREFIX
 from backend.data.model import APIKeyCredentials, is_sdk_default
@@ -30,7 +34,6 @@ from backend.util.exceptions import NeedConfirmation
 
 USER_ID = "user-1"
 ORG_ID = "org-1"
-_REQUEST = mock.Mock(spec=fastapi.Request)
 
 
 # ============================================================================
@@ -161,7 +164,7 @@ async def test_deleting_a_system_credential_is_refused(
     deleter = _mock_creds_store(mocker, _credential(system_id))
 
     with pytest.raises(fastapi.HTTPException) as raised:
-        await delete_credential(_REQUEST, credential_id=system_id, auth=_tenant())
+        await delete_credential(credential_id=system_id, auth=_tenant())
 
     assert raised.value.status_code == 403
     deleter.assert_not_awaited()
@@ -175,7 +178,7 @@ async def test_deleting_a_managed_credential_is_refused(
     deleter = _mock_creds_store(mocker, _credential("managed-1", is_managed=True))
 
     with pytest.raises(fastapi.HTTPException) as raised:
-        await delete_credential(_REQUEST, credential_id="managed-1", auth=_tenant())
+        await delete_credential(credential_id="managed-1", auth=_tenant())
 
     assert raised.value.status_code == 403
     deleter.assert_not_awaited()
@@ -191,7 +194,7 @@ async def test_deleting_an_sdk_default_credential_is_not_found(
     deleter = _mock_creds_store(mocker, _credential(cred_id))
 
     with pytest.raises(fastapi.HTTPException) as raised:
-        await delete_credential(_REQUEST, credential_id=cred_id, auth=_tenant())
+        await delete_credential(credential_id=cred_id, auth=_tenant())
 
     assert raised.value.status_code == 404
     deleter.assert_not_awaited()
@@ -206,11 +209,11 @@ async def test_deleting_an_ordinary_credential_still_works(
     credential = _credential("mine-1")
     deleter = _mock_creds_store(mocker, credential)
 
-    await delete_credential(_REQUEST, credential_id="mine-1", auth=_tenant())
+    await delete_credential(credential_id="mine-1", auth=_tenant())
 
     # The internal route's deletion: webhooks torn down first, OAuth revoked.
     deleter.assert_awaited_once_with(
-        _REQUEST, USER_ID, credential, ProviderName(credential.provider), False
+        USER_ID, credential, ProviderName(credential.provider), force=False
     )
 
 
@@ -223,7 +226,7 @@ async def test_a_credential_a_trigger_still_uses_needs_force(
     deleter.side_effect = NeedConfirmation("A webhook is still in use")
 
     with pytest.raises(fastapi.HTTPException) as raised:
-        await delete_credential(_REQUEST, credential_id="mine-1", auth=_tenant())
+        await delete_credential(credential_id="mine-1", auth=_tenant())
 
     assert raised.value.status_code == 409
     assert "force=true" in raised.value.detail
@@ -301,6 +304,40 @@ def test_a_banned_owners_credential_reaches_no_v2_route(
         assert response.json()["error"]["details"]["code"] == "account_banned"
 
 
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"X-API-Key": "k"},
+        {"Authorization": "Bearer k"},
+        {"Authorization": f"Bearer {ACCESS_TOKEN_PREFIX}t"},
+    ],
+    ids=["api-key", "api-key-as-bearer", "access-token"],
+)
+def test_a_closed_accounts_credential_reaches_no_v2_route(
+    auth_row, headers: dict[str, str]
+) -> None:
+    owner = _owner(auth_row("banned"))
+    remember_account_closed(owner.user_id)
+
+    try:
+        with (
+            mock.patch(
+                "backend.api.external.middleware.validate_api_key",
+                new=mock.AsyncMock(return_value=owner),
+            ),
+            mock.patch(
+                "backend.api.external.middleware.validate_access_token",
+                new=mock.AsyncMock(return_value=(owner, None)),
+            ),
+        ):
+            response = _client().get("/probe", headers=headers)
+    finally:
+        forget_account_state(owner.user_id)
+
+    assert response.status_code == 401, response.text
+    assert response.json()["error"]["message"] == "This account is closed."
+
+
 # ---------------------------------------------------------------------------
 
 
@@ -358,11 +395,17 @@ async def search_with(
         new_callable=mock.AsyncMock,
         return_value=None,
     )
-    # Every library agent a row names is the caller's, in this organization.
+    # Every library agent and file a row names is the caller's, in this
+    # organization.
     mocker.patch(
-        "backend.api.external.v2.search.library_db.get_library_agent_organizations",
+        "backend.api.external.v2.search.library_db.get_library_agent_scopes",
         new_callable=mock.AsyncMock,
-        side_effect=lambda _user, ids: {i: ORG_ID for i in ids},
+        side_effect=lambda _user, ids: {i: (ORG_ID, None) for i in ids},
+    )
+    mocker.patch(
+        "backend.api.external.v2.search.get_workspace_file_scopes",
+        new_callable=mock.AsyncMock,
+        side_effect=lambda _user, ids: {i: (ORG_ID, None) for i in ids},
     )
     return await search(
         response=fastapi.Response(),
@@ -398,7 +441,19 @@ def _credential(cred_id: str, is_managed: bool = False) -> APIKeyCredentials:
 
 
 def _mock_creds_store(mocker: pytest_mock.MockFixture, credential: APIKeyCredentials):
-    """Returns the shared deletion the route hands an allowed delete to."""
+    """Returns the shared deletion the route hands an allowed delete to. The
+    route's live check of the caller's role lets it through
+    (`api/request_path/v2_credential_scope_test.py` runs it for real)."""
+
+    @asynccontextmanager
+    async def allowed(*_args, **_kwargs) -> AsyncIterator[bool]:
+        yield True
+
+    mocker.patch(
+        "backend.api.external.v2.integrations.credentials"
+        ".live_resource_permission_barrier",
+        allowed,
+    )
     mocker.patch(
         "backend.api.external.v2.integrations.credentials.creds_manager.store"
         ".get_creds_by_id",
@@ -407,7 +462,7 @@ def _mock_creds_store(mocker: pytest_mock.MockFixture, credential: APIKeyCredent
     )
     return mocker.patch(
         "backend.api.external.v2.integrations.credentials"
-        ".delete_credentials_and_dependents",
+        ".delete_and_revoke_credentials",
         new_callable=mock.AsyncMock,
     )
 
@@ -460,7 +515,9 @@ def _offline(mocker: pytest_mock.MockFixture) -> None:
         return_value=False,
     )
     mocker.patch(
-        "backend.api.external.v2.tenancy.resolve_credential_tenancy",
+        "backend.api.external.v2.tenancy.resolve_credential_scope_of",
         new_callable=mock.AsyncMock,
-        return_value=(ORG_ID, None),
+        return_value=CredentialScope(
+            organization_id=ORG_ID, team_id=None, in_owners_personal_scope=False
+        ),
     )
