@@ -25,10 +25,12 @@ export function withNewEntryDefault(schema: RJSFSchema): RJSFSchema {
   const options = values.anyOf ?? values.oneOf;
   if (!Array.isArray(options) || options.length === 0) return schema;
 
-  const schemas = options.map((option) =>
+  const optionSchemas = options.map((option) =>
     typeof option === "object" ? option : {},
   );
-  const value = newEntryValue(schemas[getDefaultTypeIndex(schemas)]);
+  const value = newEntryValue(
+    optionSchemas[getDefaultTypeIndex(optionSchemas)],
+  );
   if (value === undefined) return schema;
   return { ...schema, additionalProperties: { ...values, default: value } };
 }

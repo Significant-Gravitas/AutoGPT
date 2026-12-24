@@ -9,8 +9,7 @@ import { render } from "@/tests/integrations/test-utils";
 
 import { FormRenderer } from "../FormRenderer";
 
-type Entries = Record<string, unknown>;
-type FormData = { model_inputs: Entries };
+type Data = Record<string, unknown>;
 
 // The Replicate Model block's `model_inputs: dict[str, str | int | float | bool]`.
 const MIXED_VALUES: RJSFSchema = {
@@ -22,40 +21,27 @@ const MIXED_VALUES: RJSFSchema = {
   ],
 };
 
-function DictionaryForm({
-  values,
-  entries = {},
-  declared,
-}: {
-  values: RJSFSchema;
-  entries?: Entries;
-  // The dictionary's own default. The form then starts without the
-  // dictionary, as a new builder node does, and rjsf fills it in.
-  declared?: Record<string, string>;
-}) {
-  const [data, setData] = useState<Partial<FormData>>(
-    declared ? {} : { model_inputs: entries },
-  );
-  const schema: RJSFSchema = {
-    type: "object",
-    properties: {
-      model_inputs: {
-        title: "Model Inputs",
-        type: "object",
-        additionalProperties: values,
-        ...(declared ? { default: declared } : {}),
-      },
-    },
-  };
+function dictionary(values: RJSFSchema, extra: RJSFSchema = {}): RJSFSchema {
+  return { type: "object", additionalProperties: values, ...extra };
+}
 
-  function handleChange(event: IChangeEvent<Partial<FormData>>) {
+function Form({
+  properties,
+  initial,
+}: {
+  properties: Record<string, RJSFSchema>;
+  initial: Data;
+}) {
+  const [data, setData] = useState<Data>(initial);
+
+  function handleChange(event: IChangeEvent<Data>) {
     if (event.formData) setData(event.formData);
   }
 
   return (
     <>
       <FormRenderer
-        jsonSchema={schema}
+        jsonSchema={{ type: "object", properties }}
         handleChange={handleChange}
         uiSchema={{}}
         initialValues={data}
@@ -66,17 +52,28 @@ function DictionaryForm({
           size: "small",
         }}
       />
-      <output aria-label="Stored entries">
-        {JSON.stringify(data.model_inputs ?? {})}
-      </output>
+      <output aria-label="Stored data">{JSON.stringify(data)}</output>
     </>
   );
 }
 
-function storedEntries(): Entries {
-  return JSON.parse(
-    screen.getByLabelText("Stored entries").textContent || "{}",
+function DictionaryForm({
+  values,
+  entries = {},
+}: {
+  values: RJSFSchema;
+  entries?: Data;
+}) {
+  return (
+    <Form
+      properties={{ model_inputs: dictionary(values) }}
+      initial={{ model_inputs: entries }}
+    />
   );
+}
+
+function stored(): Data {
+  return JSON.parse(screen.getByLabelText("Stored data").textContent || "{}");
 }
 
 function addEntry() {
@@ -92,7 +89,7 @@ describe("A new entry in a dictionary of mixed values", () => {
     expect(await screen.findByDisplayValue("New Value")).toBeDefined();
     expect(screen.queryByDisplayValue("[object Object]")).toBeNull();
     await waitFor(() => {
-      expect(storedEntries()).toEqual({ newKey: "New Value" });
+      expect(stored()).toEqual({ model_inputs: { newKey: "New Value" } });
     });
   });
 
@@ -103,14 +100,24 @@ describe("A new entry in a dictionary of mixed values", () => {
     addEntry();
 
     await waitFor(() => {
-      expect(storedEntries()).toEqual({ ...entries, newKey: "New Value" });
+      expect(stored()).toEqual({
+        model_inputs: { ...entries, newKey: "New Value" },
+      });
     });
     expect(screen.getByDisplayValue("a cat")).toBeDefined();
   });
 
   it("keeps the values the dictionary's own default gives", async () => {
+    // A new builder node starts without the dictionary, and rjsf fills it in.
     render(
-      <DictionaryForm values={MIXED_VALUES} declared={{ preset: "keep" }} />,
+      <Form
+        properties={{
+          model_inputs: dictionary(MIXED_VALUES, {
+            default: { preset: "keep" },
+          }),
+        }}
+        initial={{}}
+      />,
     );
 
     expect(await screen.findByDisplayValue("keep")).toBeDefined();
@@ -119,50 +126,88 @@ describe("A new entry in a dictionary of mixed values", () => {
     addEntry();
 
     await waitFor(() => {
-      expect(storedEntries()).toEqual({ preset: "keep", newKey: "New Value" });
+      expect(stored()).toEqual({
+        model_inputs: { preset: "keep", newKey: "New Value" },
+      });
     });
   });
 
-  it("starts at 0 when the first option it shows is a number", async () => {
-    render(
-      <DictionaryForm
-        values={{ anyOf: [{ type: "boolean" }, { type: "integer" }] }}
-      />,
-    );
+  it.each<[string, RJSFSchema, unknown]>([
+    [
+      "at 0 when it opens on a number",
+      { anyOf: [{ type: "boolean" }, { type: "integer" }] },
+      0,
+    ],
+    [
+      "at false when it opens on true/false",
+      {
+        anyOf: [
+          { type: "boolean" },
+          { type: "array", items: { type: "string" } },
+        ],
+      },
+      false,
+    ],
+    [
+      "at [] when it opens on a list",
+      {
+        anyOf: [
+          { type: "array", items: { type: "string" } },
+          { type: "object" },
+        ],
+      },
+      [],
+    ],
+    [
+      "at the option's own default",
+      { anyOf: [{ type: "string", default: "hi" }, { type: "integer" }] },
+      "hi",
+    ],
+    [
+      "at the option's const",
+      { anyOf: [{ type: "string", const: "fixed" }, { type: "integer" }] },
+      "fixed",
+    ],
+    [
+      "as text for a oneOf",
+      { oneOf: [{ type: "string" }, { type: "integer" }] },
+      "New Value",
+    ],
+    ["at the values' own default", { ...MIXED_VALUES, default: 1 }, 1],
+    [
+      "empty, as before, for object values",
+      {
+        anyOf: [
+          { type: "object", additionalProperties: { type: "string" } },
+          { type: "null" },
+        ],
+      },
+      {},
+    ],
+  ])("starts %s", async (_, values, expected) => {
+    render(<DictionaryForm values={values} />);
 
     addEntry();
 
     await waitFor(() => {
-      expect(storedEntries()).toEqual({ newKey: 0 });
+      expect(stored()).toEqual({ model_inputs: { newKey: expected } });
     });
   });
 
-  it("starts with the default the dictionary's values declare", async () => {
-    render(<DictionaryForm values={{ ...MIXED_VALUES, default: 1 }} />);
-
-    addEntry();
-
-    await waitFor(() => {
-      expect(storedEntries()).toEqual({ newKey: 1 });
-    });
-  });
-
-  it("still starts empty when the values are objects", async () => {
+  it("starts as text in a dictionary that may also be left empty", async () => {
     render(
-      <DictionaryForm
-        values={{
-          anyOf: [
-            { type: "object", additionalProperties: { type: "string" } },
-            { type: "null" },
-          ],
+      <Form
+        properties={{
+          model_inputs: { anyOf: [dictionary(MIXED_VALUES), { type: "null" }] },
         }}
+        initial={{ model_inputs: {} }}
       />,
     );
 
     addEntry();
 
     await waitFor(() => {
-      expect(storedEntries()).toEqual({ newKey: {} });
+      expect(stored()).toEqual({ model_inputs: { newKey: "New Value" } });
     });
   });
 });
