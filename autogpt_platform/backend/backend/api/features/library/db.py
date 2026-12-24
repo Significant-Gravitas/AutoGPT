@@ -1453,6 +1453,7 @@ async def update_agent_version_in_library(
                 "library in another organization"
             )
         if conflicts:
+            await _move_expert_workflows(tx, conflicts, library_agent.id)
             await prisma.models.LibraryAgent.prisma(tx).delete_many(
                 where={"id": {"in": [conflict.id for conflict in conflicts]}}
             )
@@ -2491,6 +2492,51 @@ async def _update_library_agent_locked(
     )
 
 
+async def _move_expert_workflows(
+    tx: prisma.Prisma,
+    conflicts: list[prisma.models.LibraryAgent],
+    library_agent_id: str,
+) -> None:
+    """Keep the workflow on every expert that has it through a library entry
+    that is giving way to *library_agent_id*.
+
+    An expert left with the workflow twice loses the spare row, unless that row
+    carries a schedule: its owner set that up, and removing the row from the
+    expert is what stops it. A workflow deleted from the library stays gone.
+    """
+    rows = prisma.models.ExpertWorkflow.prisma(tx)
+    await rows.delete_many(
+        where={"libraryAgentId": {"in": [c.id for c in conflicts if c.isDeleted]}}
+    )
+    moving = await rows.find_many(
+        where={"libraryAgentId": {"in": [c.id for c in conflicts]}}
+    )
+    if not moving:
+        return
+    await rows.update_many(
+        where={"id": {"in": [row.id for row in moving]}},
+        data={"libraryAgentId": library_agent_id},
+    )
+    by_expert: dict[str, list[prisma.models.ExpertWorkflow]] = {}
+    for row in await rows.find_many(
+        where={
+            "libraryAgentId": library_agent_id,
+            "expertId": {"in": [row.expertId for row in moving]},
+        },
+        order=[{"createdAt": "asc"}, {"id": "asc"}],
+    ):
+        by_expert.setdefault(row.expertId, []).append(row)
+    spare_ids: list[str] = []
+    for installed in by_expert.values():
+        kept = [row for row in installed if row.scheduleId or row.scheduleCron]
+        if not kept:
+            # The oldest, a marketplace install (which knows its listing) first.
+            kept = [min(installed, key=lambda row: row.storeListingVersionId is None)]
+        spare_ids += [row.id for row in installed if row not in kept]
+    if spare_ids:
+        await rows.delete_many(where={"id": {"in": spare_ids}})
+
+
 async def delete_library_agent(
     library_agent_id: str,
     user_id: str,
@@ -2618,9 +2664,14 @@ async def _delete_library_agent_locked(
             where["organizationId"] = organization_id
         if team_id_restriction is not None:
             where["teamId"] = team_id_restriction
-        deleted_count = await prisma.models.LibraryAgent.prisma().delete_many(
-            where=where
-        )
+        async with transaction() as tx:
+            # An expert's workflow would only lose its link (ON DELETE SET NULL).
+            await prisma.models.ExpertWorkflow.prisma(tx).delete_many(
+                where={"LibraryAgent": {"is": where}}
+            )
+            deleted_count = await prisma.models.LibraryAgent.prisma(tx).delete_many(
+                where=where
+            )
 
     if deleted_count < 1:
         raise NotFoundError(f"Library agent #{library_agent_id} not found")

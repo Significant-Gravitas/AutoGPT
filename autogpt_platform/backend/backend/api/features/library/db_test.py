@@ -1054,6 +1054,12 @@ async def test_update_agent_version_isolated_to_exact_library_scope(mocker):
 
     mocker.patch.object(db, "transaction", fake_transaction)
     mocker.patch("prisma.models.LibraryAgent.prisma", return_value=client)
+    mocker.patch(
+        "prisma.models.ExpertWorkflow.prisma",
+        return_value=MagicMock(
+            delete_many=AsyncMock(), find_many=AsyncMock(return_value=[])
+        ),
+    )
     # The target version is the user's own.
     mocker.patch(
         "prisma.models.AgentGraph.prisma",
