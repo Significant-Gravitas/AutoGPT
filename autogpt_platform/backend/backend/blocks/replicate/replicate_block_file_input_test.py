@@ -239,6 +239,9 @@ async def test_a_pinned_version_is_read_for_its_own_schema(replicate, store, pin
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "official", [True, None], ids=["an official model", "a listing without the flag"]
+)
+@pytest.mark.parametrize(
     "listed, served, sent",
     [
         pytest.param(
@@ -253,12 +256,13 @@ async def test_a_pinned_version_is_read_for_its_own_schema(replicate, store, pin
     ],
 )
 async def test_an_official_model_is_read_for_the_version_it_serves(
-    replicate, store, listed, served, sent
+    replicate, store, official, listed, served, sent
 ):
     """An official model's listing can name an older version than the one it
     serves: anthropic/claude-4.5-haiku's lacked the ``image`` input that
-    Replicate validated runs against."""
-    replicate.official = True
+    Replicate validated runs against. A listing that doesn't say whether the
+    model is official is read the same way."""
+    replicate.official = official
     replicate.schemas = _schemas(listed)
     replicate.version_schemas = _schemas(served)
 
@@ -299,8 +303,8 @@ async def test_several_files_for_a_one_file_input_are_refused(replicate, store):
         ),
         pytest.param(
             {"prompt": TEXT},
-            "Replicate model 'owner/model' has no input named 'image' and takes "
-            "no files.",
+            "Replicate model 'owner/model' has no input named 'image', and its "
+            "schema marks none of its inputs as a file.",
             id="a model that takes none",
         ),
     ],

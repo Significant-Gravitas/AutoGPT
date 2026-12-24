@@ -19,7 +19,7 @@ Run Replicate models synchronously. Files a model makes are saved to your Files 
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-This block runs any model hosted on Replicate using their API. Specify the model name in owner/model format, provide inputs as a dictionary, and optionally pin to a specific version. Files you give in `files` go to the model's input named by `file_input_field`, in the shape the model's schema on Replicate gives that input: a list if it is an array, even for one file, and a single value if not. Several files for an input that takes one, or an input the model doesn't have, stop the block with a message before the model runs.
+This block runs any model hosted on Replicate using their API. Specify the model name in owner/model format, provide inputs as a dictionary, and optionally pin to a specific version. Files you give in `files` go to the model's input named by `file_input_field`, in the shape the model's schema on Replicate gives that input: a list if it is an array, even for one file, and a single value if not. Several files for an input that takes one, or an input the model doesn't have, stop the block with a message before the model runs. If the schema can't be read, or gives the input no type, one file goes as a single value and several as a list, and only Replicate checks them.
 
 The block waits for completion and returns the model output along with status information. Files the model makes are also saved to your Files and returned as `files`, because Replicate soon deletes its own copies. A file that can't be saved is left out of `files`.
 <!-- END MANUAL -->

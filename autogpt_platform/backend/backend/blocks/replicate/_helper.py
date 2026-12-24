@@ -366,13 +366,17 @@ async def _published_schemas(
     api_key: SecretStr, model_name: str, version: str | None
 ) -> dict:
     """The schemas Replicate publishes for the version of a model that runs:
-    the pinned one, else the latest. "Input" is the one its inputs follow,
-    and "Output" the one its output follows.
+    the pinned one, else the latest. A hash after a colon in the name pins
+    the version too, as the block's run reads it. "Input" is the schema its
+    inputs follow, and "Output" the one its output follows.
 
     An official model's listing can name an older version than the one it
-    serves (one listed in 2025 lacked an input the served one takes). Asked
-    for that version, Replicate answers with the one it serves.
+    serves, with other inputs. Asked for the listed version, Replicate
+    answers with the one it serves.
     """
+    model_name, _, version = (
+        f"{model_name}:{version}" if version else model_name
+    ).partition(":")
     if not _MODEL_NAME.fullmatch(model_name):
         raise ValueError("not a model name")
     headers = {"Authorization": f"Bearer {api_key.get_secret_value()}"}
@@ -386,7 +390,9 @@ async def _published_schemas(
             else:
                 model = await _request_json(http, "GET", path)
                 published = model["latest_version"]
-                if model.get("is_official"):
+                # Only a community model is sure to run the version its
+                # listing names.
+                if model.get("is_official") is not False:
                     served = quote(str(published["id"]), safe="")
                     published = await _request_json(
                         http, "GET", f"{path}/versions/{served}"
@@ -400,12 +406,12 @@ def _no_such_input(
     for_files = [name for name, schema in fields.items() if _has_file(schemas, schema)]
     if not for_files:
         return ReplicateFileInputError(
-            f"Replicate model '{model_name}' has no input named '{field}' and "
-            "takes no files."
+            f"Replicate model '{model_name}' has no input named '{field}', and "
+            "its schema marks none of its inputs as a file."
         )
     return ReplicateFileInputError(
         f"Replicate model '{model_name}' has no input named '{field}'. Its "
-        f"inputs for files are: {', '.join(for_files)}. Set "
+        f"inputs for files are: {_shorten(', '.join(for_files))}. Set "
         "'file_input_field' to one of them."
     )
 
