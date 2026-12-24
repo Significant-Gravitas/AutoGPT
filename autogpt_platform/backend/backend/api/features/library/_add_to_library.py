@@ -128,7 +128,7 @@ async def resolve_graph_for_library(
     return graph_model, slv
 
 
-def _marketplace_metadata(
+def marketplace_metadata(
     store_listing_version: prisma.models.StoreListingVersion,
 ) -> dict[str, str | None]:
     """Snapshot the marketplace listing's title/description/image.
@@ -199,7 +199,7 @@ async def restore_existing_library_agent(
         data={
             "isDeleted": False,
             "isArchived": False,
-            **_marketplace_metadata(store_listing_version),
+            **marketplace_metadata(store_listing_version),
             **tenancy_update,
         },
         include=library_agent_include(
@@ -238,7 +238,7 @@ async def add_graph_to_library(
     _include = library_agent_include(
         user_id, include_nodes=False, include_executions=False
     )
-    marketplace = _marketplace_metadata(store_listing_version)
+    marketplace = marketplace_metadata(store_listing_version)
     # Only an explicit tenancy re-tags an existing entry; the default one
     # merely picks the scope to add to.
     explicit_tenancy = organization_id is not None
