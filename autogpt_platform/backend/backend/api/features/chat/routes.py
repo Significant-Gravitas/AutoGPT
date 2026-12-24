@@ -145,6 +145,8 @@ from backend.copilot.pending_messages import (
     claim_client_message,
     clear_pending_messages_unsafe,
     client_message_state,
+    drop_noted_messages,
+    note_waiting_messages,
     peek_pending_messages,
     release_client_message,
 )
@@ -1934,9 +1936,9 @@ async def delete_session(
             # the chat.
             if stop.reason == "cancel_published_not_confirmed":
                 raise HTTPException(status_code=409, detail=_TASK_NOT_STOPPED)
-        # Before the row goes: after that the id is free for another chat, whose
-        # messages and computer these could be.
-        await _clear_pending_best_effort(session_id)
+        # Noted before the row goes: after that the id is free for another chat,
+        # whose messages and computer these could be.
+        waiting = await note_waiting_messages(session_id)
         e2b_cfg = ChatConfig()
         sandbox_id = (
             await cached_chat_sandbox_id(session_id) if e2b_cfg.e2b_active else None
@@ -1997,6 +1999,9 @@ async def delete_session(
             ),
             name=f"e2b-session-kill-{session_id[:12]}",
         )
+
+    # Last, since what stays goes when a chat is made with the id, or expires.
+    await drop_noted_messages(session_id, waiting)
 
     return Response(status_code=204)
 
