@@ -114,17 +114,13 @@ poetry run direct-benchmark state reset --challenge ThreeSum
 - `claude-opus-thinking-50k` - opus with 50k thinking
 
 ### OpenAI
-- `openai` - gpt-4o smart, gpt-4o-mini fast
-- `openai-smart` - gpt-4o for both
-- `openai-fast` - gpt-4o-mini for both
-- `gpt5` - gpt-5 smart, gpt-4o fast
-- `gpt5-only` - gpt-5 for both
+- `openai` - gpt-6.2-sol smart, gpt-6-luna fast
+- `openai-smart` - gpt-6.2-sol for both
+- `openai-fast` - gpt-6-luna for both
+- `gpt6-astra` - gpt-6.3-astra smart, gpt-6.2-sol fast
 
 ### OpenAI Reasoning Models
-- `o1`, `o1-mini` - o1 variants
-- `o1-low`, `o1-medium`, `o1-high` - o1 with reasoning effort
-- `o3-low`, `o3-medium`, `o3-high` - o3 with reasoning effort
-- `gpt5-low`, `gpt5-medium`, `gpt5-high` - gpt-5 with reasoning effort
+- `gpt6-low`, `gpt6-medium`, `gpt6-high` - gpt-6.2-sol with reasoning effort
 
 ## Directory Structure
 

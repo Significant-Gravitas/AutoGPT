@@ -53,7 +53,6 @@ from backend.integrations.webhooks.graph_lifecycle_hooks import before_graph_act
 from backend.util.exceptions import InsufficientBalanceError
 from backend.util.models import MAX_PAGE
 from backend.util.settings import Settings
-from backend.util.timezone_utils import get_user_timezone_or_utc
 
 from .integrations import integrations_router
 from .tools import tools_router
@@ -206,7 +205,7 @@ async def _run_direct_block(
     # with the caller's identity and timezone.
     execution_context = ExecutionContext(
         user_id=auth.user_id,
-        user_timezone=get_user_timezone_or_utc(user_timezone),
+        user_timezone=user_timezone,
         organization_id=auth.organization_id,
         team_id=auth.team_id_restriction,
     )

@@ -4507,7 +4507,16 @@ def library_rows(mocker):
     rows.find_many = AsyncMock(return_value=[])
     rows.delete_many = AsyncMock()
     rows.update = AsyncMock(return_value=MagicMock())
-    mocker.patch("prisma.models.LibraryAgent.prisma", return_value=rows)
+    rows.update_many = AsyncMock()
+    tx = MagicMock()
+
+    def client_for_transaction(client=None):
+        assert client is tx, "LibraryAgent queries must use the version transaction"
+        return rows
+
+    mocker.patch(
+        "prisma.models.LibraryAgent.prisma", side_effect=client_for_transaction
+    )
     # The target version: the user's own, in org-a.
     rows.versions = MagicMock(
         find_unique=AsyncMock(
@@ -4521,7 +4530,7 @@ def library_rows(mocker):
 
     @asynccontextmanager
     async def transaction():
-        yield None
+        yield tx
 
     mocker.patch("backend.api.features.library.db.transaction", transaction)
     mocker.patch(
@@ -4576,6 +4585,44 @@ async def test_another_organizations_entry_on_the_version_is_not_replaced(
 
     library_rows.delete_many.assert_not_awaited()
     library_rows.update.assert_not_awaited()
+
+
+@pytest.fixture
+def patch_rows(library_rows, mocker):
+    mocker.patch.object(
+        db,
+        "get_library_agent",
+        return_value=MagicMock(
+            graph_id="graph-id", organization_id="org-a", team_id="team-a"
+        ),
+    )
+    return library_rows
+
+
+@pytest.mark.asyncio
+async def test_a_refused_version_leaves_the_other_fields_unwritten(patch_rows):
+    """A missing version must leave the entry unchanged even when PATCH includes other fields."""
+    patch_rows.versions.find_unique.return_value = None
+
+    with pytest.raises(NotFoundError):
+        await db._update_library_agent_locked(
+            "entry-a", "test-user", is_favorite=True, graph_version=99
+        )
+
+    patch_rows.update_many.assert_not_awaited()
+    patch_rows.update.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_extra_fields_are_applied_when_the_version_is_accepted(patch_rows):
+    await db._update_library_agent_locked(
+        "entry-a", "test-user", is_favorite=True, graph_version=2
+    )
+
+    patch_rows.update_many.assert_awaited_once_with(
+        where={"id": "entry-a", "userId": "test-user"}, data={"isFavorite": True}
+    )
+    patch_rows.update.assert_awaited_once()
 
 
 @pytest.mark.parametrize(

@@ -169,6 +169,14 @@ class CommandPermissionManager:
             self._session_denied.add(perm_string)
             return PermissionCheckResult(False, ApprovalScope.DENY, feedback)
 
+    def get_allowed_commands(self) -> list[str]:
+        """Names of the commands on the allow lists, whatever arguments they allow"""
+        patterns = (
+            self.agent_permissions.permissions.allow
+            + self.workspace_settings.permissions.allow
+        )
+        return sorted({pattern.split("(")[0] for pattern in patterns})
+
     def _format_args(self, command_name: str, arguments: dict[str, Any]) -> str:
         """Format command arguments for pattern matching.
 
