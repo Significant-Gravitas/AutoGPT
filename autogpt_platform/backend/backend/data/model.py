@@ -32,6 +32,7 @@ from pydantic import (
     SecretStr,
     TypeAdapter,
     field_serializer,
+    field_validator,
     model_validator,
 )
 from pydantic_core import (
@@ -41,12 +42,11 @@ from pydantic_core import (
     ValidationError,
     core_schema,
 )
-from typing_extensions import TypedDict
 
 from backend.data.credential_scope import ServerTarget, scope_rule
 from backend.data.onboarding_steps import OnboardingStep
 from backend.data.onboarding_wizard import OnboardingWizardProgress
-from backend.integrations.providers import ProviderName
+from backend.integrations.providers import ProviderName, canonical_provider
 from backend.util.exceptions import CredentialsExpiredError, ExecutionFailureReason
 from backend.util.json import loads as json_loads
 from backend.util.request import parse_url
@@ -429,6 +429,12 @@ class _BaseCredentials(BaseModel):
     is_managed: bool = False
     metadata: dict[str, Any] = Field(default_factory=dict)
 
+    # Rows saved under Python 3.13 carry "ProviderName.X"; every reader sees one form.
+    @field_validator("provider", mode="before")
+    @classmethod
+    def _canonical_provider(cls, provider: Any) -> Any:
+        return canonical_provider(provider) if isinstance(provider, str) else provider
+
     @field_serializer("*")
     def dump_secret_strings(value: Any, _info):
         if isinstance(value, SecretStr):
@@ -600,6 +606,7 @@ CredentialsType = Literal[
 
 
 class OAuthState(BaseModel):
+    organization_id: str | None = None
     token: str
     provider: str
     expires_at: int
@@ -615,19 +622,15 @@ class OAuthState(BaseModel):
     """Metadata to echo back to external app on completion"""
     initiated_by_api_key_id: Optional[str] = None
     """ID of the API key that initiated this OAuth flow"""
+    server: Optional[str] = None
+    """The account's server, for a provider whose sign-in lives on it (see
+    backend.integrations.oauth.server_scoped); checked before it was stored."""
 
 
 class UserMetadata(BaseModel):
     integration_credentials: list[Credentials] = Field(default_factory=list)
     """⚠️ Deprecated; use `UserIntegrations.credentials` instead"""
     integration_oauth_states: list[OAuthState] = Field(default_factory=list)
-    """⚠️ Deprecated; use `UserIntegrations.oauth_states` instead"""
-
-
-class UserMetadataRaw(TypedDict, total=False):
-    integration_credentials: list[dict]
-    """⚠️ Deprecated; use `UserIntegrations.credentials` instead"""
-    integration_oauth_states: list[dict]
     """⚠️ Deprecated; use `UserIntegrations.oauth_states` instead"""
 
 
@@ -674,11 +677,7 @@ class CredentialsMetaInput(BaseModel, Generic[CP, CT]):
         if isinstance(data, dict):
             prov = data.get("provider", "")
             if isinstance(prov, str) and prov.startswith("ProviderName."):
-                member = prov.removeprefix("ProviderName.")
-                try:
-                    data = {**data, "provider": ProviderName[member].value}
-                except KeyError:
-                    pass
+                data = {**data, "provider": canonical_provider(prov)}
         return data
 
     @classmethod
@@ -1056,6 +1055,25 @@ class CreditTransactionItem(UserCreditTransaction):
     charges: list[CreditHistoryCharge] = Field(default_factory=list)
     charges_total_count: int = 0
     charges_truncated: bool = False
+    initiated_by_user_id: str | None = Field(
+        default=None, description="Whose work an organization's charge was for"
+    )
+    initiated_by_name: str | None = None
+    initiated_by_you: bool = False
+    team_id: str | None = Field(
+        default=None,
+        description="The team the charged work was in; none at the organization's home",
+    )
+    team_name: str | None = None
+    details_hidden: bool = Field(
+        default=False,
+        description="Whether what the charge was for is withheld from this reader",
+    )
+
+
+# Which of an organization's charges a person sees (`backend.data.spend_view`):
+# their own, their teams' too, every charge, or every charge's money only.
+SpendViewKind = Literal["own", "teams", "org", "billing"]
 
 
 class TransactionHistory(BaseModel):
@@ -1063,6 +1081,10 @@ class TransactionHistory(BaseModel):
     next_transaction_time: datetime | None
     next_cursor: str | None = None
     snapshot_at: datetime | None = None
+    view: SpendViewKind | None = Field(
+        default=None,
+        description="Which charges an organization's history holds for its reader",
+    )
 
 
 class RefundRequest(BaseModel):
@@ -1211,24 +1233,6 @@ class GraphExecutionStats(BaseModel):
         default=False,
         description="Whether this execution was a dry-run simulation",
     )
-
-
-class UserExecutionSummaryStats(BaseModel):
-    """Summary of user statistics for a specific user."""
-
-    model_config = ConfigDict(
-        extra="allow",
-        arbitrary_types_allowed=True,
-    )
-
-    total_credits_used: float = Field(default=0)
-    total_executions: int = Field(default=0)
-    successful_runs: int = Field(default=0)
-    failed_runs: int = Field(default=0)
-    most_used_agent: str = Field(default="")
-    total_execution_time: float = Field(default=0)
-    average_execution_time: float = Field(default=0)
-    cost_breakdown: dict[str, float] = Field(default_factory=dict)
 
 
 class UserOnboarding(BaseModel):

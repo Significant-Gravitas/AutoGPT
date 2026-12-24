@@ -22,10 +22,17 @@ export function ExpertDetailHeader({ expert, onEditSoul, onChat }: Props) {
   const cover = getExpertCover(expert);
   const topic = expert.categories?.[0];
 
+  // From sm up the budget card sits on the cover's top right, in the cover's
+  // own grid cell, so the cover grows to hold however many limits it shows
+  // and the row with Chat and Edit Soul always starts below it.
   return (
-    <header className="relative flex flex-col">
-      <div className="relative">
-        <ExpertCover className="h-36" color={cover.color} art={cover.art} />
+    <header className="relative flex flex-col sm:grid sm:grid-cols-1">
+      <div className="relative sm:col-start-1 sm:row-start-1 sm:flex sm:flex-col">
+        <ExpertCover
+          className="h-36 sm:h-auto sm:min-h-36 sm:flex-1"
+          color={cover.color}
+          art={cover.art}
+        />
         {topic ? (
           <CategoryTag
             category={topic}
@@ -35,7 +42,7 @@ export function ExpertDetailHeader({ expert, onEditSoul, onChat }: Props) {
         ) : null}
       </div>
 
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
+      <div className="flex flex-col gap-4 sm:row-start-2 sm:flex-row sm:items-center">
         <span className="relative z-raised -mt-12 ml-4 block shrink-0">
           <ExpertAvatarButton expert={expert} />
         </span>
@@ -77,7 +84,7 @@ export function ExpertDetailHeader({ expert, onEditSoul, onChat }: Props) {
       <ExpertBudgetSection
         expert={expert}
         color={cover.color}
-        className="order-last mt-4 gap-2 rounded-xl bg-surface/75 px-3.5 py-2.5 shadow-sm ring-1 ring-foreground-base/5 backdrop-blur-md sm:absolute sm:top-4 sm:right-4 sm:order-none sm:mt-0 sm:w-64"
+        className="order-last mt-4 gap-2 rounded-xl bg-surface/75 px-3.5 py-2.5 shadow-sm ring-1 ring-foreground-base/5 backdrop-blur-md sm:relative sm:order-none sm:col-start-1 sm:row-start-1 sm:m-4 sm:w-64 sm:self-start sm:justify-self-end"
       />
     </header>
   );

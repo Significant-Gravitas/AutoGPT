@@ -27,12 +27,15 @@ layer (the allowance, the ending, and handing the answers to the
 onboarding pipeline) lives in ``backend.api.features.onboarding_dump.interview``.
 """
 
+import asyncio
+import logging
 import uuid
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from backend.api.features.orgs.db import get_user_default_team
 from backend.copilot.constants import (
     COMPACTION_TOOL_NAME,
     COPILOT_ERROR_PREFIX,
@@ -375,7 +378,59 @@ def check_onboarding_interview_turn(
     return plan_interview_turn(session)
 
 
-def build_interview_state_block(session: "ChatSession") -> str:
+DETECTED_TOOLS_TIMEOUT_S = 1.5
+MAX_DETECTED_TOOL_NAMES = 12
+_logger = logging.getLogger(__name__)
+
+
+def _clean_detected_tools(detected_tools: Sequence[str]) -> list[str]:
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for tool in detected_tools:
+        if not isinstance(tool, str):
+            continue
+        name = " ".join(tool.replace("<", "").replace(">", "").split())
+        key = name.casefold()
+        if not name or key in seen:
+            continue
+        seen.add(key)
+        cleaned.append(name)
+        if len(cleaned) >= MAX_DETECTED_TOOL_NAMES:
+            break
+    return cleaned
+
+
+async def get_interview_detected_tools(user_id: str | None) -> list[str]:
+    """Read cached inbox-discovered tool display names for an onboarding interview.
+
+    Best-effort and bounded: returns ``[]`` on timeout, a missing cache, or any
+    failure so an interview turn is never delayed or blocked. It checks no flag
+    itself: the interview's flag already gates both the scan and the interview.
+    """
+    if not user_id:
+        return []
+    from backend.integrations.inbox_discovery.service import (
+        get_detected_tool_display_names,
+    )
+
+    try:
+        tools = await asyncio.wait_for(
+            get_detected_tool_display_names(user_id),
+            timeout=DETECTED_TOOLS_TIMEOUT_S,
+        )
+    except Exception:
+        _logger.debug(
+            "Onboarding interview: could not read detected inbox tools for %s",
+            user_id,
+            exc_info=True,
+        )
+        return []
+    return _clean_detected_tools(tools)
+
+
+def build_interview_state_block(
+    session: "ChatSession", detected_tools: Sequence[str] = ()
+) -> str:
     """The per-turn ``<interview_state>`` prefix, or ``""`` outside an interview.
 
     Derived from the session's rows on every send. Model input only, like
@@ -387,10 +442,12 @@ def build_interview_state_block(session: "ChatSession") -> str:
     if not is_onboarding_interview(session):
         return ""
     plan = plan_interview_turn(session)
-    return render_interview_state(plan.reply, plan.cap)
+    return render_interview_state(plan.reply, plan.cap, detected_tools=detected_tools)
 
 
-def render_interview_state(reply: int, cap: int) -> str:
+def render_interview_state(
+    reply: int, cap: int, detected_tools: Sequence[str] = ()
+) -> str:
     """The block for reply number *reply* of an interview capped at *cap*.
 
     From the reply before the cap on it asks for the summary, and from the
@@ -401,6 +458,12 @@ def render_interview_state(reply: int, cap: int) -> str:
         f"Reply {reply} of {cap}: {reply - 1} used, "
         f"{max(cap - reply, 0)} left after this one."
     ]
+    cleaned_tools = _clean_detected_tools(detected_tools)
+    if cleaned_tools:
+        lines.append(
+            f"Tools detected from their connected inbox: {', '.join(cleaned_tools)}. "
+            "Use this naturally as background context without reading it back as a list."
+        )
     if reply > cap:
         lines.append(_OVER)
     elif reply >= cap:
@@ -419,8 +482,10 @@ async def get_or_create_onboarding_interview_session(user_id: str) -> "ChatSessi
     interview. Deleting the interview's session forgets the id, so the next
     start is a new interview; an id whose session is gone all the same is
     created again at it, and one that names a chat of another kind is
-    replaced by a new id. Created outside any organization or team, and on
-    the platform route: someone who just signed up has no other connection.
+    replaced by a new id. Created in the user's personal organization and its
+    default team, where the chat routes look for it (the personal organization
+    is made on first use for a brand-new account), and on the platform route:
+    someone who just signed up has no other connection.
     """
     session_id = await claim_onboarding_interview_session_id(user_id, str(uuid.uuid4()))
     existing = await get_chat_session(session_id, user_id)
@@ -431,12 +496,18 @@ async def get_or_create_onboarding_interview_session(user_id: str) -> "ChatSessi
         existing = await get_chat_session(session_id, user_id)
     if existing is not None:
         return _as_interview(existing)
+    organization_id, team_id = await get_user_default_team(user_id)
+    if organization_id is None or team_id is None:
+        raise RuntimeError(
+            f"User {user_id} has no personal organization and default team "
+            "to hold the interview"
+        )
     try:
         await chat_db().create_chat_session(
             session_id=session_id,
             user_id=user_id,
-            organization_id=None,
-            team_id=None,
+            organization_id=organization_id,
+            team_id=team_id,
             metadata=ChatSessionMetadata(
                 kind=ONBOARDING_INTERVIEW_KIND,
                 origin="interactive",

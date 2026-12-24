@@ -7,11 +7,13 @@ import { LoadingSetup } from "./components/LoadingSetup/LoadingSetup";
 import { ProgressBar } from "./components/ProgressBar";
 import { ProgressError } from "./components/ProgressError";
 import { StepIndicator } from "./components/StepIndicator";
+import { TeamPlanStart } from "./components/TeamPlanStart";
 import { WizardPlaceholder } from "./components/WizardPlaceholder";
 import { orderedSteps } from "./progress";
 import { AccessStep } from "./steps/AccessStep/AccessStep";
 import { BrainDumpStep } from "./steps/BrainDumpStep/BrainDumpStep";
 import { ConnectStep } from "./steps/ConnectStep/ConnectStep";
+import { ConnectToolsStep } from "./steps/ConnectToolsStep/ConnectToolsStep";
 import { InterviewStep } from "./steps/InterviewStep/InterviewStep";
 import { IntroStep } from "./steps/IntroStep/IntroStep";
 import { PreparingStep } from "./steps/PreparingStep";
@@ -22,6 +24,8 @@ import { useOnboardingPage } from "./useOnboardingPage";
 
 export default function OnboardingPage() {
   const {
+    teamPlanWaiting,
+    teamPlanOrganizationName,
     currentStep,
     isLoading,
     handlePreparingComplete,
@@ -44,6 +48,8 @@ export default function OnboardingPage() {
   const isStepBusy = useOnboardingWizardStore((s) => s.isStepBusy);
   const stepBack = useOnboardingWizardStore((s) => s.stepBack);
 
+  if (teamPlanWaiting)
+    return <TeamPlanStart organizationName={teamPlanOrganizationName} />;
   if (isLoading && paidConfirmation.error)
     return (
       <ErrorCard
@@ -90,7 +96,10 @@ export default function OnboardingPage() {
   // buildStepLayout rather than a hardcoded position.
   const firstContentStep = steps[orderedSteps(steps)[0]]!;
   const showBack =
-    currentStep > firstContentStep && currentStep <= totalSteps && !isStepBusy;
+    currentStep > firstContentStep &&
+    currentStep <= totalSteps &&
+    currentStep !== steps.connectTools &&
+    !isStepBusy;
   const showProgressBar = currentStep <= totalSteps;
   const showLogout = currentStep <= totalSteps;
 
@@ -154,6 +163,9 @@ export default function OnboardingPage() {
         )}
         {currentStep === steps.subscription && (
           <PlanTrialStep hasPaywall={isPaymentEnabled} />
+        )}
+        {!isPaymentEnabled && currentStep === steps.connectTools && (
+          <ConnectToolsStep />
         )}
         {currentStep === preparingStep && (
           <PreparingStep

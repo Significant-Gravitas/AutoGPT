@@ -71,6 +71,12 @@ function renderEmptySession(searchParams: string, onSend = vi.fn()) {
   return render(
     <Wrapper>
       <EmptySession
+        {...{
+          createTeamId: null,
+          onCreateTeamChange: () => {},
+          isTeamContextReady: true,
+          canSelectCreateTeam: false,
+        }}
         isCreatingSession={false}
         onCreateSession={() => {}}
         onSend={onSend}
@@ -190,6 +196,12 @@ it("shows a named kickoff status and withholds the empty composer", () => {
   render(
     <Wrapper>
       <EmptySession
+        {...{
+          createTeamId: null,
+          onCreateTeamChange: () => {},
+          isTeamContextReady: true,
+          canSelectCreateTeam: false,
+        }}
         isCreatingSession={false}
         onCreateSession={() => {}}
         onSend={() => {}}
@@ -377,6 +389,26 @@ it("keeps the chat frame's box until it knows whether a greeting is coming", asy
   }
 });
 
+it("keeps the chat frame's box until the new chat's team is known, since its own is disabled", async () => {
+  server.use(
+    getGetBrainDumpIntroMockHandler200(introAnswer({ pending: false })),
+  );
+  const handoff = renderReportingHandoff({ isTeamContextReady: false });
+
+  const box = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+  await waitFor(() =>
+    expect(handoff.reportChatWaiting).toHaveBeenLastCalledWith(false),
+  );
+  expect(box.disabled).toBe(true);
+  expect(handoff.reportChatLoaded).not.toHaveBeenCalledWith(true);
+
+  handoff.setTeamContextReady(true);
+  await waitFor(() =>
+    expect(handoff.reportChatLoaded).toHaveBeenLastCalledWith(true),
+  );
+  expect(box.disabled).toBe(false);
+});
+
 function introAnswer({ pending }: { pending: boolean }) {
   return {
     path: "A" as const,
@@ -389,29 +421,40 @@ function introAnswer({ pending }: { pending: boolean }) {
   };
 }
 
-function renderReportingHandoff() {
+function renderReportingHandoff({ isTeamContextReady = true } = {}) {
   const reportChatLoaded = vi.fn();
   const reportChatWaiting = vi.fn();
   const Wrapper = withNuqsTestingAdapter({ searchParams: "", hasMemory: true });
-  render(
-    <Wrapper>
-      <ChatFrameHandoffContext
-        value={{
-          isFrameShown: true,
-          takeSnapshot: () => null,
-          reportChatLoaded,
-          reportChatWaiting,
-        }}
-      >
-        <EmptySession
-          isCreatingSession={false}
-          onCreateSession={() => {}}
-          onSend={vi.fn()}
-        />
-      </ChatFrameHandoffContext>
-    </Wrapper>,
-  );
-  return { reportChatLoaded, reportChatWaiting };
+  function page(isReady: boolean) {
+    return (
+      <Wrapper>
+        <ChatFrameHandoffContext
+          value={{
+            isFrameShown: true,
+            takeSnapshot: () => null,
+            reportChatLoaded,
+            reportChatWaiting,
+          }}
+        >
+          <EmptySession
+            createTeamId={null}
+            onCreateTeamChange={() => {}}
+            isTeamContextReady={isReady}
+            canSelectCreateTeam={false}
+            isCreatingSession={false}
+            onCreateSession={() => {}}
+            onSend={vi.fn()}
+          />
+        </ChatFrameHandoffContext>
+      </Wrapper>
+    );
+  }
+  const { rerender } = render(page(isTeamContextReady));
+  return {
+    reportChatLoaded,
+    reportChatWaiting,
+    setTeamContextReady: (isReady: boolean) => rerender(page(isReady)),
+  };
 }
 
 it("keeps the chosen expert's prompt for an existing account", async () => {

@@ -20,7 +20,6 @@ from backend.copilot.executor.utils import (
     CoPilotExecutionEntry,
     CoPilotLogMetadata,
     create_copilot_queue_config,
-    declare_pod_cancel_queue,
 )
 from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.permissions import CopilotPermissions
@@ -215,25 +214,6 @@ class TestCreateCopilotQueueConfig:
         config = create_copilot_queue_config()
         assert COPILOT_CANCEL_EXCHANGE in config.exchanges
         assert all(q.exchange != COPILOT_CANCEL_EXCHANGE for q in config.queues)
-
-
-class TestDeclarePodCancelQueue:
-    def test_queue_is_exclusive_auto_delete_and_bound_to_the_fanout(self):
-        channel = MagicMock()
-        name = declare_pod_cancel_queue(channel, "executor-1")
-        channel.queue_declare.assert_called_once_with(
-            queue=name, durable=False, exclusive=True, auto_delete=True
-        )
-        channel.queue_bind.assert_called_once_with(
-            queue=name, exchange=COPILOT_CANCEL_EXCHANGE.name, routing_key=""
-        )
-
-    def test_each_pod_gets_its_own_queue(self):
-        names = {
-            declare_pod_cancel_queue(MagicMock(), executor_id)
-            for executor_id in ("executor-1", "executor-2", "executor-1")
-        }
-        assert len(names) == 3
 
 
 class TestCoPilotLogMetadata:
@@ -762,6 +742,8 @@ async def test_queue_spawned_turn_stores_impersonation_with_the_queued_row() -> 
             message="hi",
             tool_call_id="sub:parent",
             tool_name="run_sub_session",
+            organization_id="org-1",
+            team_id="team-1",
             llm_auth_provider="platform",
             llm_credential_id=None,
             permissions=None,
@@ -771,6 +753,12 @@ async def test_queue_spawned_turn_stores_impersonation_with_the_queued_row() -> 
         )
 
     assert enqueue.await_args.kwargs["impersonated"] is True
+    # A subtask never asks for Advanced, so the queue never has to send one
+    # back with words meant for a person (``turn_queue.TEAM_LACKS_ADVANCED``).
+    assert "model" not in enqueue.await_args.kwargs
+    # The queued turn runs in the spawned chat's own scope.
+    assert enqueue.await_args.kwargs["organization_id"] == "org-1"
+    assert enqueue.await_args.kwargs["team_id"] == "team-1"
 
 
 usage_snapshot = usage_activation_fixtures.usage_snapshot

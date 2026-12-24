@@ -682,9 +682,18 @@ class _OnboardingRows:
         return self.ids[user_id]
 
 
+# The user's personal organization and its default team.
+PERSONAL_SCOPE = ("org-personal", "team-default")
+
+
 @pytest.fixture
 def onboarding_rows(mocker: MockerFixture) -> _OnboardingRows:
     rows = _OnboardingRows()
+    mocker.patch.object(
+        onboarding_interview,
+        "get_user_default_team",
+        new=AsyncMock(return_value=PERSONAL_SCOPE),
+    )
     mocker.patch.object(
         onboarding_interview,
         "claim_onboarding_interview_session_id",
@@ -765,16 +774,42 @@ async def test_each_open_offers_a_fresh_random_id(
 
 
 @pytest.mark.asyncio
-async def test_the_interview_is_created_outside_any_organization_or_team(
+async def test_the_interview_is_created_in_the_users_personal_organization(
     mocker: MockerFixture, onboarding_rows: _OnboardingRows
 ) -> None:
+    """In the personal organization's default team, where the chat routes,
+    which match a session's organization and team, will find it."""
     _, chat_db = _session_store(mocker)
 
     await get_or_create_onboarding_interview_session("user-1")
 
     call = chat_db.create_chat_session.await_args.kwargs
-    assert call["organization_id"] is None
-    assert call["team_id"] is None
+    assert (call["organization_id"], call["team_id"]) == PERSONAL_SCOPE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "scope",
+    [(None, None), ("org-personal", None)],
+    ids=["no-organization", "no-default-team"],
+)
+async def test_no_interview_is_made_without_a_personal_organization_and_team(
+    mocker: MockerFixture,
+    onboarding_rows: _OnboardingRows,
+    scope: tuple[str | None, str | None],
+) -> None:
+    """An interview outside the personal organization's default team would be
+    refused by the chat routes, which match both, so none is made."""
+    _, chat_db = _session_store(mocker)
+    mocker.patch(
+        "backend.copilot.onboarding_interview.get_user_default_team",
+        new=AsyncMock(return_value=scope),
+    )
+
+    with pytest.raises(RuntimeError, match="no personal organization"):
+        await get_or_create_onboarding_interview_session("user-1")
+
+    chat_db.create_chat_session.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1135,3 +1170,69 @@ def test_the_supplement_offers_the_two_lookups_in_constant_bytes() -> None:
     assert "Replies are plain text: no formatting, images or links." in supplement
     assert "What you write in that reply is the goodbye itself." in supplement
     assert supplement == get_onboarding_interview_supplement(ONBOARDING_INTERVIEW_KIND)
+
+
+# ---------- inbox-discovered tools in <interview_state> ----------
+
+
+def test_render_interview_state_is_unchanged_without_detected_tools() -> None:
+    without = render_interview_state(1, 5, detected_tools=())
+    default = render_interview_state(1, 5)
+    assert without == default
+    assert "Tools detected from their connected inbox" not in without
+
+
+def test_render_interview_state_includes_sanitized_detected_tools() -> None:
+    block = render_interview_state(
+        1,
+        5,
+        detected_tools=[
+            "  Linear\n",
+            "Slack",
+            "linear",
+            "",
+            "GitHub",
+        ],
+    )
+    assert (
+        "Tools detected from their connected inbox: Linear, Slack, GitHub. "
+        "Use this naturally as background context without reading it back as a list."
+    ) in block
+    assert block.startswith("<interview_state>\n")
+    assert block.endswith("\n</interview_state>\n\n")
+
+
+@pytest.mark.asyncio
+async def test_get_interview_detected_tools_returns_empty_on_error_or_timeout(
+    mocker: MockerFixture,
+) -> None:
+    mocker.patch(
+        "backend.integrations.inbox_discovery.service.get_detected_tool_display_names",
+        new=AsyncMock(side_effect=RuntimeError("db down")),
+    )
+    assert await onboarding_interview.get_interview_detected_tools("user-1") == []
+
+    async def slow(_user_id: str) -> list[str]:
+        await asyncio.sleep(5)
+        return ["Linear"]
+
+    mocker.patch(
+        "backend.integrations.inbox_discovery.service.get_detected_tool_display_names",
+        new=slow,
+    )
+    mocker.patch.object(onboarding_interview, "DETECTED_TOOLS_TIMEOUT_S", 0.01)
+    assert await onboarding_interview.get_interview_detected_tools("user-1") == []
+
+
+@pytest.mark.asyncio
+async def test_get_interview_detected_tools_returns_cleaned_names(
+    mocker: MockerFixture,
+) -> None:
+    mocker.patch(
+        "backend.integrations.inbox_discovery.service.get_detected_tool_display_names",
+        new=AsyncMock(return_value=["Linear", "Stripe", "linear"]),
+    )
+    assert await onboarding_interview.get_interview_detected_tools("user-1") == [
+        "Linear",
+        "Stripe",
+    ]

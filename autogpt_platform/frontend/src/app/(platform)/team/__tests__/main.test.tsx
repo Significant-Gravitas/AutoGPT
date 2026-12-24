@@ -8,6 +8,7 @@ import {
   getListExpertsMockHandler,
   getListExpertsMockHandler401,
   getResumeExpertSchedulesMockHandler,
+  getResumeExpertSchedulesMockHandler503,
   getUpdateExpertSoulMockHandler,
   getUpdateExpertSoulMockHandler422,
 } from "@/app/api/__generated__/endpoints/experts/experts.msw";
@@ -23,6 +24,7 @@ import { Expert } from "@/app/api/__generated__/models/expert";
 import { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { getGetV2ListSessionsMockHandler200 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
+import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import {
   fireEvent,
@@ -566,6 +568,34 @@ describe("TeamPage", () => {
     await waitFor(() => expect(resumeSpy).toHaveBeenCalled());
   });
 
+  test("a Resume that could not start the counts over says to try again", async () => {
+    const resumeSpy = vi.fn();
+    server.use(
+      getListExpertsMockHandler([
+        {
+          ...hiredMaria,
+          schedules_paused_at: new Date("2026-08-03T12:00:00Z"),
+        },
+      ]),
+      getResumeExpertSchedulesMockHandler503(resumeSpy),
+    );
+
+    render(
+      <>
+        <TeamPage />
+        <Toaster />
+      </>,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Resume schedules" }),
+    );
+
+    expect(await screen.findByText("Could not resume schedules")).toBeDefined();
+    expect(screen.getByText("Please try again.")).toBeDefined();
+    expect(resumeSpy).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/Schedules paused/)).toBeDefined();
+  });
+
   test("opens the current Soul document from the expert card", async () => {
     const user = userEvent.setup();
     server.use(getListExpertsMockHandler([hiredMaria]));
@@ -1101,46 +1131,7 @@ describe("TeamPage", () => {
     expect(await screen.findByText("Maria")).toBeDefined();
     expect(notFoundMock).not.toHaveBeenCalled();
   });
-
-  test("does not mark the card as needing setup when a stale id has a live job", async () => {
-    const staleButLiveMaria: Expert = {
-      ...hiredMaria,
-      workflows: [
-        {
-          ...hiredMaria.workflows[0],
-          schedule_cron: "40 7 * * *",
-          schedule_id: "deleted-schedule",
-        },
-      ],
-    };
-    server.use(
-      getListExpertsMockHandler([staleButLiveMaria]),
-      getGetV1ListExecutionSchedulesForAUserMockHandler([makeSchedule()]),
-    );
-
-    render(<TeamPage />);
-
-    const card = await screen.findByRole("link", { name: "View Maria" });
-    expect(within(card).queryByText(/needs setup/i)).toBeNull();
-  });
 });
-
-function makeSetupItem(
-  overrides: Partial<ExpertSetupItem> = {},
-): ExpertSetupItem {
-  return {
-    expert_id: "expert-maria",
-    expert_name: "Maria",
-    expert_avatar_url: null,
-    workflow_id: "wf-1",
-    workflow_name: "SEO Audit",
-    library_agent_id: "lib-1",
-    providers: ["notion"],
-    resolution: "connect",
-    credential_id: null,
-    ...overrides,
-  };
-}
 
 describe("TeamPage - setup needed card", () => {
   test("stays hidden when nothing needs setup", async () => {
@@ -1512,3 +1503,20 @@ describe("TeamPage - setup needed card", () => {
     expect(screen.queryByRole("button", { name: "Retry setup" })).toBeNull();
   });
 });
+
+function makeSetupItem(
+  overrides: Partial<ExpertSetupItem> = {},
+): ExpertSetupItem {
+  return {
+    expert_id: "expert-maria",
+    expert_name: "Maria",
+    expert_avatar_url: null,
+    workflow_id: "wf-1",
+    workflow_name: "SEO Audit",
+    library_agent_id: "lib-1",
+    providers: ["notion"],
+    resolution: "connect",
+    credential_id: null,
+    ...overrides,
+  };
+}

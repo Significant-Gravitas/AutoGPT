@@ -17,6 +17,8 @@ interface Props {
   // An empty row shows only its label, saying "Not yet" to screen readers
   // alone.
   isEmptyQuiet?: boolean;
+  // Under the value, read-only: the tools spotted in a connected inbox.
+  extra?: ReactNode;
 }
 
 // One of the panel's five slots: its label, and its value or "Not yet".
@@ -27,6 +29,7 @@ export function SlotRow({
   action = null,
   mark = null,
   isEmptyQuiet = false,
+  extra = null,
 }: Props) {
   return (
     <div
@@ -45,23 +48,31 @@ export function SlotRow({
       <dd
         className={cn(
           "flex items-start justify-between gap-2",
-          isEmptyQuiet && !slot.value && !field && !action && "sr-only",
+          isEmptyQuiet &&
+            !slot.value &&
+            !field &&
+            !action &&
+            !extra &&
+            "sr-only",
         )}
       >
-        {field ??
-          (slot.value ? (
-            <Text
-              variant="body"
-              weight="medium"
-              className="min-w-0 break-words"
-            >
-              {slot.value}
-            </Text>
-          ) : (
-            <Text variant="body" tone="muted">
-              Not yet
-            </Text>
-          ))}
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          {field ??
+            (slot.value ? (
+              <Text
+                variant="body"
+                weight="medium"
+                className="min-w-0 break-words"
+              >
+                {slot.value}
+              </Text>
+            ) : !extra ? (
+              <Text variant="body" tone="muted">
+                Not yet
+              </Text>
+            ) : null)}
+          {extra}
+        </div>
         {action}
       </dd>
     </div>

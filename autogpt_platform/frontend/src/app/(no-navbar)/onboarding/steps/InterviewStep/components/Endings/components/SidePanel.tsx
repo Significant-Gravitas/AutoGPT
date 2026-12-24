@@ -11,6 +11,8 @@ import {
   profileSlotsOf,
   settledViewOf,
 } from "../helpers";
+import { useDetectedTools } from "../useDetectedTools";
+import { DetectedToolsChips } from "./ProfilePanel/components/DetectedToolsChips";
 import { ProfilePanelConfirm } from "./ProfilePanel/ProfilePanelConfirm";
 import { ProfilePanelLive } from "./ProfilePanel/ProfilePanelLive";
 import { SettledEnding } from "./SettledEnding";
@@ -42,6 +44,16 @@ export function SidePanel({
   footer,
 }: Props) {
   const slots = profileSlotsOf(details);
+  const { tools, mailProvider, dismiss } = useDetectedTools();
+  const detectedTools =
+    tools.length > 0 ? (
+      <DetectedToolsChips
+        tools={tools}
+        mailProvider={mailProvider}
+        onDismiss={dismiss}
+      />
+    ) : null;
+
   if (state === "confirm") {
     return (
       <ProfilePanelConfirm
@@ -53,6 +65,7 @@ export function SidePanel({
         isLeaving={isLeaving}
         onConfirm={onConfirm}
         footer={footer}
+        detectedTools={detectedTools}
       />
     );
   }
@@ -70,5 +83,11 @@ export function SidePanel({
       </div>
     );
   }
-  return <ProfilePanelLive slots={slots} readAt={readAt} />;
+  return (
+    <ProfilePanelLive
+      slots={slots}
+      readAt={readAt}
+      detectedTools={detectedTools}
+    />
+  );
 }

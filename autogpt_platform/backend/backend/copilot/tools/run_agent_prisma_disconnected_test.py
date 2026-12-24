@@ -2,10 +2,11 @@
 
 The copilot executor reaches the database only through the DatabaseManager
 RPC client. A scheduled copilot turn fires into a session that carries no
-organization when its schedule predates org tagging, which sends run_agent
-down the default-team fallback. That lookup has to go through the RPC client
-too, or it raises Prisma's "Client is not connected to the query engine" and
-the scheduled run fails (SECRT-2799).
+organization when its schedule predates org tagging. The chat is the tenancy
+anchor, so the run and the new schedule stay in its tenancy; the schedule's
+duplicate check still reads the user's default team. Every read has to go
+through the RPC client, or it raises Prisma's "Client is not connected to the
+query engine" and the scheduled run fails (SECRT-2799).
 """
 
 from unittest.mock import AsyncMock, MagicMock
@@ -85,9 +86,10 @@ async def test_scheduled_turn_runs_agent_without_prisma(
     )
 
     assert isinstance(response, ExecutionStartedResponse)
-    copilot_executor_db.get_user_default_team.assert_awaited_once_with("user-1")
-    assert add.await_args.kwargs["organization_id"] == "personal-org"
-    assert add.await_args.kwargs["team_id"] == "personal-team"
+    # Run in the chat's own tenancy, which needs no lookup.
+    copilot_executor_db.get_user_default_team.assert_not_awaited()
+    assert add.await_args.kwargs["organization_id"] is None
+    assert add.await_args.kwargs["team_id"] is None
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -125,7 +127,8 @@ async def test_scheduled_turn_schedules_agent_without_prisma(
         timezone="UTC",
     )
 
+    # Read for the duplicate check, through the RPC client.
     copilot_executor_db.get_user_default_team.assert_awaited_once_with("user-1")
     kwargs = scheduler.add_execution_schedule.await_args.kwargs
-    assert kwargs["organization_id"] == "personal-org"
-    assert kwargs["team_id"] == "personal-team"
+    assert kwargs["organization_id"] is None
+    assert kwargs["team_id"] is None

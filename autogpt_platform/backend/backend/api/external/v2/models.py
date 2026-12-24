@@ -26,6 +26,7 @@ from pydantic import (
 import backend.blocks._base as block_types
 from backend.data.credential_scope import scope_error
 from backend.data.model import CredentialsMetaInput
+from backend.integrations.providers import ProviderName
 from backend.util.text_limits import (
     MAX_CRON_LENGTH,
     MAX_DESCRIPTION_LENGTH,
@@ -1352,6 +1353,11 @@ class _CredentialCreateBase(BaseModel):
         max_length=MAX_NAME_LENGTH,
         description="User-friendly name for this credential",
     )
+
+    @field_validator("provider")
+    @classmethod
+    def validate_provider(cls, provider: str) -> str:
+        return ProviderName(provider).value
 
 
 class APIKeyCredentialCreateRequest(_CredentialCreateBase):

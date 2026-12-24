@@ -76,6 +76,7 @@ vi.mock("@/components/molecules/Sidebar/Sidebar", () => ({
 // line counts as covered alongside the rest of the options.
 vi.mock("@/app/api/__generated__/endpoints/chat/chat", () => ({
   useGetV2ListChatTransports: () => ({ data: undefined }),
+  getGetV2GetCopilotUsageQueryKey: () => ["/api/chat/usage"],
   useGetV2GetCopilotUsage: (opts: {
     query?: { select?: (r: { data: unknown }) => unknown };
   }) => {

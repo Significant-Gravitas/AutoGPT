@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { AnchorHTMLAttributes, ReactNode } from "react";
 import { renderToString } from "react-dom/server";
 import { render, screen, within } from "@/tests/integrations/test-utils";
@@ -51,7 +52,11 @@ afterEach(() => {
 describe("/settings first paint", () => {
   test("the server's HTML draws the section links and the page, before the JavaScript has run", () => {
     const container = document.createElement("div");
-    container.innerHTML = renderToString(settingsPage());
+    container.innerHTML = renderToString(
+      <QueryClientProvider client={new QueryClient()}>
+        {settingsPage()}
+      </QueryClientProvider>,
+    );
     document.body.appendChild(container);
 
     const page = within(container).getByRole("heading", {
