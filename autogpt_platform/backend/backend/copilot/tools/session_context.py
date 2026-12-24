@@ -7,11 +7,14 @@ needing to call ``list_schedules`` on every greeting.
 
 It carries:
 
-* ``session_id`` — lets the model answer "cancel that" / "what did I
-  schedule on this session" without guessing the id.
+* ``session_id`` — lets the model pick this session's rows out of
+  ``list_schedules`` for "cancel that" / "what did I schedule".
 * ``pending_followups`` — count and a compact list (max 5; older ones
   collapsed into ``... +K more``) of the follow-ups currently queued
   against this session.
+
+The block is written once and then stays in the history, so it says that
+its list is a snapshot and which tool has the current one.
 
 When there are zero pending follow-ups the block is rendered as a
 single-line summary to save tokens — the model only needs the count
@@ -34,6 +37,7 @@ logger = logging.getLogger(__name__)
 # full enumeration.  Anything beyond this is replaced with ``... +K more``
 # to keep the prefix bounded for prompt-cache friendliness.
 _MAX_LISTED_FOLLOWUPS = 5
+_SNAPSHOT_NOTE = "(a snapshot; tool:list_schedules has the current list)"
 
 
 def _format_one_followup(job: CopilotTurnJobInfo) -> str:
@@ -85,8 +89,8 @@ async def build_session_context(
     same user are intentionally excluded — the model would have no
     handle to act on them mid-turn anyway).
 
-    On any scheduler error the block degrades to the bare
-    ``session_id`` line — the model still benefits from knowing the
+    On any scheduler error the block gives the ``session_id`` and says the
+    follow-ups are unknown — the model still benefits from knowing the
     session it is in, and the turn never fails because of a transient
     scheduler RPC issue.
 
@@ -111,7 +115,10 @@ async def build_session_context(
             session_id,
             e,
         )
-        return f"session_id: {session_id}; pending_followups: 0"
+        return (
+            f"session_id: {session_id}; pending_followups: unknown "
+            "(tool:list_schedules has them)"
+        )
 
     # The endpoint already narrows by ``kind`` server-side; the isinstance
     # filter is a belt-and-braces guard against a legacy untyped row that
@@ -128,11 +135,11 @@ async def build_session_context(
     if not jobs:
         # Zero-follow-up sessions are the common case — collapse to one
         # line to keep the per-turn prefix small.
-        return f"session_id: {session_id}; pending_followups: 0"
+        return f"session_id: {session_id}; pending_followups: 0 {_SNAPSHOT_NOTE}"
 
     lines = [
         f"session_id: {session_id}",
-        f"pending_followups: {len(jobs)}",
+        f"pending_followups: {len(jobs)} {_SNAPSHOT_NOTE}",
     ]
     lines.extend(_format_followup_list(jobs))
     return "\n".join(lines)
