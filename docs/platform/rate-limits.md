@@ -125,6 +125,14 @@ A workflow can run other workflows as its steps, and those can run others again,
 - **What you see:** saving a workflow whose tree would pass the limit is refused with `400` and "This workflow's sub-workflows are too large to load together: at most 200 sub-workflows, 10,000 blocks and connections, and 10 MB of block settings and connection names." Nothing is saved, so you keep the version you had. A workflow stored before this limit existed, or whose sub-workflows have grown past it since, fails to open with the same `400`, because opening one reads its sub-workflows, and starting a run, a schedule or a trigger on it fails the same way; it is left out of a card grid, and of its own version history, rather than emptying either.
 - Not configurable.
 
+### Rows a File Read block sends on
+
+With a delimiter set, a **File Read** block sends each row of the file on as an output of its own, and the steps after it run once per output. One run of the block gives at most 10,000 outputs. A row cut by the block's size limit counts once for each piece.
+
+- **Counted per:** run of the block. Without a delimiter there is no such limit.
+- **What you see:** the block fails before it sends anything on, with "The file would give 12,000 outputs, over the limit of 10,000. Set a row limit to read it in parts." If a size limit is set, the message also suggests raising it.
+- Not configurable.
+
 ### Schedules
 
 You can have up to 200 schedules, paused ones included. A new one past that is refused with a message saying you have reached the most one account can have; delete one to add another. If creating a schedule from a workflow's schedule dialog, in the library or the builder, gets no answer, trying again with the same details in the same tab returns the schedule the first try made instead of counting a second one. If your browser blocks site storage, that holds only until the page reloads.
@@ -219,7 +227,7 @@ When you tell the Platform about yourself during onboarding, by voice or typing,
 
 When onboarding offers an interview with Otto, typed or as a voice call, the interview has limits of its own, separate from your plan's chat allowance. On AutoGPT Cloud they apply to every account, whatever its plan, and they are off on a self-hosted install.
 
-- **Typed messages:** 20 an hour and 32 a day, counting Otto's greeting and each message that starts a reply. Over the limit you see `429`, with "You have sent a lot of messages in a short time. Your progress is saved; please try again later." and a `Retry-After` header.
+- **Typed messages:** 20 an hour and 32 a day, counting each message that starts a reply. Otto's opening question isn't counted. Over the limit you see `429`, with "You have sent a lot of messages in a short time. Your progress is saved; please try again later." and a `Retry-After` header.
 - **Calls:** a voice budget of $0.50 per account for the interview, configurable with `VOICE_INTERVIEW_USER_BUDGET_USD`. What each call costs counts against it, and so does turning the call into a transcript afterwards. It doesn't come back with time. A call starts while at least $0.10 of it is left, and a call in progress ends when the budget runs out.
 - **Starting calls:** 10 starts an hour and 30 a day, counted at each start, whether or not the call connects. Configurable with `VOICE_INTERVIEW_HOURLY_STARTS` and `VOICE_INTERVIEW_DAILY_STARTS`. A new start ends your earlier one if its call never began.
 - **What you see once the voice budget is spent:** `429`, with "You have used your voice time with Otto. Your progress is saved; you can type instead." and no `Retry-After` header, since waiting doesn't bring it back. The app offers typing instead.

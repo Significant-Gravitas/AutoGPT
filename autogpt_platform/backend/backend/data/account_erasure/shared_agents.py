@@ -77,36 +77,50 @@ from backend.data.profile import ensure_user_profile
 
 logger = logging.getLogger(__name__)
 
+# Whether anyone but the account ($1) is active in the org a team's row of the
+# table aliased %s is in. What a team keeps in an org only the account belongs
+# to goes with it.
+TEAM_OF_OTHERS = """EXISTS (
+    SELECT 1 FROM {schema_prefix}"OrgMember" o
+     WHERE o."orgId" = %s."organizationId"
+       AND o."userId" <> $1 AND o."status" = 'ACTIVE')"""
+
 # $1 = the account, $2 = the sub-agent block's ID, $3 = the one org to look
 # in, or NULL for all of the account's agents, $4 = the one team in it, or
 # NULL for all of the org's.
-_SHARED_GRAPHS = """
+_SHARED_GRAPHS = f"""
     WITH RECURSIVE shared("id") AS (
         SELECT g."id"
-          FROM {schema_prefix}"AgentGraph" g
+          FROM {{schema_prefix}}"AgentGraph" g
          WHERE g."userId" = $1
            AND ($3::text IS NULL OR g."organizationId" = $3)
            AND ($4::text IS NULL OR g."teamId" = $4)
            AND (
-             EXISTS (SELECT 1 FROM {schema_prefix}"LibraryAgent" la
-                      WHERE la."agentGraphId" = g."id" AND la."userId" <> $1)
-             OR EXISTS (SELECT 1 FROM {schema_prefix}"AgentPreset" p
+             EXISTS (SELECT 1 FROM {{schema_prefix}}"LibraryAgent" la
+                      WHERE la."agentGraphId" = g."id"
+                        AND (la."userId" <> $1
+                             -- One a team keeps names nobody.
+                             OR (la."userId" IS NULL
+                                 AND {TEAM_OF_OTHERS % "la"})))
+             OR EXISTS (SELECT 1 FROM {{schema_prefix}}"AgentPreset" p
                          WHERE p."agentGraphId" = g."id" AND p."userId" <> $1)
-             OR EXISTS (SELECT 1 FROM {schema_prefix}"AgentGraphExecution" e
+             OR EXISTS (SELECT 1 FROM {{schema_prefix}}"AgentGraphExecution" e
                          WHERE e."agentGraphId" = g."id" AND e."userId" <> $1)
-             OR EXISTS (SELECT 1 FROM {schema_prefix}"StoreListingVersion" v
-                          JOIN {schema_prefix}"StoreListing" l
+             OR EXISTS (SELECT 1 FROM {{schema_prefix}}"StoreListingVersion" v
+                          JOIN {{schema_prefix}}"StoreListing" l
                             ON l."id" = v."storeListingId"
                          WHERE v."agentGraphId" = g."id"
                            AND l."owningUserId" <> $1)
-             OR EXISTS (SELECT 1 FROM {schema_prefix}"StoreListingVersion" v
-                          JOIN {schema_prefix}"ExpertWorkflow" w
+             OR EXISTS (SELECT 1 FROM {{schema_prefix}}"StoreListingVersion" v
+                          JOIN {{schema_prefix}}"ExpertWorkflow" w
                             ON w."storeListingVersionId" = v."id"
-                          JOIN {schema_prefix}"Expert" x ON x."id" = w."expertId"
+                          JOIN {{schema_prefix}}"Expert" x ON x."id" = w."expertId"
                          WHERE v."agentGraphId" = g."id"
-                           AND x."ownerUserId" IS DISTINCT FROM $1)
+                           AND x."ownerUserId" IS DISTINCT FROM $1
+                           AND (x."ownerType" <> 'TEAM'
+                                OR {TEAM_OF_OTHERS % "x"}))
              -- Granted to another team, or to someone else.
-             OR EXISTS (SELECT 1 FROM {schema_prefix}"AgentGraphGrant" gr
+             OR EXISTS (SELECT 1 FROM {{schema_prefix}}"AgentGraphGrant" gr
                          WHERE gr."agentGraphId" = g."id"
                            AND NOT (gr."principalType" = 'USER'
                                     AND gr."principalId" = $1))
@@ -117,12 +131,12 @@ _SHARED_GRAPHS = """
              -- A team agent only by its team's members
              -- (`tenancy.visibility_filter`).
              OR (g."teamId" IS NULL AND EXISTS (
-                  SELECT 1 FROM {schema_prefix}"OrgMember" m
+                  SELECT 1 FROM {{schema_prefix}}"OrgMember" m
                    WHERE m."orgId" = g."organizationId"
                      AND m."userId" <> $1 AND m."status" = 'ACTIVE'))
-             OR EXISTS (SELECT 1 FROM {schema_prefix}"TeamMember" tm
-                          JOIN {schema_prefix}"Team" t ON t."id" = tm."teamId"
-                          JOIN {schema_prefix}"OrgMember" m
+             OR EXISTS (SELECT 1 FROM {{schema_prefix}}"TeamMember" tm
+                          JOIN {{schema_prefix}}"Team" t ON t."id" = tm."teamId"
+                          JOIN {{schema_prefix}}"OrgMember" m
                             ON m."orgId" = t."orgId" AND m."userId" = tm."userId"
                          WHERE tm."teamId" = g."teamId"
                            AND tm."userId" <> $1 AND tm."status" = 'ACTIVE'
@@ -131,9 +145,9 @@ _SHARED_GRAPHS = """
         UNION
         SELECT sub."id"
           FROM shared s
-          JOIN {schema_prefix}"AgentNode" n
+          JOIN {{schema_prefix}}"AgentNode" n
             ON n."agentGraphId" = s."id" AND n."agentBlockId" = $2
-          JOIN {schema_prefix}"AgentGraph" sub
+          JOIN {{schema_prefix}}"AgentGraph" sub
             ON sub."id" = n."constantInput"->>'graph_id' AND sub."userId" = $1
            AND ($3::text IS NULL OR sub."organizationId" = $3)
            AND ($4::text IS NULL OR sub."teamId" = $4)

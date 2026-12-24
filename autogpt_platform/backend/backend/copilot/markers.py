@@ -44,6 +44,15 @@ def is_stopped_marker(message: ChatMessage) -> bool:
     )
 
 
+def is_failure_marker(message: ChatMessage) -> bool:
+    """True for every row that says a turn ended without its answer: an error or
+    stop marker, or the notice of a stream that broke off."""
+    return is_error_marker(message) or (
+        message.role == "assistant"
+        and message.content in (STREAM_ERROR_MARKER, STREAM_INCOMPLETE_MARKER)
+    )
+
+
 def has_trailing_marker(session: ChatSession | None) -> bool:
     """True when the last row is already a marker.
 
@@ -57,11 +66,7 @@ def has_trailing_marker(session: ChatSession | None) -> bool:
         return False
     if last.content in KICKOFF_NOTES:
         return False
-    return (
-        is_error_marker(last)
-        or last.content.startswith(COPILOT_SYSTEM_PREFIX)
-        or last.content in (STREAM_ERROR_MARKER, STREAM_INCOMPLETE_MARKER)
-    )
+    return is_failure_marker(last) or last.content.startswith(COPILOT_SYSTEM_PREFIX)
 
 
 # Key under which the typed failure rides on the marker row's metadata bag.

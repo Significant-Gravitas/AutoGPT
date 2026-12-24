@@ -31,7 +31,12 @@ logger = logging.getLogger(__name__)
 
 
 class StoppedReply:
-    """Watches one reply's events, to tell a stopped one from a finished one."""
+    """Watches one reply's events, to tell a stopped one from a finished one.
+
+    *session* has to share its list of messages with the engine's: what the
+    engine added there, with the sequence its save gave it, is what the turn read
+    (``_ends_on_a_newer_message``).
+    """
 
     def __init__(self, session: ChatSession, turn_id: str) -> None:
         self._session = session
