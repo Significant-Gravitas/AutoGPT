@@ -51,6 +51,7 @@ class World(BaseModel):
     dana: Member
     owner: Member
     outsider: Member
+    in_no_team: Member
     places: dict[str, Place]
 
     def entry_ids(self) -> set[str]:
@@ -93,7 +94,7 @@ async def client(server: SpinTestServer) -> AsyncIterator[httpx.AsyncClient]:
 async def world(client: httpx.AsyncClient) -> AsyncIterator[World]:
     members: list[Member] = []
     try:
-        for name in ("creator", "owner", "dana"):
+        for name in ("creator", "owner", "dana", "in-no-team"):
             members.append(await _member(name))
         yield await _dana_everywhere(client, *members)
     finally:
@@ -151,13 +152,17 @@ async def test_a_colleague_in_the_same_team_is_never_shown_danas_entries(
 
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize("path", ["", "/favorites", "/{entry}", "/batch?ids={entry}"])
+@pytest.mark.parametrize("who", ["outsider", "in_no_team"])
 async def test_naming_a_team_one_is_not_in_is_refused(
-    client: httpx.AsyncClient, world: World, path: str
+    client: httpx.AsyncClient, world: World, path: str, who: str
 ):
+    """Someone from outside the organization, and a member of it who was never
+    added to the team."""
+    asking = {"outsider": world.outsider, "in_no_team": world.in_no_team}[who]
     sales = world.places["sales"]
     url = "/api/library/agents" + path.format(entry=sales.entry_id)
 
-    refused = await _as(client, world.outsider, "GET", url, headers=sales.headers())
+    refused = await _as(client, asking, "GET", url, headers=sales.headers())
     assert refused.status_code == 403, refused.text
 
     allowed = await _as(client, world.dana, "GET", url, headers=sales.headers())
@@ -224,7 +229,11 @@ def _runs_on_cards(entries: list[dict]) -> dict[str, int]:
 
 
 async def _dana_everywhere(
-    client: httpx.AsyncClient, creator: Member, owner: Member, dana: Member
+    client: httpx.AsyncClient,
+    creator: Member,
+    owner: Member,
+    dana: Member,
+    in_no_team: Member,
 ) -> World:
     listing_version_id = await _listed_workflow(client, creator)
     slug = f"acme-{uuid.uuid4().hex[:8]}"
@@ -232,7 +241,8 @@ async def _dana_everywhere(
         client, owner, "/api/orgs", {"name": "Acme", "slug": slug}, None
     )
     acme = Place(org_id=org_id)
-    await _joins(client, owner, dana, acme)
+    for joining in (dana, in_no_team):
+        await _joins(client, owner, joining, acme)
     await prisma.models.OrgBalance.prisma().upsert(
         where={"orgId": org_id},
         data={
@@ -265,7 +275,13 @@ async def _dana_everywhere(
         place.runs = runs
         for _ in range(place.runs):
             await _run(client, dana, place, favorited.json())
-    world = World(dana=dana, owner=owner, outsider=creator, places=places)
+    world = World(
+        dana=dana,
+        owner=owner,
+        outsider=creator,
+        in_no_team=in_no_team,
+        places=places,
+    )
     assert len(world.entry_ids()) == 3
     return world
 

@@ -29,7 +29,8 @@ async def get_library_agents_by_ids(
     organization_id: str | None = None,
     team_id_restriction: str | None = None,
 ) -> list[library_model.LibraryAgent]:
-    """What ``get_library_agent`` returns, for several agents in one read.
+    """What ``get_library_agent`` returns, for several of the user's own agents
+    in one read. Entries a team or organization owns are not among them.
 
     Workflow card grids need the full view (credentials and trigger info for
     the run button). Fetching it card by card multiplied every scheduler read
