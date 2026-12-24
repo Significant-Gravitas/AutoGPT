@@ -343,6 +343,25 @@ def test_a_help_desk_s_mail_to_its_customer_is_not_zendesk_usage():
         )
         assert [t.slug for t in result.detected_tools] == ["zendesk"]
 
+    # A single assignment notice is proof on its own, even from Graph, which
+    # never reports List-Unsubscribe.
+    for subject in (
+        "[Acme] Assignment: Printer down",
+        "Ticket #88 assigned to your group",
+    ):
+        result = classify_inbox_headers(
+            [
+                InboxMessageHeader(
+                    from_name="Acme Support",
+                    from_email="support@acme.zendesk.com",
+                    subject=subject,
+                )
+            ],
+            source="microsoft",
+            user_email="dana@example.com",
+        )
+        assert [t.slug for t in result.detected_tools] == ["zendesk"], subject
+
 
 def test_turbotax_mail_and_a_business_s_invoice_are_not_quickbooks_usage():
     headers = [
@@ -357,6 +376,12 @@ def test_turbotax_mail_and_a_business_s_invoice_are_not_quickbooks_usage():
             from_name="QuickBooks Payments",
             from_email="quickbooks@notification.intuit.com",
             subject="Payment receipt from Acme Corp",
+        ),
+        # ...with a colon after the document type
+        InboxMessageHeader(
+            from_name="QuickBooks Payments",
+            from_email="quickbooks@notification.intuit.com",
+            subject="Invoice: 1001 from Acme Corp",
         ),
         # TurboTax shares Intuit's domain
         InboxMessageHeader(

@@ -166,7 +166,7 @@ _ZENDESK_AGENT_RE = re.compile(
 # A business's own document sent through QuickBooks ("Invoice 1001 from Acme
 # Corp", "Payment receipt from Acme Corp").
 _QUICKBOOKS_DOCUMENT_RE = re.compile(
-    r"\b(?:invoice|estimate|receipt|statement)\b[^:]{0,60}?\bfrom\b",
+    r"\b(?:invoice|estimate|receipt|statement)\b.{0,60}?\bfrom\b",
     re.IGNORECASE,
 )
 
@@ -272,7 +272,13 @@ def _classify_message(
 
     has_billing = bool(_BILLING_PROOF_RE.search(subject))
     has_security = bool(_SECURITY_PROOF_RE.search(subject))
-    has_workspace = bool(_WORKSPACE_PROOF_RE.search(subject))
+    # A Zendesk assignment notice is workspace proof too: it reaches only an
+    # agent, and Graph never says whether it carried List-Unsubscribe.
+    has_workspace = bool(_WORKSPACE_PROOF_RE.search(subject)) or bool(
+        supported is not None
+        and supported.slug == "zendesk"
+        and _ZENDESK_AGENT_RE.search(subject)
+    )
     is_automated_local = bool(_AUTOMATED_LOCAL_RE.search(local_part))
     is_reply = bool(_REPLY_PREFIX_RE.match(subject))
     is_named_sender = bool(from_name and _NAMED_SENDER_RE.match(from_name))
