@@ -47,8 +47,13 @@ class FakeStripe:
         self._first_answers: dict[str, tuple[str, int, Any]] = {}
         self._new_cards: dict[str, str] = {}
         self._declining: set[str] = set()
+        self._declining_next: set[str] = set()
         self._losing_answers: set[str] = set()
         self._holding: set[str] = set()
+        self._charging_late: set[str] = set()
+        self._stalling: set[str] = set()
+        self._in_progress: set[str] = set()
+        self._asked: set[str] = set()
         self._hold_for_a_second: set[str] = set()
         self._changed = threading.Condition()
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(self))
@@ -62,6 +67,8 @@ class FakeStripe:
     def close(self) -> None:
         with self._changed:
             self._holding.clear()
+            self._charging_late.clear()
+            self._stalling.clear()
             self._changed.notify_all()
         self._server.shutdown()
         self._server.server_close()
@@ -82,6 +89,27 @@ class FakeStripe:
             self._holding.discard(user_id)
             self._changed.notify_all()
 
+    def charge_late(self, user_id: str) -> None:
+        """Take the money only once `stop_charging_late` is called, whether or
+        not whoever asked is still waiting."""
+        with self._changed:
+            self._charging_late.add(user_id)
+
+    def stop_charging_late(self, user_id: str) -> None:
+        with self._changed:
+            self._charging_late.discard(user_id)
+            self._changed.notify_all()
+
+    def stall_lists(self, user_id: str) -> None:
+        """Answer what this person paid only once `stop_stalling` is called."""
+        with self._changed:
+            self._stalling.add(user_id)
+
+    def stop_stalling(self, user_id: str) -> None:
+        with self._changed:
+            self._stalling.discard(user_id)
+            self._changed.notify_all()
+
     def lose_answers(self, user_id: str) -> None:
         """Take the money, and drop the connection before answering."""
         with self._changed:
@@ -94,6 +122,11 @@ class FakeStripe:
     def decline(self, user_id: str) -> None:
         with self._changed:
             self._declining.add(user_id)
+
+    def decline_the_next(self, user_id: str) -> None:
+        """One charge, and take the ones after it."""
+        with self._changed:
+            self._declining_next.add(user_id)
 
     def stop_declining(self, user_id: str) -> None:
         with self._changed:
@@ -120,6 +153,17 @@ class FakeStripe:
 
         assert await asyncio.to_thread(wait), f"Stripe never saw charge {count}"
 
+    async def until_asked(self, user_id: str) -> None:
+        """Until a charge of this person's card was asked for."""
+
+        def wait() -> bool:
+            with self._changed:
+                return self._changed.wait_for(
+                    lambda: user_id in self._asked, HANG_SECONDS
+                )
+
+        assert await asyncio.to_thread(wait), "Stripe was never asked for a charge"
+
     def sign(self, claims: dict[str, Any]) -> str:
         return jwt.encode(claims, self._key, algorithm="RS256", headers={"kid": "k"})
 
@@ -140,6 +184,10 @@ class FakeStripe:
         if method == "POST" and key:
             with self._changed:
                 first = self._first_answers.get(key)
+                if key in self._in_progress:
+                    error = _error("idempotency_error", "Key in use")
+                    error["error"]["code"] = "idempotency_key_in_use"
+                    return 409, error
             if first is not None:
                 if first[0] != request:
                     return 400, _error("idempotency_error", "Key reused differently")
@@ -160,7 +208,17 @@ class FakeStripe:
     ) -> tuple[int, Any] | None:
         user_id = self._user_of(fields)
         with self._changed:
-            if user_id in self._declining:
+            self._asked.add(user_id)
+            self._changed.notify_all()
+            if user_id in self._charging_late:
+                self._in_progress.add(key or "")
+                self._changed.wait_for(
+                    lambda: user_id not in self._charging_late, HANG_SECONDS
+                )
+                self._in_progress.discard(key or "")
+            declined = user_id in self._declining | self._declining_next
+            self._declining_next.discard(user_id)
+            if declined:
                 error = _error("card_error", "Your card was declined.")
                 error["error"]["code"] = "card_declined"
                 return 402, error
@@ -214,7 +272,11 @@ class FakeStripe:
             return 200, _listed(path, cards)
         if path == "/v1/payment_intents":
             since = int(fields.get("created[gte]", "0"))
+            user_id = self._user_of(fields)
             with self._changed:
+                self._changed.wait_for(
+                    lambda: user_id not in self._stalling, HANG_SECONDS
+                )
                 mine = [
                     p
                     for p in reversed(self._payments.values())

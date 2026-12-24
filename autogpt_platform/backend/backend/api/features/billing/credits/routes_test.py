@@ -6,6 +6,7 @@ import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from typing import Any
 from unittest.mock import ANY, AsyncMock, MagicMock, Mock
 
 import fastapi
@@ -51,6 +52,7 @@ def _wallet() -> AsyncMock:
     """A credit model nothing was topped up in since the request came in."""
     wallet = AsyncMock()
     wallet.topped_up_since.return_value = False
+    wallet.awaits_confirmation.return_value = False
     return wallet
 
 
@@ -59,6 +61,7 @@ def _user_wallet(mocker: pytest_mock.MockFixture) -> UserCredit:
     wallet = UserCredit()
     mocker.patch.object(wallet, "finish_paid_top_ups", AsyncMock())
     mocker.patch.object(wallet, "topped_up_since", AsyncMock(return_value=False))
+    mocker.patch.object(wallet, "awaits_confirmation", AsyncMock(return_value=False))
     return wallet
 
 
@@ -658,6 +661,7 @@ def _use_ledger(mocker: pytest_mock.MockFixture, ledger: _Ledger) -> AsyncMock:
     credit_model.get_credits.side_effect = ledger.get_credits
     credit_model.top_up_credits.side_effect = ledger.top_up_credits
     credit_model.topped_up_since.side_effect = ledger.topped_up_since
+    credit_model.awaits_confirmation.return_value = False
     mocker.patch(
         "backend.api.features.billing.credits.routes.get_credit_model",
         return_value=credit_model,
@@ -855,11 +859,27 @@ def test_auto_top_up_is_not_charged_when_the_save_cannot_be_locked(
     set_auto_top_up.assert_not_called()
 
 
+class _RefusingRedis(FakeRedis):
+    """Tells when a lock was asked for and found taken."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.refused = asyncio.Event()
+
+    async def set(self, *args: Any, **kwargs: Any) -> Any:
+        taken = await super().set(*args, **kwargs)
+        if kwargs.get("nx") and not taken:
+            self.refused.set()
+        return taken
+
+
 async def test_turning_auto_top_up_off_waits_for_a_save_that_is_charging(
-    mocker: pytest_mock.MockFixture, account_open: AsyncMock
+    mocker: pytest_mock.MockFixture, auto_top_up_lock_redis: AsyncMock
 ) -> None:
     """Tab A saves and is charging when tab B turns auto top-up off. B must wait,
     or A writes its settings back on after B's and auto top-up stays on."""
+    redis = _RefusingRedis()
+    auto_top_up_lock_redis.return_value = redis
     charging = asyncio.Event()
     finish_charge = asyncio.Event()
     saved: list[AutoTopUpConfig] = []
@@ -891,16 +911,18 @@ async def test_turning_auto_top_up_off_waits_for_a_save_that_is_charging(
     async with asyncio.timeout(5):
         await charging.wait()
     turn_off = asyncio.create_task(_save(AutoTopUpConfig(threshold=0, amount=0), None))
-    # Let the second save get as far as it can while the first is charging.
+    # Until it finds the lock taken, or, had it not looked, until it is done.
+    kept_out = asyncio.create_task(redis.refused.wait())
     async with asyncio.timeout(5):
-        while account_open.await_count < 3:
-            await asyncio.sleep(0)
-    for _ in range(20):
-        await asyncio.sleep(0.01)
+        await asyncio.wait({kept_out, turn_off}, return_when=asyncio.FIRST_COMPLETED)
     finish_charge.set()
     await asyncio.gather(save, turn_off)
+    kept_out.cancel()
 
-    assert saved[-1] == AutoTopUpConfig(threshold=0, amount=0)
+    assert saved == [
+        AutoTopUpConfig(threshold=500, amount=500),
+        AutoTopUpConfig(threshold=0, amount=0),
+    ]
 
 
 def test_auto_top_up_can_be_turned_off_while_redis_is_down(

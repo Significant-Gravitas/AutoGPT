@@ -18,9 +18,6 @@ _KEY_PREFIX = "billing:auto_top_up_setup:"
 # holder died before letting go.
 _LOCK_TTL_SECONDS = 60
 _LOCK_RENEW_EVERY_SECONDS = 15
-# How long a save waits for the one ahead of it. Well under the frontend
-# proxy's 30s response timeout, so the 503 reaches the user.
-_LOCK_WAIT_SECONDS = 12
 _REDIS_DEADLINE_SECONDS = 5
 
 # "busy": another save kept the lock past the wait.
@@ -32,7 +29,9 @@ _renewals: set[asyncio.Task[None]] = set()
 
 
 @asynccontextmanager
-async def auto_top_up_setup_lock(user_id: str) -> AsyncIterator[LockState]:
+async def auto_top_up_setup_lock(
+    user_id: str, wait_seconds: float
+) -> AsyncIterator[LockState]:
     """Let one auto top-up save per user run at a time, from reading the
     balance to saving the settings.
 
@@ -41,11 +40,11 @@ async def auto_top_up_setup_lock(user_id: str) -> AsyncIterator[LockState]:
     would both see the old balance and both charge; one after the other, the
     second sees the topped-up balance and doesn't.
 
-    Yields "held", or why not: "busy" when another save kept it past the
-    wait, "unavailable" when Redis can't be reached. The caller must not
+    Yields "held", or why not: "busy" when another save kept it past
+    *wait_seconds*, "unavailable" when Redis can't be reached. The caller must not
     charge without it.
     """
-    lock, state = await _acquire(user_id)
+    lock, state = await _acquire(user_id, wait_seconds)
     if lock is None:
         yield state
         return
@@ -59,19 +58,21 @@ async def auto_top_up_setup_lock(user_id: str) -> AsyncIterator[LockState]:
         await _release(lock, user_id)
 
 
-async def _acquire(user_id: str) -> tuple[AsyncRedisLock | None, LockState]:
+async def _acquire(
+    user_id: str, wait_seconds: float
+) -> tuple[AsyncRedisLock | None, LockState]:
     try:
-        async with asyncio.timeout(_LOCK_WAIT_SECONDS + _REDIS_DEADLINE_SECONDS):
+        async with asyncio.timeout(wait_seconds + _REDIS_DEADLINE_SECONDS):
             redis = await get_redis_async()
             lock = redis.lock(
                 f"{_KEY_PREFIX}{user_id}",
                 timeout=_LOCK_TTL_SECONDS,
-                blocking_timeout=_LOCK_WAIT_SECONDS,
+                blocking_timeout=wait_seconds,
             )
             if await lock.acquire():
                 return lock, "held"
         logger.warning(
-            f"Auto top-up save for user {user_id} waited {_LOCK_WAIT_SECONDS}s "
+            f"Auto top-up save for user {user_id} waited {wait_seconds}s "
             "for another save to finish"
         )
         return None, "busy"

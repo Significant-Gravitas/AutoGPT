@@ -108,6 +108,8 @@ export function useAutoRefillCard() {
     configuringRef.current = true;
     try {
       await configureAutoTopUp({ data });
+      // Off now, so saving again is a new save, even while this one reloads.
+      if (!data.amount) pendingSave.current = null;
     } catch (error) {
       if (data.amount && error instanceof ApiError && error.status === 402) {
         pendingSave.current = null;

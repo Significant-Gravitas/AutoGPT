@@ -233,6 +233,7 @@ def credit_stubs(mocker: pytest_mock.MockFixture) -> CreditStubs:
     model.top_up_credits = AsyncMock(return_value=None)
     model.finish_paid_top_ups = AsyncMock(return_value=None)
     model.topped_up_since = AsyncMock(return_value=False)
+    model.awaits_confirmation = AsyncMock(return_value=False)
     model.fulfill_checkout = AsyncMock(return_value=None)
     model.create_billing_portal_session = AsyncMock(
         return_value="https://billing.example.com/portal"

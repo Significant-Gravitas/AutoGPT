@@ -513,6 +513,69 @@ describe("useAutoRefillCard", () => {
     expect(keys[2]).toBe(keys[0]);
   });
 
+  // A key left from before would have the backend take the new save for a
+  // repeat of the one it already charged for.
+  it.each(["once everything has settled", "while the settings still reload"])(
+    "turning it off during a save's reload, then saving again %s, is a new save",
+    async (when) => {
+      const keys: (string | null)[] = [];
+      let gets = 0;
+      let turnedOff = 0;
+      const saveReload = holdRequests();
+      const offReload = holdRequests();
+      server.use(
+        http.get("*/api/credits/auto-top-up", async () => {
+          gets += 1;
+          if (gets === 2) await saveReload.released;
+          if (gets === 3) await offReload.released;
+          return HttpResponse.json({ amount: 0, threshold: 0 });
+        }),
+        http.post("*/api/credits/auto-top-up", async ({ request }) => {
+          const body = (await request.json()) as { amount: number };
+          if (body.amount) keys.push(request.headers.get("Idempotency-Key"));
+          else turnedOff += 1;
+          return HttpResponse.json({});
+        }),
+      );
+      const { result } = renderHook(() => useAutoRefillCard(), {
+        wrapper: makeWrapper(),
+      });
+
+      try {
+        await waitFor(() => expect(result.current.isLoading).toBe(false));
+        act(() => result.current.setOpen(true));
+        await waitFor(() => expect(result.current.threshold).toBe("5"));
+        act(() => result.current.save());
+        await waitFor(() => expect(gets).toBe(2));
+        await waitFor(() => expect(result.current.isSaving).toBe(false));
+
+        act(() => result.current.disable());
+        await waitFor(() => expect(turnedOff).toBe(1));
+        await waitFor(() => expect(result.current.isSaving).toBe(false));
+        if (when === "once everything has settled") {
+          act(() => {
+            saveReload.release();
+            offReload.release();
+          });
+          await waitFor(() => expect(result.current.open).toBe(false));
+          act(() => result.current.setOpen(true));
+          await waitFor(() => expect(result.current.isLoading).toBe(false));
+        }
+
+        act(() => result.current.save());
+        await waitFor(() => expect(keys).toHaveLength(2));
+      } finally {
+        act(() => {
+          saveReload.release();
+          offReload.release();
+        });
+      }
+      expect(keys[0]).toEqual(expect.any(String));
+      expect(keys[1]).toEqual(expect.any(String));
+      expect(keys[1]).not.toBe(keys[0]);
+    },
+  );
+
   function renderAutoRefillWithResponses(
     statuses: number[],
     config = { amount: 1000, threshold: 500 },

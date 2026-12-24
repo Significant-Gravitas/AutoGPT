@@ -74,7 +74,7 @@ async def test_a_request_already_credited_is_not_charged_again():
     with _ledger(credit, already_credited=True) as (credited, add, _, intent):
         await credit.top_up_credits("user-1", 500, idempotency_key="click-1")
 
-    credited.assert_awaited_once_with("user-1", "click-1")
+    credited.assert_awaited_once_with("user-1", "click-1", 500)
     add.assert_not_awaited()
     intent.assert_not_awaited()
 

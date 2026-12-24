@@ -22,7 +22,9 @@ recorded as ``timeout`` and logged at error level so it is never silent.
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import ParamSpec, TypeVar
 
 import stripe
@@ -39,6 +41,29 @@ StripeResource = TypeVar("StripeResource", bound=stripe.StripeObject)
 # Stripe's own p99 is low single-digit seconds; 80s (the SDK default) only
 # ever means a stalled socket, and holding a request that long serves nobody.
 DEFAULT_TIMEOUT_SECONDS = 30.0
+
+# Under `stripe_calls_end_by`, a call with less time left than this isn't made:
+# a write sent off with no time for its answer may be applied unseen.
+MIN_TIMEOUT_SECONDS = 3.0
+
+_calls_end_at: ContextVar[float | None] = ContextVar("_calls_end_at", default=None)
+
+
+class StripeNotAsked(stripe.APIConnectionError):
+    """Too little time was left, so the request was never sent."""
+
+
+@contextmanager
+def stripe_calls_end_by(ends_at: float) -> Iterator[None]:
+    """Give each Stripe call made inside only the time left until *ends_at*
+    (`time.monotonic`), and raise `StripeNotAsked` instead of making one with
+    under `MIN_TIMEOUT_SECONDS` left."""
+    token = _calls_end_at.set(ends_at)
+    try:
+        yield
+    finally:
+        _calls_end_at.reset(token)
+
 
 TEST_KEY_PREFIXES = ("sk_test_", "rk_test_")
 
@@ -115,6 +140,14 @@ async def _call(
     **kwargs: P.kwargs,
 ) -> T:
     resource, method = _labels(fn)
+    if (ends_at := _calls_end_at.get()) is not None:
+        time_left = ends_at - time.monotonic()
+        if time_left < MIN_TIMEOUT_SECONDS:
+            raise StripeNotAsked(
+                f"No time was left to call Stripe {resource}.{method}.",
+                should_retry=False,
+            )
+        timeout_seconds = min(timeout_seconds, time_left)
     started = time.perf_counter()
     try:
         result = await asyncio.wait_for(fn(*args, **kwargs), timeout=timeout_seconds)

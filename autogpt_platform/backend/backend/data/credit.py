@@ -61,6 +61,7 @@ from backend.data.spend_view import SpendView
 from backend.data.stripe_authentication import requires_authentication
 from backend.data.stripe_billing_period import billing_period
 from backend.data.stripe_client import (
+    StripeNotAsked,
     api_base_override,
     stripe_call,
     stripe_dict,
@@ -393,6 +394,13 @@ class UserCreditBase(ABC):
     async def topped_up_since(self, user_id: str, moment: datetime) -> bool:
         """Whether a top-up was credited to the wallet after *moment*, by the
         database's clock (`database_time`)."""
+        return False
+
+    async def awaits_confirmation(
+        self, user_id: str, idempotency_key: str, amount: int
+    ) -> bool:
+        """Whether a charge other than this request's may still go through: it
+        was sent moments ago and nobody knows yet how it ended."""
         return False
 
     @abstractmethod
@@ -1169,6 +1177,13 @@ class UserCredit(UserCreditBase):
         )
         return credited is not None
 
+    async def awaits_confirmation(
+        self, user_id: str, idempotency_key: str, amount: int
+    ) -> bool:
+        return await _awaits_confirmation(
+            self._billing_user(user_id), idempotency_key, amount
+        )
+
     async def grant_credits(
         self,
         user_id: str,
@@ -1662,7 +1677,7 @@ class UserCredit(UserCreditBase):
         # send the same request twice serialize on it first (the auto top-up
         # save holds a per-user lock), so a duplicate sees the credited row.
         if idempotency_key is not None and await _top_up_credited_for_request(
-            user_id, idempotency_key
+            user_id, idempotency_key, amount
         ):
             return
 
@@ -1723,11 +1738,18 @@ class UserCredit(UserCreditBase):
                 metadata=(SafeJson(metadata)),
             )
 
-        customer_id = await get_stripe_customer_id(user_id)
-
-        payment_methods = await stripe_call(
-            stripe.PaymentMethod.list_async, customer=customer_id, type="card"
-        )
+        try:
+            customer_id = await get_stripe_customer_id(user_id)
+            payment_methods = await stripe_call(
+                stripe.PaymentMethod.list_async, customer=customer_id, type="card"
+            )
+        except stripe.StripeError as e:
+            if not pending:
+                # No card was reached: a later request needn't wait for this one.
+                await mark_not_charged(transaction_key, user_id, attempt_id)
+            elif isinstance(e, StripeNotAsked):
+                raise _outcome_unknown(e) from e
+            raise
         if not payment_methods:
             if not pending:
                 await mark_not_charged(transaction_key, user_id, attempt_id)
@@ -1802,6 +1824,11 @@ class UserCredit(UserCreditBase):
                         charged = payment_intent
                         break
                     may_still_go_through = True
+            except StripeNotAsked as e:
+                if may_still_go_through:
+                    raise _outcome_unknown(e) from e
+                await mark_not_charged(transaction_key, user_id, attempt_id)
+                raise
             except stripe.CardError as e:
                 logger.warning(
                     f"Card {payment_method.id} declined on top-up for user "
@@ -2169,9 +2196,12 @@ def _top_up_credits_for_cents(top_up: CreditTransaction, cents: int) -> int:
     return -(-top_up.amount * cents // charged)
 
 
-async def _top_up_credited_for_request(user_id: str, idempotency_key: str) -> bool:
-    """Whether a top-up for this request was already credited. An inactive one
-    (declined, or still unconfirmed) doesn't count, so the request can retry."""
+async def _top_up_credited_for_request(
+    user_id: str, idempotency_key: str, amount: int
+) -> bool:
+    """Whether a top-up of *amount* for this request was already credited. An
+    inactive one (declined, or still unconfirmed) doesn't count, so the request
+    can retry."""
     rows = await query_raw_with_schema(
         """
         SELECT 1 FROM {schema_prefix}"CreditTransaction"
@@ -2179,10 +2209,37 @@ async def _top_up_credited_for_request(user_id: str, idempotency_key: str) -> bo
           AND "type" = 'TOP_UP'
           AND "isActive" = true
           AND "metadata"->>'idempotency_key' = $2
+          AND "amount" = $3
         LIMIT 1
         """,
         user_id,
         idempotency_key,
+        amount,
+    )
+    return bool(rows)
+
+
+async def _awaits_confirmation(user_id: str, idempotency_key: str, amount: int) -> bool:
+    """`UserCredit.awaits_confirmation`. This request's own attempt doesn't
+    count: `_pending_top_up_for_request` finds it by key and amount, and resumes
+    it under the same Stripe key."""
+    rows = await query_raw_with_schema(
+        """
+        SELECT 1 FROM {schema_prefix}"CreditTransaction"
+        WHERE "userId" = $1
+          AND "type" = 'TOP_UP'
+          AND "isActive" = false
+          AND "metadata"->>'idempotency_key' IS NOT NULL
+          AND NOT ("metadata"->>'idempotency_key' = $2 AND "amount" = $5)
+          AND "metadata"->>($3::text) IS NULL
+          AND "createdAt" > (now() AT TIME ZONE 'UTC') - $4 * INTERVAL '1 second'
+        LIMIT 1
+        """,
+        user_id,
+        idempotency_key,
+        NOT_CHARGED_METADATA,
+        _UNCONFIRMED_SECONDS,
+        amount,
     )
     return bool(rows)
 
@@ -2219,6 +2276,16 @@ async def _pending_top_up_for_request(
         NOT_CHARGED_METADATA,
     )
     return _PendingTopUp(**rows[0]) if rows else None
+
+
+def _outcome_unknown(error: StripeNotAsked) -> stripe.APIConnectionError:
+    """*error* for an attempt whose earlier call may have charged: on its own it
+    would say that nothing was."""
+    return stripe.APIConnectionError(str(error))
+
+
+# How long a charge nobody confirmed may still go through at Stripe.
+_UNCONFIRMED_SECONDS = 120
 
 
 def _stripe_idempotency(

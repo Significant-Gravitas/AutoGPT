@@ -10,6 +10,7 @@ from fastapi import APIRouter, Header, HTTPException, Query, Response, Security
 
 from backend.api.features.billing.client_country import ClientCountry
 from backend.api.features.billing.credits.auto_top_up_lock import auto_top_up_setup_lock
+from backend.api.features.billing.credits.auto_top_up_time import SaveTime
 from backend.api.live_auth import (
     requires_live_org_permission as requires_org_permission,
 )
@@ -30,6 +31,7 @@ from backend.data.credit import (
     set_auto_top_up,
 )
 from backend.data.spend_view import SpendView
+from backend.data.stripe_client import StripeNotAsked, stripe_calls_end_by
 from backend.data.top_up_ledger import database_time
 from backend.data.top_up_reconciliation_run import OutOfTime
 from backend.util.product_analytics import track_checkout_started
@@ -149,6 +151,17 @@ async def fulfill_checkout(
     return Response(status_code=200)
 
 
+_NOTHING_CHARGED = (
+    "Your auto top-up settings couldn't be saved right now. Nothing was charged;"
+    " please try again in a moment."
+)
+_NOT_CONFIRMED = (
+    "We're still waiting to hear whether your card was charged, so your auto"
+    " top-up settings weren't saved. Please try again in a few minutes: a payment"
+    " that went through is credited, not taken again."
+)
+
+
 @router.post(
     path="/credits/auto-top-up",
     summary="Configure auto top up",
@@ -191,11 +204,12 @@ async def configure_user_auto_top_up(
             detail=f"Amount and threshold must be at most ${MAX_TOP_UP_AMOUNT // 100:,}",
         )
 
+    time = SaveTime()
     # Past the auth cache, before a charge: closing switched auto top-up off.
     await refuse_closed_account(user_id)
     credit_model = await get_credit_model(user_id, ctx.org_id)
     received_at = await database_time()
-    async with auto_top_up_setup_lock(user_id) as lock_state:
+    async with auto_top_up_setup_lock(user_id, time.lock_wait_seconds) as lock_state:
         # Turning auto top-up off still waits for a save that is charging, or
         # that save would write its settings back on after this one. It
         # charges nothing, so it may go ahead when Redis can't be reached.
@@ -210,13 +224,7 @@ async def configure_user_auto_top_up(
                 ),
             )
         if lock_state != "held" and not turning_off:
-            raise HTTPException(
-                status_code=503,
-                detail=(
-                    "Your auto top-up settings couldn't be saved right now."
-                    " Nothing was charged; please try again in a moment."
-                ),
-            )
+            raise HTTPException(status_code=503, detail=_NOTHING_CHARGED)
         # Waiting for another save can take a while; the account may have
         # closed meanwhile, so look again before charging.
         await refuse_closed_account(user_id)
@@ -226,6 +234,7 @@ async def configure_user_auto_top_up(
             credit_model,
             None if turning_off else idempotency_key or uuid.uuid4().hex,
             received_at,
+            time,
         )
     return "Auto top-up settings updated"
 
@@ -236,6 +245,7 @@ async def _charge_and_save_auto_top_up(
     credit_model: UserCreditBase,
     request_key: str | None,
     received_at: datetime,
+    time: SaveTime,
 ) -> None:
     """Charge now if the balance is under the new threshold, then save the
     settings. Only a save holding ``auto_top_up_setup_lock`` passes a
@@ -246,24 +256,42 @@ async def _charge_and_save_auto_top_up(
 
     Nor does a save charge when a top-up was credited since it came in: by the
     save it waited for, or by finishing one the card had paid for already,
-    whichever page or server that was left on."""
-    needs_top_up = False
-    if request.amount and request_key:
-        await _finish_paid_top_ups(user_id, credit_model)
+    whichever page or server that was left on. And it waits for one that may
+    still go through, or for more time than *time* leaves it."""
+    needs_top_up = bool(request.amount and request_key) and (
+        await credit_model.get_credits(user_id) < request.threshold
+    )
+    if needs_top_up and request_key:
+        await _finish_paid_top_ups(user_id, credit_model, time)
         needs_top_up = await credit_model.get_credits(
             user_id
         ) < request.threshold and not await credit_model.topped_up_since(
             user_id, received_at
         )
+        if needs_top_up:
+            if await credit_model.awaits_confirmation(
+                user_id, request_key, request.amount
+            ):
+                raise HTTPException(status_code=503, detail=_NOT_CONFIRMED)
+            if not time.can_charge():
+                raise HTTPException(status_code=503, detail=_NOTHING_CHARGED)
 
     try:
-        # An amount of 0 turns auto top-up off: nothing to charge or check.
-        if request_key and needs_top_up:
-            await credit_model.top_up_credits(
-                user_id, request.amount, idempotency_key=request_key
-            )
-        elif request.amount:
-            await credit_model.top_up_credits(user_id, 0)
+        with stripe_calls_end_by(time.ends_at):
+            # An amount of 0 turns auto top-up off: nothing to charge or check.
+            if request_key and needs_top_up:
+                await credit_model.top_up_credits(
+                    user_id, request.amount, idempotency_key=request_key
+                )
+            elif request.amount:
+                await credit_model.top_up_credits(user_id, 0)
+    except StripeNotAsked as e:
+        raise HTTPException(status_code=503, detail=_NOTHING_CHARGED) from e
+    except (stripe.APIConnectionError, stripe.APIError) as e:
+        # No answer, a fault at Stripe, or (409) an earlier send of this charge
+        # is still being worked on.
+        detail = _NOT_CONFIRMED if needs_top_up else _NOTHING_CHARGED
+        raise HTTPException(status_code=503, detail=detail) from e
     except NotImplementedError as e:
         raise HTTPException(
             status_code=501, detail="Auto top-up is not available in this context"
@@ -314,11 +342,14 @@ async def _charge_and_save_auto_top_up(
         raise
 
 
-async def _finish_paid_top_ups(user_id: str, credit_model: UserCreditBase) -> None:
+async def _finish_paid_top_ups(
+    user_id: str, credit_model: UserCreditBase, time: SaveTime
+) -> None:
     """Without knowing what the card already paid for, a charge might take the
     same money again, so the save stops here."""
     try:
-        await credit_model.finish_paid_top_ups(user_id)
+        with stripe_calls_end_by(time.settle_by):
+            await credit_model.finish_paid_top_ups(user_id)
     except (stripe.StripeError, OutOfTime) as e:
         raise HTTPException(
             status_code=503,

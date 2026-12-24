@@ -35,26 +35,30 @@ START_SECONDS = 180.0
 class ApiWorker:
     """One API process, started as the deployment starts it."""
 
-    def __init__(self, stripe: FakeStripe, log: Path) -> None:
+    def __init__(
+        self, stripe: FakeStripe, log: Path, settings: dict[str, str] | None = None
+    ) -> None:
         with socket.socket() as free:
             free.bind(("127.0.0.1", 0))
             port = free.getsockname()[1]
         self.url = f"http://127.0.0.1:{port}"
         self._log = log
-        self._process = subprocess.Popen(
-            [sys.executable, "-m", "uvicorn", "backend.api.rest_api:app"]
-            + ["--host", "127.0.0.1", "--port", str(port)],
-            cwd=BACKEND,
-            env={
-                **os.environ,
-                "ENABLE_CREDIT": "true",
-                "STRIPE_API_KEY": STRIPE_KEY,
-                "STRIPE_API_BASE": stripe.url,
-                "JWT_JWKS_URL": f"{stripe.url}/jwks",
-            },
-            stdout=log.open("wb"),
-            stderr=subprocess.STDOUT,
-        )
+        with log.open("wb") as output:
+            self._process = subprocess.Popen(
+                [sys.executable, "-m", "uvicorn", "backend.api.rest_api:app"]
+                + ["--host", "127.0.0.1", "--port", str(port)],
+                cwd=BACKEND,
+                env={
+                    **os.environ,
+                    "ENABLE_CREDIT": "true",
+                    "STRIPE_API_KEY": STRIPE_KEY,
+                    "STRIPE_API_BASE": stripe.url,
+                    "JWT_JWKS_URL": f"{stripe.url}/jwks",
+                    **(settings or {}),
+                },
+                stdout=output,
+                stderr=subprocess.STDOUT,
+            )
 
     async def ready(self) -> None:
         deadline = time.monotonic() + START_SECONDS
@@ -130,11 +134,13 @@ class Person:
         body: Any = None,
         org: str | None = None,
         headers: dict[str, str] | None = None,
+        within: float = HANG_SECONDS,
     ) -> httpx.Response:
+        """*within*: how long they wait for an answer before giving up."""
         sent = {"Authorization": f"Bearer {self._token}", **(headers or {})}
         if org:
             sent["X-Org-Id"] = org
-        async with httpx.AsyncClient(timeout=HANG_SECONDS) as client:
+        async with httpx.AsyncClient(timeout=within) as client:
             return await client.request(
                 method, f"{worker.url}{path}", json=body, headers=sent
             )
