@@ -29,7 +29,6 @@ const saved: GraphModel = {
   credentials_input_schema: {},
   has_external_trigger: false,
   has_human_in_the_loop: false,
-  has_sensitive_action: false,
   trigger_setup_info: null,
 };
 
