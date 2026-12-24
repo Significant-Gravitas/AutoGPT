@@ -39,7 +39,11 @@ from backend.data.user import (
     require_verified_email,
 )
 from backend.util.background import spawn_background_task
-from backend.util.exceptions import EmailNotVerifiedError, NotFoundError
+from backend.util.exceptions import (
+    DatabaseError,
+    EmailNotVerifiedError,
+    NotFoundError,
+)
 from backend.util.test import SpinTestServer
 
 # (identity_verified, provider, refused). A Google sign-in proves the address
@@ -462,6 +466,45 @@ async def test_the_wallet_is_told_a_reward_is_held_and_then_paid(
         assert notify.await_args_list[1:] == [
             call(user_id, REWARDED_STEP, event="reward_granted")
         ]
+    finally:
+        await _cleanup(user_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "failing",
+    [
+        pytest.param("user_proved_email", id="the proof read"),
+        pytest.param("get_user_credit_model", id="the payout"),
+        pytest.param("_record_paid", id="the record of the payout"),
+    ],
+)
+async def test_a_reward_that_fails_is_held_and_the_completion_stands(
+    server: SpinTestServer, failing: str
+):
+    """The run or delivery that completed the step is already accepted, so its
+    caller must not fail, and the completed step is never rewarded again: only a
+    hold gets the reward to its owner."""
+    user_id = await _account(identity_verified=True)
+    credit_model, no_notifications = _granting_credit_model()
+    broken = AsyncMock(side_effect=DatabaseError("down"))
+    try:
+        with credit_model, no_notifications:
+            with patch.object(onboarding_module, failing, broken):
+                await complete_onboarding_step(user_id, REWARDED_STEP)
+            broken.assert_awaited_once()
+            owed = await get_user_onboarding(user_id)
+            assert owed.completedSteps == [str(REWARDED_STEP)]
+            assert owed.heldRewards == [str(REWARDED_STEP)]
+            assert owed.rewardedFor == []
+
+            await onboarding_module.grant_held_onboarding_rewards(user_id)
+
+        granted = await CreditTransaction.prisma().find_many(where={"userId": user_id})
+        assert [t.amount for t in granted] == [REWARD_AMOUNT]
+        paid = await get_user_onboarding(user_id)
+        assert paid.rewardedFor == [str(REWARDED_STEP)]
+        assert paid.heldRewards == []
     finally:
         await _cleanup(user_id)
 

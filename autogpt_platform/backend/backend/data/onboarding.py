@@ -583,10 +583,32 @@ async def complete_onboarding_step(user_id: str, step: OnboardingStep):
         )
         if step == OnboardingStep.ONBOARDING_COMPLETE:
             track_onboarding_completed(user_id=user_id)
-        outcome = await _reward_user(user_id, onboarding, step)
+        outcome = await _reward_or_hold(user_id, onboarding, step)
         await _send_onboarding_notification(
             user_id, step, reward_held=outcome == "held"
         )
+
+
+async def _reward_or_hold(
+    user_id: str, onboarding: UserOnboarding, step: OnboardingStep
+) -> Literal["paid", "held"] | None:
+    """Never raises: the run or delivery that completed the step is already
+    accepted, and a completed step gets no second try, only the sweep's."""
+    try:
+        return await _reward_user(user_id, onboarding, step)
+    except Exception:
+        logger.exception(
+            f"Onboarding reward {step} for user {user_id} failed, holding it"
+        )
+    try:
+        await _hold_reward(user_id, onboarding, step)
+    except Exception:
+        logger.exception(
+            f"Onboarding reward {step} for user {user_id} is NOT held: "
+            "unless the ledger has it, it was lost"
+        )
+        return None
+    return "held"
 
 
 async def _send_onboarding_notification(

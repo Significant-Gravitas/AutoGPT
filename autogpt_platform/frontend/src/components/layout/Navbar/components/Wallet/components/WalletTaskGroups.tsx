@@ -16,7 +16,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { VerifyEmailNotice } from "@/components/auth/VerifyEmailNotice/VerifyEmailNotice";
+import { HeldRewardNotice } from "./HeldRewardNotice";
 import { Task, TaskGroup } from "../helpers";
 
 interface Props {
@@ -198,7 +198,7 @@ export function TaskGroups({ groups }: Props) {
     <div className="space-y-2">
       {anyTaskHeld && (
         <div className="px-1">
-          <VerifyEmailNotice />
+          <HeldRewardNotice />
         </div>
       )}
       {groups.map((group) => (

@@ -15,7 +15,7 @@ import {
   Clock01Icon,
 } from "@hugeicons/core-free-icons";
 import { useId, useState } from "react";
-import { VerifyEmailNotice } from "@/components/auth/VerifyEmailNotice/VerifyEmailNotice";
+import { HeldRewardNotice } from "./HeldRewardNotice";
 import { EarnGroup, EarnRow, getEarnGroups, TaskGroup } from "../helpers";
 
 interface Props {
@@ -61,7 +61,7 @@ export function WalletEarnCredits({
             ))}
             {anyHeld ? (
               <div className="px-3">
-                <VerifyEmailNotice />
+                <HeldRewardNotice />
               </div>
             ) : null}
           </div>

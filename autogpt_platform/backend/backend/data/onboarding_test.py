@@ -1,3 +1,5 @@
+import asyncio
+import logging
 from typing import cast
 from unittest.mock import AsyncMock, Mock
 
@@ -12,6 +14,7 @@ from backend.data.onboarding import (
     format_onboarding_for_extraction,
     get_user_onboarding,
 )
+from backend.data.onboarding_test_helpers import FAILING_REWARDS, fail_onboarding_reward
 
 
 @pytest.fixture(autouse=True)
@@ -290,3 +293,27 @@ async def test_other_onboarding_steps_send_no_onboarding_completed(
     await complete_onboarding_step("user-1", OnboardingStep.MARKETPLACE_ADD_AGENT)
 
     onboarding_writes.assert_not_called()
+
+
+@FAILING_REWARDS
+@pytest.mark.asyncio
+async def test_a_reward_that_fails_is_logged_with_its_step_and_user(
+    mocker: pytest_mock.MockFixture, caplog: pytest.LogCaptureFixture, failing: str
+):
+    """When the hold fails too, this line is all that is left of the reward."""
+    fail_onboarding_reward(mocker, failing)
+
+    await complete_onboarding_step("user-1", OnboardingStep.TRIGGER_WEBHOOK)
+
+    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert errors and all("user-1" in e and "TRIGGER_WEBHOOK" in e for e in errors)
+    assert ("NOT held" in errors[-1]) is (failing == "the hold")
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_completion_stays_cancelled(mocker: pytest_mock.MockFixture):
+    broken = fail_onboarding_reward(mocker, "the proof read")
+    broken.side_effect = asyncio.CancelledError()
+
+    with pytest.raises(asyncio.CancelledError):
+        await complete_onboarding_step("user-1", OnboardingStep.TRIGGER_WEBHOOK)
