@@ -20,7 +20,6 @@ from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from backend.api.features.experts import routine_routes
 from backend.api.features.experts.models import ExpertRoutine
 from backend.copilot.scheduled_chats.run_log import RoutineRun
-from backend.data.entitlement import enforce_payment_paywall
 from backend.util.exceptions import (
     RoutineChangingError,
     RoutineNotFoundError,
@@ -41,9 +40,22 @@ _ROUTINE = ExpertRoutine(
 def setup_app_auth(mock_jwt_user):
     app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
     app.dependency_overrides[get_request_context] = mock_jwt_user["get_request_context"]
-    app.dependency_overrides[enforce_payment_paywall] = lambda: None
     yield
     app.dependency_overrides.clear()
+
+
+@pytest.fixture(autouse=True)
+def experts_in_the_requests_org(mocker: pytest_mock.MockerFixture, mock_jwt_user):
+    """Switching a routine on reads the plan of its expert's organization,
+    finding the expert in the database: each one asked about here is the
+    caller's, in the request's organization, whose plan lets them."""
+    org_id = mock_jwt_user["get_request_context"]().org_id
+    mocker.patch(
+        "backend.api.features.experts.tenancy.experts_db",
+        return_value=SimpleNamespace(
+            get_expert=AsyncMock(return_value=SimpleNamespace(organization_id=org_id))
+        ),
+    )
 
 
 def _expert(mocker: pytest_mock.MockerFixture, expert: object) -> AsyncMock:
@@ -159,7 +171,7 @@ def test_delete_the_scheduler_stops_finishes_when_tried_again(
 ):
     # The real delete runs here: a job the scheduler can't remove keeps the
     # row, so the routine stays listed and the retry removes both.
-    row = SimpleNamespace(id="routine-1", scheduleIds=["job-1"])
+    row = SimpleNamespace(id="routine-1", expertId="expert-1", scheduleIds=["job-1"])
     mocker.patch(f"{_DB}._owned_routine", AsyncMock(return_value=row))
     scheduler = mocker.MagicMock(
         delete_schedule=AsyncMock(side_effect=[ConnectionError("down"), None])

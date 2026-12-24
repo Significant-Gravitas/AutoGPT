@@ -7,6 +7,8 @@ A new route fails ``test_every_route_checks_the_paywall_or_is_listed_open``
 until it does one or the other.
 """
 
+from contextlib import asynccontextmanager
+
 import fastapi.testclient
 import pytest
 from autogpt_libs.auth import get_request_context, requires_admin_user
@@ -30,6 +32,27 @@ CHECKED_IN_HANDLER = {
     "GET /api/integrations/codex/credentials/{credential_id}/account",
     "GET /api/integrations/codex/credentials/{credential_id}/rate-limits",
     "GET /api/search/global",
+}
+
+# These act on a chat, expert, scheduled chat or webhook they find by id, and
+# check the plan of the organization it is in once they have found it, which
+# may not be the one the request names. ``entitlement_architecture_test.py``
+# keeps new ones off the request's check, and each one listed must refuse for
+# a plan in a row of ``found_by_id_plan_e2e_test.py``.
+CHECKED_AFTER_THE_LOOKUP = {
+    "POST /api/chat/sessions/{session_id}/at-reset",
+    "POST /api/chat/sessions/{session_id}/desktop",
+    "POST /api/copilot/sessions/{session_id}/executor/recording/start",
+    "POST /api/experts/{expert_id}/budget/reset",
+    "POST /api/experts/{expert_id}/computer/desktop",
+    "POST /api/experts/{expert_id}/credentials",
+    "POST /api/experts/{expert_id}/routines/{routine_id}/enable",
+    "POST /api/experts/{expert_id}/schedules/resume",
+    "PUT /api/experts/{expert_id}/skills",
+    "POST /api/experts/{expert_id}/workflows",
+    "POST /api/integrations/webhooks/{webhook_id}/ping",
+    "POST /api/schedules/followups/{schedule_key}/cadence",
+    "POST /api/schedules/followups/{schedule_key}/resume",
 }
 
 OPEN_WHILE_PAYWALLED = {
@@ -64,8 +87,11 @@ OPEN_WHILE_PAYWALLED = {
     "PATCH /api/feedback-prompts/{id}",
     "GET /api/feedback-prompts/{id}",
     "GET /api/invitations/pending",
+    "POST /api/invitations/by-id/{invitation_id}/accept",
+    "POST /api/invitations/by-id/{invitation_id}/decline",
     "POST /api/invitations/{token}/accept",
     "POST /api/invitations/{token}/decline",
+    "GET /api/invitations/{token}/details",
     "DELETE /api/memory",
     "GET /api/memory/experts/{expert_id}/facts",
     "DELETE /api/memory/experts/{expert_id}",
@@ -95,6 +121,10 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/orgs/{org_id}/members",
     "DELETE /api/orgs/{org_id}/members/{uid}",
     "PATCH /api/orgs/{org_id}/members/{uid}",
+    # The Billing page says a plan is missing or has ended, so it reads while
+    # refused, as does the banner.
+    "GET /api/orgs/{org_id}/plan",
+    "GET /api/orgs/{org_id}/plan-status",
     "POST /api/orgs/{org_id}/transfer-ownership",
     "GET /api/orgs/{org_id}/workspaces",
     "POST /api/orgs/{org_id}/workspaces",
@@ -103,10 +133,22 @@ OPEN_WHILE_PAYWALLED = {
     "PATCH /api/orgs/{org_id}/workspaces/{ws_id}",
     "POST /api/orgs/{org_id}/workspaces/{ws_id}/join",
     "POST /api/orgs/{org_id}/workspaces/{ws_id}/leave",
+    # Orders the member's own teams in their sidebar.
+    "POST /api/orgs/{org_id}/workspaces/{ws_id}/used",
     "GET /api/orgs/{org_id}/workspaces/{ws_id}/members",
     "POST /api/orgs/{org_id}/workspaces/{ws_id}/members",
     "DELETE /api/orgs/{org_id}/workspaces/{ws_id}/members/{uid}",
     "PATCH /api/orgs/{org_id}/workspaces/{ws_id}/members/{uid}",
+    # A team sees, changes and stops the experts it has. Hiring, raising,
+    # adding a workflow and resuming check the organization's plan.
+    "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts",
+    "DELETE /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}",
+    "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}",
+    "PATCH /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/avatar",
+    "PATCH /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/budget",
+    "POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/pause",
+    "PATCH /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/profile",
+    "DELETE /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/workflows/{workflow_id}",
     "GET /api/platform-linking/links",
     "DELETE /api/platform-linking/links/{link_id}",
     "GET /api/platform-linking/platforms",
@@ -120,8 +162,25 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/push/devices",
     "POST /api/push/subscribe",
     "POST /api/push/unsubscribe",
+    # A tab saying it is in use only decides where a notification goes.
+    "POST /api/push/web-presence",
+    # Reading or turning off an expert's notifications sends nothing.
+    "GET /api/experts/{expert_id}/notifications",
+    "PUT /api/experts/{expert_id}/notifications",
     "GET /api/store/profile",
     "POST /api/store/profile",
+    # An organization's own administration, behind the org rollout gate: its
+    # avatar and spend, sharing workflows with other organizations and
+    # invitation resends. None runs compute.
+    "GET /api/orgs/default",
+    "GET /api/orgs/{org_id}/avatar/{filename}",
+    "POST /api/orgs/{org_id}/avatar",
+    "GET /api/orgs/{org_id}/spend",
+    "GET /api/orgs/{org_id}/grants/received",
+    "GET /api/orgs/{org_id}/graphs/{graph_id}/grants",
+    "POST /api/orgs/{org_id}/graphs/{graph_id}/grants",
+    "DELETE /api/orgs/{org_id}/graphs/{graph_id}/grants/{grant_id}",
+    "POST /api/orgs/{org_id}/invitations/{invitation_id}/resend",
     # Paying, and seeing what the account is billed.
     "POST /api/chat/usage/reset",
     "GET /api/credits",
@@ -253,6 +312,8 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/integrations/codex/device-login/{login_id}",
     "GET /api/integrations/codex/device-login/{login_id}/status",
     "GET /api/integrations/credentials",
+    "GET /api/integrations/shared-credentials",
+    "GET /api/integrations/shared-credentials/{cred_id}",
     "GET /api/integrations/{provider}/credentials",
     "GET /api/integrations/{provider}/credentials/{cred_id}",
     "POST /api/integrations/{provider}/credentials/{cred_id}/picker-token",
@@ -315,6 +376,7 @@ OPEN_WHILE_PAYWALLED = {
     "DELETE /api/graphs/{graph_id}/executions/{graph_exec_id}/share",
     "POST /api/graphs/{graph_id}/executions/{graph_exec_id}/stop",
     "POST /api/integrations/codex/device-login/{login_id}/cancel",
+    "DELETE /api/integrations/shared-credentials/{cred_id}",
     "DELETE /api/integrations/{provider}/credentials/{cred_id}",
     "DELETE /api/library/agents/{library_agent_id}",
     "DELETE /api/library/folders/{folder_id}",
@@ -341,7 +403,11 @@ OPEN_WHILE_PAYWALLED = {
     "PATCH /api/experts/{expert_id}/pod",
     "PATCH /api/experts/{expert_id}/soul",
     "POST /api/graphs/{graph_id}/executions/{graph_exec_id}/share",
+    # Giving one's own workflow or connection to a team or the organization
+    # changes its owner and runs nothing.
+    "POST /api/graphs/{graph_id}/give-to-team",
     "PATCH /api/graphs/{graph_id}/settings",
+    "POST /api/integrations/credentials/{cred_id}/give",
     "PATCH /api/library/agents/{library_agent_id}",
     "POST /api/library/folders",
     "POST /api/library/folders/agents/bulk-move",
@@ -419,8 +485,6 @@ OPEN_WHILE_PAYWALLED = {
 # One closed route per router, as the client calls it.
 CLOSED_SAMPLES = [
     "GET /api/builder/search",
-    "POST /api/chat/sessions/s-1/at-reset",
-    "POST /api/chat/sessions/s-1/desktop",
     "POST /api/copilot/executors/m-1/directories",
     "POST /api/experts/avatars/generations",
     "POST /api/experts/raise",
@@ -448,7 +512,11 @@ def test_every_route_checks_the_paywall_or_is_listed_open():
     unlisted, checked_but_listed = [], []
     for key, route in _routes_with_a_user():
         checked = _depends_on(route.dependant, enforce_payment_paywall)
-        listed = key in OPEN_WHILE_PAYWALLED or key in CHECKED_IN_HANDLER
+        listed = (
+            key in OPEN_WHILE_PAYWALLED
+            or key in CHECKED_IN_HANDLER
+            or key in CHECKED_AFTER_THE_LOOKUP
+        )
         if checked and listed:
             checked_but_listed.append(key)
         elif not checked and not listed:
@@ -466,14 +534,26 @@ def test_every_route_checks_the_paywall_or_is_listed_open():
 
 def test_the_open_lists_name_only_routes_that_exist():
     served = {key for key, _ in _routes_with_a_user()}
-    assert not (OPEN_WHILE_PAYWALLED | CHECKED_IN_HANDLER) - served
-    assert OPEN_WHILE_PAYWALLED.isdisjoint(CHECKED_IN_HANDLER)
+    listed = (OPEN_WHILE_PAYWALLED, CHECKED_IN_HANDLER, CHECKED_AFTER_THE_LOOKUP)
+    assert not set().union(*listed) - served
+    assert sum(map(len, listed)) == len(set().union(*listed))
+
+
+@asynccontextmanager
+async def _live_access_held(*_args, **_kwargs):
+    yield True
 
 
 @pytest.mark.parametrize("call", CLOSED_SAMPLES)
 def test_an_account_without_a_plan_gets_402_from_a_closed_route(
     call: str, mock_jwt_user, paywalled_user, mocker
 ):
+    # Some routes resolve the caller's workspace before the paywall answers
+    # (the experts router's scope check; global search checks in its handler),
+    # so the caller is signed in to a workspace whose live access holds.
+    mocker.patch(
+        "backend.api.live_auth.live_resource_permission_barrier", _live_access_held
+    )
     # Restored, not cleared: this is the real app, and the session-scoped
     # SpinTestServer fixture keeps its own get_user_id override on it.
     previous = dict(app.dependency_overrides)

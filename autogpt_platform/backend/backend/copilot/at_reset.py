@@ -162,7 +162,9 @@ async def fire_verdict(
     if session.metadata.llm_auth_provider != "platform":
         # Only the platform route spends this budget.
         return FireVerdict(action="fire")
-    return await _budget_verdict(session.user_id, session.session_id, kind, None)
+    return await _budget_verdict(
+        session.user_id, session.session_id, kind, session.organization_id
+    )
 
 
 def cancel_resume_at_reset_in_background(session_id: str, user_id: str) -> asyncio.Task:
@@ -240,7 +242,7 @@ async def _budget_verdict(
             # No plan, or the trial is over. Settled here: an ended
             # trial's usage state still reads TRIAL, which the tier guard
             # below reports as unavailable, so it would only be retried.
-            window, reading = await _no_allowance(user_id, tier)
+            window, reading = await _no_allowance(user_id, tier, org_id)
             return FireVerdict(
                 action="drop",
                 why="its allowance never refills",
@@ -271,12 +273,13 @@ async def _budget_verdict(
 
 
 async def _no_allowance(
-    user_id: str, tier: SubscriptionTier
+    user_id: str, tier: SubscriptionTier, org_id: str | None
 ) -> tuple[Literal["trial", "weekly"], LimitReading]:
-    """The limit an account with nothing allowed reads as; analytics only, so
-    an unreadable usage state falls back to the weekly window."""
+    """The limit an account with nothing allowed in *org_id* reads as;
+    analytics only, so an unreadable usage state falls back to the weekly
+    window."""
     try:
-        return await no_allowance_reading(user_id, tier)
+        return await no_allowance_reading(user_id, tier, org_id)
     except Exception:
         logger.warning("Could not read the usage state for chat_blocked", exc_info=True)
         return "weekly", LimitReading(tier=tier.value, cap=0.0)

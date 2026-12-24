@@ -30,6 +30,8 @@ async def test_skill_publication_cleans_only_the_appropriate_blob(status: str):
     database = AsyncMock()
     database.get_workspace_total_size.return_value = 0
     database.get_workspace_file_by_path.return_value = None
+    # No row with the file's id: a publication that failed wrote none.
+    database.get_workspace_file.return_value = None
     publisher = AsyncMock()
     storage = AsyncMock()
     storage.store.return_value = "test://new"
@@ -64,9 +66,6 @@ async def test_skill_publication_cleans_only_the_appropriate_blob(status: str):
             "backend.api.features.workspace.embeddings.delete_workspace_file_embedding",
             AsyncMock(),
         ) as delete_embedding,
-        patch(
-            "backend.api.features.workspace.embeddings.schedule_workspace_file_embedding"
-        ),
     ):
         manager = WorkspaceManager("user", "workspace")
         if status == "stored":
@@ -186,7 +185,7 @@ async def test_a_cancel_during_refusal_cleanup_still_drops_the_blobs():
     deletes everything it staged."""
     checking, release = asyncio.Event(), asyncio.Event()
 
-    async def held_check(*_args):
+    async def held_check(*_args, **_kwargs):
         checking.set()
         await release.wait()
 

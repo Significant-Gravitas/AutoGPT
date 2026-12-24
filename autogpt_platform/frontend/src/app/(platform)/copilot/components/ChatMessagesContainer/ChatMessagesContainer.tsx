@@ -62,7 +62,9 @@ import type { PendingUploadSend } from "../../copilotStreamStore";
 import { Clock01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { ChatErrorBanner } from "./components/ChatErrorBanner/ChatErrorBanner";
+import { useCopilotTenantScope } from "../../CopilotTenantScopeContext";
 import { UnconfirmedSendError } from "../../stream/turnRuntime";
+import { getAuthorLabel, type ChatAuthors } from "../../sharing/helpers";
 
 type ChatMessage = UIMessage<unknown, UIDataTypes, UITools>;
 
@@ -81,6 +83,10 @@ interface Props {
    *  zero on every fresh mount. */
   activeStreamStartedAt?: string | null;
   sessionID?: string | null;
+  /** The chat's own organization, null for the person's own, and the team in
+   *  it. Without one, both are the surrounding `CopilotTenantScopeProvider`'s. */
+  organizationId?: string | null;
+  teamId?: string | null;
   /** Session-level lifecycle: ``"idle" | "queued" | "running"``.
    *  The Queued badge anchors on the latest user message iff this is
    *  ``"queued"``. */
@@ -137,6 +143,8 @@ interface Props {
   /** Hosts that already name the thread (e.g. the expert chat drawer)
    *  turn the floating identity chip off. */
   showThreadHeader?: boolean;
+  /** Who wrote what, in a multiplayer chat: names other people's messages. */
+  authors?: ChatAuthors | null;
 }
 
 // Max consecutive auto-triggered loads where the container remains
@@ -286,6 +294,8 @@ export function ChatMessagesContainer({
   restoreStatusMessage,
   activeStreamStartedAt,
   sessionID,
+  organizationId: ownOrganizationId,
+  teamId: ownTeamId,
   sessionChatStatus,
   hasMoreMessages,
   isLoadingMore,
@@ -305,7 +315,13 @@ export function ChatMessagesContainer({
   floatingControls,
   variant = "default",
   showThreadHeader = true,
+  authors = null,
 }: Props) {
+  const surroundingScope = useCopilotTenantScope();
+  const { organizationId, teamId } =
+    ownOrganizationId === undefined
+      ? surroundingScope
+      : { organizationId: ownOrganizationId, teamId: ownTeamId ?? null };
   const isCompact = variant === "compact";
   const messages = useMemo(
     () => hideKickoffMessages(allMessages),
@@ -511,6 +527,7 @@ export function ChatMessagesContainer({
       !isMidTurnSegmentRow(message) &&
       (!nextRow || nextRow.role === "user");
     const showsTurnStats = isLastInTurn && !isCurrentlyStreaming;
+    const turnStat = turnStats?.get(message.id);
 
     return (
       <MessageRow
@@ -523,7 +540,7 @@ export function ChatMessagesContainer({
         isLatestTurn={isLastRow}
         isTurnSettled={!isLastRow || isTurnSettled}
         isTurnSettling={isLastRow && isTurnBusy}
-        turnStat={turnStats?.get(message.id)}
+        turnStat={turnStat}
         turnMessages={
           showsTurnStats
             ? turnMessagesForRow(messages, message, messageIndexById)
@@ -542,8 +559,15 @@ export function ChatMessagesContainer({
         compact={isCompact}
         filePattern={filePattern}
         fileUrlBuilder={fileUrlBuilder}
+        organizationId={organizationId}
+        teamId={teamId}
         onRetry={isLastAssistant ? onRetry : undefined}
         expert={isLastAssistant ? expertIdentity : undefined}
+        authorLabel={
+          message.role === "user"
+            ? getAuthorLabel(turnStat?.authorUserId, authors)
+            : null
+        }
       />
     );
   }
@@ -646,11 +670,17 @@ export function ChatMessagesContainer({
             </Message>
           )}
           {!readOnly && reviewTargets.runs.length > 0 && (
-            <CopilotPendingReviews runs={reviewTargets.runs} />
+            <CopilotPendingReviews
+              runs={reviewTargets.runs}
+              organizationId={organizationId}
+              teamId={teamId}
+            />
           )}
           {!readOnly && sessionID && (
             <CopilotPendingReviews
               chatSessionId={sessionID}
+              organizationId={organizationId}
+              teamId={teamId}
               pollWhileEmpty={reviewTargets.chat || isTurnBusy}
               refetchKey={reviewRefetchKey(messages)}
               expertName={expertIdentity?.name ?? null}

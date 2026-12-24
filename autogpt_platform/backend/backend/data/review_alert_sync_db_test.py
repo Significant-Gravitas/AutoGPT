@@ -9,7 +9,7 @@ from prisma._base_client import AsyncBasePrisma
 from prisma.models import PendingHumanReview, User
 
 from backend.notifications import review_alerts
-from backend.notifications.push import triggers
+from backend.notifications.push import delivery, triggers
 from backend.util.json import SafeJson
 from backend.util.test import SpinTestServer
 
@@ -45,7 +45,8 @@ def sent(mocker):
         return 1
 
     mocker.patch.object(triggers, "claim_once", side_effect=_claim_once)
-    mocker.patch.object(triggers, "send_to_user", side_effect=_send)
+    mocker.patch.object(delivery, "send_to_user", side_effect=_send)
+    mocker.patch.object(delivery, "is_active_on_web", return_value=False)
     return messages
 
 
