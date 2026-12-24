@@ -19,7 +19,10 @@ type ChatProps = React.ComponentProps<typeof ChatMessagesContainer>;
 
 interface Props {
   draftKey: string;
-  sessionId: string;
+  // Null until the server has opened the interview; Otto's question shows.
+  sessionId: string | null;
+  // An answer can be typed and not yet sent.
+  isSendHeld: boolean;
   messages: ChatProps["messages"];
   status: ChatProps["status"];
   error: ChatProps["error"];
@@ -52,6 +55,7 @@ interface Props {
 export function InterviewChat({
   draftKey,
   sessionId,
+  isSendHeld,
   messages,
   status,
   error,
@@ -158,6 +162,7 @@ export function InterviewChat({
                   inputId="onboarding-interview-input"
                   onSend={onSend}
                   disabled={isLeaving}
+                  sendDisabled={isSendHeld}
                   isStreaming={isTurnRunning}
                   isTurnStarting={status === "submitted"}
                   onStop={onStop}

@@ -240,13 +240,12 @@ async def start_onboarding_interview(
 ) -> InterviewStartResponse:
     """Open the person's onboarding interview, with Otto speaking first.
 
-    The first call starts Otto's greeting; every later one adopts the same
-    interview, so Back, a reload and a second tab land in one conversation.
-    ``turn_id`` is set only when this call started the greeting. A greeting
-    already being written is answered without one, like an interview under
-    way: the client reads the session, which resumes the running turn. An
-    interview that is over is answered the same way, with its ``stage``, so
-    the client shows how it ended and the finish button.
+    The first call writes Otto's opening question; every later one adopts the
+    same interview, so Back, a reload and a second tab land in one
+    conversation. The client then reads the session, which resumes any turn
+    still running in it. An interview that is over is answered the same way,
+    with its ``stage``, so the client shows how it ended and the finish
+    button.
 
     404 while the interview is off for the person. A person has one
     interview, typed or spoken: 409 ``call_in_progress`` while a voice call
@@ -267,14 +266,14 @@ async def start_onboarding_interview(
     ``start_over`` asks for a fresh interview in place of the one that is
     over and named by ``start_over_from`` (the typed interview's session or
     the call that took it): it is set aside and a new typed interview opens,
-    once the turn budget and the cap on turns running at once would admit
-    its greeting. A live call still refuses it (409 ``call_in_progress``),
+    once the turn budget and the cap on turns running at once would admit a
+    turn. A live call still refuses it (409 ``call_in_progress``),
     and so does a call whose words took the interview meanwhile (409
     ``onboarding_interview_closed`` naming it). An interview that is not
     over, or not the one named, opens as it would without it.
     """
     try:
-        started = await interview.start_onboarding_interview(
+        session = await interview.start_onboarding_interview(
             user_id, start_over=start_over_of(request)
         )
     except fastapi.HTTPException as e:
@@ -282,18 +281,16 @@ async def start_onboarding_interview(
             raise _with_wait_in_body(e) from e
         if e.status_code != 409 or e.detail != interview.TURN_IN_PROGRESS:
             raise
-        # Only the greeting can be running before the person has said
-        # anything, and the interview cannot be over yet.
+        # Nobody has said anything in it yet, so it cannot be over.
         running = await find_onboarding_interview_session(user_id)
         if running is None:
             raise
         await _keep_screen_ending(running.session_id, request)
         return InterviewStartResponse(session_id=running.session_id)
-    await _keep_screen_ending(started.session.session_id, request)
+    await _keep_screen_ending(session.session_id, request)
     return InterviewStartResponse(
-        session_id=started.session.session_id,
-        turn_id=started.turn_id,
-        stage=started.session.metadata.onboarding_interview_stage,
+        session_id=session.session_id,
+        stage=session.metadata.onboarding_interview_stage,
     )
 
 

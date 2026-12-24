@@ -203,6 +203,7 @@ const OTHER_SURFACES: Surface[] = [
         <InterviewChat
           draftKey="test-interview-draft"
           sessionId={SESSION_ID}
+          isSendHeld={false}
           messages={messages}
           status="ready"
           error={undefined}

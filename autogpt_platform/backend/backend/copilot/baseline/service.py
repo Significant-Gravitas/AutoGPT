@@ -2779,8 +2779,9 @@ async def stream_chat_completion_baseline(
     # ``user_message_for_transcript``, so the persisted history keeps the
     # session-start baseline the next turn diffs against. On the first
     # turn ``inject_user_context`` just wrote a fresh index into history,
-    # so the diff is empty by construction and this is a no-op.
-    if is_user_message and user_id:
+    # so the diff is empty by construction and this is a no-op. Not on an
+    # onboarding interview, which has no skill to use and no index to diff.
+    if is_user_message and user_id and not interview:
         try:
             skills_notice = await build_skills_update_notice(
                 user_id,
