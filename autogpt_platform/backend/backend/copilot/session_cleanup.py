@@ -1,5 +1,6 @@
 """Pre-turn cleanup of transient markers left on ``session.messages`` by
-prior turns (user-initiated Stop, cancelled tool calls, etc.).
+prior turns (user-initiated Stop, cancelled tool calls, etc.), and the repair
+of the tool calls in a history sent to a model provider.
 
 Shared by both the SDK and baseline chat entry points so both code paths
 start every new turn from a well-formed message list.
@@ -85,3 +86,52 @@ def prune_orphan_tool_calls(
             removed,
         )
     return removed
+
+
+INTERRUPTED_TOOL_RESULT = (
+    "This tool call was interrupted before its result was saved. "
+    "It may have run in part or in full."
+)
+
+
+def with_paired_tool_results(messages: list[ChatMessage]) -> list[ChatMessage]:
+    """*messages* as a model provider accepts them: right after each message
+    with tool calls, one result for each call and no other.
+
+    A provider refuses the whole request otherwise, and as the chat's next
+    message sends the same history, the chat would stay broken. A Stop, a crash
+    or a follow-up read between two results can leave the saved rows that way.
+
+    A call without a result gets ``INTERRUPTED_TOOL_RESULT``, a late result
+    moves up to its call, and one with no call, or a repeated one, is left out.
+    A history in order comes back as it was. The saved rows are not touched.
+    """
+    # By a message's place in the history: the results of its calls, as saved. A
+    # result answers the last message before it that made its call.
+    results: dict[int, dict[str, ChatMessage]] = {}
+    made_by: dict[str, int] = {}
+    for index, row in enumerate(messages):
+        if row.role == "tool":
+            if row.tool_call_id in made_by:
+                answered = results[made_by[row.tool_call_id]]
+                answered.setdefault(row.tool_call_id, row)
+        elif calls := _call_ids(row):
+            results[index] = {}
+            made_by.update(dict.fromkeys(calls, index))
+
+    paired: list[ChatMessage] = []
+    for index, row in enumerate(messages):
+        if row.role == "tool":
+            continue
+        answered = results.get(index, {})
+        paired += [row, *answered.values()]
+        paired += [
+            ChatMessage(role="tool", content=INTERRUPTED_TOOL_RESULT, tool_call_id=call)
+            for call in _call_ids(row)
+            if call not in answered
+        ]
+    return paired
+
+
+def _call_ids(message: ChatMessage) -> list[str]:
+    return [call["id"] for call in message.tool_calls or [] if call.get("id")]

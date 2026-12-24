@@ -66,6 +66,9 @@ const run: GraphExecutionMeta = {
   started_at: new Date(Date.now() - 60_000),
   ended_at: new Date(Date.now() - 60_000),
   stats: { node_exec_count: 1, node_error_count: 0 },
+  // The workspace the run saved its files in; its file links point there.
+  organization_id: "org-1",
+  team_id: "team-1",
 };
 
 function mockRunWithOutputs(outputs: Record<string, unknown[]>) {
@@ -80,7 +83,6 @@ function mockRunWithOutputs(outputs: Record<string, unknown[]>) {
         credentials_input_schema: { type: "object", properties: {} },
         has_external_trigger: false,
         trigger_setup_info: null,
-        has_sensitive_action: false,
         has_human_in_the_loop: false,
         recommended_schedule_cron: null,
       }),
@@ -184,11 +186,11 @@ test("the run view shows each file of a list of saved files", async () => {
       image.getAttribute("src"),
     );
   expect(sources(await shownOutput("files"))).toEqual([
-    "/api/proxy/api/workspace/files/file-1/download",
-    "/api/proxy/api/workspace/files/file-2/download",
+    "/api/workspace/files/file-1/download?organizationId=org-1&teamId=team-1",
+    "/api/workspace/files/file-2/download?organizationId=org-1&teamId=team-1",
   ]);
   expect(sources(await shownOutput("one_file"))).toEqual([
-    "/api/proxy/api/workspace/files/file-3/download",
+    "/api/workspace/files/file-3/download?organizationId=org-1&teamId=team-1",
   ]);
 });
 

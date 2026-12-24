@@ -2,7 +2,9 @@
 the receipts its results become. The batch shapes are agent-browser
 0.37.1's, recorded from a real E2B desktop."""
 
+import asyncio
 import json
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -18,6 +20,7 @@ from backend.copilot.desktop_browser import (
     parse_call,
     receipts_for,
 )
+from backend.util.testing import DroppedCancel, cancel_left_running
 
 _LIVE = {"token": "tok", "refs": ["e1", "e2", "e12"]}
 
@@ -347,6 +350,41 @@ async def test_a_long_call_keeps_its_lock_and_a_dead_one_frees_it_soon(monkeypat
     assert redis.renewed >= 2
     assert redis.data == {}
     assert driver.LOCK_HOLD_SECONDS <= 60
+
+
+@pytest.mark.asyncio
+async def test_a_call_unlocks_when_a_renewal_drops_the_cancel(monkeypatch):
+    """The call's end stops the renewal, and waits for it, before unlocking.
+    A renewal that drops that cancel, as redis-py's can on Python 3.11,
+    mustn't keep the renewal, and so the lock, going. The call runs in a task
+    of its own: the wait swallows a cancel, so a timeout around it would
+    never fire."""
+    redis = _LockRedis()
+    renewal = DroppedCancel()
+    unlock = redis.eval
+
+    async def eval(script, numkeys, key, token, *args):
+        if "expire" in script:
+            return await renewal.call()
+        return await unlock(script, numkeys, key, token, *args)
+
+    redis.eval = eval
+    monkeypatch.setattr(driver, "get_redis_async", AsyncMock(return_value=redis))
+    monkeypatch.setattr(driver, "_LOCK_RENEW_SECONDS", 0.01)
+
+    async def call() -> None:
+        async with driver.call_lock("sb-1", 60):
+            await renewal.in_flight.wait()
+
+    browser_call = asyncio.create_task(call())
+    try:
+        done, _ = await asyncio.wait([browser_call], timeout=10)
+    finally:
+        await cancel_left_running(browser_call)
+
+    assert browser_call in done
+    assert renewal.dropped
+    assert redis.data == {}
 
 
 # ---------------------------------------------------------------- review fixes

@@ -351,11 +351,12 @@ from ._test_data import make_session
 #     + headroom                       +300       86,074
 # Raised for the ``workflow`` tool group (SECRT-3818): the group's own schema
 # joins the registry while its members stay in it. Measured on that branch
-# merged with dev 35891b7b78c:
-#     merged tree                                 87,113
-#     + headroom                       +300       87,413
-# On conflict keep the higher value: this line must cover every in-flight PR.
-_CHAR_BUDGET = 87_413
+# merged with dev 205f4150793, organizations included:
+#     merged tree                                 88,251
+#     + headroom                       +300       88,551
+# On conflict re-measure the merged tree and add the headroom: when both sides
+# added schema, neither side's value covers it.
+_CHAR_BUDGET = 88_551
 
 
 @pytest.fixture(scope="module")
@@ -709,6 +710,32 @@ def test_get_available_tools_hides_graphiti_when_disabled() -> None:
     # Non-graphiti tools stay visible.
     assert "find_capability" in filtered
     assert "TodoWrite" in filtered
+
+
+@pytest.mark.parametrize("shared_memory", [False, True])
+def test_get_available_tools_sends_no_card_hints(shared_memory: bool) -> None:
+    """The card's display hints (``title``, ``format``, ``entity``) stay out
+    of the schemas the model is sent, with the memory tools' shared-tier
+    arguments shown or hidden."""
+    from backend.copilot.tools import ensure_tools_loaded, get_available_tools
+    from backend.copilot.tools.base import CARD_HINTS
+
+    def hinted(parameters: dict[str, Any]) -> set[str]:
+        return {
+            key
+            for key, spec in parameters.get("properties", {}).items()
+            if CARD_HINTS & spec.keys()
+        }
+
+    assert any(
+        hinted(tool.parameters) for tool in ensure_tools_loaded().values()
+    ), "sanity: some tool's arguments carry card hints"
+
+    for schema in get_available_tools(
+        shared_memory=shared_memory, include_deferred=True
+    ):
+        function = schema["function"]
+        assert not hinted(function.get("parameters", {})), function["name"]
 
 
 def test_get_copilot_tool_names_hides_graphiti_when_disabled() -> None:

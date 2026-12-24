@@ -2,6 +2,7 @@
 
 import json
 import logging
+import uuid
 from collections import deque
 from typing import TYPE_CHECKING, Any, Literal, Sequence
 
@@ -10,12 +11,13 @@ from openai.types.chat import ChatCompletionToolParam
 from prisma.enums import APIKeyPermission
 from prisma.errors import ClientNotConnectedError
 
-from backend.copilot.ai_spans import (
-    mark_tool_failed,
-    mark_tool_raised,
-    tool_span,
+from backend.copilot.ai_spans import mark_tool_failed, mark_tool_raised, tool_span
+from backend.copilot.context import (
+    args_already_bound,
+    get_current_envelope,
+    get_workspace_manager,
 )
-from backend.copilot.context import args_already_bound, get_current_envelope
+from backend.copilot.expert_reach import carry_own_team_only
 from backend.copilot.google_data_redaction import (
     GOOGLE_DATA_METADATA_KEY,
     is_google_call,
@@ -27,14 +29,25 @@ from backend.copilot.model import ChatSession
 from backend.copilot.response_model import StreamToolOutputAvailable
 from backend.copilot.tool_call_context import tool_call_context
 from backend.copilot.tool_image import HeldImage, parse_held_image
+from backend.copilot.tools.team_expert_answers import answer_for_team_expert
 from backend.copilot.trial_reads import trial_reads_fresh
 from backend.copilot.turn_tracing import tool_transaction
+from backend.data.acting_for import access_to_act_for, acting_for
 from backend.data.activity_event import ActivityEventDraft
-from backend.data.db_accessors import activity_event_db, workspace_db
+from backend.data.db_accessors import (
+    LiveResourceAccessGuard,
+    LiveResourceAccessRevoked,
+    LiveResourceAccessUnconfirmed,
+    activity_event_db,
+    credit_db,
+)
+from backend.data.tenancy import ResourceAccess
 from backend.data.workspace_internal import TOOL_OUTPUT_PURPOSE
+from backend.integrations.credential_scope import acting_as, credential_scope
+from backend.integrations.expert_connections import team_expert_actor
 from backend.util import tracing
+from backend.util.exceptions import ExpertNotFoundError
 from backend.util.truncate import truncate
-from backend.util.workspace import WorkspaceManager
 
 from .capability_gates import gate_denied, gate_denied_error
 from .external_links import caller_strings
@@ -146,8 +159,7 @@ async def _persist_and_summarize(
             outline = _outline(summarized, offsets, _DIGEST_PREVIEW_CHARS)
 
     try:
-        workspace = await workspace_db().get_or_create_workspace(user_id)
-        manager = WorkspaceManager(user_id, workspace.id, session_id)
+        manager = await get_workspace_manager(user_id, session_id)
         await manager.write_file(
             content=body.encode("utf-8"),
             filename=f"{tool_call_id}.json",
@@ -352,7 +364,18 @@ async def _record_activity(
         draft.session_id = draft.session_id or session.session_id
         draft.expert_id = draft.expert_id or session.expert_id
         draft.organization_id = draft.organization_id or session.organization_id
-        await activity_event_db().create_activity_event(user_id=user_id, draft=draft)
+        # Minted once, so the client's resend after a lost answer records the
+        # event once.
+        await activity_event_db().create_activity_event(
+            user_id=user_id, draft=draft, event_id=str(uuid.uuid4())
+        )
+    except LiveResourceAccessRevoked:
+        # Refused in its call: the user's access there ended as the tool ran.
+        logger.info(
+            "Skipped the activity event for tool %s: the user's access to the "
+            "chat's workspace is gone",
+            tool.name,
+        )
     except Exception:
         logger.warning(
             "Failed to record activity event for tool %s", tool.name, exc_info=True
@@ -445,6 +468,13 @@ class BaseTool:
 
         Index-only: never sent to the model, so they cost no schema budget.
         """
+        return ()
+
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "execute"
+
+    def additional_resource_accesses(self, **kwargs) -> tuple[ResourceAccess, ...]:
         return ()
 
     @property
@@ -592,6 +622,7 @@ class BaseTool:
 
         """
         with (
+            credential_scope(session.organization_id),
             tool_transaction(self.name, tool_call_id, session.session_id) as span,
             tool_call_context(tool_call_id),
             trial_reads_fresh(),
@@ -607,7 +638,7 @@ class BaseTool:
                 tool_call_id=tool_call_id,
             ) as outcome,
         ):
-            output = await self._execute_checked(
+            output = await self._execute_as_its_expert(
                 user_id, session, tool_call_id, **kwargs
             )
             span.set_tag("copilot.tool.success", "true" if output.success else "false")
@@ -615,7 +646,81 @@ class BaseTool:
                 outcome.is_error = True
             return output
 
+    async def _execute_as_its_expert(
+        self,
+        user_id: str | None,
+        session: ChatSession,
+        tool_call_id: str,
+        **kwargs,
+    ) -> StreamToolOutputAvailable:
+        """Runs the call as the chat's expert, if a team owns it. Nothing runs
+        when it can't be said whose connections the call may use."""
+        try:
+            actor = await team_expert_actor(user_id, session.expert_id)
+        except Exception as e:
+            mark_tool_raised(e)
+            if isinstance(e, ExpertNotFoundError):
+                message = (
+                    "This expert can't work here any more: its team archived it, or "
+                    "the user is no longer in that team. Nothing ran. Tell the user "
+                    "and stop."
+                )
+            else:
+                logger.warning("Whose expert calls %s?", self.name, exc_info=True)
+                message = (
+                    "Which connections this expert may use could not be checked, so "
+                    "nothing ran. Try again in a moment."
+                )
+            return StreamToolOutputAvailable(
+                toolCallId=tool_call_id,
+                toolName=self.name,
+                output=ErrorResponse(
+                    message=message, session_id=session.session_id
+                ).model_dump_json(),
+                success=False,
+            )
+        with acting_as(actor):
+            return await self._execute_checked(user_id, session, tool_call_id, **kwargs)
+
     async def _execute_checked(
+        self,
+        user_id: str | None,
+        session: ChatSession,
+        tool_call_id: str,
+        **kwargs,
+    ) -> StreamToolOutputAvailable:
+        if not self.requires_auth or not user_id:
+            return await self._execute_authorized(
+                user_id, session, tool_call_id, **kwargs
+            )
+        # The tool's accesses are checked before it runs and once a second while
+        # it does; a tool can run for minutes, and locks held that long would
+        # hold up membership changes. What the tool writes
+        # is checked in the call that writes it: it acts for the user there
+        # (`acting_for`), for the strictest of its accesses and its turn's own,
+        # execute, which the turn needs to run at all (`access_to_act_for`; of
+        # two that ask the same, the tool's own), so each write on the
+        # database manager's list is refused once that access is gone.
+        scope_db = credit_db()
+        scope = (user_id, session.organization_id, session.team_id)
+        accesses = (self.resource_access, *self.additional_resource_accesses(**kwargs))
+        guards = [
+            LiveResourceAccessGuard(scope_db, *scope, access) for access in accesses
+        ]
+        try:
+            for guard in guards:
+                await guard.validate()
+        except LiveResourceAccessUnconfirmed:
+            raise
+        except LiveResourceAccessRevoked:
+            return self._access_denied(session, tool_call_id)
+        action = self._execute_authorized(user_id, session, tool_call_id, **kwargs)
+        for guard in reversed(guards):
+            action = guard.run(action, validated=True)
+        with acting_for(*scope, access_to_act_for(*scope, *accesses, "execute")):
+            return await action
+
+    async def _execute_authorized(
         self,
         user_id: str | None,
         session: ChatSession,
@@ -642,6 +747,7 @@ class BaseTool:
 
         # Hiding a tool from the schema is presentation; this is the boundary.
         # A spawned turn's envelope can only ever be narrower than its spawner's.
+        carry_own_team_only(session)
         envelope = get_current_envelope()
         if envelope is not None and not envelope.permits(self.name):
             logger.warning(
@@ -726,7 +832,9 @@ class BaseTool:
         # the tool returned Google data still redacts what the judge traces.
         google_data = False
         try:
-            result = await self._execute(user_id, session, **run_kwargs)
+            result = await answer_for_team_expert(
+                await self._execute(user_id, session, **run_kwargs)
+            )
             google_data, outside = result.holds_google_data, result.outside
             if result.type == ResponseType.ERROR:
                 mark_tool_failed(result.failure_reason())
@@ -970,6 +1078,19 @@ class BaseTool:
                 review_id=review_id,
                 ask=headline.ask,
                 object=headline.object,
+            ).model_dump_json(),
+            success=False,
+        )
+
+    def _access_denied(
+        self, session: ChatSession, tool_call_id: str
+    ) -> StreamToolOutputAvailable:
+        return StreamToolOutputAvailable(
+            toolCallId=tool_call_id,
+            toolName=self.name,
+            output=ErrorResponse(
+                message="Your current organization role cannot use this tool",
+                session_id=session.session_id,
             ).model_dump_json(),
             success=False,
         )

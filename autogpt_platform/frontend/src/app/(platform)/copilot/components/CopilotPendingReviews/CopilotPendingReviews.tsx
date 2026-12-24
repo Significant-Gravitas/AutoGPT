@@ -1,16 +1,18 @@
 "use client";
 
+import { useEffect, useRef } from "react";
 import { PendingReviewsList } from "@/components/organisms/PendingReviewsList/PendingReviewsList";
 import { COPILOT_GATE_NODE_PREFIX } from "@/components/organisms/PendingReviewsList/helpers";
 import { useCopilotChatActions } from "../CopilotChatActionsProvider/useCopilotChatActions";
 import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
+import { toastSendFailure } from "../../helpers/sendFailureToast";
 import type { ExpertIdentity } from "../../useExpertMap";
 import type { RunReviewTarget } from "../ChatMessagesContainer/helpers";
 import { ApprovalQueue } from "../ApprovalQueue/ApprovalQueue";
 import { isGateReview, toApprovalItem } from "../ApprovalQueue/helpers";
 import { useCopilotPendingReviews } from "./useCopilotPendingReviews";
 
-type Props =
+type Props = { organizationId: string | null; teamId: string | null } & (
   | { runs: RunReviewTarget[] }
   | {
       chatSessionId: string;
@@ -19,7 +21,8 @@ type Props =
       expertName?: string | null;
       // Its avatar in the review dialog.
       expert?: ExpertIdentity | null;
-    };
+    }
+);
 
 /**
  * Renders the chat's pending reviews, or those of the agent runs it started:
@@ -41,9 +44,24 @@ export function CopilotPendingReviews(props: Props) {
     (r) => !r.node_exec_id.startsWith(COPILOT_GATE_NODE_PREFIX),
   );
 
+  // The cards leave the screen with their chat. An answer that lands later
+  // must not make the chat now open look for a turn it doesn't have; the
+  // card's own chat finds its turn when it opens again.
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  function followTurn() {
+    if (isMountedRef.current) onBackendTurn?.();
+  }
+
   async function handleHeldCallAnswered(turnFollows: boolean) {
     await refetch();
-    if (turnFollows) onBackendTurn?.();
+    if (turnFollows) followTurn();
   }
 
   async function handleReviewComplete() {
@@ -60,19 +78,27 @@ export function CopilotPendingReviews(props: Props) {
     if (remaining.length > 0) return;
 
     // Graph executions auto-resume after approval; chat reviews need resume_capability.
-    if (runs) {
-      const many = decidedRuns.length > 1;
-      onSend(
-        `All pending reviews have been processed. ` +
-          `The workflow execution${many ? "s" : ""} will resume automatically for approved reviews. ` +
-          `Use workflow.view_run with ${decidedRuns.map((id) => `execution_id="${id}"`).join(", ")} to check the result${many ? "s" : ""}.`,
-      );
-    } else {
-      onSend(
-        `All pending reviews have been processed. ` +
-          `For any approved reviews, call resume_capability with the corresponding review_id to execute them. ` +
-          `For rejected reviews, no further action is needed.`,
-      );
+    const many = decidedRuns.length > 1;
+    const message = runs
+      ? `All pending reviews have been processed. ` +
+        `The workflow execution${many ? "s" : ""} will resume automatically for approved reviews. ` +
+        `Use workflow.view_run with ${decidedRuns.map((id) => `execution_id="${id}"`).join(", ")} to check the result${many ? "s" : ""}.`
+      : `All pending reviews have been processed. ` +
+        `For any approved reviews, call resume_capability with the corresponding review_id to execute them. ` +
+        `For rejected reviews, no further action is needed.`;
+    const recovery = runs
+      ? "saved review decisions still apply. Open the workflow run to check its status"
+      : "saved review decisions still apply. Check the chat before asking Otto to continue";
+
+    try {
+      await onSend(message);
+    } catch (error) {
+      toastSendFailure({
+        title: "Couldn't send the review follow-up",
+        error,
+        recovery,
+        organizationId: props.organizationId,
+      });
     }
   }
 
@@ -94,7 +120,7 @@ export function CopilotPendingReviews(props: Props) {
             : null
         }
         onAnswered={handleHeldCallAnswered}
-        onContinued={() => onBackendTurn?.()}
+        onContinued={followTurn}
       />
       {otherReviews.length > 0 && (
         <PendingReviewsList

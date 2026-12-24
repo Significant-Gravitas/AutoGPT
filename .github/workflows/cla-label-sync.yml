@@ -2,11 +2,10 @@ name: CLA Label Sync
 
 on:
   # Real-time: when CLA status changes (CLA-assistant uses Status API)
+  # CLA-assistant reports when a PR is opened, reopened or pushed to, so this
+  # covers those events too. There is no pull request trigger: GitHub blocks
+  # pull_request_target in public repositories by default.
   status:
-
-  # When PRs are opened or updated
-  pull_request_target:
-    types: [opened, synchronize, reopened]
 
   # Scheduled sweep - check stale PRs daily
   schedule:
@@ -27,12 +26,12 @@ permissions:
   checks: read
 
 # Serialize runs that target the same PR (or same commit, for status events) so
-# rapid synchronize/status events don't race on label and comment writes. The
-# per-PR marker check (hasCommentWithMarker) remains the primary idempotency
-# guard; this just narrows the window. Scheduled sweeps fall back to run_id so
-# they never block each other.
+# rapid status events don't race on label and comment writes. The per-PR
+# marker check (hasCommentWithMarker) remains the primary idempotency guard;
+# this just narrows the window. Scheduled sweeps fall back to run_id so they
+# never block each other.
 concurrency:
-  group: cla-label-sync-${{ github.event.pull_request.number || github.event.inputs.pr_number || github.event.sha || github.run_id }}
+  group: cla-label-sync-${{ github.event.inputs.pr_number || github.event.sha || github.run_id }}
   cancel-in-progress: false
 
 env:
@@ -214,9 +213,6 @@ jobs:
                 return;
               }
 
-            } else if (context.eventName === 'pull_request_target') {
-              prsToCheck = [context.payload.pull_request.number];
-
             } else if (context.eventName === 'workflow_dispatch' && context.payload.inputs?.pr_number) {
               prsToCheck = [parseInt(context.payload.inputs.pr_number)];
 
@@ -323,8 +319,9 @@ jobs:
                   console.log(`PR #${prNumber}: post-debounce CLA ${claStatus.passed ? 'passed' : 'still ' + claStatus.state}`);
                 }
 
-                // A push runs this before CLA-assistant reports on the new head;
-                // its status event re-runs this workflow and settles the labels.
+                // CLA-assistant hasn't reported on this head (it skips some merge
+                // commits). Keep the signed label; if it reports later, its status
+                // event re-runs this workflow and settles the labels.
                 if (hasSigned && !claStatus.found) {
                   console.log(`PR #${prNumber}: signed, and no ${CLA_CHECK_NAME} result on ${pr.head.sha} yet — leaving labels for CLA-assistant's status event`);
                   continue;

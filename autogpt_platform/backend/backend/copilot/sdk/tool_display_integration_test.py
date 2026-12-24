@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from claude_agent_sdk import AssistantMessage, ToolUseBlock, create_sdk_mcp_server, tool
-from mcp.shared.memory import create_connected_server_and_client_session
+from mcp.client import Client
 
 from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.response_model import (
@@ -130,11 +130,9 @@ async def test_hook_to_mcp_handler_keeps_provider_identity_and_clean_stash(
         "copilot", tools=[tool(tool_name, "Run tool", schema)(wrapper)]
     )
     try:
-        async with create_connected_server_and_client_session(
-            server["instance"]
-        ) as client:
+        async with Client(server["instance"]) as client:
             result = await client.call_tool(tool_name, tagged)
-            assert not result.isError
+            assert not result.is_error
         assert bridge.ready.is_set()
         [display] = bridge.drain()
         assert display.id == "toolu-provider"

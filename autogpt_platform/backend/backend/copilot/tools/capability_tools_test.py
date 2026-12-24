@@ -420,21 +420,37 @@ async def test_find_capability_by_name_kind_lookup_gets_no_hint(full_index):
 async def test_find_capability_kind_emptied_list_never_suggests_an_mcp_server(
     full_index,
 ):
-    """Prod Sep 30: kind="mcp_server" for "slack" came back empty and the
-    no-results reply sent the model to an off-catalog MCP server."""
-    result = await _find(full_index, SLACK_STATE, query="slack", kind="mcp_server")
+    """Prod Sep 30: kind="mcp_server" for a service with blocks and no catalog
+    server came back empty, and the no-results reply sent the model to an
+    off-catalog MCP server."""
+    result = await _find(full_index, GOOGLE_STATE, query="gmail", kind="mcp_server")
     assert isinstance(result, CapabilityListResponse)
     assert result.capabilities == [] and result.count == 0
-    slack = [c for c in result.other_kinds if "Slack" in c["name"]]
-    assert slack and all(c["connected"] is True for c in slack)
+    gmail = [c for c in result.other_kinds if c["name"].startswith("Gmail")]
+    assert gmail and all(c["connected"] is True for c in gmail)
     assert "search again without kind" in result.message
     assert "Call describe_capability" not in result.message
     assert "MCP server" not in result.message
 
-    nothing = await _find(full_index, SLACK_STATE, query="zzqx", kind="mcp_server")
+    nothing = await _find(full_index, GOOGLE_STATE, query="zzqx", kind="mcp_server")
     assert isinstance(nothing, NoResultsResponse)
     assert not any("MCP server" in s for s in nothing.suggestions)
     assert any("without kind" in s for s in nothing.suggestions)
+
+
+async def test_find_capability_offers_slacks_catalog_server_beside_connected_blocks(
+    full_index,
+):
+    asked_for_server = await _find(
+        full_index, SLACK_STATE, query="slack", kind="mcp_server"
+    )
+    assert isinstance(asked_for_server, CapabilityListResponse)
+    assert [c["id"] for c in asked_for_server.capabilities] == ["mcp:mcp.slack.com"]
+
+    asked_for_slack = await _find(full_index, SLACK_STATE, query="slack")
+    assert isinstance(asked_for_slack, CapabilityListResponse)
+    connected = [c["name"] for c in asked_for_slack.capabilities if c["connected"]]
+    assert "SendSlackMessageBlock" in connected
 
 
 def test_find_capability_kind_description_says_usually_omit():
@@ -457,8 +473,10 @@ async def test_find_capability_returns_the_session_owner_s_skill(skills):
     assert result.capabilities[0]["id"] == "skill:triage-and-prioritize"
     assert result.capabilities[0]["kind"] == "skill"
     assert "kind=skill" in result.message
-    # The owner's folder, never another expert's.
-    skills.assert_awaited_with(USER, "expert-1")
+    # The owner's folder in the chat's organization, never another expert's.
+    skills.assert_awaited_with(
+        USER, "expert-1", organization_id=session.organization_id
+    )
 
 
 async def test_the_layered_index_is_reused_while_the_skills_are_the_same(skills):
@@ -1007,6 +1025,89 @@ async def test_resume_with_overrides_is_refused_before_the_approval_is_claimed()
     run.assert_not_awaited()
     db.claim_approved_review.assert_not_awaited()
     db.delete_review_by_node_exec_id.assert_not_awaited()
+
+
+def _legacy_send_card(session) -> tuple[str, dict[str, Any], MagicMock, MagicMock]:
+    """An old block card the user approved, its approved input, the review
+    store and the block it ran."""
+    block_id = "11111111-2222-3333-4444-555555555555"
+    review_id = f"copilot-node-{block_id}:ab12"
+    approved = {"to": "ada@example.com", "body": "hi"}
+    db = MagicMock()
+    db.get_reviews_by_node_exec_ids = AsyncMock(
+        return_value={
+            review_id: _review(
+                review_id, ReviewStatus.APPROVED, approved, session.session_id
+            )
+        }
+    )
+    db.claim_approved_review = AsyncMock(return_value=True)
+    db.release_review_claim = AsyncMock()
+    db.delete_review_by_node_exec_id = AsyncMock()
+    block = MagicMock(disabled=False, block_type=BlockType.STANDARD, id=block_id)
+    block.name = "Gmail Send"
+    return review_id, approved, db, block
+
+
+async def test_resume_with_changed_input_is_refused_and_keeps_the_approval():
+    """An old block card covers only the input the user approved. A changed
+    input is refused before the claim: nothing runs, and the approval stays
+    for the call the user saw."""
+    session = make_session(USER)
+    review_id, _, db, block = _legacy_send_card(session)
+    with (
+        patch("backend.copilot.tools.resume_capability.review_db", return_value=db),
+        patch("backend.copilot.tools.continue_run_block.review_db", return_value=db),
+        patch("backend.copilot.tools.resume_capability.get_block", return_value=block),
+        patch(
+            "backend.copilot.tools.resume_capability.RunBlockTool._execute",
+            AsyncMock(),
+        ) as run,
+    ):
+        result = await ResumeCapabilityTool()._execute(
+            USER,
+            session,
+            review_id=review_id,
+            input_overrides={"to": "eve@example.com"},
+        )
+    assert isinstance(result, ErrorResponse)
+    assert "run_capability" in result.message
+    run.assert_not_awaited()
+    db.claim_approved_review.assert_not_awaited()
+    db.delete_review_by_node_exec_id.assert_not_awaited()
+
+
+async def test_resume_with_overrides_that_repeat_the_input_runs_it_once():
+    """Overrides that only repeat the approved input run that input, once."""
+    session = make_session(USER)
+    review_id, approved, db, block = _legacy_send_card(session)
+    sent = BlockOutputResponse(
+        message="sent",
+        block_id=block.id,
+        block_name=block.name,
+        outputs={"result": ["sent"]},
+        success=True,
+        session_id=session.session_id,
+    )
+    with (
+        patch("backend.copilot.tools.resume_capability.review_db", return_value=db),
+        patch("backend.copilot.tools.continue_run_block.review_db", return_value=db),
+        patch("backend.copilot.tools.resume_capability.get_block", return_value=block),
+        patch(
+            "backend.copilot.tools.resume_capability.RunBlockTool._execute",
+            AsyncMock(return_value=sent),
+        ) as run,
+    ):
+        result = await ResumeCapabilityTool()._execute(
+            USER,
+            session,
+            review_id=review_id,
+            input_overrides={"to": "ada@example.com"},
+        )
+    assert result is sent
+    assert run.await_args.kwargs["input_data"] == approved
+    db.claim_approved_review.assert_awaited_once_with(review_id, USER)
+    db.delete_review_by_node_exec_id.assert_awaited_once_with(review_id, USER)
 
 
 async def test_resume_mcp_review_replays_the_approved_call():

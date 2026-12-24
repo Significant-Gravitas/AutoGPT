@@ -1,8 +1,9 @@
+import { useOrgConnectionScope } from "@/services/credentials/useOrgConnectionScope";
 import {
   useGrantExpertCredentials,
-  useListExpertCredentials,
   useRevokeExpertCredential,
-} from "@/app/api/__generated__/endpoints/experts/experts";
+} from "@/services/experts/scoped-mutations";
+import { useListExpertCredentials } from "@/services/experts/scoped-queries";
 import { useGetV1ListCredentials } from "@/app/api/__generated__/endpoints/integrations/integrations";
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import { okData } from "@/app/api/helpers";
@@ -26,8 +27,12 @@ export function useExpertIntegrationsSection(expertId: string) {
   });
   // System credentials (platform LLM keys) are filtered out because they are
   // never granted and never revocable — offering them would suggest otherwise.
+  const credentialsScope = useOrgConnectionScope("credentials");
   const connectedQuery = useGetV1ListCredentials({
+    request: credentialsScope.request,
     query: {
+      queryKey: credentialsScope.queryKey,
+      enabled: credentialsScope.ready,
       select: (response) =>
         response.status === 200 ? filterSystemCredentials(response.data) : [],
     },
