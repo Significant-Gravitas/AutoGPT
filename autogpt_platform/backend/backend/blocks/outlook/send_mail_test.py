@@ -70,6 +70,7 @@ def files(tmp_path: Path):
 def sending(graph: FakeGraph) -> None:
     graph.on("POST", "/me/messages", reply(draft(), 201))
     graph.on("POST", "/me/messages/d1/send", reply(status=202))
+    graph.on("GET", "/me/messages/d1", reply(draft()))
     graph.on("DELETE", "/me/messages/d1", reply(status=204))
 
 
@@ -129,6 +130,7 @@ async def test_bad_addresses_are_all_named_before_anything_is_written(
 async def test_a_refused_send_leaves_no_draft_behind(graph: FakeGraph):
     graph.on("POST", "/me/messages", reply(draft(), 201))
     graph.on("POST", "/me/messages/d1/send", refusal(400, "ErrorInvalidRecipients"))
+    graph.on("GET", "/me/messages/d1", reply(draft()))
     graph.on("DELETE", "/me/messages/d1", reply(status=204))
     with pytest.raises(BlockExecutionError, match="one of the email addresses"):
         await run_block(OutlookSendEmailBlock(), **EMAIL)
@@ -235,9 +237,20 @@ async def test_a_file_that_cannot_be_read_clears_the_draft(graph: FakeGraph, fil
     assert graph.sent("DELETE") == ["/me/messages/d1"]
 
 
+async def test_a_draft_its_owner_sent_meanwhile_is_left_alone(graph: FakeGraph, files):
+    graph.on("GET", "/me/messages/d1", reply(draft(isDraft=False)))
+    sending(graph)
+    graph.on("POST", "/me/messages/d1/attachments", reply(status=400))
+    (files / "quote.pdf").write_bytes(b"pdf")
+    with pytest.raises(BlockExecutionError):
+        await run_block(OutlookSendEmailBlock(), **EMAIL, attachments=["quote.pdf"])
+    assert graph.sent("DELETE") == []
+
+
 async def test_a_draft_that_cannot_be_cleared_is_mentioned(graph: FakeGraph, files):
     graph.on("POST", "/me/messages", reply(draft(), 201))
     graph.on("POST", "/me/messages/d1/attachments", reply(status=413))
+    graph.on("GET", "/me/messages/d1", reply(draft()))
     graph.on("DELETE", "/me/messages/d1", TimeoutError())
     (files / "quote.pdf").write_bytes(b"pdf")
     with pytest.raises(BlockExecutionError, match="was left in your Drafts folder"):
@@ -268,6 +281,7 @@ def replying(graph: FakeGraph, action: str = "createReply", **original) -> None:
     graph.on("POST", f"/me/messages/m1/{action}", reply(draft(), 201))
     graph.on("PATCH", "/me/messages/d1", reply(draft()))
     graph.on("POST", "/me/messages/d1/send", reply(status=202))
+    graph.on("GET", "/me/messages/d1", reply(draft()))
     graph.on("DELETE", "/me/messages/d1", reply(status=204))
 
 

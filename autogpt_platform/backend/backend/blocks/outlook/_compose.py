@@ -201,8 +201,13 @@ async def discarded_on_failure(
 
 async def _discard(api: GraphAPI, draft: GraphMessage, error: Exception) -> None:
     """Deletes the draft, or adds to the error's message that it's still there."""
+    path = item_path("me/messages", draft.id)
     try:
-        await api.delete(item_path("me/messages", draft.id))
+        # Its owner can send it from Outlook meanwhile, and the sent copy keeps
+        # the same ID.
+        current = parse(GraphMessage, await api.get(path, {"$select": "id,isDraft"}))
+        if current.is_draft:
+            await api.delete(path)
     except (OutlookError, OutlookUnavailableError, HTTPServerError) as failure:
         logger.warning(
             f"Could not remove an unfinished Outlook draft: {type(failure).__name__}"
