@@ -13,6 +13,7 @@ from backend.copilot.gate.arms.stages import jev_prompt
 from backend.copilot.gate.classifier import supervise
 from backend.copilot.gate.executed_files import RunFiles
 from backend.copilot.gate.run_files import FURTHER_BYTES, all_that_fit
+from backend.util.sandbox_login import READ_CAP
 
 _CLASSIFIER = "backend.copilot.gate.classifier"
 _ASKED = "Please run this for me and tell me what it prints. " * 50
@@ -43,6 +44,23 @@ async def test_the_supervisor_reads_it_all(args):
         )
     assert judgement.allowed
     assert _ASKED in judge.await_args.args[0]
+
+
+async def test_a_script_too_long_to_read_whole_is_too_long_for_the_supervisor():
+    """Only the start of it is shown, and the gate leaves it to this to hold the call."""
+    script = {"/home/user/run.sh": "x" * (READ_CAP + 1)}
+    judge = AsyncMock(return_value=("allow", ""))
+    with (
+        patch(f"{_CLASSIFIER}._judge", judge),
+        patch(f"{_CLASSIFIER}.jev.enabled", return_value=False),
+    ):
+        judgement = await supervise(
+            tool_name="bash_exec",
+            args={"command": "bash run.sh", RUN_FILES_KEY: script},
+            user_messages=[_ASKED],
+        )
+    assert not judgement.allowed and judgement.code == "too_long"
+    judge.assert_not_awaited()
 
 
 def test_so_does_the_first_stage_of_the_tuned_judge(args):
