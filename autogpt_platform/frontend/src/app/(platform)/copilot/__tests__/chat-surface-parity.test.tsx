@@ -117,6 +117,7 @@ const OTHER_SURFACES: Surface[] = [
           queuedMessages={[]}
           isTurnSettling={false}
           onSend={async () => {}}
+          onBackendTurn={vi.fn()}
           onStop={vi.fn()}
           onRetry={vi.fn()}
           onClose={vi.fn()}

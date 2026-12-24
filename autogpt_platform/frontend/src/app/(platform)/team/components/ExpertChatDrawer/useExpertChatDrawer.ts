@@ -247,6 +247,7 @@ export function useExpertChatDrawer({
   // started. Without that, the two draw one bubble, and resuming the turn
   // removes the answer with it.
   const activeStreamStartedAt = activeStream?.started_at ?? null;
+  // A chat never changes organization, so the first one recorded is kept.
   if (
     sessionQuery.data?.status === 200 &&
     sessionId &&
@@ -282,6 +283,7 @@ export function useExpertChatDrawer({
     error,
     isReconnecting,
     isFinishProbing,
+    followBackendTurn,
   } = useCopilotStream({
     sessionTenantScope: sessionId
       ? sessionScopes.current.get(sessionId)
@@ -652,6 +654,7 @@ export function useExpertChatDrawer({
     stop,
     onSend,
     onActionSend,
+    followBackendTurn,
     queuedMessages,
     isResolvingSession,
     isCreating,

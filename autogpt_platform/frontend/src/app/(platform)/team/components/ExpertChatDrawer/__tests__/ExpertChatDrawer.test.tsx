@@ -28,6 +28,8 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse, ws } from "msw";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { onboardingCard, onboardingTurn } from "./onboardingFixtures";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import { ExpertChatDrawer } from "../ExpertChatDrawer";
 
 const USER_ID = "user-1";
@@ -124,7 +126,10 @@ beforeEach(() => {
   });
 });
 
+const orgTeamState = useOrgTeamStore.getState();
+
 afterEach(() => {
+  useOrgTeamStore.setState(orgTeamState, true);
   useAuthStore.setState({ user: null, hasLoadedUser: false });
 });
 
@@ -159,6 +164,74 @@ describe("ExpertChatDrawer", () => {
     await waitFor(() => expect(createBodies.length).toBe(1));
     expect(await screen.findByText("Hi, I'm Zara.")).toBeDefined();
   });
+
+  test.each([
+    ["resumes", true, "Welcome back."],
+    ["doesn't onboard the expert again over", false, "What can I do for you?"],
+  ])(
+    "%s the chat in the expert's organization while another one is open",
+    async (_does, resumeLatest, shown) => {
+      useOrgTeamStore.setState({
+        activeOrgID: PERSONAL.id,
+        activeTeamID: null,
+        isLoaded: true,
+      });
+      const createBodies: unknown[] = [];
+      server.use(
+        // As the server does, each organization lists its own chats only.
+        http.get("*/api/chat/sessions", ({ request }) => {
+          const isAcme = request.headers.get("X-Org-Id") === ACME.id;
+          const chat = {
+            id: SESSION_ID,
+            created_at: "2026-09-27T18:00:00Z",
+            updated_at: "2026-09-27T18:01:00Z",
+            is_processing: false,
+            expert_id: EXPERT_ID,
+          };
+          return HttpResponse.json(
+            isAcme
+              ? { sessions: [chat], total: 1 }
+              : { sessions: [], total: 0 },
+          );
+        }),
+        getPostV2CreateSessionMockHandler200(async (info) => {
+          createBodies.push(await info.request.clone().json());
+          return getPostV2CreateSessionResponseMock200({ id: SESSION_ID });
+        }),
+        getGetV2GetSessionMockHandler200(
+          getGetV2GetSessionResponseMock200({
+            id: SESSION_ID,
+            organization_id: ACME.id,
+            team_id: null,
+            expert_id: EXPERT_ID,
+            messages: [
+              {
+                id: "row-1",
+                role: "assistant",
+                content: "Welcome back.",
+                sequence: 1,
+              },
+            ],
+            active_stream: null,
+          }),
+        ),
+      );
+
+      render(
+        <ExpertChatDrawer
+          target={{ ...ZARA, organizationId: ACME.id, teamId: null }}
+          onClose={() => {}}
+          resumeLatest={resumeLatest}
+        />,
+      );
+
+      expect(await screen.findByText(shown)).toBeDefined();
+      await waitFor(() =>
+        expect(getKickoffStatus(USER_ID, EXPERT_ID)).toBe("done"),
+      );
+      expect(createBodies).toEqual([]);
+    },
+  );
 
   test("waits for a fresh session list before starting onboarding", async () => {
     const createBodies: unknown[] = [];
