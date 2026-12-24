@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
 
 import pytest
+import stripe
 from prisma.enums import NotificationType, SubscriptionTier
 
 from backend.data.credit import REPLACED_PLAN_CANCELLATION_COMMENT
@@ -825,3 +826,61 @@ async def test_a_churn_in_tehran_emails_but_leaves_mailerlite_alone():
     queued = calls["notify"].await_args.args[0]
     assert queued.type is NotificationType.SUBSCRIPTION_ENDED
     calls["audience"].assert_not_called()
+
+
+def _with_period_on_the_item() -> dict:
+    """The subscription as Stripe API 2025-03-31.basil and later shape it."""
+    subscription = _subscription()
+    [item] = subscription["items"]["data"]
+    item["current_period_end"] = subscription.pop("current_period_end")
+    return subscription
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("subscription", [_subscription(), _with_period_on_the_item()])
+async def test_the_dates_in_the_emails_are_read_from_either_api_shape(subscription):
+    with patch(
+        "backend.notifications.lifecycle._claim_welcome", AsyncMock(return_value=True)
+    ):
+        welcome = await _run(
+            lambda: lifecycle.on_checkout_completed(
+                {"customer": CUSTOMER}, subscription
+            ),
+            _User(),
+        )
+    cancelled = await _run(
+        lambda: lifecycle.on_subscription_updated(
+            {**subscription, "cancel_at_period_end": True},
+            {"cancel_at_period_end": False},
+        ),
+        _User(),
+    )
+
+    assert welcome["notify"].await_args.args[0].data.renews_label == "12 Sep 2026"
+    assert (
+        cancelled["notify"].await_args.args[0].data.access_until_label == "12 Sep 2026"
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_invoice_s_plan_is_read_from_either_api_shape(monkeypatch):
+    """From basil an invoice line carries only its price's id, so the price is
+    read from Stripe; the payment emails say the same either way."""
+    invoice = _invoice()
+    price = invoice["lines"]["data"][0]["price"]
+    line = {"pricing": {"type": "price_details", "price_details": {"price": "price_1"}}}
+    basil = _invoice(lines={"data": [line]})
+    retrieve = AsyncMock(return_value=stripe.Price.construct_from(price, "k"))
+    monkeypatch.setattr(stripe.Price, "retrieve_async", retrieve)
+    monkeypatch.setattr(
+        lifecycle_plan,
+        "build_price_to_tier_map",
+        AsyncMock(return_value={"price_1": SubscriptionTier.PRO}),
+    )
+
+    plan = await lifecycle_plan.plan_from_invoice(invoice)
+    retrieve.assert_not_awaited()
+
+    assert await lifecycle_plan.plan_from_invoice(basil) == plan
+    assert (plan.label, plan.price_display) == ("Pro · monthly", "$50.00 / month")
+    retrieve.assert_awaited_once_with("price_1")

@@ -21,12 +21,18 @@ export async function clearAccountDrafts(
   outgoingOwnerId?: string,
 ): Promise<void> {
   if (typeof window === "undefined") return;
-  for (const key of [RAISE_DRAFT_STORAGE_KEY, BUILDER_TEMP_FLOW_ID_KEY]) {
-    try {
-      window.sessionStorage.removeItem(key);
-    } catch {
-      // Storage the browser blocks holds nothing to clear.
+  try {
+    // The builder's key also starts one for each organization.
+    for (const key of Object.keys(window.sessionStorage)) {
+      if (
+        key === RAISE_DRAFT_STORAGE_KEY ||
+        key === BUILDER_TEMP_FLOW_ID_KEY ||
+        key.startsWith(`${BUILDER_TEMP_FLOW_ID_KEY}:`)
+      )
+        window.sessionStorage.removeItem(key);
     }
+  } catch {
+    // Storage the browser blocks holds nothing to clear.
   }
   const { db } = await import("@/lib/dexie/db");
   await db.drafts

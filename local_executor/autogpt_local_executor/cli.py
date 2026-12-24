@@ -26,7 +26,7 @@ import signal
 import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 
@@ -75,6 +75,9 @@ def main() -> None:
 
         sys.exit(supervise.run_supervised(sys.argv[1:]))
 
+    taken_from = None
+    if args.command == "status":
+        args, taken_from = _status_options_that_load(args)
     config = _config_or_exit(lambda: _build_config(args))
 
     if args.command == "auth":
@@ -86,7 +89,7 @@ def main() -> None:
         if exit_code:
             sys.exit(exit_code)
     elif args.command == "status":
-        _cmd_status(config, args)
+        _cmd_status(config, args, taken_from=taken_from)
     elif args.command in ("pause", "resume"):
         exit_code = _cmd_pause(config, paused=args.command == "pause")
         if exit_code:
@@ -626,8 +629,78 @@ def _already_running(pid: int | None) -> int:
     return 78
 
 
-def _cmd_status(config, args) -> None:
-    from . import local_state
+def _status_options_that_load(args) -> tuple[Any, Path | None]:
+    """`_status_options`, where the settings taken from the entry load. Where
+    they don't (its config file no longer parses, or holds a value that is
+    not valid), that is said, naming the entry, and status answers by the
+    run's own options as it did before there was an entry: a report, not a
+    configuration error about a file the run never named."""
+    from .config import ConfigFileError
+    from .doctor import _printable
+
+    taken, taken_from = _status_options(args)
+    if taken_from is None:
+        return args, None
+    try:
+        _build_config(taken)
+    except ValidationError as exc:
+        error = exc.errors(include_input=False, include_context=False, include_url=False)[0]
+        why = f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
+    except ConfigFileError as exc:
+        why = str(exc)
+    else:
+        return taken, taken_from
+    print(
+        _printable(
+            f"The start-at-login entry {taken_from} starts AutoGPT with settings that "
+            f"can't be read ({why}), so this answers for the AutoGPT this run names."
+        ),
+        file=sys.stderr,
+    )
+    return args, None
+
+
+def _status_options(args) -> tuple[Any, Path | None]:
+    """The options `status` goes by, and the start-at-login entry they were
+    taken from, or None where they are the run's own.
+
+    On a Mac and on Linux, a run that names no AutoGPT address (by option,
+    by its environment or in the config file it names) goes by what the
+    entry in place holds and the run did not give, as `connect` takes it
+    (connect.taking_what_it_holds): the entry's addresses, and the config
+    file it names, which may be where its address is. So a bare `status`
+    answers for the AutoGPT the entry connects this computer to. Where
+    there is no entry, or it can't be read or taken over, the run's own
+    options stand."""
+    from . import connect, install
+    from .config import ConfigFileError, environment_settings
+
+    if args.platform_url is not None or args.platform_oauth_url is not None:
+        return args, None
+    plat = install._current_platform_for_install()
+    if plat not in ("linux", "wsl2", "darwin"):
+        return args, None
+    try:
+        said = {*environment_settings(), *connect._said_in_its_file(args)}
+        # A WebSocket address the run gives is an address too: it picks the
+        # state folder status reads, so the entry's addresses would name an
+        # AutoGPT other than the one whose state is shown.
+        if {"platform_url", "platform_oauth_url", "platform_ws_url"} & said:
+            return args, None
+        in_place = connect.entry_in_place(plat)
+        if in_place is None:
+            return args, None
+        taken = connect.taking_what_it_holds(args, in_place, said)
+    except (ConfigFileError, connect.EntryNotRead, connect.NotTakenOver):
+        return args, None
+    if (taken.platform_url, taken.platform_oauth_url, taken.config) == (None, None, args.config):
+        return args, None
+    return taken, in_place.where
+
+
+def _cmd_status(config, args, taken_from: Path | None = None) -> None:
+    from . import connect, local_state
+    from .doctor import _printable
 
     where = local_state.folder(config)
     state = local_state.read(where)
@@ -650,10 +723,14 @@ def _cmd_status(config, args) -> None:
             described = _RUNS_AND_HAS_NOT_SAID
         if others and described == local_state.NOT_RUNNING:
             # "Not running" is of the address that was asked about, and
-            # says so: a plain `status` asks about the hosted AutoGPT, on
-            # a computer that may be connected to another.
-            described = f"Not running for {config.platform_url}, the AutoGPT this was asked about."
-        print(f"This computer: {described}")
+            # says so: a plain `status` asks about the hosted AutoGPT
+            # where no start-at-login entry names another
+            # (_status_options), on a computer that may be connected to
+            # another. A WebSocket address, where one is set, is the one the
+            # state was read for.
+            asked = config.platform_ws_url or config.platform_url
+            described = f"Not running for {asked}, the AutoGPT this was asked about."
+        print(_printable(f"This computer: {described}"))
         if others:
             how = "; ".join(local_state.describe(other) for other in others)
             print(
@@ -671,8 +748,37 @@ def _cmd_status(config, args) -> None:
             for line in local_state.on_or_off(state):
                 print(f"  {line}")
         if local_state.is_paused(where):
-            print("  Paused: no connection is made until `autogpt-shim resume`.")
-    print(f"Configured platform: {config.platform_url}")
+            # Typed with the options this run went by, which may be the
+            # entry's (_status_options): a bare `resume` takes away the
+            # pause of the AutoGPT a bare command names, which can be
+            # another, and says "Resumed." all the same.
+            resume = connect.typed_with(args)("resume")
+            # As `revoke` says its command: a config file's name this
+            # output can't carry must not end status before the rest.
+            says = f"  Paused: no connection is made until `{resume}`."
+            shown = _printable(says)
+            print(shown)
+            if shown != says:
+                print(f"  {_NOT_EXACT}")
+    # Escaped as the Paused line is: an address or a name this output can't
+    # carry must not end status.
+    print(_printable(f"Configured platform: {config.platform_url}"))
+    if config.platform_ws_url:
+        # A WebSocket address picks the AutoGPT it connects to, and the state
+        # this status read, whatever the configured platform says.
+        source = f", as {taken_from} starts it" if taken_from is not None else ""
+        print(_printable(f"  It connects to {config.platform_ws_url}{source}."))
+    elif "platform_url" not in config.model_fields_set:
+        # Whatever was taken from the entry: one that names only the sign-in
+        # pages, or a config file without an address, starts it for the
+        # hosted AutoGPT too.
+        print("  No --platform-url given: this is the hosted default.")
+    elif taken_from is not None:
+        print(
+            _printable(
+                f"  No --platform-url given: the address is the one {taken_from} starts it with."
+            )
+        )
     if config.session_id and config.session_id.strip():
         print(f"Legacy session: {config.session_id.strip()}")
         print(f"Configured allowed_root: {config.allowed_root}")
@@ -1047,6 +1153,7 @@ def _print_autostart_status(on: bool | None = None) -> None:
     service manager has it turned on and runs it now, where the caller
     asked already (_asked_of_the_service_manager)."""
     from . import install as _install
+    from .doctor import _printable
 
     plat = _install._current_platform_for_install()
     if on is None:
@@ -1054,7 +1161,8 @@ def _print_autostart_status(on: bool | None = None) -> None:
     status = _install.status_for(plat)
     marker = "installed" if status.installed else "not installed"
     print(f"Autostart entry ({status.platform}): {marker}")
-    print(f"  path: {status.target_path}")
+    # A folder's name this output can't carry must not end status here.
+    print(_printable(f"  path: {status.target_path}"))
     if not status.installed:
         # The enable command names the entry's file, and the notes describe it.
         print("  set up with: autogpt-shim install")
