@@ -2794,6 +2794,9 @@ class TestWorkflow(unittest.TestCase):
         self.assertEqual(upload["with"]["name"], download["with"]["name"])
         # A week: re-running only a failed report can still read them.
         self.assertEqual(upload["with"]["retention-days"], 7)
+        # Re-running every job uploads them again into the same run, which
+        # fails unless the new set replaces the old one.
+        self.assertIs(upload["with"]["overwrite"], True)
         written = script_step(jobs["collect"], "collect")["env"]["ROLLOUT_FACTS_PATH"]
         read = script_step(jobs["report"], "report")["env"]["ROLLOUT_FACTS_PATH"]
         self.assertEqual(upload["with"]["path"], written)

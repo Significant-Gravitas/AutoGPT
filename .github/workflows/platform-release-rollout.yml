@@ -87,11 +87,14 @@ jobs:
       # The facts are tags, dates, pull request numbers and titles, release
       # highlights and flag keys: all public in this repository already. Kept
       # a week, so re-running only a failed report posts what was collected.
+      # Re-running every job collects again and replaces them: the run then
+      # holds one set, the one the report downloads.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rollout-facts
           path: ${{ runner.temp }}/rollout/facts.json
           retention-days: 7
+          overwrite: true
           if-no-files-found: error
 
   report:
