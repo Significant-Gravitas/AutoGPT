@@ -16,6 +16,7 @@ from redis.exceptions import LockNotOwnedError
 from backend.copilot import scheduler_write_lock
 from backend.copilot.at_reset_lock import at_reset_job_lock
 from backend.copilot.at_reset_lock_fixtures import FakeAtResetRedis
+from backend.util.testing import DroppedCancel, cancel_left_running
 
 JOB = "at-reset-send-sess-1"
 KEY = f"copilot:at_reset_lock:{JOB}"
@@ -118,6 +119,33 @@ async def test_renewing_stops_once_the_lock_is_gone(
         await asyncio.sleep(0.05)
     lock.reacquire.assert_awaited_once()
     lock.release.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_renewing_stops_when_a_renewal_drops_the_cancel(
+    redis, renew_often, mocker: pytest_mock.MockerFixture
+):
+    """Letting go cancels the renewal. One that drops that cancel, as
+    redis-py's can on Python 3.11, mustn't go on renewing a lock whose
+    release failed, which would keep the job locked for ever."""
+    renewal = DroppedCancel()
+    lock = MagicMock(
+        acquire=AsyncMock(return_value=True),
+        reacquire=renewal.call,
+        release=AsyncMock(side_effect=RedisConnectionError("blip")),
+    )
+    mocker.patch.object(redis, "lock", return_value=lock)
+    earlier = set(scheduler_write_lock._renewals)
+    async with at_reset_job_lock(JOB):
+        await asyncio.wait_for(renewal.in_flight.wait(), 10)
+        (renewing,) = scheduler_write_lock._renewals - earlier
+    try:
+        done, _ = await asyncio.wait([renewing], timeout=10)
+    finally:
+        await cancel_left_running(renewing)
+
+    assert renewing in done
+    assert renewal.dropped
 
 
 @pytest.mark.asyncio

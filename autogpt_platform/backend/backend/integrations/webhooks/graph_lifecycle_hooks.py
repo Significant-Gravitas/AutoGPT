@@ -1,18 +1,22 @@
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Optional, cast, overload
+from typing import TYPE_CHECKING, Optional, cast
 
 from backend.blocks._base import BlockSchema
+from backend.blocks.autopilot import AutoPilotTransport
+from backend.copilot.constants import AUTOPILOT_BLOCK_ID
 from backend.data.graph import set_node_webhook
 from backend.data.integrations import get_webhook
+from backend.integrations.credential_scope import credential_scope
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.util.exceptions import GraphActivationError, SharedCredentialsRefusedError
 from backend.util.url_redaction import mask_credential
 
 from . import get_webhook_manager, supports_webhooks
+from .utils import prune_webhook_with_credential_lease
 
 if TYPE_CHECKING:
-    from backend.data.graph import BaseGraph, GraphModel, Node, NodeModel
+    from backend.data.graph import GraphModel, Node, NodeModel
     from backend.data.model import Credentials
 
     from ._base import BaseWebhooksManager
@@ -39,12 +43,9 @@ async def before_graph_activate(graph: "GraphModel", user_id: str) -> "GraphMode
         GraphActivationError: when a required node credential is missing or
             unusable.
     """
-    await clear_unowned_auto_credentials(graph, user_id)
-    graph = await _before_graph_activate(graph, user_id)
-    graph.sub_graphs = await asyncio.gather(
-        *(_before_graph_activate(sub_graph, user_id) for sub_graph in graph.sub_graphs)
-    )
-    return graph
+    with credential_scope(graph.organization_id):
+        await clear_unowned_auto_credentials(graph, user_id)
+        return await _before_graph_activate(graph, user_id)
 
 
 async def clear_unowned_auto_credentials(graph: "GraphModel", user_id: str) -> None:
@@ -59,7 +60,12 @@ async def clear_unowned_auto_credentials(graph: "GraphModel", user_id: str) -> N
     """
     if not graph.auto_credentials_refs():
         return
-    owned_ids = {c.id for c in await credentials_manager.store.get_all_creds(user_id)}
+    owned_ids = {
+        c.id
+        for c in await credentials_manager.scoped(
+            graph.organization_id
+        ).store.get_all_creds(user_id)
+    }
     for node, field_name, credentials_id in graph.clear_auto_credentials(
         keep_ids=owned_ids
     ):
@@ -69,22 +75,16 @@ async def clear_unowned_auto_credentials(graph: "GraphModel", user_id: str) -> N
         )
 
 
-@overload
-async def _before_graph_activate(graph: "GraphModel", user_id: str) -> "GraphModel": ...
-
-
-@overload
-async def _before_graph_activate(graph: "BaseGraph", user_id: str) -> "BaseGraph": ...
-
-
-async def _before_graph_activate(graph: "BaseGraph | GraphModel", user_id: str):
+async def _before_graph_activate(graph: "GraphModel", user_id: str) -> "GraphModel":
     get_credentials = credentials_manager.cached_getter(user_id)
 
     # Collect every (node, field) credential reference up front so we can
     # resolve them in one parallel batch — important when a graph has
     # several distinct OAuth credentials that each need a refresh round-trip.
     refs: list[tuple["Node | NodeModel", str, dict, BlockSchema]] = []
-    for new_node in graph.nodes:
+    # One batch for the graph and all its sub-graphs, so a save loads the user's
+    # credentials once however many sub-graphs it carries.
+    for new_node in (n for g in (graph, *graph.sub_graphs) for n in g.nodes):
         block_input_schema = cast(BlockSchema, new_node.block.input_schema)
         for creds_field_name in block_input_schema.get_credentials_fields():
             creds_meta = new_node.input_default.get(creds_field_name)
@@ -177,13 +177,18 @@ def _apply_credential_result(
 
     # If the credential field is optional (has a default in the schema, or
     # node metadata marks it optional), clear the stale reference instead
-    # of blocking the save.
+    # of blocking the save. An infra failure says nothing about the
+    # credential, so keep the reference and fail below instead.
     creds_field_optional = (
         new_node.credentials_optional
         or creds_field_name not in block_input_schema.get_required_fields()
     )
-    if creds_field_optional:
-        new_node.input_default[creds_field_name] = {}
+    if creds_field_optional and not unavailable:
+        # A stored node says "not configured" by leaving the key out, as the
+        # builder does; an id-less object fails the field's credentials
+        # schema anywhere it isn't cleared first.
+        _preserve_legacy_autopilot_transport(new_node, creds_field_name)
+        new_node.input_default.pop(creds_field_name, None)
         logger.warning(
             f"Node #{new_node.id}: cleared stale optional "
             f"credentials #{creds_meta['id']} for "
@@ -219,6 +224,23 @@ def _apply_credential_result(
     )
 
 
+def _preserve_legacy_autopilot_transport(
+    new_node: "Node | NodeModel", creds_field_name: str
+) -> None:
+    """A submitted legacy AutoPilot node encodes ChatGPT billing as the
+    presence of `codex_credentials` and has no `transport`. Persist that
+    choice before dropping a deleted reference so `AutoPilotBlock.run`
+    reports the missing connection instead of billing platform credits.
+    """
+    if creds_field_name != "codex_credentials":
+        return
+    if new_node.input_default.get("transport") is not None:
+        return
+    if new_node.block_id != AUTOPILOT_BLOCK_ID:
+        return
+    new_node.input_default["transport"] = AutoPilotTransport.CODEX_APP_SERVER.value
+
+
 async def on_graph_deactivate(graph: "GraphModel", user_id: str):
     """
     Hook to be called when a graph is deactivated/deleted.
@@ -227,7 +249,9 @@ async def on_graph_deactivate(graph: "GraphModel", user_id: str):
     this hook calls `on_node_deactivate` on all nodes in `graph`.
     """
     # A webhook registered earlier on a platform key must still deregister.
-    get_credentials = credentials_manager.cached_getter(user_id, allow_sdk_default=True)
+    get_credentials = credentials_manager.scoped(graph.organization_id).cached_getter(
+        user_id, allow_sdk_default=True
+    )
     updated_nodes = []
     for node in graph.nodes:
         block_input_schema = cast(BlockSchema, node.block.input_schema)
@@ -305,9 +329,10 @@ async def on_node_deactivate(
             f"Pruning{' and deregistering' if credentials else ''} "
             f"webhook #{mask_credential(webhook_id)}"
         )
-        await webhooks_manager.prune_webhook_if_dangling(
-            user_id, webhook_id, credentials
-        )
+        if webhook.credentials_id:
+            await prune_webhook_with_credential_lease(user_id, webhook)
+        else:
+            await webhooks_manager.prune_webhook_if_dangling(user_id, webhook_id, None)
         if (
             cast(BlockSchema, block.input_schema).get_credentials_fields()
             and not credentials

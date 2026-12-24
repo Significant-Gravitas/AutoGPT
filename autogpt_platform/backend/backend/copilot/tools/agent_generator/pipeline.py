@@ -2,6 +2,7 @@
 
 import json
 import logging
+from collections import Counter
 from typing import Any, cast
 
 from backend.api.features.library.exceptions import (
@@ -15,13 +16,19 @@ from backend.copilot.tools.models import (
 )
 from backend.integrations.webhooks.graph_lifecycle_hooks import GraphActivationError
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
+from backend.util.tenancy_urls import builder_path, library_agent_path
 
 from .blocks import get_blocks_as_dicts
 from .core import get_library_agents_by_ids, save_agent_to_library
 from .fixer import AgentFixer
+from .limits import log_limit_hit
+from .switched_off_models import SwitchedOffMove
 from .validator import AgentValidator
 
 logger = logging.getLogger(__name__)
+
+# Kinds of move (block, old model, new model) the note lists before "and N more".
+_HINT_MOVES = 5
 
 MAX_AGENT_JSON_SIZE = 1_000_000  # 1 MB
 
@@ -47,6 +54,8 @@ def _error_text(error: Exception, external_caller: bool) -> str:
 async def fetch_library_agents(
     user_id: str | None,
     library_agent_ids: list[str],
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> list[dict[str, Any]] | None:
     """Fetch library agents by IDs for AgentExecutorBlock validation.
 
@@ -58,11 +67,38 @@ async def fetch_library_agents(
         agents = await get_library_agents_by_ids(
             user_id=user_id,
             agent_ids=library_agent_ids,
+            organization_id=organization_id,
+            team_id=team_id,
         )
         return cast(list[dict[str, Any]], agents)
     except Exception as e:
         logger.warning(f"Failed to fetch library agents by IDs: {e}")
         return None
+
+
+def agent_json_too_large(
+    agent_json: dict[str, Any], session_id: str | None, *, user_id: str | None = None
+) -> ErrorResponse | None:
+    """The error for a workflow over MAX_AGENT_JSON_SIZE, or None when it fits.
+    The fixer runs on the event loop and costs more with every node, so both
+    the save path and fix_agent_graph check this before it runs."""
+    json_size = len(json.dumps(agent_json))
+    if json_size <= MAX_AGENT_JSON_SIZE:
+        return None
+    log_limit_hit(
+        "agent_json_bytes",
+        user_id=user_id,
+        measured=json_size,
+        cap=MAX_AGENT_JSON_SIZE,
+    )
+    return ErrorResponse(
+        message=(
+            f"This workflow is too large ({json_size:,} bytes, "
+            f"max {MAX_AGENT_JSON_SIZE:,}). Reduce the number of nodes."
+        ),
+        error="agent_json_too_large",
+        session_id=session_id,
+    )
 
 
 async def fix_validate_and_save(
@@ -82,6 +118,7 @@ async def fix_validate_and_save(
     team_id: str | None = None,
     move_webhook_presets: bool = True,
     external_caller: bool = False,
+    saved_agent: dict[str, Any] | None = None,
 ) -> ToolResponseBase:
     """Shared pipeline: auto-fix → validate → preview or save.
 
@@ -101,44 +138,61 @@ async def fix_validate_and_save(
             onto the new version.
         external_caller: An External API client is saving; a failed save
             tells it only what was written for it.
+        saved_agent: The stored version an edit starts from: a node keeps a
+            switched-off model it already has there. None for new work.
 
     Returns:
         An appropriate ToolResponseBase subclass.
     """
-    # Size guard
-    json_size = len(json.dumps(agent_json))
-    if json_size > MAX_AGENT_JSON_SIZE:
-        return ErrorResponse(
-            message=(
-                f"Agent JSON is too large ({json_size:,} bytes, "
-                f"max {MAX_AGENT_JSON_SIZE:,}). Reduce the number of nodes."
-            ),
-            error="agent_json_too_large",
-            session_id=session_id,
-        )
+    if (
+        too_large := agent_json_too_large(agent_json, session_id, user_id=user_id)
+    ) is not None:
+        return too_large
 
     blocks = get_blocks_as_dicts()
 
     # Auto-fix
+    fixer = AgentFixer()
     try:
-        fixer = AgentFixer()
-        agent_json = fixer.apply_all_fixes(agent_json, blocks, library_agents)
+        agent_json = fixer.apply_all_fixes(
+            agent_json, blocks, library_agents, saved_agent=saved_agent
+        )
         fixes = fixer.get_fixes_applied()
         if fixes:
-            logger.info(f"Applied {len(fixes)} auto-fixes to agent JSON")
+            logger.info(f"Applied {fixer.fixes_count} auto-fixes to agent JSON")
     except Exception as e:
         logger.warning(f"Auto-fix failed: {e}")
+        # The fixes run in order, so one that raised before the model fix
+        # skipped it, and a new node would be saved on a switched-off model.
+        # Running it again is harmless: a node it already moved or kept
+        # stays as it is.
+        try:
+            agent_json = fixer.fix_ai_model_parameter(
+                agent_json, blocks, saved_models=fixer.saved_models
+            )
+        except Exception as model_fix_error:
+            logger.warning(
+                f"Model fix after a failed auto-fix failed: {model_fix_error}"
+            )
+    # The fixes edit agent_json in place, so a model moved before a later fix
+    # raised stays moved, and the note must still say so.
+    retired_models_hint = _retired_models_hint(fixer.retired_models_replaced)
 
     # Validate
     try:
         validator = AgentValidator()
-        is_valid, _ = validator.validate(agent_json, blocks, library_agents)
+        is_valid, _ = validator.validate(
+            agent_json, blocks, library_agents, user_id=user_id
+        )
         if not is_valid:
             errors = validator.errors
+            # Past the cap the run stopped, so the count is a floor.
+            count = validator.listed_error_count
+            at_least = "at least " if validator.truncated else ""
             return ErrorResponse(
                 message=(
-                    f"Validation failed with {len(errors)} error"
-                    f"{'s' if len(errors) != 1 else ''}."
+                    f"Validation failed with {at_least}{count} error"
+                    f"{'s' if count != 1 else ''}."
                 ),
                 error="validation_failed",
                 details={"errors": errors},
@@ -193,6 +247,7 @@ async def fix_validate_and_save(
                     preview_message
                     or f"Workflow '{agent_name}' with {node_count} blocks is ready."
                 )
+                + retired_models_hint
                 + metadata_hint
             ),
             agent_json=agent_json,
@@ -224,14 +279,24 @@ async def fix_validate_and_save(
         return AgentSavedResponse(
             message=(
                 (save_message or f"Workflow '{created_graph.name}' has been saved!")
+                + retired_models_hint
                 + metadata_hint
             ),
             agent_id=created_graph.id,
             agent_name=created_graph.name,
             graph_version=created_graph.version,
             library_agent_id=library_agent.id,
-            library_agent_link=f"/library/agents/{library_agent.id}",
-            agent_page_link=f"/build?flowID={created_graph.id}",
+            library_agent_link=library_agent_path(
+                library_agent.id,
+                library_agent.organization_id,
+                library_agent.team_id,
+            ),
+            agent_page_link=builder_path(
+                created_graph.id,
+                created_graph.version,
+                library_agent.organization_id,
+                library_agent.team_id,
+            ),
             session_id=session_id,
         )
     except Exception as e:
@@ -243,3 +308,24 @@ async def fix_validate_and_save(
             details={"exception": detail},
             session_id=session_id,
         )
+
+
+def _retired_models_hint(moves: list[SwitchedOffMove]) -> str:
+    """A note for Otto saying which blocks' nodes the fixer moved off a
+    switched-off model and the model they use now, so Otto reports the model
+    the workflow uses. It names blocks and catalog spellings only, never text
+    from the nodes, and lists at most _HINT_MOVES kinds of move."""
+    if not moves:
+        return ""
+    counts = Counter(moves)
+    shown = [
+        f"{move.block} uses '{move.new}' instead of '{move.old}' "
+        f"({count} node{'' if count == 1 else 's'})"
+        for move, count in list(counts.items())[:_HINT_MOVES]
+    ]
+    if len(counts) > _HINT_MOVES:
+        shown.append(f"and {len(counts) - _HINT_MOVES} more")
+    return (
+        " Note: some nodes were on a switched-off model and now use another: "
+        f"{'; '.join(shown)}. Tell the user which model these nodes use now."
+    )

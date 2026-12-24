@@ -6,6 +6,7 @@ import { markExpertThreadSource } from "@/services/experts/expert-thread-source"
 import { trackFunnel } from "@/services/experts/experts-analytics";
 import { useState } from "react";
 import { toast as sonnerToast } from "sonner";
+import { useChatUsageOrganization } from "../../ChatUsageOrganizationContext";
 import { toastSendFailure } from "../../helpers/sendFailureToast";
 import type { ExpertIdentity, ExpertIdentityMap } from "../../useExpertMap";
 import {
@@ -65,6 +66,7 @@ export function useSuggestedTasks({
   canSend,
   isRecipientResolving,
 }: Args) {
+  const organizationId = useChatUsageOrganization();
   const [sendingId, setSendingId] = useState<string | null>(null);
   const recipient = useTaskRecipient({
     recipientID,
@@ -121,6 +123,7 @@ export function useSuggestedTasks({
           title: "Could not start that task",
           error,
           recovery: "it is still in your suggestions",
+          organizationId,
         });
       })
       .finally(() => {
@@ -180,6 +183,7 @@ export function useSuggestedTasks({
         <Button
           variant="secondary"
           size="xs"
+          shape="sharp"
           onClick={() => {
             sonnerToast.dismiss(toastId);
             undoRemove(before, [task.id]);

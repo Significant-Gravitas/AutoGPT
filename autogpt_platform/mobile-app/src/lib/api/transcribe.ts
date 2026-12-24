@@ -1,6 +1,8 @@
 import { getSessionCookie } from "@/lib/auth/nativeSession";
 import { FRONTEND_URL } from "@/lib/env";
 
+import { formDataFile } from "./formDataFile";
+
 /** A refused transcription; `status` is null when no answer came back. */
 export class TranscribeError extends Error {
   status: number | null;
@@ -21,11 +23,10 @@ export async function transcribe(uri: string, context?: string) {
   const cookie = getSessionCookie();
   const body = new FormData();
   // The route names the upstream file by the subtype: `recording.m4a`.
-  body.append("audio", {
-    uri,
-    name: "recording.m4a",
-    type: "audio/m4a",
-  } as unknown as Blob);
+  body.append(
+    "audio",
+    formDataFile({ uri, name: "recording.m4a", type: "audio/m4a" }),
+  );
   const draft = context?.trim();
   if (draft) body.append("context", draft);
 

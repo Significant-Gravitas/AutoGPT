@@ -1,6 +1,12 @@
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
+
+# What a finished run comes to, by the Library's rule
+# (`frontend/src/lib/run-health.ts`): a failed step doesn't fail its run, so a
+# COMPLETED run whose steps errored "completed with errors".
+RunHealth = Literal["completed", "completed_with_errors", "failed"]
 
 
 class BriefingRunItem(BaseModel):
@@ -32,6 +38,9 @@ class BriefingRunItem(BaseModel):
     # The execution's own `trigger_source`, set even when a schedule created
     # before its job carried a `schedule_id` fired the run.
     trigger_source: str | None = None
+    # The run's `stats.node_error_count`. A row stored before the field
+    # existed reads as 0, so its completed runs stay plain completions.
+    failed_step_count: int = Field(default=0, ge=0)
 
 
 class BriefingDecisionItem(BaseModel):
@@ -61,6 +70,10 @@ class BriefingContent(BaseModel):
     # Split by outcome because home reports completed and failed separately.
     completed_total: int = Field(default=0, ge=0)
     failed_total: int = Field(default=0, ge=0)
+    # How many of `completed_total` had a step fail. A subset rather than a
+    # third bucket, so `completed_total` keeps counting every completed run
+    # for its other readers, and a row stored before the field reads as none.
+    completed_with_errors_total: int = Field(default=0, ge=0)
     # The AI-voice lede (see `narrative.py`), written once by the 9am job.
     # Optional because it is best-effort: rows stored before the field existed,
     # and any briefing whose narrative call failed, carry None and render as

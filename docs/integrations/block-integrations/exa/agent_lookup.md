@@ -1,7 +1,16 @@
+---
+description: Check on or wait for an Exa Agent run started elsewhere in a workflow, and get its answer, structured output, citations and cost.
+layout:
+  description:
+    visible: false
+---
+
 # Exa Agent Lookup
 <!-- MANUAL: file_description -->
 Blocks for checking on and waiting for Exa Agent runs started elsewhere in a workflow.
 <!-- END MANUAL -->
+
+[Exa on AutoGPT](https://agpt.co/integrations/exa/)
 
 ## Exa Get Agent Run
 

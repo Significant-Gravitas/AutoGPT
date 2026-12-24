@@ -27,12 +27,12 @@ from collections.abc import Iterator
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
 
-from backend.copilot import usage_activation_fixtures
+from backend.copilot import database_manager_fixtures, usage_activation_fixtures
 from backend.copilot.trial_cost_context import TrialCostContext
 from backend.data.dream_pass_models import (
     DREAM_TEXT_FIELDS,
@@ -55,9 +55,10 @@ async def server():
     return None
 
 
-@pytest_asyncio.fixture(scope="session", loop_scope="session", autouse=True)
-async def graph_cleanup():
-    """No-op graph cleanup stub."""
+@pytest.fixture(scope="session", autouse=True)
+def graph_cleanup():
+    """No-op graph cleanup stub. Not async: setting it up must not run the
+    event loop between billing_e2e's database manager fake and dream's."""
     yield
 
 
@@ -561,6 +562,10 @@ def _order(value: Enum | None) -> int:
 # usage state unless it sets its own.
 usage_snapshot = usage_activation_fixtures.usage_snapshot
 
+# No database manager runs in the copilot-sdk shard (see sdk/conftest.py).
+fake_database_manager_clients = database_manager_fixtures.fake_database_manager_clients
+database_manager = database_manager_fixtures.database_manager
+
 
 @pytest.fixture(autouse=True)
 def fake_dream_db(monkeypatch: pytest.MonkeyPatch) -> FakeDreamDb:
@@ -659,14 +664,49 @@ def stub_dream_session_route(monkeypatch: pytest.MonkeyPatch) -> None:
 
     ``apply._create_dream_session`` resolves the owner's default chat route,
     which reads the user row through the database accessors. Without the
-    test server those fall back to the DatabaseManager RPC client, whose
-    connection retry runs for close to an hour. No dream test asserts on the
-    route, so answer "platform, no credential" up front.
+    test server those fall back to the DatabaseManager RPC client, which
+    sends a call nothing answers again for five minutes. No dream test
+    asserts on the route, so answer "platform, no credential" up front.
     """
 
-    async def _platform_route(user_id: str) -> tuple[str, None]:
+    async def _platform_route(user_id: str, **kwargs) -> tuple[str, None]:
         return ("platform", None)
 
     monkeypatch.setattr(
         "backend.copilot.dream.apply.resolve_default_chat_route", _platform_route
+    )
+
+
+@pytest.fixture(autouse=True)
+def memory_storage_boundary(request, monkeypatch):
+    if request.node.get_closest_marker("integration"):
+        return
+    from backend.copilot.graphiti import scope_resolution
+    from backend.data import db_accessors
+
+    memory_store = MagicMock()
+    memory_store.get_personal_memory_organization = AsyncMock(return_value="org-1")
+    memory_store.register_memory_scope = AsyncMock()
+    memory_store.list_memory_scopes = AsyncMock(return_value=[])
+    monkeypatch.setattr(scope_resolution, "memory_db", lambda: memory_store)
+    monkeypatch.setattr(db_accessors, "memory_db", lambda: memory_store)
+    monkeypatch.setattr(
+        "backend.copilot.dream.orchestrator.memory_db", lambda: memory_store
+    )
+
+
+@pytest.fixture(autouse=True)
+def memory_callback_access(monkeypatch):
+    from contextlib import asynccontextmanager
+
+    class Guard:
+        async def run(self, action, **_):
+            return await action
+
+    @asynccontextmanager
+    async def access(scope, *, starting):
+        yield Guard()
+
+    monkeypatch.setattr(
+        "backend.copilot.dream.batch_callbacks.memory_scope_access", access
     )

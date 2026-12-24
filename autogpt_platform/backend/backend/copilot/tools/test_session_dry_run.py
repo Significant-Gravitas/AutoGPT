@@ -85,6 +85,8 @@ class TestRunBlockToolSessionDryRun:
             mock_prep_result.input_data = {"query": "test"}
             mock_prep_result.matched_credentials = {}
             mock_prep_result.synthetic_node_id = "node-1"
+            mock_prep_result.required_non_credential_keys = {"query"}
+            mock_prep_result.provided_input_keys = {"query"}
             mock_prep.return_value = mock_prep_result
 
             # Set up execute_block to return a success
@@ -119,7 +121,6 @@ class TestRunBlockToolSessionDryRun:
                 "backend.copilot.tools.run_block.prepare_block_for_execution"
             ) as mock_prep,
             patch("backend.copilot.tools.run_block.execute_block") as mock_exec,
-            patch("backend.copilot.tools.run_block.check_hitl_review") as mock_hitl,
         ):
             mock_prep_result = MagicMock()
             mock_prep_result.block = mock_block
@@ -129,8 +130,6 @@ class TestRunBlockToolSessionDryRun:
             mock_prep_result.required_non_credential_keys = {"query"}
             mock_prep_result.provided_input_keys = {"query"}
             mock_prep.return_value = mock_prep_result
-
-            mock_hitl.return_value = ("node-exec-1", {"query": "test"})
 
             mock_exec.return_value = MagicMock(
                 message="Block executed",
@@ -186,7 +185,7 @@ class TestRunAgentToolSessionDryRun:
 
         with (
             patch("backend.copilot.tools.run_agent.graph_db"),
-            patch("backend.copilot.tools.run_agent.library_db"),
+            patch("backend.copilot.tools.run_agent.library_db") as mock_library_db,
             patch(
                 "backend.copilot.tools.run_agent.fetch_graph_from_store_slug",
                 return_value=(mock_graph, None),
@@ -204,13 +203,20 @@ class TestRunAgentToolSessionDryRun:
                 new_callable=AsyncMock,
             ),
             patch(
-                "backend.copilot.tools.run_agent.orgs_db",
+                "backend.copilot.tools.utils.orgs_db",
                 return_value=MagicMock(
                     get_user_default_team=AsyncMock(return_value=(None, None))
                 ),
             ),
             patch("backend.copilot.tools.run_agent.execution_utils") as mock_exec_utils,
+            patch(
+                "backend.copilot.tools.run_agent._safe_link_to_chat_share",
+                new=AsyncMock(),
+            ),
         ):
+            mock_library_db.return_value.get_library_agent_by_graph_id = AsyncMock(
+                return_value=None
+            )
             mock_exec_utils.add_graph_execution = AsyncMock(return_value=mock_execution)
 
             await tool._execute(

@@ -30,6 +30,7 @@ from backend.copilot.rate_limit import (
 )
 from backend.executor.scheduler import (
     _MAX_AT_RESET_RETRIES,
+    _MAX_PLAN_ENDED_WAITS,
     CopilotTurnJobArgs,
     Jobstores,
     Scheduler,
@@ -110,7 +111,9 @@ def fire_env():
         add_copilot_turn_schedule=AsyncMock(), delete_schedule=AsyncMock()
     )
     limits = (3_000_000, 6_000_000, SubscriptionTier.PRO)
+    access = MagicMock(has_live_resource_access=AsyncMock(return_value=True))
     with (
+        patch(f"{_SCHEDULER}.get_database_manager_async_client", return_value=access),
         patch(
             f"{_SCHEDULER}.load_at_reset_chat", AsyncMock(return_value=_chat())
         ) as load,
@@ -123,6 +126,7 @@ def fire_env():
         patch(f"{_AT_RESET}.get_usage_status", AsyncMock()) as usage,
     ):
         yield SimpleNamespace(
+            access=access.has_live_resource_access,
             load=load,
             dispatch=dispatch,
             client=client,
@@ -131,6 +135,26 @@ def fire_env():
             gate=gate,
             usage=usage,
         )
+
+
+@pytest.mark.asyncio
+async def test_at_reset_refuses_revoked_saved_scope_without_moving_it(fire_env):
+    fire_env.access.return_value = False
+    await _fire(_args("send"))
+    fire_env.dispatch.assert_not_awaited()
+    fire_env.access.assert_awaited_once_with(USER, None, None, "execute")
+    retried = fire_env.client.add_copilot_turn_schedule.await_args.kwargs
+    assert retried["organization_id"] is None
+    assert retried["team_id"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["user_id", "organization_id", "team_id"])
+async def test_at_reset_refuses_a_chat_outside_saved_scope(fire_env, field):
+    setattr(fire_env.load.return_value.session, field, "foreign")
+    await _fire(_args("send"))
+    fire_env.dispatch.assert_not_awaited()
+    fire_env.access.assert_not_awaited()
 
 
 @pytest.fixture
@@ -249,6 +273,113 @@ def test_cancel_removes_only_the_owners_job_and_is_idempotent(live_scheduler):
     assert live_scheduler.cancel_at_reset_turn(USER, SESSION, "resume") is True
     assert live_scheduler.scheduler.get_jobs(jobstore=Jobstores.EXECUTION.value) == []
     assert live_scheduler.cancel_at_reset_turn(USER, SESSION, "resume") is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["platform", "codex"])
+@pytest.mark.parametrize("kind", ["send", "resume"])
+async def test_one_in_an_org_whose_plan_ended_waits_for_the_renewal(
+    fire_env, kind, route
+):
+    """Neither fired into the read-only organization (a chat on the person's
+    own connection) nor dropped for the allowance the ended plan leaves (one
+    on the platform's): put back under its own id an hour on, it fires at the
+    first check after an admin renews the plan."""
+    chat = _chat()
+    chat.session.organization_id = "team-org"
+    chat.session.team_id = "team-1"
+    chat.session.metadata.llm_auth_provider = route
+    fire_env.load.return_value = chat
+    held = _args(kind, organization_id="team-org", team_id="team-1")
+    ended = AsyncMock(return_value=True)
+
+    with patch(f"{_SCHEDULER}.org_plan_has_ended", ended):
+        await _fire(held)
+
+        fire_env.dispatch.assert_not_awaited()
+        ended.assert_awaited_once_with("team-org")
+        put_back = fire_env.client.add_copilot_turn_schedule.await_args.kwargs
+        assert put_back["schedule_id"] == held.schedule_id
+        assert put_back["purpose"] == kind
+        assert put_back["created_at"] == SET_AT
+        assert put_back["plan_ended_wait_count"] == 1
+        wait = put_back["run_at"] - datetime.now(UTC)
+        assert timedelta(minutes=55) < wait <= timedelta(hours=1)
+
+        ended.return_value = False  # the plan is renewed
+        await _fire(held.model_copy(update={"plan_ended_wait_count": 1}))
+
+    fire_env.dispatch.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "waits, put_back",
+    [(_MAX_PLAN_ENDED_WAITS - 1, True), (_MAX_PLAN_ENDED_WAITS, False)],
+    ids=["the-last-check-of-90-days", "after-90-days"],
+)
+async def test_a_hold_ends_after_90_days_of_hourly_checks(fire_env, waits, put_back):
+    """A plan not renewed in 90 days drops the turn rather than checking
+    forever; up to then each check puts it back."""
+    chat = _chat()
+    chat.session.organization_id = "team-org"
+    chat.session.team_id = "team-1"
+    fire_env.load.return_value = chat
+    held = _args(
+        "send",
+        organization_id="team-org",
+        team_id="team-1",
+        plan_ended_wait_count=waits,
+    )
+
+    with patch(f"{_SCHEDULER}.org_plan_has_ended", AsyncMock(return_value=True)):
+        await _fire(held)
+
+    fire_env.dispatch.assert_not_awaited()
+    assert fire_env.client.add_copilot_turn_schedule.await_count == int(put_back)
+
+
+@pytest.mark.asyncio
+async def test_a_plan_that_ends_again_after_its_renewal_holds_it_from_zero(fire_env):
+    """A renewal starts the hold's 90 days over. Carried on, an earlier
+    hold's checks would drop the turn that much sooner when the plan ends
+    again."""
+    chat = _chat()
+    chat.session.organization_id = "team-org"
+    chat.session.team_id = "team-1"
+    fire_env.load.return_value = chat
+    job = _args(
+        "send", organization_id="team-org", team_id="team-1", plan_ended_wait_count=40
+    )
+    ended = AsyncMock(return_value=True)
+    added = fire_env.client.add_copilot_turn_schedule
+
+    with patch(f"{_SCHEDULER}.org_plan_has_ended", ended):
+        await _fire(job)
+        job = _as_put_back(job, added.await_args.kwargs)
+        assert job.plan_ended_wait_count == 41
+
+        ended.return_value = False  # staff renew the plan
+        fire_env.busy.return_value = True  # its chat is busy: back in 5 minutes
+        await _fire(job)
+        job = _as_put_back(job, added.await_args.kwargs)
+
+        ended.return_value = True  # the plan ends again
+        fire_env.busy.return_value = False
+        await _fire(job)
+
+    fire_env.dispatch.assert_not_awaited()
+    assert added.await_args.kwargs["plan_ended_wait_count"] == 1
+
+
+def _as_put_back(job: CopilotTurnJobArgs, put_back: dict) -> CopilotTurnJobArgs:
+    """*job* as its put-back added it again."""
+    return job.model_copy(
+        update={
+            count: put_back[count]
+            for count in ("cap_retry_count", "plan_ended_wait_count")
+        }
+    )
 
 
 @pytest.mark.asyncio
@@ -426,6 +557,17 @@ async def test_a_refused_dispatch_puts_it_back(fire_env, chat_blocked_events):
 
 
 @pytest.mark.asyncio
+async def test_a_membership_that_cannot_be_read_puts_it_back(fire_env):
+    fire_env.access.side_effect = RuntimeError("database manager unavailable")
+    fire_env.load.return_value.session.organization_id = "org-sched"
+    fire_env.load.return_value.session.team_id = "team-sched"
+    await _fire(_args("send", organization_id="org-sched", team_id="team-sched"))
+    fire_env.dispatch.assert_not_awaited()
+    readded = fire_env.client.add_copilot_turn_schedule.await_args.kwargs
+    assert (readded["purpose"], readded["cap_retry_count"]) == ("send", 1)
+
+
+@pytest.mark.asyncio
 async def test_a_turn_that_fires_sends_nothing(fire_env, chat_blocked_events):
     await _fire(_args("send"))
     fire_env.dispatch.assert_awaited_once()
@@ -476,12 +618,26 @@ async def test_followups_keep_their_own_path(fire_env):
     followup = CopilotTurnJobArgs(
         schedule_id="sched-1", user_id=USER, session_id=SESSION, message="check CI"
     )
-    open_chat = MagicMock(archived_at=None, expert_id=None)
+    # A follow-up fires only while its owner still has live access to the
+    # chat's org/team, and only into a chat still in the job's scope.
+    rpc = MagicMock(has_live_resource_access=AsyncMock(return_value=True))
     with (
-        patch(f"{_SCHEDULER}.get_chat_session", AsyncMock(return_value=open_chat)),
+        patch(
+            f"{_SCHEDULER}.get_chat_session",
+            AsyncMock(
+                return_value=MagicMock(
+                    archived_at=None, expert_id=None, organization_id=None, team_id=None
+                )
+            ),
+        ),
+        patch(f"{_SCHEDULER}.get_database_manager_async_client", return_value=rpc),
         patch(
             f"{_SCHEDULER}.get_chat_session_metadata",
-            AsyncMock(return_value=open_chat),
+            AsyncMock(
+                return_value=MagicMock(
+                    archived_at=None, expert_id=None, organization_id=None, team_id=None
+                )
+            ),
         ),
     ):
         await _fire(followup)
