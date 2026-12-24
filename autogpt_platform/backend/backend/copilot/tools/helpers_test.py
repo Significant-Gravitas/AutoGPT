@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 from collections.abc import AsyncIterator
 from typing import Any, ClassVar, Literal
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -891,10 +892,11 @@ async def test_coerce_json_string_to_dict():
 
 
 @pytest.mark.asyncio(loop_scope="session")
-@pytest.mark.parametrize("bad", ["abc", "48 pallets", ""])
+@pytest.mark.parametrize("bad", ["violet-913", "48 violet-913 pallets", ""])
 async def test_malformed_number_is_an_error_not_zero(
     bad: str, caplog: pytest.LogCaptureFixture
 ):
+    caplog.set_level(logging.DEBUG)
     block = _make_coerce_block("num-block", "Num Block", {"count": int, "ratio": float})
 
     mock_workspace_db = MagicMock()
@@ -925,15 +927,20 @@ async def test_malformed_number_is_an_error_not_zero(
 
     assert isinstance(response, ErrorResponse)
     assert "`count`" in response.message
+    assert bad in response.message
     assert block._captured_inputs == {}
     credits.spend_credits.assert_not_awaited()
     assert not [r for r in caplog.records if r.levelname == "ERROR"]
+    # What a person typed is for them to read, not for our logs.
+    assert "Num Block was given an input" in caplog.text
+    assert "violet-913" not in caplog.text
 
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_malformed_number_fails_a_dry_run_before_simulating(
     caplog: pytest.LogCaptureFixture,
 ):
+    caplog.set_level(logging.DEBUG)
     block = _make_coerce_block("num-block", "Num Block", {"count": int})
     simulate = AsyncMock()
 
@@ -941,7 +948,7 @@ async def test_malformed_number_fails_a_dry_run_before_simulating(
         response = await execute_block(
             block=block,
             block_id="num-block",
-            input_data={"count": "abc"},
+            input_data={"count": "violet-913"},
             user_id=_TEST_USER_ID,
             session_id=_TEST_SESSION_ID,
             node_exec_id="exec-num-dry",
@@ -953,6 +960,9 @@ async def test_malformed_number_fails_a_dry_run_before_simulating(
     assert "`count`" in response.message
     simulate.assert_not_called()
     assert not [r for r in caplog.records if r.levelname == "ERROR"]
+    assert "violet-913" in response.message
+    assert "Num Block was given an input" in caplog.text
+    assert "violet-913" not in caplog.text
 
 
 @pytest.mark.asyncio(loop_scope="session")
