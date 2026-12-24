@@ -86,7 +86,7 @@ async def test_one_address_gets_100_verified_registrations_an_hour(
 ):
     address = own_address()
     for _ in range(oauth_registration._verified_ip_limiter.max_requests - 2):
-        await oauth_registration._verified_ip_limiter.check(address)
+        await oauth_registration._verified_ip_limiter.check(f"{ANTIGRAVITY}:{address}")
 
     with caplog.at_level(logging.WARNING, logger=oauth_registration.logger.name):
         ninety_ninth = await _register(registered, address, [CALLBACK])
@@ -128,6 +128,23 @@ async def test_a_full_verified_client_leaves_every_other_client_registering(
         f"Registrations as verified client {ANTIGRAVITY} reached the per-client "
         "limit"
     ]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.usefixtures("two_verified_clients")
+async def test_one_verified_clients_address_limit_leaves_another_client_registering(
+    registered: list[str],
+):
+    """Two verified clients can share an egress address."""
+    address = own_address()
+    for _ in range(oauth_registration._verified_ip_limiter.max_requests):
+        await oauth_registration._verified_ip_limiter.check(f"{ANTIGRAVITY}:{address}")
+
+    full = await _register(registered, address, [CALLBACK])
+    other_client = await _register(registered, address, [MUSE_CALLBACK])
+
+    assert full.status_code == 429, full.text
+    assert other_client.status_code == 201, other_client.text
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -177,7 +194,7 @@ async def test_a_refused_verified_registration_still_counts(registered: list[str
     caller any better."""
     address = own_address()
     for _ in range(oauth_registration._verified_ip_limiter.max_requests - 1):
-        await oauth_registration._verified_ip_limiter.check(address)
+        await oauth_registration._verified_ip_limiter.check(f"{ANTIGRAVITY}:{address}")
 
     bad = await _register(
         registered, address, [CALLBACK], token_endpoint_auth_method="client_secret_post"

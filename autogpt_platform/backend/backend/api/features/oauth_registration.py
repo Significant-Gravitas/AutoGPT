@@ -49,8 +49,9 @@ _per_ip_limiter = RateLimiter("oauth:register:ip", max_requests=10, window_secon
 _overall_limiter = RateLimiter("oauth:register", max_requests=500, window_seconds=3600)
 # A verified client's registrations (every redirect one of its callbacks) come
 # from its own servers, many people behind few addresses, so they count against
-# limits of their own: per address, then per client. They can't use up anyone
-# else's registrations, nor one verified client another's.
+# limits of their own: per client and address, then per client. They can't use
+# up anyone else's registrations, nor one verified client another's, even
+# behind the same address.
 _verified_ip_limiter = RateLimiter(
     "oauth:register:verified-ip", max_requests=100, window_seconds=3600
 )
@@ -173,7 +174,7 @@ async def _counted(ip: str, verified_client: Optional[str]) -> bool:
             and await _overall_limiter.check("all") is not None
         )
     for limiter, key, which in (
-        (_verified_ip_limiter, ip, "per-address"),
+        (_verified_ip_limiter, f"{verified_client}:{ip}", "per-address"),
         (_verified_client_limiter, verified_client, "per-client"),
     ):
         state = await limiter.check(key)
