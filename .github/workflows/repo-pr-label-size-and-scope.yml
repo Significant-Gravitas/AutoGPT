@@ -48,8 +48,8 @@ jobs:
         id: pick
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         env:
-          PR_NUMBER_INPUT: ${{ inputs.pr_number || (github.event_name == 'push' && '18579') || '' }}
-          HOURS_INPUT: ${{ inputs.hours }}
+          PR_NUMBER_INPUT: ${{ inputs.pr_number }}
+          HOURS_INPUT: ${{ inputs.hours || (github.event_name == 'push' && '1') || '' }}
         with:
           # Retries a call that failed on GitHub's side, the network or a rate limit. github-script
           # never retries 400, 401, 403, 404 or 422, so a refused label still reaches the 422 check.
