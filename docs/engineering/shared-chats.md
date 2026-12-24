@@ -160,6 +160,7 @@ Slices 1 and 2 stand on their own and can merge first; 3 needs 1; 3b needs 1–3
   creator's Codex subscription, someone else's turn fails: the subscription is
   looked up as the sender's and isn't found. Each person still picks the model
   for their own messages.
+- How cloud computers work in a chat with several people is still to be decided.
 - Background subtasks started by one person's turn aren't cancelled when someone
   else presses Stop.
 - The "needs you" question Otto raises in someone else's turn doesn't reach

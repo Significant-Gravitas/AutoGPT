@@ -24,13 +24,18 @@ from backend.copilot.model import (
 )
 from backend.copilot.pending_message_helpers import QueuePendingMessageResponse
 from backend.copilot.session_permissions import BUILDER_BLOCKED_TOOLS
+from backend.copilot.tools.expert_delegation import SESSION_MESSAGE_OPENING
 from backend.copilot.tools.find_session import (
     _MAX_SCAN_PAGES,
     _SCAN_LIMIT,
     MAX_RESULTS,
     FindSessionTool,
 )
-from backend.copilot.tools.message_session import MAX_MESSAGE_CHARS, MessageSessionTool
+from backend.copilot.tools.message_session import (
+    MAX_MESSAGE_CHARS,
+    MessageSessionTool,
+    _render,
+)
 from backend.copilot.tools.models import (
     ErrorResponse,
     SessionListResponse,
@@ -880,3 +885,13 @@ class TestMessageSessionGuards:
                     OWNER, _session(), session_id=TARGET_SESSION, message="hi"
                 )
         assert isinstance(result, SessionMessageResponse)
+
+
+def test_a_message_starts_with_what_tells_it_from_a_task():
+    """Stored messages are told apart by it, so it can't change."""
+    sender = ChatSession.new("user-1", dry_run=False)
+
+    rendered = _render(sender, "by the way")
+
+    assert SESSION_MESSAGE_OPENING == "<session_message from_session_id="
+    assert rendered.startswith(SESSION_MESSAGE_OPENING)
