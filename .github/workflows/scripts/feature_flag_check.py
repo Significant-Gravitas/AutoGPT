@@ -790,14 +790,18 @@ def check(
                 "or client-only flag; recreate it as a standard flag the server can evaluate.",
             )
         )
+    # Unset: PostHog was just read, as for the snapshot workflow's own check.
+    # A value this doesn't know says only that a read may not have arrived.
     read = env.get("FLAG_CHECK_READ", "fresh")
+    if read not in READ_OUTCOMES:
+        read = "pending"
     if missing:
         for line in _missing_message(missing, read):
             out(line)
     elif not_local:
         # The steps for missing flags hold this line; flags only in the wrong
         # form need it as much.
-        out(READ_OUTCOMES.get(read, READ_OUTCOMES["fresh"]))
+        out(READ_OUTCOMES[read])
     _report_unread(code.flags, projects, out)
     if missing or not_local or code.errors:
         return 1
@@ -868,7 +872,7 @@ def _missing_message(missing: list, read: str = "fresh") -> list[str]:
         "Default on -> enabled, 100%, saved in one step.",
         "No PostHog access? Ask a maintainer on the PR. Not your flag? It was removed "
         "from PostHog; tell the team.",
-        READ_OUTCOMES.get(read, READ_OUTCOMES["fresh"]),
+        READ_OUTCOMES[read],
         "See docs/engineering/feature-flags.md#adding-a-flag",
     ]
     return lines

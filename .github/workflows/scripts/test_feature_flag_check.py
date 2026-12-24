@@ -584,6 +584,24 @@ class TestCheck(TempTree):
             "PostHog defines all 4 flags the code declares, in Prod and Dev.", run.lines
         )
 
+    def test_a_read_state_it_does_not_know_reads_as_pending(self):
+        path = self.root / "snapshot.json"
+        path.write_text(
+            json.dumps(snapshot_doc(self.all_keys - {"b-flag"}, self.all_keys)),
+            encoding="utf-8",
+        )
+        run = Run(
+            {
+                "FLAG_CHECK_MODE": "check",
+                "FLAG_CHECK_FINAL": "1",
+                "FLAG_CHECK_READ": "frsh",
+                "FLAG_CHECK_ROOT": str(self.root),
+                "FLAG_SNAPSHOT_PATH": str(path),
+            }
+        )
+
+        self.assertIn(ffc.READ_OUTCOMES["pending"], run.lines)
+
     def test_a_flag_only_in_the_wrong_form_says_what_became_of_the_read(self):
         document = snapshot_doc(
             self.all_keys, self.all_keys, not_local={"dev": {"a-flag"}}
@@ -1349,8 +1367,8 @@ class TestWorkflows(unittest.TestCase):
     def test_only_reads_asked_for_on_dev_count_and_the_checker_has_no_token(self):
         text = script_text()
 
-        self.assertIn("env -u GH_TOKEN FLAG_CHECK_MODE=check", text)
-        self.assertIn('readonly wait_seconds="${FLAG_REFRESH_WAIT:-420}"', text)
+        self.assertIn("env -u GH_TOKEN -u GITHUB_TOKEN FLAG_CHECK_MODE=check", text)
+        self.assertIn('wait_seconds="${FLAG_REFRESH_WAIT:-420}"', text)
         self.assertNotIn("gh run watch", text)
 
     def test_every_action_is_pinned_and_checkout_keeps_no_token(self):
@@ -1593,7 +1611,7 @@ esac
 FAKE_CHECKER = r"""#!/usr/bin/env bash
 final="${FLAG_CHECK_FINAL:-0}"
 echo "$final:${FLAG_CHECK_READ:-}" >> "$FAKE/checks"
-echo "${GH_TOKEN-unset}" >> "$FAKE/checker-token"
+echo "${GH_TOKEN-unset}:${GITHUB_TOKEN-unset}" >> "$FAKE/checker-token"
 if [ ! -f "$FLAG_SNAPSHOT_PATH" ]; then
   echo "No snapshot; warning and passing."
   exit 0
@@ -1697,7 +1715,7 @@ class TestSnapshotCheckScript(unittest.TestCase):
             (self.fake / mark).write_text("", encoding="utf-8")
 
     def run_script(
-        self, flag_created: str = "0", wait: str = "5"
+        self, flag_created: str = "0", wait: str = "60"
     ) -> subprocess.CompletedProcess:
         def posix(path) -> str:
             return pathlib.Path(path).as_posix()
@@ -1710,6 +1728,7 @@ class TestSnapshotCheckScript(unittest.TestCase):
             "FLAG_CREATED": flag_created,
             "FLAG_REFRESH_WAIT": wait,
             "GH_TOKEN": "token-for-gh-only",
+            "GITHUB_TOKEN": "another-token-for-gh-only",
             "GITHUB_REPOSITORY": "Significant-Gravitas/AutoGPT",
             "RUNNER_TEMP": posix(self.temp),
         }
@@ -1941,6 +1960,7 @@ class TestSnapshotCheckScript(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(self.lines("checks"), ["0:", "1:pending"])
         self.assertIn("No read newer than the snapshot arrived in time", result.stdout)
+        self.assertEqual(self.lines("viewed")[0], "900")
         self.assert_waited_within(2)
 
     def test_a_read_that_never_shows_up_ends_the_wait_at_the_deadline(self):
@@ -2000,12 +2020,21 @@ class TestSnapshotCheckScript(unittest.TestCase):
         self.assertEqual(self.lines("viewed"), ["900"])
         self.assertEqual(self.lines("checks"), ["0:", "1:pending"])
 
+    def test_a_wait_that_is_not_a_number_falls_back_to_the_default(self):
+        self.github(*self.schedule(1))
+
+        result = self.run_script(flag_created=now_stamp(minutes_ago=1), wait="7m")
+
+        # Not skipped as if no read could be asked for: the read is waited for.
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.lines("checks"), ["0:", "1:fresh"])
+
     def test_the_checker_never_sees_the_github_token(self):
         self.github(*self.schedule(1))
 
         self.run_script(flag_created=now_stamp(minutes_ago=1))
 
-        self.assertEqual(self.lines("checker-token"), ["unset", "unset"])
+        self.assertEqual(self.lines("checker-token"), ["unset:unset", "unset:unset"])
 
 
 if __name__ == "__main__":

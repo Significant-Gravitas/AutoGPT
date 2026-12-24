@@ -18,7 +18,11 @@ set -uo pipefail
 readonly workflow="platform-feature-flags-snapshot.yml"
 readonly checker=".github/workflows/scripts/feature_flag_check.py"
 readonly snapshot_dir="$RUNNER_TEMP/flag-snapshot"
-readonly wait_seconds="${FLAG_REFRESH_WAIT:-420}"
+wait_seconds="${FLAG_REFRESH_WAIT:-420}"
+if [[ ! "$wait_seconds" =~ ^[0-9]+$ ]]; then
+  wait_seconds=420
+fi
+readonly wait_seconds
 lookup=0
 best_read=""
 
@@ -69,9 +73,9 @@ download_newest() {
   fi
 }
 
-# The checker parses the checkout, so it runs without the GitHub token.
+# The checker parses the checkout, so it runs without the GitHub tokens.
 check_flags() {
-  env -u GH_TOKEN FLAG_CHECK_MODE=check \
+  env -u GH_TOKEN -u GITHUB_TOKEN FLAG_CHECK_MODE=check \
     FLAG_SNAPSHOT_PATH="$snapshot_dir/posthog-flag-keys.json" python3 -I "$checker"
 }
 
@@ -127,7 +131,7 @@ if [ -n "$since" ]; then
   while [ "$SECONDS" -lt "$deadline" ]; do
     read -r refresh _ <<< "$(asked_since "$since")" || true
     if [ -z "$refresh" ]; then
-      pause 5
+      pause 10
       continue
     fi
     if [ "$refresh" = "$watched" ]; then
@@ -149,7 +153,8 @@ if [ -n "$since" ]; then
     fi
   done
   download_newest
-  if [ -n "$best_read" ] && [ "$(date -u -d "$best_read" +%s)" -ge "$since" ]; then
+  if [ -n "$best_read" ] \
+    && [ "$(jq -rn --arg at "$best_read" '$at | fromdateiso8601')" -ge "$since" ]; then
     read_state="fresh"
   else
     read_state="pending"
