@@ -402,6 +402,7 @@ def test_a_line_joined_by_a_backslash_hides_nothing(command):
         "ls | xargs -n1 node --check",
         "ls | xargs -n1 bash -n",
         "ls | xargs -I{} php -l {}",
+        "xargs -a names -n1 bash -n",
         'find "$X" -exec php -l {} \\;',
         "find . -execdir sh -n {} +",
         # What is done to the files is in the code. One at a time is taken for no option,
@@ -536,6 +537,9 @@ def test_other_commands_name_nothing(command):
         "ls | xargs bash -nu",
         "ls | xargs bash -nc",
         "ls | xargs -n1 bash -n +o noexec",
+        # Reading its items from a file, it gives the command its own stdin.
+        "xargs -a names -n1 bash -n < x.sh",
+        "xargs -a names -I{} bash -n {} < x.sh",
         # So is one item, where the code or the script should be.
         "ls | xargs -n1 bash",
         "ls | xargs -n1 bash -c",

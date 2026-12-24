@@ -233,7 +233,7 @@ def _interpreted(
         kinds -= {"check", "eval"}
     files = [file for option in options for file in _loaded(option, program)]
     script = _spelled_out(given[0], program) if given and "inline" not in kinds else []
-    if "check" in kinds and _checks_only(words[0], given, kinds, program):
+    if "check" in kinds and _checks_only(words[0], given, kinds, program, command):
         return Run(files=files)
     if "interactive" in kinds:
         return Run(files=files + script + _feeding(command.stdin))
@@ -261,13 +261,19 @@ def _interpreted(
 
 
 def _checks_only(
-    name: str, given: list[str], kinds: set[str], program: ProgramOptions
+    name: str,
+    given: list[str],
+    kinds: set[str],
+    program: ProgramOptions,
+    command: SimpleCommand,
 ) -> bool:
     """Whether a program told to check a file's syntax runs none of it. An option can have
     something run after all: ``bash -n +o noexec x.sh``, or in the place of the file, ``+n``
     or ``--require=./y.js``, which a word that the shell fills in may be. One item of
-    ``xargs`` or ``find`` counts as a file. A ``./bash`` may do more than check."""
-    is_file = not given or given[0] == ITEM or not FILLED_IN.match(given[0])
+    ``xargs`` or ``find`` counts as a file, unless there is code on stdin that would run.
+    A ``./bash`` may do more than check."""
+    is_item = given[:1] == [ITEM] and not command.stdin
+    is_file = not given or is_item or not FILLED_IN.match(given[0])
     is_known = "/" not in _BIN.sub("", name)
     return is_file and is_known and (not program.shell or kinds == {"check"})
 
