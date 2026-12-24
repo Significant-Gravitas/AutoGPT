@@ -202,7 +202,7 @@ class TestGmailReadBlock:
         assert result == "Body content from attachment."
 
     def _part(self, mime_type: str, raw: bytes, content_type: str) -> dict:
-        """A part as Gmail returns it: its headers, and its bytes as they were sent."""
+        """A part of a `messages.get` answer: its headers and its bytes."""
         return {
             "mimeType": mime_type,
             "headers": [{"name": "Content-Type", "value": content_type}],
@@ -230,6 +230,33 @@ class TestGmailReadBlock:
 
         result = await self.gmail_block._get_email_body(msg, self.mock_service)
         assert result == text
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "text, charset",
+        [
+            ("It’s €1.250 – due Friday.", "windows-1252"),
+            ("La réunion est déplacée à jeudi.", "ISO-8859-1"),
+            ("Köszönöm szépen", "ISO-8859-2"),
+            ("明日の会議は10時からです。", "ISO-2022-JP"),
+            ("こんにちは", "Shift_JIS"),
+            ("Привет, встреча завтра.", "koi8-r"),
+        ],
+    )
+    @pytest.mark.parametrize("mime_type", ["text/plain", "text/html"])
+    async def test_inline_body_already_in_utf8_ignores_its_old_label(
+        self, mime_type, text, charset
+    ):
+        # Gmail is reported to convert inline text to UTF-8 and keep the old label
+        msg = {
+            "id": "test_msg_converted",
+            "payload": self._part(
+                mime_type, text.encode("utf-8"), f"{mime_type}; charset={charset}"
+            ),
+        }
+
+        result = await self.gmail_block._get_email_body(msg, self.mock_service)
+        assert result.strip() == text
 
     @pytest.mark.asyncio
     async def test_multipart_alternative_in_a_legacy_charset(self):
@@ -272,20 +299,31 @@ class TestGmailReadBlock:
         assert "Café crème à 3€" in result
 
     @pytest.mark.asyncio
-    async def test_body_stored_as_attachment_is_decoded_with_its_charset(self):
-        text = "Größe: groß"
+    @pytest.mark.parametrize(
+        "text, charset",
+        [
+            ("Größe: groß", "latin-1"),
+            ("明日の会議", "iso-2022-jp"),
+            # These bytes are valid UTF-8 too, for other text
+            ("一", "gbk"),
+            ("Hello", "utf-16-le"),
+        ],
+    )
+    async def test_body_stored_as_attachment_is_decoded_with_its_charset(
+        self, text, charset
+    ):
         msg = {
-            "id": "test_msg_attachment_latin1",
+            "id": "test_msg_attachment_charset",
             "payload": {
                 "mimeType": "text/plain",
                 "headers": [
-                    {"name": "Content-Type", "value": "text/plain; charset=latin-1"}
+                    {"name": "Content-Type", "value": f"text/plain; charset={charset}"}
                 ],
-                "body": {"attachmentId": "attachment_latin1"},
+                "body": {"attachmentId": "attachment_charset"},
             },
         }
         self.mock_service.users().messages().attachments().get().execute.return_value = {
-            "data": base64.urlsafe_b64encode(text.encode("latin-1")).decode("ascii")
+            "data": base64.urlsafe_b64encode(text.encode(charset)).decode("ascii")
         }
 
         result = await self.gmail_block._get_email_body(msg, self.mock_service)

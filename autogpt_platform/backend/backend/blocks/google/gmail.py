@@ -307,7 +307,6 @@ class GmailBase(Block, ABC):
 
         mime_type = part.get("mimeType", "")
         body = part.get("body", {})
-        # Gmail serves a part's bytes in the charset it was sent in
         charset = self._part_charset(part)
 
         # Handle text/plain content
@@ -333,7 +332,7 @@ class GmailBase(Block, ABC):
                 body["attachmentId"], msg_id, service
             )
             if attachment_data:
-                return self._decode_base64(attachment_data, charset)
+                return self._decode_base64(attachment_data, charset, original=True)
 
         # Recursively search in parts
         for sub_part in part.get("parts", []):
@@ -360,8 +359,17 @@ class GmailBase(Block, ABC):
                     return None
         return None
 
-    def _decode_base64(self, data, charset: str | None = None):
-        """Safely decode base64 URL-safe data with proper padding."""
+    def _decode_base64(
+        self, data, charset: str | None = None, *, original: bool = False
+    ):
+        """
+        Safely decode base64 URL-safe data with proper padding.
+
+        `original` means the bytes are as the sender wrote them, so `charset` is
+        right. Inline bodies may instead be converted to UTF-8 already, with the
+        old label left on. Text in a legacy charset is rarely valid UTF-8, so
+        there UTF-8 goes first and the label is for what it can't read.
+        """
         if not data:
             return None
         try:
@@ -373,11 +381,16 @@ class GmailBase(Block, ABC):
             raw = base64.b64decode(data, altchars=b"-_", validate=True)
         except Exception:
             return None
-        if charset:
+        charsets = ["utf-8", charset] if charset else ["utf-8"]
+        # ISO-2022 bytes are plain ASCII, so they always pass as UTF-8. Text already
+        # converted to UTF-8 fails that codec or reads the same in it.
+        if original or (charset or "").startswith("iso-2022"):
+            charsets.reverse()
+        for candidate in charsets:
             try:
-                return raw.decode(charset)
+                return raw.decode(candidate)
             except (LookupError, ValueError):
-                pass  # An unknown, unusable or wrong charset; try UTF-8
+                pass  # An unknown, unusable or wrong charset; try the next
         # Keep the body readable even when its charset label is missing or wrong
         return raw.decode("utf-8", errors="replace")
 
