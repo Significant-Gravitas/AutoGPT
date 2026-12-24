@@ -106,11 +106,12 @@ async def test_a_package_that_is_not_read_whole_holds_no_call(package):
 
 
 async def test_a_package_is_read_beside_the_scripts_a_command_runs():
-    package = b'{"scripts": {"test": "node check.js"}}'
-    box = _Box({f"{_HOME}/package.json": package, f"{_HOME}/x.sh": b"npm run lint\n"})
-    box.files[f"{_HOME}/check.js"] = b"run()\n"
-    files = await read_run_files("npm test; ./x.sh", box.read)
-    assert files.texts == _texts(box.files)
+    package = b'{"scripts": {"test": "node check.js", "lint": "node lint.js"}}'
+    files = {"package.json": package, "check.js": b"run()\n", "lint.js": b"lint()\n"}
+    files |= {"x.sh": b"./y.sh\n", "y.sh": b"npm run lint\n"}
+    box = _Box({f"{_HOME}/{name}": text for name, text in files.items()})
+    read = await read_run_files("npm test; ./x.sh", box.read)
+    assert read.texts == _texts(box.files)
 
 
 async def test_no_place_is_read_twice():
@@ -472,9 +473,20 @@ async def test_a_fault_in_reading_on_takes_no_ones_answer(monkeypatch):
     assert not (read.unclear or read.unreadable or read.too_many)
 
 
-async def test_a_script_under_sudo_is_read_on_with_roots_home():
+@pytest.mark.parametrize(
+    "command, name, script",
+    [
+        ("sudo bash run.sh", "run.sh", b"~/x.sh; ./lib.sh\n"),
+        (
+            "sudo npm test",
+            "package.json",
+            b'{"scripts": {"test": "~/x.sh", "posttest": "./lib.sh"}}',
+        ),
+    ],
+)
+async def test_a_script_under_sudo_is_read_on_with_roots_home(command, name, script):
     """Which is not the one read here, so what it runs from there is left out."""
-    box = _Box({f"{_HOME}/run.sh": b"~/x.sh; ./lib.sh\n", f"{_HOME}/lib.sh": b"date\n"})
+    box = _Box({f"{_HOME}/{name}": script, f"{_HOME}/lib.sh": b"date\n"})
     box.files[f"{_HOME}/x.sh"] = b"date\n"
-    read = await read_run_files("sudo bash run.sh", box.read)
-    assert list(read.texts) == [f"{_HOME}/run.sh", f"{_HOME}/lib.sh"]
+    read = await read_run_files(command, box.read)
+    assert list(read.texts) == [f"{_HOME}/{name}", f"{_HOME}/lib.sh"]
