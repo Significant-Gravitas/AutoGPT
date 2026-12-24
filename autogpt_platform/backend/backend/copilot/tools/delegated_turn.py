@@ -15,6 +15,7 @@ from backend.copilot.gate.held import (
     answered_review_id,
     is_answer_row,
     is_result_row,
+    late_output,
 )
 from backend.copilot.markers import is_failure_marker
 from backend.copilot.model import CHAT_STATUS_IDLE, ChatMessage, ChatSession
@@ -85,51 +86,56 @@ def _whose_answer(rows: list[ChatMessage], start: int, index: int) -> Owner:
 
     A wake or a background follow-up starts a turn, which can answer a card or
     bring back a background subtask of the user's too. One that brings something
-    to both, or that says nothing of what it brings, stays unclear."""
+    to both stays unclear."""
     if is_result_row(rows[index]):
         return "task"
-    results = _results_of(rows[start:index])
+    cards, work = _opened_by(rows[start:index])
     brought = list(takewhile(lambda row: row.role == "user", rows[index + 1 :]))
-    opened = [review for row in brought if (review := answered_review_id(row))]
+    own = [card in cards for card in _answered(brought)]
     if background := (rows[index].metadata or {}).get(BACKGROUND_TASK_KEY):
-        opened.append(background)
-    if opened:
-        own = [any(call in result for result in results) for call in opened]
+        own.append(background in work)
+    if own:
         return "task" if all(own) else "unclear" if any(own) else "other"
-    # Woken for cards it has not brought the results of, or was refused before.
-    answered = {answered_review_id(row) for row in rows[start:]}
-    if not _cards_in(results) - answered:
+    # Woken without a result: refused before it ran the card, or it is held again.
+    if not cards - _answered(rows[start:index]):
         return "other"
     replies = takewhile(
         lambda row: row.role != "user", rows[index + 1 + len(brought) :]
     )
-    return "unclear" if any(map(_is_said, replies)) else "task"
+    if not any(map(_is_said, replies)):
+        return "task"
+    older, _ = _opened_by(rows[:start])
+    only_the_task_waits = rows[0].sequence == 0 and not older - _answered(rows[:index])
+    return "task" if only_the_task_waits else "unclear"
 
 
-def _results_of(turn: list[ChatMessage]) -> list[str]:
-    """What the calls *turn* made gave back. The late result of an approved call
-    is a user row, which only the gate marks as one. It counts when the turn
-    opened its card: a turn also takes up results of cards from before it."""
-    results: list[str] = []
+def _opened_by(turn: list[ChatMessage]) -> tuple[set[str], set[str]]:
+    """The approval cards and the background subtasks the calls *turn* made
+    opened, as their results name them. The late result of an approved call is a
+    user row, which only the gate marks as one. It counts when the turn opened its
+    card: a turn also takes up results of cards from before it."""
+    cards: set[str] = set()
+    work: set[str] = set()
     for row in turn:
-        review = answered_review_id(row)
-        if row.role == "tool" or (
-            review and any(review in result for result in results)
-        ):
-            results.append(row.content or "")
-    return results
+        if row.role == "tool":
+            output = row.content or ""
+        elif answered_review_id(row) in cards:
+            output = late_output(row)
+        else:
+            continue
+        result = json.loads(output, fallback=None)
+        if not isinstance(result, dict):
+            continue
+        card, task = result.get("review_id"), result.get(BACKGROUND_TASK_KEY)
+        if result.get("type") == ResponseType.APPROVAL_REQUIRED.value and card:
+            cards.add(str(card))
+        if task:
+            work.add(str(task))
+    return cards, work
 
 
-def _cards_in(results: list[str]) -> set[str]:
-    """The approval cards that calls with these *results* opened."""
-    stubs = [json.loads(result, fallback=None) for result in results]
-    return {
-        stub["review_id"]
-        for stub in stubs
-        if isinstance(stub, dict)
-        and stub.get("type") == ResponseType.APPROVAL_REQUIRED.value
-        and stub.get("review_id")
-    }
+def _answered(rows: list[ChatMessage]) -> set[str]:
+    return {review for row in rows if (review := answered_review_id(row))}
 
 
 def _is_said(row: ChatMessage) -> bool:

@@ -100,6 +100,7 @@ WAKE_MESSAGE = "I answered an action that was waiting for my approval."
 # Metadata on the user rows an answered card writes: the wake, and each result.
 _WAKE_KEY = "held_calls_answered"
 _RESULT_KEY = "held_call"
+_RESULT_END = "\n</held_call_result>"
 _RESEND = (
     "Nothing ran: the approved action's details were lost before it could run. "
     "Tell the user, and ask them to send the request again if it is still needed."
@@ -129,6 +130,11 @@ def is_result_row(message: "ChatMessage") -> bool:
 def answered_review_id(message: "ChatMessage") -> str | None:
     """The card a result row answers. The call's own tool result names it too."""
     return ((message.metadata or {}).get(_RESULT_KEY) or {}).get("review_id")
+
+
+def late_output(message: "ChatMessage") -> str:
+    """What the call of a result row gave back, out of the tag around it."""
+    return (message.content or "").partition("\n")[2].removesuffix(_RESULT_END)
 
 
 class HeldResult(PendingMessage):
@@ -710,7 +716,7 @@ def _result_row(
     content = (
         f'<held_call_result tool="{call.tool_name}" '
         f'tool_call_id="{call.tool_call_id}" review_id="{call.review_id}">\n'
-        f"{output}\n</held_call_result>"
+        f"{output}{_RESULT_END}"
     )
     # A user row, not a tool result, so the traces cannot tie it to a Google
     # call, and its cut may no longer parse: remember it as delivered.

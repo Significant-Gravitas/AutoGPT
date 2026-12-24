@@ -502,6 +502,59 @@ class TestTheUserGoesOnInTheThread:
         )
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("users_card_is_open", [False, True])
+    async def test_a_card_held_again_does_not_end_the_task(
+        self, users_card_is_open, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        """The approved call failed before it ran, so its card waits again, and the
+        turn it woke has no result to show. A later one brings it."""
+        parent, thread = await _delegate(mock_sessions)
+
+        def stub(review_id: str) -> ChatMessage:
+            held = ApprovalRequiredResponse(
+                message=refusal_message("It asks first.", review_id),
+                tool_name="run_block",
+                reason="It asks first.",
+                review_id=review_id,
+            )
+            return ChatMessage(role="tool", content=held.model_dump_json())
+
+        wake = ChatMessage(
+            role="user", content=WAKE_MESSAGE, metadata={_WAKE_KEY: True}
+        )
+        call = HeldCall(
+            review_id="its-card", tool_name="run_block", tool_call_id="sdk-1", args={}
+        )
+        late = _result_row(call, "Posted", "approved")
+        rows = [
+            ChatMessage(role="user", content="between us"),
+            *([stub("users-card")] if users_card_is_open else []),
+            ChatMessage(role="assistant", content="Sure"),
+            _task_from(parent),
+            stub("its-card"),
+            ChatMessage(role="assistant", content="Waiting for your approval"),
+            wake,
+            ChatMessage(role="assistant", content="That failed, it waits again"),
+            wake,
+            ChatMessage(role="user", content=late.content, metadata=late.metadata),
+            ChatMessage(role="assistant", content="The answer you asked for"),
+        ]
+        thread.messages = [
+            row.model_copy(update={"sequence": sequence, "created_at": _ASKED_AT})
+            for sequence, row in enumerate(rows)
+        ]
+
+        polled = await _poll(parent, thread, monkeypatch)
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert (polled.status, polled.response) == (
+            ("error", None)
+            if users_card_is_open
+            else ("completed", "The answer you asked for")
+        )
+        assert "Waiting for your approval" not in polled.model_dump_json()
+
+    @pytest.mark.asyncio
     async def test_an_approval_that_could_not_run_is_told_with_its_reason(
         self, roster, mock_turn, mock_sessions, monkeypatch
     ):
