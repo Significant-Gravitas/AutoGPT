@@ -523,13 +523,7 @@ export type NodeExecutionResult = {
 };
 
 /* Structured validation error types for graph execution */
-export type GraphValidationErrorResponse = {
-  detail: {
-    type: "validation_error";
-    message: string;
-    node_errors: Record<string, Record<string, string>>;
-  };
-};
+export type { GraphValidationErrorResponse } from "@/lib/api-error";
 
 /* *** LIBRARY *** */
 
@@ -652,6 +646,7 @@ export type CredentialsMetaResponse = {
 export type CredentialsDeleteResponse = {
   deleted: true;
   revoked: boolean | null;
+  webhooks_left?: boolean;
 };
 
 /* Mirror of backend/api/features/integrations/router.py:CredentialsDeletionNeedsConfirmationResponse */
