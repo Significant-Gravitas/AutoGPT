@@ -162,9 +162,9 @@ Every check, on a pull request, in the merge queue or on a push to `dev` or
 `master`, compares the code with the newest snapshot: of the five newest, the
 one PostHog was read for last, by the read time inside it.
 
-When that snapshot can't settle it, because it lacks a flag the code declares
-or none is under 24 hours old, the check asks the snapshot workflow for a
-fresh read, waits for it, up to about five minutes, and checks again. Only
+When that snapshot lacks a flag the code declares, the check asks the
+snapshot workflow for a fresh read, waits for it, up to about five minutes,
+and checks again. Only
 that second answer counts, so a flag created a minute ago passes without
 anyone refreshing anything. However many checks fail, PostHog is asked at
 most once every 10 minutes; a check that finds a read asked for since then
@@ -173,9 +173,10 @@ check for up to 10 minutes; re-run it then. A pull request from a fork can't
 ask: GitHub gives it a read-only token, so there the newest snapshot decides.
 A maintainer can also run the snapshot workflow by hand.
 
-With no usable snapshot even after asking, the comparison with PostHog warns
-and passes; a declaration the check can't read, or a string literal passed to
-a flag reader, still fails. Every fresh read also checks its own branch
+With no usable snapshot, none at all or none under 48 hours old, the
+comparison with PostHog warns and passes without asking for a read; a
+declaration the check can't read, or a string literal passed to a flag
+reader, still fails. Every fresh read also checks its own branch
 against what it read, so a flag deleted in PostHog turns that branch red at
 the next daily read or the next check that asks.
 
@@ -194,8 +195,8 @@ snapshot job writes nothing and passes with a warning. Trusted in only one, it
 fails, so add both workloads together. Only a run that reads PostHog checks
 this trust, so after adding or removing a trusted workload, run the snapshot
 workflow by hand and look at that run. Removing both later turns the
-comparison off the same way: checks then warn once the last snapshot is a
-day old.
+comparison off the same way: checks then warn once the last snapshot is two
+days old.
 
 Before adding the trusted workloads, check that both projects define every
 flag the code declares, in a state the backend can evaluate in memory. The

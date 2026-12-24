@@ -474,14 +474,14 @@ class TestCheck(TempTree):
         )
 
     def test_an_unusable_snapshot_warns_and_passes(self):
-        stale = snapshot_doc(set(), set(), read_at=NOW - datetime.timedelta(hours=25))
+        stale = snapshot_doc(set(), set(), read_at=NOW - datetime.timedelta(hours=49))
         ahead = snapshot_doc(set(), set(), read_at=NOW + datetime.timedelta(minutes=6))
         wrong_version = dict(snapshot_doc(set(), set()), version=2)
         not_digests = snapshot_doc(set(), set())
         not_digests["projects"]["prod"]["defined"] = ["a-flag"]
         cases = {
             "missing": (None, "No PostHog flag snapshot was found"),
-            "stale": (stale, "more than 24 hours old"),
+            "stale": (stale, "more than 48 hours old"),
             "dated ahead": (ahead, "dated in the future"),
             "wrong version": (wrong_version, "unreadable"),
             "keys, not digests": (not_digests, "unreadable"),
@@ -549,23 +549,32 @@ class TestCheck(TempTree):
                     ],
                 )
 
-    def test_a_first_look_asks_for_a_fresh_read_without_a_usable_snapshot(self):
+    def test_a_first_look_without_a_usable_snapshot_warns_and_passes(self):
+        # Asking would only wait on a read that may write nothing, as before
+        # PostHog trusts the snapshot job, so there is nothing to ask for.
         stale = snapshot_doc(
-            self.all_keys, self.all_keys, read_at=NOW - datetime.timedelta(hours=25)
+            self.all_keys, self.all_keys, read_at=NOW - datetime.timedelta(hours=49)
         )
         for name, document in {"none": None, "stale": stale}.items():
             with self.subTest(name):
                 (self.root / "snapshot.json").unlink(missing_ok=True)
                 run = self.check(document, final=False)
 
-                self.assertEqual(run.code, ffc.ASK_FOR_A_FRESH_READ)
-                self.assertEqual(len(run.lines), 1)
-                self.assertNotIn("::", run.lines[0])
-                self.assertTrue(
-                    run.lines[0].endswith(
-                        "PostHog is asked for a fresh read before this check decides."
-                    )
-                )
+                self.assertEqual(run.code, 0)
+                self.assertTrue(run.lines[-1].startswith("::warning::"), run.lines)
+
+    def test_a_snapshot_a_day_and_a_half_old_still_counts(self):
+        # Daily reads leave a snapshot up to a day old, more when one is late.
+        older = snapshot_doc(
+            self.all_keys, self.all_keys, read_at=NOW - datetime.timedelta(hours=36)
+        )
+
+        run = self.check(older)
+
+        self.assertEqual(run.code, 0)
+        self.assertIn(
+            "PostHog defines all 4 flags the code declares, in Prod and Dev.", run.lines
+        )
 
     def test_a_first_look_that_settles_it_is_the_answer(self):
         run = self.check(snapshot_doc(self.all_keys, self.all_keys), final=False)
@@ -1504,14 +1513,14 @@ esac
 """
 
 # Stands in for feature_flag_check.py with its exit codes: the code declares
-# a flag created at $FLAG_CREATED, so a snapshot read before then lacks it.
-# A first look that a fresh read might settle exits 3.
+# a flag created at $FLAG_CREATED, so a snapshot read before then lacks it,
+# and a first look then exits 3. With no snapshot it warns and passes.
 FAKE_CHECKER = r"""#!/usr/bin/env bash
 final="${FLAG_CHECK_FINAL:-0}"
 echo "$final" >> "$FAKE/checks"
 if [ ! -f "$FLAG_SNAPSHOT_PATH" ]; then
-  [ "$final" = 1 ] && { echo "No snapshot; warning and passing."; exit 0; }
-  exit 3
+  echo "No snapshot; warning and passing."
+  exit 0
 fi
 read_at=$(jq -r '.read_at' "$FLAG_SNAPSHOT_PATH")
 if [[ "$read_at" < "${FLAG_CREATED:-0}" ]]; then
@@ -1801,15 +1810,17 @@ class TestSnapshotCheckScript(unittest.TestCase):
         self.assertEqual(self.lines("watched"), [])
         self.assertIn("can't ask for a fresh read", result.stdout)
 
-    def test_with_no_snapshot_at_all_a_fresh_read_is_asked_for(self):
+    def test_with_no_snapshot_at_all_it_warns_and_passes_without_asking(self):
+        # Before PostHog trusts the snapshot job no read writes anything, so a
+        # check doesn't wait on one.
         self.github([], [], {})
 
         result = self.run_script()
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.lines("checks"), ["0", "1"])
-        self.assertEqual(self.lines("watched"), ["900"])
-        self.assertIsNotNone(self.used())
+        self.assertEqual(self.lines("checks"), ["0"])
+        self.assertEqual(self.lines("dispatched"), [])
+        self.assertIn("No snapshot; warning and passing.", result.stdout)
 
 
 if __name__ == "__main__":

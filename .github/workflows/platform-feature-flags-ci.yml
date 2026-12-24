@@ -7,11 +7,11 @@ name: AutoGPT Platform - Feature Flags CI
 # This job holds no secret and never reads PostHog itself. It compares the
 # code with the newest snapshot that platform-feature-flags-snapshot.yml wrote
 # on dev or master, which holds only SHA-256 digests of flag keys. When that
-# snapshot can't settle it, because it lacks a declared flag or none is under
-# a day old, the job asks the snapshot workflow for a fresh read, waits for
-# it and checks again, at most once every 10 minutes (flag_snapshot_check.sh).
-# A pull request from a fork gets a read-only token, so there the newest
-# snapshot decides. With no usable snapshot even then, it warns and passes.
+# snapshot lacks a declared flag, the job asks the snapshot workflow for a
+# fresh read, waits for it and checks again, at most once every 10 minutes
+# (flag_snapshot_check.sh). A pull request from a fork gets a read-only
+# token, so there the newest snapshot decides. With no snapshot under two
+# days old, it warns and passes.
 # Runbook: docs/engineering/feature-flags.md, "Adding a flag".
 
 on:

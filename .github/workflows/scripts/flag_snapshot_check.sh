@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Checks this checkout's feature flags against the newest PostHog flag
-# snapshot. When that snapshot can't settle it, because it lacks a flag the
-# code declares or none is under a day old, this asks the snapshot workflow
-# for a fresh read, waits for that run and checks once more; only the second
-# answer counts. However many checks fail, at most one fresh read is asked for
+# snapshot. When that snapshot lacks a flag the code declares, this asks the
+# snapshot workflow for a fresh read, waits for that run and checks once more;
+# only the second answer counts. With no usable snapshot the check warns and
+# passes at once. However many checks fail, at most one fresh read is asked for
 # every 10 minutes: a check that finds one asked for since then waits for it.
 # The pull request check, the merge queue and pushes to dev and master run
 # this. Runbook: docs/engineering/feature-flags.md, "Where it reads PostHog".
@@ -82,7 +82,8 @@ asked_since() {
 download_newest
 first=0
 check_flags || first=$?
-# 3: a fresh read might settle it. Anything else is the answer.
+# 3: the snapshot lacks a declared flag, so a fresh read might settle it.
+# Anything else is the answer.
 if [ "$first" -ne 3 ]; then
   exit "$first"
 fi

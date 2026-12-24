@@ -56,12 +56,14 @@ USER_AGENT = "autogpt-feature-flag-check"
 PROJECTS = {"prod": ("Prod", 117338), "dev": ("Dev", 281733)}
 SNAPSHOT_VERSION = 1
 STAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
-SNAPSHOT_MAX_AGE = datetime.timedelta(hours=24)
+# PostHog is read once a day; two days leaves room for a late or failed read.
+SNAPSHOT_MAX_AGE = datetime.timedelta(hours=48)
 # Runner clocks differ by seconds; a snapshot dated further ahead is bad.
 CLOCK_SKEW = datetime.timedelta(minutes=5)
 SNAPSHOT_WORKFLOW = "AutoGPT Platform - PostHog Flag Snapshot"
 # The exit code of a first check (FLAG_CHECK_FINAL unset) that a fresh read
-# might settle: the snapshot lacks a declared flag, or there is no usable one.
+# might settle: the snapshot lacks a declared flag. With no usable snapshot
+# the check warns and passes, so nothing waits on a read that writes nothing.
 ASK_FOR_A_FRESH_READ = 3
 PAGE_SIZE = 200
 MAX_PAGES = 50
@@ -589,9 +591,8 @@ def snapshot(
                 untrusted[name] = str(error)
         if len(untrusted) == len(PROJECTS):
             # Trusted in neither project: not set up yet, or switched off. A
-            # warning, not a failure: nothing is written, and once the last
-            # snapshot is a day old a check that asks for a fresh read gets
-            # none, so it warns and passes.
+            # warning, not a failure: nothing is written, and checks warn and
+            # pass once the last snapshot is two days old.
             for line in untrusted.values():
                 out(f"::warning::{line}")
             out("No snapshot was written.")
@@ -696,7 +697,8 @@ def load_snapshot(path: str, now: datetime.datetime) -> tuple[dict | None, str]:
         )
     if now - read_at > SNAPSHOT_MAX_AGE:
         return None, (
-            "The newest PostHog flag snapshot is more than 24 hours old, so this "
+            "The newest PostHog flag snapshot is more than "
+            f"{int(SNAPSHOT_MAX_AGE.total_seconds()) // 3600} hours old, so this "
             "check compared nothing."
         )
     if read_at - now > CLOCK_SKEW:
@@ -745,13 +747,10 @@ def check(
 ) -> int:
     code = declared_flags(root)
     projects, why = load_snapshot(env.get("FLAG_SNAPSHOT_PATH", ""), now)
-    if env.get("FLAG_CHECK_FINAL") != "1" and not code.errors:
+    if env.get("FLAG_CHECK_FINAL") != "1" and not code.errors and projects:
         # A first look. When a fresh read might settle it, say so and stop
         # before any annotation, so a check the fresh read settles leaves none
         # behind. Errors in the code itself stand whatever PostHog says.
-        if projects is None:
-            out(f"{why} PostHog is asked for a fresh read before this check decides.")
-            return ASK_FOR_A_FRESH_READ
         missing, not_local = _compare(code.flags, projects)
         if missing or not_local:
             out(
