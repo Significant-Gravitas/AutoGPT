@@ -50,6 +50,7 @@ from backend.copilot.response_model import (
     StreamToolOutputAvailable,
     StreamTurnPaused,
 )
+from backend.copilot.session_cleanup import INTERRUPTED_TOOL_RESULT
 from backend.copilot.turn_pause import TurnPause
 
 from .governor import TurnGovernor
@@ -57,6 +58,17 @@ from .tool_adapter import MCP_TOOL_PREFIX, pop_pending_tool_output
 from .tool_display import strip_display_token
 
 logger = logging.getLogger(__name__)
+
+# Saved as the result of a tool call the turn cut short. The chat page shows any
+# output of this `type` as "Interrupted" (`isInterruptedToolOutput`). The message
+# is for the model: a call that ended just before a Stop did run, and its result
+# never arrived.
+INTERRUPTED_TOOL_OUTPUT = {
+    "type": "tool_call_interrupted",
+    "message": (
+        f"{INTERRUPTED_TOOL_RESULT} Check whether it did before you run it again."
+    ),
+}
 
 
 # Coalescing thresholds for ``thinking_delta`` events on the SDK partial
@@ -488,7 +500,9 @@ class SDKResponseAdapter:
             # output), so by the time ``_is_empty_completion`` runs the
             # "tool_use without tool_result" signal is gone.
             had_orphan_tool_use = self.has_unresolved_tool_calls
-            self.flush_unresolved_tool_calls(responses)
+            self.flush_unresolved_tool_calls(
+                responses, interrupted=sdk_message.subtype != "success"
+            )
             # SECRT-2252 / SECRT-2333: surface ghost-finished sessions as
             # errors instead of silent finishes.  Two failure modes:
             # 1) success ResultMessage with empty result and zero output_tokens
@@ -1028,7 +1042,12 @@ class SDKResponseAdapter:
         self._pending_thinking_delta = ""
         self._pending_thinking_index = None
 
-    def flush_unresolved_tool_calls(self, responses: list[StreamBaseResponse]) -> None:
+    def flush_unresolved_tool_calls(
+        self,
+        responses: list[StreamBaseResponse],
+        *,
+        interrupted: bool = False,
+    ) -> None:
         """Emit outputs for tool calls that didn't receive a UserMessage result.
 
         SDK built-in tools (WebSearch, Read, etc.) may be executed by the CLI
@@ -1089,15 +1108,16 @@ class SDKResponseAdapter:
                     len(output),
                 )
             else:
-                # No output available — emit an empty output so the frontend
-                # transitions the tool from input-available to output-available
-                # (stops the spinner).
+                # No output available. A turn that was stopped or failed cut the
+                # call short, and the marker shows it as "Interrupted". While
+                # the turn goes on, the call may well have run (see the hook
+                # race below), so an empty output only stops the spinner.
                 responses.append(
                     StreamToolOutputAvailable(
                         toolCallId=tool_id,
                         toolName=tool_name,
-                        output="",
-                        success=True,
+                        output=dict(INTERRUPTED_TOOL_OUTPUT) if interrupted else "",
+                        success=not interrupted,
                     )
                 )
                 self.resolved_tool_calls.add(tool_id)
