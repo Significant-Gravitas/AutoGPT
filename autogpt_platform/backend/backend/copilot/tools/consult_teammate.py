@@ -163,7 +163,7 @@ class ConsultTeammateTool(BaseTool):
         backwards.
         """
         try:
-            reviewer = await resolve_target_expert(user_id, target_id)
+            reviewer = await resolve_target_expert(user_id, target_id, session)
         except Exception as e:
             logger.warning(f"Consult target lookup failed for {target_id}: {e}")
             return self._error(
@@ -171,7 +171,9 @@ class ConsultTeammateTool(BaseTool):
             )
         if reviewer is None or reviewer.is_archived:
             return self._error(
-                await unknown_target_message(user_id, target_id, session.expert_id),
+                await unknown_target_message(
+                    user_id, target_id, session.expert_id, session
+                ),
                 session,
             )
         if reviewer.id == session.expert_id:
@@ -203,7 +205,7 @@ async def _audit_via_provider(
     ]
     try:
         # Billed to the platform's key whoever pays for the turn's model.
-        if refusal := await tool_spend_refusal(user_id, None):
+        if refusal := await tool_spend_refusal(user_id, session.organization_id):
             return _not_checked(f"{reviewer.name} was not asked: {refusal}")
         completion = await _complete(user_id, session, messages)
     except InferenceError as e:

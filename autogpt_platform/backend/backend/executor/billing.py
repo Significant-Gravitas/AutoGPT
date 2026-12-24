@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import math
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
@@ -133,6 +134,8 @@ def charge_usage(
     that may have drifted if the estimates JSON was hot-swapped between
     the two calls.
     """
+    if not settings.config.enable_credit:
+        return 0, 0, 0
     total_cost = 0
     remaining_balance = 0
     block_pre_flight = 0
@@ -155,6 +158,10 @@ def charge_usage(
             input=matching_filter,
             reason=f"Ran block {node_exec.block_id} {block.name}",
         )
+        # Minted once for the charge: the database manager's client sends
+        # it again with the same key when an answer is lost, and the key
+        # keeps the resend from debiting twice.
+        block_key = str(uuid.uuid4())
         if org_id:
             remaining_balance = db_client.spend_org_credits(
                 org_id=org_id,
@@ -162,12 +169,14 @@ def charge_usage(
                 cost=cost,
                 metadata=block_metadata,
                 team_id=node_exec.execution_context.team_id,
+                transaction_key=block_key,
             )
         else:
             remaining_balance = db_client.spend_credits(
                 user_id=node_exec.user_id,
                 cost=cost,
                 metadata=block_metadata,
+                transaction_key=block_key,
             )
         total_cost += cost
         block_pre_flight = cost
@@ -189,6 +198,7 @@ def charge_usage(
             },
             reason=f"Execution Cost for {usage_count} blocks of ex_id:{node_exec.graph_exec_id} g_id:{node_exec.graph_id}",
         )
+        fee_key = str(uuid.uuid4())
         if org_id:
             remaining_balance = db_client.spend_org_credits(
                 org_id=org_id,
@@ -196,12 +206,14 @@ def charge_usage(
                 cost=cost,
                 metadata=exec_metadata,
                 team_id=node_exec.execution_context.team_id,
+                transaction_key=fee_key,
             )
         else:
             remaining_balance = db_client.spend_credits(
                 user_id=node_exec.user_id,
                 cost=cost,
                 metadata=exec_metadata,
+                transaction_key=fee_key,
             )
         total_cost += cost
 
@@ -304,6 +316,7 @@ def redispatch_reconcile_baseline(node_exec: NodeExecutionEntry) -> int | None:
             block=block.name,
             reason=f"Resumed block {node_exec.block_id} {block.name}",
         )
+        hold_key = str(uuid.uuid4())
         if org_id := billed_org_id(node_exec.execution_context):
             get_db_client().spend_org_credits(
                 org_id=org_id,
@@ -311,10 +324,14 @@ def redispatch_reconcile_baseline(node_exec: NodeExecutionEntry) -> int | None:
                 cost=hold,
                 metadata=metadata,
                 team_id=node_exec.execution_context.team_id,
+                transaction_key=hold_key,
             )
         else:
             get_db_client().spend_credits(
-                user_id=node_exec.user_id, cost=hold, metadata=metadata
+                user_id=node_exec.user_id,
+                cost=hold,
+                metadata=metadata,
+                transaction_key=hold_key,
             )
     return settled + hold
 
@@ -420,6 +437,8 @@ async def charge_reconciled_usage(
     (``stats.resolved_model``), so one still running at 00:00 UTC on its
     model's shutdown date settles at the rates of the model it ran.
     """
+    if not settings.config.enable_credit:
+        return 0, 0
     try:
         db_client = get_database_manager_async_client()
         block = get_block(node_exec.block_id)
@@ -495,17 +514,19 @@ async def charge_reconciled_usage(
         # dropping the delta via the handler below.
         if delta > 0:
             try:
-                user_ledger = not org_id or (
-                    await db_client.get_personal_org_owner(org_id) is not None
+                personal_owner_id = (
+                    await db_client.get_personal_org_owner(org_id) if org_id else None
                 )
+                user_ledger = not org_id or personal_owner_id is not None
                 if user_ledger:
                     # handle_low_balance is sync + does a blocking RPC;
                     # dispatch to thread so we don't block the event loop.
-                    # Rare path (threshold crossings only).
+                    # Rare path (threshold crossings only). A personal org's
+                    # runs bill its owner's wallet, whoever ran them.
                     await asyncio.to_thread(
                         handle_low_balance,
                         get_db_client(),
-                        node_exec.user_id,
+                        personal_owner_id or node_exec.user_id,
                         remaining_balance,
                         delta,
                     )
@@ -577,6 +598,10 @@ async def try_send_insufficient_funds_notif(
     graph_id: str,
     error: InsufficientBalanceError,
     log_metadata: LogMetadata,
+    *,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    source_graph_execution_id: str | None = None,
 ) -> None:
     """Send an insufficient-funds notification, swallowing failures."""
     try:
@@ -586,6 +611,9 @@ async def try_send_insufficient_funds_notif(
             user_id,
             graph_id,
             error,
+            organization_id=organization_id,
+            team_id=team_id,
+            source_graph_execution_id=source_graph_execution_id,
         )
     except Exception as notif_error:  # pragma: no cover
         log_metadata.warning(
@@ -598,10 +626,17 @@ def handle_insufficient_funds_notif(
     user_id: str,
     graph_id: str,
     e: InsufficientBalanceError,
+    *,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    source_graph_execution_id: str | None = None,
 ) -> None:
-    # Check if we've already sent a notification for this user+agent combo.
-    # We only send one notification per user per agent until they top up credits.
-    redis_key = f"{INSUFFICIENT_FUNDS_NOTIFIED_PREFIX}:{user_id}:{graph_id}"
+    organization_scope = organization_id or "_"
+    team_scope = team_id or "_"
+    redis_key = (
+        f"{INSUFFICIENT_FUNDS_NOTIFIED_PREFIX}:{user_id}:"
+        f"{organization_scope}:{team_scope}:{graph_id}"
+    )
     try:
         redis_client = redis.get_redis()
         # SET NX returns True only if the key was newly set (didn't exist)
@@ -633,16 +668,29 @@ def handle_insufficient_funds_notif(
     # Raise the alert condition rather than sending: the alert engine owns
     # debouncing, coalescing and the daily cap, and folds anything it can't
     # send into the next Briefing.
-    agent_name = metadata.name if metadata else "Unknown Agent"
+    fallback_name = f"Agent {graph_id[:8]}"
+    if metadata is not None and (
+        metadata.organization_id,
+        metadata.team_id,
+    ) == (organization_id, team_id):
+        agent_name = metadata.name or fallback_name
+    else:
+        agent_name = fallback_name
     db_client.raise_alert_condition(
         user_id=user_id,
         cause=AlertCause.ZERO_BALANCE,
-        cause_key=f"zero_balance:{graph_id}",
+        cause_key=(
+            f"zero_balance:{organization_scope}:{team_scope}:"
+            f"{source_graph_execution_id or graph_id}"
+        ),
         data=ZeroBalanceCause(
             cta_path="/settings/billing",
             agent=agent_name,
             shortfall_display=f"${shortfall / 100:,.2f}",
         ).model_dump(mode="json"),
+        organization_id=organization_id,
+        team_id=team_id,
+        source_graph_execution_id=source_graph_execution_id,
     )
 
     # Send Discord system alert
@@ -650,7 +698,7 @@ def handle_insufficient_funds_notif(
         alert_message = (
             f"❌ **Insufficient Funds Alert**\n"
             f"User: `{user_id}`\n"
-            f"Agent: {metadata.name if metadata else 'Unknown Agent'}\n"
+            f"Agent: {agent_name}\n"
             f"Current balance: ${e.balance / 100:.2f}\n"
             f"Attempted cost: ${abs(e.amount) / 100:.2f}\n"
             f"Shortfall: ${abs(shortfall) / 100:.2f}\n"

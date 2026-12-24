@@ -1672,6 +1672,7 @@ _LABELS = "https://api.github.com/repos/owner/repo/issues/7/labels"
         "https://github.com/owner/repo/issues/7",
         "https://github.com/owner/repo/pull/7",
         "https://github.com/owner/repo/pull/7/files",
+        "https://www.github.com/owner/repo/pull/7",
         "https://github.com/owner/repo/issues/7/",
         "https://github.com/owner/repo/issues/7#issuecomment-99",
         "https://github.com/owner/repo/issues/7?foo=1",
@@ -1696,7 +1697,13 @@ def test_label_requests_reach_the_issue_labels_endpoint(
 
 
 @pytest.mark.parametrize(
-    "label, encoded", [("urgent#1", "urgent%231"), ("why?", "why%3F")]
+    "label, encoded",
+    [
+        ("urgent#1", "urgent%231"),
+        ("why?", "why%3F"),
+        ("area/ui", "area%2Fui"),
+        ("50% done", "50%25%20done"),
+    ],
 )
 def test_remove_label_encodes_the_label_name(label, encoded):
     async def call():
@@ -1721,6 +1728,12 @@ def test_label_url_keeps_an_owner_named_pull():
         "https://github.com/owner/repo/issues/7x",
         "https://github.com/owner/repo/tree/main/issues/7",
         "https://github.com/repos/owner/repo/issues/7",
+        "https://api.github.com/owner/repo/issues/7",
+        "https://example.com/owner/repo/issues/7",
+        "https://github.com.example.com/owner/repo/issues/7",
+        "https://github.com/owner/repo/issues/7/../8",
+        "https://github.com/owner/repo/issues/7/%2E%2e/8",
+        "",
     ],
 )
 def test_label_url_rejects_other_urls(issue_url):

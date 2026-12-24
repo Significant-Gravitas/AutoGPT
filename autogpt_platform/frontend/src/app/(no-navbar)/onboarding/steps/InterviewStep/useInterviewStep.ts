@@ -175,6 +175,12 @@ export function useInterviewStep() {
     (sessionQuery.isError ||
       (!!sessionQuery.data && sessionQuery.data.status !== 200));
   const hasActiveStream = !!session?.active_stream;
+  const sessionTenantScope = session
+    ? {
+        organizationId: session.organization_id ?? null,
+        teamId: session.team_id ?? null,
+      }
+    : undefined;
 
   // A memo, as in the copilot's useChatSession: useCopilotStream's effects
   // depend on this array, and useHydrateOnStreamEnd compares it by reference
@@ -198,7 +204,9 @@ export function useInterviewStep() {
     isReconnecting,
     isFinishProbing,
   } = useCopilotStream({
+    userId: userID,
     sessionId,
+    sessionTenantScope,
     hydratedMessages,
     hasActiveStream,
     refetchSession: sessionQuery.refetch,
@@ -206,6 +214,7 @@ export function useInterviewStep() {
   });
 
   const { queuedMessages, queueMessage } = useCopilotPendingChips({
+    sessionTenantScope,
     sessionId,
     status,
     messages,
@@ -712,7 +721,7 @@ export function useInterviewStep() {
     if (!trimmed || !sessionId || isOver) return;
     if (isTurnRunning) {
       try {
-        await queueFollowUpMessage(sessionId, trimmed);
+        await queueFollowUpMessage(sessionId, trimmed, sessionTenantScope);
         queueMessage(trimmed);
       } catch (queueError) {
         // The turn ended while the message was on its way: send it instead.
@@ -853,6 +862,12 @@ export function useInterviewStep() {
   const isCallPanel = isCallPanelKept ?? !isNarrow;
 
   return {
+    draftKey: JSON.stringify([
+      "onboarding-interview",
+      sessionId,
+      sessionTenantScope?.organizationId ?? null,
+      sessionTenantScope?.teamId ?? null,
+    ]),
     mode,
     voice,
     callProgress: {

@@ -1,13 +1,12 @@
 """Common test fixtures for server tests.
 
-Note: Common fixtures like test_user_id, admin_user_id, target_user_id,
-setup_test_user, and setup_admin_user are defined in the parent conftest.py
-(backend/conftest.py) and are available here automatically.
+Database-backed setup fixtures are defined in the parent conftest.py.
 """
 
 import asyncio
 import pickle
 import uuid
+from datetime import datetime, timedelta, timezone
 from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock
 
@@ -17,8 +16,9 @@ from pytest_snapshot.plugin import Snapshot
 
 from backend.api.features import oauth_client_metadata, oauth_registration
 from backend.api.utils.rate_limit import RateLimiter
-from backend.data import entitlement
-from backend.data.org_plan import OrgPlanSnapshot
+from backend.copilot.rate_limit import SubscriptionTier as PlanTier
+from backend.data import entitlement, org_plan
+from backend.data.org_plan import OrgPlan, OrgPlanSnapshot
 from backend.data.pro_activation import UsageActivationState
 from backend.data.user import is_user_account_closed as _REAL_IS_USER_ACCOUNT_CLOSED
 from backend.data.user import is_user_banned as _REAL_IS_USER_BANNED
@@ -26,14 +26,21 @@ from backend.data.user import is_user_refused as _REAL_IS_USER_REFUSED
 from backend.executor import direct_block_execution, direct_block_run_parent
 from backend.util import posthog_client
 
-# The one check every paywall asks. Every caller reaches it through
-# ``backend.data.entitlement``, so patching it there covers them all.
-_PAYWALL_CHECK_SITES = ("backend.data.entitlement.paywall_reason",)
+# The one check every paywall asks (``backend.data.entitlement``), and the
+# modules that call it by name.
+_PAYWALL_CHECK_SITES = (
+    "backend.data.entitlement.paywall_reason",
+    "backend.api.external.v2.mcp_calls.paywall_reason",
+)
 
 _REAL_PAYWALL_REASON = entitlement.paywall_reason
 # Whether a team organization's plan has ended, which work that needs no plan
-# of its own (a chat on the person's own connection) asks instead.
-_ORG_PLAN_ENDED_SITES = ("backend.data.entitlement.org_plan_has_ended",)
+# of its own (a chat on the person's own connection, a queued turn) asks
+# instead, and the modules that call it by name.
+_ORG_PLAN_ENDED_SITES = (
+    "backend.data.entitlement.org_plan_has_ended",
+    "backend.copilot.turn_queue.org_plan_has_ended",
+)
 _REAL_ORG_PLAN_HAS_ENDED = entitlement.org_plan_has_ended
 _REAL_ORG_PLAN_DB = entitlement.org_plan_db
 _BAN_CHECK_SITES = (
@@ -50,6 +57,21 @@ _REFUSAL_CHECK_SITES = (
 )
 # A WebSocket's per-message check reads the ban, then the closure.
 _CLOSURE_CHECK_SITES = ("backend.api.ws_api.is_user_account_closed",)
+
+
+@pytest.fixture
+def test_user_id() -> str:
+    return "3e53486c-cf57-477e-ba2a-cb02dc828e1a"
+
+
+@pytest.fixture
+def admin_user_id() -> str:
+    return "4e53486c-cf57-477e-ba2a-cb02dc828e1b"
+
+
+@pytest.fixture
+def target_user_id() -> str:
+    return "5e53486c-cf57-477e-ba2a-cb02dc828e1c"
 
 
 @pytest.fixture
@@ -224,6 +246,35 @@ def real_entitlement(mocker):
     for site in _ORG_PLAN_ENDED_SITES:
         mocker.patch(site, new=_REAL_ORG_PLAN_HAS_ENDED)
     mocker.patch.object(entitlement, "org_plan_db", new=_REAL_ORG_PLAN_DB)
+
+
+@pytest.fixture
+def ended_org_plan(mocker, set_platform_payment) -> str:
+    """The id of a team organization whose plan has ended, judged by the real
+    plan-ended check (``org_plan_has_ended``) with payments on. Every other
+    organization reads as a personal one."""
+    org_id = "org-whose-plan-ended"
+    ended_at = datetime.now(timezone.utc) - timedelta(days=1)
+    ended = OrgPlan(
+        tier=PlanTier.BUSINESS,
+        seats=3,
+        status="active",
+        ends_at=ended_at,
+        note=None,
+        updated_at=ended_at,
+    )
+
+    async def snapshot(requested: str) -> OrgPlanSnapshot:
+        if requested != org_id:
+            return OrgPlanSnapshot(org_id=requested, exists=True, is_personal=True)
+        return OrgPlanSnapshot(org_id=org_id, exists=True, is_live=True, plan=ended)
+
+    for site in _ORG_PLAN_ENDED_SITES:
+        mocker.patch(site, new=_REAL_ORG_PLAN_HAS_ENDED)
+    mocker.patch.object(entitlement, "get_org_plan_snapshot", new=snapshot)
+    mocker.patch.object(org_plan.settings.config, "org_plan_grace_days", 0)
+    set_platform_payment(True)
+    return org_id
 
 
 @pytest.fixture

@@ -56,9 +56,10 @@ boundary above is the contract.
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from enum import Enum
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, TypeVar
 
 from prisma.models import User as PrismaUser
 from pydantic import BaseModel, Field
@@ -571,6 +572,30 @@ class RateLimitExceeded(Exception):
 RateLimitUnavailable = UsageActivationUnavailable
 
 
+class PlanChangedDuringRead(RateLimitUnavailable):
+    """The plan the limits were read for isn't the user's any more: it changed
+    between the two reads. Nothing is broken, so reading both again answers."""
+
+    def __init__(self):
+        super().__init__("Subscription changed while resolving usage limits")
+
+
+_USAGE_READ_ATTEMPTS = 3
+_Reading = TypeVar("_Reading")
+
+
+async def read_under_one_plan(read: Callable[[], Awaitable[_Reading]]) -> _Reading:
+    """What *read* finds, limits and usage both, read again when the plan
+    changes between the two. Raises ``PlanChangedDuringRead`` if it keeps
+    changing."""
+    for _ in range(_USAGE_READ_ATTEMPTS - 1):
+        try:
+            return await read()
+        except PlanChangedDuringRead:
+            continue
+    return await read()
+
+
 async def get_usage_status(
     user_id: str,
     daily_cost_limit: int,
@@ -603,7 +628,12 @@ async def get_usage_status(
         CoPilotUsageStatus with current usage and limits in microdollars.
     """
     now = datetime.now(UTC)
-    state = await get_ready_usage_state(user_id)
+    # In a team organization the counters are the member's own there, and
+    # their personal plan, its activation and their trial don't come in.
+    state = None if team_org_id else await get_ready_usage_state(user_id)
+    generation = state.generation if state is not None else None
+    if state is not None and await _effective_usage_tier(user_id, state.tier) != tier:
+        raise PlanChangedDuringRead()
     if daily_cost_limit == 0 and weekly_cost_limit == 0:
         # No plan, or the trial is over: nothing can be spent, so the
         # counters don't matter. An ended trial still has its stale TRIAL
@@ -611,11 +641,9 @@ async def get_usage_status(
         return _no_allowance_status(
             now,
             tier,
-            trial_ended=team_org_id is None and state.tier == SubscriptionTier.TRIAL,
+            trial_ended=state is not None and state.tier == SubscriptionTier.TRIAL,
         )
-    if team_org_id is None and await _effective_usage_tier(user_id, state.tier) != tier:
-        raise RateLimitUnavailable("Subscription changed while resolving usage limits")
-    d_key, w_key = usage_keys(user_id, state.generation, now, team_org_id)
+    d_key, w_key = usage_keys(user_id, generation, now, team_org_id)
     daily_used = 0
     weekly_used = 0
     try:
@@ -633,7 +661,7 @@ async def get_usage_status(
         OSError,
         ValueError,
     ) as exc:
-        if state.generation is not None or fail_closed:
+        if generation is not None or fail_closed:
             raise RateLimitUnavailable("Paid usage state is unavailable") from exc
         logger.warning("Redis unavailable for usage status, returning zeros")
 
@@ -742,15 +770,17 @@ async def get_remaining_usd_budget(
             user's own tier and trial don't apply and the counters are theirs
             in that organization.
     """
-    state = await get_ready_usage_state(user_id)
+    # In a team organization the counters are the member's own there, and
+    # their personal plan, its activation and their trial don't come in.
+    state = None if team_org_id else await get_ready_usage_state(user_id)
     if (
-        team_org_id is None
+        state is not None
         and expected_tier is not None
         and await _effective_usage_tier(user_id, state.tier) != expected_tier
     ):
-        raise RateLimitUnavailable("Subscription changed while resolving usage limits")
+        raise PlanChangedDuringRead()
     trial = None
-    if team_org_id is None and state.tier == SubscriptionTier.TRIAL:
+    if state is not None and state.tier == SubscriptionTier.TRIAL:
         trial = await _subscription_trial(user_id)
         if trial is None or not trial.active:
             return 0.0
@@ -760,7 +790,9 @@ async def get_remaining_usd_budget(
                 / 1_000_000
             )
     now = datetime.now(UTC)
-    d_key, w_key = usage_keys(user_id, state.generation, now, team_org_id)
+    d_key, w_key = usage_keys(
+        user_id, state.generation if state is not None else None, now, team_org_id
+    )
     try:
         redis = await get_redis_async()
         daily_raw, weekly_raw = await asyncio.gather(
@@ -959,31 +991,37 @@ async def check_rate_limit(
     (the exact cost is unknown until after generation).
     """
     now = datetime.now(UTC)
-    state = await get_ready_usage_state(user_id)
-    if (
-        team_org_id is None
-        and expected_tier is not None
-        and await _effective_usage_tier(user_id, state.tier) != expected_tier
-    ):
-        raise RateLimitUnavailable("Subscription changed while resolving usage limits")
-    d_key, w_key = usage_keys(user_id, state.generation, now, team_org_id)
-    tier = state.tier.value
-    if team_org_id is None and state.tier == SubscriptionTier.TRIAL:
-        trial = await _subscription_trial(user_id)
-        if trial is None or not trial.active:
-            raise RateLimitExceeded("trial", now, reading=LimitReading(tier=tier))
-        if trial.cost_microdollars >= trial.offer.total_cost_limit:
-            raise RateLimitExceeded(
-                "trial",
-                trial.ends_at or now,
-                reading=LimitReading(
-                    tier=tier,
-                    used=usd(trial.cost_microdollars),
-                    cap=usd(trial.offer.total_cost_limit),
-                ),
-            )
-        if _trial_uses_total_budget(trial, daily_cost_limit, weekly_cost_limit):
-            return
+    if team_org_id is not None:
+        # The organization's plan sets the limits and its tier (*expected_tier*)
+        # is the one a refusal reads; the counters are the member's own there.
+        # Their personal plan, its activation and their trial don't come in.
+        d_key, w_key = usage_keys(user_id, None, now, team_org_id)
+        tier = _tier_name(expected_tier)
+    else:
+        state = await get_ready_usage_state(user_id)
+        if (
+            expected_tier is not None
+            and await _effective_usage_tier(user_id, state.tier) != expected_tier
+        ):
+            raise PlanChangedDuringRead()
+        d_key, w_key = usage_keys(user_id, state.generation, now)
+        tier = state.tier.value
+        if state.tier == SubscriptionTier.TRIAL:
+            trial = await _subscription_trial(user_id)
+            if trial is None or not trial.active:
+                raise RateLimitExceeded("trial", now, reading=LimitReading(tier=tier))
+            if trial.cost_microdollars >= trial.offer.total_cost_limit:
+                raise RateLimitExceeded(
+                    "trial",
+                    trial.ends_at or now,
+                    reading=LimitReading(
+                        tier=tier,
+                        used=usd(trial.cost_microdollars),
+                        cap=usd(trial.offer.total_cost_limit),
+                    ),
+                )
+            if _trial_uses_total_budget(trial, daily_cost_limit, weekly_cost_limit):
+                return
     if (skip_daily or daily_cost_limit < 0) and weekly_cost_limit < 0:
         return
     try:
@@ -1075,8 +1113,7 @@ async def reset_daily_usage(
     try:
         redis = await get_redis_async()
 
-        state = await get_ready_usage_state(user_id)
-        d_key, w_key = usage_keys(user_id, state.generation, now, team_org_id)
+        d_key, w_key = await _counters_of(user_id, now, team_org_id)
 
         # Daily and weekly keys hash to different cluster slots, so cross-key
         # MULTI/EXEC is not available. Issue the writes sequentially — the
@@ -1455,7 +1492,7 @@ async def _warn_if_stripe_subscription_drifts(
         sub = await _get_active_subscription(user.stripe_customer_id)
         if sub is None:
             return
-        items = sub["items"].data
+        items = sub.items.data
         if not items:
             return
         price = items[0].price
@@ -1563,7 +1600,7 @@ async def get_stripe_sweep_revert_warning(
 
 
 def _subscription_price_id(sub: "stripe.Subscription") -> str:
-    items = sub["items"].data
+    items = sub.items.data
     if not items:
         return ""
     price = items[0].price
@@ -1663,8 +1700,7 @@ async def reset_user_usage(
     the admin believing the counters were zeroed when they were not.
     """
     now = datetime.now(UTC)
-    state = await get_ready_usage_state(user_id)
-    d_key, w_key = usage_keys(user_id, state.generation, now, team_org_id)
+    d_key, w_key = await _counters_of(user_id, now, team_org_id)
     try:
         redis = await get_redis_async()
         # Daily and weekly keys hash to different cluster slots — multi-key
@@ -1680,6 +1716,23 @@ async def reset_user_usage(
 # ---------------------------------------------------------------------------
 # Private helpers
 # ---------------------------------------------------------------------------
+
+
+async def _counters_of(
+    user_id: str, now: datetime, team_org_id: str | None
+) -> tuple[str, str]:
+    """The daily and weekly counters at *now*: the person's own, under their
+    plan's activation, or theirs in *team_org_id*, which their personal
+    activation doesn't come into."""
+    if team_org_id is not None:
+        return usage_keys(user_id, None, now, team_org_id)
+    state = await get_ready_usage_state(user_id)
+    return usage_keys(user_id, state.generation, now)
+
+
+def _tier_name(tier: SubscriptionTier | str | None) -> str | None:
+    """*tier* as a reading names it."""
+    return None if tier is None else SubscriptionTier(tier).value
 
 
 def _daily_key(user_id: str, now: datetime | None = None) -> str:

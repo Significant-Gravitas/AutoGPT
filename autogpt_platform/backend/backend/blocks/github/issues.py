@@ -1,6 +1,6 @@
 import re
 from typing import Literal
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 from typing_extensions import TypedDict
 
@@ -29,22 +29,33 @@ def _issue_labels_url(issue_url: str) -> str:
 
     GitHub serves labels only under `issues/{number}`, also for pull requests.
     A query, fragment or anything after the number is dropped.
-    Raises ValueError for any other URL.
+    Raises ValueError for any other URL, one on another host included: the
+    request always goes to GitHub, so it would change a repository the URL
+    doesn't name.
     """
     text = issue_url.strip()
     url = urlparse(text if "://" in text else f"https://{text.lstrip('/')}")
-    # Only API URLs carry the /repos prefix.
-    prefix = "(?:/repos)?" if url.hostname == "api.github.com" else ""
-    path, found = re.subn(
-        rf"^({prefix}/[^/]+/[^/]+)/(?:pulls?|issues)/(\d+)(/.*)?$",
-        r"\1/issues/\2",
-        url.path,
-    )
+    prefix = _ISSUE_PATH_PREFIXES.get(url.hostname or "")
+    dots = {".", ".."} & {unquote(part) for part in url.path.split("/")}
+    if prefix is None or dots:
+        found = None
+    else:
+        found = re.match(
+            rf"({prefix}/[^/]+/[^/]+)/(?:pulls?|issues)/(\d+)(?:/|$)", url.path
+        )
     if not found:
         raise ValueError(f"Not a GitHub issue or pull request URL: {issue_url}")
     return url._replace(
-        path=path + "/labels", params="", query="", fragment=""
+        path=f"{found[1]}/issues/{found[2]}/labels", params="", query="", fragment=""
     ).geturl()
+
+
+# Where an issue's path starts on each host.
+_ISSUE_PATH_PREFIXES = {
+    "github.com": "",
+    "www.github.com": "",
+    "api.github.com": "/repos",
+}
 
 
 class GithubCommentBlock(Block):

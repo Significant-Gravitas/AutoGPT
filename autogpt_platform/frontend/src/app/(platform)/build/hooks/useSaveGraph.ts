@@ -1,6 +1,6 @@
 // Creating this hook, because we are using same saving stuff at multiple places in our builder
 
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { parseAsInteger, parseAsString, useQueryStates } from "nuqs";
 import {
@@ -21,6 +21,12 @@ import {
   clearTempFlowId,
   getTempFlowId,
 } from "@/services/builder-draft/draft-service";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import type { CustomEdge } from "../components/FlowEditor/edges/CustomEdge";
+import type { CustomNode } from "../components/FlowEditor/nodes/CustomNode/CustomNode";
+import { writeDraft } from "../helpers/writeDraft";
+import { useBuilderTenantScope } from "./useBuilderTenantScope";
 import {
   describeSaveError,
   markInvalidFields,
@@ -31,10 +37,19 @@ import {
   waitForLoadedGraph,
 } from "../helpers/waitForLoadedGraph";
 
+interface SentCanvas {
+  nodes: CustomNode[];
+  edges: CustomEdge[];
+  loadSignal: AbortSignal;
+}
+
 export type SaveGraphOptions = {
   showToast?: boolean;
   onSuccess?: (graph: GraphModel) => void;
   onError?: (error: any) => void;
+  // Team to own a newly created agent (org-home when null). Only applied on
+  // the create-new path — updating an existing graph never re-parents it.
+  teamId?: string | null;
 };
 
 /** Needs useFlow mounted, which fills the loadedGraph that saves wait for. */
@@ -42,8 +57,10 @@ export const useSaveGraph = ({
   showToast = true,
   onSuccess,
   onError,
+  teamId = null,
 }: SaveGraphOptions) => {
   const { toast } = useToast();
+  const tenantScope = useBuilderTenantScope();
 
   const [{ flowID, flowVersion }, setQueryStates] = useQueryStates({
     flowID: parseAsString,
@@ -57,20 +74,55 @@ export const useSaveGraph = ({
   // Saves waiting while the canvas is still loading the workflow they'd save.
   const [canvasWaits, setCanvasWaits] = useState(0);
 
+  // The canvas each save sent, by what the save was called with: one save can
+  // start while another is on its way.
+  const sentCanvases = useRef(new WeakMap<object, SentCanvas>());
+
+  // Also stores it as the draft, so the draft is exactly what is being saved.
+  function rememberSent<Request extends object>(request: Request) {
+    void writeDraft({
+      ownerId: useAuthStore.getState().user?.id,
+      flowID,
+      organizationId: tenantScope.organizationId,
+    });
+    sentCanvases.current.set(request, {
+      nodes: useNodeStore.getState().nodes,
+      edges: useEdgeStore.getState().edges,
+      loadSignal: useGraphStore.getState().loadSignal,
+    });
+    return request;
+  }
+
+  // Unless the builder has moved on, what was sent is now the saved canvas.
+  function takeSent(request: object, { id, version }: GraphModel) {
+    const sent = sentCanvases.current.get(request);
+    if (!sent) return null;
+    const { loadSignal, ...canvas } = sent;
+    if (!loadSignal.aborted) {
+      useGraphStore.getState().setSavedCanvas({ ...canvas, id, version });
+    }
+    return canvas;
+  }
+
   const { mutateAsync: createNewGraph, isPending: isCreating } =
     usePostV1CreateNewGraph({
+      request: getTenantRequestInit(tenantScope.organizationId, teamId),
       mutation: {
-        onSuccess: async (response) => {
+        onSuccess: async (response, request) => {
           const data = response.data as GraphModel;
+          const sent = takeSent(request, data);
           setQueryStates({
             flowID: data.id,
             flowVersion: data.version,
           });
 
-          const tempFlowId = getTempFlowId();
-          if (tempFlowId) {
-            await draftService.deleteDraft(tempFlowId);
-            clearTempFlowId();
+          const tempFlowId = getTempFlowId(tenantScope.organizationId);
+          if (
+            tempFlowId &&
+            sent &&
+            (await draftService.deleteSavedDraft(tempFlowId, sent))
+          ) {
+            clearTempFlowId(tenantScope.organizationId);
           }
 
           onSuccess?.(data);
@@ -88,8 +140,10 @@ export const useSaveGraph = ({
   const { mutateAsync: updateGraph, isPending: isUpdating } =
     usePutV1UpdateGraphVersion({
       mutation: {
-        onSuccess: async (response, { graphId }) => {
+        onSuccess: async (response, request) => {
+          const { graphId } = request;
           const data = (response.data as UpdateGraphResponse).graph;
+          const sent = takeSent(request, data);
           setQueryStates({
             flowID: data.id,
             flowVersion: data.version,
@@ -97,7 +151,7 @@ export const useSaveGraph = ({
 
           // A save can answer with a copy under a new ID; the draft sits under the one sent.
           for (const id of new Set([graphId, data.id])) {
-            if (id) await draftService.deleteDraft(id);
+            if (id && sent) await draftService.deleteSavedDraft(id, sent);
           }
 
           onSuccess?.(data);
@@ -110,6 +164,10 @@ export const useSaveGraph = ({
           }
         },
       },
+      request: getTenantRequestInit(
+        tenantScope.organizationId,
+        tenantScope.teamId,
+      ),
     });
 
   const persistGraph = useCallback(
@@ -152,7 +210,9 @@ export const useSaveGraph = ({
           return graph;
         }
 
-        const response = await updateGraph({ graphId: graph.id, data: data });
+        const response = await updateGraph(
+          rememberSent({ graphId: graph.id, data }),
+        );
         const result = response.data as UpdateGraphResponse;
         const graphData = result.graph;
         setGraphSchemas(
@@ -170,9 +230,11 @@ export const useSaveGraph = ({
           links: graphLinks,
         };
 
-        const response = await createNewGraph({
-          data: { graph: data, source: "builder" },
-        });
+        const response = await createNewGraph(
+          rememberSent({
+            data: { graph: data, source: "builder" as const },
+          }),
+        );
         const graphData = response.data as GraphModel;
         setGraphSchemas(
           graphData.input_schema,

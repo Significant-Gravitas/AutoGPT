@@ -125,7 +125,7 @@ class TestDescribeComputer:
         assert info.box.cpu_count == 1 and info.box.memory_mb == 2048
         assert info.screen_on is True
         assert info.mounts[SHARED_PATH].startswith("autogpt-user-")
-        list_mock.assert_awaited_once_with(owner, "k")
+        list_mock.assert_awaited_once_with(owner, "k", user_id=None)
         # Describing must never resume a paused box.
         desktop_cls.assert_not_called()
 
@@ -294,7 +294,7 @@ class TestOpenDesktopFromUI:
                     organization_id="saved-org",
                 )
             allowance.assert_awaited_once_with(_USER, "saved-org", surface="chat")
-            attribution.assert_awaited_once_with("saved-org")
+            attribution.assert_awaited_once_with(_USER, "saved-org")
             assert charged.await_args.kwargs["org_id"] == "saved-org"
         finally:
             await (await get_redis_async()).delete(

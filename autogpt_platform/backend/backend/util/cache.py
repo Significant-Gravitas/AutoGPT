@@ -218,6 +218,18 @@ def _in_flight_on(
     return in_flight
 
 
+async def coalesce_uncached_read(
+    owner: object, key: str, read: Callable[[], Awaitable[T]]
+) -> T:
+    """*read()*, shared by the callers on this event loop that ask for *owner*'s
+    *key* before it starts, as a cached function's misses are when its
+    generation can't be read (``_InFlight.run_batch``): nothing is stored, and
+    a caller that comes once the read has started makes its own. At most
+    ``MAX_CONCURRENT_MISSES`` of *owner*'s reads run at once."""
+    in_flight = _in_flight_on(asyncio.get_running_loop(), owner, MAX_CONCURRENT_MISSES)
+    return await in_flight.run_batch(key, read)
+
+
 @dataclass
 class CachedValue:
     """Wrapper for cached values with timestamp to avoid tuple ambiguity."""

@@ -2,7 +2,7 @@
 work billed to the platform's own key."""
 
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -13,12 +13,19 @@ from backend.copilot.rate_limit import (
 )
 from backend.data import entitlement_limits
 from backend.data.entitlement_limits import platform_spend_refusal
+from backend.data.org_plan import OrgPlanSnapshot
 
 _MOD = "backend.data.entitlement_limits"
 
 
-def _team_org(decides: bool):
-    return patch(f"{_MOD}.org_plan_decides", AsyncMock(return_value=decides))
+def _team_org(works_there: bool):
+    """A live team organization *works_there* they are an active member of,
+    else one whose plan doesn't apply to them."""
+    team = OrgPlanSnapshot(org_id="org", exists=True, is_live=True)
+    return patch(
+        f"{_MOD}.team_org_snapshot_for",
+        AsyncMock(return_value=team if works_there else None),
+    )
 
 
 def _allowance(limits: tuple[int, int, SubscriptionTier], check: AsyncMock):
@@ -138,12 +145,7 @@ async def test_a_spent_or_unreadable_allowance_refuses(error, expected):
 async def test_a_plan_with_no_allowance_refuses_without_reading_the_counters():
     check = AsyncMock()
     limits_patch, check_patch = _allowance((0, 0, SubscriptionTier.NO_TIER), check)
-    # The usage state the refusal's reading names its limit by.
-    usage_state = patch(
-        "backend.copilot.rate_limit.get_ready_usage_state",
-        AsyncMock(return_value=MagicMock(tier=SubscriptionTier.NO_TIER)),
-    )
-    with limits_patch, check_patch, usage_state:
+    with limits_patch, check_patch:
         assert await platform_spend_refusal("u-1") is not None
     check.assert_not_awaited()
 

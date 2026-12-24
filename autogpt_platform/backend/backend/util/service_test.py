@@ -32,6 +32,8 @@ from backend.util.exceptions import (
     ExpertPrivateTenancyNotFoundError,
     GraphValidationError,
     NotFoundError,
+    OrganizationBusyError,
+    ScopeLocksBusyError,
 )
 from backend.util.process import AppProcess
 from backend.util.service import (
@@ -295,6 +297,25 @@ def test_a_conflict_is_answered_as_a_409_not_a_server_error():
         client._handle_call_method_response(
             response=response, method_name="add_graph_execution_schedule"
         )
+
+
+def test_a_change_the_organization_was_too_busy_for_is_a_503():
+    """Busy, not broken: the change was rolled back, so the server answers
+    503, its message for the person who made it, rather than the catch-all's
+    500."""
+    app = FastAPI()
+    AppService._register_exception_handlers(app)
+
+    @app.post("/busy")
+    def busy():
+        raise OrganizationBusyError()
+
+    response = TestClient(app, raise_server_exceptions=False).post("/busy")
+
+    assert (response.status_code, response.json()["type"]) == (
+        503,
+        "OrganizationBusyError",
+    )
 
 
 class TestDynamicClientConnectionHealing:
@@ -1658,6 +1679,35 @@ async def test_retries_stopped_for_shutdown_are_not_reported(
 
     assert sent == 1
     assert [r for r in map(_gave_up_report, caplog.records) if r] == []
+    assert alerts == []
+
+
+@pytest.mark.asyncio
+async def test_a_call_stopped_at_its_busy_limit_is_a_warning_and_an_answer_is_not(
+    fake_clock, alerts, caplog
+):
+    """Busy answers on locks a change held that use up their three tries end
+    the call while its deadline still allowed more: logged as giving up, as a
+    warning, and not alerted, since a few busy answers are one organization's
+    contention. A method's own error is its answer, not a call that gave up."""
+    busy = _answer_raised(ScopeLocksBusyError("held"))
+    a_bug = _answer_raised(RuntimeError("a bug"))
+    client = await _rollout_client_answered_by(
+        lambda request: busy() if request.url.path == "/lookup" else a_bug()
+    )
+    try:
+        with caplog.at_level(logging.WARNING, logger=service_module.logger.name):
+            with pytest.raises(ScopeLocksBusyError):
+                await asyncio.wait_for(client.lookup(), timeout=30)
+            with pytest.raises(RuntimeError, match="a bug"):
+                await asyncio.wait_for(client.lookup_calls(), timeout=30)
+    finally:
+        await client.aclose()
+
+    reports = [r for r in map(_gave_up_report, caplog.records) if r]
+    assert [(r["call"], r["limit"], r["attempts"], r["level"]) for r in reports] == [
+        ("RolloutServiceNewRelease.lookup", "busy limit", "3", "WARNING")
+    ]
     assert alerts == []
 
 

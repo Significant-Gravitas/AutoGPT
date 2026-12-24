@@ -26,6 +26,7 @@ import pytest
 import pytest_asyncio
 from autogpt_libs.auth import get_user_id
 
+from backend.api.credential_scope import credential_user_id
 from backend.api.features.mcp.routes import router
 from backend.data.entitlement import enforce_payment_paywall
 from backend.data.model import Credentials
@@ -43,6 +44,8 @@ _AUTHORIZATION = f"Bearer {_TOKEN}"
 app = fastapi.FastAPI()
 app.include_router(router)
 app.dependency_overrides[get_user_id] = lambda: _USER_ID
+# The credential routes take the user from the request's organization context.
+app.dependency_overrides[credential_user_id] = lambda: _USER_ID
 # The paywall has its own tests, in backend/api/paywall_routes_test.py.
 app.dependency_overrides[enforce_payment_paywall] = lambda: None
 
@@ -58,8 +61,14 @@ class FakeCredentialsStore:
     else should fail loudly rather than silently return a mock.
     """
 
+    # One store for every organization: the rows here are keyed by user only.
+    organization_id: str | None = None
+
     def __init__(self) -> None:
         self.by_user: dict[str, list[Credentials]] = {}
+
+    def scoped(self, _organization_id: str | None) -> "FakeCredentialsStore":
+        return self
 
     @property
     def rows(self) -> list[Credentials]:
@@ -105,6 +114,13 @@ async def store():
             "backend.integrations.creds_manager.IntegrationCredentialsManager._locked",
             _noop_lock,
         ),
+        # A looked-up credential is leased under its own lock, held until the
+        # call that uses it ends; off Redis here, as the lock above is.
+        patch(
+            "backend.integrations.creds_manager.IntegrationCredentialsManager"
+            "._acquire_lock",
+            AsyncMock(side_effect=lambda *_args, **_kwargs: _HeldLock()),
+        ),
         patch(
             "backend.integrations.creds_manager._invoke_creds_changed_hook",
             new_callable=AsyncMock,
@@ -116,6 +132,27 @@ async def store():
 @contextlib.asynccontextmanager
 async def _noop_lock(*_args, **_kwargs):
     yield
+
+
+class _HeldLock:
+    """A credential's lease lock, held until released."""
+
+    timeout = 60
+
+    def __init__(self) -> None:
+        self.held = True
+
+    async def locked(self) -> bool:
+        return self.held
+
+    async def owned(self) -> bool:
+        return self.held
+
+    async def extend(self, *_args, **_kwargs) -> bool:
+        return self.held
+
+    async def release(self) -> None:
+        self.held = False
 
 
 @pytest_asyncio.fixture

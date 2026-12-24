@@ -12,7 +12,7 @@ export function subscribeTimedOutFrame(graphID: string) {
     error: "Could not handle 'subscribe_graph_executions'; retry",
     request: {
       method: "subscribe_graph_executions",
-      data: { graph_id: graphID },
+      data: { graph_id: graphID, organization_id: null, team_id: null },
     },
     retryable: true,
   });

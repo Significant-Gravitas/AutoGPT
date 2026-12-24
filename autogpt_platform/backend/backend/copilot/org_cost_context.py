@@ -54,7 +54,7 @@ async def team_cost_context(
     """The attribution of usage *user_id* spends in *org_id* when that is a
     team organization: their counters there, and no personal trial. None for
     a personal organization, or none."""
-    team_org_id = await team_org_id_for(org_id)
+    team_org_id = await team_org_id_for(user_id, org_id)
     if team_org_id is None:
         return None
     return TrialCostContext(user_id=user_id, trial_id=None, team_org_id=team_org_id)
