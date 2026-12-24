@@ -191,16 +191,17 @@ async def _run(
         # Not even a dry run asks a step about it: an empty ID lists every
         # user's runs, and the placeholder's counts mean nothing.
         return report
+    clear_first = False
     if not dry_run and not await _claim(subject, report):
         if not subject.request_completed:
             return report
         steps = _repair_steps()
-    elif not dry_run and (keepalive is None or await keepalive()):
+    elif not dry_run:
         # An earlier run's record could name a step this run gets past: if
-        # this one crashes, the page shows no step rather than that one. A
-        # run that lost the lease leaves it, as it leaves the steps: it may be
-        # the record of the run that took the account over.
-        await clear_stop(subject.user_id)
+        # this one crashes, the page shows no step rather than that one. It
+        # goes once the lease is checked before the first step, so a run that
+        # lost the lease stops there and leaves it, as it leaves the steps.
+        clear_first = True
     for name, step in steps:
         if keepalive is not None and not await keepalive():
             # Another run may be on this account now: leave it to that one.
@@ -213,6 +214,9 @@ async def _run(
                 )
             )
             break
+        if clear_first:
+            await clear_stop(subject.user_id)
+            clear_first = False
         result = await _run_step(name, step, subject, dry_run)
         if not dry_run:
             result = _stop_on_a_missing_service(result)

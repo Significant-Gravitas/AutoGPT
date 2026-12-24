@@ -560,8 +560,7 @@ async def test_the_lease_is_renewed_before_each_step(monkeypatch, account, lease
 
     await routine.erase_account(USER_ID, dry_run=False)
 
-    # Before each step, and once before the last stop's record is cleared.
-    assert lease.keep.await_count - 1 == len(steps.calls) == len(STEP_NAMES)
+    assert lease.keep.await_count == len(steps.calls) == len(STEP_NAMES)
 
 
 @pytest.mark.asyncio
@@ -570,9 +569,8 @@ async def test_a_lost_lease_stops_the_erasure_before_the_next_step(
 ):
     """A long erasure whose lease lapsed may have another run on it now, so
     it records no stop either: that run's record is the one that counts."""
-    # The first answer: asked before the last stop's record is cleared. The
-    # last: asked once more before a stop would be recorded.
-    renewals = iter([True, True, True, False, False])
+    # The last answer: asked once more before a stop would be recorded.
+    renewals = iter([True, True, False, False])
     lease.keep.side_effect = lambda *_: next(renewals)
     steps = Steps(monkeypatch)
 
@@ -604,6 +602,25 @@ async def test_a_run_that_lost_the_lease_leaves_the_last_stops_record(
     assert "lease" in report.steps[-1].note
     stops.clear.assert_not_called()
     stops.record.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_lease_check_before_the_first_step_stops_the_run(
+    monkeypatch, account, lease, stops
+):
+    """The check before the first step stops the run as every later one does,
+    even when the next check would pass, so no run goes on with the last
+    stop's record still in place."""
+    renewals = iter([False, *[True] * len(STEP_NAMES)])
+    lease.keep.side_effect = lambda *_: next(renewals)
+    steps = Steps(monkeypatch)
+
+    report = await routine.erase_account(USER_ID, dry_run=False)
+
+    assert steps.calls == []
+    assert report.steps[-1].name == STEP_NAMES[0]
+    assert "lease" in report.steps[-1].note
+    stops.clear.assert_not_called()
 
 
 @pytest.mark.asyncio
