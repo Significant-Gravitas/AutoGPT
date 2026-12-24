@@ -308,6 +308,83 @@ def test_filters_via_relays_stripe_merchant_receipts_and_human_replies():
     assert result.unsupported_tools == []
 
 
+def test_a_help_desk_s_mail_to_its_customer_is_not_zendesk_usage():
+    # Billing words would make this high-confidence Zendesk without the rule:
+    # it is only Acme's help desk answering one of its customers.
+    customer = classify_inbox_headers(
+        [
+            InboxMessageHeader(
+                from_name="Acme Support",
+                from_email="support@acme.zendesk.com",
+                subject="[Acme] Invoice #1042 is wrong",
+            )
+        ],
+        source="google",
+        user_email="dana@example.com",
+    )
+    assert customer.detected_tools == []
+    assert customer.unsupported_tools == []
+
+    # Zendesk's own mail and an agent's assignment notice still count.
+    for header in (
+        InboxMessageHeader(
+            from_name="Zendesk",
+            from_email="support@support.zendesk.com",
+            subject="Verify your email address for Zendesk access",
+        ),
+        InboxMessageHeader(
+            from_name="Acme Support",
+            from_email="support@acme.zendesk.com",
+            subject="[Acme] Ticket #88 assigned to you",
+        ),
+    ):
+        result = classify_inbox_headers(
+            [header], source="google", user_email="dana@example.com"
+        )
+        assert [t.slug for t in result.detected_tools] == ["zendesk"]
+
+
+def test_turbotax_mail_and_a_business_s_invoice_are_not_quickbooks_usage():
+    headers = [
+        # A business's invoice sent through QuickBooks, under its own name
+        InboxMessageHeader(
+            from_name="Acme Corp",
+            from_email="quickbooks@notification.intuit.com",
+            subject="Invoice 1001 from Acme Corp",
+        ),
+        # The same, from a sender that names QuickBooks
+        InboxMessageHeader(
+            from_name="QuickBooks Payments",
+            from_email="quickbooks@notification.intuit.com",
+            subject="Payment receipt from Acme Corp",
+        ),
+        # TurboTax shares Intuit's domain
+        InboxMessageHeader(
+            from_name="TurboTax",
+            from_email="billing@intuit.com",
+            subject="Your TurboTax invoice",
+        ),
+    ]
+    result = classify_inbox_headers(
+        headers, source="google", user_email="dana@example.com"
+    )
+    assert result.detected_tools == []
+    assert result.unsupported_tools == []
+
+    own = classify_inbox_headers(
+        [
+            InboxMessageHeader(
+                from_name="QuickBooks",
+                from_email="quickbooks@notification.intuit.com",
+                subject="Your QuickBooks Online subscription invoice",
+            )
+        ],
+        source="google",
+        user_email="dana@example.com",
+    )
+    assert [t.slug for t in own.detected_tools] == ["quickbooks"]
+
+
 def test_detects_supported_and_unsupported_roadmap_demand_without_leaking_unknowns():
     headers = [
         # Supported native + MCP

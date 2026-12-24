@@ -6,9 +6,10 @@ Graph into PII-free ``DetectedTool`` and ``UnsupportedToolDemand`` entries.
 Precision rules (empirically validated against real work inboxes):
 - Ignore same-organization senders, personal consumer webmail domains, and
   mail-system / quarantine digests.
-- Drop external relay senders (``"Alice via Linear"``) and third-party Stripe
-  merchant receipts so tools used by *someone else* are not attributed to the
-  user.
+- Drop external relay senders (``"Alice via Linear"``), third-party Stripe
+  merchant receipts, a Zendesk help desk's mail to its customers and a
+  business's invoices sent through QuickBooks, so tools used by *someone
+  else* are not attributed to the user.
 - Drop 1:1 replies/forwards unless they come from an automated local-part with
   explicit transactional proof.
 - Subject proof override: billing or security proof in the subject overrides
@@ -155,6 +156,20 @@ _STRIPE_RECEIPT_RE = re.compile(
     re.IGNORECASE,
 )
 
+# The notice a Zendesk agent gets for a ticket ("[Acme] Assignment: Printer
+# down", "Ticket #88 assigned to you").
+_ZENDESK_AGENT_RE = re.compile(
+    r"\bassignment\s*:|\bassigned\s+to\s+(?:you|your\s+group)\b",
+    re.IGNORECASE,
+)
+
+# A business's own document sent through QuickBooks ("Invoice 1001 from Acme
+# Corp", "Payment receipt from Acme Corp").
+_QUICKBOOKS_DOCUMENT_RE = re.compile(
+    r"\b(?:invoice|estimate|receipt|statement)\b[^:]{0,60}?\bfrom\b",
+    re.IGNORECASE,
+)
+
 _CONFIDENCE_RANK: dict[Confidence, int] = {"high": 2, "medium": 1}
 _EVIDENCE_RANK: dict[EvidenceKind, int] = {
     "billing": 5,
@@ -226,6 +241,33 @@ def _classify_message(
     # ("Your receipt from Acme Coffee" with from_name="Acme Coffee").
     if supported is not None and supported.slug == "stripe":
         if _STRIPE_RECEIPT_RE.search(subject) and "stripe" not in from_name.lower():
+            return None, None, None
+
+    # Each help desk on Zendesk mails its customers from its own
+    # <account>.zendesk.com address under the company's name ("Acme Support"),
+    # which only says the user once asked Acme for help. Zendesk's own mail
+    # ("Zendesk Support", "Verify your email address for Zendesk access") and
+    # an agent's ("Sign in to Zendesk", "[Acme] Assignment: ...") name Zendesk
+    # or the assignment.
+    if supported is not None and supported.slug == "zendesk":
+        if not (
+            "zendesk" in from_name.lower()
+            or "zendesk" in subject.lower()
+            or _ZENDESK_AGENT_RE.search(subject)
+        ):
+            return None, None, None
+
+    # Intuit mails TurboTax and Intuit-account users from intuit.com too, and
+    # QuickBooks delivers its users' invoices to their customers under the
+    # business's name. Intuit mail counts only when it names QuickBooks, and
+    # a business's document sent through QuickBooks never counts.
+    if supported is not None and supported.slug == "quickbooks":
+        names_quickbooks = "quickbooks" in subject.lower()
+        if reg_domain == "intuit.com" and not (
+            names_quickbooks or "quickbooks" in from_name.lower()
+        ):
+            return None, None, None
+        if _QUICKBOOKS_DOCUMENT_RE.search(subject) and not names_quickbooks:
             return None, None, None
 
     has_billing = bool(_BILLING_PROOF_RE.search(subject))
