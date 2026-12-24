@@ -3,7 +3,7 @@
 import pytest
 
 from backend.copilot.gate.executed_files import Run, run_of, set_in_sum
-from backend.copilot.gate.program_options import Unclear
+from backend.copilot.gate.program_options import ITEMS, Unclear
 from backend.copilot.gate.shell_syntax import SimpleCommand, read_syntax
 
 
@@ -249,6 +249,94 @@ def test_other_commands_run_no_file(command):
 def test_a_run_that_cannot_be_told_is_unclear(command):
     with pytest.raises(Unclear):
         run_of(_only_command_in(command))
+
+
+@pytest.mark.parametrize(
+    "command, given",
+    [
+        # The items come after the command's own words.
+        ("xargs -n1 -P 4 ./x.sh a", [["./x.sh", "a", ITEMS]]),
+        ("xargs -d '\\n' -E end -s 9 -L 2 bash", [["bash", ITEMS]]),
+        (
+            "sudo -n xargs -0 --max-procs 2 --delimiter=, env A=1 ./x.sh",
+            [["env", "A=1", "./x.sh", ITEMS]],
+        ),
+        ("xargs -- -n1", [["-n1", ITEMS]]),
+        # With a mark, they stand where it is, and none comes after: the last mark given.
+        ("xargs -I{} bash {} 1", [["bash", "{}", "1"]]),
+        ("xargs -I % -I @ bash %@ @", [["bash", "%{}", "{}"]]),
+        ("xargs -i --replace=X cp X aXb", [["cp", "{}", "a{}b"]]),
+        ("xargs -L 1 -n2 -I % cp % a", [["cp", "{}", "a"]]),
+        # Told to take them by lines or by count after that, it has no mark again, but
+        # for a count of one.
+        ("xargs -I % -L 1 cp % a", [["cp", "%", "a", ITEMS]]),
+        ("xargs -I % --max-lines cp %", [["cp", "%", ITEMS]]),
+        ("xargs -I % -n 2 cp %", [["cp", "%", ITEMS]]),
+        ("xargs -I % --max-args=01 cp %", [["cp", "{}"]]),
+        # Given none, it prints the items, as it does its help.
+        ("xargs", []),
+        ("xargs -0 -n 1", []),
+        ("xargs --help ./x.sh", []),
+        (
+            "find . -name '*.sh' -exec bash {} \\; -exec ./x.sh {} +",
+            [["bash", "{}"], ["./x.sh", "{}"]],
+        ),
+        # A `+` ends it only after a `{}`, and never an `-ok`.
+        ("find . -exec echo + a{} + b", [["echo", "+", "a{}"]]),
+        ("find . -ok echo {} + \\; -print", [["echo", "{}", "+"]]),
+        ("find . -exec echo", [["echo"]]),
+        ("find . -type f", []),
+    ],
+)
+def test_a_program_given_a_command_runs_it_in_its_place(command, given):
+    run = run_of(_only_command_in(command))
+    assert [command.words for command in run.commands] == given
+    assert run == Run(commands=run.commands)
+
+
+def test_a_count_that_cannot_be_told_leaves_the_mark_of_xargs_unclear():
+    with pytest.raises(Unclear):
+        run_of(_only_command_in("xargs -I % -n $N ./x.sh %"))
+    (given,) = run_of(_only_command_in("xargs -n $N ./x.sh %")).commands
+    assert given.words == ["./x.sh", "%", ITEMS]
+
+
+def test_the_code_of_a_command_given_stays_with_its_word():
+    """So what a shell is given under `xargs` or `find` is read as its code."""
+    (given,) = run_of(_only_command_in("xargs -n1 sh -ec 'a  b' _")).commands
+    assert run_of(given) == Run(code="a  b")
+    (given,) = run_of(
+        _only_command_in("find . -print -exec sh -c 'a  b' {} +")
+    ).commands
+    assert run_of(given) == Run(code="a  b")
+
+
+def test_an_execdir_of_find_runs_elsewhere():
+    run = run_of(_only_command_in("find . -execdir ./x.sh {} + -okdir ./y.sh \\;"))
+    assert [command.words for command in run.elsewhere] == [
+        ["./x.sh", "{}"],
+        ["./y.sh"],
+    ]
+    assert run.commands == []
+
+
+@pytest.mark.parametrize(
+    "command, code",
+    [
+        ("eval './x.sh  a'", "./x.sh  a"),
+        ("eval ./x.sh '&&' ./y.sh", "./x.sh && ./y.sh"),
+        ("eval -- -x", "-x"),
+        ("command eval 'a'", "a"),
+        # Printed by a substitution, in whole or in part, it is not here to read.
+        ('eval "$(ssh-agent)"', None),
+        ("eval a `b`", None),
+        ("eval", None),
+    ],
+)
+def test_eval_is_given_code_for_the_shell_itself(command, code):
+    # A substitution's own command comes before the one it is in.
+    *_, evaled = [step.command for step in read_syntax(command).steps if step.command]
+    assert run_of(evaled) == Run(code=code, in_this_shell=code is not None)
 
 
 def test_a_sum_may_set_what_it_names_but_not_what_it_fills_in():

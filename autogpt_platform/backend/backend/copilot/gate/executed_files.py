@@ -7,6 +7,7 @@ from itertools import dropwhile
 
 from pydantic import BaseModel
 
+from .given_commands import after_xargs, find_execs
 from .program_options import (
     INTERPRETERS,
     PREFIXES,
@@ -78,8 +79,14 @@ class Run(BaseModel):
     # `bash` when it is not in its folder, `source` before it looks there.
     on_path: str = ""
     path_first: bool = False
-    # Shell code given in the command, read for the files it runs in turn.
+    # Shell code given in the command, read for the files it runs in turn. `eval` runs it
+    # in the shell it is in, which a `cd` in it then moves.
     code: str | None = None
+    in_this_shell: bool = False
+    # The commands it is given to run in its place: what follows `xargs`, and each
+    # `-exec` of `find`. Then each `-execdir`, which runs in a folder that cannot be told.
+    commands: list[SimpleCommand] = []
+    elsewhere: list[SimpleCommand] = []
 
 
 def run_of(command: SimpleCommand) -> Run:
@@ -88,9 +95,15 @@ def run_of(command: SimpleCommand) -> Run:
     words = _strip_prefixes(command.words)
     if not words:
         return Run()
-    program = INTERPRETERS.get(known_as(posixpath.basename(words[0])))
+    name = known_as(posixpath.basename(words[0]))
+    program = INTERPRETERS.get(name)
     if program is not None:
         return _interpreted(words[1:], program, command)
+    if name in _GIVEN:
+        as_code = command.as_code[-len(words) :]
+        return _GIVEN[name](
+            command.model_copy(update={"words": words, "as_code": as_code})
+        )
     # Sudo takes more options after a variable it sets, and in `timeout $OPTIONS 5 x`
     # a variable stands where the number should.
     if words[0].startswith("-") or _NUMBER.fullmatch(words[0]):
@@ -99,6 +112,30 @@ def run_of(command: SimpleCommand) -> Run:
     # (``$PY x.py``) could be anything.
     by_path = "/" in words[0] or FILLED_IN.search(words[0])
     return Run(files=words[:1] if by_path else [])
+
+
+def _after_xargs(command: SimpleCommand) -> Run:
+    given = after_xargs(command)
+    return Run(commands=[given] if given else [])
+
+
+def _find_execs(command: SimpleCommand) -> Run:
+    in_its_folder, elsewhere = find_execs(command)
+    return Run(commands=in_its_folder, elsewhere=elsewhere)
+
+
+def _evaled(command: SimpleCommand) -> Run:
+    """The code ``eval`` is given, which the shell runs itself. Where a substitution
+    prints it, it is not here to read, like code from a pipe."""
+    given = command.as_code[2:] if command.words[1:2] == ["--"] else command.as_code[1:]
+    code = [word for word in given if word is not None]
+    if not code or len(code) < len(given):
+        return Run()
+    return Run(code=" ".join(code), in_this_shell=True)
+
+
+# What each of these runs is in the words it is given.
+_GIVEN = {"xargs": _after_xargs, "find": _find_execs, "eval": _evaled}
 
 
 def assignments(words: list[str], functions: set[str]) -> list[str]:

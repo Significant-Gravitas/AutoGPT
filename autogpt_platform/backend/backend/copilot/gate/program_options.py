@@ -34,6 +34,9 @@ OptionKind = Literal[
     "tests",
 ]
 _TAKE_A_VALUE = frozenset({"valued", "module", "file", "eval", "script"})
+# Stands after a command for the words it is given that are not in it: the items that
+# `xargs` reads. No word a shell reads is this one.
+ITEMS = "$\0"
 
 
 class Unclear(Exception):
@@ -189,8 +192,16 @@ PREFIXES = {
         flags="--preserve-status --foreground -v", valued="-s --signal -k --kill-after"
     ),
 }
+# It runs the words after its options as a command, with the items it reads after them.
+XARGS = _opts(
+    flags="-0 -e -i -l -o -p -r -t -x --null --eof --replace --max-lines --open-tty "
+    "--interactive --no-run-if-empty --verbose --exit --show-limits",
+    valued="-a -d -E -I -L -n -P -s --arg-file --delimiter --max-args --max-procs "
+    "--max-chars --process-slot-var",
+    inline="--help --version",
+)
 # What is known here by its name, unless the command makes a function of it.
-BY_NAME = frozenset({*INTERPRETERS, *PREFIXES})
+BY_NAME = frozenset({*INTERPRETERS, *PREFIXES, "eval", "find", "xargs"})
 # A long option with its value attached takes no other word, but these run the rest in
 # another folder, or run something else.
 _ELSEWHERE = frozenset(
@@ -213,6 +224,8 @@ def read_options(
     index = 0
     while index < len(words):
         word = words[index]
+        if word == ITEMS:
+            raise Unclear(word)  # An item may be an option, with what that takes.
         if word in program.subcommands:
             index += 1
             continue
@@ -230,6 +243,9 @@ def read_options(
             if option.kind in _TAKE_A_VALUE and option.value is None:
                 option.value = following
                 index += 1
+            # An item would be its value, or the code that comes after it.
+            if ITEMS in (option.value, following if option.kind == "inline" else None):
+                raise Unclear(word)
             options.append(option)
         # What follows these is no option, unless it follows a shell's `-s`.
         last = options[-1].kind if options else "flag"

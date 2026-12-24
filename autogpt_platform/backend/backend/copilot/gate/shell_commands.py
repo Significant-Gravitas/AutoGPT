@@ -13,9 +13,11 @@ The folder is unknown:
 
 There, only what follows ``cd /x &&`` is known again.
 
-Not followed is what ``eval``, ``trap``, a sourced file or a ``declare -n`` does to any of
-this, what sets a variable whose name the shell works out (``export $X=1``), or what sets
-one in passing: ``${CDPATH:=/x}``, ``{HOME}>x``, ``[[ HOME=1 -eq 1 ]]``.
+Not followed is what ``trap``, a sourced file, a ``declare -n`` or code that a
+substitution prints for ``eval`` does to any of this, what sets a variable whose name the
+shell works out (``export $X=1``), or what sets one in passing: ``${CDPATH:=/x}``,
+``{HOME}>x``, ``[[ HOME=1 -eq 1 ]]``. Code that is written out for ``eval`` and does any of
+it is unclear.
 """
 
 import posixpath

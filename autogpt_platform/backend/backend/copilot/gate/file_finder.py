@@ -3,13 +3,18 @@
 than by the line that starts it. A run whose file cannot be told for certain is
 reported as unclear, never guessed.
 
-Not found is one through ``make``, a test runner's own search, ``eval``, ``trap`` or a
-quoted subscript (``let 'a[$(./x.sh)]'``), a wrapper not listed here or another script; a
-program run by its name alone (``deploy``); and code an interpreter reads from a pipe, a
-heredoc, a substitution or a redirect outside its command, or loads as a module, by its
-name (``python3 -m x``), or for a variable (``BASH_ENV``, ``PS4``). Code for ``sh`` is
-read as bash reads it, so what only ``sh`` runs (``sh -c '((./x.sh))'``) is not found
-either. Nor is one that runs because a value comes out empty (``env -u $X A ./x.sh``).
+A command that a program is given to run is read like any other: what follows ``xargs``,
+each ``-exec`` of ``find``, and the code that ``eval`` or ``bash -c`` is given.
+
+Not found is one through ``make``, a test runner's own search, ``trap`` or a quoted
+subscript (``let 'a[$(./x.sh)]'``), a wrapper not listed here or another script; a
+program run by its name alone (``deploy``); and code an interpreter or ``eval`` reads
+from a pipe, a heredoc, a substitution or a redirect outside its command, or loads as a
+module, by its name (``python3 -m x``), or for a variable (``BASH_ENV``, ``PS4``). Nor
+is what an item that ``xargs`` or ``find`` puts into such code runs
+(``xargs -I{} sh -c 'ls {}'``). Code for ``sh`` is read as bash reads it, so what only
+``sh`` runs (``sh -c '((./x.sh))'``) is not found either. Nor is one that runs because
+a value comes out empty (``env -u $X A ./x.sh``).
 """
 
 import asyncio
@@ -30,6 +35,7 @@ from .shell_commands import (
     read_commands,
     resolve_path,
 )
+from .shell_syntax import SimpleCommand
 
 # As much of a run as is quoted to say it could not be followed, and as many of them.
 _SHOWN_CHARS = 200
@@ -43,6 +49,8 @@ _MAX_SECONDS = 10.0
 _MAX_PATHS = 500
 # With more folders on PATH, a script given by its name alone is unclear.
 _MAX_ON_PATH = 32
+# As is a command given to a program that was given to one, past this many of them.
+_MAX_GIVEN = 8
 # What is known by its name, unless the command makes a function of it.
 _BY_NAME = BY_NAME | CDS | {"exit"}
 # Options of the shell that change where commands run, or which: these of ``shopt`` and
@@ -58,6 +66,8 @@ _OPTION_VARIABLES = re.compile(
     r"(BASHOPTS|SHELLOPTS|POSIXLY_CORRECT)=|BASH_CMDS(\[|\+?=)"
 )
 _SETS_PATH = re.compile(r"PATH(?:\[[^\]]*\])?\+?=(.*)", re.DOTALL)
+# A variable that says where a path, a `cd` or a name leads.
+_SETS_WHERE = re.compile(r"(HOME|CDPATH|PATH)\b")
 
 
 class Target(BaseModel):
@@ -122,43 +132,60 @@ class _Finder:
         self.places: set[str] = set()
         self.unclear: list[str] = []
         self.chars_left = _MAX_CHARS_READ
-        # The runs named so far, by the shell they were in: a command can run one
-        # script thousands of times.
-        self.named: set[tuple[Shell, str]] = set()
+        # The files named so far, by the shell they were looked for in and how: a
+        # command can run one script thousands of times.
+        self.named: set[tuple[Shell, tuple[str, ...], str, bool]] = set()
 
     @property
     def too_many(self) -> bool:
         return len(self.places) > _MAX_PATHS
 
-    def read(self, code: str, shell: Shell) -> None:
+    def read(self, code: str, shell: Shell) -> ShellCommands | None:
+        """Finds what ``code`` runs, and returns its commands; None for more code than
+        is read."""
         self.chars_left -= len(code)
         if self.chars_left < 0:
             self.unclear.append(_shown(code))
-            return
+            return None
         found = read_commands(code, shell)
         on_path = _on_path(found.assigned, found.shell)
         for placed in found.commands:
             if self.too_many:
-                return
+                break
             changes = {"folders": placed.folders, "on_path": on_path}
             here = found.shell.model_copy(update=changes)
             try:
-                run = run_of(placed.command)
-                self._name(run, here)
+                self._follow(placed.command, here)
             except Unclear:
                 self.unclear.append(_shown(placed.command.text))
-                continue
-            if run.code is not None:
-                self.read(run.code, _started_by(placed.command.words, here))
         if found.unfinished or _is_misread(found):
             self.unclear.append(_shown(code))
+        return found
+
+    def _follow(self, command: SimpleCommand, shell: Shell, depth: int = 0) -> None:
+        """Names what a command runs, and reads the code and the commands it is given."""
+        if depth > _MAX_GIVEN:
+            raise Unclear(command.words[0])
+        run = run_of(command)
+        self._name(run, shell)
+        if run.code is None and not run.commands and not run.elsewhere:
+            return
+        started = _started_by(command.words, shell)
+        found = self.read(run.code, started) if run.code is not None else None
+        if run.in_this_shell and found is not None and _moves_its_shell(found):
+            raise Unclear(command.words[0])
+        for given in run.commands:
+            self._follow(given, started, depth + 1)
+        for given in run.elsewhere:
+            nowhere = started.model_copy(update={"folders": None})
+            self._follow(given, nowhere, depth + 1)
 
     def _name(self, run: Run, shell: Shell) -> None:
         """Names every place a run's files may be, until there are too many."""
         searched = shell.on_path if run.on_path else ()
         if searched is None:
             raise Unclear("PATH")
-        named = (shell, run.model_dump_json())
+        named = (shell, tuple(run.files), run.on_path, run.path_first)
         if named in self.named:
             return
         # A quoted `~` can still be the home folder: to `exec`, and to `bash --rcfile`.
@@ -185,6 +212,15 @@ class _Finder:
             raise Unclear(file)
         self.places |= paths
         return sorted(paths)
+
+
+def _moves_its_shell(found: ShellCommands) -> bool:
+    """Whether it may leave the shell that runs it in another folder, or looking for a
+    script elsewhere."""
+    commands = [own(placed.command.words)[0] for placed in found.commands]
+    return not found.shell.movers.isdisjoint(commands) or any(
+        map(_SETS_WHERE.match, found.assigned)
+    )
 
 
 def _is_misread(found: ShellCommands) -> bool:

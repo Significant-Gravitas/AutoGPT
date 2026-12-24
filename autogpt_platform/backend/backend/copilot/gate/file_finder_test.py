@@ -164,6 +164,8 @@ def test_a_script_given_to_both_is_looked_for_as_each_does():
     by_bash, by_source = run_targets("bash x.sh; source x.sh").targets
     assert by_bash.then and not by_source.then
     assert set(by_source.paths) == {*by_bash.paths, *by_bash.then}
+    by_python, by_bash = run_targets("python3 x.sh; bash x.sh").targets
+    assert by_bash.then and not by_python.then
 
 
 def test_only_the_script_given_by_its_name_alone_is_looked_for_on_path():
@@ -254,6 +256,51 @@ def test_a_run_inside_a_block_or_a_substitution_is_found(command):
 
 
 @pytest.mark.parametrize(
+    "command, paths",
+    [
+        # What follows `xargs` is a command, and the items it reads are its last words.
+        ("ls | xargs -n1 -P 4 ./x.sh --fast", [f"{_HOME}/x.sh"]),
+        ("ls | xargs -0r python3 x.py", [f"{_HOME}/x.py"]),
+        ("ls | sudo xargs --max-args=1 sh -c 'cd a && ./x.sh' _", [f"{_HOME}/a/x.sh"]),
+        ("ls | xargs timeout -k 1 5 ./x.sh", [f"{_HOME}/x.sh"]),
+        # With a mark for them, they stand where it is.
+        ("ls | xargs -I{} sh -c 'echo {}; ./x.sh'", [f"{_HOME}/x.sh"]),
+        ("ls | xargs -I % ./x.sh --name %", [f"{_HOME}/x.sh"]),
+        # Reading the items from a file, it leaves its command the stdin it has.
+        ("xargs -a list bash -s -- < x.sh", [f"{_HOME}/x.sh"]),
+        ("xargs --arg-file=list node - < x.js", [f"{_HOME}/x.js"]),
+        # So is each `-exec` of `find`, up to its `;`, or a `+` that follows a `{}`.
+        ("find . -name '*.py' -exec ./x.sh {} +", [f"{_HOME}/x.sh"]),
+        (
+            "find . -exec ./x.sh {} \\; -o -exec python3 y.py a{} + -ok ./z.sh ';'",
+            [f"{_HOME}/x.sh", f"{_HOME}/y.py", f"{_HOME}/z.sh"],
+        ),
+        ("find . -exec echo + \\; -exec ./x.sh \\;", [f"{_HOME}/x.sh"]),
+        ("find . -ok ./x.sh {} + ./y.sh \\;", [f"{_HOME}/x.sh"]),
+        (
+            "cd a && find . -exec sh -c './x.sh \"$1\"' _ {} \\;",
+            [f"{_HOME}/a/x.sh"],
+        ),
+        ("find . -exec bash < x.sh \\;", [f"{_HOME}/x.sh"]),
+        # An `-execdir` runs in the folder of each file, which a path from `/` is not in.
+        ("find . -execdir /opt/x.sh {} \\;", ["/opt/x.sh"]),
+        # The code `eval` is given is the shell's own, its words joined.
+        ("eval './x.sh a'", [f"{_HOME}/x.sh"]),
+        ("eval ./x.sh '&&' bash ./y.sh", [f"{_HOME}/x.sh", f"{_HOME}/y.sh"]),
+        ("cd a && builtin eval -- '(./x.sh)'", [f"{_HOME}/a/x.sh"]),
+        ("eval 'A=1 ./x.sh'; ./y.sh", [f"{_HOME}/x.sh", f"{_HOME}/y.sh"]),
+        (
+            "eval 'HOMES=1 PATHS=2'; ./x.sh; bash ~/y.sh",
+            [f"{_HOME}/x.sh", f"{_HOME}/y.sh"],
+        ),
+        ("ls | xargs sh -c 'eval \"./x.sh\"' _", [f"{_HOME}/x.sh"]),
+    ],
+)
+def test_a_command_or_code_a_program_is_given_is_read_too(command, paths):
+    assert _read(command) == (paths, [])
+
+
+@pytest.mark.parametrize(
     "command",
     [
         "if true; then ./a.sh; elif ./b.sh; then ls; else ./c.sh; fi",
@@ -312,6 +359,23 @@ def test_a_line_joined_by_a_backslash_hides_nothing(command):
         "cat <<'EOF'\n$(./x.sh)\nEOF",
         'cat <<EOF\n"^a$"(./x.sh)\nEOF',
         "ls ~/workspace",
+        # Given no command, `xargs` prints its items; given one, it gives that no stdin.
+        "ls | xargs",
+        "ls | xargs -0 -n 1",
+        "ls | xargs wc -l",
+        "ls | xargs python3 -c 'x()'",
+        "ls | xargs bash -s -- < x.sh",
+        "ls | xargs node - < x.js",
+        "ls | xargs --version bash x.sh",
+        "find . -name '*.sh' -exec wc -l {} +",
+        "find . -name x.sh -delete",
+        "find . -exec \\;",
+        # Printed by a substitution, code is not here to read, like code from a pipe.
+        'eval "$(ssh-agent -s)"',
+        'eval export "$(printenv A)"',
+        "eval echo $VAR",
+        "eval",
+        "eval --",
     ],
 )
 def test_other_commands_name_nothing(command):
@@ -400,6 +464,52 @@ def test_other_commands_name_nothing(command):
         'cat <<EOF\n${x:-"$"(./x.sh)}\nEOF',
         'cat <<EOF\n${x:-$"\\\n"(./x.sh)}\nEOF',
         "((" + " " * 2_000 + "1 << 2 ))\nbash x.sh",
+        # An item `xargs` reads is the script, the code, an option with what that takes,
+        # an option's value or the program.
+        "ls | xargs bash",
+        "ls | xargs bash -s",
+        "ls | xargs node -e 'x()'",
+        "ls | xargs tsx watch",
+        "ls | xargs -n1 node",
+        "ls | xargs node --test",
+        "ls | xargs bash -c",
+        "ls | xargs python3 -c",
+        "ls | xargs python3 -m",
+        "ls | xargs bash -o",
+        "ls | xargs python3 -W",
+        "ls | xargs env",
+        "ls | xargs sudo -u",
+        "ls | xargs nice -n",
+        "ls | xargs timeout",
+        "ls | xargs timeout 5",
+        "ls | xargs xargs",
+        # So it is where the mark stands, whatever the mark.
+        "ls | xargs -I{} bash {}",
+        "ls | xargs -I % bash %",
+        "ls | xargs -i bash {}",
+        "ls | xargs --replace bash {}",
+        "ls | xargs --replace=@ ./@.sh",
+        "ls | xargs -I % sh -c 'bash %'",
+        # Told to take them by lines after that, it has no mark, and they come last.
+        "ls | xargs -I % -L 1 nohup",
+        "ls | xargs --replace -n 2 bash",
+        # It may be an `-exec` of its own.
+        "ls | xargs find . -name",
+        "ls | xargs --weird ./x.sh",
+        "ls | xargs -n1 -i{} ./x.sh",
+        # The file `find` found is the script, or the program.
+        "find . -name '*.sh' -exec bash {} \\;",
+        "find . -exec {} \\;",
+        "find . -exec ./{} +",
+        "find . -exec sh -c 'bash {}' \\;",
+        # In the folder of each file, which cannot be told.
+        "find . -execdir ./x.sh {} \\;",
+        "find . -okdir bash x.sh \\;",
+        "find . -execdir sh -c ./x.sh \\;",
+        # The shell works out the code, or a part of it that is a program.
+        'eval "$CMD"',
+        "eval bash $DIR/x.sh",
+        "eval 'bash $DIR/x.sh'",
     ],
 )
 def test_a_run_it_cannot_resolve_is_unclear_not_guessed(command):
@@ -533,11 +643,32 @@ def test_one_unclear_run_hides_no_other():
     assert targets.unclear == ["$T/zipalign app.apk"]
 
 
-@pytest.mark.parametrize("name", ["cd", "exit", "bash", "python3", "env", "builtin"])
+@pytest.mark.parametrize(
+    "name", ["cd", "exit", "bash", "python3", "env", "builtin", "eval", "find", "xargs"]
+)
 @pytest.mark.parametrize("body", ["{ echo; }", "( echo )"])
 def test_a_function_that_takes_a_name_read_here_is_unclear(name, body):
     """What it does there is no longer what the name says."""
     assert len(run_targets(f"{name}() {body}; {name} a").unclear) == 1
+
+
+@pytest.mark.parametrize("given", ["xargs ", "find . -exec ", "sudo xargs -n1 "])
+def test_a_command_given_through_too_many_programs_is_unclear(given):
+    """Each is read again for the next, so a thousand of them would take seconds."""
+    assert _read(f"ls | {given * 8}./x.sh") == ([f"{_HOME}/x.sh"], [])
+    paths, unclear = _read(f"ls | {given * 3_000}./x.sh")
+    assert paths == [] and len(unclear) == 1
+
+
+@pytest.mark.parametrize(
+    "code", ["cd a", "go() { cd a; }", "PATH=/opt/t:$PATH", "HOME=/srv", "CDPATH=/srv"]
+)
+def test_code_that_eval_runs_may_leave_the_shell_elsewhere(code):
+    """What comes after is then looked for from the wrong folder, or on the wrong
+    PATH. A shell of its own takes that with it."""
+    after = "go; ./x.sh; ~/x.sh; bash y.sh"
+    assert run_targets(f"eval '{code}'; {after}").unclear == [f"eval '{code}'"]
+    assert run_targets(f"bash -c '{code}'; ./x.sh; ~/x.sh").unclear == []
 
 
 def test_a_command_too_long_to_judge_is_not_read():
