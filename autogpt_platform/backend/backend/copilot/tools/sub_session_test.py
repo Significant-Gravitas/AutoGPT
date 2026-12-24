@@ -742,6 +742,7 @@ class TestRunSubSession:
 
 
 _TEAM = ("org-1", "team-1")
+_HOME = ("org-1", None)
 _PERSONAL = ("alices-org", "alices-team")
 
 
@@ -932,6 +933,9 @@ class TestGetSubSessionResult:
             pytest.param(_TEAM, "alice", _PERSONAL, False, id="personal-from-a-team"),
             pytest.param(_TEAM, "alice", (None, None), False, id="no-org"),
             pytest.param(_TEAM, "bob", _TEAM, False, id="a-teammates"),
+            pytest.param(_HOME, "alice", _HOME, True, id="orgs-home"),
+            # Neither is in a team, so only the organization tells them apart.
+            pytest.param(_HOME, "alice", ("org-2", None), False, id="another-home"),
             pytest.param(_PERSONAL, "alice", _PERSONAL, True, id="personal"),
             pytest.param(_PERSONAL, "alice", _TEAM, False, id="a-teams-from-personal"),
         ],
