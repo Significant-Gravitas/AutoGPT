@@ -6,15 +6,18 @@ name: AutoGPT Platform - PostHog Flag Snapshot
 # platform-feature-flags-ci.yml compares pull requests with the newest one.
 # Runbook: docs/engineering/feature-flags.md, "Adding a flag".
 #
-# Only the `snapshot` job holds the PostHog key, a read-only key limited to
-# reading flags. The feature-flag-check environment, which holds it, allows
+# No PostHog key is stored anywhere. Only the `snapshot` job can ask GitHub
+# for an OIDC token, and PostHog's workload identity trusts this repository's
+# jobs in the feature-flag-check environment: it trades that token for one
+# that reads flags in one project for minutes. The environment allows
 # branches dev and master only, and the job's `if` says the same. The `drift`
 # job then checks this branch's code against the new snapshot, so a flag
 # deleted in PostHog turns dev or master red.
 #
 # The schedule and the manual run work once this file is on master, the
-# default branch; until then every push to dev refreshes the snapshot. With
-# no POSTHOG_FLAG_CHECK_READ_KEY secret the job writes nothing and passes.
+# default branch; until then every push to dev refreshes the snapshot. While
+# PostHog trusts the job in neither project, it writes nothing and passes;
+# trusted in only one, it fails.
 
 on:
   push:
@@ -38,6 +41,7 @@ jobs:
     environment: feature-flag-check
     permissions:
       contents: read
+      id-token: write # traded with PostHog for a token that reads flags for minutes
     outputs:
       written: ${{ steps.read.outputs.written }}
     steps:
@@ -52,7 +56,6 @@ jobs:
         env:
           FLAG_CHECK_MODE: snapshot
           FLAG_SNAPSHOT_PATH: ${{ runner.temp }}/flag-snapshot/posthog-flag-keys.json
-          POSTHOG_FLAG_CHECK_READ_KEY: ${{ secrets.POSTHOG_FLAG_CHECK_READ_KEY }}
         run: python3 -I .github/workflows/scripts/feature_flag_check.py
 
       - name: Publish the snapshot
