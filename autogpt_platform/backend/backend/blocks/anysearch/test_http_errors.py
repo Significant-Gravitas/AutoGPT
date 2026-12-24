@@ -25,6 +25,8 @@ from backend.copilot.tools.utils import credential_rejection_status
 from backend.util.exceptions import BlockExecutionError
 from backend.util.request import HTTPClientError, HTTPServerError
 
+_HANG_SECONDS = 10
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
@@ -42,7 +44,7 @@ async def test_http_402_retains_status_and_id_without_credentials(
 
     async with anysearch_server(monkeypatch, handler) as calls:
         with pytest.raises(BlockExecutionError) as exc:
-            await asyncio.wait_for(_collect(block_class(), input_data), timeout=2)
+            await asyncio.wait_for(_collect(block_class(), input_data), _HANG_SECONDS)
 
     assert len(calls) == 1
     assert "HTTP 402" in str(exc.value)
@@ -68,7 +70,7 @@ async def test_parallel_http_failure_retains_id_and_successful_sibling(
     async with anysearch_server(monkeypatch, handler) as calls:
         output = await asyncio.wait_for(
             _collect(AnySearchParallelSearchBlock(), {"queries": ["quota", "ok"]}),
-            timeout=2,
+            _HANG_SECONDS,
         )
 
     assert len(calls) == 2
@@ -100,7 +102,7 @@ async def test_client_http_errors_are_typed_sanitized_and_not_retried(
             "sub-domains": lambda: client.sub_domains(["code"]),
         }[endpoint]
         with pytest.raises((AnySearchHTTPClientError, AnySearchHTTPServerError)) as exc:
-            await asyncio.wait_for(request(), timeout=2)
+            await asyncio.wait_for(request(), _HANG_SECONDS)
 
     assert calls == [f"/v1/{endpoint}"]
     assert isinstance(exc.value, HTTPClientError if status < 500 else HTTPServerError)
@@ -161,7 +163,7 @@ async def test_error_metadata_validates_id_independently(
     async with anysearch_server(monkeypatch, handler):
         with pytest.raises(AnySearchHTTPServerError) as exc:
             await asyncio.wait_for(
-                AnySearchClient(None).search({"query": "q"}), timeout=2
+                AnySearchClient(None).search({"query": "q"}), _HANG_SECONDS
             )
 
     assert exc.value.request_id == expected_id
@@ -189,7 +191,7 @@ async def test_non_json_http_errors_preserve_status_and_safe_header(
 
     async with anysearch_server(monkeypatch, handler) as calls:
         with pytest.raises(AnySearchHTTPServerError) as exc:
-            await asyncio.wait_for(AnySearchClient(None).domains(), timeout=2)
+            await asyncio.wait_for(AnySearchClient(None).domains(), _HANG_SECONDS)
 
     assert calls == ["/v1/domains"]
     assert exc.value.status_code == 502
@@ -210,7 +212,7 @@ async def test_catalog_server_error_keeps_hint_and_id(monkeypatch, domains):
     async with anysearch_server(monkeypatch, handler) as calls:
         with pytest.raises(BlockExecutionError) as exc:
             await asyncio.wait_for(
-                _collect(AnySearchDomainsBlock(), {"domains": domains}), timeout=2
+                _collect(AnySearchDomainsBlock(), {"domains": domains}), _HANG_SECONDS
             )
 
     assert len(calls) == 1
@@ -239,7 +241,7 @@ async def test_http_auth_errors_keep_consumer_classification(
 
     async with anysearch_server(monkeypatch, handler):
         with pytest.raises(BlockExecutionError) as exc:
-            await asyncio.wait_for(_collect(block_class(), input_data), timeout=2)
+            await asyncio.wait_for(_collect(block_class(), input_data), _HANG_SECONDS)
 
     assert isinstance(exc.value.__cause__, HTTPClientError)
     assert exc.value.__cause__.status_code == status

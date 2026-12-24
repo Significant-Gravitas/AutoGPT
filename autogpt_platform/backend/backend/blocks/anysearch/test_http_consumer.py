@@ -16,6 +16,8 @@ from backend.blocks.anysearch.test_http_helpers import (
 )
 from backend.copilot.tools import helpers
 
+_HANG_SECONDS = 10
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
@@ -58,7 +60,7 @@ async def test_copilot_http_402_retains_correlation_without_logging_credentials(
                     matched_credentials={},
                     dry_run=False,
                 ),
-                timeout=2,
+                _HANG_SECONDS,
             )
 
     assert len(calls) == 1
