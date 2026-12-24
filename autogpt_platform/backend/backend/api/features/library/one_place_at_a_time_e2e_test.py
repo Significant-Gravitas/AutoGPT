@@ -26,6 +26,7 @@ from backend.api.model import CreateGraph
 from backend.api.rest_api import app
 from backend.data.user import get_or_create_user
 from backend.usecases.sample import create_test_graph
+from backend.util.platform_payment import settings as platform_payment_settings
 from backend.util.test import SpinTestServer, wait_execution
 
 
@@ -73,8 +74,13 @@ class Shown(BaseModel):
 
 @pytest.fixture(scope="module", autouse=True)
 def organizations_on():
+    """And payments off, as `platform_payment_off` has them for each test: the
+    places are made before it runs."""
     with pytest.MonkeyPatch.context() as monkeypatch:
         monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
+        monkeypatch.setattr(
+            platform_payment_settings.config, "enable_platform_payment", False
+        )
         yield
 
 
