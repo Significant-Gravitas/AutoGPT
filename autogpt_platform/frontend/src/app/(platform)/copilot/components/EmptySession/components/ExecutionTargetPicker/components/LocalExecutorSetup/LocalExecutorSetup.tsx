@@ -2,10 +2,16 @@
 
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { Link } from "@/components/atoms/Link/Link";
 import { LoadingSpinner } from "@/components/atoms/LoadingSpinner/LoadingSpinner";
 import { Text } from "@/components/atoms/Text/Text";
 import { RefreshIcon, ComputerIcon } from "@hugeicons/core-free-icons";
 import { useLocalExecutorSetup } from "./useLocalExecutorSetup";
+
+const MANUAL_INSTALL_URL =
+  "https://github.com/Significant-Gravitas/AutoGPT/blob/dev/local_executor/README.md#with-pipx";
+const HTTPS_NEEDED =
+  "This AutoGPT deployment is reached over plain HTTP, which the Local PC executor refuses unless AutoGPT runs on that same computer. Serve it over HTTPS to connect a computer.";
 
 interface Props {
   isRefreshing: boolean;
@@ -14,16 +20,26 @@ interface Props {
 
 export function LocalExecutorSetup({ isRefreshing, onRefresh }: Props) {
   const { deployment } = useLocalExecutorSetup();
+  const installCommands = deployment?.installCommands;
   const setupSteps = [
     {
-      title:
-        "Install the Local PC executor (Python 3.11+, pipx, and Git required)",
-      command:
-        "pipx install git+https://github.com/Significant-Gravitas/autogpt-local-executor.git@f90e20e22a1348f3d31fc7000540520b0a365e89",
+      title: "Install the Local PC executor",
+      note: installCommands === null ? HTTPS_NEEDED : null,
+      commands:
+        installCommands === null
+          ? []
+          : [
+              { system: "macOS or Linux", command: installCommands?.unix },
+              {
+                system: "Windows (PowerShell)",
+                command: installCommands?.powerShell,
+              },
+            ],
     },
     {
       title: "Sign in to this AutoGPT deployment",
-      command: deployment?.authCommand,
+      note: null,
+      commands: [{ system: null, command: deployment?.authCommand }],
     },
   ];
   return (
@@ -64,24 +80,41 @@ export function LocalExecutorSetup({ isRefreshing, onRefresh }: Props) {
               <Text variant="small" weight="medium" tone="emphasis">
                 {step.title}
               </Text>
-              <pre className="mt-1 max-w-full overflow-x-auto rounded-lg bg-surface-inverse-hover px-3 py-2 text-left font-mono text-caption text-foreground-inverse">
-                <code translate="no">
-                  {step.command ?? "Loading deployment settings…"}
-                </code>
-              </pre>
+              {step.note && (
+                <Text variant="small" tone="secondary" className="mt-1">
+                  {step.note}
+                </Text>
+              )}
+              {step.commands.map(({ system, command }) => (
+                <div key={system ?? step.title}>
+                  {system && (
+                    <Text variant="small" tone="secondary" className="mt-2">
+                      {system}
+                    </Text>
+                  )}
+                  <pre className="mt-1 max-w-full overflow-x-auto rounded-lg bg-surface-inverse-hover px-3 py-2 text-left font-mono text-caption text-foreground-inverse">
+                    <code translate="no">
+                      {command ?? "Loading deployment settings…"}
+                    </code>
+                  </pre>
+                </div>
+              ))}
             </div>
           </li>
         ))}
       </ol>
 
-      <a
-        href="https://pipx.pypa.io/latest/how-to/install-pipx.html"
-        target="_blank"
-        rel="noopener noreferrer"
-        className="mt-3 inline-block text-body text-accent-strong underline underline-offset-2"
-      >
-        Install pipx for your operating system
-      </a>
+      {installCommands !== null && (
+        <Link
+          href={MANUAL_INSTALL_URL}
+          isExternal
+          variant="secondary"
+          tone="accent"
+          className="mt-3 inline-block"
+        >
+          Install with pipx instead
+        </Link>
+      )}
 
       <div className="mt-4 border-t border-border-base pt-4">
         <Text variant="small" weight="medium" tone="emphasis">

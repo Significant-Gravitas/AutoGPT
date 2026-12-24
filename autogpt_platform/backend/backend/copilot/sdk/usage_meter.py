@@ -171,7 +171,7 @@ def cli_price_ratio(model: str | None) -> float:
     """How many of the CLI's budget dollars one real dollar on *model* is.
 
     The CLI prices non-Anthropic models like Sonnet, so its budget counter
-    runs several times faster than the real spend on, say, Kimi (~5x). A
+    runs several times faster than the real spend on, say, Kimi (~3x). A
     backstop handed to the CLI has to be scaled up by this much or it stops
     the turn before our own landing does. The larger of the input and
     output ratios is used so the backstop never fires early.

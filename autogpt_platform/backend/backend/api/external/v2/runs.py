@@ -35,9 +35,9 @@ from .tenancy import (
     TenantContext,
     in_tenant,
     owned_by_caller,
-    require_paid_resource_permission,
+    require_paid_permission,
     require_permission,
-    require_resource_permission,
+    within_tenant,
 )
 
 logger = logging.getLogger(__name__)
@@ -69,7 +69,7 @@ async def list_reviews(
     ),
     page: PageRequest = Depends(page_request),
     auth: TenantContext = Security(
-        require_resource_permission(APIKeyPermission.READ_RUN_REVIEW)
+        require_permission(APIKeyPermission.READ_RUN_REVIEW)
     ),
 ) -> Page[AgentRunReview]:
     """
@@ -84,11 +84,12 @@ async def list_reviews(
         page=page.page,
         page_size=page.limit,
         organization_id=auth.organization_id,
+        team_id_restriction=auth.team_id_restriction,
         graph_runs_only=True,
     )
 
     return page.paged(
-        [AgentRunReview.from_internal(r) for r in reviews],
+        [AgentRunReview.from_internal(r) for r in within_tenant(reviews, auth)],
         total_count=pagination.total_items,
     )
 
@@ -103,7 +104,7 @@ async def submit_reviews(
     request: AgentRunReviewsSubmitRequest,
     run_id: str = Path(description="Graph Execution ID"),
     auth: TenantContext = Security(
-        require_paid_resource_permission(APIKeyPermission.WRITE_RUN_REVIEW)
+        require_paid_permission(APIKeyPermission.WRITE_RUN_REVIEW)
     ),
 ) -> AgentRunReviewsSubmitResponse:
     """
@@ -165,9 +166,7 @@ async def list_runs(
         Query(description="Only runs created at or before this time"),
     ] = None,
     page: PageRequest = Depends(page_request),
-    auth: TenantContext = Security(
-        require_resource_permission(APIKeyPermission.READ_RUN)
-    ),
+    auth: TenantContext = Security(require_permission(APIKeyPermission.READ_RUN)),
 ) -> Page[AgentGraphRun]:
     """List agent runs, optionally filtered by graph, status and creation time."""
     result = await execution_db.get_graph_executions_paginated(
@@ -179,10 +178,14 @@ async def list_runs(
         page=page.page,
         page_size=page.limit,
         organization_id=auth.organization_id,
+        team_id_restriction=auth.team_id_restriction,
     )
 
     return page.paged(
-        [AgentGraphRun.from_internal(e) for e in result.executions],
+        [
+            AgentGraphRun.from_internal(e)
+            for e in within_tenant(result.executions, auth)
+        ],
         total_count=result.pagination.total_items,
     )
 
@@ -194,9 +197,7 @@ async def list_runs(
 )
 async def get_run(
     run_id: str = Path(description="Graph Execution ID"),
-    auth: TenantContext = Security(
-        require_resource_permission(APIKeyPermission.READ_RUN)
-    ),
+    auth: TenantContext = Security(require_permission(APIKeyPermission.READ_RUN)),
 ) -> AgentGraphRunDetails:
     """Get detailed information about a specific run."""
     result = await execution_db.get_graph_execution(
@@ -204,15 +205,9 @@ async def get_run(
         execution_id=run_id,
         include_node_executions=True,
         organization_id=auth.organization_id,
+        team_id_restriction=auth.team_id_restriction,
     )
-
-    if not result:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Run #{run_id} not found",
-        )
-
-    return AgentGraphRunDetails.from_internal(result)
+    return AgentGraphRunDetails.from_internal(in_tenant(result, auth, f"Run #{run_id}"))
 
 
 @runs_router.post(
@@ -223,9 +218,7 @@ async def get_run(
 )
 async def stop_run(
     run_id: str = Path(description="Graph Execution ID"),
-    auth: TenantContext = Security(
-        require_resource_permission(APIKeyPermission.WRITE_RUN)
-    ),
+    auth: TenantContext = Security(require_permission(APIKeyPermission.WRITE_RUN)),
 ) -> AgentGraphRun:
     """
     Stop a run that hasn't finished: one that is incomplete, queued, running,
@@ -264,11 +257,11 @@ async def stop_run(
 )
 async def delete_run(
     run_id: str = Path(description="Graph Execution ID"),
-    auth: TenantContext = Security(
-        require_resource_permission(APIKeyPermission.WRITE_RUN)
-    ),
+    auth: TenantContext = Security(require_permission(APIKeyPermission.WRITE_RUN)),
 ) -> None:
-    """Delete an agent run. A shared run stops being downloadable too."""
+    """Delete an agent run. A shared run stops being downloadable too.
+
+    Needs the role that deletes it in the web app, where the run lives."""
     await _assert_own_run_in_tenant(run_id, auth)
 
     await sharing.delete_execution(auth.user_id, run_id)
@@ -288,9 +281,7 @@ async def delete_run(
 async def enable_sharing(
     run_id: str = Path(description="Graph Execution ID"),
     auth: TenantContext = Security(
-        require_resource_permission(
-            APIKeyPermission.READ_RUN, APIKeyPermission.SHARE_RUN
-        )
+        require_permission(APIKeyPermission.READ_RUN, APIKeyPermission.SHARE_RUN)
     ),
 ) -> AgentRunShareResponse:
     """Enable public sharing for a run.
@@ -345,6 +336,7 @@ async def _assert_run_in_tenant(run_id: str, auth: TenantContext) -> GraphExecut
             user_id=auth.user_id,
             execution_id=run_id,
             organization_id=auth.organization_id,
+            team_id_restriction=auth.team_id_restriction,
         ),
         auth,
         f"Run #{run_id}",

@@ -42,13 +42,9 @@ const forms = [
   ["a drawer", DRAWER_WIDTH],
 ] as const;
 
-interface Props {
-  autoFocus?: boolean;
-}
-
-function TriggeredNotes({ autoFocus }: Props) {
+function TriggeredNotes() {
   return (
-    <Dialog title="Notes" autoFocus={autoFocus}>
+    <Dialog title="Notes">
       <Dialog.Trigger>
         <button>Open notes</button>
       </Dialog.Trigger>
@@ -132,11 +128,11 @@ function RenameWithAutoFocus() {
   );
 }
 
-interface MenuProps extends Props {
+interface MenuProps {
   keepsMenuOpen?: boolean;
 }
 
-function NotesFromAMenu({ autoFocus, keepsMenuOpen }: MenuProps) {
+function NotesFromAMenu({ keepsMenuOpen }: MenuProps) {
   const [isOpen, setIsOpen] = useState(false);
   return (
     <>
@@ -156,11 +152,7 @@ function NotesFromAMenu({ autoFocus, keepsMenuOpen }: MenuProps) {
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-      <Dialog
-        title="Notes"
-        autoFocus={autoFocus}
-        controlled={{ isOpen, set: setIsOpen }}
-      >
+      <Dialog title="Notes" controlled={{ isOpen, set: setIsOpen }}>
         <Dialog.Content>
           <input aria-label="Note" />
         </Dialog.Content>
@@ -224,7 +216,7 @@ describe("a dialog gives focus back to what opened it as it closes", () => {
     "%s opened from its button with the keyboard gives focus back to the button on Escape",
     async (_, width) => {
       setWindowWidth(width);
-      render(<TriggeredNotes autoFocus />);
+      render(<TriggeredNotes />);
       const { user } = await openWithTheKeyboard("Notes");
 
       await user.keyboard("{Escape}");
@@ -264,7 +256,7 @@ describe("a dialog gives focus back to what opened it as it closes", () => {
     "%s opened from a menu item gives focus back to the menu's button",
     async (_, width) => {
       setWindowWidth(width);
-      render(<NotesFromAMenu autoFocus />);
+      render(<NotesFromAMenu />);
       const { user } = await openFromTheMenu("Notes");
 
       await user.keyboard("{Escape}");

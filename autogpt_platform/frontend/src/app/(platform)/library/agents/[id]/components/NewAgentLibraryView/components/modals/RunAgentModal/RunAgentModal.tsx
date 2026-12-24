@@ -11,7 +11,9 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/atoms/Tooltip/BaseTooltip";
+import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
+import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
 import { useEffect, useRef, useState } from "react";
 import { ScheduleAgentModal } from "../ScheduleAgentModal/ScheduleAgentModal";
 import { AIAgentSafetyPopup } from "./components/AIAgentSafetyPopup/AIAgentSafetyPopup";
@@ -88,6 +90,7 @@ export function RunAgentModal({
     handleCredentialChange,
     handleCredentialAutoSelect,
     clearedFields,
+    scheduleInputs,
     scheduleCredentials,
 
     // Preset/trigger labels
@@ -126,6 +129,8 @@ export function RunAgentModal({
     keepsSkippedCredentials,
   });
 
+  const { readOnlyReason } = useOrgPlanStatus(agent.organization_id ?? null);
+  const isBlocked = readOnlyReason !== null;
   const [isScheduleModalOpen, setIsScheduleModalOpen] = useState(false);
   const [hasOverflow, setHasOverflow] = useState(false);
   const [isSafetyPopupOpen, setIsSafetyPopupOpen] = useState(false);
@@ -292,7 +297,17 @@ export function RunAgentModal({
                   : ""
               }`}
             >
-              <div className="flex items-center justify-end gap-3">
+              <div className="flex w-full flex-col items-end gap-3">
+                {readOnlyReason ? (
+                  <Text
+                    variant="small"
+                    tone="secondary"
+                    className="w-full"
+                    data-testid="run-blocked-reason"
+                  >
+                    {readOnlyReason}
+                  </Text>
+                ) : null}
                 <RunActions
                   defaultRunType={defaultRunType}
                   onRun={handleRunWithSafetyCheck}
@@ -300,6 +315,7 @@ export function RunAgentModal({
                   isExecuting={isExecuting}
                   isSettingUpTrigger={isSettingUpTrigger}
                   isRunReady={allRequiredInputsAreSet}
+                  isBlocked={isBlocked}
                   scheduleButton={
                     isTriggerRunType ? undefined : !allRequiredInputsAreSet ? (
                       <TooltipProvider>
@@ -331,7 +347,9 @@ export function RunAgentModal({
                       <Button
                         variant="secondary"
                         onClick={handleOpenScheduleModal}
-                        disabled={isExecuting || isSettingUpTrigger}
+                        disabled={
+                          isExecuting || isSettingUpTrigger || isBlocked
+                        }
                       >
                         Schedule Task
                       </Button>
@@ -343,7 +361,7 @@ export function RunAgentModal({
                 isOpen={isScheduleModalOpen}
                 onClose={handleCloseScheduleModal}
                 agent={agent}
-                inputValues={inputValues}
+                inputValues={scheduleInputs}
                 inputCredentials={scheduleCredentials}
                 formCredentials={inputCredentials}
                 onScheduleCreated={handleScheduleCreated}

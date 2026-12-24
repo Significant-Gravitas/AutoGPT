@@ -80,6 +80,9 @@ jobs:
         config: |
           paths-ignore:
             - classic/frontend/build/**
+            # Byte copies of upstream skill files, kept as the record of what was
+            # vendored. Nothing runs them; the live copies under skills/ are scanned.
+            - autogpt_platform/catalog/provenance/originals/**
 
         # For more details on CodeQL's query packs, refer to: https://docs.github.com/en/code-security/code-scanning/automatically-scanning-your-code-for-vulnerabilities-and-errors/configuring-code-scanning#using-queries-in-ql-packs
         # queries: security-extended,security-and-quality

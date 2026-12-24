@@ -1,6 +1,11 @@
 import { getV2GetPendingMessages } from "@/app/api/__generated__/endpoints/chat/chat";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { isTransientRequestError } from "@/lib/transient-errors";
+import {
+  ORG_HEADER_NAME,
+  TEAM_HEADER_NAME,
+} from "@/services/org-team/header-names";
+import type { CopilotTenantScope } from "./helpers";
 import type { UIMessage } from "ai";
 import { useEffect, useInsertionEffect, useRef, useState } from "react";
 
@@ -19,13 +24,17 @@ const MID_TURN_BACKSTOP_POLL_MS = 10_000;
 type ChatStatus = "submitted" | "streaming" | "ready" | "error";
 
 interface QueuedMessage {
+  drainedBefore?: number;
   id: string;
   text: string;
 }
 
 type QueueUpdater = (prev: QueuedMessage[]) => QueuedMessage[];
 
+type ScopeRef = { current: CopilotTenantScope | undefined };
+
 interface Args {
+  sessionTenantScope: CopilotTenantScope | undefined;
   sessionId: string | null;
   status: ChatStatus;
   messages: UIMessage[];
@@ -65,13 +74,19 @@ type Promote = (drained: QueuedMessage[], flavour?: PromotionFlavour) => void;
  *        └────────────┘ 3. stream ends, hydration takes over
  */
 export function useCopilotPendingChips({
-  sessionId,
+  sessionId: requestedSessionId,
+  sessionTenantScope,
   status,
   messages,
   setMessages,
   appendLocalUserRows,
   drainedCount,
 }: Args) {
+  const scopeRef = useRef(sessionTenantScope);
+  useInsertionEffect(() => {
+    scopeRef.current = sessionTenantScope;
+  });
+  const sessionId = sessionTenantScope ? requestedSessionId : null;
   const promote: Promote = (drained, flavour) => {
     if (appendLocalUserRows) appendLocalUserRows(drained);
     else if (setMessages)
@@ -88,10 +103,27 @@ export function useCopilotPendingChips({
   useEffect(() => {
     queueRef.current = queue;
   }, [queue]);
+  // Peeks overlap: Strict Mode mounts the peek effect twice, and two idle
+  // edges can land within one round trip. Only the newest peek's answer is
+  // applied, or an older one resolving later would rebase over fresher
+  // server truth and double a buffered message in the strip.
+  const latestPeekSeqRef = useRef(0);
+  const stopsInFlightRef = useRef(0);
 
-  usePeekOnBoundary({ sessionId, status, queueRef, promote, setQueue });
+  usePeekOnBoundary({
+    scopeRef,
+    drainedCount,
+    sessionId,
+    status,
+    queueRef,
+    latestPeekSeqRef,
+    stopsInFlightRef,
+    promote,
+    setQueue,
+  });
 
   useAutoContinuePromotion({
+    scopeRef,
     sessionId,
     status,
     messages,
@@ -101,6 +133,7 @@ export function useCopilotPendingChips({
   });
 
   useMidTurnDrainPromotion({
+    scopeRef,
     sessionId,
     status,
     drainHintCount: drainedCount ?? countPendingDrainedHints(messages),
@@ -114,8 +147,21 @@ export function useCopilotPendingChips({
     // Options force uuid's getRandomValues path: crypto.randomUUID does not
     // exist on a plain-HTTP LAN origin.
     const id = uuidv4({});
-    setQueue((prev) => [...prev, { id, text }]);
+    setQueue((prev) => [...prev, { id, text, drainedBefore: drainedCount }]);
     return id;
+  }
+
+  /**
+   * Keeps buffer re-reads off the strip until the returned call drops what the
+   * Stop discarded: a re-read mid-Stop can restore a follow-up its send then adds.
+   */
+  function holdForStop() {
+    stopsInFlightRef.current += 1;
+    return function settle(texts: readonly string[]) {
+      stopsInFlightRef.current -= 1;
+      latestPeekSeqRef.current += 1;
+      setQueue((prev) => withoutTexts(prev, texts));
+    };
   }
 
   /**
@@ -130,7 +176,17 @@ export function useCopilotPendingChips({
     });
   }
 
-  return { queuedMessages, queueMessage, unqueueMessage };
+  return { queuedMessages, queueMessage, unqueueMessage, holdForStop };
+}
+
+function withoutTexts(queue: QueuedMessage[], texts: readonly string[]) {
+  const left = [...texts];
+  return queue.filter((entry) => {
+    const index = left.indexOf(entry.text);
+    if (index === -1) return true;
+    left.splice(index, 1);
+    return false;
+  });
 }
 
 // ── 1. Peek sync ───────────────────────────────────────────────────────
@@ -140,30 +196,34 @@ export function useCopilotPendingChips({
 // without a separate effect — one edge-triggered peek covers both cases.
 
 function usePeekOnBoundary({
+  scopeRef,
+  drainedCount,
   sessionId,
   status,
   queueRef,
+  latestPeekSeqRef,
+  stopsInFlightRef,
   promote,
   setQueue,
 }: {
+  scopeRef: ScopeRef;
   sessionId: string | null;
   status: ChatStatus;
+  drainedCount?: number;
   queueRef: { current: QueuedMessage[] };
+  latestPeekSeqRef: { current: number };
+  stopsInFlightRef: { current: number };
   promote: Promote;
   setQueue: (updater: QueueUpdater) => void;
 }) {
   const promoteRef = useRef(promote);
+  const drainedCountRef = useRef(drainedCount);
   useInsertionEffect(() => {
     promoteRef.current = promote;
+    drainedCountRef.current = drainedCount;
   });
   const prevSessionIdRef = useRef<string | null>(sessionId);
   const prevStatusRef = useRef<ChatStatus>(status);
-  // Peeks overlap: Strict Mode mounts this effect twice, and two idle edges
-  // can land within one round trip.  Only the newest peek's answer is
-  // applied — an older one resolving later would rebase over fresher
-  // server truth (and, before this guard, the two answers each carried the
-  // other's copy of a buffered message forward, doubling the strip).
-  const latestPeekSeqRef = useRef(0);
 
   useEffect(() => {
     const prevStatus = prevStatusRef.current;
@@ -196,6 +256,7 @@ function usePeekOnBoundary({
     // peek's result.
     const requestSessionId = sessionId;
     const peekSeq = ++latestPeekSeqRef.current;
+    const drainedBefore = drainedCountRef.current;
     // Snapshot of chip ids known to be in-flight to the server at the
     // moment this GET is issued.  Anything NOT in this set when it
     // resolves was appended after the request — preserve it so a
@@ -206,9 +267,13 @@ function usePeekOnBoundary({
     const inFlightIds = new Set(
       (sessionChanged ? [] : queueRef.current).map((entry) => entry.id),
     );
-    const peek = getV2GetPendingMessages(sessionId).then((res) => {
+    const peek = getV2GetPendingMessages(
+      sessionId,
+      pendingRequest(scopeRef.current),
+    ).then((res) => {
       if (prevSessionIdRef.current !== requestSessionId) return;
       if (peekSeq !== latestPeekSeqRef.current) return;
+      if (stopsInFlightRef.current > 0) return;
       if (res.status !== 200) return;
       // Turn-start drain path: when the backend has drained everything
       // it had at GET time, promote those drained entries to user
@@ -242,7 +307,7 @@ function usePeekOnBoundary({
         if (unknownCount > 0) {
           const restored = res.data.messages
             .slice(0, unknownCount)
-            .map((text) => ({ id: uuidv4({}), text }));
+            .map((text) => ({ id: uuidv4({}), text, drainedBefore }));
           setQueue((current) => [...restored, ...current]);
         }
         return;
@@ -257,6 +322,7 @@ function usePeekOnBoundary({
         const fromServer = res.data.messages.map((text) => ({
           id: uuidv4({}),
           text,
+          drainedBefore,
         }));
         const queuedDuringWindow = current.filter(
           (entry) => !inFlightIds.has(entry.id),
@@ -265,7 +331,15 @@ function usePeekOnBoundary({
       });
     });
     void peek.catch(ignoreExpectedPeekFailure);
-  }, [sessionId, status, queueRef, setQueue]);
+  }, [
+    scopeRef,
+    sessionId,
+    status,
+    queueRef,
+    latestPeekSeqRef,
+    stopsInFlightRef,
+    setQueue,
+  ]);
 }
 
 // A deleted chat, or another account's, answers 404: nothing is pending. A
@@ -298,6 +372,7 @@ function ignoreExpectedPeekFailure(error: unknown) {
 // after a mid-turn reload, once per peek). The buffer re-read decides.
 
 function useAutoContinuePromotion({
+  scopeRef,
   sessionId,
   status,
   messages,
@@ -305,6 +380,7 @@ function useAutoContinuePromotion({
   promote,
   setQueue,
 }: {
+  scopeRef: ScopeRef;
   sessionId: string | null;
   status: ChatStatus;
   messages: UIMessage[];
@@ -365,13 +441,14 @@ function useAutoContinuePromotion({
     const isCurrentSession = () =>
       latestSessionIdRef.current === requestSessionId;
     void pollBackendAndPromote(
+      scopeRef,
       sessionId,
       queue,
       (drained) => promoteRef.current(drained, "auto-continue"),
       setQueue,
       isCurrentSession,
     );
-  }, [messages, status, sessionId, queue, setQueue]);
+  }, [messages, status, sessionId, queue, setQueue, scopeRef]);
 }
 
 type PromotionFlavour = Parameters<typeof makePromotedUserBubble>[1];
@@ -446,6 +523,7 @@ function isPromotedBubbleFor(message: UIMessage, entryId: string): boolean {
 // harmless no-op rather than a double-render.
 
 function useMidTurnDrainPromotion({
+  scopeRef,
   sessionId,
   status,
   drainHintCount,
@@ -453,6 +531,7 @@ function useMidTurnDrainPromotion({
   promote,
   setQueue,
 }: {
+  scopeRef: ScopeRef;
   sessionId: string | null;
   status: ChatStatus;
   drainHintCount: number;
@@ -502,13 +581,14 @@ function useMidTurnDrainPromotion({
     const isCurrentSession = () =>
       latestSessionIdRef.current === requestSessionId;
     void pollBackendAndPromote(
+      scopeRef,
       sessionId,
       queue,
       (drained) => promoteRef.current(drained),
       setQueue,
       isCurrentSession,
     );
-  }, [drainHintCount, sessionId, status, queue, setQueue]);
+  }, [drainHintCount, sessionId, status, queue, setQueue, scopeRef]);
 
   // Backstop: a slow poll that catches a dropped hint.
   useEffect(() => {
@@ -521,6 +601,7 @@ function useMidTurnDrainPromotion({
       latestSessionIdRef.current === requestSessionId;
     const interval = setInterval(() => {
       void pollBackendAndPromote(
+        scopeRef,
         sessionId,
         queue,
         (drained) => promoteRef.current(drained),
@@ -529,7 +610,7 @@ function useMidTurnDrainPromotion({
       );
     }, MID_TURN_BACKSTOP_POLL_MS);
     return () => clearInterval(interval);
-  }, [sessionId, status, queue, setQueue]);
+  }, [sessionId, status, queue, setQueue, scopeRef]);
 }
 
 // Count ``data-pending-drained`` hint parts the backend emits at each
@@ -546,6 +627,7 @@ function countPendingDrainedHints(messages: UIMessage[]): number {
 }
 
 async function pollBackendAndPromote(
+  scopeRef: ScopeRef,
   sessionId: string,
   snapshotQueue: QueuedMessage[],
   promote: (drained: QueuedMessage[]) => void,
@@ -554,7 +636,10 @@ async function pollBackendAndPromote(
 ): Promise<void> {
   let backendCount: number;
   try {
-    const res = await getV2GetPendingMessages(sessionId);
+    const res = await getV2GetPendingMessages(
+      sessionId,
+      pendingRequest(scopeRef.current),
+    );
     if (res.status !== 200) return;
     backendCount = res.data.count;
   } catch {
@@ -591,4 +676,14 @@ async function pollBackendAndPromote(
   // Drop only the drained entries by id; entries appended after the
   // snapshot survive the in-flight poll race.
   setQueue((current) => current.filter((entry) => !drainedIds.has(entry.id)));
+}
+
+function pendingRequest(scope: CopilotTenantScope | undefined): RequestInit {
+  if (!scope) throw new Error("Conversation scope is not ready");
+  return {
+    headers: {
+      [ORG_HEADER_NAME]: scope.organizationId ?? "",
+      [TEAM_HEADER_NAME]: scope.teamId ?? "",
+    },
+  };
 }

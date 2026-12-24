@@ -77,10 +77,6 @@ COPY --from=rabbitmq /opt/erlang /opt/erlang
 COPY --from=rabbitmq /opt/openssl /opt/openssl
 COPY --from=rabbitmq /opt/rabbitmq /opt/rabbitmq
 
-# The expert roster and marketplace skills live in a separate repository. Backend CI checks it out and points
-# SKILLS_CATALOG_PATH at it (test.env does the same), so no test needs the GitHub API.
-RUN git clone --depth 1 https://github.com/Significant-Gravitas/skills-catalog /opt/skills-catalog
-
 # scanner contract: the checkout lives inside the image, at /src. Dockerfile.dockerignore, next to this file, stops
 # the repository's .dockerignore (written for the product images) from leaving parts of the checkout out.
 COPY . /src
@@ -317,7 +313,6 @@ export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres
 export DIRECT_URL=$DATABASE_URL
 export REDIS_HOST=localhost REDIS_PORT=17000
 export RABBITMQ_HOST=127.0.0.1
-export SKILLS_CATALOG_PATH=/opt/skills-catalog
 . /etc/autogpt-scanner/secrets.env
 EOF
 

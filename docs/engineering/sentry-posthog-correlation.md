@@ -46,9 +46,18 @@ fields of the Sentry event into `$exception`:
 - `$sentry_event_id`, `$sentry_url` and `$sentry_tags` (the Sentry tags,
   including the PostHog person and recording links).
 
-It never copies the Sentry user, request (URL, headers), contexts, extra data
-or breadcrumbs; `sentry-posthog-instrumentation.test.ts` checks that no email,
-IP address, IP header or breadcrumb URL reaches PostHog. PostHog then adds the
+Sentry's Next.js SDK rewrites each frame's script URL to `app:///_next/…` for
+its own source maps. PostHog can't resolve such a frame ("This frame had no
+source url or chunk id"), so the mirror gives PostHog's copy of each frame of
+our own `/_next/` scripts its real URL back, and the chunk ID PostHog's build
+plugin put in that script (read from `window._posthogChunkIds`). With a chunk
+ID, PostHog uses the map uploaded at build time (production); with only the
+URL, it fetches the script's public map (dev). Sentry's event keeps its own
+frames. A third-party script's frame stays as Sentry has it.
+
+PostHog's integration never copies the Sentry user, request (URL, headers),
+contexts, extra data or breadcrumbs; `sentry-posthog-instrumentation.test.ts`
+checks that no email, IP address, IP header or breadcrumb URL reaches PostHog. PostHog then adds the
 standard properties it puts on every consented event (current URL, browser,
 device, session and person).
 

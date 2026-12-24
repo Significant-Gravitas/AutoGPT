@@ -1,3 +1,10 @@
+---
+description: "AutoGPT Platform updates from 11 to 26 February 2026: Telegram bot blocks, folders in the agent library and a rebuilt agent builder."
+layout:
+  description:
+    visible: false
+---
+
 # Telegram bots, agent folders, and a rebuilt builder
 
 *February 11 – 26, 2026*

@@ -41,6 +41,7 @@ from backend.copilot.permissions import (
     validate_block_identifiers,
 )
 from backend.copilot.providers import SUPPORTED_PROVIDERS
+from backend.data.db_accessors import credit_db
 from backend.data.model import CredentialsField, CredentialsMetaInput, SchemaField
 from backend.integrations.providers import ProviderName
 from backend.util.exceptions import BlockExecutionError
@@ -161,6 +162,8 @@ class AutoPilotBlock(Block):
     # legitimately long autopilot runs; rely on per-LLM-call timeouts and
     # downstream sub-graph caps for bounding.
     execution_timeout_seconds: int | None = None
+    # Outlasts the turn's own wait, so its timeout branch still enqueues recovery.
+    direct_run_timeout_seconds = _AUTOPILOT_BLOCK_MAX_WAIT_SECONDS + 300
 
     class Input(BlockSchemaInput):
         """Input schema for the AutoPilot block."""
@@ -432,29 +435,49 @@ class AutoPilotBlock(Block):
         dry_run: bool,
         organization_id: str | None = None,
         team_id: str | None = None,
+        expert_id: str | None = None,
         llm_auth_provider: Literal["platform", "codex"] = "platform",
         llm_credential_id: str | None = None,
-        expert_id: str | None = None,
     ) -> str:
         """Create a new chat session and return its ID (mockable for tests)."""
         from backend.copilot.model import create_chat_session  # avoid circular import
 
+        # Checked here; the session is made in a call that checks the user's
+        # access there again (`backend.copilot.db.create_chat_session`).
+        if not await credit_db().has_live_resource_access(
+            user_id, organization_id, team_id, "create"
+        ):
+            raise BlockExecutionError(
+                "The selected workspace is no longer available.",
+                "AutoPilotBlock",
+                AUTOPILOT_BLOCK_ID,
+            )
         session = await create_chat_session(
             user_id,
             dry_run=dry_run,
             organization_id=organization_id,
             team_id=team_id,
+            # The run's expert scope: its grants and tools follow the
+            # session.
+            expert_id=expert_id,
             # The prompt of a graph run is machine-authored and may quote
             # untrusted upstream data, so this session must not reach the
             # tools that restaff the user's team.
             origin="automation",
-            # The block outputs only the final text.
             text_only_result=True,
             llm_auth_provider=llm_auth_provider,
             llm_credential_id=llm_credential_id,
-            # The run's expert scope: its grants and tools follow the session.
-            expert_id=expert_id,
         )
+        if (session.organization_id, session.team_id, session.expert_id) != (
+            organization_id,
+            team_id,
+            expert_id,
+        ):
+            raise BlockExecutionError(
+                "The AutoPilot session was created outside the requested scope.",
+                "AutoPilotBlock",
+                AUTOPILOT_BLOCK_ID,
+            )
         return session.session_id
 
     async def execute_copilot(
@@ -652,9 +675,12 @@ class AutoPilotBlock(Block):
             if codex_connection is None:
                 # Falling back to platform here would bill a different account
                 # than the one the user asked for, without saying so.
-                yield "error", (
-                    "The ChatGPT transport needs a connected ChatGPT account. "
-                    "Connect one, or switch this step to platform credits."
+                yield (
+                    "error",
+                    (
+                        "The ChatGPT transport needs a connected ChatGPT account. "
+                        "Connect one, or switch this step to platform credits."
+                    ),
                 )
                 return
             use_codex = True
@@ -673,9 +699,9 @@ class AutoPilotBlock(Block):
                 dry_run=input_data.dry_run or execution_context.dry_run,
                 organization_id=execution_context.organization_id,
                 team_id=execution_context.team_id,
+                expert_id=execution_context.expert_id,
                 llm_auth_provider=("codex" if use_codex else "platform"),
                 llm_credential_id=(codex_connection.id if use_codex else None),
-                expert_id=execution_context.expert_id,
             )
         else:
             # Validate on every resume, not just codex ones. Gating this on
@@ -690,9 +716,28 @@ class AutoPilotBlock(Block):
             )
             if existing_session is None:
                 yield "session_id", sid
-                yield "error", (
-                    "The AutoPilot session was not found. Start a new session "
-                    "or check that the session ID belongs to this account."
+                yield (
+                    "error",
+                    (
+                        "The AutoPilot session was not found. Start a new session "
+                        "or check that the session ID belongs to this account."
+                    ),
+                )
+                return
+
+            # The workspace first; the expert is checked below, after the
+            # origin, with its own message.
+            if (existing_session.organization_id, existing_session.team_id) != (
+                execution_context.organization_id,
+                execution_context.team_id,
+            ):
+                yield "session_id", sid
+                yield (
+                    "error",
+                    (
+                        "The AutoPilot session belongs to a different workspace. "
+                        "Start a new session for this graph run."
+                    ),
                 )
                 return
 
@@ -710,9 +755,12 @@ class AutoPilotBlock(Block):
             # an unknown origin fails closed instead.
             if existing_session.metadata.origin == "interactive":
                 yield "session_id", sid
-                yield "error", (
-                    "That AutoPilot session was started by a person, not by an "
-                    "automation. Start a new session for this graph run."
+                yield (
+                    "error",
+                    (
+                        "That AutoPilot session was started by a person, not by an "
+                        "automation. Start a new session for this graph run."
+                    ),
                 )
                 return
 
@@ -731,11 +779,29 @@ class AutoPilotBlock(Block):
                 or existing_session.metadata.llm_credential_id != expected_credential
             ):
                 yield "session_id", sid
-                yield "error", (
-                    "The AutoPilot session uses a different transport or connection. "
-                    "Start a new session for this selection."
+                yield (
+                    "error",
+                    (
+                        "The AutoPilot session uses a different transport or connection. "
+                        "Start a new session for this selection."
+                    ),
                 )
                 return
+
+        # A run outside any organization has nothing to check (the check allows
+        # it), so it makes no call to the database manager.
+        if (
+            execution_context.organization_id is not None
+            and not await credit_db().has_live_resource_access(
+                execution_context.user_id,
+                execution_context.organization_id,
+                execution_context.team_id,
+                "execute",
+            )
+        ):
+            yield "session_id", sid
+            yield "error", "The selected workspace is no longer available."
+            return
 
         # NOTE: No asyncio.timeout() here — the SDK manages its own
         # heartbeat-based timeouts internally.  Wrapping with asyncio.timeout
@@ -787,6 +853,9 @@ class AutoPilotBlock(Block):
                     execution_context.user_id,
                     effective_prompt,
                     input_data.dry_run or execution_context.dry_run,
+                    execution_context.organization_id,
+                    execution_context.team_id,
+                    execution_context.expert_id,
                     permissions=_with_inherited_permissions(permissions),
                 )
             except asyncio.CancelledError:
@@ -978,6 +1047,9 @@ async def _enqueue_for_recovery(
     user_id: str,
     message: str,
     dry_run: bool,
+    organization_id: str | None,
+    team_id: str | None,
+    expert_id: str | None,
     *,
     permissions: "CopilotPermissions | None",
 ) -> None:
@@ -1008,13 +1080,25 @@ async def _enqueue_for_recovery(
         from backend.copilot.tree import TreeRefusal
 
         session = await get_chat_session(session_id, user_id)
-        if session is None:
+        if session is None or (
+            session.organization_id,
+            session.team_id,
+            session.expert_id,
+        ) != (organization_id, team_id, expert_id):
             logger.warning(
                 "AutoPilot session %s: copilot_session_not_found",
                 session_id[:12],
             )
             return
 
+        # Checked here; the turn checks again when it starts.
+        if not await credit_db().has_live_resource_access(
+            user_id, organization_id, team_id, "execute"
+        ):
+            logger.warning(
+                "AutoPilot session %s: workspace access revoked", session_id[:12]
+            )
+            return
         try:
             await asyncio.wait_for(
                 schedule_turn(
@@ -1023,22 +1107,20 @@ async def _enqueue_for_recovery(
                     turn_id=str(uuid.uuid4()),
                     message=message,
                     tool_call_id=_AUTOPILOT_TOOL_CALL_ID,
-                    # Still the block's turn: it may run on credits as the first
-                    # did, paid from the same tenancy.
                     tool_name=_AUTOPILOT_TOOL_NAME,
-                    organization_id=session.organization_id,
-                    team_id=session.team_id,
+                    organization_id=organization_id,
+                    team_id=team_id,
                     llm_auth_provider=session.metadata.llm_auth_provider,
                     llm_credential_id=session.metadata.llm_credential_id,
-                    # The same filter ``execute_copilot`` gave the first run.
                     permissions=without_render_ui(permissions),
                 ),
                 timeout=10,
             )
         except (ConcurrentTurnLimitError, SessionNotIdle, TreeRefusal) as declined:
             logger.warning(
-                f"AutoPilot session {session_id[:12]}: recovery not started "
-                f"({type(declined).__name__})"
+                "AutoPilot session %s: recovery not started (%s)",
+                session_id[:12],
+                type(declined).__name__,
             )
             return
         logger.info("AutoPilot session %s enqueued for recovery", session_id[:12])

@@ -10,7 +10,6 @@ import { okData } from "@/app/api/helpers";
 import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
-import { useEffect } from "react";
 import SettingsLoading from "./loading";
 
 export default function SettingsPage() {
@@ -38,10 +37,6 @@ export default function SettingsPage() {
     });
 
   useTimezoneDetection(!!user ? timezone : undefined);
-
-  useEffect(() => {
-    document.title = "Settings – AutoGPT Platform";
-  }, []);
 
   if (preferencesError) {
     return (

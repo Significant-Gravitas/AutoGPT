@@ -16,8 +16,8 @@ check as-is.
 # from autogpt_platform/backend
 poetry run brain-dump-eval --dir /path/to/dumps
 
-# override the primary model (fallback stays whisper-1)
-poetry run brain-dump-eval --dir /path/to/dumps --model gpt-4o-mini-transcribe
+# override the primary model (any BRAIN_DUMP_TRANSCRIPTION_FALLBACK_MODEL still applies)
+poetry run brain-dump-eval --dir /path/to/dumps --model <another-model>
 
 # duration fallback for chunked files whose container header reports none
 poetry run brain-dump-eval --dir /path/to/dumps --duration-secs 1800
@@ -169,10 +169,11 @@ Release gate: aggregate WER must stay under 5% — PASS (exit 0)
   hallucinated sentence becomes a "fact" about the user), deletions for
   dropped audio and bad seams.
 - **segments** — `1` means single-request; more means the chunked path ran.
-- **model** — which STT model actually produced the transcript. The pipeline
-  falls back silently, so a run meant to gate `gpt-4o-transcribe` that shows
-  `whisper-1` here measured the fallback, not the model you asked for. A
-  chunked file lists every model that contributed.
+- **model** — which STT model actually produced the transcript. When a
+  fallback model is configured the pipeline falls back silently, so a run
+  meant to gate `gpt-transcribe` that shows another model here measured the
+  fallback, not the model you asked for. A chunked file lists every model
+  that contributed.
 - **Stitch boundaries** — for chunked files only, the last ~10 words of each
   segment and the first ~10 of the next, plus how many words the overlap-dedup
   removed. `dropped 0` at a seam usually means the dedup failed to find the

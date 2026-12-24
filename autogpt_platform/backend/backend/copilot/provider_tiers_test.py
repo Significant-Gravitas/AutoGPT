@@ -1,7 +1,7 @@
 """Describing a provider's tiers without asking whether the user may use it."""
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_mock
@@ -36,7 +36,7 @@ def real_catalog():
 @pytest.fixture(autouse=True)
 def engine(mocker: pytest_mock.MockerFixture):
     mocker.patch.object(
-        provider_tiers, "resolve_use_sdk", new=AsyncMock(return_value=False)
+        provider_tiers, "resolve_use_sdk", new=MagicMock(return_value=False)
     )
     mocker.patch.object(
         provider_tiers,

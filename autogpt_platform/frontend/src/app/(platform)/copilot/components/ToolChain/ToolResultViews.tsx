@@ -12,6 +12,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import type { ChainRow } from "./helpers";
 import { CARD, HALF } from "./ResultCards";
 import {
+  answerText,
   asItems,
   asObject,
   displayValue,
@@ -20,7 +21,6 @@ import {
   NOTHING_FOUND,
   humanizeKey,
   inline,
-  parseTruncatedOutput,
   resultItemKey,
   safeHostname,
   str,
@@ -283,22 +283,25 @@ export function KeyValueList({ value }: ValueProps) {
   if (isBlankOutput(value)) return <KeyValueList value={NOTHING_FOUND} />;
   const obj = asObject(value);
   if (!obj || Object.keys(obj).length === 0) {
-    if (typeof value !== "string" || !value.trim()) return null;
-    const truncated = parseTruncatedOutput(value);
+    const { text, cut } = answerText(value);
+    const hasText = text.trim() !== "";
+    if (!hasText && !cut) return null;
     return (
       <div className={`${CARD} w-full rounded-2xl p-3`}>
-        <div className="relative">
-          <p className="scrollbar-thin max-h-40 scrollbar-thumb-surface-active scrollbar-track-transparent overflow-y-auto text-body-sm leading-relaxed break-words whitespace-pre-wrap text-foreground-secondary">
-            {truncated?.preview ?? value}
-          </p>
-          {truncated && (
-            <div className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-surface to-transparent" />
-          )}
-        </div>
-        {truncated && (
+        {hasText && (
+          <div className="relative">
+            <p className="scrollbar-thin max-h-40 scrollbar-thumb-surface-active scrollbar-track-transparent overflow-y-auto text-body-sm leading-relaxed break-words whitespace-pre-wrap text-foreground-secondary">
+              {text}
+            </p>
+            {cut && (
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-surface to-transparent" />
+            )}
+          </div>
+        )}
+        {cut && (
           <p className="mt-2 text-caption-sm leading-inherit text-foreground-subtle">
-            Preview of {truncated.totalChars.toLocaleString()} characters — full
-            output saved to the workspace
+            Preview of {cut.totalChars.toLocaleString()} characters
+            {cut.savedToWorkspace && " — full output saved to the workspace"}
           </p>
         )}
       </div>

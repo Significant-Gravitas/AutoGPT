@@ -9,7 +9,10 @@ import {
   type Mock,
 } from "vitest";
 
-import { CopilotAuthError } from "../../helpers";
+import { getWebSocketToken } from "@/lib/auth/actions";
+import { AuthTokenUnavailableError } from "@/lib/autogpt-server-api/helpers";
+import { describeChatError } from "../../chatErrorGuidance";
+import { CopilotAuthError, getCopilotAuthHeaders } from "../../helpers";
 import { createTailRenderer } from "../renderTail";
 import {
   ANOMALY_TOAST,
@@ -23,9 +26,12 @@ import {
   type RuntimeDeps,
   type RuntimeSnapshot,
 } from "../turnRuntime";
-import { tailEndSequence } from "../turnTail";
+import { appendDrainedUserRows, emptyTurnLog } from "../turnLog";
+import { chipKey, newTurnSegment, tailEndSequence } from "../turnTail";
 import { fakeBackend, type FakeBackend } from "./fakeBackend";
 import { loadRecordedTurn } from "./recordedTurns";
+
+vi.mock("@/lib/auth/actions", () => ({ getWebSocketToken: vi.fn() }));
 
 const toolTurn = loadRecordedTurn("baseline-tool-turn");
 const PROMPT = String(toolTurn.rows[0].content);
@@ -69,6 +75,32 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
   setVisibility("visible");
+});
+
+it("shows a repeated chip until its own drained row replaces it", async () => {
+  runtime.appendLocalUserRows([{ id: "new", text: "mike", drainedBefore: 1 }]);
+  await vi.advanceTimersToNextTimerAsync();
+  const current = snapshot();
+  const render = createTailRenderer("session-1");
+  const saved = (id: string) =>
+    newTurnSegment(
+      id,
+      appendDrainedUserRows(emptyTurnLog(), [
+        { id, content: "mike\n\n[Page URL: https://example.com]" },
+      ]),
+    );
+  const segments = [saved("older"), ...current.segments];
+
+  const waiting = render({ ...current, segments }).messages;
+  expect(waiting).toHaveLength(2);
+  expect(waiting[1].id).toBe(chipKey("new"));
+
+  const after = render({
+    ...current,
+    segments: [...segments, saved("later")],
+  }).messages;
+  expect(after).toHaveLength(2);
+  expect(after.some((message) => message.id === chipKey("new"))).toBe(false);
 });
 
 describe("§1.7 — every disconnect cause is expected but one", () => {
@@ -719,6 +751,34 @@ describe("refusals no retry can change", () => {
     await advance(1_000);
     backend.publish(FIRST_BLOCK_DONE);
     await advance(100);
+    expect(backend.requests.filter((r) => r.method === "POST")).toHaveLength(1);
+    expect(snapshot().error).toBeNull();
+    expect(snapshot().phase).toBe("live");
+  });
+
+  it("a send while the server cannot mint a token says at once to try again, not to sign in", async () => {
+    const onError = vi.fn();
+    mintToken(() => false);
+    // The outage that fails the mint fails the session read too.
+    runtime.bind({ onError }, async () => null);
+    void runtime.send({ text: PROMPT }, undefined);
+    await advance(2_000);
+
+    expect(backend.requests.filter((r) => r.method === "POST")).toHaveLength(0);
+    expect(snapshot().error).toBeInstanceOf(AuthTokenUnavailableError);
+    expect(onError).toHaveBeenCalledExactlyOnceWith(snapshot().error, null);
+    expect(snapshot().notice).toBeNull();
+    expect(describeChatError(snapshot().error as Error).action).toBeNull();
+  });
+
+  it("a send whose token mint fails once goes out a second later", async () => {
+    let failures = 1;
+    mintToken(() => failures-- <= 0);
+    void runtime.send({ text: PROMPT }, undefined);
+    await advance(1_500);
+    backend.publish(FIRST_BLOCK_DONE);
+    await advance(100);
+
     expect(backend.requests.filter((r) => r.method === "POST")).toHaveLength(1);
     expect(snapshot().error).toBeNull();
     expect(snapshot().phase).toBe("live");
@@ -1437,6 +1497,24 @@ function signOut(isSignedOut: () => boolean, onError = vi.fn()) {
   runtime.bind({ onError }, async () =>
     isSignedOut() ? null : backend.view(),
   );
+}
+
+// The real header path, over a token action whose mint fails while `succeeds` is false.
+function mintToken(succeeds: () => boolean) {
+  vi.mocked(getWebSocketToken).mockImplementation(async () =>
+    succeeds()
+      ? { token: "jwt" }
+      : { token: null, error: "connection timeout", retryable: true },
+  );
+  runtime.dispose();
+  runtime = new TurnRuntime("session-1", {
+    baseUrl: () => "http://backend.test",
+    headers: getCopilotAuthHeaders,
+    fetch: backend.fetch,
+    fetchSession: async () => backend.view(),
+    toast,
+    report,
+  });
 }
 
 // The token action fails the next `count` times, then hands out tokens again.

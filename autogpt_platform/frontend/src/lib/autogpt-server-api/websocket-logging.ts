@@ -110,7 +110,7 @@ export function logWebSocketIssue(
 }
 
 /** Keeps the auth token out of anything we report. */
-function stripQuery(url: string): string {
+export function stripQuery(url: string): string {
   const queryStart = url.indexOf("?");
   return queryStart === -1 ? url : url.slice(0, queryStart);
 }
@@ -120,9 +120,23 @@ export function isAuthenticationClose(code: number): boolean {
 }
 
 // This client always sends its token, so a 4001 comes from a backend that
-// still expects it in the URL: retried, and not reported, until it updates.
+// still expects it in the URL. Each one is retried and logged at info; a run
+// of them is reported once, as any run of failed attempts is
+// (websocket-failed-attempts.ts).
 export function isTokenInURLClose(code: number): boolean {
   return code === 4001;
+}
+
+// The server asking the client to come back (backend/api/ws_api.py,
+// conn_manager.py): the sign-in message came late, the session token needs
+// renewing, the auth service is unavailable, the user already holds as many
+// sockets as one server takes or a shard has no room for their streams, the
+// room went between admitting the socket and opening its stream, or an open
+// connection's account check timed out. Logged at debug, since the client
+// reconnects; a run of failed attempts is reported once
+// (websocket-failed-attempts.ts).
+export function isTryAgainLaterClose(code: number): boolean {
+  return code === 1013;
 }
 
 export function logWebSocketClose(
@@ -143,6 +157,10 @@ export function logWebSocketClose(
   } else if (isTokenInURLClose(event.code)) {
     console.info(
       `[BackendAPI] WebSocket sign-in not read; retrying: ${summary}`,
+    );
+  } else if (isTryAgainLaterClose(event.code)) {
+    console.debug(
+      `[BackendAPI] WebSocket asked to try again later; reconnecting: ${summary}`,
     );
   } else {
     logWebSocketIssue(

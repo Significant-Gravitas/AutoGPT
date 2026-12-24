@@ -22,7 +22,7 @@
 
 :root {
   /* Surfaces */
-  --color-canvas: 246 247 248; /* #F6F7F8, the page behind everything */
+  --color-canvas: 252 252 252; /* #FCFCFC, the page behind everything */
   --color-surface: 254 254 254; /* white #FEFEFE */
   --color-surface-muted: 249 249 250; /* zinc-50 #F9F9FA */
   --color-surface-hover: 239 239 240; /* zinc-100 #EFEFF0 */
@@ -118,11 +118,12 @@
   --color-fill-bold: 80 80 87; /* zinc-700 #505057, as foreground-body */
   --color-fill-strong: 20 20 20; /* black #141414, as foreground-base */
 
-  /* Shell: the app frame around the page, the sidebar. Not read yet. */
-  --color-shell: 249 249 250; /* zinc-50 #F9F9FA, as surface-muted */
+  /* Shell: the app frame around the page, the sidebar. The Sidebar reads
+     `shell`, `shell-hover` and `shell-active`; the other two are not read yet. */
+  --color-shell: 245 245 245; /* #F5F5F5, a step under the page */
   --color-shell-foreground: 62 62 67; /* zinc-800 #3E3E43, as foreground-emphasis */
-  --color-shell-hover: 239 239 240; /* zinc-100 #EFEFF0, as surface-hover */
-  --color-shell-active: 218 218 220; /* zinc-200 #DADADC, as surface-active */
+  --color-shell-hover: 230 230 232; /* #E6E6E8, a hovered or open chat in the sidebar */
+  --color-shell-active: 233 233 233; /* #E9E9E9, a hovered or current link in the sidebar */
   --color-shell-border: 218 218 220; /* zinc-200 #DADADC, as border-base */
 }
 

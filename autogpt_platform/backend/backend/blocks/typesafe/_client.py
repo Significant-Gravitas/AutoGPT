@@ -37,6 +37,9 @@ class JevCallResult(BaseModel):
     truncated: bool
     truncation_note: str
     error: str = ""
+    # The Jev model the call ran on: the one named, or DEFAULT_MODEL once a
+    # retired pin fell back; None when none was named and TypeSafe chose.
+    model: str | None = None
 
 
 async def call_jev(
@@ -52,7 +55,7 @@ async def call_jev(
     if model in _retired_models:
         model = DEFAULT_MODEL
     try:
-        return await _call_jev(api_key, state, questions, model, timeout)
+        result = await _call_jev(api_key, state, questions, model, timeout)
     except _RetiredModel as retired:
         if retired.model not in _retired_models:
             _retired_models.add(retired.model)
@@ -60,7 +63,9 @@ async def call_jev(
                 f"TypeSafe no longer serves Jev model {retired.model}; calls pinned "
                 f"to it now run on {DEFAULT_MODEL}. Pin a current Jev version."
             )
-        return await _call_jev(api_key, state, questions, DEFAULT_MODEL, timeout)
+        model = DEFAULT_MODEL
+        result = await _call_jev(api_key, state, questions, model, timeout)
+    return result.model_copy(update={"model": model})
 
 
 async def _call_jev(
