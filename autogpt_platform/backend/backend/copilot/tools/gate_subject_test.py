@@ -39,6 +39,7 @@ from backend.blocks.sql_query_block import SQLQueryBlock
 from backend.blocks.zendesk.tickets import ZendeskUpdateTicketBlock
 from backend.copilot import usage_activation_fixtures
 from backend.copilot.gate import RUN_FILES_KEY, RUNS_KEY, chat_rules, held
+from backend.copilot.gate.action_shadow import INPUTS_TIMEOUT_SECONDS
 from backend.copilot.gate.chat_rules import RuleHit
 from backend.copilot.gate.chat_rules_test import _Redis
 from backend.copilot.gate.classifier import Judgement
@@ -48,7 +49,7 @@ from backend.copilot.gate.headline import Headline
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.reads import screen_read
 from backend.copilot.gate.review import review_payload
-from backend.copilot.gate.run_files import MAX_SCRIPTS_READ
+from backend.copilot.gate.run_files import FURTHER_SECONDS, MAX_SCRIPTS_READ
 from backend.copilot.gate.subject import workflow_subject
 from backend.copilot.model import AutopilotMode, ChatSession, ChatSessionMetadata
 from backend.copilot.tools.bash_exec import BashExecTool
@@ -1058,6 +1059,12 @@ async def test_the_supervisor_reads_what_a_script_runs_in_turn(
     assert classify.await_args.kwargs["args"][RUN_FILES_KEY] == {
         f"/home/user/workspace/{name}": text.decode() for name, text in files.items()
     }
+
+
+def test_reading_on_stops_at_half_the_time_a_shadowed_calls_inputs_have():
+    """It is only extra, and a call whose inputs take longer than the cap is not
+    judged at all."""
+    assert FURTHER_SECONDS <= INPUTS_TIMEOUT_SECONDS / 2
 
 
 class _Resolving:
