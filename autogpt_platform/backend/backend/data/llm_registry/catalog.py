@@ -3379,6 +3379,30 @@ def _build_catalog() -> CatalogPayload:
                     provider_output_usd_per_1m=1.2505,
                 ),
             ),
+            CatalogModel(
+                slug="tencent/hy4.1-flash",
+                display_name="Hy4.1 Flash",
+                provider="open_router",
+                creator="tencent",
+                context_window=1048576,
+                supports_image_input=True,
+                max_output_tokens=65536,
+                price_tier=1,
+                supports_tools=True,
+                supports_reasoning=True,
+                # OpenRouter list price: $0.07/$0.281 per Mtok, $0.003/Mtok
+                # cached input, credit rates at the standard 1.5x margin
+                # (verified live 2026-12-24). Tencent's own endpoint runs a
+                # 50% launch discount, which this leaves out.
+                cost=CatalogModelCost(
+                    run_credits=1,
+                    input_credits_per_1m=10.5,
+                    output_credits_per_1m=42.15,
+                    cache_read_credits_per_1m=0.45,
+                    provider_input_usd_per_1m=0.07,
+                    provider_output_usd_per_1m=0.281,
+                ),
+            ),
             # ----- Unbiased -----
             CatalogModel(
                 slug="unbiased/pareto",

@@ -47,6 +47,7 @@ from backend.data.checked_calls import (
 from backend.data.db import (
     TRANSACTION_TIMEOUT,
     prisma,
+    query_raw_with_schema,
 )
 from backend.data.db_errors import LOCK_NOT_AVAILABLE, sqlstate
 from backend.data.lock_policy import request_needs_locks
@@ -477,7 +478,16 @@ async def tenancy_for_new_row(
 
 
 async def get_user_team_ids(user_id: str, organization_id: str) -> list[str]:
-    """A user's ACTIVE teams in an organization, whatever their roles there.
+    """A user's ACTIVE teams in an organization, whatever their roles there
+    (`get_user_team_memberships`)."""
+    memberships = await get_user_team_memberships(user_id, organization_id)
+    return [membership.teamId for membership in memberships]
+
+
+async def get_user_team_memberships(
+    user_id: str, organization_id: str
+) -> list[TeamMember]:
+    """A user's ACTIVE memberships of an organization's live teams.
 
     Their org membership comes from what the request verified when the org's
     home takes no locks (`_unlocked_context`): a personal org's owner's, which
@@ -498,14 +508,13 @@ async def get_user_team_ids(user_id: str, organization_id: str) -> list[str]:
         if org_member is None:
             return []
 
-    memberships = await prisma.teammember.find_many(
+    return await prisma.teammember.find_many(
         where={
             "userId": user_id,
             "status": "ACTIVE",
             "Team": {"is": {"orgId": organization_id, "archivedAt": None}},
         }
     )
-    return [membership.teamId for membership in memberships]
 
 
 async def live_team_memberships(user_id: str, organization_id: str) -> list[TeamMember]:
@@ -943,6 +952,25 @@ async def lock_live_scope_shared(
     await _lock_live_scope(client, user_id, organization_id, team_id)
 
 
+async def lock_agent_graph_shared(client: Prisma, graph_id: str) -> None:
+    """Hold the workflow's attachment lock, as `agent_graph_attachment_barrier`
+    does, until *client*'s transaction ends: for a write that attaches it in a
+    transaction of its own, after `lock_live_scope_shared`."""
+    await _lock_advisory_scope(client, f"agent-graph:{graph_id}", shared=True)
+
+
+async def lock_agent_graph_rows(client: Prisma, graph_id: str) -> None:
+    """Hold every version of the workflow until *client*'s transaction ends, as
+    writing an expert's install of it does: for a transaction that attaches it to
+    something else first."""
+    await query_raw_with_schema(
+        'SELECT 1 FROM {schema_prefix}"AgentGraph" WHERE "id" = $1 '
+        'ORDER BY "version" FOR UPDATE',
+        graph_id,
+        client=client,
+    )
+
+
 ORG_ROLE_REFUSAL = "Your role in this organization doesn't allow this."
 TEAM_ROLE_REFUSAL = "Your role in this workspace doesn't allow this."
 
@@ -1188,6 +1216,23 @@ def _checked_read(
     if not for_view or not request_limited or client is not None:
         return None
     return checked_context(*scope)
+
+
+def roles_already_read(
+    user_id: str, organization_id: str, team_id: str | None
+) -> RequestContext | None:
+    """The caller's live roles in the scope, if this request or a barrier
+    around this call has read them, else None; never a read of its own. For
+    telling a view what its reader may do, never for allowing a write, which
+    takes a barrier."""
+    scope = (user_id, organization_id, team_id)
+    unlocked = _unlocked_context(*scope)
+    if unlocked is not None:
+        return unlocked
+    held = _held_read(_active_live_scopes.get(), scope)
+    if held is not None:
+        return held.ctx
+    return _checked_read(scope, for_view=True)
 
 
 @contextmanager

@@ -12,10 +12,12 @@ from backend.copilot import pending_message_helpers as helpers_module
 from backend.copilot.pending_message_helpers import (
     PENDING_CALL_LIMIT,
     QueuePendingMessageResponse,
+    SomeoneElsesTurnError,
     StreamRegistryUnavailable,
     check_pending_call_rate,
     combine_pending_with_current,
     drain_pending_safe,
+    drained_rows_entry,
     insert_pending_before_last,
     is_turn_in_flight,
     persist_session_safe,
@@ -24,8 +26,12 @@ from backend.copilot.pending_message_helpers import (
 )
 from backend.copilot.pending_messages import MAX_PENDING_MESSAGES, PendingMessage
 from backend.copilot.service import EmptyUserMessage
+from backend.copilot.tree import HELD_IN_TREES_KEY
 from backend.data.db_accessors import LiveResourceAccessRevoked
-from backend.data.redis_helpers import RedisListCapacityExceeded
+from backend.data.redis_helpers import (
+    RedisHashNotTheSenders,
+    RedisListCapacityExceeded,
+)
 from backend.data.workspace_scope import WorkspaceAccessDeniedError
 
 
@@ -608,6 +614,38 @@ async def test_queue_pending_keeps_the_claim_once_the_push_lands(
     claim.assert_awaited_once_with("sess-1", "scoped-msg-1", ANY)
     accept.assert_awaited_once_with("sess-1", "scoped-msg-1", ANY, pending=True)
     release.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_queue_pending_releases_the_claim_when_the_turn_is_someone_elses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The sender can send the same message again once that turn has ended."""
+    _, accept, release = _mock_queue_claims(monkeypatch, claim_result="claimed")
+    monkeypatch.setattr(
+        helpers_module,
+        "queue_user_message",
+        AsyncMock(side_effect=RedisHashNotTheSenders()),
+    )
+
+    with pytest.raises(SomeoneElsesTurnError):
+        await _queue_with_client_id()
+
+    release.assert_awaited_once_with("sess-1", "scoped-msg-1", ANY)
+    accept.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_message_for_its_senders_own_turn_needs_a_running_turn() -> None:
+    with pytest.raises(ValueError, match="require_turn_in_flight"):
+        await queue_user_message(
+            session_id="sess-1",
+            user_id="user-1",
+            organization_id=None,
+            team_id=None,
+            message="hi",
+            own_turn_only=True,
+        )
 
 
 @pytest.mark.asyncio
@@ -1686,3 +1724,19 @@ async def test_the_pending_route_refuses_an_empty_message_before_any_claim(
     assert exc_info.value.status_code == 422
     claim_mock.assert_not_awaited()
     queue_mock.assert_not_awaited()
+
+
+def test_the_page_is_not_told_whose_turn_a_picked_up_message_was() -> None:
+    result = PendingMessage(
+        content="Done",
+        metadata={"held_call": {"outcome": "approved"}, HELD_IN_TREES_KEY: ["t"]},
+    )
+    typed = PendingMessage(content="and Friday")
+
+    entry = drained_rows_entry([result, typed])
+
+    assert [message.metadata for message in entry.messages or []] == [
+        {"held_call": {"outcome": "approved"}},
+        None,
+    ]
+    assert result.metadata is not None and HELD_IN_TREES_KEY in result.metadata

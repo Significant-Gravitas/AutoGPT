@@ -1,0 +1,17 @@
+-- An old unique key goes, now that the key per organization or scope stands
+-- beside it. One entry per person, workflow and version, from before
+-- organizations;
+-- LibraryAgent_userId_agentGraphId_agentGraphVersion_scopeKey_key
+-- (20261219120004) keys it per scope. A server from before 20261219120004
+-- relies on the old key, so it goes only once no such server runs.
+--
+-- Dropped CONCURRENTLY, so no read or write of the table waits for it, which is
+-- why this is the only statement in the file: Prisma sends a migration's
+-- statements together, and a second one would put both in a transaction. An
+-- interrupted drop can leave the index INVALID; IF EXISTS then finishes it. To
+-- recover: mark this migration rolled back (prisma migrate resolve
+-- --rolled-back 20261222120001_drop_library_agent_per_person_key) and deploy
+-- again.
+--
+-- From 20260826120000_org_single_owner, line 75.
+DROP INDEX CONCURRENTLY IF EXISTS "LibraryAgent_userId_agentGraphId_agentGraphVersion_key";

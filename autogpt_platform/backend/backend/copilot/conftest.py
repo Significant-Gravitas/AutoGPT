@@ -28,6 +28,17 @@ def _no_bans(mocker):
 
 
 @pytest.fixture(autouse=True)
+def _no_teams_experts(mocker):
+    """No expert is a team's, for the same reason: whose it is would be asked of
+    a DatabaseManager these tests don't run. A team's experts are tested on a
+    real one, in ``api/request_path/team_expert_connections_test.py``."""
+    mocker.patch(
+        "backend.integrations.expert_connections._is_teams",
+        new=mocker.AsyncMock(return_value=False),
+    )
+
+
+@pytest.fixture(autouse=True)
 def _no_ended_org_plans(mocker):
     """No organization's plan has ended unless a test says so, for the same
     reason: the lookup would wait on a DatabaseManager these tests don't run."""
@@ -66,8 +77,8 @@ def live_workspace_access(mocker) -> MagicMock:
     of that access (``_guard_stream_with_live_access``). Both are granted
     here, the stream passed through as it comes, for suites that drive the
     processor to test something else; without this they reach the tenancy
-    tables, or a DatabaseManager these tests don't run. Returns the store
-    that answers the check."""
+    tables, or a DatabaseManager these tests don't run. A stopped reply isn't
+    marked in the chat store either. Returns the store that answers the check."""
     store = MagicMock()
     store.has_live_resource_access = AsyncMock(return_value=True)
     mocker.patch("backend.copilot.executor.processor.credit_db", return_value=store)
@@ -75,12 +86,17 @@ def live_workspace_access(mocker) -> MagicMock:
         "backend.copilot.executor.processor._guard_stream_with_live_access",
         _unguarded_stream,
     )
+    mocker.patch(
+        "backend.copilot.executor.stopped_reply.extend_saved_session", AsyncMock()
+    )
     return store
 
 
-async def _unguarded_stream(stream, *_scope):
+async def _unguarded_stream(stream, *_scope, on_event=None):
     try:
         async for event in stream:
+            if on_event is not None:
+                on_event(event)
             yield event
     finally:
         await stream.aclose()

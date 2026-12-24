@@ -11,7 +11,7 @@ from prisma.models import OrgInvitation, User
 
 from backend.api.org_rollout import org_rollout_cleanup
 from backend.data.db import prisma
-from backend.data.user import get_user_email_verification
+from backend.data.proven_email import has_proven_email
 from backend.util.exceptions import NotFoundError
 
 from .invitation_routes import (
@@ -164,7 +164,7 @@ async def _own_invitation(invitation_id: str, user_id: str) -> OrgInvitation:
         or invitation.email.lower() != user.email.lower()
     ):
         raise NotFoundError("Invitation not found")
-    if not await get_user_email_verification(user_id):
+    if not await has_proven_email(user_id, invitation.email):
         raise HTTPException(403, detail=EMAIL_NOT_PROVEN)
     return invitation
 

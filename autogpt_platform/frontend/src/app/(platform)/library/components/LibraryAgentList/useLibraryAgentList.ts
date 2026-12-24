@@ -500,8 +500,10 @@ export function useLibraryAgentList({
     statusFilter !== "all" && consecutiveEmptyPages >= FILTER_EXHAUST_THRESHOLD;
 
   // When a filter is active, show the filtered count instead of the API total.
-  const displayedCount =
+  // Null until the list has answered: 0 would say the library is empty.
+  const loadedCount =
     statusFilter === "all" ? allAgentsCount : filteredAgents.length;
+  const displayedCount = agentsQueryData ? loadedCount : null;
 
   function retrySchedules() {
     void queryClient.invalidateQueries({

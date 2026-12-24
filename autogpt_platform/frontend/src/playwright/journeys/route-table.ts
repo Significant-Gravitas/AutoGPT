@@ -110,48 +110,18 @@ function cutOffByTheShell(controls: RegExp) {
 // bug's boxes and controls by their text, a test id or a data-slot rather
 // than their classes, so a restyle doesn't break it: `\S*` stands for any
 // selector.
-const SETTINGS_CUT_OFF = 17501;
 const ADMIN_CUT_OFF = 17502;
-const HOME_COMPOSER_WIDE = 17517;
 
 // The admin pages' filters, and their tables' row actions in every state a
-// row can be in, with the pager. Which ones a page loses depends on its data:
-// Platform Costs' filter row wraps to the content's width, so with no cost
-// data yet its Path select is cut off too.
+// row can be in, with the pager. Which ones a page loses depends on its data.
 const ADMIN_SHELL_CONTROLS: Record<string, RegExp> = {
   "/admin/diagnostics":
     /button\S* "Refresh"|button\[data-slot="button"\]|button\[data-slot="tabs-trigger"\] "[^"]+ \(\d+\)"/,
-  "/admin/marketplace":
-    /input\S* "Search agents by[^"]*"|button\S* "(Search|All|Preview|Download|Approve|Reject|Revoke|Previous|Next)"|a\S* "Preview"/,
-  "/admin/platform-costs":
-    /(input|select)#[\w-]+-(date|filter)( "[^"]*")?|button\S* "(Apply|Clear)"|input\S* "Rate for [^"]+"/,
   "/admin/spending":
     /input\S* "Search users by[^"]*"|button\S* "(Export CSV|Copilot Usage CSV|All|Rate Limits|Add Dollars|Previous|Next)"|button\[data-slot="button"\]/,
 };
 
 export const KNOWN_BUGS: KnownBug[] = [
-  {
-    route: "/settings/account",
-    issue: SETTINGS_CUT_OFF,
-    who: "user",
-    what: "on a phone, Account is wider than the screen and its right edge is cut off",
-    problem: cutOffByTheShell(
-      /button\S* "Edit email"|a\S* "Reset password"|button#timezone "Timezone"|button\[data-slot="switch"\]|button\S* "(Save changes|Discard)"/,
-    ),
-    atPhoneWidth: true,
-  },
-  {
-    route: "/settings/integrations",
-    issue: SETTINGS_CUT_OFF,
-    who: "user",
-    what: "on a phone, Integrations is wider than the screen and its right edge is cut off",
-    // The list's rows are named by the integrations catalog, so their class
-    // (ProviderRow's) is what marks them.
-    problem: cutOffByTheShell(
-      /button\S* "Microsoft 365 Copilot"|input\S* "Search integrations"|button\.group\.flex\.min-h-20 "[^"]+"|button\S* "Show more services"/,
-    ),
-    atPhoneWidth: true,
-  },
   ...Object.entries(ADMIN_SHELL_CONTROLS).map(
     ([route, controls]): KnownBug => ({
       route,
@@ -162,17 +132,6 @@ export const KNOWN_BUGS: KnownBug[] = [
       atPhoneWidth: true,
     }),
   ),
-  {
-    route: "/home",
-    issue: HOME_COMPOSER_WIDE,
-    who: "user",
-    what: "on a phone, the composer runs past Home's chat pane and its left edge is cut off",
-    // The pane is the box Otto's greeting ("Hey, <name>…") is in.
-    problem: phoneProblem(
-      /its (textarea\S* "Chat message input"|button\S* "Add files and more") is cut off on the left, by div\S* "Hey, [^"]*": it spans /,
-    ),
-    atPhoneWidth: true,
-  },
 ];
 
 /** Whether the page has a known bug pinned for `who`: that visit is crawled
@@ -346,6 +305,11 @@ export const ROUTE_RULES: Record<string, RouteRule> = {
       "/auth/auth-code-error#error=server_error&error_code=bad_oauth_callback&error_description=The+sign-in+could+not+be+finished",
     showsErrorCard: true,
     shows: "Error code: bad_oauth_callback",
+  },
+  "/auth/other-account": {
+    reason:
+      "where an emailed link for another account leads: it names the account that's signed in, and once signed out says to open the link again",
+    access: "public",
   },
 };
 

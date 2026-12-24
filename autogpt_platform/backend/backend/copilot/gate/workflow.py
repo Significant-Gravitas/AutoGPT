@@ -145,14 +145,21 @@ async def _ask_from_now_on(user_id: str, card: PendingHumanReviewModel) -> None:
     key = step_rule_keys([card]).get(card.node_exec_id)
     if not key or not card.session_id:
         return
+    chat = None
     try:
-        chat = await get_chat_session_metadata(card.session_id, user_id)
-        await chat_rules.set_ask(
-            card.session_id, key, user_id, chat.expert_id if chat else None
+        chat = await get_chat_session_metadata(
+            card.session_id, user_id, participants=True
         )
     except Exception:
-        # The step already has its answer; a lost rule must not strand its run.
+        # The step already has its answer: this costs only its Expert's rule.
         logger.warning(
-            f"Could not set an ask rule from card {card.node_exec_id}",
+            f"Could not read whose chat card {card.node_exec_id} is in",
             exc_info=True,
         )
+    await chat_rules.set_ask(
+        card.session_id,
+        key,
+        user_id,
+        chat.expert_id if chat else None,
+        expert_known=chat is not None,
+    )
