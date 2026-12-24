@@ -169,7 +169,7 @@ export function useCredentialsInput({
         schema.refuses_platform_credentials,
     );
     const replacement =
-      isRefusedPlatformKey && availableCreds.length === 1
+      autoSelect && isRefusedPlatformKey && availableCreds.length === 1
         ? availableCreds[0]
         : undefined;
     if (isRefusedPlatformKey) {
@@ -191,6 +191,7 @@ export function useCredentialsInput({
     selectByItself(undefined);
     hasAttemptedAutoSelect.current = false;
   }, [
+    autoSelect,
     credentialToDelete?.id,
     credentials,
     isDeletingCredential,

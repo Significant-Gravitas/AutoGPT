@@ -197,9 +197,9 @@ export function SelectedTriggerView({
                         setCredentialValue(key, value!)
                       }
                       siblingInputs={{ ...inputs, ...triggerConfig }}
-                      // One that stopped starts again only on a login the
-                      // person picks, not on the only one left.
-                      autoSelect={!!trigger.webhook_id}
+                      // A trigger that is set up takes only a login the person
+                      // picks, not the only one left: a new name would save it.
+                      autoSelect={false}
                     />
                   ))}
                 </div>

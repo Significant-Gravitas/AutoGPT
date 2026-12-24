@@ -238,6 +238,11 @@ test.each([
   ["its logins are loading", null, undefined],
   ["another login it used is gone", [OLD_LOGIN], OLD_LOGIN],
   [
+    "that one is gone and one other is left",
+    [OLD_LOGIN, login("n2", "linear")],
+    OLD_LOGIN,
+  ],
+  [
     "that one is gone and several others are left",
     [OLD_LOGIN, login("n2", "linear"), login("n3", "linear")],
     OLD_LOGIN,
