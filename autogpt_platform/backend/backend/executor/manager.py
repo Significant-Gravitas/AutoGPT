@@ -712,7 +712,7 @@ def _validate_queued_input(
             raise_on_mismatch=True,
         )
     except InputMismatchError as e:
-        valid, msg, input_error = e.data, str(e), str(e)
+        valid, msg, input_error = e.data, e.log_message, str(e)
     if valid is not None:
         for name in added:
             valid.pop(name, None)
@@ -807,7 +807,7 @@ async def _execute_node_authorized(
             raise_on_mismatch=True,
         )
     except InputMismatchError as e:
-        log_metadata.warning(f"Failing node, input it can't use: {e}")
+        log_metadata.warning(f"Failing node, input it can't use: {e.log_message}")
         raise BlockInputError(
             message=str(e), block_name=node_block.name, block_id=node_block.id
         ) from e

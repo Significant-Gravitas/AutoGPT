@@ -902,9 +902,15 @@ async def test_malformed_number_is_an_error_not_zero(
         return_value=MagicMock(id="ws-1")
     )
 
-    with patch(
-        "backend.copilot.tools.helpers.workspace_db",
-        return_value=mock_workspace_db,
+    credit_patch, credits = _patch_credit_db()
+
+    with (
+        patch(
+            "backend.copilot.tools.helpers.workspace_db",
+            return_value=mock_workspace_db,
+        ),
+        patch("backend.copilot.tools.helpers.block_usage_cost", return_value=(10, {})),
+        credit_patch,
     ):
         response = await execute_block(
             block=block,
@@ -920,6 +926,7 @@ async def test_malformed_number_is_an_error_not_zero(
     assert isinstance(response, ErrorResponse)
     assert "`count`" in response.message
     assert block._captured_inputs == {}
+    credits.spend_credits.assert_not_awaited()
     assert not [r for r in caplog.records if r.levelname == "ERROR"]
 
 

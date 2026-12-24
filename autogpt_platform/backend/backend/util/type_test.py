@@ -1,3 +1,4 @@
+import math
 from typing import Any, List, Literal, Optional
 
 import pytest
@@ -90,9 +91,24 @@ def test_overflow_of_a_non_string_still_raises():
         convert(float("inf"), int)
 
 
-@pytest.mark.parametrize("value", ["nan", "inf", "-inf"])
-def test_non_finite_string_to_float_is_unchanged(value: str):
-    assert isinstance(convert(value, float), float)
+def test_non_finite_string_to_float_is_unchanged():
+    assert math.isnan(convert("nan", float))
+    assert convert("inf", float) == math.inf
+    assert convert("-inf", float) == -math.inf
+
+
+@pytest.mark.parametrize("target", [int, list[int]])
+def test_the_error_and_its_causes_quote_little_of_a_long_value(target):
+    text = "secret " * 1000
+    value = text if target is int else [text]
+
+    with pytest.raises(ConversionError) as raised:
+        convert(value, target)
+
+    error: BaseException | None = raised.value
+    while isinstance(error, ConversionError):
+        assert len(str(error)) < 200
+        error = error.__cause__
 
 
 @pytest.mark.parametrize(
@@ -126,7 +142,9 @@ def test_valid_numeric_conversions_are_unchanged(value, target, expected):
     assert type(result) is target
 
 
-@pytest.mark.parametrize("target", [int | str, Optional[int], int | float | str])
+@pytest.mark.parametrize(
+    "target", [int | str, Optional[int], int | float | str, float | int]
+)
 def test_union_keeps_a_malformed_numeric_string(target):
     assert convert("abc", target) == "abc"
     assert convert("", target) == ""
@@ -134,7 +152,6 @@ def test_union_keeps_a_malformed_numeric_string(target):
 
 def test_union_still_converts_a_numeric_string():
     assert convert("42", int | str) == 42
-    assert convert("abc", float | int) == "abc"
 
 
 @pytest.mark.parametrize(

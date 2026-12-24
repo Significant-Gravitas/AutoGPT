@@ -244,6 +244,25 @@ def test_a_malformed_number_is_an_input_error(bad: str, dry_run: bool):
     assert "`a`" in error
 
 
+@pytest.mark.parametrize("raise_on_mismatch", [False, True])
+def test_a_malformed_number_is_named_but_not_quoted_in_the_log(
+    caplog: pytest.LogCaptureFixture, raise_on_mismatch: bool
+):
+    """The step's own error quotes the value, for the person who sent it."""
+    bad = {"operation": Operation.ADD.value, "a": "my secret", "b": 2}
+
+    if raise_on_mismatch:
+        with pytest.raises(InputMismatchError) as raised:
+            validate_exec(_calculator_node(), bad, raise_on_mismatch=True)
+        shown, logged = str(raised.value), raised.value.log_message
+    else:
+        _, shown = validate_exec(_calculator_node(), bad)
+        logged = caplog.text
+
+    assert "`a`" in shown and "my secret" in shown
+    assert "`a`" in logged and "my secret" not in logged
+
+
 def test_a_valid_number_string_still_runs():
     data, _ = validate_exec(
         _calculator_node(), {"operation": Operation.ADD.value, "a": "1e1", "b": "2.5"}
