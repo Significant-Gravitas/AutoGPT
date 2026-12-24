@@ -842,11 +842,21 @@ async def test_a_skill_is_not_read_through_run_capability_either(
     assert ResponseType.SKILL_LOADED.value in await read(plain)
 
 
+@pytest.mark.parametrize("gone", ["archived", "no row", "no row, no id"])
 async def test_a_call_after_the_expert_is_gone_is_an_answer_not_a_failure(
-    api: httpx.AsyncClient, scene: Scene
+    api: httpx.AsyncClient, scene: Scene, gone: str
 ) -> None:
+    """Nor does the chat become the person's own."""
     chat = await _chat(api, scene)
-    await prisma.expert.update(where={"id": scene.expert_id}, data={"isArchived": True})
+    if gone == "archived":
+        await prisma.expert.update(
+            where={"id": scene.expert_id}, data={"isArchived": True}
+        )
+    elif gone == "no row":
+        # As the turn's own copy of the chat still names it.
+        chat.expert_id = str(uuid.uuid4())
+    else:
+        chat.expert_id = None
     probe = _Probe("web_search")
     answered = await probe.execute(scene.member.user_id, chat, "call")
     assert not answered.success and not probe.ran

@@ -757,7 +757,7 @@ class BaseTool:
                 success=False,
             )
 
-        if session.expert_id is None and session.metadata.team_expert:
+        if session.metadata.team_expert and acting_team_expert() is None:
             # Its expert is gone, and the chat isn't the person's own instead.
             return self._refused(
                 session, tool_call_id, "expert_unavailable", _EXPERT_GONE
