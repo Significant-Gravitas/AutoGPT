@@ -256,6 +256,8 @@ async def test_a_chat_that_takes_the_id_during_the_delete_loses_nothing(
     first, second = await accounts.personal(), await accounts.personal()
     chat_id = await _start_chat(api, first)
     await _open_computer(api, first, chat_id)
+    await push_pending_message(chat_id, PendingMessage(content="the deleted chat's"))
+    next_ones = PendingMessage(content="the next chat's")
     delete_the_row = chat_routes.delete_chat_session
     seconds_box = ""
 
@@ -264,7 +266,7 @@ async def test_a_chat_that_takes_the_id_during_the_delete_loses_nothing(
         deleted = await delete_the_row(*args, **scope)
         await _start_chat(api, second, chat_id)
         seconds_box = await _open_computer(api, second, chat_id)
-        await push_pending_message(chat_id, PendingMessage(content="the next chat's"))
+        await push_pending_message(chat_id, next_ones)
         return deleted
 
     monkeypatch.setattr(chat_routes, "delete_chat_session", and_the_id_is_taken_at_once)
@@ -274,7 +276,7 @@ async def test_a_chat_that_takes_the_id_during_the_delete_loses_nothing(
     assert seconds_box
     assert list(e2b.boxes) == [seconds_box]
     assert await _cached_box(chat_id) == seconds_box
-    assert await peek_pending_count(chat_id) == 1
+    assert await peek_pending_messages(chat_id) == [next_ones]
 
 
 async def test_a_computer_still_starting_when_its_chat_is_deleted_is_ended(

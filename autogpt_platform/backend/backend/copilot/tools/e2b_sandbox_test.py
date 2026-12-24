@@ -2180,7 +2180,7 @@ class TestProxyCredentialIsRevoked:
             assert asyncio.run(pause_sandbox_direct(sb, _SESSION_ID)) is True
         forget.assert_awaited_once_with(sb.sandbox_id)
 
-    @pytest.mark.usefixtures("no_wait")
+    @pytest.mark.usefixtures("no_wait", "made_for_the_user")
     async def test_not_when_the_kill_failed(self):
         """The box is still there and may yet egress: keep its credential."""
         with (
@@ -2193,6 +2193,7 @@ class TestProxyCredentialIsRevoked:
                 _SESSION_ID, _API_KEY, user_id=_USER_ID, sandbox_id=_SANDBOX_ID
             )
         assert killed is False
+        mock_cls.kill.assert_awaited_with(_SANDBOX_ID, api_key=_API_KEY)
         forget.assert_not_awaited()
 
 

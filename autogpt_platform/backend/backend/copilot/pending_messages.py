@@ -628,6 +628,27 @@ async def peek_pending_messages(session_id: str) -> list[PendingMessage]:
     return messages
 
 
+async def note_waiting_messages(session_id: str) -> list[str]:
+    """What the buffer holds, for ``drop_noted_messages``. Best effort."""
+    try:
+        redis = await get_redis_async()
+        items = await cast("Any", redis.lrange(_buffer_key(session_id), 0, -1))
+    except Exception:
+        logger.warning(f"Could not read what waits in {session_id}", exc_info=True)
+        return []
+    return [_decode_redis_item(item) for item in items]
+
+
+async def drop_noted_messages(session_id: str, noted: list[str]) -> None:
+    """Drop the messages of a chat that is gone, and only those: a new chat
+    with the same id may have its own behind them by now. Best effort."""
+    try:
+        redis = await get_redis_async()
+        await pop_matching_list_prefix(redis, _buffer_key(session_id), noted)
+    except Exception:
+        logger.warning(f"Could not drop what waited in {session_id}", exc_info=True)
+
+
 async def clear_pending_messages_unsafe(session_id: str) -> None:
     """Drop the session's pending buffer — operator/debug escape hatch.
 
