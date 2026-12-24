@@ -908,7 +908,7 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
     )
 
     oauth_verified_client_hosts: List[str] = Field(
-        default=["claude.ai", "chatgpt.com"],
+        default=["claude.ai", "chatgpt.com", "antigravity.google", "muse.ai"],
         description="Hosts whose Client ID Metadata Documents the consent page "
         "marks as verified, as a JSON list. Listing a host vouches for every "
         "subdomain of it too, and its clients get no unreviewed-app warning. Any "

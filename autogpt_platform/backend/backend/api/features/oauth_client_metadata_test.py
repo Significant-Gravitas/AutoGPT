@@ -335,6 +335,36 @@ def test_only_listed_hosts_are_verified(
     assert is_verified_client_host(host) == verified
 
 
+@pytest.mark.parametrize(
+    "host, verified",
+    [
+        ("claude.ai", True),
+        ("chatgpt.com", True),
+        ("antigravity.google", True),
+        ("muse.ai", True),
+        # Muse's developer portal tests a connector's sign-in from its own
+        # document there.
+        ("platform.muse.ai", True),
+        # Callback hosts with no document there: verifying one would vouch for
+        # any document published on it.
+        ("antigravity.google.com", False),
+        ("agent.meta.ai", False),
+        ("notmuse.ai", False),
+        ("muse.ai.example", False),
+    ],
+)
+def test_claude_chatgpt_antigravity_and_muse_are_verified_out_of_the_box(
+    monkeypatch: pytest.MonkeyPatch, host: str, verified: bool
+):
+    monkeypatch.setattr(
+        oauth_client_metadata.settings.config,
+        "oauth_verified_client_hosts",
+        Config.model_fields["oauth_verified_client_hosts"].default,
+    )
+
+    assert is_verified_client_host(host) == verified
+
+
 def test_an_app_with_an_owner_has_no_client_host_whatever_its_id():
     """Only a client a document identifies is shown by its host."""
     assert client_host(oauth_app(owner_id=None)) == "agents.example"
