@@ -434,3 +434,8 @@ def test_blocks_are_read_only_and_named_as_people_read_them():
         "List Gusto Payrolls",
     ]
     assert {block.effect for block in blocks} == {BlockEffect.READ}
+
+
+def test_the_latest_end_date_stays_inside_the_shortest_three_months():
+    latest = date(2027, 2, 1) + timedelta(days=payrolls.MAX_AHEAD_DAYS)
+    assert latest == date(2027, 5, 1)
