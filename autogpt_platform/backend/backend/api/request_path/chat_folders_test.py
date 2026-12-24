@@ -51,8 +51,13 @@ async def test_a_chats_folder_goes_with_it(
     loop = asyncio.get_running_loop()
 
     def existing_chat_ids(chat_ids: list[str]) -> list[str]:
-        asked = chat_db.existing_chat_ids(chat_ids)
-        return asyncio.run_coroutine_threadsafe(asked, loop).result(timeout=30)
+        asked = asyncio.run_coroutine_threadsafe(
+            chat_db.existing_chat_ids(chat_ids), loop
+        )
+        try:
+            return asked.result(timeout=30)
+        finally:
+            asked.cancel()
 
     monkeypatch.setattr(
         chat_folder_sweep,

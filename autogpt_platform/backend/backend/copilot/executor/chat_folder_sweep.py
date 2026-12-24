@@ -18,12 +18,12 @@ import logging
 import os
 import shutil
 import threading
-import uuid
 from collections.abc import Callable, Collection
 from random import uniform
 from time import sleep
 
 from backend.copilot.transcript import (
+    chat_of_project_dir,
     clear_project_dir,
     encoded_workspace_prefix,
     projects_base,
@@ -101,11 +101,10 @@ def _chat_folders() -> dict[str, tuple[int, int] | None]:
         names = os.listdir(projects_base())
     except FileNotFoundError:
         return {}
-    prefix = encoded_workspace_prefix()
     return {
-        name.removeprefix(prefix): _state_of(name)
+        chat_id: _state_of(name)
         for name in names
-        if name.startswith(prefix) and _is_chat_id(name.removeprefix(prefix))
+        if (chat_id := chat_of_project_dir(name))
     }
 
 
@@ -116,13 +115,6 @@ def _state_of(name: str) -> tuple[int, int] | None:
     except FileNotFoundError:
         return None
     return stat.st_ino, stat.st_mtime_ns
-
-
-def _is_chat_id(text: str) -> bool:
-    try:
-        return str(uuid.UUID(text)) == text
-    except ValueError:
-        return False
 
 
 def _existing_chats(chat_ids: list[str]) -> set[str]:

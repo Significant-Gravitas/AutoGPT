@@ -22,7 +22,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from backend.data.db_accessors import chat_db
 from backend.util import json
@@ -574,9 +574,21 @@ def clear_project_dir(encoded_cwd: str, whose: str) -> str | None:
 def remove_cleared_project_dirs() -> None:
     """Delete what ``clear_project_dir`` renamed and a server that stopped didn't
     get to delete. Nothing uses it any more, whosever it was."""
-    pattern = f"{encoded_workspace_prefix()}*{_CLEARED_MARK}*"
-    for entry in Path(projects_base()).glob(pattern):
-        shutil.rmtree(entry, ignore_errors=True)
+    for entry in Path(projects_base()).glob(f"*{_CLEARED_MARK}*"):
+        if chat_of_project_dir(entry.name.partition(_CLEARED_MARK)[0]):
+            shutil.rmtree(entry, ignore_errors=True)
+
+
+def chat_of_project_dir(name: str) -> str | None:
+    """The chat whose CLI project directory has this *name*. ``None`` for any
+    other directory, such as one of a backend whose prefix starts like ours."""
+    prefix = encoded_workspace_prefix()
+    chat_id = name.removeprefix(prefix)
+    try:
+        is_chats = name.startswith(prefix) and str(UUID(chat_id)) == chat_id
+    except ValueError:
+        return None
+    return chat_id if is_chats else None
 
 
 def _is_copilot_project(encoded_cwd: str) -> bool:

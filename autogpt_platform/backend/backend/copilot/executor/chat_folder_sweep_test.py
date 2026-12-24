@@ -96,8 +96,12 @@ def test_only_the_folders_of_chats_that_are_gone_go(
     gone, kept, running = (str(uuid.uuid4()) for _ in range(3))
     service.chats = {kept}
     folders = {chat_id: _folder(projects, chat_id) for chat_id in (gone, kept, running)}
+    no_chats = encode_cwd_for_cli(make_session_path("notes"))
+    longer_prefix = encode_cwd_for_cli(make_session_path(f"2-copilot-{gone}"))
     not_this_backends = [
-        projects / encode_cwd_for_cli(make_session_path("default")),
+        projects / no_chats,
+        projects / f"{no_chats}.cleared-out",
+        projects / f"{longer_prefix}.cleared-{uuid.uuid4().hex}",
         # Another backend's chat, one with its own COPILOT_WORKSPACE_PREFIX.
         projects / encode_cwd_for_cli(f"/tmp/worktree2/copilot-{uuid.uuid4()}"),
         projects / f"-home-me-{uuid.uuid4()}",
@@ -179,18 +183,20 @@ def test_half_an_answer_removes_nothing(
 def test_a_new_chat_with_the_id_keeps_its_folder(
     projects: Path, service: DatabaseService
 ) -> None:
-    """Made after the answer was given: its turn runs, or has just ended."""
-    ended, running = str(uuid.uuid4()), str(uuid.uuid4())
-    folders = [_folder(projects, chat_id) for chat_id in (ended, running)]
+    """Made after the answer was given: its turn runs, or has just ended, in a
+    folder of its own or in the old one."""
+    ended, running, added_to = (str(uuid.uuid4()) for _ in range(3))
+    folders = [_folder(projects, chat_id) for chat_id in (ended, running, added_to)]
     turns: list[str] = []
 
-    def both_ids_are_used_again(_asked: list[str]) -> tuple[int, object]:
+    def the_ids_are_used_again(_asked: list[str]) -> tuple[int, object]:
         clear_project_dir(folders[0].name, "for a new chat")
         _folder(projects, ended)
         turns.append(running)
+        (folders[2] / "new").touch()
         return 200, []
 
-    service.answer = both_ids_are_used_again
+    service.answer = the_ids_are_used_again
 
     assert remove_folders_of_gone_chats(lambda: turns) == 0
     assert all(folder.exists() for folder in folders)
