@@ -25,6 +25,7 @@ from ._compose import (
     send_draft,
     start_draft,
 )
+from ._errors import OutlookError
 from ._fields import (
     DELIVERY_NOTE,
     TEST_DRAFT,
@@ -117,7 +118,14 @@ class OutlookForwardBlock(Block):
             if changes := _forward_changes(forward, draft):
                 draft = await change_draft(api, draft, changes)
             if not forward.include_original_files:
-                for file in await list_files(api, draft.id):
+                originals, complete = await list_files(api, draft.id)
+                if not complete:
+                    raise OutlookError(
+                        "The original message has too many attached files to leave "
+                        "them all out. Nothing was sent.",
+                        400,
+                    )
+                for file in originals:
                     await remove_file(api, draft, file.id)
             await attach_files(api, draft, files)
         await send_draft(api, draft)

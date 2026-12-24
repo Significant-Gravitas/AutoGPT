@@ -33,7 +33,9 @@ _BODY_TAG = re.compile(r"<body[^>]*>", re.IGNORECASE)
 _HTML_TAG = re.compile(
     r"</?(?:!doctype|html|head|body|style|div|p|br|hr|span|font|center|a|b|i|u|s|em"
     r"|strong|small|sub|sup|h[1-6]|ul|ol|li|table|thead|tbody|tr|td|th|img"
-    r"|blockquote|pre|code)(?:\s[^<>]*)?/?>",
+    r"|blockquote|pre|code|del|ins|mark|strike|big|tt|q|cite|abbr|kbd|samp|var"
+    r"|address|section|article|header|footer|main|nav|figure|figcaption|dl|dt|dd"
+    r"|caption|colgroup|col|tfoot|meta|link|title)(?:\s[^<>]*)?/?>",
     re.IGNORECASE,
 )
 
@@ -213,22 +215,27 @@ async def to_email(api: GraphAPI, message: GraphMessage) -> OutlookEmail:
                 attachment_id=attachment.id,
             )
             for attachment in (
-                await list_files(api, message.id) if message.has_attachments else []
+                (await list_files(api, message.id))[0]
+                if message.has_attachments
+                else []
             )
         ],
     )
 
 
-async def list_files(api: GraphAPI, message_id: str) -> list[GraphAttachment]:
-    """The files attached to a message, leaving out pictures shown inside it."""
-    attachments, _ = await read_all(
+async def list_files(
+    api: GraphAPI, message_id: str
+) -> tuple[list[GraphAttachment], bool]:
+    """The files attached to a message, leaving out pictures shown inside it, and
+    whether that is all of them."""
+    attachments, complete = await read_all(
         api,
         f"{item_path('me/messages', message_id)}/attachments",
         {"$select": "id,name,contentType,size,isInline"},
         GraphAttachment,
         MAX_ATTACHMENTS,
     )
-    return [attachment for attachment in attachments if not attachment.is_inline]
+    return [file for file in attachments if not file.is_inline], complete
 
 
 def addresses(recipients: list[GraphRecipient]) -> list[str]:

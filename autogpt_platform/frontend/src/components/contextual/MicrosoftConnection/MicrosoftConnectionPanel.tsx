@@ -154,7 +154,9 @@ export function MicrosoftConnectionPanel({
         <MicrosoftAdminSetup
           reason={connection.checkFailure}
           retryLabel="Sign in again"
-          onRetry={browserAvailable ? connection.signIn : connection.addAccount}
+          onRetry={
+            browserAvailable ? connection.reconnect : connection.addAccount
+          }
         />
       )}
       {connection.isMissingScopes && (
@@ -184,10 +186,7 @@ export function MicrosoftConnectionPanel({
           size="small"
           disabled={
             connection.isMissingScopes ||
-            Boolean(
-              requiredScopes &&
-                (connection.checkFailure || (connection.checking && !check)),
-            )
+            Boolean(requiredScopes && !connection.isChecked)
           }
           onClick={() => onDone(credential)}
         >

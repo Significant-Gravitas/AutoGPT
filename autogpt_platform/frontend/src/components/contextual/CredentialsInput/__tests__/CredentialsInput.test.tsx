@@ -15,6 +15,7 @@ import type {
 import { http, HttpResponse } from "msw";
 import React from "react";
 import { server } from "@/mocks/mock-server";
+import { CredentialsActionsContext } from "@/providers/agent-credentials/credentials-provider";
 import { CredentialsInput } from "../CredentialsInput";
 
 // The default variant mounts ConnectCredentialDialog, which reads the pure
@@ -607,13 +608,16 @@ describe("CredentialsInput – device auth", () => {
       } as any),
     );
     const onSelect = vi.fn();
+    const upsert = vi.fn();
     render(
-      <CredentialsInput
-        schema={schema}
-        selectedCredentials={first as unknown as CredentialsMetaInput}
-        onSelectCredentials={onSelect}
-        variant="node"
-      />,
+      <CredentialsActionsContext.Provider value={{ reload: vi.fn(), upsert }}>
+        <CredentialsInput
+          schema={schema}
+          selectedCredentials={first as unknown as CredentialsMetaInput}
+          onSelectCredentials={onSelect}
+          variant="node"
+        />
+      </CredentialsActionsContext.Provider>,
     );
 
     fireEvent.click(
@@ -629,6 +633,11 @@ describe("CredentialsInput – device auth", () => {
       type: "oauth2",
       title: "Second account",
     });
+    // Or the list, not yet reloaded, would report the new account as removed.
+    expect(upsert).toHaveBeenCalledWith(
+      "microsoft",
+      expect.objectContaining({ id: "second" }),
+    );
   });
 
   it("opens Microsoft's own sign-in view from a builder node", async () => {

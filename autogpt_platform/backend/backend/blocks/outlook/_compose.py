@@ -212,6 +212,9 @@ async def _discard(api: GraphAPI, draft: GraphMessage, error: Exception) -> None
         logger.warning(
             f"Could not remove an unfinished Outlook draft: {type(failure).__name__}"
         )
+        if isinstance(error, OSError):
+            # Its message comes from other attributes than args.
+            raise RuntimeError(f"{error} {_LEFT_DRAFT}") from error
         error.args = (f"{error} {_LEFT_DRAFT}",)
 
 

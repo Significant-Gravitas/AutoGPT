@@ -192,6 +192,21 @@ describe("Connecting Microsoft for a block", () => {
     expect(onConnected).not.toHaveBeenCalled();
   });
 
+  it("does not accept an account that could not be checked", async () => {
+    serveMicrosoft(["oauth2", "device_code"], [account]);
+    server.use(
+      http.post("*/api/integrations/microsoft/check", () =>
+        HttpResponse.json({ detail: "Try later" }, { status: 503 }),
+      ),
+    );
+    renderDialog();
+
+    expect(await screen.findByText(/Couldn't check this account/)).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Done" }).hasAttribute("disabled"),
+    ).toBe(true);
+  });
+
   it("does not accept an account Microsoft no longer lets in", async () => {
     serveMicrosoft(["oauth2", "device_code"], [account]);
     server.use(

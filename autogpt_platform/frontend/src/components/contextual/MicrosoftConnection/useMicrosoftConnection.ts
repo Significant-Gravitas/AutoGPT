@@ -77,6 +77,14 @@ export function useMicrosoftConnection({
     void oauth.connect();
   }
 
+  // Aimed at the account on screen, so signing in to a different one is refused
+  // instead of leaving this one broken.
+  function reconnect() {
+    if (!credential) return;
+    setRecovery(null);
+    void oauth.connectWith({ credentialID: credential.id });
+  }
+
   // Without browser sign-in, another account connects with a code from the
   // same view as the first one.
   function addAccount() {
@@ -106,6 +114,7 @@ export function useMicrosoftConnection({
     credential,
     isMissingScopes: !credential || !allowsAll(credential, requiredScopes),
     check,
+    isChecked: access.isSuccess && Boolean(check),
     checking: access.isFetching,
     checkFailure,
     isLoading: saved.isLoading,
@@ -114,6 +123,7 @@ export function useMicrosoftConnection({
     adding,
     oauth,
     signIn,
+    reconnect,
     addAccount,
     cancelAddAccount,
     allow,

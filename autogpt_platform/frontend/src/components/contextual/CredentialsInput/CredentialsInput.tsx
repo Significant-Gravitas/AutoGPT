@@ -9,7 +9,8 @@ import {
 import { MICROSOFT_PROVIDER } from "@/lib/microsoft-setup";
 import { cn } from "@/lib/utils";
 import { toDisplayName } from "@/providers/agent-credentials/helper";
-import { useState } from "react";
+import { CredentialsActionsContext } from "@/providers/agent-credentials/credentials-provider";
+import { useContext, useState } from "react";
 import { APIKeyCredentialsModal } from "./components/APIKeyCredentialsModal/APIKeyCredentialsModal";
 import { ConnectCredentialDialog } from "./components/ConnectCredentialDialog/ConnectCredentialDialog";
 import { CredentialsFlatView } from "./components/CredentialsFlatView/CredentialsFlatView";
@@ -80,6 +81,7 @@ export function CredentialsInput({
     autoSelect,
   });
   const [isConnectDialogOpen, setConnectDialogOpen] = useState(false);
+  const credentialsActions = useContext(CredentialsActionsContext);
 
   if (!isLoaded(hookData)) {
     return null;
@@ -183,14 +185,16 @@ export function CredentialsInput({
               onClose={() => setConnectDialogOpen(false)}
               onConnected={
                 variant === "node"
-                  ? (credential) =>
-                      credential &&
+                  ? (credential) => {
+                      if (!credential) return;
+                      credentialsActions?.upsert(provider, credential);
                       handleCredentialChange({
                         id: credential.id,
                         provider: credential.provider,
                         type: credential.type,
                         title: credential.title ?? undefined,
-                      })
+                      });
+                    }
                   : undefined
               }
             />

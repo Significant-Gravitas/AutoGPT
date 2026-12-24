@@ -102,6 +102,8 @@ async def test_sending_returns_ids_that_microsofts_own_send_would_not(
         ("<p>Hi</p>", "auto", "HTML"),
         ("Hi", "auto", "Text"),
         ("Ask Sam <sam@example.com> if a < b", "auto", "Text"),
+        ("Dear <name>", "auto", "Text"),
+        ("<del>Old quote</del>", "auto", "HTML"),
         ("x" * 600 + "<br>Hi", "auto", "HTML"),
         ("Is 3 < 5 > 2?", "plain", "Text"),
         ("Hi", "html", "HTML"),
@@ -235,6 +237,18 @@ async def test_a_file_that_cannot_be_read_clears_the_draft(graph: FakeGraph, fil
         with pytest.raises(Exception, match="gone"):
             await run_block(OutlookSendEmailBlock(), **EMAIL, attachments=["quote.pdf"])
     assert graph.sent("DELETE") == ["/me/messages/d1"]
+
+
+async def test_a_missing_file_still_mentions_a_draft_left_behind(
+    graph: FakeGraph, files
+):
+    graph.on("DELETE", "/me/messages/d1", reply(status=503))
+    sending(graph)
+    (files / "quote.pdf").write_bytes(b"pdf")
+    missing = FileNotFoundError(2, "No such file", "quote.pdf")
+    with patch("pathlib.Path.read_bytes", side_effect=missing):
+        with pytest.raises(Exception, match="No such file.* left in your Drafts"):
+            await run_block(OutlookSendEmailBlock(), **EMAIL, attachments=["quote.pdf"])
 
 
 async def test_a_draft_its_owner_sent_meanwhile_is_left_alone(graph: FakeGraph, files):
@@ -437,6 +451,26 @@ async def test_a_forward_carries_its_note_copies_and_subject(graph: FakeGraph):
         "bccRecipients": [person("boss@example.com")],
         "subject": "Yours",
     }
+
+
+async def test_a_forward_with_files_it_cannot_all_see_is_not_sent(graph: FakeGraph):
+    graph.on("POST", "/me/messages/m1/createForward", reply(draft(), 201))
+    graph.on(
+        "GET",
+        "/me/messages/d1/attachments",
+        reply({"value": [{"id": "a1"}, {"id": "a2"}]}),
+    )
+    graph.on("GET", "/me/messages/d1", reply(draft()))
+    graph.on("DELETE", "/me/messages/d1", reply(status=204))
+    with patch("backend.blocks.outlook._messages.MAX_ATTACHMENTS", 1):
+        with pytest.raises(BlockExecutionError, match="too many attached files"):
+            await run_block(
+                OutlookForwardBlock(),
+                message_id="m1",
+                to=["jo@example.com"],
+                include_original_files=False,
+            )
+    assert "/me/messages/d1/send" not in graph.sent("POST")
 
 
 async def test_a_forward_can_leave_the_original_files_out(graph: FakeGraph):
