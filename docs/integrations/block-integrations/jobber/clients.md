@@ -7,7 +7,7 @@ layout:
 
 # Jobber Clients
 <!-- MANUAL: file_description -->
-Blocks for finding and adding a Jobber account's clients and their service addresses, which Jobber calls properties. Each block works on the Jobber account that one of its admins connected through Jobber's sign-in; self-hosted AutoGPT needs a Jobber app's `JOBBER_CLIENT_ID` and `JOBBER_CLIENT_SECRET` (see the backend's `.env.default`), or the blocks stay disabled. Until Jobber approves that app, it can connect to at most 5 paying Jobber accounts.
+Blocks for finding and adding a Jobber account's clients and their service addresses, which Jobber calls properties. Each block works on the Jobber account that one of its admins connected through Jobber's sign-in; self-hosted AutoGPT needs a Jobber app's `JOBBER_CLIENT_ID` and `JOBBER_CLIENT_SECRET` (see the backend's `.env.default`), or the blocks stay disabled. Until Jobber approves that app, it can connect to at most 5 paying Jobber accounts. Removing the connection here affects only that connection; to disconnect AutoGPT from the Jobber account completely, for everyone, an admin removes it from the account's connected apps in Jobber.
 <!-- END MANUAL -->
 
 ## Jobber Create Client

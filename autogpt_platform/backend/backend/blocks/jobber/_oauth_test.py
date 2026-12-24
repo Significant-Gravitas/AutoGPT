@@ -227,29 +227,14 @@ async def test_a_token_warning_is_logged_without_the_tokens(post, caplog):
     assert "new-refresh" not in caplog.text
 
 
-async def test_disconnecting_calls_app_disconnect(post):
-    post.return_value = reply({"data": {"appDisconnect": {"userErrors": []}}})
+@pytest.mark.parametrize("expires_at", [None, 1], ids=["current", "expired"])
+async def test_removing_a_connection_leaves_the_jobber_account_connected(
+    post, expires_at
+):
+    """Jobber's only disconnect ends every connection to the account, including
+    other people's."""
+    connection = connected(access_token_expires_at=expires_at)
 
-    assert await handler().revoke_tokens(connected())
+    assert await handler().revoke_tokens(connection) is False
 
-    (call,) = post.await_args_list
-    assert call.args == (GRAPHQL_URL,)
-    assert call.kwargs["headers"]["Authorization"] == "Bearer old-access"
-    assert "appDisconnect" in call.kwargs["json"]["query"]
-
-
-async def test_disconnecting_an_expired_connection_refreshes_it_first(post):
-    post.side_effect = [
-        reply({**TOKENS, "access_token": "latest"}),
-        reply({"data": {"appDisconnect": {"userErrors": []}}}),
-    ]
-
-    assert await handler().revoke_tokens(connected(access_token_expires_at=1))
-
-    assert post.await_args.kwargs["headers"]["Authorization"] == "Bearer latest"
-
-
-async def test_a_failed_disconnect_does_not_raise(post):
-    post.return_value = reply({"error": "invalid_grant"}, 400)
-
-    assert not await handler().revoke_tokens(connected(access_token_expires_at=1))
+    post.assert_not_awaited()

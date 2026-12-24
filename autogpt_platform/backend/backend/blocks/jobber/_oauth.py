@@ -95,9 +95,7 @@ class JobberOAuthHandler(BaseOAuthHandler):
             )
         access_token = SecretStr(tokens.access_token)
         # The account query works whatever scopes the app has, and its id is
-        # what ties the tokens to one Jobber account. If it fails, the tokens
-        # are dropped without appDisconnect, which would end every other
-        # connection to that account.
+        # what ties the tokens to one Jobber account.
         data = await JobberAPI(access_token).read("query { account { id name } }")
         account = parse(_AccountReply, data).account
         return OAuth2Credentials(
@@ -136,17 +134,9 @@ class JobberOAuthHandler(BaseOAuthHandler):
         )
 
     async def revoke_tokens(self, credentials: OAuth2Credentials) -> bool:
-        """Disconnects the app from the Jobber account with `appDisconnect`,
-        which ends every connection to that account, not only this one. Runs
-        when a connection is removed, before or after its row is deleted, so
-        it never raises."""
-        try:
-            if self.needs_refresh(credentials):
-                credentials = await self.refresh_tokens(credentials)
-        except Exception as e:
-            logger.warning(f"Jobber disconnect failed: {type(e).__name__}")
-            return False
-        return await _disconnect(credentials.access_token)
+        # Jobber can't revoke one connection: its `appDisconnect` disconnects the
+        # app from the whole Jobber account, for everyone connected to it.
+        return False
 
     async def _request_tokens(self, form: dict[str, str]) -> _Tokens:
         try:
@@ -182,20 +172,6 @@ class JobberOAuthHandler(BaseOAuthHandler):
             # Rotation turned off on the app, or a replayed refresh token.
             logger.warning(f"Jobber token endpoint warning: {tokens.warning[:200]!r}")
         return tokens
-
-
-async def _disconnect(access_token: SecretStr) -> bool:
-    """Best effort: whether Jobber confirmed the app is disconnected."""
-    try:
-        await JobberAPI(access_token).write(
-            "mutation { appDisconnect { userErrors { message } } }",
-            {},
-            "appDisconnect",
-        )
-    except Exception as e:
-        logger.warning(f"Jobber disconnect failed: {type(e).__name__}")
-        return False
-    return True
 
 
 class _TokenRefusal(BaseModel):
