@@ -44,6 +44,10 @@ _MAX_MESSAGE_CHARS = 2_000
 
 # Same wording for "no such chat" and "belongs to someone else", so the tool
 # is not an existence oracle for session ids.
+_OTHERS_READ_THIS = (
+    "This chat has other people in it, who would read what the user's own chats "
+    "say. Tell the user to ask in a chat of their own."
+)
 _NOT_FOUND = (
     "No expert chat with id {session_id}. Call tool:list_expert_chats for the ids "
     "you can read."
@@ -108,6 +112,10 @@ class ListExpertChatsTool(BaseTool):
         if user_id is None:
             return ErrorResponse(
                 message="Authentication required", session_id=session.session_id
+            )
+        if session.is_multiplayer:
+            return ErrorResponse(
+                message=_OTHERS_READ_THIS, session_id=session.session_id
             )
 
         one_expert = (expert_id or "").strip() or None
@@ -261,6 +269,10 @@ class ReadExpertChatTool(BaseTool):
             return ErrorResponse(
                 message="Authentication required", session_id=session.session_id
             ).from_outside()
+        if session.is_multiplayer:
+            return ErrorResponse(
+                message=_OTHERS_READ_THIS, session_id=session.session_id
+            ).from_outside()
         chat_id = (session_id or "").strip()
         if not chat_id:
             return ErrorResponse(
@@ -286,13 +298,14 @@ class ReadExpertChatTool(BaseTool):
                 session_id=session.session_id,
             ).from_outside()
 
-        # Both are excluded from list_expert_chats, so reject them here too —
+        # All are excluded from list_expert_chats, so reject them here too —
         # otherwise fetch-by-id is a way around the listing's scope.
         if (
             page is None
             or page.session.expert_id is None
             or page.session.metadata.kind == "dream"
             or page.session.metadata.team_expert
+            or page.session.archived_at is not None
         ):
             return ErrorResponse(
                 message=_NOT_FOUND.format(session_id=chat_id),

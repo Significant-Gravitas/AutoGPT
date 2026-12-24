@@ -43,6 +43,7 @@ def _caller(session_id: str = "s1", expert_id: str | None = None) -> MagicMock:
     session.expert_id = expert_id
     session.organization_id = None
     session.team_id = None
+    session.is_multiplayer = False
     return session
 
 

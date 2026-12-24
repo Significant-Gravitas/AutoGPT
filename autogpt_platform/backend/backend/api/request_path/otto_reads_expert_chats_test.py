@@ -1,6 +1,7 @@
 """Otto reads a person's chats with their experts, by the real tools and rows."""
 
 import json
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -46,6 +47,33 @@ async def test_otto_reads_the_expert_chats_of_the_place_it_works_in(
         for chat in not_these:
             refused = await _tool(here, "read_expert_chat", session_id=chat.session_id)
             assert refused["type"] == "error"
+
+
+async def test_it_tells_nobody_else_and_leaves_out_what_was_archived(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gate, "gate_mode", AsyncMock(return_value="off"))
+    person = await accounts.personal()
+    otto = await create_chat_session(person.user_id, dry_run=False)
+    assert otto.organization_id and otto.team_id
+    chat = await _expert_chat(person, otto.organization_id, otto.team_id)
+    called: dict[str, dict[str, str]] = {
+        "list_expert_chats": {},
+        "read_expert_chat": {"session_id": chat.session_id},
+    }
+
+    shared = otto.model_copy(update={"is_multiplayer": True})
+    for name, asked in called.items():
+        assert chat.session_id in json.dumps(await _tool(otto, name, **asked))
+        refused = await _tool(shared, name, **asked)
+        assert refused["type"] == "error" and "other people" in refused["message"]
+
+    await prisma.chatsession.update(
+        where={"id": chat.session_id}, data={"archivedAt": datetime.now(UTC)}
+    )
+    assert (await _tool(otto, "list_expert_chats"))["chats"] == []
+    gone = await _tool(otto, "read_expert_chat", session_id=chat.session_id)
+    assert gone["type"] == "error"
 
 
 async def _expert_chat(person: Account, org_id: str, team_id: str) -> ChatSession:
