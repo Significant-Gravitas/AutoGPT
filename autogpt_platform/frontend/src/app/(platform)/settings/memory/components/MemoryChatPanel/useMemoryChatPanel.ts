@@ -1,23 +1,22 @@
 import { useBuilderChatSend } from "@/app/(platform)/build/components/BuilderChatPanel/useBuilderChatSend";
-import { convertChatSessionMessagesToUiMessages } from "@/app/(platform)/copilot/helpers/convertChatSessionToUiMessages";
+import { useHydratedChatSession } from "@/hooks/useHydratedChatSession";
 import { useCopilotStream } from "@/app/(platform)/copilot/useCopilotStream";
 import {
   useGetV2GetSession,
   usePostV2CreateSession,
 } from "@/app/api/__generated__/endpoints/chat/chat";
 import { toastIfPlanRequired } from "@/components/contextual/PaywallToast/helpers";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { ImpersonationState } from "@/lib/impersonation";
 import * as Sentry from "@sentry/nextjs";
-import type { UIDataTypes, UIMessage, UITools } from "ai";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   MEMORY_CHAT_PROMPTS,
   memoryChatHeldKey,
   type MemoryChatSeed,
 } from "../../helpers";
-
-type UiMessages = UIMessage<unknown, UIDataTypes, UITools>[];
 
 interface Args {
   scopeExpertID: string | null;
@@ -49,29 +48,22 @@ export function useMemoryChatPanel({ scopeExpertID }: Args) {
   const openingGenRef = useRef<number | null>(null);
   const lastSeedRef = useRef<MemoryChatSeed | null>(null);
 
-  const { mutateAsync: createSession } = usePostV2CreateSession();
+  const organizationID = useOrgTeamStore((state) => state.activeOrgID);
+  const isLoaded = useOrgTeamStore(isWorkspaceOpen);
+  const request = getTenantRequestInit(organizationID, null, isLoaded);
+  const { mutateAsync: createSession } = usePostV2CreateSession({ request });
 
   const sessionQuery = useGetV2GetSession(sessionId ?? "", undefined, {
+    request,
     query: {
-      enabled: !!sessionId,
+      enabled: isLoaded && !!sessionId,
       staleTime: Infinity,
       refetchOnWindowFocus: false,
       refetchOnMount: true,
     },
   });
-  const hasActiveStream =
-    sessionQuery.data?.status === 200
-      ? !!sessionQuery.data.data.active_stream
-      : false;
-
-  const hydratedMessages = useMemo<UiMessages | undefined>(() => {
-    if (sessionQuery.data?.status !== 200 || !sessionId) return undefined;
-    return convertChatSessionMessagesToUiMessages(
-      sessionId,
-      sessionQuery.data.data.messages ?? [],
-      { isComplete: !hasActiveStream },
-    ).messages as UiMessages;
-  }, [sessionQuery.data, sessionId, hasActiveStream]);
+  const { hydration } = useHydratedChatSession(sessionQuery.data, sessionId);
+  const { hasActiveStream } = hydration;
 
   const {
     messages,
@@ -82,10 +74,11 @@ export function useMemoryChatPanel({ scopeExpertID }: Args) {
     error,
     isReconnecting,
     isFinishProbing,
+    followBackendTurn,
   } = useCopilotStream({
     sessionId,
-    hydratedMessages,
-    hasActiveStream,
+    sessionTenantScope: { organizationId: organizationID, teamId: null },
+    ...hydration,
     refetchSession: sessionQuery.refetch,
     copilotModel: undefined,
   });
@@ -96,6 +89,7 @@ export function useMemoryChatPanel({ scopeExpertID }: Args) {
   // same memory, which says why when it does. A closed panel shows no chat,
   // and opening it again starts a new one, so it sends into none.
   const { onSend, queuedMessages } = useBuilderChatSend({
+    tenantScope: { organizationId: organizationID, teamId: null },
     sessionId: isOpen ? sessionId : null,
     status,
     isReconnecting,
@@ -119,7 +113,8 @@ export function useMemoryChatPanel({ scopeExpertID }: Args) {
   // Switching scope invalidates the open conversation — reset everything and
   // bump the generation so an in-flight session create for the old scope is
   // discarded instead of binding its session under the new scope's name.
-  const scopeRef = useRef(scopeExpertID);
+  const scopeIdentity = `${organizationID}:${scopeExpertID}`;
+  const scopeRef = useRef(scopeIdentity);
   const scopeGenRef = useRef(0);
   useEffect(() => {
     return () => {
@@ -128,14 +123,14 @@ export function useMemoryChatPanel({ scopeExpertID }: Args) {
   }, []);
 
   useEffect(() => {
-    if (scopeRef.current === scopeExpertID) return;
-    scopeRef.current = scopeExpertID;
+    if (scopeRef.current === scopeIdentity) return;
+    scopeRef.current = scopeIdentity;
     scopeGenRef.current += 1;
     setIsOpen(false);
     setSession(null);
     setMessages([]);
     pendingPromptRef.current = null;
-  }, [scopeExpertID, setMessages]);
+  }, [scopeIdentity, setMessages]);
 
   async function openWithSeed(seed: MemoryChatSeed) {
     // Latest requested seed wins: a second click during the create-session
@@ -197,11 +192,13 @@ export function useMemoryChatPanel({ scopeExpertID }: Args) {
     startError,
     isStarting: isOpen && !sessionId && !startError,
     sessionId,
+    organizationId: organizationID,
     messages,
     status,
     error,
     stop,
     onSend,
+    followBackendTurn,
     queuedMessages,
     isTurnSettling: isReconnecting || isFinishProbing || hasActiveStream,
   };

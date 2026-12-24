@@ -10,6 +10,7 @@ interface Session {
   source_platform?: string | null;
   is_processing?: boolean | null;
   is_pinned?: boolean | null;
+  is_multiplayer?: boolean | null;
   updated_at: string;
 }
 
@@ -62,7 +63,9 @@ describe("RecentChatItem — display", () => {
   it("links to the session and shows its title", () => {
     renderItem(makeProps());
     const link = screen.getByRole("link", { name: /my chat/i });
-    expect(link.getAttribute("href")).toBe("/home?sessionId=s1");
+    expect(link.getAttribute("href")).toBe(
+      "/home?sessionId=s1&organizationId=__personal__&teamId=__org_home__",
+    );
   });
 
   it("falls back to 'Untitled chat' when the title is empty", () => {
@@ -77,6 +80,21 @@ describe("RecentChatItem — display", () => {
       }),
     );
     expect(screen.getByAltText("Discord")).toBeDefined();
+  });
+
+  it("marks a chat other people are in, and only that one", () => {
+    const { unmount } = renderItem(
+      makeProps({ session: { ...baseSession, is_multiplayer: true } }),
+    );
+    expect(
+      screen.getByRole("img", { name: "Shared with other people" }),
+    ).toBeDefined();
+    unmount();
+
+    renderItem(makeProps());
+    expect(
+      screen.queryByRole("img", { name: "Shared with other people" }),
+    ).toBeNull();
   });
 });
 
@@ -166,7 +184,7 @@ describe("RecentChatItem — actions menu", () => {
     fireEvent.click(
       await screen.findByRole("menuitem", { name: /delete chat/i }),
     );
-    expect(onDelete).toHaveBeenCalledWith("s1", "My chat");
+    expect(onDelete).toHaveBeenCalledWith(baseSession);
   });
 
   it("offers chat sharing without a feature flag", async () => {
@@ -177,7 +195,7 @@ describe("RecentChatItem — actions menu", () => {
     fireEvent.click(
       await screen.findByRole("menuitem", { name: /share chat/i }),
     );
-    expect(onShare).toHaveBeenCalledWith("s1");
+    expect(onShare).toHaveBeenCalledWith(baseSession);
   });
 
   it("offers Exclude from learning only while skill learning is on", async () => {

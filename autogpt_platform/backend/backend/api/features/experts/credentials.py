@@ -20,6 +20,8 @@ import prisma.models
 
 from backend.api.features.experts import scheduling
 from backend.api.features.experts.models import ExpertCredentialRef
+from backend.data import team_expert_connections
+from backend.data.expert_access import owned_rows_where
 from backend.data.model import Credentials
 from backend.integrations.credentials_store import is_system_credential
 from backend.integrations.service_identity import (
@@ -42,7 +44,7 @@ async def _owned_expert(user_id: str, expert_id: str) -> prisma.models.Expert:
     row = await prisma.models.Expert.prisma().find_first(
         where={
             "id": expert_id,
-            "ownerUserId": user_id,
+            **owned_rows_where(user_id),
             "isTemplate": False,
             "isArchived": False,
         },
@@ -53,10 +55,16 @@ async def _owned_expert(user_id: str, expert_id: str) -> prisma.models.Expert:
     return row
 
 
-async def _user_credentials(user_id: str) -> list[Credentials]:
+async def _user_credentials(
+    user_id: str, organization_id: str | None
+) -> list[Credentials]:
     from backend.integrations.creds_manager import IntegrationCredentialsManager
 
-    return await IntegrationCredentialsManager().store.get_all_creds(user_id)
+    return (
+        await IntegrationCredentialsManager()
+        .scoped(organization_id)
+        .store.get_all_creds(user_id)
+    )
 
 
 async def _derive_from_workflows(
@@ -81,20 +89,28 @@ async def _derive_from_workflows(
         if library_agent is None:
             continue
         try:
+            # In the expert's organization, where the hire installed it: a
+            # read outside it finds no marketplace workflow's graph.
             graph = await get_graph(
                 library_agent.agentGraphId,
                 library_agent.agentGraphVersion,
                 user_id,
                 include_subgraphs=True,
+                organization_id=expert.organizationId,
             )
             # A workflow whose graph is gone resolves to nothing and always
             # will; that is a complete answer, not a failure to retry.
             if graph is None:
                 continue
-            matched, _ = await match_user_credentials_to_graph(user_id, graph)
+            matched, _ = await match_user_credentials_to_graph(
+                user_id, graph, organization_id=expert.organizationId
+            )
             pickers = _picker_credential_ids(graph)
             if pickers and owned_ids is None:
-                owned_ids = {c.id for c in await _user_credentials(user_id)}
+                owned_ids = {
+                    c.id
+                    for c in await _user_credentials(user_id, expert.organizationId)
+                }
         except SubGraphsTooLargeError:
             # Past what one read may load, which will not change by itself; a
             # complete answer, like a workflow whose graph is gone.
@@ -233,7 +249,9 @@ async def list_expert_credentials(
 ) -> list[ExpertCredentialRef]:
     expert = await _owned_expert(user_id, expert_id)
     await _seed_if_needed(user_id, expert)
-    grants, credentials = await _grants(expert_id), await _user_credentials(user_id)
+    grants, credentials = await _grants(expert_id), await _user_credentials(
+        user_id, expert.organizationId
+    )
     return _to_refs(grants, credentials)
 
 
@@ -246,7 +264,7 @@ async def grant_expert_credentials(
     looking at a management list that disagrees with what they just added.
     """
     expert = await _owned_expert(user_id, expert_id)
-    credentials = await _user_credentials(user_id)
+    credentials = await _user_credentials(user_id, expert.organizationId)
     by_id = {c.id: c for c in credentials}
 
     unknown = [
@@ -290,7 +308,10 @@ async def revoke_expert_credential(
     # Finalize even if the seed was left pending by a failed derivation, or the
     # next read would re-derive exactly the credential just revoked.
     await _stamp_seeded(expert_id)
-    return _to_refs(await _grants(expert_id), await _user_credentials(user_id))
+    return _to_refs(
+        await _grants(expert_id),
+        await _user_credentials(user_id, expert.organizationId),
+    )
 
 
 async def settle_credential_seed(user_id: str, expert_id: str) -> None:
@@ -309,10 +330,20 @@ async def settle_credential_seed(user_id: str, expert_id: str) -> None:
 async def expert_allowed_credential_ids(user_id: str, expert_id: str) -> list[str]:
     """The credential ids *expert_id* may use. Enforcement's source of truth.
 
-    Raises ``ExpertNotFoundError`` for an expert the user does not own, so a
-    bad scope fails the run rather than falling through to unrestricted access.
+    For an expert a team owns, those of its grants that still name a live
+    connection of the team's or its organization's, while *user_id* is in that
+    team.
+
+    Raises ``ExpertNotFoundError`` for an expert the user may not work with, so
+    a bad scope fails the run rather than falling through to unrestricted access.
     """
-    expert = await _owned_expert(user_id, expert_id)
+    try:
+        expert = await _owned_expert(user_id, expert_id)
+    except ExpertNotFoundError:
+        granted = await team_expert_connections.list_team_expert_connections(
+            user_id, expert_id
+        )
+        return [shared.credentials.id for shared in granted]
     await _seed_if_needed(user_id, expert)
     return [grant.credentialId for grant in await _grants(expert_id)]
 

@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen } from "@testing-library/react-native";
 
 import ChatScreen from "@/app/(app)/chat/[sessionId]";
+import { clearAllDrafts } from "@/features/chat/drafts";
 import { chatKeys, emptySession } from "@/lib/api/chat";
 import { expertKeys, listExperts, type Expert } from "@/lib/api/experts";
 
@@ -78,26 +79,45 @@ jest.mock("@/features/chat/useAttachments", () => ({ useAttachments: () => ({ cl
 jest.mock("@/features/chat/useMessageList", () => ({
   useMessageList: () => ({ anchorNextTurn: () => {} }),
 }));
+// The phone's key-value store, where the panel's text waits as the chat's draft.
+const mockStored = new Map<string, string>();
+jest.mock("expo-sqlite/kv-store", () => ({
+  __esModule: true,
+  default: {
+    getItemSync: (key: string) => mockStored.get(key) ?? null,
+    setItemSync: (key: string, value: string) => mockStored.set(key, value),
+    removeItemSync: (key: string) => mockStored.delete(key),
+  },
+}));
+// Starts from the chat's draft and, like the real one, clears it once a send is accepted.
 jest.mock("@/features/chat/components/Composer", () => {
   const { Pressable, Text, TextInput, View } =
     jest.requireActual<typeof import("react-native")>("react-native");
+  const { readDraft, saveDraft } =
+    jest.requireActual<typeof import("@/features/chat/drafts")>("@/features/chat/drafts");
   return {
     Composer: ({
       placeholder,
-      initialText,
+      draftID,
       onSend,
     }: {
       placeholder: string;
-      initialText?: string;
+      draftID?: string;
       onSend: (text: string) => boolean;
-    }) => (
-      <View>
-        <TextInput placeholder={placeholder} value={initialText ?? ""} />
-        <Pressable accessibilityRole="button" onPress={() => onSend(initialText ?? "")}>
-          <Text>Send</Text>
-        </Pressable>
-      </View>
-    ),
+    }) => {
+      const text = draftID ? readDraft(draftID) : "";
+      function handleSend() {
+        if (onSend(text) && draftID) saveDraft(draftID, "");
+      }
+      return (
+        <View>
+          <TextInput placeholder={placeholder} value={text} />
+          <Pressable accessibilityRole="button" onPress={handleSend}>
+            <Text>Send</Text>
+          </Pressable>
+        </View>
+      );
+    },
   };
 });
 jest.mock("@/features/push/pushSetup", () => ({
@@ -111,6 +131,9 @@ jest.mock("@/lib/api/experts", () => ({
   ...jest.requireActual("@/lib/api/experts"),
   listExperts: jest.fn(),
 }));
+
+// Also stops a save still waiting, so none lands after the test.
+afterEach(() => clearAllDrafts());
 
 function openChat(expertID?: string, experts?: Expert[]) {
   mockSessionID = SESSION_ID;

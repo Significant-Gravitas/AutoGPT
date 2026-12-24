@@ -20,8 +20,11 @@ from backend.blocks.replicate._auth import (
 )
 from backend.blocks.replicate._helper import (
     FinishedPrediction,
+    ReplicateFileInputError,
     ReplicateModelNotRunnableError,
     extract_result,
+    files_go_as_list,
+    model_makes_files,
     run_prediction,
     runnable_version,
     save_output_files,
@@ -106,8 +109,9 @@ class ReplicateModelBlock(Block):
                 "``files``. Defaults to ``image``, the most common name. Check "
                 "the model's schema on Replicate for the exact name (common "
                 "alternatives: ``input_image``, ``img``, ``image_input``, "
-                "``audio``, ``video``, ``mask``). A single file is sent as one "
-                "value; multiple files are sent as a list."
+                "``audio``, ``video``, ``mask``). The files go as a list if "
+                "the model's schema makes this field an array, and as one "
+                "value if not."
             ),
             advanced=False,
         )
@@ -127,8 +131,7 @@ class ReplicateModelBlock(Block):
         result: str = SchemaField(
             description=(
                 "The output from the Replicate model. A file comes as a link "
-                "that stops working after an hour; use `files` for the copy "
-                "that lasts"
+                "that soon stops working; use `files` for the copy that lasts"
             )
         )
         files: list[MediaFileType] = SchemaField(
@@ -149,7 +152,7 @@ class ReplicateModelBlock(Block):
             description=(
                 "Run Replicate models synchronously. Files a model makes are "
                 "saved to your Files and given in `files`, which lasts; a file "
-                "link in `result` stops working after an hour."
+                "link in `result` soon stops working."
             ),
             categories={BlockCategory.AI},
             input_schema=ReplicateModelBlock.Input,
@@ -204,20 +207,28 @@ class ReplicateModelBlock(Block):
             else:
                 model_ref = input_data.model_name
             logger.debug(f"Running Replicate model: {model_ref}")
-            model_inputs = await self._build_model_inputs(input_data, execution_context)
+            model_inputs = await self._build_model_inputs(
+                input_data, execution_context, credentials.api_key
+            )
             output = await self.run_model(
                 model_ref,
                 model_inputs,
                 credentials.api_key,
                 is_platform_credential(credentials.id),
             )
-            files = await save_output_files(output, execution_context)
+            files = await save_output_files(
+                output,
+                execution_context,
+                makes_files=lambda: model_makes_files(
+                    credentials.api_key, input_data.model_name, input_data.version
+                ),
+            )
             yield "result", extract_result(output)
             if files:
                 yield "files", files
             yield "status", "succeeded"
             yield "model_name", input_data.model_name
-        except ReplicateModelNotRunnableError as e:
+        except (ReplicateModelNotRunnableError, ReplicateFileInputError) as e:
             raise BlockInputError(
                 message=str(e), block_name=self.name, block_id=self.id
             ) from e
@@ -245,14 +256,17 @@ class ReplicateModelBlock(Block):
                 ) from e
 
     async def _build_model_inputs(
-        self, input_data: Input, execution_context: ExecutionContext
+        self,
+        input_data: Input,
+        execution_context: ExecutionContext,
+        api_key: SecretStr,
     ) -> dict:
         """Merge uploaded ``files`` into ``model_inputs`` under ``file_input_field``.
 
         Files are converted to data URIs so Replicate can fetch them, letting
-        Otto pass file references instead of inlining base64 by hand. A
-        single file is bound as one value; multiple files as a list — matching
-        how most Replicate model schemas type their file fields.
+        Otto pass file references instead of inlining base64 by hand. They go
+        as a list if the model's input schema makes the field an array, and
+        as one value if not.
         """
         model_inputs: dict[str, str | int | float | bool | list[str]] = dict(
             input_data.model_inputs
@@ -260,6 +274,14 @@ class ReplicateModelBlock(Block):
         if not input_data.files:
             return model_inputs
 
+        # Asked first, so files the model can't take are never loaded.
+        as_list = await files_go_as_list(
+            api_key,
+            input_data.model_name,
+            input_data.version,
+            input_data.file_input_field,
+            len(input_data.files),
+        )
         # One at a time, so the total is checked before the next is loaded.
         data_uris: list[str] = []
         total_size = 0
@@ -273,7 +295,7 @@ class ReplicateModelBlock(Block):
             check_total_file_size(total_size)
             data_uris.append(str(data_uri))
         model_inputs[input_data.file_input_field] = (
-            data_uris[0] if len(data_uris) == 1 else data_uris
+            data_uris if as_list else data_uris[0]
         )
         return model_inputs
 

@@ -1,6 +1,7 @@
 import { getGetV2GetSessionMockHandler200 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
 import { server } from "@/mocks/mock-server";
 import { render, screen } from "@/tests/integrations/test-utils";
+import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, describe, expect, it } from "vitest";
 import type { MessagePart } from "../../ChatMessagesContainer/helpers";
@@ -155,6 +156,41 @@ describe("ChainRowView - live sub-session rows", () => {
     expect(
       await screen.findByText('Teammate handled: "Create a chat app"'),
     ).toBeDefined();
+  });
+});
+
+describe("ChainRowView - a live reasoning row", () => {
+  it("closes, and is not kept open, when clicked while it streams", async () => {
+    const toggled: boolean[] = [];
+    const live = row({
+      key: "reasoning-1",
+      category: "reasoning",
+      text: "Thinking",
+      state: "running",
+      reasoningText: "Weighing the two options",
+    });
+    const { rerender } = render(
+      <ChainRowView
+        row={live}
+        isLast
+        onToggle={(isOpen) => toggled.push(isOpen)}
+      />,
+    );
+
+    // Its text shows while it streams, so the click is to close it.
+    await userEvent.setup().click(screen.getByRole("button"));
+    rerender(
+      <ChainRowView
+        row={{ ...live, state: "done" }}
+        isLast
+        onToggle={(isOpen) => toggled.push(isOpen)}
+      />,
+    );
+
+    expect(toggled).toEqual([false]);
+    expect(screen.getByRole("button").getAttribute("aria-expanded")).toBe(
+      "false",
+    );
   });
 });
 

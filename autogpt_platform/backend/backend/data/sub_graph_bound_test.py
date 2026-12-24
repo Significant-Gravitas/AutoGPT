@@ -10,10 +10,12 @@ from uuid import uuid4
 import pytest
 from prisma.models import AgentGraph
 from pydantic import ValidationError
+from pytest_mock import MockerFixture
 
 import backend.data.graph as graph_db
 from backend.api.features.library import _get_many
 from backend.api.features.library import db as library_db
+from backend.api.features.orgs.db import get_user_default_team
 from backend.api.model import CreateGraph
 from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.basic import StoreValueBlock
@@ -38,20 +40,47 @@ async def test_a_stored_graph_is_measured_in_the_database(server: SpinTestServer
     graph = _values(3, linked=True)
     graph.nodes[0].input_default = {"input": "y" * 10_000}
     graph.links[0].sink_name = pin
-    async with _saved(graph) as (graph,):
+    async with _saved(graph, in_personal_team=True) as (graph,):
+        organization_id, team_id = await get_user_default_team(DEFAULT_USER_ID)
         sizes = await graph_db._sub_graph_sizes(
             [
-                (graph.id, graph.version, DEFAULT_USER_ID),
-                (graph.id, graph.version, "someone-else"),
+                (graph.id, graph.version, DEFAULT_USER_ID, organization_id, team_id),
+                (graph.id, graph.version, "someone-else", organization_id, team_id),
             ]
         )
 
     # Only the owner's lookup measures anything, and the bytes cover both the
     # node inputs and the pin names of the links loaded with them.
     [(ref, size)] = sizes.items()
-    assert ref == (graph.id, graph.version, DEFAULT_USER_ID)
+    assert ref == (graph.id, graph.version, DEFAULT_USER_ID, organization_id, team_id)
     assert (size.nodes, size.links) == (3, 2)
     assert size.bytes >= 10_000 + 2 * len(pin)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_refs_with_and_without_a_placement_are_measured_in_either_order(
+    server: SpinTestServer,
+):
+    """A ref with no organization or team (`foreign_sub_graph_refs`'
+    owner-only lookup) and one with them are each measured, however the calls
+    alternate: a statement prepared from one call has to read the next call's
+    values too."""
+    async with _saved(_values(2, linked=True), in_personal_team=True) as (graph,):
+        organization_id, team_id = await get_user_default_team(DEFAULT_USER_ID)
+        placed = (graph.id, graph.version, DEFAULT_USER_ID, organization_id, team_id)
+        unplaced = (graph.id, graph.version, DEFAULT_USER_ID, None, None)
+        elsewhere = (graph.id, graph.version, DEFAULT_USER_ID, "org", "team")
+        for _ in range(3):
+            assert list(await graph_db._sub_graph_sizes([placed])) == [placed]
+            # No row lacks an organization (#16963), so a ref with none
+            # matches nothing, as one placed elsewhere doesn't,
+            assert await graph_db._sub_graph_sizes([unplaced]) == {}
+            assert await graph_db._sub_graph_sizes([elsewhere]) == {}
+            # unless the lookup asks for the owner alone.
+            for ref in (unplaced, elsewhere):
+                assert list(await graph_db._sub_graph_sizes([ref], placed=False)) == [
+                    ref
+                ]
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -164,21 +193,30 @@ async def test_a_library_batch_leaves_out_only_the_card_past_the_bound(
     server: SpinTestServer,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    mocker: MockerFixture,
 ):
-    async with _saved(_values(2), _values(6)) as (small, large):
-        ok, too_large = [
-            await _in_library(server, _runs(sub)) for sub in (small, large)
+    # Every card runs `shared`, which puts the last one past the bound: each
+    # card's budget counts it, and the cards still read share one model of it.
+    async with _saved(_values(2), _values(4), in_personal_team=True) as (
+        shared,
+        large,
+    ):
+        ok, also_ok, too_large = [
+            await _in_library(server, _runs(*subs))
+            for subs in ((shared,), (shared,), (shared, large))
         ]
         monkeypatch.setattr(graph_db, "MAX_SUB_GRAPH_ROWS", 5)
+        built = mocker.spy(graph_db, "graph_model_reusing_sub_graph_models")
         caplog.clear()
         with caplog.at_level(logging.ERROR):
             batch = await _get_many.get_library_agents_by_ids(
-                [ok, too_large], DEFAULT_USER_ID
+                [ok, also_ok, too_large], DEFAULT_USER_ID
             )
 
-    assert [agent.id for agent in batch] == [ok]
+    assert [agent.id for agent in batch] == [ok, also_ok]
     # The bound reports the hit; dropping the card is the same event.
     assert [r.name for r in _errors(caplog)] == [graph_db.__name__]
+    assert len({id(graph.sub_graphs[0]) for graph in built.spy_return_list}) == 1
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -275,11 +313,20 @@ def _runs(*sub_graphs: Graph) -> Graph:
 
 
 @asynccontextmanager
-async def _saved(*graphs: Graph) -> AsyncIterator[tuple[Graph, ...]]:
+async def _saved(
+    *graphs: Graph, in_personal_team: bool = False
+) -> AsyncIterator[tuple[Graph, ...]]:
+    """*graphs*, saved naming no workspace (in the personal org, as every
+    save naming none is), or *in_personal_team*, where the API saves a
+    workflow and so where its sub-workflows have to be."""
+    placement: dict[str, str | None] = {}
+    if in_personal_team:
+        organization_id, team_id = await get_user_default_team(DEFAULT_USER_ID)
+        placement = {"organization_id": organization_id, "team_id": team_id}
     created: list[Graph] = []
     try:
         for graph in graphs:
-            await create_graph(graph, DEFAULT_USER_ID)
+            await create_graph(graph, DEFAULT_USER_ID, **placement)
             created.append(graph)
         yield graphs
     finally:

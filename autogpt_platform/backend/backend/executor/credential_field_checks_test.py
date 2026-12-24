@@ -38,25 +38,39 @@ RETIRED_KEY_ID = next(iter(RETIRED_SYSTEM_CREDENTIALS))
 # AirtableListBasesBlock's field is an untyped CredentialsMetaInput, which takes
 # any provider and type. A retired platform key gets the field error, not its own.
 FIT_CASES = pytest.mark.parametrize(
-    "cred_id, provider, cred_type, fits",
+    "cred_id, provider, stored_provider, cred_type, fits",
     [
-        ("cred-1", "airtable", "api_key", True),
-        ("cred-1", "github", "api_key", False),
-        ("cred-1", "airtable", "user_password", False),
-        (RETIRED_KEY_ID, "ideogram", "api_key", False),
+        ("cred-1", "airtable", "airtable", "api_key", True),
+        ("cred-1", "github", "github", "api_key", False),
+        ("cred-1", "airtable", "airtable", "user_password", False),
+        (RETIRED_KEY_ID, "ideogram", "ideogram", "api_key", False),
+        ("cred-1", "ProviderName.AIRTABLE", "ProviderName.AIRTABLE", "api_key", True),
+        ("cred-1", "ProviderName.AIRTABLE", "airtable", "api_key", True),
     ],
-    ids=["its-own", "another-provider", "another-type", "a-retired-platform-key"],
+    ids=[
+        "its-own",
+        "another-provider",
+        "another-type",
+        "a-retired-platform-key",
+        "its-own-saved-in-the-legacy-form",
+        "a-legacy-step-on-a-credential-saved-since",
+    ],
 )
 
 
 @FIT_CASES
 @pytest.mark.asyncio
 async def test_creating_a_run_refuses_an_sdk_step_whose_credentials_dont_fit(
-    cred_id: str, provider: str, cred_type: str, fits: bool, mocker: MockerFixture
+    cred_id: str,
+    provider: str,
+    stored_provider: str,
+    cred_type: str,
+    fits: bool,
+    mocker: MockerFixture,
 ):
-    store = MagicMock(
-        get_all_creds=AsyncMock(return_value=[_stored(cred_id, provider, cred_type)])
-    )
+    stored = _stored(cred_id, stored_provider, cred_type)
+    store = MagicMock(get_all_creds=AsyncMock(return_value=[stored]))
+    store.scoped.return_value = store
     mocker.patch(
         "backend.executor.utils.get_integration_credentials_store",
         return_value=store,
@@ -83,9 +97,14 @@ async def test_creating_a_run_refuses_an_sdk_step_whose_credentials_dont_fit(
 @FIT_CASES
 @pytest.mark.asyncio
 async def test_an_sdk_step_whose_credentials_dont_fit_fails_when_it_runs(
-    cred_id: str, provider: str, cred_type: str, fits: bool, dry_run: bool
+    cred_id: str,
+    provider: str,
+    stored_provider: str,
+    cred_type: str,
+    fits: bool,
+    dry_run: bool,
 ):
-    key = _stored(cred_id, provider, cred_type)
+    key = _stored(cred_id, stored_provider, cred_type)
     inputs = {"credentials": {"id": cred_id, "provider": provider, "type": cred_type}}
 
     run, stats, status = await _execute(AirtableListBasesBlock(), inputs, key, dry_run)
@@ -181,7 +200,10 @@ async def _execute(
 
     run = MagicMock(side_effect=_run)
     processor = ExecutionProcessor()
-    processor.creds_manager = MagicMock(get=AsyncMock(return_value=stored))
+    # A run scopes the manager to its organization; that returns the stub.
+    creds_manager = MagicMock(get=AsyncMock(return_value=stored))
+    creds_manager.scoped = MagicMock(return_value=creds_manager)
+    processor.creds_manager = creds_manager
     stats = NodeExecutionStats()
     db_client = MagicMock(
         upsert_execution_output=AsyncMock(),

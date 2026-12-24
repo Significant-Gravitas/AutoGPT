@@ -1,10 +1,11 @@
 import asyncio
 import logging
 import re
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import httpx
 from pydantic import BaseModel, Field, SecretStr
@@ -33,7 +34,10 @@ _RETRY_STATUS_CODES = (429, 500, 502, 503, 504)
 _RETRY_MAX_ATTEMPTS = 5
 _RETRY_BACKOFF_SECONDS = 0.5
 _RETRY_MAX_WAIT_SECONDS = 30
+# Where Replicate serves its own files. Models it runs through a partner give
+# files on other hosts, so this can't be the only test.
 _FILE_HOST = "replicate.delivery"
+_SCHEMA_TIMEOUT_SECONDS = 10
 # Otto's run of a block ends, with nothing to show, after MAX_TOOL_WAIT_SECONDS:
 # leave the model most of that.
 _SAVE_TIMEOUT_SECONDS = 60
@@ -43,6 +47,10 @@ _VERSION = re.compile(r"[A-Za-z0-9]+")
 
 class ReplicateModelNotRunnableError(ValueError):
     """The block can't run this model or version, so no prediction was made."""
+
+
+class ReplicateFileInputError(ValueError):
+    """The files can't go to the model's input the way they were given."""
 
 
 class ReplicateAPIError(RuntimeError):
@@ -358,11 +366,187 @@ async def _cancel(headers: dict[str, str], prediction_id: str) -> None:
         )
 
 
+async def model_makes_files(
+    api_key: SecretStr, model_name: str, version: str | None = None
+) -> bool:
+    """Whether the model's output is files, going by the schema Replicate
+    publishes for it: a file is a string of the format "uri", and text a
+    string without one. If we can't find out, we take it to be files, as
+    Replicate's own client does with any link a model gives."""
+    try:
+        schemas = await _published_schemas(api_key, model_name, version)
+        if not isinstance(schemas["Output"], dict):
+            raise ValueError("the model has no output schema")
+        return _has_file(schemas, schemas["Output"])
+    except Exception:
+        logger.warning(
+            f"Could not read the output schema of Replicate model "
+            f"{_shorten(model_name)}",
+            exc_info=True,
+        )
+        return True
+
+
+async def files_go_as_list(
+    api_key: SecretStr, model_name: str, version: str | None, field: str, count: int
+) -> bool:
+    """Whether ``count`` files go to the model's input ``field`` as a list:
+    yes if the input schema Replicate publishes for the version that runs
+    makes it an array, no if it gives it another type.
+
+    Several files for a one-file input, or an input the model doesn't have,
+    raise ``ReplicateFileInputError`` instead of a 422 or files the model
+    ignores. If the schema can't be read or gives no type, several files go
+    as a list and one as a value.
+    """
+    try:
+        schemas = await _published_schemas(api_key, model_name, version)
+        model_input = schemas["Input"]
+        fields = model_input["properties"]
+        if not isinstance(fields, dict):
+            raise ValueError("the input schema lists no inputs")
+    except Exception:
+        logger.warning(
+            f"Could not read the input schema of Replicate model "
+            f"{_shorten(model_name)}",
+            exc_info=True,
+        )
+        return count > 1
+    if field not in fields and not model_input.get("additionalProperties"):
+        raise _no_such_input(model_name, field, schemas, fields)
+    types = _types(schemas, fields.get(field))
+    if "array" in types:
+        return True
+    if not types:
+        logger.warning(
+            f"Replicate model {_shorten(model_name)} gives no type for its "
+            f"input {_shorten(field)}"
+        )
+        return count > 1
+    if count > 1:
+        raise ReplicateFileInputError(
+            f"Replicate model '{model_name}' takes one file in '{field}', but "
+            f"{count} files were given. Pass one file."
+        )
+    return False
+
+
+async def _published_schemas(
+    api_key: SecretStr, model_name: str, version: str | None
+) -> dict:
+    """The schemas Replicate publishes for the version of a model that runs:
+    the pinned one, else the latest. A hash after a colon in the name pins
+    the version too, as the block's run reads it. "Input" is the schema its
+    inputs follow, and "Output" the one its output follows.
+
+    An official model's listing can name an older version than the one it
+    serves, with other inputs. Asked for the listed version, Replicate
+    answers with the one it serves.
+    """
+    model_name, _, version = (
+        f"{model_name}:{version}" if version else model_name
+    ).partition(":")
+    if not _MODEL_NAME.fullmatch(model_name):
+        raise ValueError("not a model name")
+    headers = {"Authorization": f"Bearer {api_key.get_secret_value()}"}
+    path = f"/models/{model_name}"
+    async with asyncio.timeout(_SCHEMA_TIMEOUT_SECONDS):
+        async with _client(headers) as http:
+            if version:
+                published = await _request_json(
+                    http, "GET", f"{path}/versions/{quote(version, safe='')}"
+                )
+            else:
+                model = await _request_json(http, "GET", path)
+                published = model["latest_version"]
+                # Only a community model is sure to run the version its
+                # listing names.
+                if model.get("is_official") is not False:
+                    served = quote(str(published["id"]), safe="")
+                    published = await _request_json(
+                        http, "GET", f"{path}/versions/{served}"
+                    )
+    return published["openapi_schema"]["components"]["schemas"]
+
+
+def _no_such_input(
+    model_name: str, field: str, schemas: dict, fields: dict
+) -> ReplicateFileInputError:
+    for_files = [name for name, schema in fields.items() if _has_file(schemas, schema)]
+    if not for_files:
+        return ReplicateFileInputError(
+            f"Replicate model '{model_name}' has no input named '{field}', and "
+            "its schema marks none of its inputs as a file."
+        )
+    return ReplicateFileInputError(
+        f"Replicate model '{model_name}' has no input named '{field}'. Its "
+        f"inputs for files are: {_shorten(', '.join(for_files))}. Set "
+        "'file_input_field' to one of them."
+    )
+
+
+def _types(schemas: dict, schema: Any) -> set[str]:
+    """The types an input's schema allows, through ``$ref``, ``allOf``,
+    ``anyOf`` and ``oneOf``, each reference read once."""
+    types: set[str] = set()
+    unread: list[Any] = [schema]
+    followed: set[str] = set()
+    while unread:
+        schema = unread.pop()
+        if not isinstance(schema, dict):
+            continue
+        declared = schema.get("type")
+        types.update(
+            name
+            for name in (declared if isinstance(declared, list) else [declared])
+            if isinstance(name, str)
+        )
+        unread.extend(
+            option
+            for key in ("allOf", "anyOf", "oneOf")
+            if isinstance(schema.get(key), list)
+            for option in schema[key]
+        )
+        ref = schema.get("$ref")
+        if isinstance(ref, str) and ref not in followed:
+            followed.add(ref)
+            unread.append(schemas.get(ref.rpartition("/")[2]))
+    return types
+
+
+def _has_file(schemas: dict, schema: Any) -> bool:
+    """Whether a file is anywhere in ``schema``, or in the schemas it refers
+    to, each read once."""
+    unread: list[Any] = [schema]
+    followed: set[str] = set()
+    while unread:
+        schema = unread.pop()
+        if isinstance(schema, list):
+            unread.extend(schema)
+        if not isinstance(schema, dict):
+            continue
+        if schema.get("format") == "uri":
+            return True
+        unread.extend(schema.values())
+        ref = schema.get("$ref")
+        if isinstance(ref, str) and ref not in followed:
+            followed.add(ref)
+            unread.append(schemas.get(ref.rpartition("/")[2]))
+    return False
+
+
 async def save_output_files(
-    output: Any, execution_context: ExecutionContext
+    output: Any,
+    execution_context: ExecutionContext,
+    *,
+    makes_files: Callable[[], Awaitable[bool]] | None = None,
 ) -> list[MediaFileType]:
     """Save the files in a prediction's output to the user's workspace, since
-    Replicate deletes its own copies after an hour.
+    Replicate soon deletes its own copies.
+
+    A link in the output is a file if the model makes files. A caller that
+    runs any model passes ``makes_files`` to find that out: a text model can
+    answer with a link too. It isn't asked about links we know are files.
 
     The prediction is already paid for by now, and the block still gives
     Replicate's URLs, so a file that can't be saved is left out rather than
@@ -373,7 +557,7 @@ async def save_output_files(
         return saved
     try:
         async with asyncio.timeout(_SAVE_TIMEOUT_SECONDS):
-            for url in _file_urls(output):
+            for url in await _file_urls(output, makes_files):
                 try:
                     file = await store_media_file(
                         file=MediaFileType(url),
@@ -382,37 +566,66 @@ async def save_output_files(
                     )
                 except VirusDetectedError as e:
                     if e.threat_name.startswith(LIMITS_EXCEEDED):
-                        logger.warning("Could not save a Replicate file: %s", e)
+                        logger.warning(f"Could not save a Replicate file: {e}")
                         continue
                     raise ValueError(str(e)) from e
-                except Exception:
-                    logger.warning("Could not save a Replicate file", exc_info=True)
+                except Exception as e:
+                    # Only the host and the kind of error: the error, and the
+                    # ones it was raised from, carry the link and its signature.
+                    status = getattr(e, "status_code", None)
+                    error = (
+                        f"{type(e).__name__} {status}" if status else type(e).__name__
+                    )
+                    logger.warning(
+                        f"Could not save a Replicate file from {_link_host(url)}: "
+                        f"{error}"
+                    )
                     continue
                 saved.append(file)
     except TimeoutError:
-        logger.warning("Saving Replicate files took over %ds", _SAVE_TIMEOUT_SECONDS)
+        logger.warning(f"Saving Replicate files took over {_SAVE_TIMEOUT_SECONDS}s")
     return saved
 
 
-def _file_urls(output: Any) -> list[str]:
-    """The URLs of the files in a prediction's output: text, JSON, one file
-    or a list of files."""
+async def _file_urls(
+    output: Any, makes_files: Callable[[], Awaitable[bool]] | None
+) -> list[str]:
+    hosts = _links(output)
+    unknown = {url: host for url, host in hosts.items() if not _is_file_host(host)}
+    if makes_files and unknown and not await makes_files():
+        # Only the hosts: a link can carry a signature.
+        hosts_skipped = ", ".join(sorted(set(unknown.values())))
+        logger.warning(
+            f"Not saving links on {hosts_skipped}: "
+            "the Replicate model declares no files"
+        )
+        return [url for url in hosts if url not in unknown]
+    return list(hosts)
+
+
+def _links(output: Any) -> dict[str, str]:
+    """The links in a prediction's output (text, JSON, one file or a list of
+    files) that stand on their own, not within text, and their hosts."""
     if isinstance(output, str):
-        return [output] if _is_file_url(output) else []
+        host = _link_host(output)
+        return {output: host} if host else {}
     if isinstance(output, dict):
         output = list(output.values())
     if not isinstance(output, list):
-        return []
-    return list(dict.fromkeys(url for item in output for url in _file_urls(item)))
+        return {}
+    return {url: host for item in output for url, host in _links(item).items()}
 
 
-def _is_file_url(text: str) -> bool:
+def _link_host(text: str) -> str | None:
     if not text.startswith("https://") or any(c.isspace() for c in text):
-        return False
+        return None
     try:
-        host = urlsplit(text).hostname or ""
+        return urlsplit(text).hostname
     except ValueError:
-        return False
+        return None
+
+
+def _is_file_host(host: str) -> bool:
     return host == _FILE_HOST or host.endswith(f".{_FILE_HOST}")
 
 

@@ -4,6 +4,7 @@ import {
   CredentialsMetaInput,
 } from "@/lib/autogpt-server-api/types";
 import { expiryInputToUnix } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/components/DetailView/schema";
+import { getApiKeyWording } from "../../helpers";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useState } from "react";
 import { useForm, type UseFormReturn } from "react-hook-form";
@@ -39,7 +40,13 @@ export function useAPIKeyCredentialsModal({
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const formSchema = z.object({
-    apiKey: z.string().trim().min(1, "API Key is required"),
+    apiKey: z
+      .string()
+      .trim()
+      .min(
+        1,
+        `${getApiKeyWording(schema.credentials_provider?.[0]).title} is required`,
+      ),
     title: z.string().trim().min(1, "Name is required"),
     expiresAt: z
       .string()

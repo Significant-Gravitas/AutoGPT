@@ -16,7 +16,8 @@ import fastapi
 import httpx
 import pytest
 import pytest_asyncio
-from autogpt_libs.auth import get_user_id
+from autogpt_libs.auth import get_request_context
+from autogpt_libs.auth.models import RequestContext
 from prisma.models import Organization, User
 from pydantic import SecretStr
 from pytest_mock import MockerFixture
@@ -123,7 +124,7 @@ async def _sign_in(api: httpx.AsyncClient, user_id: str, server_url: str) -> Non
             "iss_required": False,
         },
     )
-    app.dependency_overrides[get_user_id] = lambda: user_id
+    app.dependency_overrides[get_request_context] = lambda: _personal_context(user_id)
     response = await api.post(
         "/api/mcp/oauth/callback", json={"code": "code", "state_token": state_token}
     )
@@ -131,7 +132,7 @@ async def _sign_in(api: httpx.AsyncClient, user_id: str, server_url: str) -> Non
 
 
 async def _list_credentials(api: httpx.AsyncClient, user_id: str) -> list[dict]:
-    app.dependency_overrides[get_user_id] = lambda: user_id
+    app.dependency_overrides[get_request_context] = lambda: _personal_context(user_id)
     response = await api.get("/api/integrations/credentials")
     assert response.status_code == 200, response.text
     return response.json()
@@ -149,4 +150,20 @@ async def _issued_token(*_args, **_kwargs) -> OAuth2Credentials:
         access_token=SecretStr("vendor-access-token"),
         scopes=[],
         title=None,
+    )
+
+
+def _personal_context(user_id: str) -> RequestContext:
+    """The caller naming no organization: their personal scope, where the
+    paywall and private connections read no membership row."""
+    return RequestContext(
+        user_id=user_id,
+        org_id=None,
+        team_id=None,
+        is_org_owner=True,
+        is_org_admin=True,
+        is_org_billing_manager=False,
+        is_team_admin=False,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
     )
