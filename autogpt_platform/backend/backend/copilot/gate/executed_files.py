@@ -67,12 +67,19 @@ class RunFiles(BaseModel):
     # Each file's text by path. None for one that could not be read, which for a script
     # is by its name: it may be in any of the places it is looked for in.
     texts: dict[str, str | None] = {}
+    # The files that those run in turn, and npm's packages. They cost no one's answer: a
+    # call that is too long with them is judged without them.
+    further: dict[str, str] = {}
     # Runs whose file could not be told, as written.
     unclear: list[str] = []
     # It runs more scripts than are read, so ``texts`` does not have them all.
     too_many: bool = False
     # One of them is longer than is read, so ``texts`` has only the start of it.
     cut: bool = False
+
+    @property
+    def shown(self) -> dict[str, str | None]:
+        return self.texts | self.further
 
     @property
     def unreadable(self) -> list[str]:

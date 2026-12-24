@@ -717,18 +717,11 @@ def test_npm_runs_the_scripts_of_the_package_it_is_in_or_the_nearest_above(
     """So its `package.json` is read where npm looks for it: above only if it is
     missing."""
     targets = run_targets(command)
-    (target,) = targets.packages
-    assert target.paths == [f"{folder}/package.json" for folder in folders]
-    assert (
-        target.then[:3]
-        == [
-            f"{folders[0]}/../package.json",
-            f"{folders[0]}/../../package.json",
-            *([f"{folders[0]}/../../../package.json"] if folders[0] != _HOME else []),
-            *([f"{_HOME}/../package.json"] if len(folders) > 1 else []),
-        ][:3]
-    )
-    assert len(target.then) == sum(folder.count("/") for folder in folders)
+    for package, folder in zip(targets.packages, folders, strict=True):
+        assert package.paths == [f"{folder}/package.json"]
+        up = [f"{folder}{'/..' * n}/package.json" for n in (1, 2, 3)]
+        assert package.then == up[: folder.count("/")]
+        assert package.nearest
     # It is no file the call must be shown with.
     assert targets.targets == targets.unclear == []
 

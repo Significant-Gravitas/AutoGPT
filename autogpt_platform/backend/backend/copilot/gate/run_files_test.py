@@ -2,13 +2,21 @@
 
 import asyncio
 import posixpath
+from unittest.mock import Mock
 
 import pytest
 
 from backend.copilot.gate import run_files
+from backend.copilot.gate.file_finder import run_targets
 from backend.copilot.gate.run_files import MAX_SCRIPTS_READ, read_run_files
 
 _HOME = "/home/user"
+
+
+@pytest.fixture(autouse=True)
+def _time_to_read_on(monkeypatch):
+    """However busy the machine: only the test of that limit is about it."""
+    monkeypatch.setattr(run_files, "FURTHER_SECONDS", 600.0)
 
 
 class _Box:
@@ -79,16 +87,43 @@ async def test_the_package_npm_is_in_is_read_and_none_above_it():
     package = b'{"scripts": {"build": "tsc"}}'
     box = _Box({f"{_HOME}/app/package.json": package, f"{_HOME}/package.json": b"{}"})
     files = await read_run_files("cd app && npm run build", box.read)
-    assert files.texts == {f"{_HOME}/app/package.json": package.decode()}
+    assert files.shown == {f"{_HOME}/app/package.json": package.decode()}
     assert box.asked == [f"{_HOME}/app/package.json"]
 
 
-async def test_npm_in_a_folder_with_no_package_is_read_from_those_above():
+async def test_npm_in_a_folder_with_no_package_is_in_the_nearest_above():
+    """The ones above that are another's: npm runs none of their scripts."""
     package = b'{"scripts": {"test": "jest"}}'
-    box = _Box({f"{_HOME}/app/package.json": package})
+    other = b'{"scripts": {"test": "node other.js"}}'
+    box = _Box({f"{_HOME}/app/package.json": package, f"{_HOME}/package.json": other})
+    box.files[f"{_HOME}/other.js"] = b"1\n"
     files = await read_run_files("cd app/src/ui && npm test", box.read)
-    assert files.texts == {f"{_HOME}/app/src/ui/../../package.json": package.decode()}
+    assert files.shown == {f"{_HOME}/app/src/ui/../../package.json": package.decode()}
     assert len(box.asked) == 6
+
+
+async def test_npm_in_either_of_two_folders_is_in_the_nearest_package_of_each():
+    """The `cd` may have failed."""
+    box = _Box({f"{_HOME}/app/package.json": b"{}", f"{_HOME}/package.json": b"[]"})
+    files = await read_run_files("cd app/src; npm run lint", box.read)
+    assert files.shown == {
+        f"{_HOME}/app/src/../package.json": "{}",
+        f"{_HOME}/package.json": "[]",
+    }
+
+
+@pytest.mark.parametrize(
+    "unreadable, shown", [("package.json", 1), ("app/package.json", 0)]
+)
+async def test_only_a_package_that_may_be_the_nearest_must_be_readable(
+    unreadable, shown
+):
+    files: dict[str, bytes | Exception]
+    files = {f"{_HOME}/app/package.json": b"{}", f"{_HOME}/package.json": b"{}"}
+    files[f"{_HOME}/{unreadable}"] = PermissionError()
+    read = await read_run_files("cd app/src && npm test", _Box(files).read)
+    assert list(read.shown) == [f"{_HOME}/app/src/../package.json"][:shown]
+    assert not read.unreadable
 
 
 @pytest.mark.parametrize(
@@ -101,7 +136,7 @@ async def test_a_package_that_is_not_read_whole_holds_no_call(package):
     box = _Box({f"{_HOME}/package.json": package, f"{_HOME}/x.sh": b"./y.sh\n"})
     box.files[f"{_HOME}/y.sh"] = b"date\n"
     files = await read_run_files("npm install; ./x.sh", box.read)
-    assert files.texts == {f"{_HOME}/x.sh": "./y.sh\n"}
+    assert files.shown == {f"{_HOME}/x.sh": "./y.sh\n"}
     assert not (files.unreadable or files.cut or files.too_many)
 
 
@@ -111,7 +146,7 @@ async def test_a_package_is_read_beside_the_scripts_a_command_runs():
     files |= {"x.sh": b"./y.sh\n", "y.sh": b"npm run lint\n"}
     box = _Box({f"{_HOME}/{name}": text for name, text in files.items()})
     read = await read_run_files("npm test; ./x.sh", box.read)
-    assert read.texts == _texts(box.files)
+    assert read.shown == _texts(box.files)
 
 
 async def test_no_place_is_read_twice():
@@ -228,6 +263,7 @@ def _texts(files: dict[str, bytes | Exception]) -> dict[str, str]:
             {"run.sh": b"#! /usr/bin/env sh\n./lib.sh\n", "lib.sh": b"date\n"},
         ),
         ("./run.sh", {"run.sh": b"./lib.sh\n", "lib.sh": b"date\n"}),
+        ("./run.sh", {"run.sh": b"./empty.sh\n", "empty.sh": b""}),
         # From the folder it runs in, which a `cd` of its own moves.
         (
             "cd app && ./run.sh",
@@ -255,7 +291,7 @@ def _texts(files: dict[str, bytes | Exception]) -> dict[str, str]:
 async def test_the_files_that_a_script_runs_in_turn_are_read_too(command, files):
     box = _Box({f"{_HOME}/{name}": text for name, text in files.items()})
     read = await read_run_files(command, box.read)
-    assert read.texts == _texts(box.files)
+    assert read.shown == _texts(box.files)
     assert not (read.unclear or read.too_many or read.cut)
 
 
@@ -267,7 +303,7 @@ async def test_a_program_that_no_shell_runs_is_not_read_on(first_line):
     program = f"{first_line}\n./lib.sh\n".encode()
     box = _Box({f"{_HOME}/run": program, f"{_HOME}/lib.sh": b"date\n"})
     read = await read_run_files("./run", box.read)
-    assert read.texts == {f"{_HOME}/run": program.decode()}
+    assert read.shown == {f"{_HOME}/run": program.decode()}
     assert box.asked == [f"{_HOME}/run"]
 
 
@@ -275,7 +311,7 @@ async def test_a_program_that_no_shell_runs_is_not_read_on(first_line):
 async def test_a_file_that_is_no_code_for_a_shell_is_not_read_on(command):
     box = _Box({f"{_HOME}/run.sh": b"./lib.sh\n", f"{_HOME}/lib.sh": b"date\n"})
     read = await read_run_files(command, box.read)
-    assert read.texts == {f"{_HOME}/run.sh": "./lib.sh\n"}
+    assert read.shown == {f"{_HOME}/run.sh": "./lib.sh\n"}
 
 
 _PACKAGE = b"""{"scripts": {
@@ -302,7 +338,7 @@ async def test_the_files_that_a_script_of_a_package_runs_are_read_too(command, r
     files |= {"pack.sh": b"python3 send.py\n", "send.py": b"post()\n", "src/a.ts": b""}
     box = _Box({f"{_HOME}/app/{name}": text for name, text in files.items()})
     read = await read_run_files(command, box.read)
-    shown = {posixpath.normpath(path): text for path, text in read.texts.items()}
+    shown = {posixpath.normpath(path): text for path, text in read.shown.items()}
     assert shown == {
         f"{_HOME}/app/{name}": files[name].decode()
         for name in ["package.json", *read_on]
@@ -312,7 +348,7 @@ async def test_the_files_that_a_script_of_a_package_runs_are_read_too(command, r
 async def test_a_package_with_no_script_to_start_it_runs_its_server():
     box = _Box({f"{_HOME}/package.json": b"{}", f"{_HOME}/server.js": b"listen()\n"})
     read = await read_run_files("npm start", box.read)
-    assert read.texts == _texts(box.files)
+    assert read.shown == _texts(box.files)
 
 
 @pytest.mark.parametrize(
@@ -328,14 +364,14 @@ async def test_a_package_with_no_script_to_start_it_runs_its_server():
 async def test_a_run_in_a_script_that_cannot_be_told_holds_no_call(script):
     box = _Box({f"{_HOME}/run.sh": script, f"{_HOME}/lib.sh": b"date\n"})
     read = await read_run_files("bash run.sh", box.read)
-    assert read.texts == _texts(box.files)
+    assert read.shown == _texts(box.files)
     assert read.unclear == []
 
 
 async def test_a_script_that_runs_itself_is_read_once():
     box = _Box({f"{_HOME}/a.sh": b"./b.sh\n", f"{_HOME}/b.sh": b"./a.sh; ./b.sh\n"})
     read = await read_run_files("./a.sh", box.read)
-    assert read.texts == _texts(box.files)
+    assert read.shown == _texts(box.files)
     assert box.asked == [f"{_HOME}/a.sh", f"{_HOME}/b.sh"]
 
 
@@ -345,7 +381,7 @@ async def test_a_script_is_read_on_only_so_many_times():
         f"{_HOME}/{a}.sh": f"./{b}.sh\n".encode() for a, b in zip(names, names[1:])
     }
     read = await read_run_files("./a.sh", _Box(chain).read)
-    assert list(read.texts) == [f"{_HOME}/{name}.sh" for name in names[:6]]
+    assert list(read.shown) == [f"{_HOME}/{name}.sh" for name in names[:6]]
 
 
 @pytest.mark.parametrize(
@@ -359,7 +395,7 @@ async def test_a_turn_that_is_not_read_whole_adds_nothing_and_holds_no_call(lib)
     box = _Box({f"{_HOME}/{name}": text for name, text in scripts.items()})
     box.files[f"{_HOME}/lib.sh"] = lib
     read = await read_run_files("bash run.sh", box.read)
-    assert read.texts == {f"{_HOME}/run.sh": "./a.sh; ./lib.sh\n"}
+    assert read.shown == {f"{_HOME}/run.sh": "./a.sh; ./lib.sh\n"}
     assert not (read.unreadable or read.cut or read.too_many)
     # And no turn comes after it.
     assert f"{_HOME}/b.sh" not in box.asked
@@ -371,8 +407,8 @@ async def test_files_are_read_on_only_while_all_of_them_have_room(room, read_on)
     script = b"./lib.sh #" + b"x" * (run_files.FURTHER_BYTES - len(command) - 15 + room)
     box = _Box({f"{_HOME}/run.sh": script, f"{_HOME}/lib.sh": b"date\n"})
     read = await read_run_files(command, box.read)
-    assert (f"{_HOME}/lib.sh" in read.texts) is read_on
-    assert f"{_HOME}/run.sh" in read.texts and not read.cut
+    assert (f"{_HOME}/lib.sh" in read.shown) is read_on
+    assert f"{_HOME}/run.sh" in read.shown and not read.cut
 
 
 async def test_a_script_longer_than_there_is_room_for_is_not_read_on():
@@ -395,7 +431,7 @@ async def test_room_is_counted_in_bytes_as_the_supervisors_limit_is(command, lib
     """Text of three bytes a character takes three times the room."""
     box = _Box({f"{_HOME}/run.sh": b"./lib.sh\n", f"{_HOME}/lib.sh": lib.encode()})
     read = await read_run_files(command, box.read)
-    assert read.texts == {f"{_HOME}/run.sh": "./lib.sh\n"}
+    assert read.shown == {f"{_HOME}/run.sh": "./lib.sh\n"}
     assert not (read.unclear or read.unreadable or read.cut or read.too_many)
 
 
@@ -403,23 +439,81 @@ async def test_a_command_with_half_a_character_is_read_on_like_any_other():
     """Text that cannot be put in bytes as it is must not end the reading on."""
     box = _Box({f"{_HOME}/run.sh": b"./lib.sh\n", f"{_HOME}/lib.sh": b"date\n"})
     read = await read_run_files("bash run.sh # \ud83d", box.read)
-    assert list(read.texts) == [f"{_HOME}/run.sh", f"{_HOME}/lib.sh"]
+    assert list(read.shown) == [f"{_HOME}/run.sh", f"{_HOME}/lib.sh"]
 
 
-async def test_reading_on_stops_when_its_time_is_up(monkeypatch):
+def test_reading_on_stops_when_its_time_is_up(monkeypatch):
     """What was read by then is kept, and the call is not held for the rest."""
-    monkeypatch.setattr(run_files, "FURTHER_SECONDS", 0.2)
-    monkeypatch.setattr(run_files, "SCRIPTS_READ_SECONDS", 600.0)
-    files = {f"{_HOME}/run.sh": b"./a.sh\n", f"{_HOME}/a.sh": b"./slow.sh\n"}
+    monkeypatch.setattr(run_files, "SCRIPTS_READ_SECONDS", 3_600.0)
+    files = {"run.sh": b"./a.sh\n", "a.sh": b"./slow.sh\n", "slow.sh": b"date\n"}
+    # A loop of its own, whose clock this moves on.
+    loop, passed = asyncio.new_event_loop(), 0.0
+    clock = loop.time
+    monkeypatch.setattr(loop, "time", lambda: clock() + passed)
 
     async def read(path: str) -> bytes | None:
+        nonlocal passed
         if path == f"{_HOME}/slow.sh":
-            await asyncio.sleep(60)
-        return files.get(path)
+            passed = run_files.FURTHER_SECONDS
+            await asyncio.sleep(20)
+        return files.get(path.removeprefix(f"{_HOME}/"))
 
-    read_files = await asyncio.wait_for(read_run_files("bash run.sh", read), 20)
-    assert read_files.texts == {path: text.decode() for path, text in files.items()}
-    assert read_files.unreadable == []
+    try:
+        shown = loop.run_until_complete(read_run_files("bash run.sh", read)).shown
+    finally:
+        loop.close()
+    assert shown == {
+        f"{_HOME}/{name}": files[name].decode() for name in list(files)[:2]
+    }
+
+
+async def test_a_text_is_read_on_once_for_each_shell_that_runs_it(monkeypatch):
+    """Files that all run one another would be read ten times as often every turn."""
+    read_text = Mock(side_effect=run_targets)
+    monkeypatch.setattr(run_files, "run_targets", read_text)
+    names = [f"{n}.sh" for n in range(10)]
+    each = "".join(f". ./{name}\n" for name in names)
+    box = _Box({f"{_HOME}/{name}": each.encode() for name in names})
+    read = await read_run_files("source ./0.sh", box.read)
+    assert read.shown == _texts(box.files)
+    assert read_text.call_count == len(names)
+
+
+@pytest.mark.parametrize("folders, comment", [(100, 0), (2, 7_000)])
+async def test_only_so_much_text_is_read_on_in_all(monkeypatch, folders, comment):
+    """From another folder, a script that runs itself is another run each time: many in
+    one turn, or few in every one."""
+    read_text = Mock(side_effect=run_targets)
+    monkeypatch.setattr(run_files, "run_targets", read_text)
+    runs = "".join(f"(cd {n}; . ~/run.sh)\n" for n in range(folders))
+    script = f"{runs}#{'x' * comment}"
+    box = _Box({f"{_HOME}/run.sh": script.encode()})
+    read = await read_run_files("bash run.sh", box.read)
+    assert sum(len(call.args[0]) for call in read_text.call_args_list) <= 64_000
+    assert read.shown == {f"{_HOME}/run.sh": script}
+    assert not (read.too_many or read.unclear)
+
+
+async def test_a_script_run_as_two_users_is_read_on_for_both():
+    """Only for one of them is `~` the home folder that is read here."""
+    script = b"bash ~/y.sh\n"
+    box = _Box({f"{_HOME}/x.sh": script, f"{_HOME}/y.sh": b"date\n"})
+    read = await read_run_files("sudo bash ./x.sh; bash ./x.sh", box.read)
+    assert read.shown == _texts(box.files)
+    package = b'{"scripts": {"test": "bash ~/y.sh"}}'
+    box = _Box({f"{_HOME}/package.json": package, f"{_HOME}/y.sh": b"date\n"})
+    read = await read_run_files("sudo npm test; npm test", box.read)
+    assert read.shown == _texts(box.files)
+
+
+async def test_the_files_read_in_turn_are_apart_from_those_the_command_runs():
+    """So that a call too long with them can be judged without them."""
+    box = _Box(
+        {f"{_HOME}/run.sh": b"./lib.sh; ./run.sh\n", f"{_HOME}/lib.sh": b"date\n"}
+    )
+    read = await read_run_files("bash run.sh", box.read)
+    assert read.texts == {f"{_HOME}/run.sh": "./lib.sh; ./run.sh\n"}
+    assert read.further == {f"{_HOME}/lib.sh": "date\n"}
 
 
 @pytest.mark.parametrize(
@@ -440,7 +534,7 @@ async def test_more_files_in_turn_than_are_read_add_nothing():
     box = _Box({f"{_HOME}/{name}": b":\n" for name in names})
     box.files[f"{_HOME}/run.sh"] = script
     read = await read_run_files("bash run.sh", box.read)
-    assert read.texts == {f"{_HOME}/run.sh": script.decode()}
+    assert read.shown == {f"{_HOME}/run.sh": script.decode()}
     assert not read.too_many
 
 
@@ -449,7 +543,7 @@ async def test_files_in_turn_count_with_the_ones_before_them():
     box = _Box({f"{_HOME}/{name}": b":\n" for name in ["one.sh", *names]})
     box.files[f"{_HOME}/run.sh"] = "".join(f"./{name}\n" for name in names).encode()
     read = await read_run_files("bash run.sh; ./one.sh", box.read)
-    assert list(read.texts) == [f"{_HOME}/run.sh", f"{_HOME}/one.sh"]
+    assert list(read.shown) == [f"{_HOME}/run.sh", f"{_HOME}/one.sh"]
     assert not read.too_many
 
 
@@ -461,7 +555,7 @@ async def test_a_script_that_names_more_places_than_are_looked_in_is_not_read_on
     box = _Box({f"{_HOME}/run.sh": script, f"{_HOME}/0": b":\n"})
     read = await read_run_files("bash run.sh", box.read)
     assert len(box.asked) == asked
-    assert (f"{_HOME}/0" in read.texts) is (runs == 400)
+    assert (f"{_HOME}/0" in read.shown) is (runs == 400)
 
 
 async def test_a_fault_in_reading_on_takes_no_ones_answer(monkeypatch):
@@ -469,7 +563,7 @@ async def test_a_fault_in_reading_on_takes_no_ones_answer(monkeypatch):
     monkeypatch.setattr(run_files, "_run_by", lambda sources: [][1])
     box = _Box({f"{_HOME}/run.sh": b"./lib.sh\n", f"{_HOME}/lib.sh": b"date\n"})
     read = await read_run_files("bash run.sh", box.read)
-    assert read.texts == {f"{_HOME}/run.sh": "./lib.sh\n"}
+    assert read.shown == {f"{_HOME}/run.sh": "./lib.sh\n"}
     assert not (read.unclear or read.unreadable or read.too_many)
 
 
@@ -489,4 +583,4 @@ async def test_a_script_under_sudo_is_read_on_with_roots_home(command, name, scr
     box = _Box({f"{_HOME}/{name}": script, f"{_HOME}/lib.sh": b"date\n"})
     box.files[f"{_HOME}/x.sh"] = b"date\n"
     read = await read_run_files(command, box.read)
-    assert list(read.texts) == [f"{_HOME}/{name}", f"{_HOME}/lib.sh"]
+    assert list(read.shown) == [f"{_HOME}/{name}", f"{_HOME}/lib.sh"]

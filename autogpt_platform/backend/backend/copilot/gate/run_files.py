@@ -47,6 +47,9 @@ FURTHER_BYTES = 12_000
 # How many times over a file is read on: `npm run a` runs `npm run b`, which runs a
 # script, which runs another.
 _MAX_TURNS = 5
+# As much text as is read on in all, a file counted once for each shell that runs it: as
+# much as is read of a command. The thread that does it cannot be stopped.
+_MAX_CHARS_READ_ON = 64_000
 # The first line of a program that bash, sh or dash runs.
 _SHELL_SCRIPT = re.compile(r"#![ \t]*(/usr)?/bin/(env[ \t]+(-S[ \t]*)?)?(ba|da)?sh\b")
 
@@ -68,7 +71,7 @@ async def read_run_files(command: str, read: Read) -> RunFiles:
     try:
         async with asyncio.timeout_at(started + FURTHER_SECONDS):
             room = FURTHER_BYTES - len(command.encode(errors="replace"))
-            await _read_in_turn(found, reading, files.texts, room)
+            await _read_in_turn(found, reading, files, room)
     except TimeoutError:
         pass
     except Exception as error:
@@ -79,23 +82,24 @@ async def read_run_files(command: str, read: Read) -> RunFiles:
 
 
 async def _read_in_turn(
-    found: RunTargets, reading: "_Reading", texts: dict[str, str | None], room: int
+    found: RunTargets, reading: "_Reading", files: RunFiles, room: int
 ) -> None:
-    """Adds to ``texts`` the packages that were found, with the files that the ones in it
+    """Adds to ``files`` the packages that were found, with the files that the ones in it
     run in turn, a turn at a time, while all of them have ``room``. A turn with a file
     that could not be read adds nothing, and is the last: a file that is shown must not
     stand for one that is not."""
     targets, packages = found.targets, found.packages
+    read_on: set[tuple[Follow, str]] = set()
+    chars_left = _MAX_CHARS_READ_ON
     for _ in range(_MAX_TURNS):
-        if _size(texts) > room:
+        if _size(files.shown) > room:
             return
-        sources = [
-            (target.follow, path, text)
-            for target in targets
-            if target.follow is not None
-            for path in (*target.paths, *target.then)
-            if (text := texts.get(path))
-        ]
+        # Files that run one another would be read on many times as often every turn.
+        sources = _to_read_on(targets, files.shown, read_on)
+        read_on.update(sources)
+        chars_left -= sum(map(len, sources.values()))
+        if chars_left < 0:
+            return
         # Off the event loop, as finding the files of the command itself is.
         run = await asyncio.to_thread(_run_by, sources) if sources else []
         targets, packages = [*packages, *run], []
@@ -103,20 +107,39 @@ async def _read_in_turn(
             return
         new = await reading.read_all(targets)
         # One that is cut is longer than there is room for.
-        if reading.over or None in new.values() or _size(texts | new) > room:
+        if reading.over or None in new.values() or _size(files.shown | new) > room:
             return
-        texts |= new
+        files.further |= {
+            path: text
+            for path, text in new.items()
+            if text is not None and path not in files.texts
+        }
 
 
 def _size(texts: dict[str, str | None]) -> int:
     return sum(len((text or "").encode()) for text in texts.values())
 
 
-def _run_by(sources: list[tuple[Follow, str, str]]) -> list[Target]:
+def _to_read_on(
+    targets: list[Target],
+    texts: dict[str, str | None],
+    read_on: set[tuple[Follow, str]],
+) -> dict[tuple[Follow, str], str]:
+    """The texts that were not read on yet, by what each is taken for and its path."""
+    return {
+        (target.follow, path): text
+        for target in targets
+        if target.follow is not None
+        for path in (*target.paths, *target.then)
+        if (text := texts.get(path)) and (target.follow, path) not in read_on
+    }
+
+
+def _run_by(sources: dict[tuple[Follow, str], str]) -> list[Target]:
     """The files that each text runs, read as what runs it takes it for. A run in it
     that cannot be told is left out: the supervisor is shown the text that has it."""
     targets: list[Target] = []
-    for follow, path, text in sources:
+    for (follow, path), text in sources.items():
         shell, codes = follow.shell, [text]
         if follow.kind == "package":
             # npm starts each script in the package's folder, in a shell of its own.
@@ -138,14 +161,13 @@ def _is_shell_script(text: str) -> bool:
 
 
 class _Reading:
-    """The files read so far."""
+    """The places asked for so far, and what each has."""
 
     def __init__(self, read: Read) -> None:
         self._read = read
         self._stop_at = asyncio.get_running_loop().time() + SCRIPTS_READ_SECONDS
-        self._asked: set[str] = set()
-        self._absent: set[str] = set()
-        self._found = 0
+        # The file's text, None where there is none, or why that could not be told.
+        self._has: dict[str, str | BaseException | None] = {}
         # Time is up, or there are more files than are read.
         self.over = False
 
@@ -154,36 +176,39 @@ class _Reading:
         by its name: it may be in any of the places it is looked for in. A file that is
         not there is left out: the command makes it, runs it from another folder, or
         fails."""
+        await self._ask(path for target in targets for path in target.paths)
+        missing = [t for t in targets if None in map(self._has.get, t.paths)]
+        await self._ask(path for target in missing for path in target.then)
         texts: dict[str, str | None] = {}
-        first = (path for target in targets for path in target.paths)
-        await self._read_each(first, texts)
-        missing = [t for t in targets if not self._absent.isdisjoint(t.paths)]
-        await self._read_each((p for target in missing for p in target.then), texts)
-        self._found += len(texts)
+        for path in (path for target in targets for path in self._where(target)):
+            has = self._has[path]
+            if isinstance(has, str):
+                texts[path] = has
+            else:
+                texts[posixpath.basename(path)] = None
         return texts
 
-    async def _read_each(
-        self, paths: Iterable[str], texts: dict[str, str | None]
-    ) -> None:
-        new = [path for path in dict.fromkeys(paths) if path not in self._asked]
+    def _where(self, target: Target) -> list[str]:
+        """The places that have the file, or something that could not be read."""
+        places = (*target.paths, *target.then)
+        there = [path for path in places if self._has.get(path) is not None]
+        return there[:1] if target.nearest else there
+
+    async def _ask(self, paths: Iterable[str]) -> None:
+        new = [path for path in dict.fromkeys(paths) if path not in self._has]
         for start in range(0, len(new), MAX_SCRIPTS_READ):
             if self.over:
                 return
             batch = new[start : start + MAX_SCRIPTS_READ]
-            self._asked.update(batch)
             answers = await asyncio.gather(
                 *map(self._read_in_time, batch), return_exceptions=True
             )
-            for path, raw in zip(batch, answers):
-                if isinstance(raw, BaseException):
-                    texts[posixpath.basename(path)] = None
-                elif raw is None:
-                    self._absent.add(path)
-                else:
-                    texts[path] = judged_text(raw)
-            late = any(isinstance(raw, TimeoutError) for raw in answers)
-            self.over = late or self._found + len(texts) > MAX_SCRIPTS_READ
+            self._has.update(zip(batch, answers))
+            late = any(isinstance(answer, TimeoutError) for answer in answers)
+            there = sum(has is not None for has in self._has.values())
+            self.over = late or there > MAX_SCRIPTS_READ
 
-    async def _read_in_time(self, path: str) -> bytes | None:
+    async def _read_in_time(self, path: str) -> str | None:
         async with asyncio.timeout_at(self._stop_at):
-            return await self._read(path)
+            raw = await self._read(path)
+        return None if raw is None else judged_text(raw)

@@ -432,6 +432,33 @@ async def _supervisor_judgement(
     place of the chat as it stands now."""
     read = await context_of() if context_of is not None else None
     files = read or RunFiles()
+    if held := _not_shown(files):
+        return held
+    outward_judged = effect is Effect.EXTERNAL_JUDGED
+    # A workflow's name is its author's free text; only a block's is vouched for.
+    runs = (
+        subject.name
+        if outward_judged and subject is not None and subject.key.startswith("block:")
+        else None
+    )
+    judge = partial(
+        supervise,
+        tool_name=tool_name,
+        user_messages=(
+            user_messages if user_messages is not None else _typed_messages(session)
+        ),
+        outward_judged=outward_judged,
+    )
+    judgement = await judge(args=_judged_args(args, files, runs))
+    if judgement.code == "too_long" and files.further:
+        # No model was asked. Without those files it fits, or is as long as it ever was.
+        files = files.model_copy(update={"further": {}})
+        judgement = await judge(args=_judged_args(args, files, runs))
+    return judgement
+
+
+def _not_shown(files: RunFiles) -> Judgement | None:
+    """An ask for a call that runs a file the supervisor cannot be shown."""
     if files.unclear:
         unclear = "; ".join(shortened(files.unclear))
         return Judgement(
@@ -449,21 +476,7 @@ async def _supervisor_judgement(
             "be checked.",
             code="files_unreadable",
         )
-    outward_judged = effect is Effect.EXTERNAL_JUDGED
-    # A workflow's name is its author's free text; only a block's is vouched for.
-    runs = (
-        subject.name
-        if outward_judged and subject is not None and subject.key.startswith("block:")
-        else None
-    )
-    return await supervise(
-        tool_name=tool_name,
-        args=_judged_args(args, files, runs),
-        user_messages=(
-            user_messages if user_messages is not None else _typed_messages(session)
-        ),
-        outward_judged=outward_judged,
-    )
+    return None
 
 
 def _never_gated(tool_name: str) -> bool:
@@ -679,8 +692,8 @@ def _judged_args(
         for key, value in args.items()
         if key not in (RUN_FILES_KEY, RUNS_KEY)
     }
-    if files and files.texts:
-        judged[RUN_FILES_KEY] = files.texts
+    if files and files.shown:
+        judged[RUN_FILES_KEY] = files.shown
     if runs:
         judged[RUNS_KEY] = runs
     return judged

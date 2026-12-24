@@ -76,6 +76,9 @@ class Target(BaseModel):
     # Where it is if it is missing from one of those: a shell given a script by its name
     # alone looks on PATH only then.
     then: list[str] = []
+    # It is the first of all these that is there, and no other: npm takes the nearest
+    # ``package.json``.
+    nearest: bool = False
     # None for a file whose text is not read on.
     follow: Follow | None = None
 
@@ -132,9 +135,10 @@ class _Finder:
         self.places: set[str] = set()
         self.unclear: list[str] = []
         self.chars_left = _MAX_CHARS_READ
-        # The files named so far, by the shell they were looked for in, and how they
-        # are looked for and read on: a command can run one script thousands of times.
-        self.named: set[tuple[Shell, str]] = set()
+        # The files named so far, by the shell they were looked for in and the one that
+        # runs them, and how they are looked for and read on: a command can run one
+        # script thousands of times.
+        self.named: set[tuple[Shell, Shell, str]] = set()
 
     @property
     def too_many(self) -> bool:
@@ -170,13 +174,10 @@ class _Finder:
         if depth > _MAX_GIVEN:
             raise Unclear(command.words[0])
         run = run_of(command)
-        named = self._name(run, shell)
-        gives = run.commands or run.elsewhere or run.package
-        if not (named or gives or run.code is not None):
-            return
         # Its own words are this shell's, but in a shell it starts as root, `~` is root's.
         sudo = sudo or "sudo" in map(posixpath.basename, command.words)
         started = shell.model_copy(update={"new_home": True}) if sudo else shell
+        named = self._name(run, shell, started)
         if run.package:
             self._name_package(run.package, shell, started)
         if run.reads:
@@ -192,13 +193,14 @@ class _Finder:
             nowhere = shell.model_copy(update={"folders": None})
             self._follow(given, nowhere, sudo, depth + 1)
 
-    def _name(self, run: Run, shell: Shell) -> list[Target]:
+    def _name(self, run: Run, shell: Shell, started: Shell) -> list[Target]:
         """Names every place a run's files may be, until there are too many. Returns
-        the files it had not named yet."""
+        the files it had not named yet for a shell that is as ``started``."""
         searched = shell.on_path if run.on_path else ()
         if searched is None:
             raise Unclear("PATH")
-        named = (shell, repr((run.files, run.on_path, run.path_first, run.reads)))
+        how = (run.files, run.on_path, run.path_first, run.reads)
+        named = (shell, started, repr(how))
         if named in self.named:
             return []
         first = len(self.targets)
@@ -227,18 +229,16 @@ class _Finder:
         ``started``: the one in its folder, or else the nearest above that."""
         file = posixpath.join(package.folder or "", "package.json")
         paths = resolve_path(shell.folders, file, shell.new_home)
-        named = (shell, repr(package))
+        named = (shell, started, repr(package))
         if paths is None or named in self.named:
             return
         self.named.add(named)
-        above = [] if package.folder else [_above(path) for path in sorted(paths)]
-        self.packages.append(
-            Target(
-                paths=sorted(paths),
-                then=[place for places in above for place in places],
-                follow=Follow(kind="package", scripts=package.scripts, shell=started),
+        follow = Follow(kind="package", scripts=package.scripts, shell=started)
+        for path in sorted(paths):
+            above = [] if package.folder else _above(path)
+            self.packages.append(
+                Target(paths=[path], then=above, nearest=True, follow=follow)
             )
-        )
 
     def _places(self, file: str, shell: Shell) -> list[str]:
         paths = resolve_path(shell.folders, file, shell.new_home)
