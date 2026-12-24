@@ -147,19 +147,28 @@ async def test_a_participants_decline_takes_back_their_expert_rule(rows, redis):
     [AsyncMock(side_effect=OSError), AsyncMock(return_value=None)],
     ids=["fails", "finds nothing"],
 )
-async def test_a_decline_whose_chat_is_unknown_asks_only_there(rows, redis, lookup):
+async def test_a_decline_whose_chat_is_unknown_leaves_only_the_experts_rule(
+    rows, redis, lookup
+):
+    """Which Expert the chat is with would be a guess; the team's rule isn't."""
     key = f"block:{_BLOCK.id}"
-    await chat_rules.set_scoped_rule("expert", "user-1", None, key, "allow")
+    for person in ("user-1", "somebody-else"):
+        await chat_rules.set_scoped_rule("expert", person, None, key, "allow")
+        await chat_rules.set_scoped_rule("team", person, None, key, "allow")
     with patch(f"{_WORKFLOW}.get_chat_session_metadata", lookup):
         finished = await workflow.finish_step_cards(
             "user-1", [_card(ReviewStatus.REJECTED)]
         )
     assert finished.answered == [_STEP]
 
-    here = await chat_rules.rule_for("chat-1", key, "user-1", None)
-    elsewhere = await chat_rules.rule_for("chat-2", key, "user-1", None)
-    assert here is not None and here.rule == "ask"
-    assert elsewhere is not None and elsewhere.rule == "allow"
+    async def rule(chat_id: str, person: str, expert: str | None) -> str | None:
+        hit = await chat_rules.rule_for(chat_id, key, person, expert)
+        return hit.rule if hit else None
+
+    assert await rule("chat-1", "user-1", None) == "ask"
+    assert await rule("chat-2", "user-1", None) == "allow"
+    assert await rule("chat-2", "user-1", "frankie") == "ask"
+    assert await rule("chat-2", "somebody-else", "frankie") == "allow"
 
 
 async def test_a_step_answered_on_the_run_page_first_keeps_that_answer(rows, redis):

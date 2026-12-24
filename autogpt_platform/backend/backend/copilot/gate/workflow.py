@@ -145,18 +145,21 @@ async def _ask_from_now_on(user_id: str, card: PendingHumanReviewModel) -> None:
     key = step_rule_keys([card]).get(card.node_exec_id)
     if not key or not card.session_id:
         return
-    # Before the lookup, which decides only the wider rules.
-    await chat_rules.set_rule(card.session_id, user_id, key, "ask")
+    chat = None
     try:
         chat = await get_chat_session_metadata(
             card.session_id, user_id, participants=True
         )
-        # An unknown chat must not rule for Otto's chats instead.
-        if chat is not None:
-            await chat_rules.set_ask(card.session_id, key, user_id, chat.expert_id)
     except Exception:
-        # The step already has its answer; a lost rule must not strand its run.
+        # The step already has its answer: this costs only its Expert's rule.
         logger.warning(
-            f"Could not take back wider rules from card {card.node_exec_id}",
+            f"Could not read whose chat card {card.node_exec_id} is in",
             exc_info=True,
         )
+    await chat_rules.set_ask(
+        card.session_id,
+        key,
+        user_id,
+        chat.expert_id if chat else None,
+        expert_known=chat is not None,
+    )

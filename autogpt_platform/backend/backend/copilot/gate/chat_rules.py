@@ -69,15 +69,24 @@ class RuleHit(BaseModel):
 
 
 async def set_ask(
-    session_id: str, rule_key: str, user_id: str, expert_id: str | None
+    session_id: str,
+    rule_key: str,
+    user_id: str,
+    expert_id: str | None,
+    *,
+    expert_known: bool = True,
 ) -> None:
     """Only the user's answer on a card replaces an ask, so re-proposing the
     call with a space added to its arguments cannot buy a fresh verdict.
 
     A rejection also revokes every wider rule that would have run the call.
+    Without *expert_known* the Expert's is left alone: no *expert_id* means
+    Otto, and the chat may not be with Otto.
     """
     await set_rule(session_id, user_id, rule_key, "ask")
     for scope in _WIDER:
+        if scope == "expert" and not expert_known:
+            continue
         key = _scoped_key(scope, user_id, expert_id, rule_key)
         try:
             redis = await get_redis_async()
