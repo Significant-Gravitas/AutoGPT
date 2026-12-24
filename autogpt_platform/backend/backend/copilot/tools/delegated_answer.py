@@ -44,8 +44,28 @@ class SavedAnswer(BaseModel):
     asked: DelegatedTurn | None = None
 
 
+async def answer_after_waiting(
+    outcome: SessionOutcome,
+    result: SessionResult,
+    inner_session_id: str,
+    delegator_id: str,
+    actor: str,
+    *,
+    task_id: str | None = None,
+) -> SavedAnswer:
+    """What a wait that ended with *outcome* came to. *task_id* is the task it was
+    for, when it started that itself: another can be given in the thread before the
+    rows are read."""
+    if outcome not in ("completed", "failed"):
+        return SavedAnswer(outcome=outcome, result=result)
+    answer = await saved_answer(inner_session_id, delegator_id, actor, task_id)
+    if outcome == "completed":
+        return answer
+    return SavedAnswer(outcome="failed", result=result, stopped=answer.stopped)
+
+
 async def saved_answer(
-    inner_session_id: str, delegator_id: str, actor: str
+    inner_session_id: str, delegator_id: str, actor: str, task_id: str | None = None
 ) -> SavedAnswer:
     """The answer of a turn that was reported as finished. Its rows were saved
     before that; when they weren't, there is no answer, never the streamed one."""
@@ -56,7 +76,7 @@ async def saved_answer(
         thread = None
     if thread is None:
         return _refused(_unread(actor))
-    asked = delegated_turn(thread, delegator_id)
+    asked = delegated_turn(thread, delegator_id, task_id)
     if asked is None:
         return answer_in(thread, actor)
     if refusal := no_answer(asked, actor):
@@ -87,6 +107,12 @@ def answer_in(thread: ChatSession, actor: str) -> SavedAnswer:
         ),
     )
     return SavedAnswer(outcome="completed", result=result)
+
+
+def waits_for_the_user(thread: ChatSession, actor: str) -> bool:
+    """Whether the last turn in *thread* ended, without a word, on an approval card or
+    a question."""
+    return bool(_last_words(_since_the_last_message(thread), actor))
 
 
 def no_answer(asked: DelegatedTurn, actor: str) -> str | None:

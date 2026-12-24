@@ -42,19 +42,26 @@ class DelegatedTurn(BaseModel):
         )
 
 
-def delegated_turn(thread: ChatSession, delegator_id: str) -> DelegatedTurn | None:
-    """The delegator's task in *thread*, or None when all that follows is its own.
-    Without messages, and not ended, when its task is not among those loaded."""
+def delegated_turn(
+    thread: ChatSession, delegator_id: str, task_id: str | None = None
+) -> DelegatedTurn | None:
+    """The delegator's task in *thread*, or None when all that follows is its own: the
+    one *task_id* names, else the last one. Without messages, and not ended, when it
+    is not among those loaded."""
     rows = thread.messages
     if not rows:
         return None
-    start = _asked_at(rows, delegator_id)
+    start = _asked_at(rows, delegator_id, task_id)
     if start is None:
         return DelegatedTurn(messages=[], ended=False, went_on=None)
     task = _Task(tree=(rows[start].metadata or {}).get(TREE_KEY))
     for index in range(start + 1, len(rows)):
         row = rows[index]
-        if _is_from(row, delegator_id) or task.goes_on_with(row):
+        if _is_from(row, delegator_id):
+            is_own = not _is_task(row, delegator_id)
+        else:
+            is_own = task.goes_on_with(row)
+        if is_own:
             continue
         last = rows[index - 1]
         return DelegatedTurn(
@@ -128,11 +135,20 @@ class _Task(BaseModel):
             self.subtasks.add(subtask)
 
 
-def _asked_at(rows: list[ChatMessage], delegator_id: str) -> int | None:
-    """Where the delegator's last task is. Before messages named their sender, it
-    is the message that opened the thread."""
+def _asked_at(
+    rows: list[ChatMessage], delegator_id: str, task_id: str | None
+) -> int | None:
+    """Where the delegator's task is. Before messages named their sender, it is the
+    message that opened the thread."""
     asked = [index for index, row in enumerate(rows) if row.role == "user"]
     tasks = [index for index in asked if _is_task(rows[index], delegator_id)]
+    if task_id is not None:
+        named = [
+            index
+            for index in tasks
+            if (rows[index].metadata or {}).get(DELEGATED_TASK_KEY) == task_id
+        ]
+        return named[0] if named else None
     if tasks:
         return tasks[-1]
     return asked[0] if asked and rows[asked[0]].sequence == 0 else None

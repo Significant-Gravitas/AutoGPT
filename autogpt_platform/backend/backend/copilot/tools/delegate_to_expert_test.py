@@ -12,7 +12,8 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock, MagicMock
+from typing import Any
+from unittest.mock import ANY, AsyncMock, MagicMock
 
 import pytest
 
@@ -223,15 +224,17 @@ class TestAStoppedDelegation:
     async def test_a_stop_while_the_delegator_waits(
         self, roster, mock_turn, mock_sessions
     ):
-        async def stopped(**_):
-            _stop(mock_sessions[0], "do it", "Half an answer")
+        parent, thread = await _delegate(mock_sessions)
+
+        async def stopped(**turn):
+            thread.messages = [
+                _handed(turn),
+                ChatMessage(role="assistant", content="Half an answer"),
+            ]
+            append_error_marker(thread, CANCELLED_MESSAGE, retryable=False)
             return "failed", SessionResult()
 
-        mock_turn.side_effect = stopped
-
-        delegated = await DelegateToExpertTool()._execute(
-            user_id="alice", session=_session(), expert_id="expert-b", prompt="do it"
-        )
+        delegated = await _delegate_again(parent, thread, mock_turn, stopped)
 
         _assert_only_told_of_the_stop(delegated)
 
@@ -406,27 +409,19 @@ class TestTheUserGoesOnInTheThread:
         files = AsyncMock(return_value=[])
         monkeypatch.setattr(delegated_answer, "list_sub_workspace_files", files)
 
-        async def streams(**_):
+        async def streams(**turn):
             theirs = [
                 ChatMessage(role="user", content="between us", created_at=later),
                 ChatMessage(role="assistant", content="Private"),
             ]
             thread.messages = [
-                _task_from(parent),
+                _handed(turn),
                 ChatMessage(role="assistant", content="The answer you asked for"),
                 *(theirs if went_on else []),
             ]
             return "completed", SessionResult(response_text="Private")
 
-        mock_turn.side_effect = streams
-
-        waited = await DelegateToExpertTool()._execute(
-            user_id="alice",
-            session=parent,
-            expert_id="expert-b",
-            prompt="do it",
-            delegated_session_id=thread.session_id,
-        )
+        waited = await _delegate_again(parent, thread, mock_turn, streams)
 
         assert isinstance(waited, SubSessionStatusResponse), waited
         assert (waited.status, waited.response) == (
@@ -439,48 +434,26 @@ class TestTheUserGoesOnInTheThread:
         )
 
     @pytest.mark.asyncio
-    async def test_a_task_that_failed_is_not_told_as_the_stop_of_a_later_turn(
-        self, roster, mock_turn, mock_sessions, monkeypatch
-    ):
-        parent, thread = await _delegate(mock_sessions)
-        thread.messages = [_task_from(parent)]
-
-        async def fails(**_):
-            append_error_marker(thread, "The model is down", retryable=False)
-            _stop(thread, "between us", "Private")
-            return "completed", SessionResult(response_text="Private")
-
-        polled = await _poll(parent, thread, monkeypatch, wait=fails)
-
-        assert isinstance(polled, SubSessionStatusResponse)
-        assert (polled.status, polled.response) == ("error", None)
-        assert "failed" in (polled.message or "")
-        assert "Private" not in polled.model_dump_json()
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("tool", ["delegate_to_expert", "get_sub_session_result"])
+    @pytest.mark.parametrize("how", ["delegated", "waited for", "asked later"])
     async def test_a_task_that_waits_for_its_card_says_so(
-        self, tool, roster, mock_turn, mock_sessions, monkeypatch
+        self, how, roster, mock_turn, mock_sessions, monkeypatch
     ):
         """Also when its turn ended on the card, without a word after it."""
         parent, thread = await _delegate(mock_sessions)
         thread.messages = [_task_from(parent)]
 
-        async def holds(**_):
-            thread.messages = [*thread.messages, _held("review-1")]
+        async def holds(**turn):
+            asked = _handed(turn) if "message" in turn else thread.messages[0]
+            thread.messages = [asked, _held("review-1")]
             return "completed", SessionResult()
 
-        if tool == "delegate_to_expert":
-            mock_turn.side_effect = holds
-            told = await DelegateToExpertTool()._execute(
-                user_id="alice",
-                session=parent,
-                expert_id="expert-b",
-                prompt="do it",
-                delegated_session_id=thread.session_id,
-            )
-        else:
+        if how == "delegated":
+            told = await _delegate_again(parent, thread, mock_turn, holds)
+        elif how == "waited for":
             told = await _poll(parent, thread, monkeypatch, wait=holds)
+        else:
+            thread.messages.append(_held("review-1"))
+            told = await _poll(parent, thread, monkeypatch, wait_if_running=0)
 
         assert isinstance(told, SubSessionStatusResponse), told
         assert (told.status, told.response) == (
@@ -488,6 +461,70 @@ class TestTheUserGoesOnInTheThread:
             "Bea waits for the user's approval in that chat. It asks first.",
         )
         assert told.sub_autopilot_session_link
+
+    @pytest.mark.asyncio
+    async def test_a_card_in_a_turn_that_still_runs_is_not_its_end(
+        self, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        parent, thread = await _delegate(mock_sessions)
+        thread.messages = [_task_from(parent), _held("review-1")]
+        running = MagicMock(status="running", tool_call_id="any")
+
+        polled = await _poll(
+            parent, thread, monkeypatch, registered=running, wait_if_running=0
+        )
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert (polled.status, polled.response) == ("running", None)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("ends", ["completed", "failed"])
+    async def test_a_wait_never_gives_what_came_of_the_next_task(
+        self, ends, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        """The same chat hands over another before the rows of the first are read."""
+        parent, thread = await _delegate(mock_sessions)
+
+        async def both(**turn):
+            thread.messages = [
+                _handed(turn),
+                ChatMessage(role="assistant", content="The first answer"),
+                _task_from(parent),
+                ChatMessage(role="assistant", content="The second answer"),
+            ]
+            if ends == "failed":
+                append_error_marker(thread, CANCELLED_MESSAGE, retryable=False)
+            return ends, SessionResult(response_text="Streamed")
+
+        told = await _delegate_again(parent, thread, mock_turn, both)
+
+        assert isinstance(told, SubSessionStatusResponse), told
+        assert (told.status, told.response) == (
+            ("completed", "The first answer")
+            if ends == "completed"
+            else ("error", None)
+        )
+        assert "second answer" not in told.model_dump_json()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("ends", ["completed", "failed"])
+    async def test_a_failed_wait_is_not_told_as_the_stop_of_a_later_turn(
+        self, ends, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        parent, thread = await _delegate(mock_sessions)
+        thread.messages = [_task_from(parent)]
+
+        async def fails(**_):
+            append_error_marker(thread, "The model is down", retryable=False)
+            _stop(thread, "between us", "Private")
+            return ends, SessionResult(response_text="Private")
+
+        polled = await _poll(parent, thread, monkeypatch, wait=fails)
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert (polled.status, polled.response) == ("error", None)
+        assert "failed" in (polled.message or "")
+        assert "Private" not in polled.model_dump_json()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("went_on", [False, True])
@@ -534,21 +571,15 @@ class TestTheUserGoesOnInTheThread:
             ]
         thread.messages = [_task_from(parent)]
 
-        async def streams(**_):
-            thread.messages = [*thread.messages, *rows]
+        async def streams(**turn):
+            asked = _handed(turn) if "message" in turn else thread.messages[0]
+            thread.messages = [asked, *rows]
             return "completed", SessionResult(response_text="Private")
 
         if tool == "delegate_to_expert":
-            mock_turn.side_effect = streams
             unlisted = AsyncMock(return_value=None)
             monkeypatch.setattr(delegated_answer, "list_sub_workspace_files", unlisted)
-            waited = await DelegateToExpertTool()._execute(
-                user_id="alice",
-                session=parent,
-                expert_id="expert-b",
-                prompt="do it",
-                delegated_session_id=thread.session_id,
-            )
+            waited = await _delegate_again(parent, thread, mock_turn, streams)
         else:
             waited = await _poll(
                 parent, thread, monkeypatch, wait=streams, files_are_listed=False
@@ -908,6 +939,30 @@ async def _delegate(sessions: list) -> tuple[MagicMock, ChatSession]:
     return parent, thread
 
 
+async def _delegate_again(
+    parent: MagicMock, thread: ChatSession, turn: AsyncMock, runs: Callable[..., Any]
+) -> ToolResponseBase:
+    """Hand over a task in *thread* and wait for it."""
+    turn.side_effect = runs
+    return await DelegateToExpertTool()._execute(
+        user_id="alice",
+        session=parent,
+        expert_id="expert-b",
+        prompt="do it",
+        delegated_session_id=thread.session_id,
+    )
+
+
+def _handed(turn: dict[str, Any]) -> ChatMessage:
+    """The task as the turn that runs it saves it."""
+    return ChatMessage(
+        role="user",
+        content=turn["message"],
+        metadata=turn["message_metadata"],
+        created_at=_ASKED_AT,
+    )
+
+
 def _task_from(parent: MagicMock) -> ChatMessage:
     return ChatMessage(
         role="user",
@@ -929,6 +984,7 @@ async def _poll(
     registered: MagicMock | None = None,
     wait: Callable[..., Awaitable[tuple]] | None = None,
     files_are_listed: bool = True,
+    wait_if_running: int = 30,
 ) -> ToolResponseBase:
     waiter = AsyncMock(side_effect=wait or AssertionError("waited"))
     monkeypatch.setattr(f"{_POLL}.wait_for_session_result", waiter)
@@ -945,7 +1001,7 @@ async def _poll(
         user_id="alice",
         session=parent,
         sub_session_id=thread.session_id,
-        wait_if_running=30,
+        wait_if_running=wait_if_running,
     )
 
 
@@ -1459,7 +1515,7 @@ class TestDelegation:
             "from_session_id": "s-parent",
             "from_expert_id": "expert-a",
             "from_expert_name": "Ari",
-            DELEGATED_TASK_KEY: True,
+            DELEGATED_TASK_KEY: ANY,
         }
 
     @pytest.mark.asyncio

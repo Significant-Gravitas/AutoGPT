@@ -230,3 +230,23 @@ async def test_a_save_that_outlasts_one_try_for_its_lock_is_waited_for(
 
     assert await model.get_saved_chat_session("thread") is None
     assert len(asked) == tries
+
+
+@pytest.mark.asyncio
+async def test_a_redis_that_does_not_answer_is_not_waited_for_again(monkeypatch):
+    now = 0.0
+    tries = 0
+
+    @asynccontextmanager
+    async def lock(_session_id):
+        nonlocal now, tries
+        tries += 1
+        now += 180
+        yield False
+
+    monkeypatch.setattr(model, "monotonic", lambda: now)
+    monkeypatch.setattr(model, "_get_session_lock", lock)
+    monkeypatch.setattr(model, "_get_session_from_db", AsyncMock(return_value=None))
+
+    assert await model.get_saved_chat_session("thread") is None
+    assert tries == 1

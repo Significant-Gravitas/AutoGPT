@@ -3,6 +3,7 @@ import logging
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from time import monotonic
 from typing import (
     Annotated,
     Any,
@@ -1239,6 +1240,7 @@ async def _get_session_from_cache(session_id: str) -> ChatSession | None:
 
 
 _SAVE_WAIT_TRIES = 5
+_SAVE_WAIT_SECONDS = 10
 
 
 async def get_saved_chat_session(session_id: str) -> ChatSession | None:
@@ -1246,11 +1248,16 @@ async def get_saved_chat_session(session_id: str) -> ChatSession | None:
     hold rows whose save failed, and lacks those another pod is saving. Best effort:
     a save that outlasts its lock, or Redis being down, isn't waited for. Whether the
     caller may read the chat is theirs to check."""
+    started_at = monotonic()
     for _ in range(_SAVE_WAIT_TRIES):
         # Only waited for: a save must not wait for this read in turn.
         async with _get_session_lock(session_id) as locked:
             if locked:
                 break
+        # One try can take minutes on a Redis that is connected and doesn't answer.
+        # It isn't cancelled: a Redis call can swallow that.
+        if monotonic() - started_at >= _SAVE_WAIT_SECONDS:
+            break
     return await _get_session_from_db(session_id)
 
 

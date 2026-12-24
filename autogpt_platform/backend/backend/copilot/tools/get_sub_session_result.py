@@ -57,12 +57,12 @@ from backend.data.tenancy import ResourceAccess
 
 from .base import BaseTool
 from .delegated_answer import (
-    SavedAnswer,
+    answer_after_waiting,
     answer_in,
     files_of_the_task,
     no_answer,
-    saved_answer,
     tool_call_entries,
+    waits_for_the_user,
 )
 from .delegated_turn import DelegatedTurn, delegated_turn
 from .models import (
@@ -262,7 +262,6 @@ class GetSubSessionResultTool(BaseTool):
         result: SessionResult
         stopped: ChatSession | None = None
         waited = False
-        answer: SavedAnswer | None = None
         # In a teammate's own chat, only the task this chat gave it.
         asked = delegated_turn(sub, session.session_id) if borrowed else None
         # The queue holds a turn whose message isn't in the chat yet. It may be
@@ -272,6 +271,12 @@ class GetSubSessionResultTool(BaseTool):
             sub, queued = asked.thread_then(sub), False
             terminal_result = _already_terminal_result(sub)
             refusal = no_answer(asked, actor)
+        ends_on_a_wait = (
+            borrowed
+            and not queued
+            and not turn_in_flight
+            and waits_for_the_user(sub, actor)
+        )
         if registry_session is None and _nothing_reached(sub) and asked is None:
             return apply_delegated_expert(
                 _nothing_reached_response(
@@ -314,6 +319,10 @@ class GetSubSessionResultTool(BaseTool):
                 if is_failure_marker(sub.messages[-1])
                 else ("completed", terminal_result)
             )
+        elif ends_on_a_wait:
+            # Its turn is over, maybe since this copy was loaded: read as after a wait.
+            waited = True
+            outcome, result = "completed", SessionResult()
         elif effective_wait > 0:
             waited = True
             outcome, result = await wait_for_session_result(
@@ -324,10 +333,12 @@ class GetSubSessionResultTool(BaseTool):
         else:
             outcome, result = "running", SessionResult()
 
-        if waited and borrowed and outcome == "completed":
-            answer = await saved_answer(inner_session_id, session.session_id, actor)
-            outcome, result, asked = answer.outcome, answer.result, answer.asked
-            stopped = answer.stopped
+        if waited and borrowed:
+            answer = await answer_after_waiting(
+                outcome, result, inner_session_id, session.session_id, actor
+            )
+            outcome, result, stopped = answer.outcome, answer.result, answer.stopped
+            asked = answer.asked
 
         if waited and not await still_reaches(user_id, inner_session_id, session):
             return _no_sub_session(inner_session_id, session)
@@ -335,10 +346,9 @@ class GetSubSessionResultTool(BaseTool):
         elapsed = time.monotonic() - started_at
 
         # Not for a background child, whose record says how it ended: one that ran
-        # out of time can leave the same marker as a stopped one. Nor for an answer
-        # from the task's rows, which says so itself: a later Stop there is of a turn
-        # of the user's.
-        if answer is None and waited and recorded is None:
+        # out of time can leave the same marker as a stopped one. Nor for a task in a
+        # teammate's chat: a later Stop there is of a turn of the user's.
+        if not borrowed and stopped is None and waited and recorded is None:
             stopped = await stopped_while_waiting(outcome, inner_session_id)
         if stopped is not None:
             return apply_delegated_expert(

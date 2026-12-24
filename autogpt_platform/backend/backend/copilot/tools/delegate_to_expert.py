@@ -30,6 +30,7 @@ expert handing work back to one already waiting on it
 
 import logging
 import time
+import uuid
 from typing import Any
 
 from backend.api.features.experts.models import Expert
@@ -54,7 +55,7 @@ from backend.data.db_accessors import experts_db
 from backend.data.tenancy import ResourceAccess
 
 from .base import BaseTool
-from .delegated_answer import files_of_the_task, saved_answer
+from .delegated_answer import answer_after_waiting, files_of_the_task
 from .expert_delegation import (
     DELEGATED_TASK_KEY,
     chain_refusal,
@@ -73,7 +74,7 @@ from .run_sub_session import (
     discard_unused_sub_session,
     response_from_outcome,
 )
-from .stopped_sub_session import stopped_response, stopped_while_waiting
+from .stopped_sub_session import stopped_response
 
 logger = logging.getLogger(__name__)
 
@@ -328,6 +329,7 @@ async def run_delegated_turn(
     caller = await _caller_name(user_id, session.expert_id, session)
     # The task's turn joins this turn's tree.
     envelope = get_current_envelope()
+    task_id = str(uuid.uuid4())
     started_at = time.monotonic()
     try:
         outcome, result = await run_copilot_turn_via_queue(
@@ -349,7 +351,7 @@ async def run_delegated_turn(
             allow_queue=False,
             message_metadata={
                 **sent_from_metadata(session, caller),
-                DELEGATED_TASK_KEY: True,
+                DELEGATED_TASK_KEY: task_id,
                 **({TREE_KEY: envelope.tree_id} if envelope is not None else {}),
             },
         )
@@ -375,12 +377,15 @@ async def run_delegated_turn(
             ),
             session,
         )
-    answer = (
-        await saved_answer(inner_session_id, session.session_id, target.name)
-        if outcome == "completed"
-        else None
+    answer = await answer_after_waiting(
+        outcome,
+        result,
+        inner_session_id,
+        session.session_id,
+        target.name,
+        task_id=task_id,
     )
-    if answer is not None and not await still_reaches(
+    if outcome == "completed" and not await still_reaches(
         user_id, inner_session_id, session
     ):
         return _error(
@@ -389,26 +394,23 @@ async def run_delegated_turn(
             "still open that.",
             session,
         )
-    stopped = await stopped_while_waiting(outcome, inner_session_id)
-    if answer is not None:
-        outcome, result, stopped = answer.outcome, answer.result, answer.stopped
     workspace_files = (
         await files_of_the_task(user_id, inner_session_id, answer.asked)
-        if answer is not None and outcome == "completed"
+        if answer.outcome == "completed"
         else None
     )
     delegated = (
         stopped_response(
-            stopped,
+            answer.stopped,
             parent_session_id=session.session_id,
             actor=target.name,
             borrowed=True,
             elapsed=elapsed,
         )
-        if stopped is not None
+        if answer.stopped is not None
         else response_from_outcome(
-            outcome=outcome,
-            result=result,
+            outcome=answer.outcome,
+            result=answer.result,
             inner_session_id=inner_session_id,
             parent_session_id=session.session_id,
             elapsed=elapsed,
