@@ -1,5 +1,6 @@
 import asyncio
 import contextvars
+import copy
 import logging
 import os
 import re
@@ -14,7 +15,7 @@ from enum import Enum
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 import backend.blocks.llm as llm
 from backend.blocks._base import (
@@ -93,6 +94,21 @@ class ToolInfo(BaseModel):
     tool_def: dict[str, Any]  # The tool definition from tool_functions
     input_data: dict[str, Any]  # Processed input data ready for tool execution
     field_mapping: dict[str, str]  # Field name mapping for the tool
+    # Inputs the model gave no value for, which are None in input_data.
+    left_out: set[str] = Field(default_factory=set)
+
+    def merge_dynamic_pins(self, inputs: dict[str, Any]) -> dict[str, Any]:
+        """*inputs* with each dynamic pin merged into the input it belongs to,
+        as the executor does for a queued node. One the model left out adds
+        nothing; a null it did send is a value like any other.
+
+        Raises ValueError on an unsafe or oversized dynamic path."""
+        given = {
+            name: value
+            for name, value in inputs.items()
+            if value is not None or name not in self.left_out
+        }
+        return {**inputs, **merge_execution_input(given)}
 
 
 class ExecutionParams(BaseModel):
@@ -660,11 +676,14 @@ class OrchestratorBlock(Block):
         """
         field_mapping = tool_def["function"].get("_field_mapping", {})
         input_data: dict[str, Any] = {}
+        left_out: set[str] = set()
         if "function" in tool_def and "parameters" in tool_def["function"]:
             expected_args = tool_def["function"]["parameters"].get("properties", {})
             for clean_name in expected_args:
                 original = field_mapping.get(clean_name, clean_name)
                 input_data[original] = tool_args.get(clean_name)
+                if clean_name not in tool_args:
+                    left_out.add(original)
 
         mock_tc = types.SimpleNamespace(
             id=tool_call_id,
@@ -679,6 +698,7 @@ class OrchestratorBlock(Block):
             tool_def=tool_def,
             input_data=input_data,
             field_mapping=field_mapping,
+            left_out=left_out,
         )
 
     @staticmethod
@@ -1205,6 +1225,10 @@ class OrchestratorBlock(Block):
         if not merged_input_data:
             raise ValueError(f"Tool call has no input data: {tool_call}")
 
+        # Refuse pins that can't be merged before any row is written: an
+        # unfinished one would be picked up by the next call to this node.
+        tool_info.merge_dynamic_pins(copy.deepcopy(merged_input_data))
+
         for input_name, input_value in merged_input_data.items():
             node_exec_result, final_input_data = await db_client.upsert_execution_input(
                 node_id=sink_node_id,
@@ -1251,17 +1275,9 @@ class OrchestratorBlock(Block):
 
         # Use the execution manager to execute the tool node
         try:
-            # Merge dynamic pins into the inputs they belong to, as the queue
-            # does for other nodes, before the charge reads them. One the model
-            # left out is None here, which isn't a value to merge.
-            node_exec_entry.inputs.update(
-                merge_execution_input(
-                    {
-                        name: value
-                        for name, value in node_exec_entry.inputs.items()
-                        if value is not None or not is_dynamic_field(name)
-                    }
-                )
+            # Before the charge, which prices the input the block runs on.
+            node_exec_entry.inputs = tool_info.merge_dynamic_pins(
+                node_exec_entry.inputs
             )
 
             # Charge the pre-flight cost BEFORE running the tool, as the main

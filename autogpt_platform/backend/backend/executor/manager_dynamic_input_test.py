@@ -19,11 +19,17 @@ from backend.data.model import GraphExecutionStats
 from backend.executor.manager import _validate_queued_input, execute_node
 
 
-async def _run_as_tool(node: Node, pins: list[str], arguments: dict[str, Any]) -> tuple:
-    """Have the Orchestrator call *node* with *arguments*. Returns the input it
-    was charged on and what its block put out."""
+async def _run_as_tool(
+    node: Node,
+    pins: list[str],
+    arguments: dict[str, Any],
+    stored: dict[str, Any] | None = None,
+) -> tuple:
+    """Have the Orchestrator call *node*, linked to *pins*, with *arguments* by
+    pin name. Returns the input it was charged on and what its block put out;
+    *stored* collects the inputs written to the node's row."""
     clean = {OrchestratorBlock.cleanup(pin): pin for pin in pins}
-    stored: dict[str, Any] = {}
+    stored = {} if stored is None else stored
 
     async def store(*, input_name: str, input_data: Any, **_: Any):
         stored[input_name] = input_data
@@ -58,7 +64,7 @@ async def _run_as_tool(node: Node, pins: list[str], arguments: dict[str, Any]) -
     tool = OrchestratorBlock._build_tool_info_from_args(
         "call-1",
         "tool",
-        arguments,
+        {OrchestratorBlock.cleanup(pin): value for pin, value in arguments.items()},
         {
             "function": {
                 "name": "tool",
@@ -95,10 +101,7 @@ async def test_a_tool_call_merges_dynamic_pins_before_it_is_charged_and_run():
     charged_on, outputs = await _run_as_tool(
         node,
         ["input_#_name", "input_#_tags_$_0"],
-        {
-            OrchestratorBlock.cleanup("input_#_name"): "Ada",
-            OrchestratorBlock.cleanup("input_#_tags_$_0"): "new",
-        },
+        {"input_#_name": "Ada", "input_#_tags_$_0": "new"},
     )
 
     assert charged_on["input"] == {"name": "Ada", "tags": ["new"]}
@@ -106,16 +109,40 @@ async def test_a_tool_call_merges_dynamic_pins_before_it_is_charged_and_run():
 
 
 @pytest.mark.asyncio
-async def test_a_dynamic_pin_the_model_left_out_adds_nothing():
+@pytest.mark.parametrize(
+    "arguments, expected",
+    [
+        pytest.param({}, {"name": "Ada"}, id="left-out"),
+        pytest.param(
+            {"values_#_nickname": None}, {"name": "Ada", "nickname": None}, id="null"
+        ),
+    ],
+)
+async def test_a_dynamic_pin_the_model_left_out_adds_nothing(
+    arguments: dict[str, Any], expected: dict[str, Any]
+):
     node = Node(id="dict", block_id=CreateDictionaryBlock().id)
 
     _, outputs = await _run_as_tool(
         node,
         ["values_#_name", "values_#_nickname"],
-        {OrchestratorBlock.cleanup("values_#_name"): "Ada"},
+        {"values_#_name": "Ada", **arguments},
     )
 
-    assert outputs == [("dictionary", {"name": "Ada"})]
+    assert outputs == [("dictionary", expected)]
+
+
+@pytest.mark.asyncio
+async def test_pins_that_cannot_be_merged_leave_no_row_behind():
+    """Each index is allowed, but together they pad more than one merge may."""
+    node = Node(id="store", block_id=StoreValueBlock().id)
+    pins = ["input_#_a_$_9000", "input_#_b_$_9000"]
+    stored: dict[str, Any] = {}
+
+    with pytest.raises(ValueError, match="padding"):
+        await _run_as_tool(node, pins, dict.fromkeys(pins, "x"), stored)
+
+    assert stored == {}
 
 
 @pytest.mark.asyncio
