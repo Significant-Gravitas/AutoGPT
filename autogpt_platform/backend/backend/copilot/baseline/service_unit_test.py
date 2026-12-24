@@ -83,6 +83,7 @@ from backend.copilot.response_model import (
 from backend.copilot.token_tracking import _extract_cache_creation_tokens
 from backend.copilot.transcript import TranscriptDownload
 from backend.copilot.transcript_builder import TranscriptBuilder
+from backend.copilot.tree import TurnEnvelope, root_envelope
 from backend.util.prompt import CompressResult, estimate_token_count_str
 from backend.util.tool_call_loop import LLMLoopResponse, LLMToolCall, ToolCallResult
 
@@ -3915,6 +3916,7 @@ async def _run_baseline_turn(
     message: str | None = None,
     is_user_message: bool = True,
     extra: list[tuple[str, dict[str, Any]]] | None = None,
+    envelope: TurnEnvelope | None = None,
 ) -> _BaselineTurn:
     """Drive one baseline turn to completion, the model answering "done".
     Its prior transcript is ``download``; with ``storage``, the real
@@ -4015,6 +4017,7 @@ async def _run_baseline_turn(
             is_user_message=is_user_message,
             user_id="user-1",
             session=session,
+            envelope=envelope,
         ):
             pass
     assert turn.sent, "the turn reached the model"
@@ -4025,6 +4028,24 @@ async def _refresh_nothing(
     user_id, message, *, expert_id=None, organization_id=None, team_id=None, force=False
 ):
     return None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limited", [False, True])
+async def test_the_first_turn_reads_the_roster_under_the_turns_limit(limited: bool):
+    roster = AsyncMock(return_value="")
+    envelope = root_envelope("t-1").model_copy(update={"own_team_only": limited})
+
+    await _run_baseline_turn(
+        _baseline_session("hand this to Noor"),
+        first_block=None,
+        refresh=_refresh_nothing,
+        extra=[("backend.copilot.service.build_expert_context", dict(new=roster))],
+        envelope=envelope,
+    )
+
+    assert roster.await_args is not None
+    assert roster.await_args.kwargs["others_read"] is limited
 
 
 class TestBaselineFirstTurnWarmContextIsEphemeral:

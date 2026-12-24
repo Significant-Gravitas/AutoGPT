@@ -52,6 +52,7 @@ import backend.api.features.chat.speech as chat_speech
 import backend.api.features.desktop_preview
 import backend.api.features.experiments
 import backend.api.features.experts.routes as experts_routes
+import backend.api.features.experts.team_expert_routes as team_expert_routes
 import backend.api.features.feature_flags.routes as feature_flags_routes
 import backend.api.features.feedback_prompts.routes as feedback_prompt_routes
 import backend.api.features.graph_executions.review.routes
@@ -698,6 +699,11 @@ app.include_router(
 app.include_router(
     backend.api.features.orgs.team_use_routes.router,
     tags=["v2", "orgs", "workspaces"],
+    prefix="/api/orgs/{org_id}/workspaces",
+)
+app.include_router(
+    team_expert_routes.router,
+    tags=["v2", "orgs", "experts"],
     prefix="/api/orgs/{org_id}/workspaces",
 )
 app.include_router(
