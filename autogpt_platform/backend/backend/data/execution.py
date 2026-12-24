@@ -135,6 +135,8 @@ class ExecutionContext(BaseModel):
     dry_run: bool = False  # When True, blocks are LLM-simulated, no real execution
 
     # User settings
+    # As stored on the profile, "not-set" included, so a block with a time zone
+    # of its own can tell that from UTC. Whoever reads it handles both.
     user_timezone: str = "UTC"
 
     # Execution hierarchy
