@@ -232,6 +232,9 @@ async def list_library_agents(
     team_id_restriction: str | None = None,
     folder_ids: list[str] | None = None,
     exact_scope: bool = False,
+    library_agent_ids: list[str] | None = None,
+    graph_ids: list[str] | None = None,
+    exact_place: bool = False,
 ) -> library_model.LibraryAgentResponse:
     """
     Retrieves a paginated list of LibraryAgent records for a given user.
@@ -247,6 +250,8 @@ async def list_library_agents(
         folder_id: Filter by folder ID. If provided, only returns agents in this folder.
         folder_ids: Only returns agents in one of these folders.
         include_root_only: If True, only returns agents without a folder (root-level).
+        library_agent_ids: Together with ``graph_ids``, restricts the listing to
+            agents matching either an id or a graph id, before pagination.
         include_executions: Whether to include execution data for status calculation.
             Defaults to False for performance (UI fetches status separately).
             Set to True when accurate status/metrics are needed (e.g., agent generator).
@@ -263,6 +268,9 @@ async def list_library_agents(
         exact_scope: With ``organization_id``, only the user's own entries
             tagged with exactly ``organization_id`` and ``team_id_restriction``
             (``None`` being the organization's home), as Favorites lists them.
+        exact_place: With ``organization_id``, only entries in exactly
+            ``team_id_restriction`` (``None`` being the organization's home),
+            whoever owns them.
 
     Returns:
         A LibraryAgentResponse containing the list of agents and pagination details.
@@ -304,6 +312,22 @@ async def list_library_agents(
                 [membership.teamId for membership in memberships],
                 team_id_restriction=team_id_restriction,
             )
+        ]
+        if exact_place:
+            where_clause["AND"].append(
+                {"organizationId": organization_id, "teamId": team_id_restriction}
+            )
+    # An id allow-list (e.g. an expert's installed workflows) narrows what the
+    # user can see in the query, so page_size limits the allowed set.
+    if library_agent_ids is not None or graph_ids is not None:
+        where_clause["AND"] = [
+            *where_clause.get("AND", []),
+            {
+                "OR": [
+                    {"id": {"in": library_agent_ids or []}},
+                    {"agentGraphId": {"in": graph_ids or []}},
+                ]
+            },
         ]
 
     # Apply folder filter (skip when searching — search spans all folders)
@@ -1429,6 +1453,7 @@ async def update_agent_version_in_library(
                 "library in another organization"
             )
         if conflicts:
+            await _move_expert_workflows(tx, conflicts, library_agent.id)
             await prisma.models.LibraryAgent.prisma(tx).delete_many(
                 where={"id": {"in": [conflict.id for conflict in conflicts]}}
             )
@@ -2467,6 +2492,51 @@ async def _update_library_agent_locked(
     )
 
 
+async def _move_expert_workflows(
+    tx: prisma.Prisma,
+    conflicts: list[prisma.models.LibraryAgent],
+    library_agent_id: str,
+) -> None:
+    """Keep the workflow on every expert that has it through a library entry
+    that is giving way to *library_agent_id*.
+
+    An expert left with the workflow twice loses the spare row, unless that row
+    carries a schedule: its owner set that up, and removing the row from the
+    expert is what stops it. A workflow deleted from the library stays gone.
+    """
+    rows = prisma.models.ExpertWorkflow.prisma(tx)
+    await rows.delete_many(
+        where={"libraryAgentId": {"in": [c.id for c in conflicts if c.isDeleted]}}
+    )
+    moving = await rows.find_many(
+        where={"libraryAgentId": {"in": [c.id for c in conflicts]}}
+    )
+    if not moving:
+        return
+    await rows.update_many(
+        where={"id": {"in": [row.id for row in moving]}},
+        data={"libraryAgentId": library_agent_id},
+    )
+    by_expert: dict[str, list[prisma.models.ExpertWorkflow]] = {}
+    for row in await rows.find_many(
+        where={
+            "libraryAgentId": library_agent_id,
+            "expertId": {"in": [row.expertId for row in moving]},
+        },
+        order=[{"createdAt": "asc"}, {"id": "asc"}],
+    ):
+        by_expert.setdefault(row.expertId, []).append(row)
+    spare_ids: list[str] = []
+    for installed in by_expert.values():
+        kept = [row for row in installed if row.scheduleId or row.scheduleCron]
+        if not kept:
+            # The oldest, a marketplace install (which knows its listing) first.
+            kept = [min(installed, key=lambda row: row.storeListingVersionId is None)]
+        spare_ids += [row.id for row in installed if row not in kept]
+    if spare_ids:
+        await rows.delete_many(where={"id": {"in": spare_ids}})
+
+
 async def delete_library_agent(
     library_agent_id: str,
     user_id: str,
@@ -2594,9 +2664,14 @@ async def _delete_library_agent_locked(
             where["organizationId"] = organization_id
         if team_id_restriction is not None:
             where["teamId"] = team_id_restriction
-        deleted_count = await prisma.models.LibraryAgent.prisma().delete_many(
-            where=where
-        )
+        async with transaction() as tx:
+            # An expert's workflow would only lose its link (ON DELETE SET NULL).
+            await prisma.models.ExpertWorkflow.prisma(tx).delete_many(
+                where={"LibraryAgent": {"is": where}}
+            )
+            deleted_count = await prisma.models.LibraryAgent.prisma(tx).delete_many(
+                where=where
+            )
 
     if deleted_count < 1:
         raise NotFoundError(f"Library agent #{library_agent_id} not found")
