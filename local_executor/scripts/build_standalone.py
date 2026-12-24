@@ -58,6 +58,11 @@ WORK_MARKER = ".autogpt-shim-build"
 DRIVER = "cua-driver"
 DRIVER_FOLDER = Path("_internal", "cua_driver", "bin")
 
+# The tray program: a second, windowed program in the folder of a build
+# whose OS has a tray written for it (packaging/standalone/autogpt-shim.spec,
+# TRAY_NAME in autogpt_local_executor/packaged.py).
+TRAY = "autogpt-tray"
+
 # Where a build made with --release keeps the release's tag: one line of
 # text beside the packages, which the shim reads for `--version` and
 # `doctor` (RELEASE_FILE in autogpt_local_executor/packaged.py). A build
@@ -103,6 +108,12 @@ def this_target() -> str:
             f"No standalone build is made for {name}. It is made for: {sorted(TARGETS)}"
         )
     return name
+
+
+def has_tray(target: str) -> bool:
+    """Whether the build for `target` holds the tray program: Windows' does,
+    and no other yet."""
+    return target.startswith("windows-")
 
 
 def own_environment() -> dict[str, str]:
@@ -237,13 +248,17 @@ def build(python: Path, work: Path, target: str) -> Path:
     folder = work / "dist" / NAME
     if not folder.is_dir():
         raise SystemExit(f"PyInstaller left no {folder}")
+    if has_tray(target) and not (folder / f"{TRAY}.exe").is_file():
+        raise SystemExit(f"PyInstaller left no {TRAY}.exe in {folder}")
     return folder
 
 
 # What the build's environment reports about itself, run by its Python: the
 # shim's version, and the licence files of every package that goes into the
 # build (the package's requirements, followed through, plus the macOS
-# frameworks' and Python's own).
+# frameworks' and Python's own). A name given as `only:<name>` is a package
+# of which the build holds a part and nothing of what the package itself
+# needs: its own licence files, and no other's.
 _DESCRIBE = r"""
 import json, sys, sysconfig
 from importlib import metadata
@@ -252,7 +267,8 @@ from pathlib import Path
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
-wanted = ["autogpt-local-executor", *sys.argv[1:]]
+alone = [name[len("only:"):] for name in sys.argv[1:] if name.startswith("only:")]
+wanted = ["autogpt-local-executor", *(name for name in sys.argv[1:] if not name.startswith("only:"))]
 seen = {}
 while wanted:
     name = canonicalize_name(wanted.pop())
@@ -267,6 +283,9 @@ while wanted:
         requirement = Requirement(line)
         if requirement.marker is None or requirement.marker.evaluate({"extra": ""}):
             wanted.append(requirement.name)
+for name in alone:
+    # Not there, the build stops: its text can't be left out unnoticed.
+    seen.setdefault(canonicalize_name(name), metadata.distribution(name))
 
 licences = {}
 for name, found in sorted(seen.items()):
@@ -289,12 +308,31 @@ MACOS_FRAMEWORKS = (
     "pyobjc-framework-Cocoa",
     "pyobjc-framework-Quartz",
 )
+# And on Windows: what the app that Setup installs updates itself with.
+WINDOWS_PACKAGES = ("velopack",)
+# What makes the build, of which each program holds a part: PyInstaller's
+# bootloader is the start of every program it writes, and its loader and
+# run-time hooks are inside. It is under the GPL, version 2 or later, with
+# an exception written for this (COPYING.txt, "Bootloader Exception":
+# "unlimited permission to link or embed compiled bootloader and related
+# files into combinations with other programs, and to distribute those
+# combinations without any restriction coming from the use of those
+# files"), and the run-time hooks under Apache 2.0, whose text is in the
+# same file. So the exception asks nothing of the download; the text goes
+# with it all the same, as every other part's does. Nothing of what
+# PyInstaller needs to run goes into a build, so only its own text.
+BUILD_TOOLS = ("pyinstaller",)
 
 
 def describe(python: Path) -> dict:
     import json
 
-    extra = MACOS_FRAMEWORKS if sys.platform == "darwin" else ()
+    extra: tuple[str, ...] = ()
+    if sys.platform == "darwin":
+        extra = MACOS_FRAMEWORKS
+    elif sys.platform == "win32":
+        extra = WINDOWS_PACKAGES
+    extra += tuple(f"only:{tool}" for tool in BUILD_TOOLS)
     answer = subprocess.run(
         [str(python), "-I", "-c", _DESCRIBE, *extra], check=True, capture_output=True, text=True
     )

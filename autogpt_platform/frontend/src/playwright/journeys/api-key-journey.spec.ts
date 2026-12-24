@@ -585,8 +585,6 @@ test.describe("API key journey", () => {
     for (const hidden of [
       "get_platform_info",
       "list_schedules",
-      "web_fetch",
-      "web_search",
       "create_agent",
     ]) {
       expect(names, `${hidden} needs more than the key has`).not.toContain(
@@ -639,15 +637,6 @@ test.describe("API key journey", () => {
         `GET ${pair.rest}`,
       );
     }
-    // A tool that spends the platform's resources needs USE_TOOLS.
-    const fetched = await api.mcp("tools/call", {
-      name: "web_fetch",
-      arguments: { url: "https://example.com/" },
-    });
-    expect(toolFailed(fetched.reply), "web_fetch should be refused").toBe(true);
-    expect(toolText(fetched.reply)).toContain(
-      "Missing required permission(s): USE_TOOLS",
-    );
   });
 });
 

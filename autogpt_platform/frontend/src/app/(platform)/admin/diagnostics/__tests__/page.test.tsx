@@ -43,7 +43,6 @@ const api = vi.hoisted(() => {
     usePostV2CleanupAllOrphanedExecutions: vi.fn(defaultMutation),
     usePostV2CleanupAllStuckQueuedExecutions: vi.fn(defaultMutation),
     usePostV2RequeueStuckExecution: vi.fn(defaultMutation),
-    usePostV2RequeueMultipleStuckExecutions: vi.fn(defaultMutation),
     usePostV2RequeueAllStuckQueuedExecutions: vi.fn(defaultMutation),
     useGetV2ListAllUserSchedules: vi.fn(defaultQuery),
     useGetV2ListOrphanedSchedules: vi.fn(defaultQuery),
@@ -73,8 +72,6 @@ vi.mock("@/app/api/__generated__/endpoints/admin/admin", () => ({
   usePostV2CleanupAllStuckQueuedExecutions:
     api.usePostV2CleanupAllStuckQueuedExecutions,
   usePostV2RequeueStuckExecution: api.usePostV2RequeueStuckExecution,
-  usePostV2RequeueMultipleStuckExecutions:
-    api.usePostV2RequeueMultipleStuckExecutions,
   usePostV2RequeueAllStuckQueuedExecutions:
     api.usePostV2RequeueAllStuckQueuedExecutions,
   useGetV2ListAllUserSchedules: api.useGetV2ListAllUserSchedules,

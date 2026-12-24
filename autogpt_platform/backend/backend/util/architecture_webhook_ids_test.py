@@ -3,7 +3,11 @@ from collections.abc import Iterator
 
 import pytest
 
-from backend.util.architecture_test import BACKEND_ROOT, _iter_backend_py_files
+from backend.util.architecture_test import (
+    BACKEND_ROOT,
+    _iter_backend_py_files,
+    _parsed,
+)
 
 # ---------------------------------------------------------------------------
 # Rule: a webhook's ID reaches a log line or an error message only masked
@@ -27,7 +31,7 @@ def test_webhook_ids_are_logged_and_raised_only_masked():
         f"  backend/{py.relative_to(BACKEND_ROOT).as_posix()}:{lineno}"
         for py in _iter_backend_py_files()
         if not py.name.endswith("_test.py")
-        for lineno in _unmasked_webhook_ids(ast.parse(py.read_text(encoding="utf-8")))
+        for lineno in _unmasked_webhook_ids(_parsed(py))
     ]
 
     assert not offenders, (

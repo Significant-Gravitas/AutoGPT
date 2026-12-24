@@ -1,11 +1,13 @@
 name: Local Executor - Release
 
 # Attaches the Local PC executor (local_executor/) to every platform release:
-# five downloads that run on a computer with no Python, and the list of their
-# checksums. The platform's install scripts
-# (autogpt_platform/frontend/public/local-pc/) take them from the newest
-# release, so each weekly release brings the executor built from its own
-# commit, whether or not the executor changed that week.
+# five downloads that run on a computer with no Python, the Windows app (a
+# Setup file, the package an installed app updates itself from and the feed
+# that names the package), and the list of their checksums. The platform's
+# install scripts (autogpt_platform/frontend/public/local-pc/) and every
+# installed Windows app take them from the newest release, so each weekly
+# release brings the executor built from its own commit, whether or not the
+# executor changed that week.
 #
 # It starts for every release that is published, and does its work for a
 # platform release only: one whose tag starts with `autogpt-platform-`. This
@@ -81,6 +83,15 @@ jobs:
               exit 1
               ;;
           esac
+          # The Windows app's version is the release's, and an installed app
+          # takes a release for newer by that number alone
+          # (version_of_release in local_executor/scripts/pack_windows_setup.py).
+          # Before the builds, which take minutes and would stop at the same.
+          version='^autogpt-platform-([a-z0-9]+-)*v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          if [[ ! "$TAG" =~ $version ]]; then
+            echo "::error::The tag $TAG gives no version for the Windows app. A platform release's tag ends in v<major>.<minor>.<patch>, as autogpt-platform-beta-v0.12.1 does."
+            exit 1
+          fi
           if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName; then
             echo "::error::This repository has no published release $TAG. The downloads are attached to a release that exists: publish it first."
             exit 1
@@ -129,12 +140,16 @@ jobs:
           MACOS_ARM64: ${{ needs.build.outputs.macos-arm64 }}
           MACOS_X86_64: ${{ needs.build.outputs.macos-x86_64 }}
           WINDOWS_X86_64: ${{ needs.build.outputs.windows-x86_64 }}
+          WINDOWS_X86_64_SETUP: ${{ needs.build.outputs.windows-x86_64-setup }}
+          WINDOWS_X86_64_PACKAGE: ${{ needs.build.outputs.windows-x86_64-package }}
+          WINDOWS_X86_64_FEED: ${{ needs.build.outputs.windows-x86_64-feed }}
         run: |
           cd dist
           rm -f -- *.sha256
-          for line in "$LINUX_X86_64" "$LINUX_AARCH64" "$MACOS_ARM64" "$MACOS_X86_64" "$WINDOWS_X86_64"; do
+          for line in "$LINUX_X86_64" "$LINUX_AARCH64" "$MACOS_ARM64" "$MACOS_X86_64" "$WINDOWS_X86_64" \
+            "$WINDOWS_X86_64_SETUP" "$WINDOWS_X86_64_PACKAGE" "$WINDOWS_X86_64_FEED"; do
             if [ -z "$line" ]; then
-              echo "::error::A build job gave no hash for its archive."
+              echo "::error::A build job gave no hash for one of its files."
               exit 1
             fi
             printf '%s\n' "$line"
@@ -147,10 +162,14 @@ jobs:
           mv ../autogpt-shim-SHA256SUMS autogpt-shim-SHA256SUMS
           cat autogpt-shim-SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
 
-      # The archives, then the list of their checksums: the install scripts
-      # read the list first, so a release that has it has every archive. A
-      # release that has the list already is left as it is, which is what
-      # makes a second run for the same release safe.
+      # The archives, Setup and the package; then the feed, which an
+      # installed Windows app reads first; then the list of checksums, which
+      # the install scripts read first. So a release that has the feed has
+      # its package, and one that has the list has everything. A second run
+      # for the same release replaces nothing that was read: a release that
+      # has the list already is left as it is, and one that has the feed
+      # keeps Setup, the package and the feed, which the script fetches from
+      # it to list their checksums.
       - name: Attach the archives, and the list of their checksums last
         shell: bash
         env:

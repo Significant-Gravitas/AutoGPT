@@ -50,6 +50,10 @@ _DIRECT_ANTHROPIC_NAMES = (
 # or graph text, never a CLI slash command.
 DISABLE_SLASH_COMMANDS_FLAG = "disable-slash-commands"
 
+# CLI flag for ``ClaudeAgentOptions.extra_args``. Left on, a resumed session
+# sends the system prompt and tools it recorded on its first request, not ours.
+SYSTEM_PROMPT_SNAPSHOT_FLAG = "system-prompt-snapshot"
+
 
 def without_url_credentials(url: str) -> str:
     """*url* without a user name and password some deployments embed in it."""

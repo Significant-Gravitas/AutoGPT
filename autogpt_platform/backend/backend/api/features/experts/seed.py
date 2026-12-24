@@ -1,7 +1,6 @@
 """Seed the expert roster templates from the skills catalog.
 
-The roster is ``experts/<key>.yml`` in ``Significant-Gravitas/skills-catalog``,
-loaded by :mod:`backend.api.features.experts.roster` and handed here by
+The roster is ``experts/<key>.yml`` in ``autogpt_platform/catalog``, loaded by :mod:`backend.api.features.experts.roster` and handed here by
 :func:`backend.api.features.store.skill_catalog.publish_catalog` once the
 skills it bundles are on the marketplace. Templates are resolved by their
 catalog key (``Expert.templateKey``), so a display name can change without
@@ -286,6 +285,8 @@ async def _upsert_template(
         "categories": validate_canonical_categories(entry["categories"]),
         "dayOne": SafeJson(encode_day_one(entry["day_one"])),
         "isArchived": False,
+        "isDraft": entry.get("is_draft", False),
+        "accessFlag": entry.get("access_flag"),
     }
     if previous is None:
         return await prisma.models.Expert.prisma().create(
@@ -564,7 +565,9 @@ async def _resolve_roster_preloads(
     deploy). *skip_missing* is for a database that has no store assets at
     all, a fresh self-hosted install or a preview: the roster still lands,
     minus the workflows it cannot resolve, which ``_sync_preloads`` already
-    handles by leaving that template's preload rows alone.
+    handles by leaving that template's preload rows alone. A slug only drafts
+    name is skipped the same way: a draft may preload a workflow that is not
+    listed yet.
     """
     slugs = {preload["slug"] for entry in roster for preload in entry["preloads"]}
     resolved = {
@@ -572,8 +575,15 @@ async def _resolve_roster_preloads(
         for slug in sorted(slugs)
         if (version_id := await _resolve_active_version_id(slug)) is not None
     }
+    live_slugs = {
+        preload["slug"]
+        for entry in roster
+        if not entry.get("is_draft")
+        for preload in entry["preloads"]
+    }
     missing = sorted(slugs - resolved.keys())
-    if missing and skip_missing:
+    blocking = [slug for slug in missing if slug in live_slugs]
+    if missing and (skip_missing or not blocking):
         logger.warning(
             f"Skipping {len(missing)} roster preload(s) with no official store "
             f"listing: {', '.join(missing)}. Load marketplace store assets and "
@@ -582,7 +592,7 @@ async def _resolve_roster_preloads(
     elif missing:
         raise RuntimeError(
             f"Official creator '{OFFICIAL_CREATOR_USERNAME}' is missing roster "
-            f"listings for: {', '.join(missing)}. Load marketplace store assets "
+            f"listings for: {', '.join(blocking)}. Load marketplace store assets "
             "before publishing the expert roster, or pass skip_missing_preloads."
         )
     return resolved

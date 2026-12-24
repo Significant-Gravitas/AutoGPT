@@ -1,7 +1,16 @@
+---
+description: Read the event history Exa records for your Websets and Websets monitors, from the last 60 days.
+layout:
+  description:
+    visible: false
+---
+
 # Exa Websets Events
 <!-- MANUAL: file_description -->
 Blocks for reading the event history Exa records for your Websets and Websets monitors.
 <!-- END MANUAL -->
+
+[Exa on AutoGPT](https://agpt.co/integrations/exa/)
 
 ## Exa Get Webset Event
 

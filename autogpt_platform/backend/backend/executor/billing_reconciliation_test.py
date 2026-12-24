@@ -12,7 +12,9 @@ from backend.blocks.perplexity import PerplexityBlock
 from backend.blocks.typesafe.choice import JevChoiceBlock
 from backend.data.block_cost_config import BLOCK_COSTS
 from backend.data.execution import ExecutionContext, ExecutionStatus, NodeExecutionEntry
+from backend.data.expert_spend import SpendReceipt
 from backend.data.model import NodeExecutionStats
+from backend.executor import billing
 from backend.executor import utils as executor_utils
 from backend.executor.billing import (
     bills_stop_estimate,
@@ -23,6 +25,13 @@ from backend.executor.billing import (
 from backend.integrations.credentials_store import open_router_credentials
 from backend.sdk.cost_integration import sync_all_provider_costs
 from backend.util.exceptions import InsufficientBalanceError
+
+
+@pytest.fixture(autouse=True)
+def _credits_enabled(monkeypatch):
+    """With credits off nothing is charged (``billing_disabled_test``); these
+    test what each charge bills, and on which ledger, when they are on."""
+    monkeypatch.setattr(billing.settings.config, "enable_credit", True)
 
 
 @pytest.fixture(autouse=True)
@@ -72,7 +81,9 @@ def _async_db_client(spend_credits_return: int = 0) -> MagicMock:
     """
     client = MagicMock()
     client.spend_credits = AsyncMock(return_value=spend_credits_return)
+    client.spend_org_credits = AsyncMock(return_value=spend_credits_return)
     client.get_credits = MagicMock(return_value=0)
+    client.get_personal_org_owner = AsyncMock(return_value=None)
     return client
 
 
@@ -228,6 +239,34 @@ async def test_cost_usd_charges_post_flight_delta(tmp_block_costs_override):
 
 
 @pytest.mark.asyncio
+async def test_personal_org_member_notifies_billing_owner(tmp_block_costs_override):
+    tmp_block_costs_override(
+        [BlockCost(cost_amount=100, cost_type=BlockCostType.COST_USD)]
+    )
+    exec_entry = _node_exec(SearchTheWebBlock().id).model_copy(
+        update={"execution_context": ExecutionContext(organization_id="org-personal")}
+    )
+    db_client = _async_db_client(spend_credits_return=42)
+    db_client.get_personal_org_owner.return_value = "owner-user"
+
+    with (
+        patch(
+            "backend.executor.billing.get_database_manager_async_client",
+            return_value=db_client,
+        ),
+        patch("backend.executor.billing.get_db_client", return_value=MagicMock()),
+        patch("backend.executor.billing.handle_low_balance") as handle_lb,
+    ):
+        await charge_reconciled_usage(
+            exec_entry,
+            NodeExecutionStats(provider_cost=0.05, provider_cost_type="cost_usd"),
+        )
+
+    handle_lb.assert_called_once()
+    assert handle_lb.call_args.args[1] == "owner-user"
+
+
+@pytest.mark.asyncio
 async def test_positive_delta_survives_a_failing_low_balance_alert(
     tmp_block_costs_override,
 ):
@@ -260,7 +299,7 @@ async def test_positive_delta_survives_a_failing_low_balance_alert(
         delta, remaining = await charge_reconciled_usage(exec_entry, stats)
 
     assert (delta, remaining) == (5, 42)
-    add_spend.assert_awaited_once_with("expert-1", 5)
+    add_spend.assert_awaited_once_with("expert-1", 5, refund_of=None)
 
 
 @pytest.mark.asyncio
@@ -298,7 +337,7 @@ async def test_positive_delta_survives_a_failing_personal_org_lookup(
 
     assert (delta, remaining) == (5, 42)
     handle_lb.assert_not_called()
-    add_spend.assert_awaited_once_with("expert-1", 5)
+    add_spend.assert_awaited_once_with("expert-1", 5, refund_of=None)
 
 
 def test_a_run_queued_on_the_wallet_takes_its_pre_flight_charge_from_it(
@@ -584,6 +623,47 @@ async def test_pre_flight_charge_override_pins_reconciliation_baseline(
 
 
 @pytest.mark.asyncio
+async def test_an_experts_refund_goes_back_to_the_counters_its_charge_took(
+    tmp_block_costs_override,
+):
+    """The pre-flight charge keeps the receipt of the expert's spend counters
+    that took it, and a refund at reconciliation hands that receipt to the
+    meter, which takes the refund off those counters only
+    (``expert_spend.add_weekly_spend``)."""
+    tmp_block_costs_override([BlockCost(cost_amount=7, cost_type=BlockCostType.RUN)])
+    exec_entry = _node_exec(SearchTheWebBlock().id)
+    exec_entry.execution_context.expert_id = "expert-1"
+    receipt = SpendReceipt(counted={"expert-spend:expert-1:2026-W37": 0})
+    with (
+        patch("backend.executor.billing.get_db_client", return_value=MagicMock()),
+        patch(
+            "backend.executor.billing.add_weekly_spend_sync", return_value=receipt
+        ) as metered,
+    ):
+        charge_usage(exec_entry, execution_count=0)
+
+    metered.assert_called_once_with("expert-1", 7)
+    assert exec_entry.pre_flight_spend is receipt
+
+    with (
+        patch(
+            "backend.executor.billing.get_database_manager_async_client",
+            return_value=_async_db_client(),
+        ),
+        patch(
+            "backend.executor.billing.add_weekly_spend", new_callable=AsyncMock
+        ) as add_spend,
+    ):
+        # 12 was held up front and the run cost its 7.
+        delta, _ = await charge_reconciled_usage(
+            exec_entry, NodeExecutionStats(), pre_flight_charge=12
+        )
+
+    assert delta == -5
+    add_spend.assert_awaited_once_with("expert-1", -5, refund_of=receipt)
+
+
+@pytest.mark.asyncio
 async def test_charge_node_usage_pins_the_amount_actually_charged(
     tmp_block_costs_override,
 ):
@@ -665,7 +745,7 @@ async def test_charge_node_usage_leaves_the_baseline_alone_when_refused(
 TOKENS_MODEL = "claude-haiku-4-5-20251001"
 # OpenRouter models bill the provider's reported cost (COST_USD).
 COST_USD_MODEL = "moonshotai/kimi-k3"
-COST_USD_MODEL_WITHOUT_A_RATE = "z-ai/glm-5"
+COST_USD_MODEL_WITH_RATE_REMOVED = "z-ai/glm-5"
 ESTIMATED_INPUT = 1_000_000
 
 
@@ -738,16 +818,20 @@ async def test_a_stopped_llm_call_is_billed_its_estimated_input(
 
 @pytest.mark.asyncio
 async def test_a_stopped_call_on_a_model_with_no_input_rate_keeps_its_pre_flight_charge(
-    tmp_block_costs_override,
+    tmp_block_costs_override, monkeypatch
 ):
     from backend.blocks.llm import LLMModel
     from backend.data.block_cost_config import TOKEN_COST
 
-    assert LLMModel(COST_USD_MODEL_WITHOUT_A_RATE) not in TOKEN_COST
+    # Which catalog models carry a rate changes as rates are authored, so
+    # take this one's away rather than depend on the catalog.
+    monkeypatch.delitem(
+        TOKEN_COST, LLMModel(COST_USD_MODEL_WITH_RATE_REMOVED), raising=False
+    )
     exec_entry = _llm_priced_node(
         tmp_block_costs_override,
         BlockCostType.COST_USD,
-        COST_USD_MODEL_WITHOUT_A_RATE,
+        COST_USD_MODEL_WITH_RATE_REMOVED,
     )
     stats = NodeExecutionStats(abandoned_input_token_count=ESTIMATED_INPUT)
 

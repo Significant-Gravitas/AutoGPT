@@ -1,7 +1,10 @@
 """Pydantic request/response models for organization management."""
 
+import re
 from datetime import datetime
-from urllib.parse import urlparse
+from email.utils import getaddresses
+from typing import Literal
+from urllib.parse import quote
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -11,38 +14,10 @@ from backend.util.text_limits import (
     MAX_ID_LENGTH,
     MAX_LIST_ENTRIES,
     MAX_NAME_LENGTH,
-    MAX_URL_LENGTH,
     IDText,
 )
 
-# Hosts an org avatar URL may point at. Must stay in step with `images` in
-# autogpt_platform/frontend/next.config.mjs (domains + remotePatterns) —
-# guarded by test_avatar_allowlist_matches_frontend_image_config: next/image
-# matches the configured protocol exactly, so next/image errors at render
-# time for hosts outside that list.
-# storage.googleapis.com is our own media storage — the host uploaded
-# images live on — so an avatar uploaded like other images keeps working.
-ALLOWED_AVATAR_HOSTS = frozenset(
-    {
-        "images.unsplash.com",
-        "ddz4ak4pa3d19.cloudfront.net",
-        "upload.wikimedia.org",
-        "storage.googleapis.com",
-        "ideogram.ai",
-        "example.com",
-        "storage.cloud.google.com",
-        "lh3.googleusercontent.com",
-    }
-)
-
-# Hosts the frontend only whitelists over https (in remotePatterns but not in
-# `domains`) — an http:// avatar there would fail next/image at render time.
-HTTPS_ONLY_AVATAR_HOSTS = frozenset(
-    {
-        "storage.cloud.google.com",
-        "lh3.googleusercontent.com",
-    }
-)
+from .team_model import TeamResponse
 
 
 class CreateOrgRequest(BaseModel):
@@ -54,6 +29,13 @@ class CreateOrgRequest(BaseModel):
         pattern=r"^[a-z0-9][a-z0-9-]*$",
     )
     description: str | None = Field(default=None, max_length=MAX_DESCRIPTION_LENGTH)
+    for_team_plan: bool = Field(
+        default=False,
+        description=(
+            "Create it only together with the team plan AutoGPT set up for the "
+            "caller (`team_plan_waiting`); refused (409) when that can't start."
+        ),
+    )
 
 
 class UpdateOrgRequest(BaseModel):
@@ -65,93 +47,10 @@ class UpdateOrgRequest(BaseModel):
         pattern=r"^[a-z0-9][a-z0-9-]*$",
     )
     description: str | None = Field(default=None, max_length=MAX_DESCRIPTION_LENGTH)
-    avatar_url: str | None = Field(default=None, max_length=MAX_URL_LENGTH)
-
-    @field_validator("avatar_url")
-    @classmethod
-    def _avatar_url_must_use_an_allowed_host(cls, value: str | None) -> str | None:
-        """Reject avatar URLs the account menu cannot render safely.
-
-        The menu renders the avatar through optimized ``next/image``, which
-        errors at render time for hosts outside ``images`` in
-        ``next.config.mjs``; serving the URL as a plain ``<img>`` instead
-        would let the avatar's host see every member's IP address.
-        Only unambiguous same-origin paths pass as relative: browsers fold
-        ``\\`` into ``/`` inside http(s) URLs (so ``/\\host/x`` and
-        ``\\\\host/x`` resolve to ``host``), and ``//host/x`` is a
-        protocol-relative URL next/image refuses to optimize.
-        """
-        if value is None:
-            return value
-
-        # urlparse (like browser URL parsing) strips tabs, CR and LF from
-        # anywhere in a URL, so "/\t/attacker.example/x" silently becomes the
-        # protocol-relative "//attacker.example/x". Control characters have no
-        # business in a path, so reject them before any classification.
-        if "\t" in value or "\r" in value or "\n" in value:
-            raise ValueError(
-                "avatar_url must not contain tab, carriage-return or newline "
-                "characters; URL parsers strip them, which can turn the value "
-                "into a different URL than the one typed"
-            )
-        # Browsers treat "\" as "/" in http(s) URLs, so "\/host/x" and
-        # "\\host/x" parse as relative paths here but resolve to an
-        # attacker-chosen host; the backslash itself disqualifies the value.
-        if "\\" in value:
-            raise ValueError(
-                "avatar_url must not contain backslashes; browsers read them "
-                "as '/' in http(s) URLs, which turns relative paths into "
-                "network paths"
-            )
-        # A leading "//" is a protocol-relative URL, not a local path.
-        if value.startswith("//"):
-            raise ValueError(
-                "avatar_url must not be a protocol-relative URL ('//host/...'); "
-                "use an absolute http(s) URL or a path starting with a single '/'"
-            )
-
-        parsed = urlparse(value)
-        if parsed.scheme in ("http", "https"):
-            if parsed.hostname not in ALLOWED_AVATAR_HOSTS:
-                raise ValueError(
-                    "avatar_url must be an http(s) URL on an allowed media host "
-                    f"({', '.join(sorted(ALLOWED_AVATAR_HOSTS))}) or a path "
-                    "starting with a single '/'"
-                )
-            if parsed.username is not None or parsed.password is not None:
-                # userinfo has no legitimate use in an avatar URL, and
-                # next/image's optimizer fetches the URL server-side, where
-                # fetch() rejects http(s) URLs that embed credentials
-                # (WHATWG fetch: "url includes credentials" -> TypeError),
-                # so the avatar would silently fall back to the initial.
-                raise ValueError(
-                    "avatar_url must not embed credentials (user:password@host)"
-                )
-            # urlparse validates the port lazily; touching it rejects
-            # "https://host:invalid/..." before the URL gets persisted.
-            try:
-                parsed.port  # noqa: B018 — attribute access is the validation
-            except ValueError as exc:
-                raise ValueError(f"avatar_url has an invalid port: {exc}") from exc
-            if parsed.scheme == "http" and parsed.hostname in HTTPS_ONLY_AVATAR_HOSTS:
-                raise ValueError(
-                    f"avatar_url host {parsed.hostname} is only allowed over https"
-                )
-            return value
-        if parsed.scheme:
-            # javascript:, data:, ftp:, ... — not a renderable image URL
-            raise ValueError(
-                "avatar_url must be an http(s) URL or a path starting with a single '/'"
-            )
-        if not value.startswith("/"):
-            # e.g. "a.png" — resolves against the current page's path
-            # (e.g. /settings/...), not the media prefix
-            raise ValueError(
-                "avatar_url must be an absolute http(s) URL on an allowed media "
-                "host or a path starting with a single '/'"
-            )
-        # an unambiguous same-origin path — renders from our own origin
-        return value
+    # Shared-memory hold buffer toggle. None → leave unchanged. Persisted to
+    # Organization.settings["memory"]["holdBuffer"] — the exact key
+    # copilot/graphiti/tiers.hold_buffer_enabled reads.
+    memory_hold_buffer: bool | None = None
 
 
 class UpdateOrgData(BaseModel):
@@ -164,6 +63,41 @@ class UpdateOrgData(BaseModel):
     slug: str | None = None
     description: str | None = None
     avatar_url: str | None = None
+    memory_hold_buffer: bool | None = None
+
+
+def _hold_buffer_from_settings(settings) -> bool:
+    """Read ``settings["memory"]["holdBuffer"]``, defaulting to True.
+
+    Mirrors ``copilot/graphiti/tiers.hold_buffer_enabled`` exactly (same key
+    path, same default) so the API surfaces the value the shared-write
+    governance path actually enforces. Any missing/malformed setting → True
+    (the safer, review-gated default). Handles both a parsed dict and the raw
+    JSON-string form the settings column can hold.
+    """
+    if isinstance(settings, str):
+        import json
+
+        try:
+            settings = json.loads(settings)
+        except (json.JSONDecodeError, TypeError):
+            return True
+    if not isinstance(settings, dict):
+        return True
+    memory = settings.get("memory")
+    if not isinstance(memory, dict):
+        return True
+    return bool(memory.get("holdBuffer", True))
+
+
+def _uploaded_avatar(org_id: str, avatar_url: str | None) -> str | None:
+    """The organization's picture if it is one it uploaded
+    (`store_media.upload_media`), else None: a stored address that points
+    anywhere else is never given out."""
+    uploaded = rf"/api/orgs/{re.escape(quote(org_id, safe=''))}/avatar/\w[\w.-]*"
+    if avatar_url and re.fullmatch(uploaded, avatar_url, re.ASCII):
+        return avatar_url
+    return None
 
 
 class OrgResponse(BaseModel):
@@ -175,19 +109,70 @@ class OrgResponse(BaseModel):
     is_personal: bool
     member_count: int
     created_at: datetime
+    # Reflects Organization.settings["memory"]["holdBuffer"]; True when absent.
+    memory_hold_buffer: bool = True
 
     @staticmethod
-    def from_db(org, member_count: int = 0) -> "OrgResponse":
+    def from_db(org, member_count: int) -> "OrgResponse":
         return OrgResponse(
             id=org.id,
             name=org.name,
             slug=org.slug,
-            avatar_url=org.avatarUrl,
+            avatar_url=_uploaded_avatar(org.id, org.avatarUrl),
             description=org.description,
             is_personal=org.isPersonal,
             member_count=member_count,
             created_at=org.createdAt,
+            memory_hold_buffer=_hold_buffer_from_settings(
+                getattr(org, "settings", None)
+            ),
         )
+
+
+class DefaultOrgResponse(OrgResponse):
+    """The caller's personal organization, with its default team and what the
+    caller may do."""
+
+    default_team: TeamResponse | None = Field(
+        default=None,
+        description=(
+            "The organization's default team, as the workspace list shows it; "
+            "null if it has none. Opens a personal account's workspace without "
+            "a second request."
+        ),
+    )
+    can_create_organization: bool = Field(
+        description=(
+            "Whether this account may create a team organization or convert its "
+            "personal one. Access inherited from someone else's team "
+            "organization doesn't count."
+        )
+    )
+    covering_org_id: str | None = Field(
+        default=None,
+        description=(
+            "The team organization whose plan covers the caller, the one they "
+            "joined most recently if several do, when their personal "
+            "organization would ask them for a plan (none of their own, "
+            "payments on). A device with no workspace saved opens it rather "
+            "than that paywall. Null otherwise, and with organizations off."
+        ),
+    )
+    team_plan_waiting: bool | None = Field(
+        default=False,
+        description=(
+            "AutoGPT set up a team plan for the caller, which starts when they "
+            "create their team organization. The paywall offers that first. "
+            "Null when that couldn't be read."
+        ),
+    )
+    team_plan_organization_name: str | None = Field(
+        default=None,
+        description=(
+            "The name that organization has to have, when the plan was set up "
+            "for one."
+        ),
+    )
 
 
 class OrgMemberResponse(BaseModel):
@@ -257,11 +242,32 @@ class CreateInvitationRequest(BaseModel):
     @field_validator("email")
     @classmethod
     def _normalize_email(cls, email: str) -> str:
-        # Stored lowercase so the invitee's pending list can match it exactly.
-        email = email.strip().lower()
-        if not email:
-            raise ValueError("email must not be blank")
-        return email
+        # One address, stored lowercase: it goes to the email provider's To
+        # field as it is, and the invitee's pending list matches it exactly.
+        return one_email_address(email)
+
+
+def one_email_address(email: str) -> str:
+    """*email* trimmed and lowercased, refused unless it is one address."""
+    email = email.strip().lower()
+    if not email:
+        raise ValueError("email must not be blank")
+    if not _one_address(email):
+        raise ValueError("email must be one email address")
+    return email
+
+
+def _one_address(email: str) -> bool:
+    """*email* is one plain address: no list, display name, quoting or line
+    break. Any domain, reserved ones such as ``.local`` included, as a
+    self-hosted deployment's accounts may use them."""
+    local, at, domain = email.partition("@")
+    return (
+        bool(local and at and domain)
+        and "@" not in domain
+        and not any(ch.isspace() or ch in ',;<>()[]"\\' for ch in email)
+        and getaddresses([email]) == [("", email)]
+    )
 
 
 class InvitationResponse(BaseModel):
@@ -288,12 +294,29 @@ class InvitationResponse(BaseModel):
 
 
 class InvitationCreateResponse(InvitationResponse):
-    """Extended response returned only from POST /invitations -- includes the token."""
+    """Returned only by create and resend: includes the token, which the
+    invitation's link carries."""
 
     token: str
+    email_sent: bool = Field(
+        default=False,
+        description=(
+            "Whether the invitation's link was emailed to its address. When it "
+            "wasn't, the link can be shared by hand."
+        ),
+    )
+    join_url: str | None = Field(
+        default=None,
+        description=(
+            "The invitation's link, as its email carries it. None when the "
+            "server has no frontend address (FRONTEND_BASE_URL) to build it on."
+        ),
+    )
 
     @staticmethod
-    def from_db(inv) -> "InvitationCreateResponse":
+    def from_db(
+        inv, email_sent: bool = False, join_url: str | None = None
+    ) -> "InvitationCreateResponse":
         return InvitationCreateResponse(
             id=inv.id,
             email=inv.email,
@@ -303,4 +326,88 @@ class InvitationCreateResponse(InvitationResponse):
             expires_at=inv.expiresAt,
             created_at=inv.createdAt,
             team_ids=inv.teamIds,
+            email_sent=email_sent,
+            join_url=join_url,
+        )
+
+
+class InvitationAcceptResponse(BaseModel):
+    orgId: str
+    message: str
+
+
+InvitationStatus = Literal["pending", "accepted", "revoked", "expired"]
+
+
+class InvitationDetailsResponse(BaseModel):
+    """An invitation as its link shows it to a signed-in account. An account
+    it wasn't sent to gets only the organization's name and, partly hidden,
+    the address it went to; the rest is None for it."""
+
+    org_id: str | None = Field(
+        description=(
+            "None for an account the invitation wasn't sent to, unless it is "
+            "already a member of the org."
+        )
+    )
+    org_name: str
+    invited_by: str | None = Field(
+        description=(
+            "Who sent it, as the members list shows them: name, else email. "
+            "None once their account is gone, and for an account it wasn't "
+            "sent to."
+        )
+    )
+    email: str = Field(
+        description=(
+            "The address it was sent to; partly hidden unless it is the "
+            "signed-in account's."
+        )
+    )
+    email_matches: bool
+    status: InvitationStatus | None = Field(
+        description="None for an account the invitation wasn't sent to."
+    )
+    is_member: bool = Field(
+        description="Whether the signed-in account is already a member of the org."
+    )
+    is_admin: bool | None = Field(
+        description="None for an account the invitation wasn't sent to."
+    )
+    is_billing_manager: bool | None = Field(
+        description="None for an account the invitation wasn't sent to."
+    )
+    expires_at: datetime | None = Field(
+        description="None for an account the invitation wasn't sent to."
+    )
+
+
+class UserInvitationResponse(BaseModel):
+    """Invitation as seen by the INVITEE (GET /invitations/pending).
+
+    Includes the inviting organization's display information. The token stays
+    in the invitation's email; the invitee accepts or declines from this list
+    by id instead.
+    """
+
+    id: str
+    org_id: str
+    org_name: str
+    org_slug: str
+    is_admin: bool
+    is_billing_manager: bool
+    expires_at: datetime
+    created_at: datetime
+
+    @staticmethod
+    def from_db(inv) -> "UserInvitationResponse":
+        return UserInvitationResponse(
+            id=inv.id,
+            org_id=inv.orgId,
+            org_name=inv.Org.name if inv.Org else "",
+            org_slug=inv.Org.slug if inv.Org else "",
+            is_admin=inv.isAdmin,
+            is_billing_manager=inv.isBillingManager,
+            expires_at=inv.expiresAt,
+            created_at=inv.createdAt,
         )
