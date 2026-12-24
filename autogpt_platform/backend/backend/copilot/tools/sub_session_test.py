@@ -1037,7 +1037,9 @@ class TestGetSubSessionResult:
 
         assert result.success is True
         assert looked_up == ["inner-7"]
-        assert "sub_session_id is required" not in result.output
+        assert isinstance(result.output, str)
+        answer = SubSessionStatusResponse.model_validate_json(result.output)
+        assert (answer.status, answer.sub_session_id) == ("running", "inner-7")
 
     @pytest.mark.asyncio
     async def test_progress_reads_an_old_sub_without_its_stored_memory_block(
