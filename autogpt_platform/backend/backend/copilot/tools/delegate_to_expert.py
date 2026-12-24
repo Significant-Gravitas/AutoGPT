@@ -361,20 +361,31 @@ async def run_delegated_turn(
     (``TurnNotDispatched`` is re-raised after). ``first_task`` marks the
     expert's first turn ever, in any chat (see ``_FIRST_TASK_NOTE``).
     """
-    caller = await _caller_name(user_id, session.expert_id, session)
-    # The task's turn joins this turn's tree.
-    envelope = get_current_envelope()
     task_id = task_id or str(uuid.uuid4())
     started_at = time.monotonic()
     try:
+        try:
+            caller = await _caller_name(user_id, session.expert_id, session)
+            message = _handoff_message(
+                caller, system_context, prompt, first_task=first_task
+            )
+            timeout = max(0, min(wait_for_result, MAX_SUB_SESSION_WAIT_SECONDS))
+            permissions = get_current_permissions()
+            # The task's turn joins this turn's tree.
+            envelope = get_current_envelope()
+            message_metadata = {
+                **sent_from_metadata(session, caller),
+                DELEGATED_TASK_KEY: task_id,
+                **({TREE_KEY: envelope.tree_id} if envelope is not None else {}),
+            }
+        except Exception as e:
+            raise TurnNotDispatched(f"The task could not be prepared: {e}") from e
         outcome, result = await run_copilot_turn_via_queue(
             session_id=inner_session_id,
             user_id=user_id,
-            message=_handoff_message(
-                caller, system_context, prompt, first_task=first_task
-            ),
-            timeout=max(0, min(wait_for_result, MAX_SUB_SESSION_WAIT_SECONDS)),
-            permissions=get_current_permissions(),
+            message=message,
+            timeout=timeout,
+            permissions=permissions,
             tool_call_id=(
                 delegation_call_id(session.session_id)
                 if session.session_id
@@ -384,11 +395,7 @@ async def run_delegated_turn(
             # A teammate keeps their own teammates; depth still bounds the chain.
             spawn=SpawnRequest(may_spawn=True),
             allow_queue=False,
-            message_metadata={
-                **sent_from_metadata(session, caller),
-                DELEGATED_TASK_KEY: task_id,
-                **({TREE_KEY: envelope.tree_id} if envelope is not None else {}),
-            },
+            message_metadata=message_metadata,
         )
     except TurnNotDispatched:
         # Nothing reached the queue, so a thread opened for this task is

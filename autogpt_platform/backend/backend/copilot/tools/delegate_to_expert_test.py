@@ -13,7 +13,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from unittest.mock import ANY, AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock, Mock
 
 import pytest
 
@@ -1505,18 +1505,12 @@ class TestATaskIsAskedForByName:
         assert "Streamed" not in polled.model_dump_json()
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "status, began, own",
-        [
-            pytest.param("failed", 2, False, id="a later turn failed"),
-            pytest.param("failed", 0, True, id="the task's turn failed"),
-            pytest.param("running", 2, True, id="one began after the failed one"),
-            pytest.param(None, 2, True, id="nothing is known of the failed one"),
-        ],
-    )
+    @pytest.mark.parametrize("finished", [True, False])
     async def test_a_later_turn_that_failed_before_its_message_was_saved(
-        self, status, began, own, roster, mock_turn, mock_sessions, monkeypatch
+        self, finished, roster, mock_turn, mock_sessions, monkeypatch
     ):
+        """What the task's own turn had written when it broke off, without a note of
+        that, looks the same but for the duration a turn is given at a good end."""
         parent, thread = await _delegate(mock_sessions)
         thread.messages = [_task_from(parent, "t-1")]
 
@@ -1526,14 +1520,8 @@ class TestATaskIsAskedForByName:
                     role="assistant",
                     content="The first answer",
                     created_at=_ASKED_AT + timedelta(minutes=1),
+                    duration_ms=60_000 if finished else None,
                 )
-            )
-            turn = _running(since=_ASKED_AT + timedelta(minutes=began))
-            turn.status = status
-            monkeypatch.setattr(
-                delegated_answer.stream_registry,
-                "get_session",
-                AsyncMock(return_value=turn if status else None),
             )
             return "failed", SessionResult(response_text="Streamed")
 
@@ -1548,7 +1536,7 @@ class TestATaskIsAskedForByName:
 
         assert isinstance(polled, SubSessionStatusResponse)
         assert (polled.status, polled.response) == (
-            ("error", None) if own else ("completed", "The first answer")
+            ("completed", "The first answer") if finished else ("error", None)
         )
 
     @pytest.mark.asyncio
@@ -3054,6 +3042,33 @@ class TestASendThatFailed:
         deleted = self._failed_send(monkeypatch, TurnNotDispatched("redis down"))
         with pytest.raises(TurnNotDispatched):
             await self._delegate()
+        deleted.assert_awaited_once_with(mock_sessions[0].session_id, "alice")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "breaks",
+        [
+            "_caller_name",
+            "_handoff_message",
+            "get_current_permissions",
+            "get_current_envelope",
+            "sent_from_metadata",
+        ],
+    )
+    async def test_what_fails_before_the_send_is_not_unconfirmed(
+        self, breaks, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        """Otto may simply hand it over again."""
+        monkeypatch.setattr(
+            delegate_to_expert, breaks, Mock(side_effect=RuntimeError("db down"))
+        )
+        deleted = AsyncMock()
+        monkeypatch.setattr(delegate_to_expert, "delete_chat_session", deleted)
+
+        with pytest.raises(TurnNotDispatched, match="db down"):
+            await self._delegate()
+
+        mock_turn.assert_not_awaited()
         deleted.assert_awaited_once_with(mock_sessions[0].session_id, "alice")
 
     @pytest.mark.asyncio

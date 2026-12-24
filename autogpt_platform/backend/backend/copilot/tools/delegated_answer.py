@@ -13,7 +13,6 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from backend.copilot import stream_registry
 from backend.copilot.gate.held import (
     answered_review_id,
     is_result_row,
@@ -60,8 +59,8 @@ class SavedAnswer(BaseModel):
     # saved thread has them.
     task: ChatMessage | None = None
     went_on: ChatMessage | None = None
-    # When the words were saved that an answer ends on.
-    said_at: datetime | None = None
+    # Whether the turn that wrote its last words is known to have ended well.
+    finished: bool = False
 
 
 async def answer_after_waiting(
@@ -115,15 +114,8 @@ async def answer_of_a_poll(
     if answer.task is None or answer.went_on is not None:
         return answer
     if outcome == "failed":
-        # A turn can fail before it saved the message it began with.
-        failed = await stream_registry.get_session(inner_session_id)
-        is_later = (
-            failed is not None
-            and failed.status == "failed"
-            and answer.said_at is not None
-            and answer.said_at < failed.created_at
-        )
-        return answer if is_later else _failed(answer)
+        # A later turn can fail before it saved the message it began with.
+        return answer if answer.finished else _failed(answer)
     if answer.outcome == "refused":
         return SavedAnswer(outcome=outcome, result=result)
     # The turn that never started wrote nothing, so these words are from before it.
@@ -195,7 +187,12 @@ def _came_to(
             [call for row in seen for call in row.tool_calls or []], _outputs(seen)
         ),
     )
-    return SavedAnswer(outcome="completed", result=result, said_at=last.created_at)
+    return SavedAnswer(
+        outcome="completed",
+        result=result,
+        # Only a turn that didn't fail or stop gets its duration saved.
+        finished=last.duration_ms is not None,
+    )
 
 
 def refusal_in(
