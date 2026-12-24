@@ -26,12 +26,18 @@ from backend.data.skill_content_approvals import (
     parse_content_approvals,
 )
 from backend.data.skill_learning import owner_key_for
+from backend.data.skill_owner_keys import (
+    canonical_owner_key,
+    find_head_row,
+    short_owner_key,
+)
 from backend.data.skill_revocations import (
     invalidate_source_versions as invalidate_source_versions,
 )
 from backend.data.skill_revocations import (
     latest_independent_version_id as latest_independent_version_id,
 )
+from backend.data.skill_scope import resolve_skill_registry_scope
 from backend.data.skill_version_files import SkillVersionFile
 from backend.data.skill_version_queries import list_version_summaries, version_summary
 from backend.data.skill_version_store import (
@@ -64,6 +70,7 @@ class SkillHeadRecord(BaseModel):
     user_id: str
     expert_id: str | None
     owner_key: str
+    organization_id: str | None = None
     skill_name: str
     current_version: int
     current_version_id: str | None
@@ -88,7 +95,8 @@ class SkillHeadRecord(BaseModel):
             id=row.id,
             user_id=row.userId,
             expert_id=row.expertId,
-            owner_key=row.ownerKey,
+            owner_key=canonical_owner_key(row.ownerKey, row.organizationId),
+            organization_id=row.organizationId,
             skill_name=row.skillName,
             current_version=row.currentVersion,
             current_version_id=row.currentVersionId,
@@ -105,6 +113,7 @@ class SkillVersionRecord(BaseModel):
     user_id: str
     expert_id: str | None
     owner_key: str
+    organization_id: str | None = None
     skill_name: str
     head_id: str
     version: int
@@ -139,7 +148,8 @@ class SkillVersionRecord(BaseModel):
             id=row.id,
             user_id=row.userId,
             expert_id=row.expertId,
-            owner_key=row.ownerKey,
+            owner_key=canonical_owner_key(row.ownerKey, row.organizationId),
+            organization_id=row.organizationId,
             skill_name=row.skillName,
             head_id=row.headId,
             version=row.version,
@@ -174,22 +184,20 @@ class SkillVersionRecord(BaseModel):
 async def get_head(
     user_id: str, owner_key: str, skill_name: str
 ) -> SkillHeadRecord | None:
-    row = await prisma.models.SkillHead.prisma().find_unique(
-        where={
-            "userId_ownerKey_skillName": {
-                "userId": user_id,
-                "ownerKey": owner_key,
-                "skillName": skill_name,
-            }
-        }
-    )
+    row = await find_head_row(None, user_id, owner_key, skill_name)
     return SkillHeadRecord.from_db(row) if row else None
 
 
 async def ensure_head(
-    user_id: str, expert_id: str | None, skill_name: str
+    user_id: str,
+    expert_id: str | None,
+    skill_name: str,
+    *,
+    organization_id: str | None = None,
 ) -> SkillHeadRecord:
-    owner_key = owner_key_for(expert_id)
+    registry = await resolve_skill_registry_scope(user_id, expert_id, organization_id)
+    organization_id = registry.organization_id
+    owner_key = owner_key_for(expert_id, organization_id)
     existing = await get_head(user_id, owner_key, skill_name)
     if existing is not None:
         return existing
@@ -198,6 +206,7 @@ async def ensure_head(
             data={
                 "userId": user_id,
                 "expertId": expert_id,
+                "organizationId": organization_id,
                 "ownerKey": owner_key,
                 "skillName": skill_name,
             }
@@ -215,16 +224,34 @@ async def list_heads(
 ) -> list[SkillHeadRecord]:
     where: prisma.types.SkillHeadWhereInput = {"userId": user_id}
     if owner_key is not None:
-        where["ownerKey"] = owner_key
+        short, organization_id = short_owner_key(owner_key)
+        where["OR"] = [
+            {"ownerKey": owner_key},
+            {"ownerKey": short, "organizationId": organization_id},
+        ]
     rows = await prisma.models.SkillHead.prisma().find_many(where=where)
-    return [SkillHeadRecord.from_db(row) for row in rows]
+    return _one_head_per_skill([SkillHeadRecord.from_db(row) for row in rows], rows)
 
 
 async def list_use_paused_skill_names(user_id: str, owner_key: str) -> list[str]:
-    rows = await prisma.models.SkillHead.prisma().find_many(
-        where={"userId": user_id, "ownerKey": owner_key, "NOT": [{"usePausedAt": None}]}
-    )
-    return [row.skillName for row in rows]
+    return [
+        head.skill_name
+        for head in await list_heads(user_id, owner_key)
+        if head.use_paused_at is not None
+    ]
+
+
+def _one_head_per_skill(
+    heads: list[SkillHeadRecord], rows: list[prisma.models.SkillHead]
+) -> list[SkillHeadRecord]:
+    """One head per owner and skill: of twins in both key forms
+    (`find_head_row`), the one already in the full form."""
+    chosen: dict[tuple[str, str], SkillHeadRecord] = {}
+    for head, row in zip(heads, rows):
+        key = (head.owner_key, head.skill_name)
+        if key not in chosen or row.ownerKey == head.owner_key:
+            chosen[key] = head
+    return list(chosen.values())
 
 
 async def update_head_policy(
@@ -336,6 +363,7 @@ async def create_version(
                 data: prisma.types.SkillVersionCreateInput = {
                     "userId": user_id,
                     "expertId": head.expert_id,
+                    "organizationId": head.organization_id,
                     "ownerKey": head.owner_key,
                     "skillName": head.skill_name,
                     "headId": head.id,
@@ -432,6 +460,7 @@ async def list_recent_versions(
     user_id: str,
     *,
     owner_key: str | None = None,
+    organization_id: str | None = None,
     origin: str | None = None,
     state: str | None = None,
     limit: int = 50,
@@ -439,6 +468,7 @@ async def list_recent_versions(
     rows = await list_version_summaries(
         user_id,
         owner_key=owner_key,
+        organization_id=organization_id,
         origin=origin,
         states=[state] if state is not None else None,
         limit=limit,
@@ -447,10 +477,14 @@ async def list_recent_versions(
 
 
 async def list_open_decisions(
-    user_id: str, owner_key: str | None = None
+    user_id: str, owner_key: str | None = None, *, organization_id: str | None = None
 ) -> list[SkillVersionRecord]:
     return await list_recent_versions(
-        user_id, owner_key=owner_key, state=OPEN_DECISION_STATE, limit=100
+        user_id,
+        owner_key=owner_key,
+        organization_id=organization_id,
+        state=OPEN_DECISION_STATE,
+        limit=100,
     )
 
 

@@ -91,7 +91,7 @@ async def store_version_files(
     ]
     if not files:
         return StoredPackage(manifest=manifest, stored=0)
-    await _lock_user_files(tx, user_id)
+    await lock_user_files(tx, user_id)
     by_hash = {ref.sha256: content for ref, content in zip(manifest, contents)}
     held = await query_raw_with_schema(
         'SELECT "sha256" FROM {schema_prefix}"SkillFileContent" '
@@ -160,7 +160,7 @@ async def prune_version_history(user_id: str, head_id: str) -> int:
     versions were pruned. Never raises: the next save prunes again."""
     try:
         async with transaction() as tx:
-            await _lock_user_files(tx, user_id)
+            await lock_user_files(tx, user_id)
             pruned = await query_raw_with_schema(
                 _PRUNE_VERSIONS,
                 user_id,
@@ -178,11 +178,31 @@ async def prune_version_history(user_id: str, head_id: str) -> int:
                 if isinstance(ref.get("sha256"), str)
             }
             if hashes:
-                await _delete_unlisted_files(tx, user_id, sorted(hashes))
+                await execute_raw_with_schema(
+                    _DELETE_UNLISTED + ' AND c."sha256" = ANY($2::text[])',
+                    user_id,
+                    sorted(hashes),
+                    client=tx,
+                )
     except Exception:
         logger.error(f"Could not prune skill history {head_id}", exc_info=True)
         return 0
     return len(pruned)
+
+
+async def lock_user_files(tx: Prisma, user_id: str) -> None:
+    # execute_raw, not query_raw: pg_advisory_xact_lock returns void.
+    await tx.execute_raw(
+        "SELECT pg_advisory_xact_lock(hashtextextended('skill-files:' || $1, 0))",
+        user_id,
+    )
+
+
+async def delete_unlisted_files(tx: Prisma, user_id: str) -> int:
+    """Delete the files no version of *user_id*'s lists any more, and say how
+    many. Call in the transaction that deleted the versions, which took
+    :func:`lock_user_files` before its first delete, as a save does."""
+    return await execute_raw_with_schema(_DELETE_UNLISTED, user_id, client=tx)
 
 
 async def move_inline_package_files() -> int:
@@ -264,9 +284,18 @@ RETURNING r."packageManifest"
 """
 
 
+_DELETE_UNLISTED = (
+    'DELETE FROM {schema_prefix}"SkillFileContent" c WHERE c."userId" = $1 '
+    "AND NOT EXISTS ("
+    'SELECT 1 FROM {schema_prefix}"SkillVersion" v WHERE v."userId" = $1 '
+    'AND v."packageManifest" @> jsonb_build_array('
+    "jsonb_build_object('sha256', c.\"sha256\")))"
+)
+
+
 async def _move_one(version_id: str, user_id: str) -> int:
     async with bounded_transaction(_MOVE_STATEMENT_TIMEOUT_MS) as tx:
-        await _lock_user_files(tx, user_id)
+        await lock_user_files(tx, user_id)
         rows = await query_raw_with_schema(
             'SELECT "packageFiles" FROM {schema_prefix}"SkillVersion" '
             'WHERE "id" = $1 AND "userId" = $2 AND "packageFiles" IS NOT NULL '
@@ -292,28 +321,6 @@ async def _move_one(version_id: str, user_id: str) -> int:
             client=tx,
         )
     return 1
-
-
-async def _delete_unlisted_files(tx: Prisma, user_id: str, hashes: list[str]) -> None:
-    await execute_raw_with_schema(
-        'DELETE FROM {schema_prefix}"SkillFileContent" c '
-        'WHERE c."userId" = $1 AND c."sha256" = ANY($2::text[]) '
-        "AND NOT EXISTS ("
-        'SELECT 1 FROM {schema_prefix}"SkillVersion" v WHERE v."userId" = $1 '
-        'AND v."packageManifest" @> jsonb_build_array('
-        "jsonb_build_object('sha256', c.\"sha256\")))",
-        user_id,
-        hashes,
-        client=tx,
-    )
-
-
-async def _lock_user_files(tx: Prisma, user_id: str) -> None:
-    # execute_raw, not query_raw: pg_advisory_xact_lock returns void.
-    await tx.execute_raw(
-        "SELECT pg_advisory_xact_lock(hashtextextended('skill-files:' || $1, 0))",
-        user_id,
-    )
 
 
 def _json_refs(value: Any) -> list[dict[str, Any]]:

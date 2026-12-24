@@ -1,5 +1,6 @@
-import { useListExperts } from "@/app/api/__generated__/endpoints/experts/experts";
+import { useListExperts } from "@/services/experts/scoped-queries";
 import { useEffect, useState } from "react";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 import {
   getActiveExperts,
   getScopeName,
@@ -13,7 +14,13 @@ export function useMemoryScope() {
     readExpertScopeFromUrl,
   );
 
-  const expertsQuery = useListExperts();
+  const organizationID = useOrgTeamStore((state) => state.activeOrgID);
+  const isLoaded = useOrgTeamStore(isWorkspaceOpen);
+  const expertsQuery = useListExperts(undefined, undefined, {
+    organizationId: organizationID,
+    teamId: null,
+    isReady: isLoaded,
+  });
   const expertsSettled = expertsQuery.data?.status === 200;
   const experts = getActiveExperts(
     expertsQuery.data?.status === 200 ? expertsQuery.data.data : undefined,

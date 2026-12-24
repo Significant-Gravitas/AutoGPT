@@ -12,11 +12,7 @@ from autogpt_libs.auth.jwt_utils import parse_jwt_token_async
 from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from starlette.middleware.cors import CORSMiddleware
 
-from backend.api.conn_manager import (
-    ConnectionManager,
-    _is_ws_close_race,
-    accept_once,
-)
+from backend.api.conn_manager import ConnectionManager, _is_ws_close_race, accept_once
 from backend.api.model import (
     WSAuthenticateRequest,
     WSMessage,
@@ -33,7 +29,7 @@ from backend.api.session_auth import (
 from backend.api.utils.cors import build_cors_params
 from backend.api.utils.validation_errors import loggable_validation_errors
 from backend.data import redis_client
-from backend.data.db_accessors import auth_session_db, user_db
+from backend.data.db_accessors import auth_session_db, orgs_db, user_db
 from backend.data.user import is_user_account_closed, is_user_banned
 from backend.monitoring.instrumentation import (
     instrument_fastapi,
@@ -301,9 +297,19 @@ async def handle_subscribe(
 
     elif message.method == WSMethod.SUBSCRIBE_GRAPH_EXECS:
         sub_req = WSSubscribeGraphExecutionsRequest.model_validate(message.data)
+        organization_id, team_id = sub_req.organization_id, sub_req.team_id
+        if not {"organization_id", "team_id"} & sub_req.model_fields_set:
+            # A web app tab loaded before v0.12.7, the first version to send a
+            # scope here, names none: all its work is in the personal
+            # organization's default team. Remove this once nothing subscribes
+            # without a scope: no tab that old is still open, and no other
+            # client of this socket predates organizations.
+            organization_id, team_id = await orgs_db().get_user_default_team(user_id)
         channel_key = await connection_manager.subscribe_graph_execs(
             user_id=user_id,
             graph_id=sub_req.graph_id,
+            organization_id=organization_id,
+            team_id=team_id,
             websocket=websocket,
         )
 
@@ -484,6 +490,13 @@ async def _handle_request(
             websocket,
             message,
             "Invalid message data. Refer to the API schema",
+            retryable=False,
+        )
+    except HTTPException:
+        await _answer_failure(
+            websocket,
+            message,
+            "Subscription not available for this account",
             retryable=False,
         )
     except ValueError as e:

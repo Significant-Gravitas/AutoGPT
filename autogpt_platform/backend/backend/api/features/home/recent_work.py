@@ -21,7 +21,7 @@ from backend.data.activity_event import ActivityEvent
 from backend.data.execution import GraphExecutionMeta
 
 from .briefing import live_run_items, to_outcome
-from .helpers import UNKNOWN_AGENT, AgentRef, to_home_expert
+from .helpers import UNKNOWN_AGENT, AgentScopeMap, to_home_expert
 from .models import (
     HomeBriefingOutcome,
     HomeRecentWork,
@@ -65,7 +65,7 @@ def compose_recent_work(
     executions: list[GraphExecutionMeta],
     events: list[ActivityEvent],
     expert_by_id: dict[str, Expert],
-    agent_by_graph: dict[str, AgentRef],
+    agent_by_graph: AgentScopeMap,
     session_titles: dict[str, str | None],
 ) -> HomeRecentWork:
     since = now - _WINDOW
@@ -153,7 +153,7 @@ def _event_key(
 
 
 def _actor(
-    key: ActorKey, expert_by_id: dict[str, Expert], agent_by_graph: dict[str, AgentRef]
+    key: ActorKey, expert_by_id: dict[str, Expert], agent_by_graph: AgentScopeMap
 ) -> HomeWorkActor:
     kind, ref = key
     if kind == "expert":

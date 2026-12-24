@@ -221,7 +221,6 @@ class GithubMakePullRequestBlock(Block):
                     "https://github.com/owner/repo/pull/1",
                 )
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
@@ -763,7 +762,6 @@ class GithubMergePullRequestBlock(Block):
                     "Pull Request successfully merged",
                 )
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
         )
 

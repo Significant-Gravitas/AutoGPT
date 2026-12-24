@@ -11,10 +11,17 @@ from backend.copilot.learning.owner_actions import restore_version
 from backend.data import skill_publication as publication
 from backend.data import skill_version_store as store
 from backend.data import skill_versions as versions
+from backend.data.account_erasure import org_segment
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
-from backend.data.skill_learning_test import _cleanup, _create_user, _source
+from backend.data.skill_learning_test import (
+    _cleanup,
+    _create_user,
+    _owner_key,
+    _personal_tenancy,
+    _source,
+)
 from backend.data.skill_package import file_sha256
-from backend.data.skill_publication import VersionDraft
+from backend.data.skill_publication import ReviewStamp, VersionDraft
 from backend.data.skill_version_files import SkillVersionFile, parse_version_files
 
 SCRIPT = SkillVersionFile.from_content("scripts/check.py", b"print('same')")
@@ -110,7 +117,9 @@ async def test_history_keeps_the_newest_versions_and_what_open_work_points_at(
         await _save(user, [a], restored_from_version_id=v4.id)
         await _save(user, [a])
 
-        listed = await versions.list_versions(user, "personal", "store-check")
+        listed = await versions.list_versions(
+            user, await _owner_key(user), "store-check"
+        )
         whole = {v.version for v in listed if v.state != store.PRUNED_STATE}
         pruned = [v for v in listed if v.state == store.PRUNED_STATE]
 
@@ -213,7 +222,72 @@ async def test_a_cleanup_waits_for_a_version_being_written_with_a_file_it_frees(
         await _cleanup(user)
 
 
-async def _until_blocked_or_done(task: asyncio.Task, user: str) -> None:
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_erasure_and_a_reviewed_save_with_files_do_not_deadlock(
+    server, mocker
+):
+    """The save has locked its source's row, which the erasure deletes, when
+    the erasure asks for the user's file lock."""
+    user = str(uuid4())
+    await _create_user(user)
+    spawned: list[asyncio.Task] = []
+    try:
+        organization_id, _ = await _personal_tenancy(user)
+        source = await _source(user)
+        head = await versions.ensure_head(user, None, "reviewed-skill")
+        source_locked, resume = asyncio.Event(), asyncio.Event()
+        real_check = publication._require_no_terminal_review
+        real_lock = org_segment.lock_user_files
+        erasure_has_lock = asyncio.get_running_loop().create_future()
+
+        async def check_then_wait(*args):
+            source_locked.set()
+            await asyncio.wait_for(resume.wait(), timeout=30)
+            await real_check(*args)
+
+        async def lock_and_tell(*args):
+            await real_lock(*args)
+            erasure_has_lock.set_result(None)
+
+        mocker.patch.object(publication, "_require_no_terminal_review", check_then_wait)
+        mocker.patch.object(org_segment, "lock_user_files", lock_and_tell)
+        save = asyncio.create_task(
+            publication.commit_version(
+                user,
+                head=head,
+                draft=VersionDraft(
+                    content="Procedure",
+                    description="Test",
+                    origin="saved_overnight",
+                    files=[SCRIPT],
+                ),
+                expected_current_version=head.current_version,
+                review=ReviewStamp(
+                    source=source,
+                    source_revision=source.revision,
+                    policy_version=1,
+                    run_id="run-1",
+                ),
+            )
+        )
+        spawned.append(save)
+        await asyncio.wait_for(source_locked.wait(), timeout=30)
+        erasure = asyncio.create_task(
+            org_segment.delete_org_segment(user, organization_id)
+        )
+        spawned.append(erasure)
+        await _until_blocked_or_done(erasure_has_lock, user)
+        resume.set()
+
+        assert (await asyncio.wait_for(save, timeout=30)).committed
+        await asyncio.wait_for(erasure, timeout=30)
+        assert await _held(user) == set()
+    finally:
+        await _settle(spawned)
+        await _cleanup(user)
+
+
+async def _until_blocked_or_done(task: asyncio.Future, user: str) -> None:
     for _ in range(300):
         if task.done():
             return
@@ -230,7 +304,7 @@ async def _until_blocked_or_done(task: asyncio.Task, user: str) -> None:
         if waiting[0]["n"]:
             return
         await asyncio.sleep(0.1)
-    raise AssertionError("the cleanup neither finished nor waited")
+    raise AssertionError("it neither finished nor waited")
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -304,7 +378,9 @@ async def test_retention_keeps_the_base_of_every_version_the_history_lists(
                 user, [SCRIPT], base_version_id=saved.id if saved else None
             )
 
-        listed = await versions.list_versions(user, "personal", "store-check", limit=3)
+        listed = await versions.list_versions(
+            user, await _owner_key(user), "store-check", limit=3
+        )
 
         assert [version.version for version in listed] == [6, 5, 4]
         for version in listed:

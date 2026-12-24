@@ -3,11 +3,13 @@ import {
   getListExpertPodsMockHandler,
   getListExpertsMockHandler,
 } from "@/app/api/__generated__/endpoints/experts/experts.msw";
+import { getGetFeatureFlagsMockHandler } from "@/app/api/__generated__/endpoints/feature-flags/feature-flags.msw";
 import { getGetV2ListLibraryAgentsMockHandler200 } from "@/app/api/__generated__/endpoints/library/library.msw";
 import { getGetV1ListExecutionSchedulesForAUserMockHandler } from "@/app/api/__generated__/endpoints/schedules/schedules.msw";
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { ExpertPod } from "@/app/api/__generated__/models/expertPod";
 import { server } from "@/mocks/mock-server";
+import { Flag } from "@/services/feature-flags/use-get-flag";
 import { render, screen, within } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test, vi } from "vitest";
@@ -58,6 +60,13 @@ function getStatValue(card: HTMLElement, label: string) {
 const maria = makeExpert();
 const lee = makeExpert({ id: "expert-lee", name: "Lee", role: "Researcher" });
 
+function serveOrganizations(enabled: boolean) {
+  return getGetFeatureFlagsMockHandler({
+    flags: { [Flag.SHOW_ORG_SETTINGS]: enabled },
+    configured: true,
+  });
+}
+
 beforeEach(() => {
   server.use(
     getGetV1ListExecutionSchedulesForAUserMockHandler([]),
@@ -76,6 +85,29 @@ describe("TeamPage layout", () => {
     expect(await screen.findByText("Maria")).toBeDefined();
     expect(screen.getByRole("heading", { name: "Team" })).toBeDefined();
     expect(screen.queryByRole("tab")).toBeNull();
+  });
+
+  test("keeps the name Team while organizations are off", async () => {
+    server.use(getListExpertsMockHandler([maria]), serveOrganizations(false));
+
+    render(<TeamPage />);
+
+    expect(await screen.findByText("Maria")).toBeDefined();
+    expect(screen.getByRole("heading", { name: "Team" })).toBeDefined();
+    expect(screen.queryByRole("heading", { name: "Experts" })).toBeNull();
+  });
+
+  // The server answers the flag on for the rollout and for an account an
+  // admin granted organizations alike.
+  test("is called Experts where organizations are on", async () => {
+    server.use(getListExpertsMockHandler([maria]), serveOrganizations(true));
+
+    render(<TeamPage />);
+
+    expect(
+      await screen.findByRole("heading", { name: "Experts" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("heading", { name: "Team" })).toBeNull();
   });
 
   test("lists every expert without pod sections", async () => {

@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import fastapi
 import fastapi.testclient
 import pytest
+from autogpt_libs.auth.dependencies import get_request_context
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 
 from backend.copilot.learning import owner_actions, publish, revocation
@@ -16,6 +17,7 @@ from backend.copilot.learning._fake_store import FakeLearningStore
 from backend.copilot.learning.chat_source import CHAT_SOURCE_KIND
 from backend.copilot.model import ChatSessionInfo
 from backend.copilot.tools.skills import ParsedSkill, render_skill_markdown
+from backend.data.skill_learning import owner_key_for
 from backend.data.skill_publication import VersionDraft
 from backend.data.skill_version_files import SkillVersionFile
 from backend.data.skill_version_store import SkillVersionFilesMissingError
@@ -33,6 +35,10 @@ app.include_router(router)
 client = fastapi.testclient.TestClient(app)
 
 EXPERT = "expert-1"
+# The org the requests act in (the shared JWT fixture's context): skill
+# learning is keyed by it, so the data the tests seed is too.
+ORG = "test-org"
+OWNER = owner_key_for(EXPERT, organization_id=ORG)
 SESSION = "session-1"
 BODY = "## Steps\n1. Open the file as utf-8\n\n## Verification\nrows match\n"
 
@@ -40,6 +46,9 @@ BODY = "## Steps\n1. Open the file as utf-8\n\n## Verification\nrows match\n"
 @pytest.fixture(autouse=True)
 def setup_app_auth(mock_jwt_user):
     app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
+    # The routes act in the request's org and team; resolving them reads
+    # memberships, which a sync TestClient must not do on its own loop.
+    app.dependency_overrides[get_request_context] = mock_jwt_user["get_request_context"]
     yield
     app.dependency_overrides.clear()
 
@@ -78,6 +87,7 @@ def store(monkeypatch, test_user_id):
         updated_at=now,
         expert_id=EXPERT,
         title="Fix the CSV import",
+        organization_id=ORG,
     )
     monkeypatch.setattr(
         views.chat_db, "get_chat_session_metadata", AsyncMock(return_value=session)
@@ -107,8 +117,11 @@ async def _publish(store: FakeLearningStore, user_id: str, *, body: str = BODY):
         revision="4",
         evidence_refs=[],
         outcome_signals=[{"kind": "tool_result", "ref": "msg:3", "label": "ok"}],
+        organization_id=ORG,
     )
-    head = await store.ensure_head(user_id, EXPERT, "csv-import-checks")
+    head = await store.ensure_head(
+        user_id, EXPERT, "csv-import-checks", organization_id=ORG
+    )
     result = await store.commit_version_safe(
         user_id,
         head=head,
@@ -287,7 +300,7 @@ def test_edit_with_a_stale_base_is_a_conflict_that_keeps_the_newer_version(
     from backend.copilot.tools.skills import SkillVersionConflictError
 
     async def guarded_write(user_id, **kwargs):
-        head = await store.get_head(user_id, EXPERT, kwargs["name"])
+        head = await store.get_head(user_id, OWNER, kwargs["name"])
         expected = kwargs["expected_head"].version_id
         if head.current_version_id != expected:
             raise SkillVersionConflictError(expected, head.current_version_id)
@@ -310,7 +323,7 @@ def test_edit_with_a_stale_base_is_a_conflict_that_keeps_the_newer_version(
     payload = resp.json()
     assert payload["status"] == "conflict" and payload["version"] is None
     assert "changed since you started editing" in payload["reason"]
-    head = run(store.get_head(test_user_id, EXPERT, "csv-import-checks"))
+    head = run(store.get_head(test_user_id, OWNER, "csv-import-checks"))
     assert head.current_version_id == v2.id
 
 
@@ -339,7 +352,7 @@ def test_edit_blocked_by_content_check_returns_only_safe_diagnostics(
             "body": f"## Steps\n1. token: {secret}\n",
             "triggers": [],
             "expected_version_id": run(
-                store.get_head(test_user_id, EXPERT, "csv-import-checks")
+                store.get_head(test_user_id, OWNER, "csv-import-checks")
             ).current_version_id,
         },
     )
@@ -399,7 +412,7 @@ def test_exclude_source_invalidates_dependents_and_pauses_without_fallback(
 
 def test_decisions_list_and_outcome_report(store, test_user_id):
     _, version = run(_publish(store, test_user_id))
-    head = run(store.get_head(test_user_id, EXPERT, "csv-import-checks"))
+    head = run(store.get_head(test_user_id, OWNER, "csv-import-checks"))
     proposal = run(
         store.create_version(
             test_user_id,
@@ -544,7 +557,9 @@ def test_outcome_is_recorded_when_the_versions_package_is_gone(store, test_user_
 @pytest.mark.parametrize("scope", [None, "other-expert"])
 def test_outcome_rejects_version_from_another_owned_scope(store, test_user_id, scope):
     _, version = run(_publish(store, test_user_id))
-    run(store.ensure_head(test_user_id, scope, "csv-import-checks"))
+    run(
+        store.ensure_head(test_user_id, scope, "csv-import-checks", organization_id=ORG)
+    )
     events_before = list(store.use_events)
     resp = client.post(
         "/skill-learning/skills/csv-import-checks/outcome",
@@ -558,7 +573,9 @@ def test_outcome_rejects_version_from_another_owned_scope(store, test_user_id, s
 @pytest.mark.parametrize("scope", [None, "other-expert"])
 def test_detail_rejects_version_from_another_owned_scope(store, test_user_id, scope):
     _, version = run(_publish(store, test_user_id))
-    run(store.ensure_head(test_user_id, scope, "csv-import-checks"))
+    run(
+        store.ensure_head(test_user_id, scope, "csv-import-checks", organization_id=ORG)
+    )
     params = {"version_id": version.id}
     if scope:
         params["expert_id"] = scope
@@ -594,7 +611,7 @@ def test_detail_does_not_lose_current_version_behind_unpublished_history(
     store, test_user_id
 ):
     _, current = run(_publish(store, test_user_id))
-    head = run(store.get_head(test_user_id, EXPERT, "csv-import-checks"))
+    head = run(store.get_head(test_user_id, OWNER, "csv-import-checks"))
     for i in range(51):
         run(
             store.create_version(
@@ -626,6 +643,7 @@ def test_detail_of_a_deleted_skill_says_deleted(store, test_user_id):
             expected_current_version_id=current.id,
             behaviors=[],
             actor_user_id=test_user_id,
+            organization_id=ORG,
         )
     )
     resp = client.get(
@@ -655,9 +673,10 @@ def test_detail_of_a_deleted_skill_stays_deleted_under_a_later_proposal(
             expected_current_version_id=current.id,
             behaviors=[],
             actor_user_id=test_user_id,
+            organization_id=ORG,
         )
     )
-    head = run(store.get_head(test_user_id, EXPERT, "csv-import-checks"))
+    head = run(store.get_head(test_user_id, OWNER, "csv-import-checks"))
     proposal = run(
         store.create_version(
             test_user_id,
@@ -685,7 +704,7 @@ def test_detail_of_a_deleted_skill_stays_deleted_under_a_later_proposal(
 @pytest.mark.parametrize("payload", [{}, {"edited_body": ""}, {"edited_body": "  "}])
 def test_apply_edited_requires_an_edited_body(store, test_user_id, payload):
     _, version = run(_publish(store, test_user_id))
-    head = run(store.get_head(test_user_id, EXPERT, "csv-import-checks"))
+    head = run(store.get_head(test_user_id, OWNER, "csv-import-checks"))
     proposal = run(
         store.create_version(
             test_user_id,
