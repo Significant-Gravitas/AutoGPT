@@ -98,7 +98,6 @@ from backend.data.top_up_candidates import WINDOW_DAYS
 from backend.data.top_up_ledger import (
     close_unactivated_top_up,
     closed_without_credits,
-    database_time,
     mark_not_charged,
 )
 from backend.data.top_up_payment import (
@@ -396,7 +395,7 @@ class UserCreditBase(ABC):
         doesn't show yet. A wallet without a card has nothing to finish."""
 
     async def topped_up_since(self, user_id: str, moment: datetime) -> bool:
-        """Whether a top-up was credited to the wallet after *moment*, by the
+        """Whether a top-up was credited to the wallet since *moment*, by the
         database's clock (`database_time`)."""
         return False
 
@@ -1053,7 +1052,7 @@ class UserCredit(UserCreditBase):
             return 0
 
         try:
-            balance, _ = await self._add_transaction(
+            balance, spend_key = await self._add_transaction(
                 user_id=user_id,
                 amount=-cost,
                 transaction_type=CreditTransactionType.USAGE,
@@ -1076,7 +1075,9 @@ class UserCredit(UserCreditBase):
         # database manager's client retries a failed spend, debiting it again.
         async def top_up() -> None:
             try:
-                await self._auto_top_up_after_spend(user_id, balance, metadata)
+                await self._auto_top_up_after_spend(
+                    user_id, balance, metadata, spend_key
+                )
             except Exception:
                 logger.exception(
                     f"Auto top-up check failed for user {user_id}, balance: {balance}"
@@ -1122,9 +1123,14 @@ class UserCredit(UserCreditBase):
         return spent.runningBalance
 
     async def _auto_top_up_after_spend(
-        self, user_id: str, balance: int, metadata: UsageTransactionMetadata
+        self,
+        user_id: str,
+        balance: int,
+        metadata: UsageTransactionMetadata,
+        spend_key: str,
     ) -> None:
-        """Top the user up if the spend left *balance* below their threshold.
+        """Top the user up if the spend keyed *spend_key* left *balance* below
+        their threshold.
 
         One charge at a time per user, saves of the settings included: the
         balance only rises once the card has paid, so runs spending together
@@ -1133,14 +1139,15 @@ class UserCredit(UserCreditBase):
         auto_top_up = await get_auto_top_up(user_id)
         if not _is_under(auto_top_up, balance):
             return
-        if await _legacy_chat_top_up_exists(user_id, metadata):
+        # Looked for before the lock too, or each later spend of a run whose
+        # top-up failed would wait for it.
+        if await _has_tried_to_top_up(user_id, metadata):
             return
-        spent_at = await database_time()
         async with auto_top_up_setup_lock(user_id, _RUN_LOCK_WAIT_SECONDS) as state:
             if state != "held":
                 return
             try:
-                await self._top_up_after_spend(user_id, spent_at, metadata)
+                await self._top_up_after_spend(user_id, spend_key, metadata)
             except Exception as e:
                 # Failed top-up is not critical, we can move on.
                 logger.error(
@@ -1148,7 +1155,7 @@ class UserCredit(UserCreditBase):
                 )
 
     async def _top_up_after_spend(
-        self, user_id: str, spent_at: datetime, metadata: UsageTransactionMetadata
+        self, user_id: str, spend_key: str, metadata: UsageTransactionMetadata
     ) -> None:
         """Under the user's lock: charge, unless the spend is answered already,
         by a top-up credited since or one the card had paid for, or may be by
@@ -1158,7 +1165,17 @@ class UserCredit(UserCreditBase):
         if not _is_under(auto_top_up, await self.get_credits(user_id)):
             return
         await self.finish_paid_top_ups(user_id)
-        answered = await self.topped_up_since(user_id, spent_at)
+        # Dated by its own row: a top-up credited between the spend and this
+        # look at it answers it, and one credited before it doesn't.
+        spend = await CreditTransaction.prisma().find_unique_or_raise(
+            where={
+                "creditTransactionIdentifier": {
+                    "transactionKey": spend_key,
+                    "userId": user_id,
+                }
+            }
+        )
+        answered = await self.topped_up_since(user_id, spend.createdAt)
         if answered or await self.awaits_confirmation(user_id):
             return
         await self._top_up_credits(
@@ -1199,7 +1216,8 @@ class UserCredit(UserCreditBase):
                 "userId": self._billing_user(user_id),
                 "type": CreditTransactionType.TOP_UP,
                 "isActive": True,
-                "createdAt": {"gt": moment},
+                # The ledger keeps milliseconds, so one of the same counts.
+                "createdAt": {"gte": moment},
             }
         )
         return credited is not None
@@ -2292,20 +2310,19 @@ def _auto_top_up_key(user_id: str, metadata: UsageTransactionMetadata) -> str:
     return f"AUTO-TOP-UP-{user_id}-{metadata.graph_exec_id or metadata.chat_session_id}"
 
 
-async def _legacy_chat_top_up_exists(
+async def _has_tried_to_top_up(
     user_id: str, metadata: UsageTransactionMetadata
 ) -> bool:
-    """A chat's auto top-up keyed before chats had their own id (only a failed
-    or still-pending one keeps its key; a charged one takes the payment's)."""
-    if not metadata.chat_session_id:
-        return False
-    legacy_key = f"AUTO-TOP-UP-{user_id}-copilot-session-{metadata.chat_session_id}"
-    return (
-        await CreditTransaction.prisma().find_first(
-            where={"transactionKey": legacy_key, "userId": user_id}
-        )
-        is not None
+    """Whether the run or chat has had its automatic top-up, and it failed or
+    is still pending: only such a one keeps its key, a charged one takes the
+    payment's. Also under the key chats had before they had their own id."""
+    keys = [_auto_top_up_key(user_id, metadata)]
+    if chat_id := metadata.chat_session_id:
+        keys.append(f"AUTO-TOP-UP-{user_id}-copilot-session-{chat_id}")
+    tried = await CreditTransaction.prisma().find_first(
+        where={"transactionKey": {"in": keys}, "userId": user_id}
     )
+    return tried is not None
 
 
 class DisabledUserCredit(UserCreditBase):

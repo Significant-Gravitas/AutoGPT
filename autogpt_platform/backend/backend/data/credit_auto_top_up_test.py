@@ -22,7 +22,9 @@ def top_ups(mocker):
     mocker.patch.object(
         UserCredit, "_add_transaction", AsyncMock(return_value=(10, "key"))
     )
-    mocker.patch.object(credit, "database_time", AsyncMock())
+    ledger = mocker.patch.object(credit, "CreditTransaction").prisma.return_value
+    ledger.find_first = AsyncMock(return_value=None)
+    ledger.find_unique_or_raise = AsyncMock()
     mocker.patch.object(UserCredit, "get_credits", AsyncMock(return_value=10))
     for answered_already in ("topped_up_since", "awaits_confirmation"):
         mocker.patch.object(UserCredit, answered_already, AsyncMock(return_value=False))
@@ -33,12 +35,12 @@ def top_ups(mocker):
     return top_up
 
 
-def _lock_is(mocker, state: LockState) -> None:
+def _lock_is(mocker, state: LockState) -> MagicMock:
     @asynccontextmanager
     async def lock(user_id: str, wait_seconds: float) -> AsyncIterator[LockState]:
         yield state
 
-    mocker.patch.object(credit, "auto_top_up_setup_lock", lock)
+    return mocker.patch.object(credit, "auto_top_up_setup_lock", side_effect=lock)
 
 
 async def _spend(metadata: UsageTransactionMetadata) -> None:
@@ -83,12 +85,26 @@ async def test_a_spend_that_cannot_lock_the_top_up_goes_ahead_without_one(
     top_ups.assert_awaited_once()
 
 
+@pytest.mark.asyncio
+async def test_a_run_whose_top_up_failed_does_not_wait_for_the_lock_again(
+    mocker, top_ups
+):
+    lock = _lock_is(mocker, "held")
+    credit.CreditTransaction.prisma().find_first.return_value = MagicMock()
+
+    await _spend(UsageTransactionMetadata(graph_exec_id="run-1", graph_id="g"))
+
+    lock.assert_not_called()
+    top_ups.assert_not_awaited()
+
+
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_chat_with_an_uncharged_legacy_top_up_is_not_charged_again(
     server, top_ups
 ):
     # Before chats had their own id, a chat's top-up was keyed on
     # copilot-session-<id>; only a failed or pending one keeps that key.
+    credit.CreditTransaction.prisma().find_first = CreditTransaction.prisma().find_first
     user_id = f"top-up-{uuid4()}"
     await User.prisma().create(data={"id": user_id, "email": f"{user_id}@example.com"})
     try:

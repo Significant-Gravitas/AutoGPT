@@ -90,6 +90,7 @@ import stripe
 from autogpt_libs.auth import get_user_id
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from prisma.enums import CreditTransactionType
+from prisma.errors import DataError
 from prisma.models import CreditTransaction, Organization, OrgMember, User, UserBalance
 from pydantic import BaseModel
 from redis.exceptions import ResponseError as RedisResponseError
@@ -2068,8 +2069,8 @@ async def _charged_for_a_run(account: Account, run: str | None = None) -> int:
             ceiling_balance=TOP_UP,
             top_up_type=TopUpType.AUTO,
         )
-    except Exception:
-        """Its activation was refused, as the test asked."""
+    except DataError:
+        pass  # The test has the database refuse its activation.
     return left
 
 
