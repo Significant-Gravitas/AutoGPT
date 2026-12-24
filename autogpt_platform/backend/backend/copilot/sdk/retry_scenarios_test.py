@@ -33,6 +33,7 @@ import pytest
 from claude_agent_sdk import (
     AssistantMessage,
     ResultMessage,
+    SystemMessage,
     ToolResultBlock,
     ToolUseBlock,
     UserMessage,
@@ -2811,6 +2812,72 @@ class TestStreamChatCompletionRetryIntegration:
         assert any(isinstance(e, StreamStart) for e in events)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("handled", [True, False])
+    async def test_a_failed_turn_closes_its_running_tool_before_the_error(
+        self, handled: bool
+    ):
+        """The browser stops reading a turn at its error, so the running tool's
+        "Interrupted" has to come first, whether the retry loop handles the
+        failure or something breaks while it does."""
+        import contextlib
+
+        from backend.copilot.response_model import (
+            StreamError,
+            StreamToolOutputAvailable,
+        )
+        from backend.copilot.sdk.response_adapter import INTERRUPTED_TOOL_OUTPUT
+        from backend.copilot.sdk.service import stream_chat_completion_sdk
+
+        session = self._make_session()
+        patches = _make_sdk_patches(
+            session,
+            original_transcript=_build_transcript(
+                [("user", "prior question"), ("assistant", "prior answer")]
+            ),
+            compacted_transcript="compacted",
+            client_side_effect=lambda *a, **kw: self._make_client_mock(
+                raises_on_enter=False
+            ),
+        )
+
+        async def fail_in_a_tool(_client, wake=None, tool_display_wake=None):
+            yield SystemMessage(subtype="init", data={})
+            yield AssistantMessage(
+                content=[ToolUseBlock(id="t1", name="WebSearch", input={"query": "x"})],
+                model="test",
+            )
+            raise RuntimeError("the socket broke")
+
+        patches.append((f"{_SVC}._iter_sdk_messages", dict(new=fail_in_a_tool)))
+        if not handled:
+            patches.append(
+                (f"{_SVC}._named_stop", dict(side_effect=RuntimeError("a bug")))
+            )
+        with contextlib.ExitStack() as stack:
+            for target, kwargs in patches:
+                stack.enter_context(patch(target, **kwargs))
+            stream = stream_chat_completion_sdk(
+                session_id="test-session-id",
+                message="hello",
+                is_user_message=True,
+                user_id="test-user",
+                session=session,
+            )
+            events = []
+            # What nobody handled still reaches the caller, after its events.
+            with contextlib.nullcontext() if handled else pytest.raises(RuntimeError):
+                async for event in stream:
+                    events.append(event)
+
+        ends = [
+            e for e in events if isinstance(e, (StreamToolOutputAvailable, StreamError))
+        ]
+        assert [type(e) for e in ends] == [StreamToolOutputAvailable, StreamError]
+        assert ends[0].output == INTERRUPTED_TOOL_OUTPUT
+        saved = [json.loads(m.content) for m in session.messages if m.role == "tool"]
+        assert saved == [INTERRUPTED_TOOL_OUTPUT]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "failure",
         [
@@ -3412,6 +3479,51 @@ class TestStreamChatCompletionRetryIntegration:
             for e in status_events
         ), f"Expected 'retrying' or 'interrupted' in StreamStatus, got: {[e.message for e in status_events]}"
         assert any(isinstance(e, StreamStart) for e in events)
+
+    @pytest.mark.asyncio
+    async def test_a_stop_before_the_retry_keeps_what_the_attempt_saved(self):
+        """The Stop closes the turn on its "retrying" status, with the rows of
+        the failed attempt rolled back. A follow-up it had read stays its own."""
+        import contextlib
+
+        from backend.copilot.response_model import StreamStatus
+        from backend.copilot.sdk.service import stream_chat_completion_sdk
+
+        session = self._make_session()
+
+        async def reads_a_follow_up_then_fails(ctx, _state):
+            ctx.session.messages.append(ChatMessage(role="user", content="and Friday"))
+            raise Exception("ECONNRESET: connection reset by peer")
+            yield
+
+        patches = _make_sdk_patches(
+            session,
+            original_transcript="",
+            compacted_transcript=None,
+            client_side_effect=AssertionError("no attempt reaches the CLI"),
+        )
+        with contextlib.ExitStack() as stack:
+            for target, kwargs in patches:
+                stack.enter_context(patch(target, **kwargs))
+            stack.enter_context(
+                patch(f"{_SVC}._run_stream_attempt", reads_a_follow_up_then_fails)
+            )
+            turn = stream_chat_completion_sdk(
+                session_id="test-session-id",
+                message="hello",
+                is_user_message=True,
+                user_id="test-user",
+                session=session,
+            )
+            try:
+                async for event in turn:
+                    if isinstance(event, StreamStatus) and "retrying" in event.message:
+                        break
+                assert "and Friday" not in [m.content for m in session.messages]
+            finally:
+                await turn.aclose()
+
+        assert session.messages[-1].content == "and Friday"
 
     @pytest.mark.asyncio
     async def test_transient_retry_inside_reduced_attempt_reduces_once(self):
