@@ -609,6 +609,22 @@ async def test_every_box_is_limited_in_what_its_daemon_can_answer(address):
     assert [call.args for call in limit.call_args_list] == [(created,), (connected,)]
 
 
+@pytest.mark.parametrize("address", [None, _PROXY])
+@pytest.mark.asyncio
+async def test_a_box_that_cannot_be_limited_is_killed_not_leaked(address):
+    """The box runs by then, and the caller never gets a handle to stop it."""
+    box = _box("sb-1")
+    box.kill = AsyncMock()
+    with (
+        _configured(address),
+        patch(f"{_M}.get_redis_async", AsyncMock(return_value=_redis())),
+        patch(f"{_M}.limit_sandbox_responses", side_effect=AttributeError("_rpc")),
+        pytest.raises(AttributeError),
+    ):
+        await create_sandbox(_sdk(box), _OWNER, template="t")
+    box.kill.assert_awaited_once()
+
+
 # ``.create(`` / ``.connect(`` calls that are not a sandbox's, in files that
 # import the SDK.  Anything else in such a file has to be listed here to pass.
 _NOT_A_SANDBOX = ("AsyncVolume.create(",)

@@ -343,7 +343,14 @@ async def _create_pinned(
     """The credential is recorded before the box exists so that its very first
     connection already resolves at the proxy."""
     if address is None:
-        sandbox = limit_sandbox_responses(await sandbox_cls.create(**kwargs))
+        sandbox = await sandbox_cls.create(**kwargs)
+        try:
+            limit_sandbox_responses(sandbox)
+        except BaseException:
+            # Its handle is about to be lost, as below: kill it, not leak it.
+            with contextlib.suppress(BaseException):
+                await asyncio.wait_for(sandbox.kill(), timeout=_KILL_TIMEOUT_SECONDS)
+            raise
         if proxy_address() is not None:
             # Switched off for this box's user: known direct, so its next
             # direct reconnect costs no call.
