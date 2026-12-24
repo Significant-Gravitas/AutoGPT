@@ -127,6 +127,7 @@ async def build_cards() -> list[dict[str, Any]]:
             "backend.copilot.tools.expert_delegation.experts_db",
             return_value=_experts(),
         ),
+        patch("backend.copilot.expert_context.experts_db", return_value=_experts()),
     ):
         cards = [await _card(*call) for call in _CALLS]
     return json.loads(json.dumps(cards, default=str))

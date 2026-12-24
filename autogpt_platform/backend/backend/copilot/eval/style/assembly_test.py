@@ -139,10 +139,10 @@ async def test_user_prefix_is_the_production_first_turn_context():
         patch("backend.copilot.expert_context.experts_db", MagicMock(return_value=db)),
     ):
         assert render_context_blocks(
-            await build_expert_context("user", max_.id, **scope)
+            await build_expert_context("user", max_.id, **scope, others_read=False)
         ) == user_prefix(max_, roster)
         assert render_context_blocks(
-            await build_expert_context("user", None, **scope)
+            await build_expert_context("user", None, **scope, others_read=False)
         ) == user_prefix(None, roster)
     assert "Lead Finder (Local Businesses)" in user_prefix(max_, roster)
     assert (
