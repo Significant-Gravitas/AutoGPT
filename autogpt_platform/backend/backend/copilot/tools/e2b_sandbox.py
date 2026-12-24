@@ -438,7 +438,9 @@ def _refuse_unless_made_for(
     user_id: str | None, info: SandboxInfo, owner: SandboxOwner
 ) -> None:
     if (info.metadata or {}).get(METADATA_USER) != user_id:
-        raise SandboxNotOwnedError(f"{owner}'s box was made for somebody else")
+        raise SandboxNotOwnedError(
+            f"Sandbox {info.sandbox_id} for {owner} was made for somebody else"
+        )
 
 
 async def _connect_pinned(
