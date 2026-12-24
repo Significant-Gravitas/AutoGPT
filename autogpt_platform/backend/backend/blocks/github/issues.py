@@ -37,7 +37,8 @@ def _issue_labels_url(issue_url: str) -> str:
     url = urlparse(text if "://" in text else f"https://{text.lstrip('/')}")
     prefix = _ISSUE_PATH_PREFIXES.get(url.hostname or "")
     dots = {".", ".."} & {unquote(part) for part in url.path.split("/")}
-    if prefix is None or dots:
+    # Requests reads a backslash as a slash, so it could hide a dot segment.
+    if prefix is None or dots or "\\" in text:
         found = None
     else:
         found = re.match(
@@ -45,9 +46,8 @@ def _issue_labels_url(issue_url: str) -> str:
         )
     if not found:
         raise ValueError(f"Not a GitHub issue or pull request URL: {issue_url}")
-    return url._replace(
-        path=f"{found[1]}/issues/{found[2]}/labels", params="", query="", fragment=""
-    ).geturl()
+    host = (url.hostname or "").removeprefix("www.")
+    return f"https://{host}{found[1]}/issues/{found[2]}/labels"
 
 
 # Where an issue's path starts on each host.

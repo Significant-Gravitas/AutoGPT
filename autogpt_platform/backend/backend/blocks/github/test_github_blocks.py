@@ -1733,6 +1733,7 @@ def test_label_url_keeps_an_owner_named_pull():
         "https://github.com.example.com/owner/repo/issues/7",
         "https://github.com/owner/repo/issues/7/../8",
         "https://github.com/owner/repo/issues/7/%2E%2e/8",
+        "https://github.com/owner/repo/issues/7/..\\8",
         "",
     ],
 )
