@@ -13,7 +13,8 @@ ordinary one does, so callers read, lease and refresh the same way for both.
 """
 
 import logging
-from typing import NoReturn
+from collections.abc import Awaitable, Callable, Coroutine
+from typing import Any, NoReturn, TypeVar
 
 from backend.data.db_accessors import (
     chat_db,
@@ -38,6 +39,7 @@ from backend.util.retry import create_retry_decorator
 from backend.util.service import UNANSWERED_CALL_ERRORS, MissingRouteError
 
 logger = logging.getLogger(__name__)
+T = TypeVar("T")
 
 # An expert's owner type never changes, so this only bounds the memory.
 _OWNER_TYPE_CACHE_SECONDS = 300
@@ -205,7 +207,10 @@ class TeamExpertConnections(IntegrationCredentialsManager):
     methods take has to be the person's who started the work, and says nothing
     about whose the connection is: each finds its owner, the team or the
     organization, and reads, leases and refreshes it under that owner's locks, as
-    every other user of the connection does. It adds, changes and deletes none."""
+    every other user of the connection does. It adds, changes and deletes none.
+
+    What it hands out goes through `_if_still_granted`: the owner's side can wait,
+    for a lock or for a provider, longer than the expert has the connection."""
 
     def __init__(self, actor: TeamExpertActor) -> None:
         self._actor = actor
@@ -232,7 +237,10 @@ class TeamExpertConnections(IntegrationCredentialsManager):
         if granted is None:
             # One of the platform's keys, or nothing.
             return await super().get(user_id, credentials_id, lock, allow_sdk_default)
-        return await self._owners().get(granted.owner_key, credentials_id, lock)
+        return await self._if_still_granted(
+            credentials_id,
+            self._owners().get(granted.owner_key, credentials_id, lock),
+        )
 
     async def acquire_lease(
         self,
@@ -248,16 +256,15 @@ class TeamExpertConnections(IntegrationCredentialsManager):
             return await super().acquire_lease(
                 user_id, credentials_id, allow_sdk_default, refresh=refresh
             )
-        lease = await self._owners().acquire_lease(
-            granted.owner_key, credentials_id, refresh=refresh
+        lease = await self._if_still_granted(
+            credentials_id,
+            self._owners().acquire_lease(
+                granted.owner_key, credentials_id, refresh=refresh
+            ),
+            let_go=CredentialLease.release,
         )
-        try:
-            # The wait for the lease can outlast the grant.
-            if credentials_id not in await granted_now(self._actor):
-                raise ValueError(f"Credentials #{credentials_id} not found")
-        except BaseException:
-            await lease.release()
-            raise
+        if lease is None:
+            raise ValueError(f"Credentials #{credentials_id} not found")
         return lease
 
     async def refresh_if_needed(
@@ -267,9 +274,19 @@ class TeamExpertConnections(IntegrationCredentialsManager):
         granted = await self.granted(credentials.id)
         if granted is None:
             raise ValueError("Credentials are unavailable in this organization")
-        return await self._owners().refresh_if_needed(
-            granted.owner_key, credentials, lock
+        refreshed = await self._if_still_granted(
+            credentials.id,
+            self._owners().refresh_if_needed(granted.owner_key, credentials, lock),
         )
+        if refreshed is None:
+            raise ValueError("Credentials are unavailable in this organization")
+        return refreshed
+
+    def cached_getter(
+        self, user_id: str, allow_sdk_default: bool = False
+    ) -> Callable[[str], Coroutine[Any, Any, Credentials | None]]:
+        # It reads the list once and goes on handing out what it found.
+        _refuse()
 
     async def create(self, user_id: str, credentials: Credentials) -> None:
         _refuse()
@@ -285,6 +302,29 @@ class TeamExpertConnections(IntegrationCredentialsManager):
         return await team_expert_connections_db().get_team_expert_connection(
             self._actor.user_id, self._actor.expert_id, credentials_id
         )
+
+    async def _if_still_granted(
+        self,
+        credentials_id: str,
+        handed: Awaitable[T],
+        *,
+        let_go: Callable[[T], Awaitable[None]] | None = None,
+    ) -> T | None:
+        """What the owner's side *handed* over, or None once the expert no longer
+        has the connection; then, and on an error, *let_go* of it.
+
+        Raises:
+            ExpertNotFoundError: the person may no longer start work with the
+                expert, or it's gone.
+        """
+        value = await handed
+        still = False
+        try:
+            still = credentials_id in await granted_now(self._actor)
+        finally:
+            if not still and value is not None and let_go is not None:
+                await let_go(value)
+        return value if still else None
 
     def _owners(self) -> IntegrationCredentialsManager:
         return IntegrationCredentialsManager().shared(self._actor.organization_id)
