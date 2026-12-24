@@ -58,7 +58,7 @@ from backend.util.exceptions import (
 )
 from backend.util.feature_flag import Flag, is_feature_enabled
 
-from .autopilot_mode import AutopilotMode, kept_to_the_teams
+from .autopilot_mode import DEFAULT_MODE, AutopilotMode, kept_to_the_teams
 from .config import ChatConfig, CopilotLlmAuthProvider
 from .duplicate_message_id import is_duplicate_chat_message_id_error
 from .expert_kickoff import is_hidden_chat_message
@@ -2665,14 +2665,9 @@ async def update_session_llm_route(
 
 
 async def update_session_autopilot_mode(
-    session_id: str,
-    user_id: str,
-    mode: AutopilotMode,
-    *,
-    instead_of: AutopilotMode | None = None,
+    session_id: str, user_id: str, mode: AutopilotMode
 ) -> bool:
-    """Set the chat's approval mode from the next tool call on. *instead_of* is
-    the one it had, where the person didn't ask for the change.
+    """Set the chat's approval mode from the next tool call on.
 
     Written through the cache under the session lock, as the route change is,
     so a stale cached copy cannot put the chat back on its old mode.
@@ -2682,26 +2677,59 @@ async def update_session_autopilot_mode(
             raise RedisError(
                 f"Could not serialize mode update for session {session_id}"
             )
+        return await _write_autopilot_mode(session_id, user_id, mode)
 
-        updated = await chat_db().update_chat_session_autopilot_mode(
-            session_id, user_id, mode, instead_of
-        )
-        if not updated:
-            return False
 
-        try:
-            cached = await _get_session_from_cache(session_id)
-            if cached:
-                cached.metadata.autopilot_mode = mode
-                cached.metadata.autopilot_mode_before = instead_of
-                await cache_chat_session(cached)
-        except Exception as e:
-            logger.warning(
-                f"Cache mode update failed for session {session_id}; "
-                f"evicting so the next read takes the database's mode: {e}"
+async def keep_session_to_the_teams_mode(
+    session_id: str, user_id: str, teams: AutopilotMode | None
+) -> AutopilotMode:
+    """Move a chat with a team's expert to *teams*, the mode its managers set, if
+    the chat's own is looser, and answer with the one it has then.
+
+    Compared with the stored mode under the lock every change takes, so a
+    stricter one the person picks at the same moment stays.
+    """
+    async with _get_session_lock(session_id) as lock_acquired:
+        if not lock_acquired:
+            raise RedisError(
+                f"Could not serialize mode update for session {session_id}"
             )
-            await invalidate_session_cache(session_id)
-        return True
+        stored = await chat_db().get_chat_session_metadata(session_id)
+        chosen = stored.metadata.autopilot_mode if stored else None
+        mode = kept_to_the_teams(teams, chosen or DEFAULT_MODE)
+        if mode != (chosen or DEFAULT_MODE):
+            await _write_autopilot_mode(session_id, user_id, mode, instead_of=chosen)
+        return mode
+
+
+async def _write_autopilot_mode(
+    session_id: str,
+    user_id: str,
+    mode: AutopilotMode,
+    *,
+    instead_of: AutopilotMode | None = None,
+) -> bool:
+    """Under the session lock. *instead_of* is the mode the chat had, where the
+    person didn't ask for the change."""
+    updated = await chat_db().update_chat_session_autopilot_mode(
+        session_id, user_id, mode, instead_of
+    )
+    if not updated:
+        return False
+
+    try:
+        cached = await _get_session_from_cache(session_id)
+        if cached:
+            cached.metadata.autopilot_mode = mode
+            cached.metadata.autopilot_mode_before = instead_of
+            await cache_chat_session(cached)
+    except Exception as e:
+        logger.warning(
+            f"Cache mode update failed for session {session_id}; "
+            f"evicting so the next read takes the database's mode: {e}"
+        )
+        await invalidate_session_cache(session_id)
+    return True
 
 
 async def _with_stored_mutable_metadata(session: ChatSession) -> ChatSession | None:
@@ -2719,6 +2747,7 @@ async def _with_stored_mutable_metadata(session: ChatSession) -> ChatSession | N
         return session
     update = {
         "autopilot_mode": stored.metadata.autopilot_mode,
+        "autopilot_mode_before": stored.metadata.autopilot_mode_before,
         "onboarding_interview_stage": stored.metadata.onboarding_interview_stage,
         "onboarding_interview_ending": stored.metadata.onboarding_interview_ending,
         "onboarding_interview_first_task": (

@@ -114,7 +114,7 @@ Raise `BlockInputError` when the user has to change an input, and `BlockExecutio
 - `PersonUse.NOTHING_OF_THEIRS`: it can tell, and reads or changes nothing of theirs.
 - `PersonUse.THEIR_ACCOUNT`: it reads or changes something of theirs that no connection guards, such as their library or what an earlier run saved.
 
-An expert that a team owns can't use a `THEIR_ACCOUNT` block, **nor a block that says nothing**. Everybody else can. No test fails when a block says nothing, unless its source shows that it can tell; the server logs a warning the first time a team's expert is refused it. `architecture_block_person_test.py` fails when what a block says isn't true. Blocks from before this rule are listed in `blocks/_person_unaware.py`, so an example you copy may not show the line.
+An expert that a team owns can't use a `THEIR_ACCOUNT` block, **nor a block that says nothing**. Everybody else can. No test fails when a block says nothing, unless its source shows that it can tell; the server logs a warning the first time a team's expert is refused it. `architecture_block_person_test.py` reads the source and checks one thing: whether the block can tell whose run it is. It can't see whether a block that can tell uses what is the person's: `NOTHING_OF_THEIRS` on a block that emails its owner would pass. So whoever writes and reviews a block checks that line by hand. Blocks from before this rule are listed in `blocks/_person_unaware.py`, so an example you copy may not show the line.
 
 ### HTTP requests
 

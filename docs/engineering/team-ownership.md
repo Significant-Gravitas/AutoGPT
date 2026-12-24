@@ -269,7 +269,9 @@ sits in the General team and is still theirs alone. `ownerType` decides.
     those there were before a block had to say. **A new block that says nothing is
     refused for a team's expert**, by name, and for nobody else. `Block.execute`
     refuses it, in a chat and in a workflow. `architecture_block_person_test.py`
-    reads the blocks' source and fails when what one says isn't true. What
+    reads the blocks' source and checks one thing: whether a block can tell whose
+    run it is. It can't see whether one that can uses what is the person's:
+    `NOTHING_OF_THEIRS` is for the author and the reviewer to check. What
     "Persist information" saves is kept apart for each expert and person.
   - The approval mode its managers give it is the loosest a chat with it may
     have. A member may choose a stricter one. Asking for a looser one answers
@@ -277,6 +279,8 @@ sits in the General team and is still theirs alone. `ownerType` decides.
     that still names the old mode with its messages isn't refused. A member's
     standing answers ("always allow") only count where they ask more: those for
     all their Experts don't reach these chats, and the cards here offer none.
+    If approvals are switched off, or can't be read, while a turn runs, every
+    call an approval could have been asked for is refused (`copilot/gate`).
   - The person's own Otto neither finds the chat nor writes into it.
   - `POST /api/chat/sessions` refuses it (409) unless `llm_auth_provider` is
     `platform`, so the page has to send that, whatever sign-in the person uses

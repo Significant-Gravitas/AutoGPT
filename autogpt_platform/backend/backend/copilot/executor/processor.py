@@ -24,7 +24,7 @@ from backend.api.features.experts.models import CheckedExpert
 from backend.api.features.orgs.rollout import team_expert_chats_enabled
 from backend.copilot import after_turn, stream_registry
 from backend.copilot.ai_spans import set_turn_span, trace_id_for
-from backend.copilot.autopilot_mode import DEFAULT_MODE, kept_to_the_teams
+from backend.copilot.autopilot_mode import DEFAULT_MODE, is_looser_than_the_teams
 from backend.copilot.background_execution import (
     background_timeout,
     claim_background_execution,
@@ -428,15 +428,13 @@ async def _reauthorize_private_expert_after_setup_wait(
 async def _keep_to_the_teams_mode(session: "ChatSession", check: CheckedExpert) -> None:
     """The turn runs on the chat's approval mode, or the one the team's managers
     set by now if that is stricter, which the chat then keeps."""
-    from backend.copilot.model import update_session_autopilot_mode
+    from backend.copilot.model import keep_session_to_the_teams_mode
 
-    chosen = session.metadata.autopilot_mode
-    mode = kept_to_the_teams(check.expert.autopilot_mode, chosen)
-    if mode != (chosen or DEFAULT_MODE):
-        await update_session_autopilot_mode(
-            session.session_id, session.user_id, mode, instead_of=chosen
+    teams = check.expert.autopilot_mode
+    if is_looser_than_the_teams(teams, session.metadata.autopilot_mode or DEFAULT_MODE):
+        session.metadata.autopilot_mode = await keep_session_to_the_teams_mode(
+            session.session_id, session.user_id, teams
         )
-        session.metadata.autopilot_mode = mode
 
 
 async def _read_expert_check(session: "ChatSession", expert_id: str) -> CheckedExpert:

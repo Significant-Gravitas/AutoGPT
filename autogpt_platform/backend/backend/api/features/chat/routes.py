@@ -1508,7 +1508,7 @@ async def start_session_desktop(
         # ids and infrastructure detail that the client has no use for.
         raise HTTPException(status_code=502, detail="Failed to start the desktop.")
     finally:
-        if not session.expert_id:
+        if not session.box_expert_id:
             spawn_background_task(
                 _end_computer_of_deleted_chat(session_id, user_id, api_key),
                 name=f"e2b-session-recheck-{session_id[:12]}",

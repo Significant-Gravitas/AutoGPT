@@ -22,7 +22,9 @@ async def get_owned_chat(
     *participants*, a multiplayer chat they are in.
 
     With *scope*, the chat must also be in the workspace the request names,
-    and *user_id* must still have *access* to the chat's workspace.
+    and *user_id* must still have *access* to the chat's workspace. A chat with
+    a team's expert always needs that access: it holds what the team's accounts
+    answered, and leaving the team ends it.
 
     Metadata only: a caller that needs the messages loads them with
     ``get_chat_session``, so an ownership check skips a multi-KB cache read.
@@ -34,6 +36,8 @@ async def get_owned_chat(
     )
     if not session:
         raise NotFoundError(f"Session {session_id} not found.")
+    if scope is None and session.metadata.team_expert:
+        scope = _own_scope(session)
     if scope is not None and not await _in_scope(session, user_id, scope, access):
         raise NotFoundError(f"Session {session_id} not found.")
     return session
@@ -59,6 +63,12 @@ async def get_writable_chat(
     _refuse_archived(session)
     await _refuse_unwritable_expert(session, user_id)
     return session
+
+
+def _own_scope(session: ChatSessionInfo) -> ChatScope:
+    if session.organization_id is None:
+        raise NotFoundError(f"Session {session.session_id} not found.")
+    return ChatScope(organization_id=session.organization_id, team_id=session.team_id)
 
 
 async def _in_scope(

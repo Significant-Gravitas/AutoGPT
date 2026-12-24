@@ -1,6 +1,7 @@
 """A member's chat with an expert their team owns, through the real app: who may
 start one, what the chat is, and what ends it."""
 
+import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator
@@ -15,6 +16,7 @@ from fastapi import HTTPException
 from prisma.enums import OwnerType, ResourceVisibility
 from pydantic import BaseModel
 
+from backend.api.features.chat import routes as chat_routes
 from backend.api.features.chat import share as chat_share
 from backend.api.features.experts import team_expert_chats
 from backend.api.features.graph_executions.review import service as review_service
@@ -35,6 +37,7 @@ from backend.copilot import db as chat_db
 from backend.copilot import gate, skill_invocation, tools
 from backend.copilot.chats import start, team_expert
 from backend.copilot.chats.admission import apply_autopilot_mode
+from backend.copilot.computer import ComputerInfo
 from backend.copilot.executor import processor
 from backend.copilot.expert_check import remember_expert_check, sharing_expert_checks
 from backend.copilot.expert_context import (
@@ -49,6 +52,8 @@ from backend.copilot.model import (
     create_chat_session,
     get_chat_session,
     invalidate_session_cache,
+    update_session_autopilot_mode,
+    upsert_chat_session,
 )
 from backend.copilot.sdk import service as sdk_service
 from backend.copilot.sdk.first_turn_context import rebuild_first_turn_context
@@ -77,12 +82,14 @@ from backend.data.understanding import (
 from backend.integrations import expert_connections
 from backend.integrations.credential_scope import acting_as
 from backend.integrations.expert_connections import chat_actor, team_expert_actor
+from backend.util import feature_flag
 from backend.util.exceptions import ExpertNotFoundError
 from backend.util.service import MissingRouteError
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 SESSIONS = "/api/chat/sessions"
+_HANG_SECONDS = 30
 
 
 class Scene(BaseModel):
@@ -255,6 +262,30 @@ async def test_a_member_chooses_a_stricter_mode_and_never_a_looser_one(
     await allow("auto")
     await apply_autopilot_mode(kept, person, "auto")
     assert await turn(another) == "auto"
+
+
+async def test_a_stricter_mode_picked_as_the_managers_word_is_applied_stays(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    """The turn read the chat before the person picked it."""
+    person, expert = scene.member.user_id, {"id": scene.expert_id}
+    await prisma.expert.update(where=expert, data={"autopilotMode": "unsupervised"})
+    chat, untouched = await _chat(api, scene), await _chat(api, scene)
+    assert chat.metadata.autopilot_mode == "unsupervised"
+    await prisma.expert.update(where=expert, data={"autopilotMode": "auto"})
+    await update_session_autopilot_mode(chat.session_id, person, "ask_first")
+
+    for read, mode, before in (
+        (chat, "ask_first", None),
+        (untouched, "auto", "unsupervised"),
+    ):
+        ready = await processor._normalize_private_expert_session_tenancy(read)
+        assert ready.metadata.autopilot_mode == mode
+        # Also when it's read from the database and saved by a turn's old copy.
+        await invalidate_session_cache(read.session_id)
+        saved = await upsert_chat_session(read)
+        assert saved.metadata.autopilot_mode == mode
+        assert saved.metadata.autopilot_mode_before == before
 
 
 async def test_with_no_mode_set_the_platforms_is_the_loosest(
@@ -468,6 +499,40 @@ async def test_it_needs_approvals_to_be_on(
         await processor._read_expert_check(chat, scene.expert_id)
 
 
+@pytest.mark.parametrize("now", ["off", "unread", "shadow"])
+async def test_without_approvals_a_running_turn_does_nothing_that_would_ask(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch, now: str
+) -> None:
+    """Switched off, or not read, after the turn has started."""
+    person = scene.member.user_id
+    chat = await _chat(api, scene)
+    otto = await create_chat_session(
+        person, dry_run=False, organization_id=scene.org_id, team_id=scene.squad
+    )
+    if now == "unread":
+        monkeypatch.delenv("FORCE_FLAG_COPILOT_AUTO_MODE")
+        monkeypatch.setattr(
+            feature_flag,
+            "_evaluate_flag_value",
+            AsyncMock(side_effect=lambda _key, _user, default: (default, False)),
+        )
+    elif now == "shadow":
+        monkeypatch.setattr(gate, "get_flag_variant", AsyncMock(return_value=now))
+        monkeypatch.setattr(gate.action_shadow, "judge_later", AsyncMock())
+    else:
+        monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "false")
+
+    async def ruled(session: ChatSession, tool: str) -> gate.Decision:
+        return await gate.check_action(tool, {}, person, session, "call")
+
+    refused = await ruled(chat, "an_outward_tool")
+    assert not refused.allowed and refused.review_id is None
+    assert "approvals are on" in refused.reason
+    assert (await ruled(chat, "web_search")).allowed
+    # The person's own chats are as they were.
+    assert (await ruled(otto, "an_outward_tool")).allowed
+
+
 async def test_no_account_of_the_persons_own_is_picked_for_it(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
@@ -623,6 +688,53 @@ async def test_it_ends_at_the_next_message(
         await team_expert_chats.check_team_expert(scene.member.user_id, scene.expert_id)
 
 
+async def test_who_left_the_team_isnt_told_about_its_computer(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    described = AsyncMock(
+        return_value=ComputerInfo(owner_kind="session", owner_id="x", e2b_active=True)
+    )
+    monkeypatch.setattr(chat_routes, "describe_computer", described)
+    chat = await _chat(api, scene)
+    path = f"{SESSIONS}/{chat.session_id}/computer"
+    # From whichever workspace the page is in.
+    headers = scene.member.headers()
+
+    assert (await api.get(path, headers=headers)).status_code == 200
+    await prisma.teammember.delete_many(
+        where={"teamId": scene.squad, "userId": scene.member.user_id}
+    )
+    described.reset_mock()
+    assert (await api.get(path, headers=headers)).status_code == 404
+    described.assert_not_awaited()
+
+
+async def test_a_computer_that_starts_as_its_chat_is_deleted_is_ended(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It's the chat's own, not one the expert keeps."""
+    chat = await _chat(api, scene)
+    ended = asyncio.Event()
+
+    async def starts(*_: Any, **__: Any) -> Any:
+        await prisma.chatsession.delete(where={"id": chat.session_id})
+        await invalidate_session_cache(chat.session_id)
+        raise RuntimeError("gone")
+
+    killed = AsyncMock(side_effect=lambda *_, **__: ended.set())
+    monkeypatch.setenv("CHAT_E2B_API_KEY", "test-key")
+    monkeypatch.setenv("CHAT_USE_E2B_SANDBOX", "true")
+    monkeypatch.setattr(chat_routes, "open_desktop_from_ui", starts)
+    monkeypatch.setattr(chat_routes, "kill_sandbox", killed)
+
+    assert (await _go_on(api, scene, chat)).status_code == 502
+    async with asyncio.timeout(_HANG_SECONDS):
+        await ended.wait()
+    killed.assert_awaited_once_with(
+        chat.session_id, "test-key", user_id=scene.member.user_id
+    )
+
+
 async def test_a_chat_asked_about_before_it_was_made_isnt_taken_for_a_plain_one(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
@@ -747,7 +859,8 @@ async def _block(
 
 
 def _nothing_asks_first(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(gate, "gate_mode", AsyncMock(return_value="off"))
+    """Approvals are on, and the gate lets every call through."""
+    monkeypatch.setattr(gate, "check_action", AsyncMock(return_value=gate.ALLOW))
 
 
 def _unasked(*_: Any, **__: Any) -> None:
