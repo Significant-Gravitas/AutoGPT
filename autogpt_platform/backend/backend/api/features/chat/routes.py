@@ -1484,7 +1484,9 @@ async def start_session_desktop(
         )
     try:
         stream, _created, _shared = await open_desktop_from_ui(
-            computer_owner(session_id, session.box_expert_id),
+            computer_owner(
+                session_id, session.box_expert_id, session.box_teams_expert_id
+            ),
             mounts_for(
                 user_id,
                 session.expert_id,

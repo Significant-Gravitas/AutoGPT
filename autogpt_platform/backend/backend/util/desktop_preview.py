@@ -42,6 +42,9 @@ class DesktopPreview(BaseModel):
     # *url*).  None on legacy links, which ``stream_is_current`` takes as current.
     stream_key: Optional[str] = None
     stream_password: Optional[str] = None
+    # The chat, where it is with an expert a team owns: whoever redeems the link
+    # has to be in the team still.
+    team_chat: Optional[str] = None
 
 
 def create_preview_link(
@@ -50,6 +53,7 @@ def create_preview_link(
     *,
     stream_key: Optional[str] = None,
     password: Optional[str] = None,
+    team_chat: Optional[str] = None,
 ) -> str:
     """An owner-bound link to *live_url* that discloses nothing about it.
 
@@ -66,6 +70,7 @@ def create_preview_link(
             url=live_url,
             stream_key=stream_key,
             stream_password=password or None,
+            team_chat=team_chat,
         ).model_dump()
     )
     return f"/api/proxy/api/desktop-preview?{urlencode({'token': token})}"

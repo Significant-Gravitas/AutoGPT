@@ -7266,6 +7266,7 @@ def _session_like(expert_id: str | None):
         user_id="u1",
         expert_id=expert_id,
         box_expert_id=expert_id,
+        box_teams_expert_id=None,
         metadata=ChatSessionMetadata(),
         archived_at=None,
     )
@@ -7483,6 +7484,7 @@ def _session_in_request_scope() -> MagicMock:
         team_id="test-team",
         expert_id=None,
         box_expert_id=None,
+        box_teams_expert_id=None,
         metadata=ChatSessionMetadata(),
     )
 

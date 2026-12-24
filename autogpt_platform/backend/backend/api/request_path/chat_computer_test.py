@@ -13,6 +13,7 @@ import pytest
 import pytest_asyncio
 from e2b import SandboxQuery, SandboxState
 from e2b.exceptions import SandboxNotFoundException
+from prisma.enums import OwnerType, ResourceVisibility
 from pydantic import BaseModel
 
 from backend.api.features.chat import routes as chat_routes
@@ -20,8 +21,10 @@ from backend.api.request_path.conftest import Account, Accounts
 from backend.blocks.desktop._api import DesktopStream
 from backend.blocks.desktop._common import user_volume_name
 from backend.copilot import computer, transports
+from backend.copilot.chats import team_expert
 from backend.copilot.tools import e2b_sandbox
 from backend.copilot.tools.e2b_sandbox import SandboxOwner
+from backend.data.db import prisma
 from backend.data.redis_client import get_redis_async
 from backend.util.background import _background_tasks
 from backend.util.e2b_network import forget_sandbox
@@ -300,12 +303,116 @@ async def test_a_person_keeps_the_computer_of_their_own_chat(
     assert e2b.boxes == {}
 
 
+@pytest.mark.parametrize("first", ["the team's expert", "nobody"])
+async def test_a_teams_experts_computer_is_never_another_chats(
+    api: httpx.AsyncClient, teams: "Teams", e2b: FakeE2B, first: str
+) -> None:
+    """The same person, the same id, and the old computer still there under it:
+    one has a volume of theirs, the other what the team's accounts answered."""
+    person, own = teams.member, [user_volume_name(teams.member.user_id)]
+    experts = [teams.expert_id, None]
+    volumes: list[list[str]] = [[], own]
+    if first == "nobody":
+        experts.reverse()
+        volumes.reverse()
+    chat_id = await _start_chat(api, person, expert_id=experts[0])
+    old = await _open_computer(api, person, chat_id)
+    assert e2b.boxes[old].volumes == volumes[0]
+    # The chat's own it is.
+    assert await _open_computer(api, person, chat_id) == old
+    e2b.kills_fail = True
+    in_team = person.headers(teams.org_id, teams.team_id)
+    headers = in_team if experts[0] else person.headers()
+    await _delete_chat(api, person, chat_id, headers)
+    await _finish_kills()
+    redis = await get_redis_async()
+    await redis.set(_key(chat_id), old)
+
+    await _start_chat(api, person, chat_id, expert_id=experts[1])
+    e2b.connected.clear()
+    new = await _open_computer(api, person, chat_id)
+
+    assert new != old and e2b.connected == []
+    assert e2b.boxes[new].volumes == volumes[1]
+    assert await _cached_box(chat_id) == new
+
+
+async def test_a_link_to_its_screen_ends_with_the_persons_place_in_the_team(
+    api: httpx.AsyncClient, teams: "Teams", e2b: FakeE2B
+) -> None:
+    async def opens(link: str) -> int:
+        token = httpx.URL(link).params["token"]
+        shown = await api.get(
+            "/api/desktop-preview/stream",
+            params={"token": token},
+            headers=teams.member.headers(),
+        )
+        return shown.status_code
+
+    chats = [
+        await _start_chat(api, teams.member, expert_id=expert)
+        for expert in (teams.expert_id, None)
+    ]
+    of_team, of_theirs = [
+        (await _open_screen(api, teams.member, chat))["url"] for chat in chats
+    ]
+    assert (await opens(of_team), await opens(of_theirs)) == (200, 200)
+
+    await prisma.teammember.delete_many(
+        where={"teamId": teams.team_id, "userId": teams.member.user_id}
+    )
+    assert (await opens(of_team), await opens(of_theirs)) == (404, 200)
+
+
+class Teams(BaseModel):
+    member: Account
+    org_id: str
+    team_id: str
+    expert_id: str
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def teams(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch, no_schedules: None
+) -> AsyncIterator[Teams]:
+    """A member of a team, and the expert it owns."""
+    for flag in ("SHOW_ORG_SETTINGS", "TEAM_EXPERT_CHATS", "COPILOT_AUTO_MODE"):
+        monkeypatch.setenv(f"FORCE_FLAG_{flag}", "true")
+    monkeypatch.setattr(team_expert, "is_deployment_chat_available", lambda: True)
+    owner, member = await accounts.personal(), await accounts.personal()
+    org_id, general = await accounts.team_org(owner)
+    await accounts.join(member, org_id, general)
+    team_id = await accounts.team(org_id, member)
+    expert = await prisma.expert.create(
+        data={
+            "name": "Ada",
+            "role": "Analyst",
+            "identity": "You are Ada.",
+            "ownerType": OwnerType.TEAM,
+            "visibility": ResourceVisibility.TEAM,
+            "organizationId": org_id,
+            "teamId": team_id,
+        }
+    )
+    try:
+        yield Teams(member=member, org_id=org_id, team_id=team_id, expert_id=expert.id)
+    finally:
+        await prisma.chatsession.delete_many(where={"organizationId": org_id})
+        await prisma.expert.delete_many(where={"organizationId": org_id})
+
+
 async def _start_chat(
-    api: httpx.AsyncClient, person: Account, chat_id: str | None = None
+    api: httpx.AsyncClient,
+    person: Account,
+    chat_id: str | None = None,
+    *,
+    expert_id: str | None = None,
 ) -> str:
     chat_id = chat_id or str(uuid.uuid4())
     made = await api.post(
-        SESSIONS, json={"session_id": chat_id}, headers=person.headers()
+        SESSIONS,
+        json={"session_id": chat_id, "expert_id": expert_id},
+        headers=person.headers(),
     )
     assert made.status_code == 200, made.text
     assert made.json()["id"] == chat_id
@@ -313,9 +420,15 @@ async def _start_chat(
 
 
 async def _open_computer(api: httpx.AsyncClient, person: Account, chat_id: str) -> str:
+    return (await _open_screen(api, person, chat_id))["sandbox_id"]
+
+
+async def _open_screen(
+    api: httpx.AsyncClient, person: Account, chat_id: str
+) -> dict[str, Any]:
     opened = await api.post(f"{SESSIONS}/{chat_id}/desktop", headers=person.headers())
     assert opened.status_code == 200, opened.text
-    return opened.json()["sandbox_id"]
+    return opened.json()
 
 
 async def _shown_box(
@@ -327,8 +440,15 @@ async def _shown_box(
     return box and box["sandbox_id"]
 
 
-async def _delete_chat(api: httpx.AsyncClient, person: Account, chat_id: str) -> None:
-    gone = await api.delete(f"{SESSIONS}/{chat_id}", headers=person.headers())
+async def _delete_chat(
+    api: httpx.AsyncClient,
+    person: Account,
+    chat_id: str,
+    headers: dict[str, str] | None = None,
+) -> None:
+    gone = await api.delete(
+        f"{SESSIONS}/{chat_id}", headers=headers or person.headers()
+    )
     assert gone.status_code == 204, gone.text
 
 

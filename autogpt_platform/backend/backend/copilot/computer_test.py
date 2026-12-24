@@ -401,6 +401,7 @@ class TestOpenDesktop:
             _LIVE_STREAM("sb-1").url,
             stream_key=owner.stream_key(),
             password="secret",
+            team_chat=None,
         )
         assert stream.url == f"preview://{_USER}/token"
         assert stream.requires_auth is True

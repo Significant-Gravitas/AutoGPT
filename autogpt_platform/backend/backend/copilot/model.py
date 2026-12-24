@@ -672,6 +672,11 @@ class ChatSessionInfo(BaseModel):
         return None if self.metadata.team_expert else self.expert_id
 
     @property
+    def box_teams_expert_id(self) -> str | None:
+        """The team's expert this chat's own computer is made for."""
+        return self.expert_id if self.metadata.team_expert else None
+
+    @property
     def has_private_memory(self) -> bool:
         """Whether the chat reads its person's memory, or their expert's, and is
         learned from. Not one that others read too, nor one with a team's expert:

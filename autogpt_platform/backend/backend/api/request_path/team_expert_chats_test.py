@@ -24,6 +24,7 @@ from backend.api.request_path.conftest import Account, Accounts
 from backend.blocks import persistence
 from backend.blocks._base import Block
 from backend.blocks.email_me import SendEmailToMeBlock
+from backend.blocks.http import SendWebRequestBlock
 from backend.blocks.mem0 import AddMemoryBlock, SearchMemoryBlock
 from backend.blocks.persistence import (
     PersistInformationBlock,
@@ -46,6 +47,8 @@ from backend.copilot.expert_context import (
     build_expert_identity_suffix,
 )
 from backend.copilot.gate import chat_rules
+from backend.copilot.gate import review as review_store
+from backend.copilot.gate import spent_approval
 from backend.copilot.model import (
     ChatMessage,
     ChatSession,
@@ -79,12 +82,18 @@ from backend.data.understanding import (
     BusinessUnderstandingInput,
     upsert_business_understanding,
 )
+from backend.data.workspace import get_or_create_workspace
+from backend.data.workspace_scope import WorkspaceAccessDeniedError
 from backend.integrations import expert_connections
 from backend.integrations.credential_scope import acting_as
 from backend.integrations.expert_connections import chat_actor, team_expert_actor
 from backend.util import feature_flag
+from backend.util import file as file_util
+from backend.util import workspace as workspace_util
 from backend.util.exceptions import ExpertNotFoundError
 from backend.util.service import MissingRouteError
+from backend.util.type import MediaFileType
+from backend.util.workspace import WorkspaceManager
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -531,6 +540,84 @@ async def test_without_approvals_a_running_turn_does_nothing_that_would_ask(
     assert (await ruled(chat, "web_search")).allowed
     # The person's own chats are as they were.
     assert (await ruled(otto, "an_outward_tool")).allowed
+
+
+async def test_a_call_the_person_approved_runs_once_with_approvals_off_since(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What its managers asked for was met: a person looked at this very call."""
+    person, chat = scene.member.user_id, await _chat(api, scene)
+
+    async def ruled(text: str) -> gate.Decision:
+        return await gate.check_action(
+            "an_outward_tool", {"text": text}, person, chat, "call"
+        )
+
+    asked = await ruled("this")
+    assert asked.review_id is not None
+    answered = await api.post(
+        "/api/review/action",
+        json={"reviews": [{"node_exec_id": asked.review_id, "approved": True}]},
+        headers=scene.member.headers(scene.org_id, scene.squad),
+    )
+    assert answered.status_code == 200, answered.text
+    card = await review_store.find_review(asked.review_id, person, chat.session_id)
+    assert card is not None
+    monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "false")
+
+    # As the turn that delivers the answer runs it.
+    with spent_approval.running(asked.review_id, spent_approval.FoldPass(card)):
+        assert not (await ruled("something else")).allowed
+        assert (await ruled("this")).allowed
+        assert not (await ruled("this")).allowed
+    assert not (await ruled("this")).allowed
+
+
+async def test_a_step_takes_files_of_this_chat_only(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Neither the person's own nor another chat's with the same expert."""
+    monkeypatch.setattr(file_util, "scan_content_safe", AsyncMock())
+    monkeypatch.setattr(workspace_util, "scan_content_safe", AsyncMock())
+    person = scene.member.user_id
+    chat, another = await _chat(api, scene), await _chat(api, scene)
+    workspace = await get_or_create_workspace(person)
+
+    async def saved(chat_id: str | None) -> str:
+        manager = WorkspaceManager(
+            person,
+            workspace.id,
+            chat_id,
+            organization_id=scene.org_id,
+            team_id=scene.squad,
+        )
+        return (await manager.write_file(b"words", f"{uuid.uuid4()}.txt")).id
+
+    async def taken(file_id: str) -> bool:
+        context = execution_db.ExecutionContext(
+            user_id=person,
+            workspace_id=workspace.id,
+            session_id=chat.session_id,
+            expert_id=scene.expert_id,
+            organization_id=scene.org_id,
+            team_id=scene.squad,
+            graph_exec_id=f"test-{uuid.uuid4()}",
+        )
+        with acting_as(await team_expert_actor(person, scene.expert_id)):
+            try:
+                await SendWebRequestBlock._prepare_files(
+                    context, "file", [MediaFileType(f"workspace://{file_id}")]
+                )
+            except WorkspaceAccessDeniedError:
+                return False
+        return True
+
+    of_chats = [await saved(chat.session_id), await saved(another.session_id)]
+    assert [await taken(file) for file in (*of_chats, await saved(None))] == [
+        True,
+        False,
+        False,
+    ]
 
 
 async def test_no_account_of_the_persons_own_is_picked_for_it(

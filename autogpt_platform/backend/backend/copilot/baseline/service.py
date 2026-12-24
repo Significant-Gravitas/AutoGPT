@@ -2306,6 +2306,7 @@ async def stream_chat_completion_baseline(
                         team_expert=session.metadata.team_expert,
                     ),
                     expert_id=session.box_expert_id,
+                    teams_expert=session.box_teams_expert_id,
                     user_id=user_id,
                     providers=allowed_providers(permissions),
                     # Counted just before the try/finally that releases it, below:

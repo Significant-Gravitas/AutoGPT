@@ -7,11 +7,13 @@ from fastapi import APIRouter, HTTPException, Query, Response, Security
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 
+from backend.copilot.chats.sessions import get_owned_chat
 from backend.util.desktop_preview import (
     DesktopPreview,
     resolve_preview_link,
     stream_is_current,
 )
+from backend.util.exceptions import NotFoundError
 
 router = APIRouter()
 
@@ -44,7 +46,7 @@ async def open_desktop_preview(
     has stopped goes to a page saying so instead: its URL would wake the
     paused box with nothing to show.
     """
-    preview = _owned_preview(user_id, token)
+    preview = await _owned_preview(user_id, token)
     target = preview.url if await stream_is_current(preview) else SCREEN_OFF_PAGE
     return RedirectResponse(target, status_code=307, headers=_PRIVATE_HEADERS)
 
@@ -65,15 +67,20 @@ async def get_desktop_preview_stream(
     redirect to the stream's host, so the app reads the URL here instead
     and opens it without one.
     """
-    preview = _owned_preview(user_id, token)
+    preview = await _owned_preview(user_id, token)
     if not await stream_is_current(preview):
         raise HTTPException(status_code=404, detail="Preview unavailable")
     response.headers.update(_PRIVATE_HEADERS)
     return DesktopPreviewStream(url=preview.url)
 
 
-def _owned_preview(user_id: str, token: str) -> DesktopPreview:
+async def _owned_preview(user_id: str, token: str) -> DesktopPreview:
     preview = resolve_preview_link(user_id, token)
     if preview is None:
         raise HTTPException(status_code=404, detail="Preview unavailable")
+    if preview.team_chat:
+        try:
+            await get_owned_chat(preview.team_chat, user_id)
+        except NotFoundError as gone:
+            raise HTTPException(status_code=404, detail="Preview unavailable") from gone
     return preview

@@ -65,6 +65,7 @@ class SandboxMetadata(BaseModel):
         user_id: Optional[str] = None,
         session_id: Optional[str] = None,
         expert_id: Optional[str] = None,
+        teams_expert: Optional[str] = None,
         template: Optional[str] = None,
         mounts: Optional[MountState] = None,
     ) -> "SandboxMetadata":
@@ -77,6 +78,7 @@ class SandboxMetadata(BaseModel):
             user=user_id,
             session=session_id,
             expert=expert_id,
+            teams_expert=teams_expert,
             template=template,
             mounts=mounts,
         )

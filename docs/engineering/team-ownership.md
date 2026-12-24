@@ -258,8 +258,10 @@ sits in the General team and is still theirs alone. `ownerType` decides.
     (`copilot/session_permissions.py`). `tools/base.py` refuses any other,
     however it is called.
   - Its computer is the chat's own, with no volume, so nothing one member did is
-    there for another. The swap proxy and the box's set-up learn the expert from
-    the chat (`chat_actor`).
+    there for another. It's stamped with the expert, so no other chat goes on
+    with it, one that reuses the chat's id included. A link to its screen, good
+    for a day, opens only while the person is in the team. The swap proxy and the
+    box's set-up learn the expert from the chat (`chat_actor`).
   - It neither reads nor feeds anybody's memory, and learns no skill. Nor is it
     told what the person told Otto about themselves, or which experts and chat
     platforms are theirs.
@@ -280,7 +282,8 @@ sits in the General team and is still theirs alone. `ownerType` decides.
     standing answers ("always allow") only count where they ask more: those for
     all their Experts don't reach these chats, and the cards here offer none.
     If approvals are switched off, or can't be read, while a turn runs, every
-    call an approval could have been asked for is refused (`copilot/gate`).
+    call an approval could have been asked for is refused (`copilot/gate`). Only
+    one whose card the person has already approved still runs, once.
   - The person's own Otto neither finds the chat nor writes into it.
   - `POST /api/chat/sessions` refuses it (409) unless `llm_auth_provider` is
     `platform`, so the page has to send that, whatever sign-in the person uses

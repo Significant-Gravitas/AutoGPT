@@ -5735,6 +5735,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         # Captured outside the closure: `session` is narrowed to ChatSession
         # here, but that narrowing does not carry into nested functions.
         owner_expert_id = session.box_expert_id
+        owner_teams_expert_id = session.box_teams_expert_id
         team_expert = session.metadata.team_expert
         execution_target = session.metadata.execution_target
         e2b_refusal: SandboxLimitError | SandboxUnavailableError | None = None
@@ -5774,6 +5775,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                         user_id, owner_expert_id, team_expert=team_expert
                     ),
                     expert_id=owner_expert_id,
+                    teams_expert=owner_teams_expert_id,
                     user_id=user_id,
                     providers=allowed_providers(permissions),
                 )

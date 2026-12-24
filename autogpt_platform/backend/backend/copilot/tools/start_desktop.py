@@ -110,7 +110,9 @@ class StartDesktopTool(BaseTool):
         # imports this tool, so a module-level import is a cycle.
         from backend.copilot.computer import computer_owner, mounts_for, open_desktop
 
-        owner = computer_owner(session_id, expert_id)
+        owner = computer_owner(
+            session_id, expert_id, session.box_teams_expert_id if session else None
+        )
         try:
             stream, first_time, shared = await open_desktop(
                 owner,

@@ -120,8 +120,10 @@ class ComputerInfo(BaseModel):
     shared_path: str = SHARED_PATH
 
 
-def computer_owner(session_id: str, expert_id: Optional[str]) -> SandboxOwner:
-    return SandboxOwner.for_session(session_id, expert_id)
+def computer_owner(
+    session_id: str, expert_id: Optional[str], teams_expert: Optional[str] = None
+) -> SandboxOwner:
+    return SandboxOwner.for_session(session_id, expert_id, teams_expert)
 
 
 async def describe_computer(
@@ -374,10 +376,15 @@ def _owner_bound(
     The real URL carries the desktop's password.  It stays on the backend;
     what the tool result, the chat message and the API hand out is a link
     to ``/api/desktop-preview`` that only *user_id* can redeem, and only
-    while this stream is still the one *owner*'s box serves.
+    while this stream is still the one *owner*'s box serves, and, in a chat
+    with a team's expert, while they are in the team.
     """
     link = create_preview_link(
-        user_id, stream.url, stream_key=owner.stream_key(), password=password
+        user_id,
+        stream.url,
+        stream_key=owner.stream_key(),
+        password=password,
+        team_chat=owner.id if owner.teams_expert else None,
     )
     return stream.model_copy(update={"url": link, "requires_auth": True})
 
