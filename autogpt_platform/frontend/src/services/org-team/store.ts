@@ -51,6 +51,8 @@ interface OrgTeamState {
   // never as the first one opens: what rebuilds the parts of the app that
   // belong to one organization.
   switchCount: number;
+  // Goes up each time someone asks to load the organizations again.
+  lookupRetries: number;
   // The caller's own personal organization, as the server names it (`GET
   // /api/orgs/default`), once it has answered. Never picked from the list,
   // which can hold someone else's personal organization too.
@@ -77,6 +79,8 @@ interface OrgTeamState {
   // sent again.
   forgetTeamUseSent(teamID: string): void;
   setLoaded(loaded: boolean): void;
+  // Loads the organizations again after they failed to.
+  retryLookup(): void;
   // `orgID` is open: ignored if another organization is active by now.
   setOrgOpen(orgID: string): void;
   // The caller's own personal organization and its default team, as the server
@@ -102,6 +106,8 @@ interface OrgTeamState {
   // Records the caller's own personal organization, and opens it if a lost
   // organization left the app waiting for it.
   setPersonalOrgID(orgID: string): void;
+  // The server couldn't name it: nothing waits for it until a retry.
+  stopAwaitingPersonalOrg(): void;
   clearContext(): void;
 }
 
@@ -150,6 +156,7 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
   isOrgOpen: false,
   leavingPath: null,
   switchCount: 0,
+  lookupRetries: 0,
   personalOrgID: null,
   awaitingPersonalOrg: false,
 
@@ -214,6 +221,13 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
     set({ isLoaded: loaded });
   },
 
+  retryLookup() {
+    set((state) => ({
+      lookupRetries: state.lookupRetries + 1,
+      isLoaded: state.activeOrgID !== null && state.isLoaded,
+    }));
+  },
+
   setOrgOpen(orgID: string) {
     if (get().activeOrgID === orgID) set({ isOrgOpen: true });
   },
@@ -268,6 +282,10 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
     }
     storage.set(Key.ACTIVE_ORG, orgID);
     set((state) => ({ ...openScope(state, orgID), personalOrgID: orgID }));
+  },
+
+  stopAwaitingPersonalOrg() {
+    set({ awaitingPersonalOrg: false });
   },
 
   // Signing out isn't a switch: switchCount stays, so the subtrees keyed on it

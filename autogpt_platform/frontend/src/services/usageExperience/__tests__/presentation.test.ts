@@ -122,4 +122,27 @@ describe("usage messages", () => {
       "Review your billing details to continue. Your chats, workflows and results are saved.",
     );
   });
+  it.each([
+    [true, "Sending needs an active plan"],
+    [false, "You’ve hit this week’s limit"],
+  ])(
+    "asks for a plan only where one is required (%s)",
+    (isPlanRequired, title) => {
+      const spent = { percent_used: 100, resets_at: "2099-10-12T00:00:00Z" };
+      const experience = getUsageExperience(
+        {
+          tier: "NO_TIER",
+          daily: spent,
+          weekly: spent,
+          state: "exhausted",
+          limiting_window: "weekly",
+          resets_at: null,
+        },
+        null,
+        "NO_TIER",
+        { isPlanRequired },
+      );
+      expect(usagePresentation(experience).title).toBe(title);
+    },
+  );
 });

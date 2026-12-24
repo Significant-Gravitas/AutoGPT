@@ -1,4 +1,5 @@
 import json
+import re
 from typing import Any, cast
 from unittest.mock import AsyncMock, patch
 
@@ -52,20 +53,7 @@ async def _run(
     texts = [json.dumps(answer) for answer in answers]
     if not force_json_output:
         texts = [f'<json_output id="{tag_id}">{t}</json_output>' for t in texts]
-    llm_call = AsyncMock(
-        side_effect=[
-            llm.LLMResponse(
-                raw_response="",
-                prompt=[],
-                response=text,
-                tool_calls=None,
-                prompt_tokens=0,
-                completion_tokens=0,
-                reasoning=None,
-            )
-            for text in texts
-        ]
-    )
+    llm_call = AsyncMock(side_effect=[_response(text) for text in texts])
     input_data = llm.AIStructuredResponseGeneratorBlock.Input(
         prompt="Test prompt",
         expected_format=EXPECTED_FORMAT,
@@ -83,3 +71,45 @@ async def _run(
             )
         }
     return outputs, llm_call
+
+
+@pytest.mark.parametrize("list_answer", [[], [{"summary": "Short."}]])
+async def test_the_summarizer_asks_again_after_a_list(list_answer: list[Any]):
+    """It builds on the block above, and a list used to crash it."""
+    answers = [list_answer, {"summary": "Short."}, {"final_summary": "Done."}]
+    block = llm.AITextSummarizerBlock()
+    structured = llm.AIStructuredResponseGeneratorBlock
+
+    async def answer(self: Any, **kwargs: Any) -> llm.LLMResponse:
+        text = json.dumps(answers.pop(0))
+        prompt = json.dumps(kwargs["prompt"])
+        tag_id = re.findall(r"json_output id=.{1,2}?([0-9a-f]+)", prompt)[-1]
+        return _response(f'<json_output id="{tag_id}">{text}</json_output>')
+
+    with patch.object(structured, "llm_call", answer):
+        outputs = {
+            name: value
+            async for name, value in block.run(
+                llm.AITextSummarizerBlock.Input(
+                    text="Some text.",
+                    model=llm.DEFAULT_LLM_MODEL,
+                    credentials=cast(llm.AICredentials, llm.TEST_CREDENTIALS_INPUT),
+                ),
+                credentials=llm.TEST_CREDENTIALS,
+            )
+        }
+
+    assert outputs["summary"] == "Done."
+    assert answers == []
+
+
+def _response(text: str) -> llm.LLMResponse:
+    return llm.LLMResponse(
+        raw_response="",
+        prompt=[],
+        response=text,
+        tool_calls=None,
+        prompt_tokens=0,
+        completion_tokens=0,
+        reasoning=None,
+    )

@@ -123,10 +123,10 @@ export function TeamManagePanel({
               return (
                 <li
                   key={member.user_id}
-                  className="flex items-center gap-3 py-2"
+                  className="flex flex-wrap items-center gap-x-3 gap-y-2 py-2"
                   data-testid="team-member-row"
                 >
-                  <div className="flex min-w-0 flex-1 flex-col">
+                  <div className="flex min-w-0 flex-1 basis-40 flex-col">
                     <span className="truncate text-body font-medium">
                       {member.name || member.email}
                       {isSelf ? " (you)" : ""}
@@ -136,7 +136,7 @@ export function TeamManagePanel({
                     </span>
                   </div>
                   {canManage && !isSelf ? (
-                    <>
+                    <div className="ml-auto flex items-center gap-3">
                       <Select
                         id={`team-role-${team.id}-${member.user_id}`}
                         label=""
@@ -155,7 +155,7 @@ export function TeamManagePanel({
                       >
                         Remove
                       </Button>
-                    </>
+                    </div>
                   ) : member.is_admin ? (
                     <Badge variant="info">Admin</Badge>
                   ) : null}
@@ -167,7 +167,7 @@ export function TeamManagePanel({
       </div>
 
       {canManage && !isLoading && !isError && addOptions.length > 0 ? (
-        <div className="flex items-end gap-2">
+        <div className="flex flex-wrap items-end gap-2">
           <Select
             id={`team-add-member-${team.id}`}
             label="Add a member"

@@ -1,17 +1,23 @@
 """Learned skills an older server wrote keep their owner key's short form
-("personal" or an expert's id) until a later release rewrites it
-(data_steps/20261219150000_data_step_3_owner_keys). This release reads them
-under the full key (backend/data/skill_owner_keys.py): they stay visible and
-usable, the chat's next turn keeps its source learnable and adds no second
-head, and the rewrite then leaves one row of each kind in the full form, even
-where both forms stood."""
+("personal" or an expert's id) until migrations
+20261222120100_skill_owner_keys_merge and
+20261222120101_skill_owner_keys_rewrite rewrite it.
+The code reads them under the full key (backend/data/skill_owner_keys.py):
+they stay visible and usable, the chat's next turn keeps its source learnable
+and adds no second head, and the rewrite then leaves one row of each kind in
+the full form, even where both forms stood, with nothing learned lost."""
 
 from __future__ import annotations
 
+import asyncio
+import os
 from datetime import UTC, datetime, timedelta
+from urllib.parse import parse_qs, urlsplit, urlunsplit
 from uuid import uuid4
 
+import psycopg2
 import pytest
+from prisma import Prisma
 from prisma.models import SkillHead, SkillSuppression, SkillUseEvent, SkillVersion
 
 from backend.api.features.orgs.db import get_user_default_team
@@ -22,11 +28,12 @@ from backend.data import skill_versions as versions
 from backend.data.db import prisma
 from backend.data.skill_learning import canonical_revision, owner_key_for
 from backend.util.test import SpinTestServer
-from backend.util.testing import migration_sql, sql_statements
+from backend.util.testing import migration_sql, sql_statements, without_commits
 
 NAME = "weekly-report"
 CONTENT = "---\nname: weekly-report\n---\nCollect the numbers, then write it up.\n"
-REWRITE = "20261219150000_data_step_3_owner_keys"
+MERGE = "20261222120100_skill_owner_keys_merge"
+REWRITE = "20261222120101_skill_owner_keys_rewrite"
 
 
 class _Rollback(Exception):
@@ -257,13 +264,51 @@ async def test_the_rewrite_leaves_one_skill_in_the_full_form(server: SpinTestSer
                             "ownerKey": key,
                             "skillName": NAME,
                             "behaviorFingerprint": "removed-step",
+                            "behaviorTokens": [f"token-{evidence}"],
                             "evidenceFingerprints": [evidence],
                         }
                     )
+                for key, chat in ((owner_key, "chat-full"), ("personal", "chat-short")):
+                    source = await tx.skilllearningsource.create(
+                        data={
+                            "userId": user_id,
+                            "ownerKey": key,
+                            "sourceKind": "chat_session",
+                            "sourceId": f"{chat}-{user_id}",
+                            "revision": canonical_revision("1"),
+                        }
+                    )
+                    await tx.skilllearningreview.create(
+                        data={
+                            "userId": user_id,
+                            "ownerKey": key,
+                            "sourceId": source.id,
+                            "sourceRevision": canonical_revision("1"),
+                            "policyVersion": 1,
+                            "runId": str(uuid4()),
+                            "disposition": "applied",
+                            "skillName": NAME,
+                            "appliedVersionId": made[3],
+                        }
+                    )
+                learned_before = await _learned(tx, user_id)
 
                 for _ in range(2):
-                    for statement in sql_statements(migration_sql(REWRITE)):
+                    for statement in sql_statements(migration_sql(MERGE)):
                         await tx.execute_raw(statement)
+                    await tx.execute_raw(without_commits(migration_sql(REWRITE)))
+
+                # Nothing learned is lost: every version, source, review and
+                # use event stays, the twin head and suppression become one.
+                assert await _learned(tx, user_id) == {
+                    **learned_before,
+                    "SkillHead": 1,
+                    "SkillSuppression": 1,
+                }
+                assert {
+                    (row["table"], row["key"])
+                    for row in await tx.query_raw(_KEYS, user_id)
+                } == {(table, owner_key) for table in learned_before}
 
                 heads = await tx.skillhead.find_many(where={"userId": user_id})
                 assert [(h.id, h.ownerKey) for h in heads] == [(full.id, owner_key)]
@@ -284,8 +329,140 @@ async def test_the_rewrite_leaves_one_skill_in_the_full_form(server: SpinTestSer
                     where={"userId": user_id}
                 )
                 assert [
-                    (s.ownerKey, sorted(s.evidenceFingerprints)) for s in suppressions
-                ] == [(owner_key, ["a", "b"])]
+                    (
+                        s.ownerKey,
+                        sorted(s.evidenceFingerprints),
+                        sorted(s.behaviorTokens),
+                    )
+                    for s in suppressions
+                ] == [(owner_key, ["a", "b"], ["token-a", "token-b"])]
                 raise _Rollback
     finally:
         await prisma.user.delete_many(where={"id": user_id})
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_rewrite_keeps_every_row_across_its_committed_batches(
+    server: SpinTestServer,
+):
+    """The rewrite as a deploy runs it, its COMMITs between batches, with
+    batches smaller than what it lists: every short-form source, review,
+    version and use event takes its organization's key exactly once, none is
+    left at a batch's edge or lost, and a second run changes nothing."""
+    user_id, organization_id, _ = await _user_in_their_organization()
+    owner_key = owner_key_for(None, organization_id)
+    rewrite = migration_sql(REWRITE)
+    in_small_batches = rewrite.replace(
+        "batch_size CONSTANT INTEGER := 5000;", "batch_size CONSTANT INTEGER := 2;"
+    ).replace(
+        # Only this test's rows: the rewrite commits, and would otherwise
+        # rewrite every short-form row in the shared test database.
+        """'WHERE "organizationId" IS NOT NULL""",
+        f"""'WHERE "userId" = ''{user_id}'' AND "organizationId" IS NOT NULL""",
+    )
+    assert in_small_batches.count(f"''{user_id}''") == 1
+    try:
+        await _short_form_rows(user_id, count=5)
+        learned_before = await _learned(prisma, user_id)
+        rewritten = set(_TABLES) - {"SkillHead", "SkillSuppression"}
+
+        for _ in range(2):
+            await asyncio.to_thread(_run_as_deploy, in_small_batches)
+
+            assert await _learned(prisma, user_id) == learned_before
+            assert {
+                (row["table"], row["key"])
+                for row in await prisma.query_raw(_KEYS, user_id)
+                if row["table"] in rewritten
+            } == {(table, owner_key) for table in rewritten}
+    finally:
+        await prisma.user.delete_many(where={"id": user_id})
+
+
+async def _short_form_rows(user_id: str, *, count: int) -> None:
+    """*count* sources, reviews, versions and use events of one skill, each
+    in the short form an older server wrote, its organization filled in by
+    the fill trigger."""
+    short = {"userId": user_id, "ownerKey": "personal"}
+    head = await SkillHead.prisma().create(data={**short, "skillName": NAME})
+    for number in range(1, count + 1):
+        version = await SkillVersion.prisma().create(
+            data={
+                **short,
+                "skillName": NAME,
+                "headId": head.id,
+                "version": number,
+                "content": f"{CONTENT}{number}",
+                "contentHash": versions.content_hash(f"{CONTENT}{number}"),
+                "description": "The weekly report",
+                "origin": "saved_overnight",
+            }
+        )
+        source = await prisma.skilllearningsource.create(
+            data={
+                **short,
+                "sourceKind": "chat_session",
+                "sourceId": f"chat-{number}-{user_id}",
+                "revision": canonical_revision("1"),
+            }
+        )
+        await prisma.skilllearningreview.create(
+            data={
+                **short,
+                "sourceId": source.id,
+                "sourceRevision": canonical_revision("1"),
+                "policyVersion": 1,
+                "runId": str(uuid4()),
+                "disposition": "applied",
+                "skillName": NAME,
+                "appliedVersionId": version.id,
+            }
+        )
+        await SkillUseEvent.prisma().create(
+            data={**short, "skillName": NAME, "versionId": version.id, "kind": "loaded"}
+        )
+
+
+def _run_as_deploy(sql: str) -> None:
+    """*sql* on a connection of its own, outside any transaction, as
+    ``prisma migrate deploy`` runs a migration, so a COMMIT in it commits."""
+    url = urlsplit(os.environ["DATABASE_URL"])
+    schema = parse_qs(url.query).get("schema", ["public"])[0]
+    connection = psycopg2.connect(
+        urlunsplit(url._replace(query="")),
+        options=f"-c search_path={schema} -c lock_timeout=30s",
+    )
+    try:
+        connection.autocommit = True
+        with connection.cursor() as cursor:
+            cursor.execute(sql)
+    finally:
+        connection.close()
+
+
+_TABLES = (
+    "SkillHead",
+    "SkillVersion",
+    "SkillLearningSource",
+    "SkillLearningReview",
+    "SkillSuppression",
+    "SkillUseEvent",
+)
+_KEYS = " UNION ".join(
+    f'SELECT \'{table}\' AS "table", "ownerKey" AS "key" FROM "{table}" '
+    'WHERE "userId" = $1'
+    for table in _TABLES
+)
+
+
+async def _learned(tx: Prisma, user_id: str) -> dict[str, int]:
+    """How many rows of each learned-skill table *user_id* has."""
+    rows = await tx.query_raw(
+        " UNION ALL ".join(
+            f'SELECT \'{table}\' AS "table", COUNT(*)::int AS n FROM "{table}" '
+            'WHERE "userId" = $1'
+            for table in _TABLES
+        ),
+        user_id,
+    )
+    return {row["table"]: row["n"] for row in rows}
