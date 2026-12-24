@@ -1508,34 +1508,13 @@ class AyrshareSSOResponse(BaseModel):
     expires_at: datetime = Field(..., description="ISO timestamp when the URL expires")
 
 
-async def _credential_webhook_scope_snapshot(
-    user_id: str,
-    webhooks: list[WebhookWithRelations],
-) -> tuple[set[tuple[str | None, str | None]], set[str]]:
-    scopes: set[tuple[str | None, str | None]] = set()
-    graph_ids: set[str] = set()
-    for webhook in webhooks:
-        scopes.add((webhook.organization_id, webhook.team_id))
-        for preset in webhook.triggered_presets:
-            scopes.add((preset.organization_id, preset.team_id))
-            graph_ids.add(preset.graph_id)
-        for node in webhook.triggered_nodes:
-            graph_ids.add(node.graph_id)
-            graph = await PrismaAgentGraph.prisma().find_unique(
-                where={
-                    "graphVersionId": {
-                        "id": node.graph_id,
-                        "version": node.graph_version,
-                    }
-                }
-            )
-            if graph is None or graph.userId != user_id:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail="Webhook graph ownership changed; retry the deletion",
-                )
-            scopes.add((graph.organizationId, graph.teamId))
-    return scopes, graph_ids
+def _triggered_graph_ids(webhooks: list[WebhookWithRelations]) -> set[str]:
+    """The workflows whose triggers *webhooks* are."""
+    return {
+        trigger.graph_id
+        for webhook in webhooks
+        for trigger in (*webhook.triggered_presets, *webhook.triggered_nodes)
+    }
 
 
 @router.delete("/{provider}/credentials/{cred_id}")
@@ -1604,9 +1583,12 @@ async def delete_and_revoke_credentials(
     Returns whether the provider revoked the tokens, or `None` when there is
     nothing to revoke (e.g. an API key).
 
-    Runs under the live permission barrier of every scope the credentials'
-    webhooks reach and holds a lease on the credentials, so a webhook attached
-    meanwhile, or a revoked permission, refuses the deletion instead.
+    They are the user's own, so no role is asked for, in no team or organization
+    a webhook of theirs reaches, and none can keep the login connected. The
+    triggers those webhooks fired are the user's too: they stop.
+
+    Holds the workflows' attachment locks and a lease on the credentials, so a
+    webhook attached meanwhile refuses the deletion instead.
 
     Raises:
         NeedConfirmation: webhooks linked to the credentials are still in use
@@ -1621,29 +1603,8 @@ async def delete_and_revoke_credentials(
         cred_id,
         include_relations=True,
     )
-    initial_scopes, initial_graph_ids = await _credential_webhook_scope_snapshot(
-        user_id,
-        initial_webhooks,
-    )
+    initial_graph_ids = _triggered_graph_ids(initial_webhooks)
     async with AsyncExitStack() as stack:
-        for organization_id, team_id in sorted(
-            initial_scopes,
-            key=lambda scope: (scope[0] or "", scope[1] or ""),
-        ):
-            allowed = await stack.enter_async_context(
-                live_resource_permission_barrier(
-                    user_id,
-                    organization_id,
-                    team_id,
-                    OrgAction.MANAGE_CREDENTIALS,
-                    TeamAction.MANAGE_CREDENTIALS,
-                )
-            )
-            if not allowed:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Credential management access was revoked",
-                )
         for graph_id in sorted(initial_graph_ids):
             await stack.enter_async_context(
                 agent_graph_attachment_mutation_barrier(graph_id)
@@ -1673,13 +1634,7 @@ async def delete_and_revoke_credentials(
                 cred_id,
                 include_relations=True,
             )
-            (
-                current_scopes,
-                current_graph_ids,
-            ) = await _credential_webhook_scope_snapshot(user_id, current_webhooks)
-            if not current_scopes.issubset(
-                initial_scopes
-            ) or not current_graph_ids.issubset(initial_graph_ids):
+            if not _triggered_graph_ids(current_webhooks) <= initial_graph_ids:
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail="Webhook attachments changed; retry the deletion",

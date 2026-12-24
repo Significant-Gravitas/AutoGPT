@@ -1,3 +1,7 @@
+import type { LibraryAgentPreset } from "@/app/api/__generated__/models/libraryAgentPreset";
+import type { CredentialsProvidersContextType } from "@/providers/agent-credentials/credentials-provider";
+import { getDeletedKeys, type StoredKeys } from "../shared/deleted-keys";
+
 // Mirrors the backend's `node_input_mask_key()`: a triggered preset nests the
 // trigger block's config under a per-node key, alongside its regular graph
 // inputs. The node id isn't exposed to the client, so the key is found as the
@@ -48,6 +52,19 @@ export function mergePresetInputs({
 }: SplitPresetInputs): Record<string, unknown> {
   if (!maskKey) return { ...inputs };
   return { ...inputs, [maskKey]: triggerConfig };
+}
+
+/** Whether the login a trigger's webhook was registered with is gone. */
+export function hasLostLogin(args: {
+  preset: LibraryAgentPreset;
+  loginField: string | null | undefined;
+  allProviders: CredentialsProvidersContextType | null;
+}): boolean {
+  if (!args.loginField) return false;
+  const login = splitPresetInputs(args.preset.inputs).triggerConfig[
+    args.loginField
+  ] as NonNullable<StoredKeys>[string] | undefined;
+  return !!login && getDeletedKeys({ login }, args.allProviders).length > 0;
 }
 
 // A graph input may use the prefix too; only an object under it is the config.

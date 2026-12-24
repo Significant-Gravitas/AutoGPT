@@ -18,6 +18,7 @@ import { RunDetailHeader } from "../RunDetailHeader/RunDetailHeader";
 import { WebhookTriggerCard } from "../SelectedTemplateView/components/WebhookTriggerCard";
 import { SelectedViewLayout } from "../SelectedViewLayout";
 import { SelectedTriggerActions } from "./components/SelectedTriggerActions";
+import { StoppedTriggerCard } from "./components/StoppedTriggerCard";
 import { useSelectedTriggerView } from "./useSelectedTriggerView";
 
 interface Props {
@@ -49,6 +50,7 @@ export function SelectedTriggerView({
     setCredentialValue,
     handleSaveChanges,
     isSaving,
+    lostLogin,
   } = useSelectedTriggerView({
     triggerId,
     agent,
@@ -140,6 +142,9 @@ export function SelectedTriggerView({
                 template={trigger}
                 triggerSetupInfo={agent.trigger_setup_info}
               />
+            )}
+            {!trigger.webhook_id && (
+              <StoppedTriggerCard lostLogin={lostLogin} />
             )}
 
             {triggerConfigFields.length > 0 && (
