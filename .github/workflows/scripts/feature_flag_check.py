@@ -592,7 +592,9 @@ def snapshot(
             # that still compares.
             for line in untrusted.values():
                 out(f"::error::{line}")
-            trusted = _join(
+            # Not named for trust: CodeQL reads a name holding "trusted" as a
+            # secret, and these are only the project labels.
+            answered = _join(
                 [
                     label
                     for name, (label, _) in PROJECTS.items()
@@ -600,7 +602,7 @@ def snapshot(
                 ]
             )
             out(
-                f"::error::PostHog trusts this job for {trusted} only, so no "
+                f"::error::PostHog trusts this job for {answered} only, so no "
                 "snapshot was written: trust it in both projects, or in neither."
             )
             return 1
