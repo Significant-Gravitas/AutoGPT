@@ -63,7 +63,7 @@ from backend.integrations.credential_lease import (
     CredentialLease,
     run_with_credential_lease_guard,
 )
-from backend.util.e2b_network import proxy_address, reattach_command
+from backend.util.e2b_network import box_pinned, reattach_command
 from backend.util.sandbox_login import (
     changed_login_files,
     judged_text,
@@ -432,6 +432,9 @@ class BashExecTool(BaseTool):
             # Injected token values, redacted from the output (see
             # _build_completion_response).  Placeholders are not secret.
             secret_values: list[str] = []
+            # Whether the accounts below were prepared for a pinned box; None
+            # when none were.
+            prepared_pinned: bool | None = None
             if user_id is not None:
                 selected = await selected_credentials(session_id)
                 # An expert's box gets only what the expert was granted.
@@ -447,7 +450,12 @@ class BashExecTool(BaseTool):
                 # holds.
                 providers = allowed_providers(get_current_permissions())
                 github_token: str | None = None
-                if proxy_address() is not None:
+                # What this box was pinned to at its create or reconnect,
+                # never the setting or the user's flag read again: a
+                # placeholder in a box that egresses directly fails at the
+                # provider.
+                prepared_pinned = await box_pinned(sandbox.sandbox_id)
+                if prepared_pinned:
                     grants = await placeholder_grants(
                         user_id,
                         required_scopes,
@@ -513,6 +521,23 @@ class BashExecTool(BaseTool):
                 ),
                 owner,
             )
+            # A reconnect from another turn sharing the box can pin or un-pin
+            # it while this command's accounts were being prepared: checked
+            # again just before it runs, so a pinned box never gets real
+            # tokens and a direct one never placeholders.
+            if (
+                prepared_pinned is not None
+                and await box_pinned(sandbox.sandbox_id) != prepared_pinned
+            ):
+                return ErrorResponse(
+                    message=(
+                        "The sandbox's connection to the credential proxy "
+                        "changed while this command was being prepared, so it "
+                        "did not run. Run it again."
+                    ),
+                    error="egress_changed",
+                    session_id=session_id,
+                )
             try:
                 run = await run_with_credential_lease_guard(
                     _follow_command(sandbox, command, timeout, envs), credential_leases

@@ -22,7 +22,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from backend.data.db_accessors import chat_db
 from backend.util import json
@@ -544,12 +544,13 @@ _MAX_PROJECT_DIRS_TO_SWEEP = 50  # limit per sweep to avoid long pauses
 _CLEARED_MARK = ".cleared-"
 
 
-def clear_project_dir(encoded_cwd: str) -> str | None:
+def clear_project_dir(encoded_cwd: str, whose: str) -> str | None:
     """Empty a chat's CLI project directory at once, by renaming it.
 
     Returns the renamed one, for the caller to delete. That takes longer and can
     outlive the turn, but under this name it can't reach what the chat writes
-    next. ``None`` if there was none, or it couldn't be renamed.
+    next. ``None`` if there was none, or it couldn't be renamed. *whose* is for
+    the log.
     """
     if not _is_copilot_project(encoded_cwd):
         logger.warning("[Transcript] Refusing to clear non-copilot dir")
@@ -566,17 +567,37 @@ def clear_project_dir(encoded_cwd: str) -> str | None:
             exc_info=True,
         )
         return None
-    logger.info(f"[Transcript] Cleared CLI project dir {encoded_cwd} for a new chat")
+    logger.info(f"[Transcript] Cleared CLI project dir {encoded_cwd} {whose}")
     return cleared
+
+
+def remove_cleared_project_dirs() -> None:
+    """Delete what ``clear_project_dir`` renamed and a server that stopped didn't
+    get to delete. Nothing uses it any more, whosever it was."""
+    for entry in Path(projects_base()).glob(f"*{_CLEARED_MARK}*"):
+        if chat_of_project_dir(entry.name.partition(_CLEARED_MARK)[0]):
+            shutil.rmtree(entry, ignore_errors=True)
+
+
+def chat_of_project_dir(name: str) -> str | None:
+    """The chat whose CLI project directory has this *name*. ``None`` for any
+    other directory, such as one of a backend whose prefix starts like ours."""
+    prefix = encoded_workspace_prefix()
+    chat_id = name.removeprefix(prefix)
+    try:
+        is_chats = name.startswith(prefix) and str(UUID(chat_id)) == chat_id
+    except ValueError:
+        return None
+    return chat_id if is_chats else None
 
 
 def _is_copilot_project(encoded_cwd: str) -> bool:
     return bool(re.fullmatch(r"[a-zA-Z0-9-]+", encoded_cwd)) and encoded_cwd.startswith(
-        _encoded_workspace_prefix()
+        encoded_workspace_prefix()
     )
 
 
-def _encoded_workspace_prefix() -> str:
+def encoded_workspace_prefix() -> str:
     return re.sub(r"[^a-zA-Z0-9]", "-", _SAFE_CWD_PREFIX)
 
 
@@ -603,7 +624,7 @@ def cleanup_stale_project_dirs(encoded_cwd: str | None = None) -> int:
 
     now = time.time()
     removed = 0
-    encoded_prefix = _encoded_workspace_prefix()
+    encoded_prefix = encoded_workspace_prefix()
 
     # Scoped mode: only clean up the one directory for the current session.
     if encoded_cwd:

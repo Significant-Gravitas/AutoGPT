@@ -1433,7 +1433,9 @@ async def test_update_graph_in_library_allows_archived_library_agent(mocker):
     )
     # An inactive version skips activation but still drops files picked with
     # someone else's credentials.
-    mock_clear_unowned.assert_awaited_once_with(graph_model, "test-user")
+    mock_clear_unowned.assert_awaited_once_with(
+        graph_model, "test-user", organization_id=None
+    )
     mock_get_library_agent.assert_awaited_once_with(
         "test-user",
         "graph-id",
