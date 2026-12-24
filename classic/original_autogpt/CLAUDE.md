@@ -130,8 +130,8 @@ speak: str             # What to say to user
 
 **`AppConfig`** (Pydantic BaseModel):
 ```python
-smart_llm: ModelName = "gpt-5.4"        # Complex reasoning
-fast_llm: ModelName = "gpt-5.4-mini"    # Fast operations
+smart_llm: ModelName = "gpt-6.2-sol"    # Complex reasoning
+fast_llm: ModelName = "gpt-6-luna"      # Fast operations
 temperature: float = 0.0
 continuous_mode: bool = False
 continuous_limit: int = 0
@@ -254,8 +254,8 @@ config.disabled_commands.append("execute_python")
 
 ### Custom LLM
 ```bash
-SMART_LLM=gpt-5.4
-FAST_LLM=gpt-5.4-mini
+SMART_LLM=gpt-6.2-sol
+FAST_LLM=gpt-6-luna
 TEMPERATURE=0.7
 ```
 

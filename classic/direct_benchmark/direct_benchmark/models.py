@@ -77,28 +77,23 @@ MODEL_PRESETS: dict[str, ModelConfig] = {
     # OpenAI configurations
     "openai": ModelConfig(
         name="openai",
-        smart_llm="gpt-5.4",
-        fast_llm="gpt-5.4-mini",
+        smart_llm="gpt-6.2-sol",
+        fast_llm="gpt-6-luna",
     ),
     "openai-smart": ModelConfig(
         name="openai-smart",
-        smart_llm="gpt-5.4",
-        fast_llm="gpt-5.4",
+        smart_llm="gpt-6.2-sol",
+        fast_llm="gpt-6.2-sol",
     ),
     "openai-fast": ModelConfig(
         name="openai-fast",
-        smart_llm="gpt-5.4-mini",
-        fast_llm="gpt-5.4-mini",
+        smart_llm="gpt-6-luna",
+        fast_llm="gpt-6-luna",
     ),
-    "gpt5": ModelConfig(
-        name="gpt5",
-        smart_llm="gpt-5.2",
-        fast_llm="gpt-5.4-mini",
-    ),
-    "gpt5-only": ModelConfig(
-        name="gpt5-only",
-        smart_llm="gpt-5.2",
-        fast_llm="gpt-5.2",
+    "gpt6-astra": ModelConfig(
+        name="gpt6-astra",
+        smart_llm="gpt-6.3-astra",
+        fast_llm="gpt-6.2-sol",
     ),
     # Claude extended thinking configurations
     "claude-thinking-10k": ModelConfig(
@@ -132,22 +127,22 @@ MODEL_PRESETS: dict[str, ModelConfig] = {
         thinking_budget_tokens=50000,
     ),
     # OpenAI reasoning effort configurations
-    "gpt5-low": ModelConfig(
-        name="gpt5-low",
-        smart_llm="gpt-5.2",
-        fast_llm="gpt-5.4-mini",
+    "gpt6-low": ModelConfig(
+        name="gpt6-low",
+        smart_llm="gpt-6.2-sol",
+        fast_llm="gpt-6-luna",
         reasoning_effort="low",
     ),
-    "gpt5-medium": ModelConfig(
-        name="gpt5-medium",
-        smart_llm="gpt-5.2",
-        fast_llm="gpt-5.4-mini",
+    "gpt6-medium": ModelConfig(
+        name="gpt6-medium",
+        smart_llm="gpt-6.2-sol",
+        fast_llm="gpt-6-luna",
         reasoning_effort="medium",
     ),
-    "gpt5-high": ModelConfig(
-        name="gpt5-high",
-        smart_llm="gpt-5.2",
-        fast_llm="gpt-5.4-mini",
+    "gpt6-high": ModelConfig(
+        name="gpt6-high",
+        smart_llm="gpt-6.2-sol",
+        fast_llm="gpt-6-luna",
         reasoning_effort="high",
     ),
 }

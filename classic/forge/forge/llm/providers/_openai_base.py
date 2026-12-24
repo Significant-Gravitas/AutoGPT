@@ -295,7 +295,7 @@ class BaseOpenAIChatProvider(
             model: The model to use
             functions (optional): List of functions available to the LLM
             max_output_tokens (optional): Maximum number of tokens to generate
-            reasoning_effort (optional): Reasoning effort for o-series and GPT-5 models
+            reasoning_effort (optional): Reasoning effort for o-series, GPT-5 and GPT-6
 
         Returns:
             list[ChatCompletionMessageParam]: Prompt messages for the API call
@@ -305,12 +305,13 @@ class BaseOpenAIChatProvider(
         kwargs = cast(CompletionCreateParams, kwargs)
 
         if max_output_tokens:
-            # Newer models (o1, o3, o4, gpt-5, gpt-4.1, gpt-4o)
+            # Newer models (o1, o3, o4, gpt-6, gpt-5, gpt-4.1, gpt-4o)
             # use max_completion_tokens instead of max_tokens
             if (
                 model.startswith("o1")
                 or model.startswith("o3")
                 or model.startswith("o4")
+                or model.startswith("gpt-6")
                 or model.startswith("gpt-5")
                 or model.startswith("gpt-4.1")
                 or model.startswith("gpt-4o")
@@ -319,16 +320,9 @@ class BaseOpenAIChatProvider(
             else:
                 kwargs["max_tokens"] = max_output_tokens
 
-        # Add reasoning_effort for o-series and GPT-5 models
-        if reasoning_effort and model.startswith(("o1", "o3", "o4", "gpt-5")):
-            if functions and model.startswith("gpt-5.4"):
-                # OpenAI rejects the combination in Chat Completions since GPT-5.4
-                self._logger.warning(
-                    "Ignoring the reasoning effort setting: GPT-5.4 models don't "
-                    "support it together with tools"
-                )
-            else:
-                kwargs["reasoning_effort"] = reasoning_effort  # type: ignore
+        # Add reasoning_effort for o-series, GPT-5 and GPT-6 models
+        if reasoning_effort and model.startswith(("o1", "o3", "o4", "gpt-5", "gpt-6")):
+            kwargs["reasoning_effort"] = reasoning_effort  # type: ignore
 
         if functions:
             kwargs["tools"] = [  # pyright: ignore - it fails to infer the dict type
@@ -391,13 +385,9 @@ class BaseOpenAIChatProvider(
         """
         completion_kwargs["model"] = completion_kwargs.get("model") or model
 
-        @self._retry_api_request
-        async def _create_chat_completion_with_retry() -> ChatCompletion:
-            return await self._client.chat.completions.create(
-                **completion_kwargs,  # type: ignore
-            )
-
-        completion = await _create_chat_completion_with_retry()
+        completion = await self._retry_api_request(self._request_chat_completion)(
+            model, completion_kwargs
+        )
 
         if completion.usage:
             prompt_tokens_used = completion.usage.prompt_tokens
@@ -419,6 +409,14 @@ class BaseOpenAIChatProvider(
             f"{completion_tokens_used} output - ${round(cost, 5)}"
         )
         return completion, cost, prompt_tokens_used, completion_tokens_used
+
+    async def _request_chat_completion(
+        self, model: _ModelName, completion_kwargs: CompletionCreateParams
+    ) -> ChatCompletion:
+        """Make a single API request for a chat completion"""
+        return await self._client.chat.completions.create(
+            **completion_kwargs,  # type: ignore
+        )
 
     def _format_parse_errors(
         self,

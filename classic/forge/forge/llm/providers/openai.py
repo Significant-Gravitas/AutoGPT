@@ -20,6 +20,7 @@ import yaml
 from openai._exceptions import APIStatusError, RateLimitError
 from openai.types import EmbeddingCreateParams
 from openai.types.chat import (
+    ChatCompletion,
     ChatCompletionMessage,
     ChatCompletionMessageParam,
     CompletionCreateParams,
@@ -31,6 +32,7 @@ from forge.models.config import UserConfigurable
 from forge.models.json_schema import JSONSchema
 
 from ._openai_base import BaseOpenAIChatProvider, BaseOpenAIEmbeddingProvider
+from ._openai_responses import to_chat_completion, to_responses_args
 from .schema import (
     AssistantToolCall,
     AssistantToolCallDict,
@@ -157,6 +159,15 @@ class OpenAIModelName(str, enum.Enum):
     GPT5_4_PRO_ROLLING = "gpt-5.4-pro"
     GPT5_4_PRO = GPT5_4_PRO_ROLLING
 
+    # GPT-6 models (1M context), from most capable to cheapest
+    GPT6_3_ASTRA = "gpt-6.3-astra"
+    GPT6_2_SOL = "gpt-6.2-sol"
+    GPT6_1_TERRA = "gpt-6.1-terra"
+    GPT6_LUNA = "gpt-6-luna"
+
+
+RESPONSES_API_MODELS = ("gpt-5.4", "gpt-6")
+"""Prefixes of the models that need the Responses API to use tools while reasoning"""
 
 OPEN_AI_EMBEDDING_MODELS = {
     info.name: info
@@ -479,6 +490,44 @@ OPEN_AI_CHAT_MODELS = {
             has_function_call_api=True,
             supports_reasoning_effort=True,
         ),
+        # GPT-6 models. They accept 922K tokens of input, but requests with more than
+        # 272K cost twice as much.
+        ChatModelInfo(
+            name=OpenAIModelName.GPT6_3_ASTRA,
+            provider_name=ModelProviderName.OPENAI,
+            prompt_token_cost=8.00 / 1_000_000,
+            completion_token_cost=40.00 / 1_000_000,
+            max_tokens=272_000,
+            has_function_call_api=True,
+            supports_reasoning_effort=True,
+        ),
+        ChatModelInfo(
+            name=OpenAIModelName.GPT6_2_SOL,
+            provider_name=ModelProviderName.OPENAI,
+            prompt_token_cost=2.00 / 1_000_000,
+            completion_token_cost=10.00 / 1_000_000,
+            max_tokens=272_000,
+            has_function_call_api=True,
+            supports_reasoning_effort=True,
+        ),
+        ChatModelInfo(
+            name=OpenAIModelName.GPT6_1_TERRA,
+            provider_name=ModelProviderName.OPENAI,
+            prompt_token_cost=1.00 / 1_000_000,
+            completion_token_cost=5.00 / 1_000_000,
+            max_tokens=272_000,
+            has_function_call_api=True,
+            supports_reasoning_effort=True,
+        ),
+        ChatModelInfo(
+            name=OpenAIModelName.GPT6_LUNA,
+            provider_name=ModelProviderName.OPENAI,
+            prompt_token_cost=0.10 / 1_000_000,
+            completion_token_cost=0.50 / 1_000_000,
+            max_tokens=272_000,
+            has_function_call_api=True,
+            supports_reasoning_effort=True,
+        ),
     ]
 }
 # Copy entries for models with equivalent specs
@@ -716,6 +765,7 @@ class OpenAIProvider(
                 model_name.startswith("gpt-4o")
                 or model_name.startswith("gpt-4.1")
                 or model_name.startswith("gpt-5")
+                or model_name.startswith("gpt-6")
                 or model_name.startswith("o1")
                 or model_name.startswith("o3")
                 or model_name.startswith("o4")
@@ -744,11 +794,12 @@ class OpenAIProvider(
         elif (
             model_name.startswith("gpt-4")
             or model_name.startswith("gpt-5")
+            or model_name.startswith("gpt-6")
             or model_name.startswith("o1")
             or model_name.startswith("o3")
             or model_name.startswith("o4")
         ):
-            # GPT-4, GPT-4o, GPT-4.1, GPT-5, and O-series models all use similar format
+            # GPT-4, GPT-4o, GPT-4.1, GPT-5, GPT-6 and O-series use a similar format
             tokens_per_message = 3
             tokens_per_name = 1
         else:
@@ -815,6 +866,16 @@ class OpenAIProvider(
             parse_kwargs["compat_mode"] = True
 
         return openai_messages, kwargs, parse_kwargs
+
+    async def _request_chat_completion(
+        self, model: OpenAIModelName, completion_kwargs: CompletionCreateParams
+    ) -> ChatCompletion:
+        if not model.startswith(RESPONSES_API_MODELS):
+            return await super()._request_chat_completion(model, completion_kwargs)
+
+        return to_chat_completion(
+            await self._client.responses.create(**to_responses_args(completion_kwargs))
+        )
 
     def _parse_assistant_tool_calls(
         self,

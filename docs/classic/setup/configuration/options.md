@@ -14,7 +14,7 @@ You can set configuration variables via the `.env` file. If you don't have a `.e
 - `ELEVENLABS_VOICE_ID`: ElevenLabs Voice ID. Optional.
 - `EMBEDDING_MODEL`: LLM Model to use for embedding tasks. Default: `text-embedding-3-small`
 - `EXIT_KEY`: Exit key accepted to exit. Default: n
-- `FAST_LLM`: LLM Model to use for most tasks. Default: `gpt-5.4-mini`
+- `FAST_LLM`: LLM Model to use for most tasks. Default: `gpt-6-luna`
 - `GITHUB_API_KEY`: [Github API Key](https://github.com/settings/tokens). Optional.
 - `GITHUB_USERNAME`: GitHub Username. Optional.
 - `GROQ_API_KEY`: Set this if you want to use Groq models with AutoGPT
@@ -26,7 +26,7 @@ You can set configuration variables via the `.env` file. If you don't have a `.e
 - `RESTRICT_TO_WORKSPACE`: The restrict file reading and writing to the workspace directory. Default: True
 - `SD_WEBUI_AUTH`: Stable Diffusion Web UI username:password pair. Optional.
 - `SERPER_API_KEY`: [Serper](https://serper.dev) API key, to be used for web search. Optional.
-- `SMART_LLM`: LLM Model to use for "smart" tasks. Default: `gpt-5.4`
+- `SMART_LLM`: LLM Model to use for "smart" tasks. Default: `gpt-6.2-sol`
 - `STREAMELEMENTS_VOICE`: StreamElements voice to use. Default: Brian
 - `TAVILY_API_KEY`: [Tavily](https://www.tavily.com/) API key, to be used for web search. Optional.
 - `TEMPERATURE`: Value of temperature given to OpenAI. Value from 0 to 2. Lower is more deterministic, higher is more random. See https://developers.openai.com/api/reference/resources/completions/methods/create

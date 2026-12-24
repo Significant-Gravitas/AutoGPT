@@ -96,7 +96,7 @@ Keeps track of agent's actions and their outcomes. Provides their summary to the
 
 | Config variable        | Details                                                 | Type        | Default             |
 | ---------------------- | ------------------------------------------------------- | ----------- | ------------------- |
-| `llm_name`             | Name of the llm model used to compress the history      | `ModelName` | `"gpt-5.4-mini"`\*  |
+| `llm_name`             | Name of the llm model used to compress the history      | `ModelName` | `"gpt-6-luna"`\*    |
 | `max_tokens`           | Maximum number of tokens to use for the history summary | `int`       | `1024`\*            |
 | `spacy_language_model` | Language model used for summary chunking using spacy    | `str`       | `"en_core_web_sm"`  |
 | `full_message_count`   | Number of cycles to include unsummarized in the prompt  | `int`       | `4`                 |
@@ -203,7 +203,7 @@ Allows agent to read websites using Playwright.
 
 | Config variable               | Details                                          | Type                                   | Default                                                                                                                       |
 | ----------------------------- | ------------------------------------------------ | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `llm_name`                    | Name of the llm model used to read websites      | `ModelName`                            | `"gpt-5.4-mini"`\*                                                                                                            |
+| `llm_name`                    | Name of the llm model used to read websites      | `ModelName`                            | `"gpt-6-luna"`\*                                                                                                              |
 | `browser_type`                | Browser used by Playwright                       | `"chromium" \| "firefox" \| "webkit"`  | `"chromium"`                                                                                                                  |
 | `headless`                    | Run browser in headless mode                     | `bool`                                 | `True`                                                                                                                        |
 | `user_agent`                  | User agent used by the browser                   | `str`                                  | `"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"` |

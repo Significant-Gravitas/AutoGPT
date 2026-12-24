@@ -190,8 +190,8 @@ Loaded from `.env` file in the working directory:
 OPENAI_API_KEY=sk-...
 
 # Optional LLM settings
-SMART_LLM=gpt-5.4                   # Model for complex reasoning
-FAST_LLM=gpt-5.4-mini               # Model for simple tasks
+SMART_LLM=gpt-6.2-sol               # Model for complex reasoning
+FAST_LLM=gpt-6-luna                 # Model for simple tasks
 EMBEDDING_MODEL=text-embedding-3-small
 
 # Optional search providers (for web search component)

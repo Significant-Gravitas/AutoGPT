@@ -14,7 +14,6 @@ from forge.llm.providers.openai import (
 )
 from forge.llm.providers.schema import (
     ChatMessage,
-    CompletionModelFunction,
     ModelProviderBudget,
     ModelProviderConfiguration,
     ModelProviderName,
@@ -317,26 +316,26 @@ class TestOpenAIModelDefinitions:
             ), f"{model} unexpected context size {info.max_tokens}"
 
     @pytest.mark.parametrize(
-        "model, with_tools, sent",
-        [
-            (OpenAIModelName.GPT5_2, True, True),
-            (OpenAIModelName.GPT5_4, False, True),
-            (OpenAIModelName.GPT5_4, True, False),
-            (OpenAIModelName.GPT5_4_MINI, True, False),
-        ],
+        "model",
+        [m for m, i in OPEN_AI_CHAT_MODELS.items() if i.supports_reasoning_effort],
     )
-    def test_reasoning_effort_is_sent_where_openai_accepts_it(
-        self, monkeypatch, model, with_tools, sent
+    def test_reasoning_effort_is_sent_to_every_model_that_supports_it(
+        self, monkeypatch, model
     ):
         monkeypatch.setenv("OPENAI_API_KEY", "test")
-        tool = CompletionModelFunction(name="ping", description="Ping", parameters={})
         _, kwargs, _ = OpenAIProvider()._get_chat_completion_args(
             prompt_messages=[ChatMessage.user("hi")],
             model=model,
-            functions=[tool] if with_tools else None,
             reasoning_effort="high",
         )
-        assert kwargs.get("reasoning_effort") == ("high" if sent else None)
+        assert kwargs.get("reasoning_effort") == "high"
+
+    @pytest.mark.parametrize("model", OPEN_AI_CHAT_MODELS)
+    def test_tokens_can_be_counted_for_every_model(self, monkeypatch, model):
+        monkeypatch.setenv("OPENAI_API_KEY", "test")
+        provider = OpenAIProvider()
+        assert provider.count_tokens("Hello there", model) == 2
+        assert provider.count_message_tokens(ChatMessage.user("hi"), model) > 0
 
     def test_pro_models_cost_more_than_base(self):
         """Pro variants must cost more than their base counterparts."""

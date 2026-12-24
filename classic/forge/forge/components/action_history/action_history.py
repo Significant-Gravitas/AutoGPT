@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 
 class ActionHistoryConfiguration(BaseModel):
-    llm_name: ModelName = OpenAIModelName.GPT5_4_MINI
+    llm_name: ModelName = OpenAIModelName.GPT6_LUNA
     """Name of the llm model used to compress the history"""
     max_tokens: int = 1024
     """Maximum number of tokens to use up with generated history messages"""

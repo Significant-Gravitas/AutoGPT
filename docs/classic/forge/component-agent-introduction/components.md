@@ -120,7 +120,7 @@ You can set sensitive variables in the `.json` file as well but it's recommended
         "github_username": null
     },
     "ActionHistoryConfiguration": {
-        "llm_name": "gpt-5.4-mini",
+        "llm_name": "gpt-6-luna",
         "max_tokens": 1024,
         "spacy_language_model": "en_core_web_sm"
     },
@@ -133,7 +133,7 @@ You can set sensitive variables in the `.json` file as well but it's recommended
         "duckduckgo_max_attempts": 3
     },
     "WebPlaywrightConfiguration": {
-        "llm_name": "gpt-5.4-mini",
+        "llm_name": "gpt-6-luna",
         "browser_type": "chromium",
         "headless": true,
         "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",

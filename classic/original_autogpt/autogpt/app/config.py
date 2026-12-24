@@ -31,9 +31,9 @@ logger = logging.getLogger(__name__)
 
 AZURE_CONFIG_FILE = Path("azure.yaml")
 
-GPT_4_MODEL = OpenAIModelName.GPT5_4
+GPT_4_MODEL = OpenAIModelName.GPT6_2_SOL
 GPT_3_MODEL = (
-    OpenAIModelName.GPT5_4_MINI
+    OpenAIModelName.GPT6_LUNA
 )  # Fallback model for when configured model is unavailable
 
 
@@ -63,11 +63,11 @@ class AppConfig(BaseConfig):
     ##########################
     # Model configuration
     fast_llm: ModelName = UserConfigurable(
-        default=OpenAIModelName.GPT5_4_MINI,
+        default=OpenAIModelName.GPT6_LUNA,
         from_env="FAST_LLM",
     )
     smart_llm: ModelName = UserConfigurable(
-        default=OpenAIModelName.GPT5_4,
+        default=OpenAIModelName.GPT6_2_SOL,
         from_env="SMART_LLM",
     )
     temperature: float = UserConfigurable(default=0, from_env="TEMPERATURE")
@@ -81,10 +81,7 @@ class AppConfig(BaseConfig):
     reasoning_effort: Optional[Literal["low", "medium", "high"]] = UserConfigurable(
         default=None, from_env="REASONING_EFFORT"
     )
-    """
-    Reasoning effort level for OpenAI o-series and GPT-5 models. Ignored for GPT-5.4,
-    which doesn't support it together with tools.
-    """
+    """Reasoning effort level for OpenAI o-series, GPT-5 and GPT-6 models."""
 
     # Run loop configuration
     continuous_mode: bool = True
