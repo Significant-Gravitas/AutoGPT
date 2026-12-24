@@ -8,7 +8,9 @@ needs a broker and skips without one; the rest stand in for the connection.
 """
 
 import asyncio
+import gc
 import threading
+import weakref
 from collections.abc import Coroutine
 from typing import Any, TypeVar
 from unittest.mock import AsyncMock, MagicMock
@@ -93,6 +95,45 @@ def test_a_connection_closes_when_its_loop_shuts_down(connection: MagicMock):
         loop.close()
 
     connection.close.assert_awaited_once()
+
+
+def test_a_connection_the_client_closes_is_not_kept_by_its_loop(mocker):
+    opened: list[weakref.ref] = []
+
+    async def connect_robust(**_kwargs) -> _Connection:
+        connection = _Connection()
+        opened.append(weakref.ref(connection))
+        return connection
+
+    mocker.patch("backend.data.rabbitmq.aio_pika.connect_robust", connect_robust)
+    client = AsyncRabbitMQ(_NO_INFRASTRUCTURE)
+    loop = asyncio.new_event_loop()
+    try:
+        for _ in range(3):
+            loop.run_until_complete(client.connect())
+            loop.run_until_complete(client.disconnect())
+        gc.collect()
+
+        assert [ref() for ref in opened] == [None, None, None]
+    finally:
+        loop.run_until_complete(loop.shutdown_asyncgens())
+        loop.close()
+
+
+class _Connection:
+    """Closes as aio_pika's does; a mock would keep every call made to it."""
+
+    def __init__(self) -> None:
+        self.is_closed = False
+
+    async def channel(self) -> MagicMock:
+        channel = MagicMock(is_closed=False)
+        channel.set_qos = AsyncMock()
+        channel.close = AsyncMock()
+        return channel
+
+    async def close(self) -> None:
+        self.is_closed = True
 
 
 async def _never_returns(*_args, **_kwargs) -> None:

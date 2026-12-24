@@ -314,6 +314,7 @@ class AsyncRabbitMQ(RabbitMQBase):
     def __init__(self, config: RabbitMQConfig):
         super().__init__(config)
         self._reconnect_lock: asyncio.Lock | None = None
+        self._loop_closer: AsyncGenerator[None, None] | None = None
 
     @property
     def is_connected(self) -> bool:
@@ -347,7 +348,7 @@ class AsyncRabbitMQ(RabbitMQBase):
             blocked_connection_timeout=BLOCKED_CONNECTION_TIMEOUT,
             heartbeat=300,  # 5 minute timeout (heartbeats sent every 2.5 min)
         )
-        await _close_with_loop(self._connection)
+        self._loop_closer = await _close_with_loop(self._connection)
         self._channel = await self._connection.channel()
         await self._channel.set_qos(prefetch_count=1)
 
@@ -360,6 +361,9 @@ class AsyncRabbitMQ(RabbitMQBase):
         if self._connection:
             await self._connection.close()
             self._connection = None
+        if self._loop_closer:
+            await _stop_closing_with_loop(self._loop_closer)
+            self._loop_closer = None
 
     async def declare_infrastructure(self):
         """Declare exchanges and queues for this service"""
@@ -470,7 +474,9 @@ class AsyncRabbitMQ(RabbitMQBase):
 _LOOP_CLOSERS_ATTR = "_rabbitmq_connection_closers"
 
 
-async def _close_with_loop(connection: aio_pika.abc.AbstractRobustConnection) -> None:
+async def _close_with_loop(
+    connection: aio_pika.abc.AbstractRobustConnection,
+) -> AsyncGenerator[None, None]:
     """Close ``connection`` when its event loop shuts down its async generators.
 
     A publisher cached by ``backend.util.clients`` lives as long as its
@@ -490,6 +496,18 @@ async def _close_with_loop(connection: aio_pika.abc.AbstractRobustConnection) ->
     closers: list[AsyncGenerator[None, None]] = getattr(loop, _LOOP_CLOSERS_ATTR, [])
     closers.append(closer)
     setattr(loop, _LOOP_CLOSERS_ATTR, closers)
+    return closer
+
+
+async def _stop_closing_with_loop(closer: AsyncGenerator[None, None]) -> None:
+    """Retire the closer of a connection the client has closed itself, so the
+    loop does not keep the closed connection until it shuts down."""
+    closers: list[AsyncGenerator[None, None]] = getattr(
+        asyncio.get_running_loop(), _LOOP_CLOSERS_ATTR, []
+    )
+    if closer in closers:
+        closers.remove(closer)
+    await closer.aclose()
 
 
 async def _close_on_loop_shutdown(
@@ -498,10 +516,11 @@ async def _close_on_loop_shutdown(
     try:
         yield
     finally:
-        try:
-            async with asyncio.timeout(LOOP_SHUTDOWN_CLOSE_TIMEOUT):
-                await connection.close()
-        except Exception as e:
-            logger.warning(
-                f"Could not close a RabbitMQ connection at loop shutdown: {e!r}"
-            )
+        if not connection.is_closed:
+            try:
+                async with asyncio.timeout(LOOP_SHUTDOWN_CLOSE_TIMEOUT):
+                    await connection.close()
+            except Exception as e:
+                logger.warning(
+                    f"Could not close a RabbitMQ connection at loop shutdown: {e!r}"
+                )
