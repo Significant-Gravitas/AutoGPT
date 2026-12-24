@@ -55,6 +55,7 @@ from backend.data.stripe_client import (
     stripe_call_timeout,
     stripe_list_items,
 )
+from backend.data.stripe_customer_coupon import facts_with_customer_coupons
 from backend.data.stripe_subscription_facts import LIST_EXPAND, StripeSubscriptionFacts
 from backend.data.subscription_trial import TrialState
 from backend.notifications.lifecycle_audience import (
@@ -290,10 +291,7 @@ async def list_customer_subscriptions(
         limit=100,
         expand=LIST_EXPAND,
     )
-    return [
-        StripeSubscriptionFacts.model_validate(sub)
-        async for sub in stripe_list_items(page)
-    ]
+    return await facts_with_customer_coupons(stripe_list_items(page))
 
 
 def send_lifecycle_snapshot(user_id: str, snapshot: LifecycleSnapshot) -> bool:
@@ -464,8 +462,8 @@ async def all_subscriptions_by_customer() -> dict[str, list[StripeSubscriptionFa
         expand=LIST_EXPAND,
     )
     by_customer: dict[str, list[StripeSubscriptionFacts]] = {}
-    async for sub in stripe_list_items(page, _LIST_ALL_TIMEOUT_SECONDS):
-        facts = StripeSubscriptionFacts.model_validate(sub)
+    subscriptions = stripe_list_items(page, _LIST_ALL_TIMEOUT_SECONDS)
+    for facts in await facts_with_customer_coupons(subscriptions):
         if facts.customer:
             by_customer.setdefault(facts.customer, []).append(facts)
     return by_customer

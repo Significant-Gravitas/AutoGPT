@@ -13,6 +13,7 @@ from prisma.types import ExpertRoutineWhereInput
 
 from backend.data.alerts import resolve_alert_condition
 from backend.data.db_endpoints import db_endpoint
+from backend.data.expert_access import owned_rows_where
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +38,7 @@ async def resolve_alert(user_id: str, schedule_key: str) -> None:
 def owned_routines(user_id: str) -> ExpertRoutineWhereInput:
     """The account's own routines and its experts'. A streak's key is the
     owner's routine only if it names one of these."""
-    return {"OR": [{"userId": user_id}, {"Expert": {"is": {"ownerUserId": user_id}}}]}
+    return {"OR": [{"userId": user_id}, {"Expert": {"is": owned_rows_where(user_id)}}]}
 
 
 @db_endpoint

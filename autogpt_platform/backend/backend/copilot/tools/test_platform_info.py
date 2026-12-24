@@ -22,6 +22,8 @@ def tool():
 def mock_session():
     session = MagicMock()
     session.session_id = "test-session-123"
+    # The user's personal organization: their own plan decides.
+    session.organization_id = None
     # Otto's own chat; a bare MagicMock attribute would read as an MCP call.
     session.external_caller = False
     return session

@@ -13,6 +13,7 @@ call in other packages.
 import ast
 import pathlib
 import sys
+from collections.abc import Iterator
 
 import pytest
 
@@ -120,11 +121,13 @@ def _resolve(node: ast.AST, bound: dict[str, str]) -> str | None:
 def _served_functions() -> set[str]:
     """Dotted names of the functions DatabaseManager exposes over RPC, under
     every backend module that holds one: where it is defined, and any module
-    that re-exports it."""
+    that re-exports it. A checked write is served wrapped (`checked_in_call`),
+    so what each endpoint wraps counts too."""
     exposed = {
-        id(endpoint)
+        id(function)
         for endpoint in vars(DatabaseManager).values()
         if getattr(endpoint, EXPOSED_FLAG, False)
+        for function in _with_wrapped(endpoint)
     }
     return {
         f"{name}.{attribute}"
@@ -133,6 +136,12 @@ def _served_functions() -> set[str]:
         for attribute, value in list(vars(module).items())
         if id(value) in exposed
     }
+
+
+def _with_wrapped(function: object) -> Iterator[object]:
+    while function is not None:
+        yield function
+        function = getattr(function, "__wrapped__", None)
 
 
 _SERVED = _served_functions()
@@ -182,6 +191,8 @@ def test_database_manager_endpoints_are_found():
     # One a module declares itself, and one behind a caching decorator.
     assert "backend.data.graph.get_graph" in _SERVED
     assert "backend.data.user.get_user_by_id" in _SERVED
+    # One served through its check (`SCOPED_WRITES`).
+    assert "backend.api.features.library.db.create_library_agent" in _SERVED
     assert len(_SERVED) > 300
 
 

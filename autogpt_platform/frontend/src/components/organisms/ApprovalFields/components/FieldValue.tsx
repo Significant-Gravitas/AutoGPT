@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import {
   CLAMP_LINES,
   fieldKind,
+  formatsAsMarkdown,
   formattedText,
   humanize,
   lineCount,
@@ -13,6 +14,7 @@ import {
   REDACTED,
   scalarText,
 } from "../helpers";
+import { MarkdownText } from "./MarkdownText";
 
 interface Props {
   name: string;
@@ -124,6 +126,7 @@ interface LongTextProps {
 
 function LongText({ text, shortened }: LongTextProps) {
   const [open, setOpen] = useState(false);
+  const markdown = formatsAsMarkdown(text);
   return (
     <div
       data-slot="field-value-long-text"
@@ -138,14 +141,33 @@ function LongText({ text, shortened }: LongTextProps) {
             "max-h-96 overflow-y-auto focus-visible:ring-2 focus-visible:ring-border-strong focus-visible:outline-none",
         )}
       >
-        <p
-          data-slot="field-value-long-text-content"
-          // line-clamp-3 is CLAMP_LINES.
-          className={cn("whitespace-pre-wrap", !open && "line-clamp-3")}
-        >
-          {text}
-          {shortened}
-        </p>
+        {markdown ? (
+          <div
+            data-slot="field-value-long-text-content"
+            // 3lh is CLAMP_LINES. Capped by height: line-clamp counts no lines
+            // inside the formatted text's blocks, so it would show them all.
+            className={cn(!open && "relative max-h-[3lh] overflow-hidden")}
+          >
+            <MarkdownText text={text} />
+            {shortened}
+            {!open && (
+              <div
+                aria-hidden="true"
+                data-slot="field-value-long-text-fade"
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-6 bg-gradient-to-t from-surface-muted to-transparent"
+              />
+            )}
+          </div>
+        ) : (
+          <p
+            data-slot="field-value-long-text-content"
+            // line-clamp-3 is CLAMP_LINES.
+            className={cn("whitespace-pre-wrap", !open && "line-clamp-3")}
+          >
+            {text}
+            {shortened}
+          </p>
+        )}
       </div>
       {!open && (
         <Button variant="link" size="inline" onClick={() => setOpen(true)}>

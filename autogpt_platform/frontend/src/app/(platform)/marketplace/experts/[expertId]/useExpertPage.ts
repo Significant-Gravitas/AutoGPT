@@ -1,7 +1,5 @@
-import {
-  useListExperts,
-  useListExpertTemplates,
-} from "@/app/api/__generated__/endpoints/experts/experts";
+import { useListExpertTemplates } from "@/app/api/__generated__/endpoints/experts/experts";
+import { useListExperts } from "@/services/experts/scoped-queries";
 import { useGetV1ListSystemProviders } from "@/app/api/__generated__/endpoints/integrations/integrations";
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { ExpertTemplate } from "@/app/api/__generated__/models/expertTemplate";
@@ -46,7 +44,10 @@ export function useExpertPage({ expertId }: Args) {
     // rather than risk naming a provider the platform supplies.
     systemProviders: systemProvidersQuery.data,
     isLoggedIn,
-    isActionReady: !isUserLoading && !expertsQuery.isLoading,
+    // Hire only once it is known whether this expert is already hired: the
+    // roster waits for the workspace, and a query that waits reports it isn't
+    // loading, so pending, not loading.
+    isActionReady: !isUserLoading && (!isLoggedIn || !expertsQuery.isPending),
     isLoading: templatesQuery.isLoading,
     isError: templatesQuery.isError,
     refetch: templatesQuery.refetch,

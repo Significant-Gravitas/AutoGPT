@@ -2,7 +2,7 @@ import logging
 import sys
 import time
 from collections.abc import Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import AbstractContextManager, asynccontextmanager
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, Concatenate, ParamSpec, TypeVar, cast
 
@@ -27,6 +27,8 @@ from backend.api.features.store import skill_db as store_skill_db
 from backend.blocks import get_blocks
 from backend.copilot import background_task_db as copilot_background_task_db
 from backend.copilot import db as copilot_db
+from backend.copilot import participants_db as copilot_participants_db
+from backend.copilot.executor import utils as copilot_executor_utils
 from backend.copilot.scheduled_chats import forget as copilot_scheduled_chats_forget
 from backend.copilot.scheduled_chats import service as copilot_scheduled_chats_service
 from backend.copilot.sharing import db as copilot_sharing_db
@@ -41,34 +43,44 @@ from backend.data import (
     bot_installs,
     briefing,
     briefing_data,
+    cookie_consent,
     credit,
     db,
     dream_pass,
     execution,
+    expert_notifications,
     feedback_prompts,
 )
 from backend.data import graph as graph_db
 from backend.data import (
     human_review,
     memory_schedule,
+    memory_scope,
     mobile_push_device,
     onboarding,
     org_access,
     org_credit,
+    org_plan,
     platform_cost,
     posthog_lifecycle_sync,
     pro_activation,
     product_mail_audience,
     push_subscription,
+    shared_credential_access,
+    shared_credentials,
     skill_deletion,
     skill_learning,
     skill_publication,
     skill_reviews,
     skill_revocations,
+    skill_scope,
     skill_use,
     skill_versions,
     stripe_reconciliation,
     subscription_trial,
+    team_expert_connections,
+    tenancy,
+    top_up_reconciliation,
     understanding,
     user,
     workspace,
@@ -78,9 +90,16 @@ from backend.data import (
 )
 from backend.data.account_erasure import request as account_erasure_request
 from backend.data.account_erasure import sweep as account_erasure_sweep
+from backend.data.acting_for import ActingForMiddleware, acting_for_headers
 from backend.data.auth import oauth as auth_oauth
 from backend.data.auth import session as auth_session
 from backend.data.db_endpoints import db_endpoint, declared_endpoints
+from backend.data.db_errors import tracking_writes
+from backend.data.scoped_writes import (
+    ScopedWriteRefused,
+    checked_in_call,
+    checks_where_it_writes,
+)
 from backend.notifications import trial as notifications_trial
 from backend.platform_linking import db as platform_linking_db
 from backend.util.service import (
@@ -120,6 +139,8 @@ DB_ENDPOINT_MODULES: tuple[ModuleType, ...] = (
     store_skill_db,
     copilot_background_task_db,
     copilot_db,
+    copilot_executor_utils,
+    copilot_participants_db,
     copilot_scheduled_chats_forget,
     copilot_scheduled_chats_service,
     copilot_sharing_db,
@@ -137,31 +158,41 @@ DB_ENDPOINT_MODULES: tuple[ModuleType, ...] = (
     bot_installs,
     briefing,
     briefing_data,
+    cookie_consent,
     credit,
     dream_pass,
     execution,
+    expert_notifications,
     feedback_prompts,
     graph_db,
     human_review,
     memory_schedule,
+    memory_scope,
     mobile_push_device,
     onboarding,
     org_access,
     org_credit,
+    org_plan,
     platform_cost,
     posthog_lifecycle_sync,
     pro_activation,
     product_mail_audience,
     push_subscription,
+    shared_credential_access,
+    shared_credentials,
     skill_deletion,
     skill_learning,
     skill_publication,
     skill_reviews,
     skill_revocations,
+    skill_scope,
     skill_use,
     skill_versions,
     stripe_reconciliation,
     subscription_trial,
+    team_expert_connections,
+    tenancy,
+    top_up_reconciliation,
     understanding,
     user,
     workspace,
@@ -175,16 +206,98 @@ DB_ENDPOINT_MODULES: tuple[ModuleType, ...] = (
 )
 
 
+SCOPED_WRITES: frozenset[str] = frozenset(
+    {
+        # A run's work: a node's output, its charge, the posts when it ends.
+        "upsert_execution_output",
+        "spend_credits",
+        "spend_org_credits",
+        "create_activity_event",
+        "append_expert_run_message",
+        # Otto's turns: their messages, and the chat's fields saved apart from
+        # them (no new messages, or a scope change), the repairs to messages
+        # already saved, a chat's title, a queued follow-up.
+        "add_chat_message",
+        "add_chat_messages_batch",
+        "update_chat_session",
+        "update_chat_message_stamps",
+        "update_chat_message_tool_calls",
+        "update_chat_session_title",
+        "enqueue_background_followup",
+        # Workspace files.
+        "create_workspace_file",
+        "publish_workspace_skill_file",
+        "soft_delete_workspace_file",
+        # The library and graph writes Otto's tools make (`copilot/tools`).
+        "create_graph_in_library",
+        "update_graph_in_library",
+        "create_library_agent",
+        "create_preset",
+        "setup_triggered_preset",
+        "update_triggered_preset",
+        "delete_preset_with_webhook_cleanup",
+        "create_folder",
+        "update_folder",
+        "move_folder",
+        "delete_folder",
+        "bulk_move_agents_to_folder",
+        # Expert writes Otto's tools make: a routine set up, switched on or
+        # off, an expert's soul rewritten, its skills named. Not every expert
+        # write is on this list: hiring an expert or installing a workflow,
+        # for two, isn't.
+        "create_routine",
+        "enable_routine",
+        "disable_routine",
+        "update_soul_if_current",
+        "update_soul_fields_if_current",
+        "add_expert_skill_name",
+        "add_expert_skill_names",
+        "remove_expert_skill_name",
+    }
+)
+"""The writes made for someone that the database manager checks in the call
+that makes them, when the call names the scope it writes for
+(`backend.data.acting_for`): it takes the scope's locks, reads the caller's
+access, writes and lets go, all in that call (`backend.data.scoped_writes`).
+Every other call, and one of these that names no scope, runs as it is: a
+close-out write such as a run's final status, stats or refund is made without
+a scope on purpose, so it lands whatever the caller's access is by then."""
+
+WRITES_CHECKED_WHERE_THEY_WRITE: frozenset[str] = frozenset(
+    {
+        "create_graph_in_library",
+        "update_graph_in_library",
+        "setup_triggered_preset",
+        "update_triggered_preset",
+        "delete_preset_with_webhook_cleanup",
+        "enable_routine",
+        "disable_routine",
+    }
+)
+"""Writes on `SCOPED_WRITES` that do slow work outside the database: they
+check credentials, refresh a token, register a webhook with its provider or a
+routine's jobs with the scheduler before their database writes, and
+deregister or delete them after. Their call's check is
+the barrier each takes around its database writes alone
+(`backend.data.scoped_writes.checked_writes`), not one around the whole call,
+so that work runs under none of the scope's locks."""
+
+
 @db_endpoint
 async def spend_credits(
     user_id: str,
     cost: int,
     metadata: credit.UsageTransactionMetadata,
     fail_insufficient_credits: bool = True,
+    transaction_key: str | None = None,
 ) -> int:
     user_credit_model = await credit.get_user_credit_model(user_id)
     return await user_credit_model.spend_credits(
-        user_id, cost, metadata, fail_insufficient_credits=fail_insufficient_credits
+        user_id,
+        cost,
+        metadata,
+        fail_insufficient_credits=fail_insufficient_credits,
+        transaction_key=transaction_key,
     )
 
 
@@ -222,6 +335,7 @@ async def spend_org_credits(
     metadata: credit.UsageTransactionMetadata,
     team_id: str | None = None,
     fail_insufficient_credits: bool = True,
+    transaction_key: str | None = None,
 ) -> int:
     return await org_credit.spend_org_credits(
         org_id=org_id,
@@ -230,6 +344,7 @@ async def spend_org_credits(
         team_id=team_id,
         metadata=metadata.model_dump(),
         fail_insufficient_credits=fail_insufficient_credits,
+        transaction_key=transaction_key,
     )
 
 
@@ -241,6 +356,7 @@ async def get_org_credits(org_id: str) -> int:
 # ``db_accessors.credit_db()`` hands out this module in a process with Prisma, so
 # the billing functions its callers reach are here by name, beside the adapters.
 get_personal_org_owner = org_credit.get_personal_org_owner
+has_live_resource_access = tenancy.has_live_resource_access
 get_subscription_trial = subscription_trial.get_subscription_trial
 list_trials_ending_unrenewed = subscription_trial.list_trials_ending_unrenewed
 record_subscription_trial_cost = subscription_trial.record_subscription_trial_cost
@@ -260,22 +376,23 @@ class DatabaseManager(AppService):
     async def lifespan(self, app: "FastAPI"):
         async with super().lifespan(app):
             logger.info(f"[{self.service_name}] ⏳ Connecting to Database...")
+            db.bound_pool_wait(db.DATABASE_MANAGER_POOL_WAIT_SECONDS)
             await db.connect()
+            try:
+                # Load the block registry before serving. The first RPC that needs a
+                # block loads it otherwise, on this event loop, and every RPC waits.
+                load_started = time.monotonic()
+                block_count = len(get_blocks())
+                logger.info(
+                    f"[{self.service_name}] Loaded {block_count} blocks in "
+                    f"{time.monotonic() - load_started:.1f}s"
+                )
 
-            # Load the block registry before serving. The first RPC that needs a
-            # block loads it otherwise, on this event loop, and every RPC waits.
-            load_started = time.monotonic()
-            block_count = len(get_blocks())
-            logger.info(
-                f"[{self.service_name}] Loaded {block_count} blocks in "
-                f"{time.monotonic() - load_started:.1f}s"
-            )
-
-            logger.info(f"[{self.service_name}] ✅ Ready")
-            yield
-
-            logger.info(f"[{self.service_name}] ⏳ Disconnecting Database...")
-            await db.disconnect()
+                logger.info(f"[{self.service_name}] ✅ Ready")
+                yield
+            finally:
+                logger.info(f"[{self.service_name}] ⏳ Disconnecting Database...")
+                await db.disconnect()
 
     async def health_check(self) -> str:
         if not db.is_connected():
@@ -292,19 +409,41 @@ class DatabaseManager(AppService):
 
         return await super().health_check()
 
+    def answering_a_call(self) -> AbstractContextManager[None]:
+        """Each call is answered tracking its writes: once one has landed, a
+        busy pool is the call's error rather than "ask again", since sent
+        again the call would write it twice (`db_errors.tracking_writes`)."""
+        return tracking_writes()
+
     @classmethod
     def get_port(cls) -> int:
         return config.database_api_port
 
+    call_middleware = (ActingForMiddleware,)
+
+    @classmethod
+    def _register_exception_handlers(cls, app: "FastAPI") -> None:
+        super()._register_exception_handlers(app)
+        # An answer, logged where it is made (`checked_in_call`).
+        app.add_exception_handler(
+            ScopedWriteRefused, cls._handle_internal_http_error(403, log_error=False)
+        )
+
     @classmethod
     def serve(cls, module: ModuleType) -> None:
-        """Expose the endpoints ``module`` declares, each under its function name."""
+        """Expose the endpoints ``module`` declares, each under its function name.
+        One on `SCOPED_WRITES` is checked against the scope its call names, in
+        the call (`checked_in_call`)."""
         for route, endpoint in declared_endpoints(module).items():
             if hasattr(cls, route):
                 raise RuntimeError(
                     f"{module.__name__}.{route} is declared a database endpoint, "
                     f"but the database manager already has a {route!r}"
                 )
+            if route in WRITES_CHECKED_WHERE_THEY_WRITE:
+                endpoint = checks_where_it_writes(endpoint)
+            elif route in SCOPED_WRITES:
+                endpoint = checked_in_call(endpoint)
             setattr(cls, route, expose(endpoint))
 
 
@@ -329,16 +468,24 @@ class DatabaseManagerClient(AppServiceClient):
     def get_service_type(cls):
         return DatabaseManager
 
+    @classmethod
+    def call_headers(cls) -> dict[str, str]:
+        return acting_for_headers()
+
     # Executions
     get_graph_executions = _(execution.get_graph_executions)
     get_graph_executions_count = _(execution.get_graph_executions_count)
     get_graph_execution = _(execution.get_graph_execution)
     get_graph_execution_meta = _(execution.get_graph_execution_meta)
+    has_exact_graph_execution_scope = _(execution.has_exact_graph_execution_scope)
     get_node_executions = _(execution.get_node_executions)
     update_node_execution_status = _(execution.update_node_execution_status)
     update_graph_execution_start_time = _(execution.update_graph_execution_start_time)
     update_graph_execution_stats = _(execution.update_graph_execution_stats)
     upsert_execution_output = _(execution.upsert_execution_output)
+
+    # Chats
+    existing_chat_ids = _(copilot_db.existing_chat_ids)
 
     # Graphs
     get_graph_metadata = _(graph_db.get_graph_metadata)
@@ -352,6 +499,10 @@ class DatabaseManagerClient(AppServiceClient):
     get_personal_org_owner = _(org_credit.get_personal_org_owner)
 
     # Orgs
+    has_live_resource_access = _(tenancy.has_live_resource_access)
+    get_shared_memory_org_access = _(orgs_db.get_shared_memory_org_access)
+    list_shared_memory_team_access = _(orgs_db.list_shared_memory_team_access)
+    get_shared_memory_hold_buffer = _(orgs_db.get_shared_memory_hold_buffer)
     resolve_member_tenancy = _(orgs_db.resolve_member_tenancy)
 
     # Block error monitoring
@@ -382,6 +533,14 @@ class DatabaseManagerClient(AppServiceClient):
     count_scheduled_agents = _(briefing_data.count_scheduled_agents)
     get_recent_daily_spend = _(credit.get_recent_daily_spend)
 
+    # Store notifications
+    get_verdict_notification_source_graph_id = _(
+        store_db.get_verdict_notification_source_graph_id
+    )
+    is_verdict_notification_source_live = _(
+        store_db.is_verdict_notification_source_live
+    )
+
     # Library
     list_library_agents = _(library_db.list_library_agents)
     add_store_agent_to_library = _(library_db.add_store_agent_to_library)
@@ -406,6 +565,9 @@ class DatabaseManagerClient(AppServiceClient):
     get_library_agent_refs_by_graph_ids = _(
         library_db.get_library_agent_refs_by_graph_ids
     )
+    resolve_unique_library_agent_scope = _(
+        library_db.resolve_unique_library_agent_scope
+    )
 
     # Store
     get_store_agents = _(store_db.get_store_agents)
@@ -429,6 +591,10 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     def get_service_type(cls):
         return DatabaseManager
 
+    @classmethod
+    def call_headers(cls) -> dict[str, str]:
+        return acting_for_headers()
+
     # ============ Graph Executions ============ #
     create_graph_execution = _(execution.create_graph_execution)
     get_child_graph_executions = _(execution.get_child_graph_executions)
@@ -438,12 +604,15 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_connected_output_nodes = _(graph_db.get_connected_output_nodes)
     get_latest_node_execution = _(execution.get_latest_node_execution)
     get_graph_execution = _(execution.get_graph_execution)
+    has_exact_graph_execution_scope = _(execution.has_exact_graph_execution_scope)
     get_graph_execution_meta = _(execution.get_graph_execution_meta)
+    get_graph_execution_status = _(execution.get_graph_execution_status)
     get_graph_executions = _(execution.get_graph_executions)
     get_schedules_run_since = _(execution.get_schedules_run_since)
     get_node_execution = _(execution.get_node_execution)
     get_node_executions = _(execution.get_node_executions)
     update_graph_execution_stats = _(execution.update_graph_execution_stats)
+    update_graph_execution_status = _(execution.update_graph_execution_status)
     update_node_execution_status = _(execution.update_node_execution_status)
     update_node_execution_status_batch = _(execution.update_node_execution_status_batch)
     mark_node_executions_moderated = _(execution.mark_node_executions_moderated)
@@ -460,8 +629,9 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_copied_graph_ids = _(graph_db.get_copied_graph_ids)
     get_graph_metadata = _(graph_db.get_graph_metadata)
     get_graph_settings = _(graph_db.get_graph_settings)
-    get_owned_graph_organizations = _(graph_db.get_owned_graph_organizations)
+    get_owned_graph_scopes = _(graph_db.get_owned_graph_scopes)
     is_graph_version_owner = _(graph_db.is_graph_version_owner)
+    reads_as_owner = _(graph_db.reads_as_owner)
     get_node = _(graph_db.get_node)
     get_store_listed_graphs = _(graph_db.get_store_listed_graphs)
 
@@ -476,6 +646,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     record_subscription_trial_cost = _(
         subscription_trial.record_subscription_trial_cost
     )
+    get_cookie_marketing_consent = _(cookie_consent.get_cookie_marketing_consent)
     get_auth_user_flag_fields = _(user.get_auth_user_flag_fields)
     is_auth_user_banned = _(user.is_auth_user_banned)
     is_account_closed = _(account_deletion.is_account_closed)
@@ -485,7 +656,23 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     update_user_integrations = _(user.update_user_integrations)
     get_near_expiry_oauth_credentials = _(user.get_near_expiry_oauth_credentials)
     get_user_credentials = _(user.get_user_credentials)
+    get_user_personal_organization_id = _(user.get_user_personal_organization_id)
     set_user_credentials = _(user.set_user_credentials)
+    get_owner_credentials = _(shared_credentials.get_owner_credentials)
+    get_owner_credential = _(shared_credentials.get_owner_credential)
+    update_owner_credential = _(shared_credentials.update_owner_credential)
+    get_near_expiry_shared_oauth_credentials = _(
+        shared_credentials.get_near_expiry_shared_oauth_credentials
+    )
+    get_usable_shared_credential = _(
+        shared_credential_access.get_usable_shared_credential
+    )
+    is_team_expert = _(team_expert_connections.is_team_expert)
+    team_expert_actor = _(team_expert_connections.team_expert_actor)
+    list_team_expert_connections = _(
+        team_expert_connections.list_team_expert_connections
+    )
+    get_team_expert_connection = _(team_expert_connections.get_team_expert_connection)
 
     # ============ Human In The Loop ============ #
     cancel_pending_reviews_for_execution = _(
@@ -522,6 +709,14 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_product_mail_standing = _(product_mail_audience.get_product_mail_standing)
     get_user_notification_preference = _(user.get_user_notification_preference)
 
+    # ============ Store notifications ============ #
+    get_verdict_notification_source_graph_id = _(
+        store_db.get_verdict_notification_source_graph_id
+    )
+    is_verdict_notification_source_live = _(
+        store_db.is_verdict_notification_source_live
+    )
+
     # ============ Alerts ============ #
     get_alert_condition = _(alerts.get_alert_condition)
     raise_alert_condition = _(alerts.raise_alert_condition)
@@ -534,18 +729,27 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     # passes read and write exclusively through these.
     get_users_with_matured_alerts = _(alerts.get_users_with_matured_alerts)
     get_pending_alert_conditions = _(alerts.get_pending_alert_conditions)
+    get_pending_alert_condition_scopes = _(alerts.get_pending_alert_condition_scopes)
+    get_briefing_alert_condition_scopes = _(alerts.get_briefing_alert_condition_scopes)
+    resolve_alert_conditions_for_scopes = _(alerts.resolve_alert_conditions_for_scopes)
     count_alerts_sent_since = _(alerts.count_alerts_sent_since)
-    mark_alert_conditions_sent = _(alerts.mark_alert_conditions_sent)
+    finalize_alert_delivery = _(alerts.finalize_alert_delivery)
+    finalize_briefing_delivery = _(alerts.finalize_briefing_delivery)
+    get_alert_condition_source_graph_ids = _(
+        alerts.get_alert_condition_source_graph_ids
+    )
+    alert_condition_sources_are_live = _(alerts.alert_condition_sources_are_live)
+    get_stale_alert_condition_ids = _(alerts.get_stale_alert_condition_ids)
+    resolve_alert_conditions_by_ids = _(alerts.resolve_alert_conditions_by_ids)
     mark_alert_conditions_deferred = _(alerts.mark_alert_conditions_deferred)
     get_briefing_alert_conditions = _(alerts.get_briefing_alert_conditions)
-    mark_alert_conditions_briefed = _(alerts.mark_alert_conditions_briefed)
     get_agent_period_stats = _(briefing_data.get_agent_period_stats)
+    get_briefing_resource_scopes = _(briefing_data.get_briefing_resource_scopes)
     get_top_scored_runs = _(briefing_data.get_top_scored_runs)
     count_active_agents = _(briefing_data.count_active_agents)
     get_briefing_credit_balance = _(briefing_data.get_briefing_credit_balance)
     get_briefing_candidates = _(user.get_briefing_candidates)
     get_briefing_candidate = _(user.get_briefing_candidate)
-    set_last_briefing_at = _(user.set_last_briefing_at)
     get_billing_email_recipient = _(user.get_billing_email_recipient)
     claim_welcome_email = _(user.claim_welcome_email)
     is_marketing_opted_out = _(user.is_marketing_opted_out)
@@ -567,14 +771,18 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_library_agent_refs_by_graph_ids = _(
         library_db.get_library_agent_refs_by_graph_ids
     )
+    resolve_unique_library_agent_scope = _(
+        library_db.resolve_unique_library_agent_scope
+    )
     add_store_agent_to_library = _(library_db.add_store_agent_to_library)
     create_graph_in_library = _(library_db.create_graph_in_library)
     create_library_agent = _(library_db.create_library_agent)
     get_library_agent = _(library_db.get_library_agent)
     get_library_agent_by_graph_id = _(library_db.get_library_agent_by_graph_id)
-    get_library_agent_organizations_by_any_id = _(
-        library_db.get_library_agent_organizations_by_any_id
+    get_library_agent_scopes_by_any_id = _(
+        library_db.get_library_agent_scopes_by_any_id
     )
+    get_library_agent_id_in_tenant = _(library_db.get_library_agent_id_in_tenant)
     update_library_agent = _(library_db.update_library_agent)
     update_graph_in_library = _(library_db.update_graph_in_library)
     validate_graph_execution_permissions = _(
@@ -594,6 +802,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     create_folder = _(library_db.create_folder)
     list_folders = _(library_db.list_folders)
     get_folder = _(library_db.get_folder)
+    get_folder_scope = _(library_db.get_folder_scope)
     get_folder_tree = _(library_db.get_folder_tree)
     update_folder = _(library_db.update_folder)
     move_folder = _(library_db.move_folder)
@@ -689,9 +898,13 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     delete_mobile_push_devices_by_token = _(
         mobile_push_device.delete_mobile_push_devices_by_token
     )
+    is_expert_muted = _(expert_notifications.is_expert_muted)
+    is_chat_muted = _(expert_notifications.is_chat_muted)
+    is_graph_execution_muted = _(expert_notifications.is_graph_execution_muted)
 
     # ============ Subscription Reconciliation ============ #
     reconcile_all_stripe_tiers = _(stripe_reconciliation.reconcile_all_stripe_tiers)
+    run_top_up_reconciliation = _(top_up_reconciliation.run_top_up_reconciliation)
     reconcile_stripe_tier_for_user = _(credit.reconcile_stripe_tier_for_user)
     start_posthog_lifecycle_sweep = _(
         posthog_lifecycle_sync.start_posthog_lifecycle_sweep
@@ -705,10 +918,24 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     # ============ Platform Linking ============ #
     find_server_link_owner = _(platform_linking_db.find_server_link_owner)
     get_user_default_team = _(orgs_db.get_user_default_team)
+    get_personal_memory_organization = _(memory_scope.get_personal_memory_organization)
+    register_memory_scope = _(memory_scope.register_memory_scope)
     query_org_access = _(org_access.query_org_access)
     query_own_org_access = _(org_access.query_own_org_access)
+    query_org_plan_snapshot = _(org_plan.query_org_plan_snapshot)
+    query_active_membership = _(org_plan.query_active_membership)
+    query_renewal_role = _(org_plan.query_renewal_role)
+    query_owner_display_name = _(org_plan.query_owner_display_name)
+    query_org_name = _(org_plan.query_org_name)
+    query_member_org_ids = _(org_plan.query_member_org_ids)
+    list_memory_scopes = _(memory_scope.list_memory_scopes)
     is_active_member = _(orgs_db.is_active_member)
     resolve_default_tenancy = _(orgs_db.resolve_default_tenancy)
+    has_live_tenancy = _(tenancy.has_live_tenancy)
+    has_live_resource_access = _(tenancy.has_live_resource_access)
+    get_shared_memory_org_access = _(orgs_db.get_shared_memory_org_access)
+    list_shared_memory_team_access = _(orgs_db.list_shared_memory_team_access)
+    get_shared_memory_hold_buffer = _(orgs_db.get_shared_memory_hold_buffer)
     resolve_member_tenancy = _(orgs_db.resolve_member_tenancy)
     find_user_link_owner = _(platform_linking_db.find_user_link_owner)
     resolve_server_link = _(platform_linking_db.resolve_server_link)
@@ -758,6 +985,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     expert_row_exists = _(experts_db.expert_row_exists)
     resolve_attributable_expert = _(experts_db.resolve_attributable_expert)
     list_experts = _(experts_db.list_experts)
+    expert_team_names = _(experts_db.expert_team_names)
     resolve_private_expert_tenancy = _(experts_db.resolve_private_expert_tenancy)
     check_private_expert = _(experts_db.check_private_expert)
     get_autopilot_mode = _(experts_db.get_autopilot_mode)
@@ -771,6 +999,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     list_routines = _(experts_routines.list_routines)
     enable_routine = _(experts_routines.enable_routine)
     disable_routine = _(experts_routines.disable_routine)
+    delete_routine = _(experts_routines.delete_routine)
     enforce_expert_run_budget = _(experts_scheduling.enforce_expert_run_budget)
     spend_approval_required = _(experts_spend_approval.spend_approval_required)
     park_execution_for_spend_approval = _(
@@ -791,6 +1020,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     set_expert_learning_paused = _(experts_db.set_expert_learning_paused)
 
     # ============ Skill learning ============ #
+    resolve_skill_registry_scope = _(skill_scope.resolve_skill_registry_scope)
     upsert_source_revision = _(skill_learning.upsert_source_revision)
     get_source = _(skill_learning.get_source)
     get_source_by_ref = _(skill_learning.get_source_by_ref)
@@ -863,6 +1093,8 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     # tool-pair boundary expansion + visibility guarantees apply uniformly
     # across the LLM-context and UI scroll paths.
     get_chat_session_metadata = _(copilot_db.get_chat_session_metadata)
+    is_chat_participant = _(copilot_participants_db.is_chat_participant)
+    list_chat_participants = _(copilot_participants_db.list_chat_participants)
     get_background_task = _(copilot_background_task_db.get_background_task)
     get_session_background_state = _(
         copilot_background_task_db.get_session_background_state
@@ -878,6 +1110,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     suppress_background_followup = _(
         copilot_background_task_db.suppress_background_followup
     )
+    defer_background_followup = _(copilot_background_task_db.defer_background_followup)
     release_deleted_background_turn = _(
         copilot_background_task_db.release_deleted_background_turn
     )
@@ -895,6 +1128,8 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     )
     get_chat_messages_paginated = _(copilot_db.get_chat_messages_paginated)
     create_chat_session = _(copilot_db.create_chat_session)
+    claim_chat_session = _(copilot_db.claim_chat_session)
+    schedule_turn_if_live = _(copilot_executor_utils.schedule_turn_if_live)
     update_chat_session = _(copilot_db.update_chat_session)
     add_chat_message = _(copilot_db.add_chat_message)
     add_chat_messages_batch = _(copilot_db.add_chat_messages_batch)
@@ -902,7 +1137,9 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     append_expert_run_message = _(copilot_db.append_expert_run_message)
     get_library_agent_id_by_graph_id = _(library_db.get_library_agent_id_by_graph_id)
     get_user_chat_sessions = _(copilot_db.get_user_chat_sessions)
+    get_builder_session_id = _(copilot_db.get_builder_session_id)
     list_recent_chat_sessions = _(copilot_db.list_recent_chat_sessions)
+    has_message_from_session = _(copilot_db.has_message_from_session)
     get_user_chat_session_groups = _(copilot_db.get_user_chat_session_groups)
     set_session_pending_question = _(copilot_db.set_session_pending_question)
     clear_session_pending_question = _(copilot_db.clear_session_pending_question)
@@ -935,8 +1172,11 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     set_turn_duration = _(copilot_db.set_turn_duration)
     count_chat_sessions_by_status = _(copilot_db.count_chat_sessions_by_status)
     list_chat_sessions_by_status = _(copilot_db.list_chat_sessions_by_status)
+    list_chat_session_users_by_status = _(copilot_db.list_chat_session_users_by_status)
     update_chat_session_status = _(copilot_db.update_chat_session_status)
     admit_chat_session_turn = _(copilot_db.admit_chat_session_turn)
+    close_queued_chat_turn = _(copilot_db.close_queued_chat_turn)
+    get_queued_chat_message = _(copilot_db.get_queued_chat_message)
     record_chat_session_turn = _(copilot_db.record_chat_session_turn)
     get_chat_session_status = _(copilot_db.get_chat_session_status)
     get_latest_user_message_in_session = _(

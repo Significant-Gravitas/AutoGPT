@@ -28,6 +28,7 @@ from backend.copilot.config import CopilotLlmAuthProvider, CopilotLLMModel
 from backend.copilot.context import get_current_envelope
 from backend.copilot.credential_selection import CredentialPins
 from backend.copilot.llm_attribution import turn_trace_id
+from backend.copilot.org_cost_context import capture_org_cost_context
 from backend.copilot.permissions import CopilotPermissions
 from backend.copilot.tree import (
     SpawnRequest,
@@ -40,10 +41,13 @@ from backend.copilot.tree import (
     release_turn,
     root_envelope,
 )
-from backend.copilot.trial_cost_context import TrialCostContext, capture_cost_context
+from backend.copilot.trial_cost_context import TrialCostContext
 from backend.data.db_accessors import chat_db
+from backend.data.db_endpoints import db_endpoint
 from backend.data.rabbitmq import Exchange, ExchangeType, Queue, RabbitMQConfig
+from backend.data.tenancy import live_resource_access_barrier
 from backend.util import tracing
+from backend.util.exceptions import NotAuthorizedError
 from backend.util.logging import TruncatedLogger, is_structured_logging_enabled
 from backend.util.settings import Config
 
@@ -419,7 +423,7 @@ async def enqueue_copilot_turn(
             else tracing.trace_propagation_headers()
         ),
         enqueued_at=time.time(),
-        cost_context=await capture_cost_context(user_id),
+        cost_context=await capture_org_cost_context(user_id, organization_id),
         tool_name=tool_name,
     )
 
@@ -545,6 +549,50 @@ async def schedule_turn(
         )
 
 
+@db_endpoint
+async def schedule_turn_if_live(
+    *,
+    session_id: str,
+    user_id: str,
+    turn_id: str,
+    message: str,
+    tool_call_id: str,
+    tool_name: str,
+    is_user_message: bool,
+    organization_id: str | None,
+    team_id: str | None,
+    llm_auth_provider: CopilotLlmAuthProvider,
+    llm_credential_id: str | None,
+    unattended: bool = False,
+    credential_pins: CredentialPins | None = None,
+    permissions: CopilotPermissions | None = None,
+    scheduled: ScheduledTurnOrigin | None = None,
+) -> bool:
+    async with live_resource_access_barrier(
+        user_id, organization_id, team_id, "execute"
+    ) as allowed:
+        if not allowed:
+            return False
+        await schedule_turn(
+            session_id=session_id,
+            user_id=user_id,
+            turn_id=turn_id,
+            message=message,
+            tool_call_id=tool_call_id,
+            tool_name=tool_name,
+            is_user_message=is_user_message,
+            organization_id=organization_id,
+            team_id=team_id,
+            llm_auth_provider=llm_auth_provider,
+            llm_credential_id=llm_credential_id,
+            unattended=unattended,
+            credential_pins=credential_pins,
+            permissions=permissions,
+            scheduled=scheduled,
+        )
+        return True
+
+
 async def dispatch_turn(
     slot: TurnSlot,
     *,
@@ -614,10 +662,16 @@ async def dispatch_turn(
     trace_headers = None if admitted_here and not root else {}
     if envelope is None:
         envelope = await _admitted_turn_envelope(
-            turn_id, session_id, user_id, permissions, spawn, root=root
+            turn_id,
+            session_id,
+            user_id,
+            permissions,
+            spawn,
+            root=root,
+            org_id=organization_id,
         )
     else:
-        await readmit_turn(envelope, user_id=user_id)
+        await readmit_turn(envelope, user_id=user_id, org_id=organization_id)
         envelope = narrowed_by(envelope, permissions)
 
     # Everything after the admit above runs inside the try: the tree's node
@@ -639,8 +693,11 @@ async def dispatch_turn(
         # tree's node count, so anything that can raise between there and the
         # finally must be covered by ``release_turn``.
         permissions = _narrow_permissions(permissions, envelope)
-        if user_id and not await chat_db().record_chat_session_turn(
-            session_id, user_id, turn_id
+        # The chat's turn record and stream are its slot holder's, which is the
+        # creator even when someone else in a multiplayer chat sent this turn.
+        slot_user_id = slot.user_id or user_id
+        if slot_user_id and not await chat_db().record_chat_session_turn(
+            session_id, slot_user_id, turn_id
         ):
             # Stop already released this slot; rollback must not release its successor.
             slot.keep()
@@ -648,10 +705,11 @@ async def dispatch_turn(
         registration_started = True
         await stream_registry.create_session(
             session_id=session_id,
-            user_id=user_id,
+            user_id=slot_user_id,
             tool_call_id=tool_call_id,
             tool_name=tool_name,
             turn_id=turn_id,
+            actor_user_id=user_id if user_id != slot_user_id else None,
         )
         await enqueue_copilot_turn(
             session_id=session_id,
@@ -711,6 +769,8 @@ async def queue_spawned_turn(
     message: str,
     tool_call_id: str,
     tool_name: str,
+    organization_id: str | None,
+    team_id: str | None,
     llm_auth_provider: CopilotLlmAuthProvider,
     llm_credential_id: str | None,
     permissions: CopilotPermissions | None,
@@ -743,6 +803,8 @@ async def queue_spawned_turn(
             session_id=session_id,
             message=message,
             message_metadata=message_metadata,
+            organization_id=organization_id,
+            team_id=team_id,
             llm_auth_provider=llm_auth_provider,
             llm_credential_id=llm_credential_id,
             permissions=(
@@ -767,9 +829,11 @@ async def _admitted_turn_envelope(
     spawn: SpawnRequest | None,
     *,
     root: bool = False,
+    org_id: str | None = None,
 ) -> TurnEnvelope:
     """Derive this turn's envelope from the running turn's (a child) or mint
-    a root, then admit it against the tree ledger.
+    a root, then admit it against the tree ledger, whose ceiling is the tier
+    the user works under in *org_id*.
 
     The spawner's envelope comes from the executor contextvar, so a caller
     outside any turn — the HTTP route, the scheduler, a graph block — is a
@@ -801,7 +865,7 @@ async def _admitted_turn_envelope(
                 "ai_parent_span_id": current_span_id(),
             }
         )
-    await admit_turn(envelope, user_id=user_id)
+    await admit_turn(envelope, user_id=user_id, org_id=org_id)
     return envelope
 
 
@@ -841,6 +905,72 @@ async def schedule_chat_turn(
     *,
     session_id: str,
     user_id: str,
+    message: str,
+    message_id: str | None = None,
+    message_metadata: dict[str, Any] | None = None,
+    message_already_persisted: bool = False,
+    require_fresh_slot: bool = False,
+    dedupe_content: bool = True,
+    is_user_message: bool = True,
+    expert_id: str | None = None,
+    session_origin: str | None = None,
+    session_source_platform: str | None = None,
+    session_surface: str | None = None,
+    context: dict[str, str] | None = None,
+    voice: bool = False,
+    file_ids: list[str] | None = None,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    model: CopilotLLMModel | None = None,
+    llm_auth_provider: CopilotLlmAuthProvider = "platform",
+    llm_credential_id: str | None = None,
+    permissions: CopilotPermissions | None = None,
+    request_arrival_at: float = 0.0,
+    impersonated: bool = False,
+    slot_user_id: str | None = None,
+) -> str | None:
+    """``slot_user_id`` is the chat's creator when someone else in a
+    multiplayer chat sends: the chat's running slot is theirs, while the
+    turn runs as ``user_id``."""
+    async with live_resource_access_barrier(
+        user_id, organization_id, team_id, "execute"
+    ) as allowed:
+        if not allowed:
+            raise NotAuthorizedError("Resource scope is inactive")
+        return await _schedule_chat_turn_locked(
+            session_id=session_id,
+            user_id=user_id,
+            slot_user_id=slot_user_id,
+            message=message,
+            message_id=message_id,
+            message_metadata=message_metadata,
+            message_already_persisted=message_already_persisted,
+            require_fresh_slot=require_fresh_slot,
+            dedupe_content=dedupe_content,
+            is_user_message=is_user_message,
+            expert_id=expert_id,
+            session_origin=session_origin,
+            session_source_platform=session_source_platform,
+            session_surface=session_surface,
+            context=context,
+            voice=voice,
+            file_ids=file_ids,
+            organization_id=organization_id,
+            team_id=team_id,
+            model=model,
+            llm_auth_provider=llm_auth_provider,
+            llm_credential_id=llm_credential_id,
+            permissions=permissions,
+            request_arrival_at=request_arrival_at,
+            impersonated=impersonated,
+        )
+
+
+async def _schedule_chat_turn_locked(
+    *,
+    session_id: str,
+    user_id: str,
+    slot_user_id: str | None = None,
     message: str,
     message_id: str | None = None,
     message_metadata: dict[str, Any] | None = None,
@@ -907,7 +1037,7 @@ async def schedule_chat_turn(
         # display stripper would take the user's own text with it.
         message = VOICE_TURN_PREFIX + strip_server_injected_tags(message)
 
-    async with acquire_turn_slot(user_id, session_id) as slot:
+    async with acquire_turn_slot(slot_user_id or user_id, session_id) as slot:
         if (message_already_persisted or require_fresh_slot) and not slot.admitted:
             return None
         if user_id and not slot.admitted:
@@ -930,6 +1060,7 @@ async def schedule_chat_turn(
                 role="user" if is_user_message else "assistant",
                 content=message,
                 metadata=message_metadata,
+                author_user_id=(user_id or None) if is_user_message else None,
             )
             is_duplicate = (
                 await append_and_save_message(

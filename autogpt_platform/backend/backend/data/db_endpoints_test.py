@@ -1,9 +1,13 @@
 import types
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
 
 import backend
+from backend.data import db_manager, scoped_writes
+from backend.data.acting_for import ActingFor
 from backend.data.db_endpoints import db_endpoint, declared_endpoints
 from backend.data.db_manager import DB_ENDPOINT_MODULES, DatabaseManager
 from backend.util.service import EXPOSED_FLAG
@@ -40,6 +44,49 @@ def test_the_manager_refuses_a_second_endpoint_of_the_same_name():
 
     with pytest.raises(RuntimeError, match="already has a 'get_graph'"):
         DatabaseManager.serve(module)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("checked", ["in its call", "where it writes"])
+async def test_a_declared_write_on_the_managers_list_is_served_checked(
+    checked: str, monkeypatch: pytest.MonkeyPatch
+):
+    """`serve` gives a declared write the check a hand-written route line gives
+    it: the scope its call names is refused as `ScopedWriteRefused`."""
+
+    @asynccontextmanager
+    async def refusing(*_scope) -> AsyncIterator[bool]:
+        yield False
+
+    module = _module("scoped")
+
+    @db_endpoint
+    async def declared_write() -> None:
+        async with scoped_writes.checked_writes("user-1", "org-1", None, "create"):
+            pass
+
+    declared_write.__module__ = module.__name__
+    vars(module).update(declared_write=declared_write)
+    listed = frozenset({"declared_write"})
+    monkeypatch.setattr(db_manager, "SCOPED_WRITES", listed)
+    if checked == "where it writes":
+        monkeypatch.setattr(db_manager, "WRITES_CHECKED_WHERE_THEY_WRITE", listed)
+    monkeypatch.setattr(scoped_writes, "live_resource_access_barrier", refusing)
+    monkeypatch.setattr(
+        scoped_writes,
+        "call_scope",
+        lambda: ActingFor(
+            user_id="user-1", organization_id="org-1", team_id=None, access="create"
+        ),
+    )
+
+    class Manager(DatabaseManager):
+        pass
+
+    Manager.serve(module)
+
+    with pytest.raises(scoped_writes.ScopedWriteRefused):
+        await vars(Manager)["declared_write"]()
 
 
 def test_every_declared_endpoint_is_served():

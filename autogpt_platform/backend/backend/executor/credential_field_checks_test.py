@@ -70,6 +70,7 @@ async def test_creating_a_run_refuses_an_sdk_step_whose_credentials_dont_fit(
 ):
     stored = _stored(cred_id, stored_provider, cred_type)
     store = MagicMock(get_all_creds=AsyncMock(return_value=[stored]))
+    store.scoped.return_value = store
     mocker.patch(
         "backend.executor.utils.get_integration_credentials_store",
         return_value=store,
@@ -199,7 +200,10 @@ async def _execute(
 
     run = MagicMock(side_effect=_run)
     processor = ExecutionProcessor()
-    processor.creds_manager = MagicMock(get=AsyncMock(return_value=stored))
+    # A run scopes the manager to its organization; that returns the stub.
+    creds_manager = MagicMock(get=AsyncMock(return_value=stored))
+    creds_manager.scoped = MagicMock(return_value=creds_manager)
+    processor.creds_manager = creds_manager
     stats = NodeExecutionStats()
     db_client = MagicMock(
         upsert_execution_output=AsyncMock(),

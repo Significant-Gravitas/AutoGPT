@@ -21,11 +21,19 @@ from typing import Literal
 
 import prisma.types
 from prisma import Prisma
-from prisma.models import AuditLog, OrgAccessGrant, User
-from pydantic import BaseModel, computed_field
+from prisma.models import AuditLog, OrgAccessGrant, OrgCustomerSetup, User
+from pydantic import BaseModel, Field, computed_field
 
 from backend.data import organization_access
-from backend.data.db import query_raw_with_schema, transaction
+from backend.data.customer_setup_owner import (
+    IS_SETUP_FOR_UNPROVED_ADDRESS,
+    IS_SETUP_OF_ACCOUNT,
+)
+from backend.data.db import (
+    execute_raw_with_schema,
+    query_raw_with_schema,
+    transaction,
+)
 from backend.data.db_accessors import org_access_db
 from backend.data.db_endpoints import db_endpoint
 from backend.util.cache import cached
@@ -73,6 +81,14 @@ class OrgAccessStatus(BaseModel):
     grant: OrgAccessGrantInfo | None
     inherited_from: list[InheritedOrgAccess]
     owned_organizations: list[OwnedOrganizationAccess]
+    setup_keeps_waiting: bool = Field(
+        default=False,
+        description=(
+            "A customer's setup waits for this account's address, which it "
+            "hasn't verified. Turning organizations off doesn't stop that one: "
+            "an admin can cancel it."
+        ),
+    )
 
     @computed_field
     @property
@@ -169,6 +185,9 @@ async def get_org_access_status(user_id: str) -> OrgAccessStatus:
         grant=grants[0] if grants else None,
         inherited_from=[InheritedOrgAccess(**row) for row in inherited],
         owned_organizations=[OwnedOrganizationAccess(**row) for row in owned],
+        setup_keeps_waiting=bool(
+            await query_raw_with_schema(_SETUP_FOR_UNPROVED_ADDRESS, user_id)
+        ),
     )
 
 
@@ -222,14 +241,12 @@ async def grant_org_access(
             where={"userId": user_id}
         )
         if existing is None:
-            await OrgAccessGrant.prisma(tx).create(
-                data={
-                    "userId": user_id,
-                    "grantedByUserId": admin_user_id,
-                    "note": clean_note,
-                }
-            )
-            await _audit(tx, admin_user_id, user_id, "grant", clean_note)
+            await add_grant(tx, user_id, admin_user_id, clean_note)
+        # An admin's grant is the account's own: canceling a customer setup must
+        # not take it back.
+        await OrgCustomerSetup.prisma(tx).update_many(
+            where={"claimedByUserId": user_id}, data={"gaveAccess": False}
+        )
         kept_note = clean_note if existing is None else existing.note
         switched = await organization_access.set_owned_orgs(
             tx, user_id, admin_user_id, True, kept_note
@@ -245,14 +262,15 @@ async def grant_org_access(
 async def revoke_org_access(user_id: str, admin_user_id: str) -> OrgAccessStatus:
     """Take back *user_id*'s grant and switch off the team organizations it owns
     now. Organizations it only belongs to, or has handed to someone else, stay
-    on; memberships and data stay as they are."""
+    on; memberships and data stay as they are. A customer setup waiting for the
+    account stops too, until an admin saves it again. One for an address the
+    account hasn't proved is not its own, and the answer says that it waits."""
     if await User.prisma().find_unique(where={"id": user_id}) is None:
         raise NotFoundError(f"User #{user_id} not found")
     async with transaction() as tx:
         await organization_access.lock_account_orgs(tx, user_id)
-        deleted = await OrgAccessGrant.prisma(tx).delete_many(where={"userId": user_id})
-        if deleted:
-            await _audit(tx, admin_user_id, user_id, "revoke", None)
+        await remove_grant(tx, user_id, admin_user_id)
+        await execute_raw_with_schema(_STOP_CUSTOMER_SETUP, user_id, client=tx)
         switched = await organization_access.set_owned_orgs(
             tx, user_id, admin_user_id, False, None
         )
@@ -260,6 +278,34 @@ async def revoke_org_access(user_id: str, admin_user_id: str) -> OrgAccessStatus
     await organization_access.forget_members_best_effort(switched)
     logger.info(f"Admin {admin_user_id} disabled organizations for user {user_id}")
     return await get_org_access_status(user_id)
+
+
+async def holds_grant(tx: Prisma, user_id: str) -> bool:
+    """Whether *user_id* has a grant of its own, read in *tx*. After the
+    account's lock (``lock_account_orgs``), it stays so until *tx* ends."""
+    grant = await OrgAccessGrant.prisma(tx).find_unique(where={"userId": user_id})
+    return grant is not None
+
+
+async def add_grant(
+    tx: Prisma, user_id: str, admin_user_id: str, note: str | None
+) -> bool:
+    """Give *user_id* a grant of its own, leaving the organizations it owns as
+    they are; False when it had one, which keeps its note."""
+    if await OrgAccessGrant.prisma(tx).find_unique(where={"userId": user_id}):
+        return False
+    await OrgAccessGrant.prisma(tx).create(
+        data={"userId": user_id, "grantedByUserId": admin_user_id, "note": note}
+    )
+    await _audit(tx, admin_user_id, user_id, "grant", note)
+    return True
+
+
+async def remove_grant(tx: Prisma, user_id: str, admin_user_id: str) -> None:
+    """Take *user_id*'s own grant back, if it has one, leaving the
+    organizations it owns as they are."""
+    if await OrgAccessGrant.prisma(tx).delete_many(where={"userId": user_id}):
+        await _audit(tx, admin_user_id, user_id, "revoke", None)
 
 
 async def find_user_id_by_email(email: str) -> str | None:
@@ -375,6 +421,16 @@ _HAS_ACCESS_QUERY = (
     ) AS allowed
 """
 )
+
+_SETUP_FOR_UNPROVED_ADDRESS = (
+    'SELECT 1 FROM {schema_prefix}"OrgCustomerSetup" WHERE '
+    + IS_SETUP_FOR_UNPROVED_ADDRESS
+)
+_STOP_CUSTOMER_SETUP = f"""
+    UPDATE {{schema_prefix}}"OrgCustomerSetup"
+    SET "accessRevoked" = true, "gaveAccess" = false, "updatedAt" = NOW()
+    WHERE {IS_SETUP_OF_ACCOUNT}
+"""
 
 _INHERITED_QUERY = (
     """
