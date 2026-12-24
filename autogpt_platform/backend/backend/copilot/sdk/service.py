@@ -2153,7 +2153,7 @@ def _flush_orphan_tool_uses_to_session(
     if not state.adapter.has_unresolved_tool_calls:
         return []
     safety: list[StreamBaseResponse] = []
-    state.adapter.flush_unresolved_tool_calls(safety)
+    state.adapter.flush_unresolved_tool_calls(safety, interrupted=True)
     for resp in safety:
         if isinstance(resp, StreamToolOutputAvailable):
             content = (
@@ -4645,28 +4645,21 @@ async def _run_stream_attempt(
             - len(state.adapter.resolved_tool_calls),
         )
         safety_responses: list[StreamBaseResponse] = []
-        state.adapter.flush_unresolved_tool_calls(safety_responses)
+        state.adapter.flush_unresolved_tool_calls(
+            safety_responses, interrupted=not acc.stream_completed
+        )
         for response in safety_responses:
-            if isinstance(
+            # Saved as well as sent, so a reload shows what the stream showed.
+            dispatched = _dispatch_response(
                 response,
-                (StreamToolInputAvailable, StreamToolOutputAvailable),
-            ):
-                logger.info(
-                    "%s Safety flush: %s, tool=%s",
-                    ctx.log_prefix,
-                    type(response).__name__,
-                    getattr(response, "toolName", "N/A"),
-                )
-            if isinstance(response, StreamToolOutputAvailable):
-                state.transcript_builder.append_tool_result(
-                    tool_use_id=response.toolCallId,
-                    content=(
-                        response.output
-                        if isinstance(response.output, str)
-                        else json.dumps(response.output, ensure_ascii=False)
-                    ),
-                )
-            yield response
+                acc,
+                ctx,
+                state,
+                entries_replaced=False,
+                log_prefix=ctx.log_prefix,
+            )
+            if dispatched is not None:
+                yield dispatched
 
     hangup_pause: TurnPause | None = None
     if not acc.stream_completed and not loop_state.ended_with_stream_error:
@@ -5796,10 +5789,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             return sandbox
 
         # A first turn's message carries context read from other services:
-        # the per-session follow-up awareness block, so the model can answer
-        # "cancel that" / "what did I schedule" without round-tripping to
-        # ``list_schedules`` (failure-tolerant: the helper degrades to the
-        # bare session_id line on any scheduler RPC hiccup); the per-user
+        # the session_id with a snapshot of the pending follow-ups, whose
+        # current list is ``list_schedules``' (failure-tolerant: on any
+        # scheduler RPC hiccup it says they are unknown); the per-user
         # skill index; and the expert or team block. None of it needs what
         # setup produces, so it is read beside the setup legs below.
         if not has_history and persisted_invocation is None:
@@ -7345,8 +7337,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         # on paths where the retry loop's own post-loop finalize() already ran,
         # so this is a no-op for those and only kicks in for unhandled errors
         # that bypass the retry-loop handlers entirely.
+        finalize_events: list[StreamBaseResponse] = []
         if not ended_with_stream_error:
-            interrupted.finalize(
+            finalize_events = interrupted.finalize(
                 session,
                 state,
                 display_msg,
@@ -7369,6 +7362,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             e, asyncio.CancelledError
         ) or _is_sdk_disconnect_error(e)
         if not is_cancellation:
+            for ev in finalize_events:
+                yield ev
             # An open pre-query row (emit_pre_query_start already yielded,
             # but the matching emit_pre_query_end/abort_pre_query never ran
             # because the error hit between the two) must be closed here —
