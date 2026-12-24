@@ -4847,7 +4847,11 @@ async def _restore_cli_session_for_turn(
 
     try:
         cli_restore = await download_transcript(
-            user_id, session_id, log_prefix=log_prefix, keep_cached_hints=True
+            user_id,
+            session_id,
+            log_prefix=log_prefix,
+            # A chat with other people in it reads no private memory.
+            keep_cached_hints=not session.is_multiplayer,
         )
     except Exception as restore_err:
         logger.warning(
@@ -6501,7 +6505,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 # The first turn's warm context (``warm_ctx_task``) is not passed: it
                 # goes into the query only, marked, like every later turn's block
                 # (``_append_warm_context`` below), so a fact forgotten later in
-                # the session is in no stored message and no uploaded transcript.
+                # the session is in no stored message. The uploaded session keeps
+                # the block until a restore drops it (``session_hints.py``).
                 prefixed_message = await inject_user_context(
                     understanding,
                     current_message,

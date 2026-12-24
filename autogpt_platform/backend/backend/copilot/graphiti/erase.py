@@ -27,8 +27,8 @@ async def erase_scope(scope: MemoryScope, *, recorded: bool = False) -> int:
     on the delete means the graph vanished after the count: it is gone either
     way, so the counted value stands rather than misreporting 0.
 
-    Runs as a recorded forget (``forget_marker.forgetting``), so no chat
-    resumes a block recalled from the graph; raises ``ForgetNoteError``,
+    Runs as a recorded forget (``forget_marker.forgetting``), so no later
+    restore keeps a block recalled from the graph; raises ``ForgetNoteError``,
     erasing nothing, when it cannot be recorded. A caller already inside its
     own ``forgetting`` (the expert reset, across both its erases) passes
     ``recorded``.
