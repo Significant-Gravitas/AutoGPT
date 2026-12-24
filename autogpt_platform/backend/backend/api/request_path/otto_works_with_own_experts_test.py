@@ -8,6 +8,7 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, Literal
 from unittest.mock import AsyncMock, MagicMock
 
@@ -43,6 +44,7 @@ from backend.copilot.tools import (
     get_sub_session_result,
     hire_handoff,
     message_session,
+    run_sub_session,
 )
 from backend.copilot.tools.expert_delegation import (
     resolve_target_expert,
@@ -64,6 +66,7 @@ from backend.util import clients
 from backend.util import file as file_module
 from backend.util import workspace as workspace_module
 from backend.util.testing import cancel_left_running
+from backend.util.workspace_storage import LocalWorkspaceStorage
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -734,9 +737,9 @@ async def test_a_waiting_chat_gets_what_was_saved_not_what_was_streamed(
     reading, waits_for_the_save = asyncio.Event(), asyncio.Event()
     saving: list[asyncio.Task[Any]] = []
 
-    async def reads(session_id: str) -> ChatSession | None:
+    async def reads(session_id: str, **how: bool) -> ChatSession | None:
         reading.set()
-        return await get_saved_chat_session(session_id)
+        return await get_saved_chat_session(session_id, **how)
 
     @asynccontextmanager
     async def lock(session_id: str) -> AsyncIterator[bool]:
@@ -866,10 +869,17 @@ async def test_each_task_of_a_thread_is_read_by_its_own_name(company: Company) -
 
 
 async def test_a_file_a_block_saved_is_named_with_the_answer(
-    company: Company, monkeypatch: pytest.MonkeyPatch
+    company: Company, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """A block names what it saved as a link, not in a field. A file of the person's
-    that the expert read is not its own."""
+    that the expert read is not its own, and other files take none of its places."""
+    monkeypatch.setattr(
+        workspace_module,
+        "get_workspace_storage",
+        AsyncMock(return_value=LocalWorkspaceStorage(str(tmp_path / "workspaces"))),
+    )
+    monkeypatch.setattr(file_module, "TEMP_DIR", tmp_path / "runs")
+    monkeypatch.setattr(run_sub_session, "_WORKSPACE_FILE_MANIFEST_LIMIT", 1)
     # Neither has a virus scanner to ask here.
     for module in (file_module, workspace_module):
         monkeypatch.setattr(module, "scan_content_safe", AsyncMock())
@@ -899,6 +909,7 @@ async def test_a_file_a_block_saved_is_named_with_the_answer(
     theirs = await manager.write_file(
         b"theirs", "theirs.txt", metadata=USER_UPLOAD_METADATA
     )
+    await manager.write_file(b"newer", "newer.txt")
     await chat_db.add_chat_message(
         session_id=thread.session_id,
         role="assistant",

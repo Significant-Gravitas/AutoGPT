@@ -13,6 +13,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from backend.copilot import stream_registry
 from backend.copilot.gate.held import (
     answered_review_id,
     is_result_row,
@@ -59,6 +60,8 @@ class SavedAnswer(BaseModel):
     # saved thread has them.
     task: ChatMessage | None = None
     went_on: ChatMessage | None = None
+    # When the words were saved that an answer ends on.
+    said_at: datetime | None = None
 
 
 async def answer_after_waiting(
@@ -69,12 +72,15 @@ async def answer_after_waiting(
     actor: str,
     *,
     task_id: str | None = None,
+    wait_for_save: bool = True,
 ) -> SavedAnswer:
     """What a wait that ended with *outcome* came to. *task_id* is the task it was
     for: another can be given in the thread before the rows are read."""
     if outcome not in ("completed", "failed"):
         return SavedAnswer(outcome=outcome, result=result)
-    answer = await saved_answer(inner_session_id, delegator_id, actor, task_id)
+    answer = await saved_answer(
+        inner_session_id, delegator_id, actor, task_id, wait_for_save=wait_for_save
+    )
     if outcome == "completed":
         return answer
     return _failed(answer)
@@ -88,19 +94,36 @@ async def answer_of_a_poll(
     actor: str,
     *,
     task_id: str | None,
+    wait_for_save: bool,
 ) -> SavedAnswer:
     """``answer_after_waiting`` for a poll, which waits for whatever turn runs or waits
     in the thread. That it failed, or never started, is told of the task *task_id*
-    only when the saved thread doesn't show the turn to be a later one."""
+    only when nothing shows the turn to be a later one."""
     if task_id is None or outcome not in ("failed", "refused"):
         return await answer_after_waiting(
-            outcome, result, inner_session_id, delegator_id, actor, task_id=task_id
+            outcome,
+            result,
+            inner_session_id,
+            delegator_id,
+            actor,
+            task_id=task_id,
+            wait_for_save=wait_for_save,
         )
-    answer = await saved_answer(inner_session_id, delegator_id, actor, task_id)
+    answer = await saved_answer(
+        inner_session_id, delegator_id, actor, task_id, wait_for_save=wait_for_save
+    )
     if answer.task is None or answer.went_on is not None:
         return answer
     if outcome == "failed":
-        return _failed(answer)
+        # A turn can fail before it saved the message it began with.
+        failed = await stream_registry.get_session(inner_session_id)
+        is_later = (
+            failed is not None
+            and failed.status == "failed"
+            and answer.said_at is not None
+            and answer.said_at < failed.created_at
+        )
+        return answer if is_later else _failed(answer)
     if answer.outcome == "refused":
         return SavedAnswer(outcome=outcome, result=result)
     # The turn that never started wrote nothing, so these words are from before it.
@@ -108,12 +131,19 @@ async def answer_of_a_poll(
 
 
 async def saved_answer(
-    inner_session_id: str, delegator_id: str, actor: str, task_id: str | None = None
+    inner_session_id: str,
+    delegator_id: str,
+    actor: str,
+    task_id: str | None = None,
+    *,
+    wait_for_save: bool = True,
 ) -> SavedAnswer:
     """The answer of a turn that was reported as finished. Its rows were saved
     before that; when they weren't, there is no answer, never the streamed one."""
     try:
-        thread = await get_saved_chat_session(inner_session_id)
+        thread = await get_saved_chat_session(
+            inner_session_id, wait_for_save=wait_for_save
+        )
     except Exception:
         logger.warning("Could not read a finished task's thread", exc_info=True)
         thread = None
@@ -165,7 +195,7 @@ def _came_to(
             [call for row in seen for call in row.tool_calls or []], _outputs(seen)
         ),
     )
-    return SavedAnswer(outcome="completed", result=result)
+    return SavedAnswer(outcome="completed", result=result, said_at=last.created_at)
 
 
 def refusal_in(
@@ -293,16 +323,17 @@ async def files_of_the_task(
     until = await _sent_at(inner_session_id, went_on)
     if since is None or (until is None and went_on is not None):
         return None
+    written = {file_id for call in calls for file_id in _file_ids(call.output)}
     files = await list_sub_workspace_files(
         user_id,
         inner_session_id,
         written_from=since,
         written_until=until,
-        also_unmarked=True,
+        among=written,
     )
     if files is None:
         return None
-    written = {file_id for call in calls for file_id in _file_ids(call.output)}
+    # While a release rolls out, an older database service ignores the ids.
     return [file for file in files if file.file_id in written]
 
 

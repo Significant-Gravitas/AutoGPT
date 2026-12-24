@@ -67,9 +67,15 @@ from .expert_delegation import (
     sent_from_metadata,
     unknown_target_message,
 )
-from .models import DelegatedExpertInfo, ErrorResponse, ToolResponseBase
+from .models import (
+    DelegatedExpertInfo,
+    ErrorResponse,
+    SubSessionStatusResponse,
+    ToolResponseBase,
+)
 from .run_sub_session import (
     MAX_SUB_SESSION_WAIT_SECONDS,
+    _sub_session_link,
     apply_delegated_expert,
     discard_unused_sub_session,
     response_from_outcome,
@@ -291,17 +297,44 @@ async def start_delegation(
     )
     if isinstance(inner_session_id, ErrorResponse):
         return inner_session_id
-    return await run_delegated_turn(
-        user_id=user_id,
-        session=session,
-        target=target,
-        inner_session_id=inner_session_id,
-        prompt=prompt,
-        system_context=system_context,
-        opened_here=not delegated_session_id,
-        wait_for_result=wait_for_result,
-        first_task=first_task,
-    )
+    task_id = str(uuid.uuid4())
+    try:
+        return await run_delegated_turn(
+            user_id=user_id,
+            session=session,
+            target=target,
+            inner_session_id=inner_session_id,
+            prompt=prompt,
+            system_context=system_context,
+            opened_here=not delegated_session_id,
+            wait_for_result=wait_for_result,
+            first_task=first_task,
+            task_id=task_id,
+        )
+    except TurnNotDispatched:
+        raise
+    except Exception:
+        logger.exception("Whether a delegated task was sent is unconfirmed")
+        return _of_target(
+            SubSessionStatusResponse(
+                message=(
+                    f"The task was sent to {target.name}, but whether it started could "
+                    "not be confirmed. Check it with tool:get_sub_session_result "
+                    f"(sub_session_id: {inner_session_id}, task_id: {task_id}) before "
+                    "anything else, and don't hand it over again: it may already be "
+                    "running."
+                ),
+                session_id=session.session_id,
+                status="unconfirmed",
+                sub_session_id=inner_session_id,
+                sub_autopilot_session_id=inner_session_id,
+                sub_autopilot_session_link=_sub_session_link(
+                    inner_session_id, target.organization_id, target.team_id
+                ),
+                task_id=task_id,
+            ).from_outside(),
+            target,
+        )
 
 
 async def run_delegated_turn(
@@ -430,6 +463,12 @@ async def run_delegated_turn(
     )
     delegated.task_id = task_id
     delegated.message += await _spawn_note()
+    return _of_target(delegated, target)
+
+
+def _of_target(
+    delegated: SubSessionStatusResponse, target: Expert
+) -> SubSessionStatusResponse:
     return apply_delegated_expert(
         delegated,
         DelegatedExpertInfo(

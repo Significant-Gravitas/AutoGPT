@@ -397,6 +397,7 @@ class GetSubSessionResultTool(BaseTool):
                 delegator_id,
                 actor,
                 task_id=awaited,
+                wait_for_save=effective_wait > 0,
             )
             outcome, result, stopped = answer.outcome, answer.result, answer.stopped
             task, went_on = answer.task, answer.went_on
