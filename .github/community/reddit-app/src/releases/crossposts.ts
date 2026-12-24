@@ -300,6 +300,10 @@ export async function removeCrosspost(base: Run, tag: string): Promise<string> {
   if (!entry) return `No crosspost of ${name(tag)} is recorded here.`;
   const [original, record] = entry;
   if (record.status === "removed") return `The crosspost of ${name(tag)} is already removed.`;
+  // One the filters took since the app last looked stays held, so a sync
+  // never approves it.
+  const post = await run.deps.reddit.readPost(record.crosspost);
+  if (post.removed && heldByFilter(post)) record.held = true;
   await takeDown(run, original, record, "removed");
   log("crosspost_removed", { original, crosspost: record.crosspost });
   return `Removed the crosspost of ${name(tag)}. Sync a release post puts it back.`;

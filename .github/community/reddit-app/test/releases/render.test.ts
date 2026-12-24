@@ -258,7 +258,7 @@ describe("mentions", () => {
       ),
       PLAIN,
     );
-    expect(rendered.highlights).not.toMatch(/(^|[^\p{L}\p{N}/])\/?u\/[A-Za-z0-9_-]/iu);
+    expect(rendered.highlights).not.toMatch(/(\/u|(?<![\p{L}\p{N}/])u)\/[A-Za-z0-9_-]/iu);
     expect(rendered.highlights).toContain(`_u${ZWSP}/emphasised_`);
     expect(rendered.highlights).toContain(`u${ZWSP}/someone`);
     expect(rendered.highlights).toContain(`/u${ZWSP}/other`);
@@ -267,8 +267,9 @@ describe("mentions", () => {
     expect(rendered.highlights).toContain("r/AutoGPT");
   });
 
-  it("are left alone inside words and paths", () => {
-    expect(breakMentions("menu/item about/u/x")).toBe("menu/item about/u/x");
+  it("are left alone inside words, and broken after any slash", () => {
+    expect(breakMentions("menu/item bu/x")).toBe("menu/item bu/x");
+    expect(breakMentions("about/u/x a/u/name")).toBe(`about/u${ZWSP}/x a/u${ZWSP}/name`);
   });
 });
 
@@ -383,6 +384,19 @@ describe("links", () => {
     expect(highlightsOf(highlightsNotes('[Beta]: the "Agent Builder" editor, for everyone'))).toContain(
       '[Beta]: the "Agent Builder" editor, for everyone',
     );
+  });
+
+  it("are checked in linear time on a long line that looks like a definition", () => {
+    const started = Date.now();
+    // Nothing in either line is a definition, so every way of reading it fails.
+    render(TAG, highlightsNotes("**Kept.** Text.", `${']:"'.repeat(2_000)} a" b`, `[a]: ${'x"'.repeat(2_000)} a" b`), PLAIN);
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
+  it("never come from a bare www. domain after punctuation", () => {
+    const text = highlightsOf(highlightsNotes("See -www.evil.example, _www.evil.example_ and /www.evil.example now."));
+    expect(text).not.toContain("evil");
+    expect(text).toContain("See -");
   });
 
   it("never come from a definition whose label spans lines", () => {

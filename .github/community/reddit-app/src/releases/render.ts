@@ -67,8 +67,9 @@ const WORD = String.raw`[\p{L}\p{N}_]`;
 const BOUNDARY = String.raw`(?:(?<=${WORD})(?!${WORD})|(?<!${WORD})(?=${WORD}))`;
 const LINK_RE = /\[([^[\]\n]*)\]\(\s*<?([^()\s<>]*)>?(?:\s+"[^"\n]*")?\s*\)/g;
 const BARE_URL_RE = new RegExp(String.raw`(?<!${WORD})[a-z][a-z0-9+.-]*://[^\s<>()[\]]+`, "giu");
-// Reddit also links a bare www. domain, and none fits an allowed shape.
-const BARE_WWW_RE = new RegExp(String.raw`(?<![\p{L}\p{N}_./-])www\.[^\s<>()[\]]+`, "giu");
+// Reddit also links a bare www. domain, after punctuation too, and none fits
+// an allowed shape.
+const BARE_WWW_RE = new RegExp(String.raw`(?<![\p{L}\p{N}])www\.[^\s<>()[\]]+`, "giu");
 const AUTOLINK_RE = /<([a-z][a-z0-9+.-]*:\/\/[^\s<>]+)>/gi;
 const DOMAIN_RE = new RegExp(String.raw`${BOUNDARY}((?:[a-z0-9-]+\.)+[a-z]{2,})${BOUNDARY}`, "giu");
 const IMAGE_RE = /!\[[^\]\n]*\]\([^)\n]*\)/g;
@@ -81,16 +82,21 @@ const IMAGE_RE = /!\[[^\]\n]*\]\([^)\n]*\)/g;
 // A title runs from its quote or bracket to the end of the line. Either it
 // ends there with a closing quote or bracket, escaped quotes inside and all,
 // or it isn't closed and goes on over the next lines.
+//
+// The target is taken whole, through a lookahead, and a label ends at its
+// line's first "]", so a long line takes linear time. A pattern that could
+// give back part of the target, or try every "]:" in a line, takes cubic time.
 const TITLE = String.raw`(?:"(?:.*["')]|(?:[^"\\\n]|\\.)*)|'(?:.*["')]|(?:[^'\\\n]|\\.)*)|\((?:.*["')]|(?:[^()\\\n]|\\.)*))?`;
-const DEFINITION_END = String.raw`\]:[ \t]*(?<target><.*|\S+)?[ \t]*${TITLE}[ \t]*$`;
+const DEFINITION_END = String.raw`\]:[ \t]*(?:(?=(?<target><.*|\S+))\k<target>)?[ \t]*${TITLE}[ \t]*$`;
 const REFERENCE_DEF_RE = new RegExp(
   String.raw`^(?:[ \t]*(?:>|(?:[*+-]|[0-9]{1,9}[.)])(?=[ \t])))*[ \t]*\[(?<label>[^\]\n]+|(?:[^\]\\\n]|\\.)+)${DEFINITION_END}`,
 );
 // The last line of a definition whose label spans lines: `docs]: url` after
-// a line `[the`.
-const REFERENCE_DEF_END_RE = new RegExp(String.raw`^[^[\n]*${DEFINITION_END}`);
+// a line `[the`. Its label ends at the line's first "]", or its first
+// unescaped one.
+const REFERENCE_DEF_END_RE = new RegExp(String.raw`^(?:[^[\]\n]*|(?:[^[\]\\\n]|\\.)*)${DEFINITION_END}`);
 // A definition's target on a line of its own, after the definition's line.
-const DEFINITION_TARGET_RE = new RegExp(String.raw`^[ \t]*(?:<.*|\S+)[ \t]*${TITLE}[ \t]*$`);
+const DEFINITION_TARGET_RE = new RegExp(String.raw`^[ \t]*(?=(<.*|\S+))\1[ \t]*${TITLE}[ \t]*$`);
 // A reference link or image: [text][label], or [label][] for short.
 const REFERENCE_LINK_RE = /(!?)\[([^[\]\n]*)\]\[([^[\]\n]*)\]/g;
 const HTML_COMMENT_RE = /<!--[\s\S]*?(?:-->|$)/g;
@@ -105,9 +111,9 @@ const FENCE_RE = /^[ \t]*(?:```|~~~)/;
 const FENCE_MARK_RE = /^[ \t]*(`{3,}|~{3,})/;
 const TABLE_RULE_RE = /^[ \t]*\|?[ \t]*:?-{3,}/;
 const TABLE_ROW_RE = /^[ \t]*\|(.*)\|[ \t]*$/s;
-// u/name and /u/name notify that redditor, also in _emphasis_. Reddit has no
-// mass mention.
-const MENTION_RE = /(^|[^\p{L}\p{N}/])(\/?u)\/(?=[A-Za-z0-9_-])/giu;
+// u/name and /u/name notify that redditor, also in _emphasis_, and /u/name
+// is broken even inside a path. Reddit has no mass mention.
+const MENTION_RE = /(\/u|(?<![\p{L}\p{N}/])u)\/(?=[A-Za-z0-9_-])/giu;
 const INVISIBLE_RE = /(?!\n)[\p{Cc}\p{Cf}\p{Co}\p{Cs}]/gu;
 
 export function linkAllowed(url: string): boolean {
@@ -133,7 +139,7 @@ function misleading(text: string, url: string): boolean {
 }
 
 export function breakMentions(text: string): string {
-  return text.replace(MENTION_RE, `$1$2${ZWSP}/`);
+  return text.replace(MENTION_RE, `$1${ZWSP}/`);
 }
 
 // Drops control, format (bidirectional overrides, zero-width) and private

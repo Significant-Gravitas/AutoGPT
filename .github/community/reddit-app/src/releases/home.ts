@@ -409,7 +409,8 @@ async function takeDown(run: Home, tag: string, record: ReleaseRecord, status: "
 }
 
 // In place of the app's highlight on an earlier release's post, when this is
-// the newest release the app has posted.
+// the newest release the app has posted. A newer release's post counts even
+// while it's down, so the highlight never goes back to an older release.
 async function highlight(run: Home, tag: string, record: ReleaseRecord): Promise<string[]> {
   const others = [...run.records].filter(([other, r]) => other !== tag && r.postId);
   const newest = others.every(([other]) => compareVersions(versionOf(other), versionOf(tag)) < 0);

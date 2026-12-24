@@ -190,6 +190,23 @@ describe("a crosspost", () => {
     expect(world.reddit.count("approve")).toBe(0);
   });
 
+  test("taken by the filters after it went up, then removed with the menu, isn't approved by a sync", async () => {
+    const world = makeWorld();
+    const original = await homePost(world);
+    await tick(world);
+    const [crosspost] = crossposts(world);
+    Object.assign(crosspost, { removed: true, removedBy: "automod_filtered" });
+    expect((await menu(world, ENDPOINTS.removeForm, { tag: TAG })).showToast).toBe(
+      "Removed the crosspost of AutoGPT Platform v0.12.5. Sync a release post puts it back.",
+    );
+    expect((await readCrossposts()).get(original.id)).toMatchObject({ status: "removed", held: true });
+
+    expect((await menu(world, ENDPOINTS.syncForm, { tag: TAG })).showToast).toBe(
+      "The crosspost of AutoGPT Platform v0.12.5 is waiting for a moderator to approve it in the mod queue.",
+    );
+    expect(world.reddit.count("approve")).toBe(0);
+  });
+
   test("taken down with r/AutoGPT's post stays down if Reddit removes it meanwhile", async () => {
     const world = makeWorld();
     const original = await homePost(world);
