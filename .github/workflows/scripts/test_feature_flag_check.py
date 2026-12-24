@@ -1344,6 +1344,19 @@ class TestWorkflows(unittest.TestCase):
             self.assertNotIn(ffc.REUSED_ARTIFACT, step["run"])
         self.assertNotEqual(ffc.REUSED_ARTIFACT, ffc.SNAPSHOT_ARTIFACT)
 
+    def test_a_failed_download_falls_back_to_the_next_run(self):
+        # Each candidate is tried in turn, newest first, until one downloads.
+        self.assertIn(
+            "for run_id in $candidates; do\n"
+            '  if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \\\n'
+            '    --name posthog-flag-keys --dir "$SNAPSHOT_DIR"; then\n'
+            '    echo "Downloaded the snapshot from run $run_id."\n'
+            "    exit 0\n"
+            "  fi\n"
+            "done\n",
+            pr_check_download()["run"],
+        )
+
     def test_the_run_list_reaches_past_any_burst_of_pushes(self):
         # The run that published the newest read must still be in the list.
         # A read happens at least every 30 minutes, so 100 runs is plenty.
@@ -1400,10 +1413,12 @@ class TestSnapshotDiscovery(unittest.TestCase):
             check=True,
         ).stdout
 
-    def choose(self, runs: list, artifacts: list) -> str:
+    def candidates(self, runs: list, artifacts: list) -> list[int]:
+        """The runs the step tries to download from, in order."""
         eligible = self.jq(self.runs_filter, json.dumps(runs), "-c").strip()
         ids = self.jq(self.artifacts_filter, json.dumps({"artifacts": artifacts}))
-        return self.jq(self.pick, ids, "-rn", "--argjson", "eligible", eligible).strip()
+        picked = self.jq(self.pick, ids, "-rn", "--argjson", "eligible", eligible)
+        return [int(line) for line in picked.split()]
 
     def test_only_runs_on_dev_or_master_by_a_push_the_schedule_or_by_hand_count(self):
         runs = [
@@ -1418,7 +1433,7 @@ class TestSnapshotDiscovery(unittest.TestCase):
 
         self.assertEqual(json.loads(eligible), [1, 3, 5])
 
-    def test_the_newest_unexpired_artifact_of_an_eligible_run_wins(self):
+    def test_eligible_runs_with_an_unexpired_artifact_newest_first(self):
         runs = [snapshot_run(n, "dev", "push") for n in (1, 3, 5)]
         runs.append(snapshot_run(2, "dev", "pull_request"))
         artifacts = [
@@ -1428,7 +1443,31 @@ class TestSnapshotDiscovery(unittest.TestCase):
             snapshot_artifact(5, "2026-12-24T12:10:00Z"),
         ]
 
-        self.assertEqual(self.choose(runs, artifacts), "5")
+        self.assertEqual(self.candidates(runs, artifacts), [5, 1])
+
+    def test_runs_rank_by_when_they_started_not_when_they_uploaded(self):
+        # Push 10 read PostHog first but uploaded last; manual run 11 started
+        # after a flag was created. The manual run's read must come first.
+        runs = [
+            snapshot_run(10, "dev", "push"),
+            snapshot_run(11, "dev", "workflow_dispatch"),
+        ]
+        artifacts = [
+            snapshot_artifact(10, "2026-12-24T12:05:00Z"),
+            snapshot_artifact(11, "2026-12-24T12:01:00Z"),
+        ]
+
+        self.assertEqual(self.candidates(runs, artifacts), [11, 10])
+
+    def test_a_failed_download_has_four_more_runs_to_fall_back_on(self):
+        runs = [snapshot_run(n, "master", "schedule") for n in range(1, 9)]
+        artifacts = [
+            snapshot_artifact(n, f"2026-12-24T12:0{n}:00Z") for n in range(1, 9)
+        ]
+        # A run that published twice, after a re-run, is tried once.
+        artifacts.append(snapshot_artifact(8, "2026-12-24T12:09:00Z"))
+
+        self.assertEqual(self.candidates(runs, artifacts), [8, 7, 6, 5, 4])
 
     def test_pushes_that_reused_a_snapshot_do_not_hide_it(self):
         # Thirty newer pushes that published only the reused name have no
@@ -1436,17 +1475,17 @@ class TestSnapshotDiscovery(unittest.TestCase):
         runs = [snapshot_run(100 + n, "dev", "push") for n in range(30)]
         runs.append(snapshot_run(1, "master", "schedule"))
 
-        chosen = self.choose(runs, [snapshot_artifact(1, "2026-12-24T12:00:00Z")])
+        tried = self.candidates(runs, [snapshot_artifact(1, "2026-12-24T12:00:00Z")])
 
-        self.assertEqual(chosen, "1")
+        self.assertEqual(tried, [1])
 
-    def test_without_an_eligible_artifact_nothing_is_chosen(self):
+    def test_without_an_eligible_artifact_nothing_is_tried(self):
         pull_request_only = [snapshot_artifact(2, "2026-12-24T12:00:00Z")]
 
         self.assertEqual(
-            self.choose([snapshot_run(1, "dev", "push")], pull_request_only), ""
+            self.candidates([snapshot_run(1, "dev", "push")], pull_request_only), []
         )
-        self.assertEqual(self.choose([], []), "")
+        self.assertEqual(self.candidates([], []), [])
 
 
 if __name__ == "__main__":

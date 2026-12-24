@@ -163,8 +163,10 @@ newest one written on `dev` or `master`. A push to `dev` or `master` reuses
 the newest snapshot when PostHog was read for it in the last 30 minutes, and
 reads PostHog only when it wasn't, so the merges of a busy day don't each ask
 PostHog again. A reused copy is published as `posthog-flag-keys-reused`, for
-that run's own check only, so the newest `posthog-flag-keys` is always the
-newest read, however many pushes reuse it. A maintainer can run the snapshot
+that run's own check only, so the pull request check always takes a snapshot
+read from PostHog, however many pushes reuse it. It takes the one from the
+run that started last; when that download fails, it tries the next. A
+maintainer can run the snapshot
 workflow by hand right after creating a flag. That run always reads PostHog,
 and no push cancels it; once it has finished, re-run the pull request check.
 With no snapshot, or one more than

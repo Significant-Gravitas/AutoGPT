@@ -10,8 +10,8 @@ PostHog defines. `.github/workflows/platform-feature-flags-snapshot.yml`
 writes that snapshot on dev and master with FLAG_CHECK_MODE=snapshot, the only
 mode that reads PostHog. A push hands it the newest earlier snapshot, which
 it reuses when that was read in the last 30 minutes; a reused copy goes out
-under its own artifact name, so the newest `posthog-flag-keys` artifact is
-always the newest read. No PostHog key is stored anywhere: the snapshot job
+under its own artifact name, so only a PostHog read is ever published as
+`posthog-flag-keys`. No PostHog key is stored anywhere: the snapshot job
 trades its GitHub OIDC token for a PostHog token that lasts minutes
 (PostHog's workload identity). The snapshot holds SHA-256 digests of flag
 keys and nothing else, because it is a public artifact.

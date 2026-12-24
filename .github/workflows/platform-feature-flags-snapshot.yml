@@ -61,10 +61,10 @@ jobs:
 
       - name: Download the newest earlier snapshot
         # Only a push looks for one to reuse. This is the pull request check's
-        # own script, so the same snapshot counts: the newest posthog-flag-keys
-        # artifact of a run on dev or master by a push, the schedule or a
-        # manual run. The next step reuses it only if PostHog was read for it
-        # in the last 30 minutes.
+        # own script, so the same snapshot counts: the posthog-flag-keys
+        # artifact of the newest run on dev or master by a push, the schedule
+        # or a manual run that has one. The next step reuses it only if
+        # PostHog was read for it in the last 30 minutes.
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -75,16 +75,18 @@ jobs:
             --json databaseId,headBranch,event \
             --jq '[.[] | select((.headBranch == "dev" or .headBranch == "master") and (.event == "push" or .event == "schedule" or .event == "workflow_dispatch")) | .databaseId]') \
             || eligible="[]"
-          run_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=posthog-flag-keys&per_page=100" \
-            --jq '.artifacts | sort_by(.created_at) | reverse | .[] | select(.expired | not) | .workflow_run.id' \
-            | jq -rn --argjson eligible "$eligible" 'first(inputs | select(IN($eligible[])))') \
-            || run_id=""
-          if [ -n "$run_id" ] && gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
-            --name posthog-flag-keys --dir "$SNAPSHOT_DIR"; then
-            echo "Downloaded the snapshot from run $run_id."
-          else
-            echo "No snapshot could be downloaded."
-          fi
+          candidates=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=posthog-flag-keys&per_page=100" \
+            --jq '[.artifacts[] | select(.expired | not) | .workflow_run.id] | unique | reverse | .[]' \
+            | jq -rn --argjson eligible "$eligible" 'limit(5; inputs | select(IN($eligible[])))') \
+            || candidates=""
+          for run_id in $candidates; do
+            if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
+              --name posthog-flag-keys --dir "$SNAPSHOT_DIR"; then
+              echo "Downloaded the snapshot from run $run_id."
+              exit 0
+            fi
+          done
+          echo "No snapshot could be downloaded."
 
       - name: Read the flag lists, or reuse a recent snapshot
         id: read
