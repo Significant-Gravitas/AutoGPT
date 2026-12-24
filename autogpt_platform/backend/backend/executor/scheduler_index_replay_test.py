@@ -14,7 +14,17 @@ from backend.executor.schedule_index_test_helpers import _scheduler_with_index
 from backend.executor.scheduler import Jobstores
 
 
-def test_replayed_create_restores_the_missing_schedule_index_row() -> None:
+@pytest.mark.parametrize(
+    "organization_id, team_id, teammate_sees_it",
+    [
+        pytest.param("personal-org-1", "personal-team-1", False, id="personal"),
+        pytest.param("org-1", None, True, id="organization-home"),
+        pytest.param("org-1", "team-1", True, id="team"),
+    ],
+)
+def test_replayed_create_restores_the_schedule_to_its_own_workspace(
+    organization_id: str, team_id: str | None, teammate_sees_it: bool
+) -> None:
     service = _scheduler_with_index()
     service.scheduler = BackgroundScheduler(
         jobstores={Jobstores.EXECUTION.value: MemoryJobStore()}
@@ -31,7 +41,23 @@ def test_replayed_create_restores_the_missing_schedule_index_row() -> None:
         "input_credentials": {},
         "name": "Morning run",
         "user_timezone": "UTC",
+        "organization_id": organization_id,
+        "team_id": team_id,
     }
+
+    def listed(user_id: str, org_id: str, *team_ids: str) -> list[str]:
+        """The schedules a request from that workspace lists."""
+        return [
+            job.id
+            for job in service.get_graph_execution_schedules(
+                user_id=user_id,
+                graph_id="graph-1",
+                organization_id=org_id,
+                team_ids=list(team_ids),
+            )
+        ]
+
+    own_teams = [team_id] if team_id else []
 
     try:
         with (
@@ -51,21 +77,21 @@ def test_replayed_create_restores_the_missing_schedule_index_row() -> None:
             ):
                 service.add_graph_execution_schedule(**request)
 
-            assert (
-                service.get_graph_execution_schedules(
-                    user_id="user-1", graph_id="graph-1"
-                )
-                == []
-            )
+            assert listed("user-1", organization_id, *own_teams) == []
             replay = service.add_graph_execution_schedule(**request)
 
         validate.assert_awaited_once()
         assert replay.id == schedule_id
         assert [job.id for job in service.scheduler.get_jobs()] == [schedule_id]
         assert service._schedule_index_ready
-        listed = service.get_graph_execution_schedules(
-            user_id="user-1", graph_id="graph-1"
+        assert listed("user-1", organization_id, *own_teams) == [schedule_id]
+        assert listed("user-2", "org-1", "team-1") == (
+            [schedule_id] if teammate_sees_it else []
         )
-        assert [job.id for job in listed] == [schedule_id]
+        # Not in another of its maker's organizations, nor in a team they left.
+        assert listed("user-1", "org-2", "team-2") == []
+        assert listed("user-2", "org-2", "team-2") == []
+        if team_id:
+            assert listed("user-1", organization_id) == []
     finally:
         service.scheduler.shutdown()
