@@ -414,6 +414,8 @@ def test_only_claude_and_chatgpt_are_verified_host_wide_out_of_the_box():
         "https://muse.ai/",
         "https://muse.ai/oauth/../client.json",
         "https://muse.ai/oauth/./client.json",
+        "https://muse.ai//oauth/client.json",
+        "https://muse.ai/oauth//client.json",
         "https://muse.ai/" + "a" * 2_048,
     ],
 )
