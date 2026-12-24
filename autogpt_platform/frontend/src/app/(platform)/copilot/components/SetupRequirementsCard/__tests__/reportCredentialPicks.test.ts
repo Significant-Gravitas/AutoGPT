@@ -92,7 +92,7 @@ describe("reportCredentialPicks", () => {
     ).resolves.toBeUndefined();
   });
 
-  it("saves a chat's picks one at a time, in the order they were made", async () => {
+  it("saves a chat's picks for one provider one at a time, in the order they were made", async () => {
     const firstSave = Promise.withResolvers<never>();
     record.mockReturnValueOnce(firstSave.promise);
 
@@ -109,6 +109,33 @@ describe("reportCredentialPicks", () => {
     }
 
     expect(savedAccounts()).toEqual(["a", "c", "b"]);
+  });
+
+  it("doesn't hold a pick behind a slow save for another provider", async () => {
+    const slowSave = Promise.withResolvers<never>();
+    record.mockReturnValueOnce(slowSave.promise);
+
+    const slow = pick("chat-two-providers", "github-a");
+    const both = reportCredentialPicks("chat-two-providers", {
+      github: { id: "github-b", provider: "github" },
+      linear: { id: "linear-b", provider: "linear" },
+    });
+    try {
+      await reportCredentialPicks("chat-two-providers", {
+        slack: { id: "slack-a", provider: "slack" },
+      });
+      // The one that names GitHub too still waits its turn there.
+      expect(savedAccounts()).toEqual(["github-a", undefined]);
+    } finally {
+      slowSave.reject(new Error("network"));
+      await Promise.all([slow, both]);
+    }
+
+    expect(record.mock.calls.map(([, picks]) => picks.selections)).toEqual([
+      { github: "github-a" },
+      { slack: "slack-a" },
+      { github: "github-b", linear: "linear-b" },
+    ]);
   });
 
   it.each([

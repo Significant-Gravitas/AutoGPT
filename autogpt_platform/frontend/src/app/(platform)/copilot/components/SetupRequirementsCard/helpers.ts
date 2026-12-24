@@ -383,10 +383,11 @@ export function buildCredentialSelections(
   return selections;
 }
 
-// The last save queued for each chat. The backend keeps whichever pick it
-// writes last, so a chat's saves go out one at a time, whichever card made them.
-// None is given up on here: the backend could still write it after a later one.
-// The proxy answers for a stalled backend, so a save can't hold the queue long.
+// The last save queued for each provider of each chat. The backend keeps the pick
+// it writes last for a provider, so those go out one at a time, whichever card
+// made them. Providers are stored apart, and don't wait for each other.
+// No save is given up on here: the backend could still write it after a later
+// one. The proxy answers for a stalled backend, so none can hold the next long.
 const lastPickSaves = new Map<string, Promise<void>>();
 
 /**
@@ -417,23 +418,24 @@ export async function reportCredentialPicks(
     [TEAM_HEADER_NAME]: "",
     ...getOrgContextHeaders(),
   };
-  const save = (lastPickSaves.get(sessionID) ?? Promise.resolve()).then(
-    async () => {
-      try {
-        await putV2RecordCredentialPicksForThisChat(
-          sessionID,
-          { selections },
-          { headers },
-        );
-      } catch {
-        // See above.
-      }
-      if (lastPickSaves.get(sessionID) === save) {
-        lastPickSaves.delete(sessionID);
-      }
-    },
-  );
-  lastPickSaves.set(sessionID, save);
+  const queues = Object.keys(selections).map((key) => `${sessionID} ${key}`);
+  const save = Promise.all(
+    queues.map((queue) => lastPickSaves.get(queue)),
+  ).then(async () => {
+    try {
+      await putV2RecordCredentialPicksForThisChat(
+        sessionID,
+        { selections },
+        { headers },
+      );
+    } catch {
+      // See above.
+    }
+    for (const queue of queues) {
+      if (lastPickSaves.get(queue) === save) lastPickSaves.delete(queue);
+    }
+  });
+  for (const queue of queues) lastPickSaves.set(queue, save);
   await save;
 }
 
