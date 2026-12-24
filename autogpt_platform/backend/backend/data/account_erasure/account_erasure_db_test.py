@@ -56,7 +56,7 @@ import prisma.enums
 import prisma.models
 import prisma.types
 import pytest
-from e2b import SandboxState
+from e2b import SandboxException, SandboxState
 
 from backend.api.external.fastapi_app import external_api
 from backend.api.features.search.embeddings import (
@@ -519,8 +519,9 @@ async def test_the_accounts_cloud_computers_end_with_it(
     assert user_id not in await request.pending_user_ids()
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="session")
 async def test_only_what_is_tagged_as_the_accounts_is_ended(
+    server: SpinTestServer,
     monkeypatch: pytest.MonkeyPatch,
 ):
     """Even if E2B lists more than was asked for: nothing brings one back."""
@@ -553,8 +554,9 @@ async def test_only_what_is_tagged_as_the_accounts_is_ended(
     assert set(e2b.boxes) == set(others)
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="session")
 async def test_each_keys_computers_end_and_one_that_wont_fails_the_step(
+    server: SpinTestServer,
     monkeypatch: pytest.MonkeyPatch,
 ):
     subject = Subject(user_id=str(uuid.uuid4()))
@@ -607,6 +609,208 @@ async def test_an_erasure_tried_again_without_the_key_isnt_held_by_one_that_ende
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_the_computer_somebody_elses_turn_made_for_their_chat_ends_too(
+    server: SpinTestServer,
+    outside_services: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    user_id, other_id = await _account(), await _account()
+    chat, gone, reused, reused_too = [
+        SandboxOwner(kind="session", id=await _chat(user_id)) for _ in range(4)
+    ]
+    expert = SandboxOwner(kind="expert", id=await _expert(user_id))
+    elsewhere = SandboxOwner(kind="session", id=await _chat(other_id))
+    redis = await get_redis_async()
+    e2b = FakeE2B.install(monkeypatch, key="chats", steps_key="steps")
+    # Each is refused by the other key. That holds nothing up, whichever is asked
+    # first: the key that finds the computer says whose it is.
+    e2b.only_under = {
+        "theirs": "steps",
+        "another chat's": "chats",
+        "another deployment's": "steps",
+    }
+    e2b.boxes = {
+        "theirs": (
+            SandboxState.PAUSED,
+            chat.creation_metadata(user_id=other_id),
+        ),
+        "their expert's": (
+            SandboxState.PAUSED,
+            expert.creation_metadata(user_id=other_id),
+        ),
+        "another chat's": (
+            SandboxState.PAUSED,
+            elsewhere.creation_metadata(user_id=other_id),
+        ),
+        "another deployment's": (
+            SandboxState.PAUSED,
+            {
+                **reused_too.creation_metadata(user_id=user_id),
+                "autogpt_env": "another",
+            },
+        ),
+    }
+    records = {
+        chat: "theirs",
+        expert: "their expert's",
+        gone: "no more",
+        reused: "another chat's",
+        reused_too: "another deployment's",
+    }
+    for owner, box in records.items():
+        await redis.set(owner.key(), box, ex=600)
+    await redis.set(chat.display_key(), "theirs", ex=600)
+    await redis.set(chat.stream_key(), "a password", ex=600)
+    subject = await load_subject(user_id)
+    everything = set(e2b.boxes)
+    try:
+        dry = await computers.end_computers(subject, dry_run=True)
+        assert (dry.status, dry.counts) == (StepStatus.WOULD_DO, {"computers": 2})
+        assert set(e2b.boxes) == everything
+
+        report = await computers.end_computers(subject, dry_run=False)
+
+        assert (report.status, report.counts) == (StepStatus.DONE, {"computers": 2})
+        assert set(e2b.boxes) == {"another chat's", "another deployment's"}
+        assert await redis.get(chat.key()) is None
+        assert await redis.get(chat.display_key()) is None
+        assert await redis.get(chat.stream_key()) is None
+    finally:
+        for owner in records:
+            for key in (owner.key(), owner.display_key(), owner.stream_key()):
+                await redis.delete(key)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_key_that_finds_nothing_isnt_taken_for_nothing_left(
+    server: SpinTestServer,
+    outside_services: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """As with another E2B team's key, or another `APP_ENV` than the workers'."""
+    user_id, other_id = await _account(), await _account()
+    owner = SandboxOwner(kind="session", id=await _chat(user_id))
+    redis = await get_redis_async()
+    await redis.set(owner.key(), "a-box", ex=600)
+    theirs = owner.creation_metadata(user_id=user_id)
+    e2b = FakeE2B.install(monkeypatch)
+    e2b.boxes = {"a-box": (SandboxState.PAUSED, {**theirs, "autogpt_env": "another"})}
+    assert await close_account(user_id, prisma.enums.AccountDeletionSource.SETTINGS)
+    await _past_the_14_days(user_id)
+    try:
+        stopped = await routine.erase_account(user_id, dry_run=False)
+        assert stopped.failed and stopped.steps[-1].name == "computers"
+        assert "APP_ENV" in stopped.steps[-1].note
+        assert "have ended already or were made with" in stopped.steps[-1].note
+        assert set(e2b.boxes) == {"a-box"}
+        assert user_id in await request.pending_user_ids()
+
+        # The key finds this deployment's, so the one on record is simply gone.
+        elsewhere = SandboxOwner(kind="session", id="another-chat")
+        e2b.boxes = {
+            "other": (
+                SandboxState.PAUSED,
+                elsewhere.creation_metadata(user_id=other_id),
+            )
+        }
+        assert (await routine.erase_account(user_id, dry_run=False)).complete
+        assert set(e2b.boxes) == {"other"}
+    finally:
+        await redis.delete(owner.key())
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_their_own_computer_shows_the_key_is_right_before_it_ends(
+    server: SpinTestServer,
+    outside_services: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    user_id = await _account()
+    chat, gone = [
+        SandboxOwner(kind="session", id=await _chat(user_id)) for _ in range(2)
+    ]
+    redis = await get_redis_async()
+    await redis.set(gone.key(), "no more", ex=600)
+    e2b = FakeE2B.install(monkeypatch)
+    e2b.boxes = {
+        "the only one": (SandboxState.PAUSED, chat.creation_metadata(user_id=user_id))
+    }
+    try:
+        report = await computers.end_computers(
+            await load_subject(user_id), dry_run=False
+        )
+        assert (report.status, report.counts) == (StepStatus.DONE, {"computers": 1})
+        assert not e2b.boxes
+    finally:
+        await redis.delete(gone.key())
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_computer_on_record_that_every_key_is_refused_fails_the_step(
+    server: SpinTestServer,
+    outside_services: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    user_id, other_id = await _account(), await _account()
+    owner = SandboxOwner(kind="session", id=await _chat(user_id))
+    redis = await get_redis_async()
+    await redis.set(owner.key(), "a-box", ex=600)
+    e2b = FakeE2B.install(monkeypatch, key="chats", steps_key="steps")
+    e2b.only_under = {"a-box": "neither"}
+    elsewhere = SandboxOwner(kind="session", id="another-chat")
+    e2b.boxes = {
+        "a-box": (SandboxState.PAUSED, owner.creation_metadata(user_id=other_id)),
+        # Shows the key is right, so nothing else holds the step.
+        "other": (SandboxState.PAUSED, elsewhere.creation_metadata(user_id=other_id)),
+    }
+    try:
+        with pytest.raises(SandboxException):
+            await computers.end_computers(await load_subject(user_id), dry_run=False)
+        assert set(e2b.boxes) == {"a-box", "other"}
+    finally:
+        await redis.delete(owner.key())
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_workflow_steps_computer_doesnt_show_the_chats_key_is_right(
+    server: SpinTestServer,
+    outside_services: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The chats' key is another E2B team's, and the steps' key the workers'."""
+    user_id, other_id = await _account(), await _account()
+    owner = SandboxOwner(kind="session", id=await _chat(user_id))
+    redis = await get_redis_async()
+    await redis.set(owner.key(), "a-box", ex=600)
+    e2b = FakeE2B.install(monkeypatch, key="chats", steps_key="steps")
+    e2b.boxes = {
+        box: (
+            SandboxState.PAUSED,
+            SandboxMetadata.for_block(
+                ExecutionContext(user_id=person, graph_exec_id="run"), "code", "block"
+            ).as_e2b(),
+        )
+        for box, person in (("their step's", user_id), ("a step's", other_id))
+    }
+    subject = await load_subject(user_id)
+    try:
+        held = await computers.end_computers(subject, dry_run=False)
+        assert (held.status, held.counts) == (StepStatus.SKIPPED, {"computers": 1})
+        # What it did find has ended: a run told to pass this step ends nothing.
+        assert set(e2b.boxes) == {"a step's"}
+
+        elsewhere = SandboxOwner(kind="session", id="another-chat")
+        e2b.boxes["another chat's"] = (
+            SandboxState.PAUSED,
+            elsewhere.creation_metadata(user_id=other_id),
+        )
+        passed = await computers.end_computers(subject, dry_run=False)
+        assert passed.status == StepStatus.DONE
+    finally:
+        await redis.delete(owner.key())
+
+
+@pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize("kind", ["session", "expert"])
 async def test_without_a_key_only_a_computer_on_record_stops_the_erasure(
     server: SpinTestServer,
@@ -617,11 +821,13 @@ async def test_without_a_key_only_a_computer_on_record_stops_the_erasure(
     """A stack without E2B sets nothing for this."""
     without, with_one = await _account(), await _account()
     FakeE2B.install(monkeypatch, key="")
-    await _chat(without)
+    being_made = SandboxOwner(kind="session", id=await _chat(without)).key()
     owner = await (_chat if kind == "session" else _expert)(with_one)
     record = SandboxOwner(kind=kind, id=owner).key()
     redis = await get_redis_async()
     await redis.set(record, "a-box", ex=600)
+    # What holds the place of one that never came to be.
+    await redis.set(being_made, "creating", ex=600)
     try:
         for user_id in (without, with_one):
             assert await close_account(
@@ -637,6 +843,7 @@ async def test_without_a_key_only_a_computer_on_record_stops_the_erasure(
         assert with_one in await request.pending_user_ids()
     finally:
         await redis.delete(record)
+        await redis.delete(being_made)
     assert (await routine.erase_account(with_one, dry_run=False)).complete
 
 

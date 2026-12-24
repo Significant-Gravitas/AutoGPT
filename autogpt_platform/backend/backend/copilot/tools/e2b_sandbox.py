@@ -80,7 +80,7 @@ import math
 from asyncio import sleep
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from time import time
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 from e2b import (
     AsyncSandbox,
@@ -611,24 +611,24 @@ async def forget_ended_box(sandbox_id: str, metadata: Mapping[str, str]) -> None
     stamped = SandboxMetadata.parse(metadata)
     kind, _, owner_id = stamped.owner.partition(":") if stamped else ("", "", "")
     if kind == "session":
-        owner = SandboxOwner(kind="session", id=owner_id)
+        await _forget_box(SandboxOwner(kind="session", id=owner_id), sandbox_id)
     elif kind == "expert":
-        owner = SandboxOwner(kind="expert", id=owner_id)
-    else:
-        return
-    redis = await get_redis_async()
-    await cast(Any, redis.eval(_FORGET_SCRIPT, 1, owner.key(), sandbox_id))
+        await _forget_box(SandboxOwner(kind="expert", id=owner_id), sandbox_id)
 
 
-async def count_recorded_boxes(owners: Sequence[SandboxOwner]) -> int:
-    """How many of *owners* have a box on record in Redis, where an entry outlives
-    the box's last use by 30 days. Asks E2B nothing."""
+async def recorded_boxes(owners: Sequence[SandboxOwner]) -> dict[str, SandboxOwner]:
+    """The boxes *owners* have on record in Redis, by id. An entry outlives the
+    box's last use by 30 days. Asks E2B nothing."""
     redis = await get_redis_async()
-    recorded = 0
+    recorded: dict[str, SandboxOwner] = {}
     for start in range(0, len(owners), _RECORD_BATCH):
         batch = owners[start : start + _RECORD_BATCH]
         ids = await redis.mget_nonatomic([owner.key() for owner in batch])
-        recorded += sum(1 for sandbox_id in ids if sandbox_id)
+        recorded |= {
+            str(box): owner
+            for box, owner in zip(ids, batch)
+            if box and box != _CREATING_SENTINEL
+        }
     return recorded
 
 
@@ -1496,7 +1496,12 @@ async def forget_chat_sandbox(session_id: str, sandbox_id: str) -> None:
     the chat's id leads to that box no more.  Never raises, since the chat is
     already gone.
     """
-    owner = SandboxOwner(kind="session", id=session_id)
+    await _forget_box(SandboxOwner(kind="session", id=session_id), sandbox_id)
+
+
+async def _forget_box(owner: SandboxOwner, sandbox_id: str) -> None:
+    """Forget *owner*'s box and its screen, but not those *owner* has since. Never
+    raises."""
     try:
         redis = await get_redis_async()
         await redis.eval(_FORGET_SCRIPT, 1, owner.key(), sandbox_id)
