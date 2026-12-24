@@ -1,5 +1,10 @@
-import { describe, expect, it } from "vitest";
-import { isComposingEvent, isKey, isKeyIgnoringComposition } from "./keyboard";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  isComposingEvent,
+  isKey,
+  isKeyIgnoringComposition,
+  isSubmitKey,
+} from "./keyboard";
 
 function keydown(key: string, extra: Partial<KeyboardEvent> = {}) {
   const event = new KeyboardEvent("keydown", { key });
@@ -95,6 +100,46 @@ describe("isKeyIgnoringComposition", () => {
   it("still does not match a different key", () => {
     expect(
       isKeyIgnoringComposition(keydown("Enter", { isComposing: true }), "Tab"),
+    ).toBe(false);
+  });
+});
+
+describe("isSubmitKey", () => {
+  function onTouch(matches: boolean) {
+    vi.stubGlobal("matchMedia", () => ({ matches }));
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("submits on Enter, and leaves Shift+Enter as the new line, at a real keyboard", () => {
+    onTouch(false);
+    expect(isSubmitKey(new KeyboardEvent("keydown", { key: "Enter" }))).toBe(
+      true,
+    );
+    expect(
+      isSubmitKey(
+        new KeyboardEvent("keydown", { key: "Enter", shiftKey: true }),
+      ),
+    ).toBe(false);
+  });
+
+  it("submits on an iPhone's Return, which arrives as Shift+Enter", () => {
+    onTouch(true);
+    expect(
+      isSubmitKey(
+        new KeyboardEvent("keydown", { key: "Enter", shiftKey: true }),
+      ),
+    ).toBe(true);
+  });
+
+  it("leaves the Enter an input method is using alone", () => {
+    onTouch(true);
+    expect(
+      isSubmitKey(
+        new KeyboardEvent("keydown", { key: "Enter", isComposing: true }),
+      ),
     ).toBe(false);
   });
 });

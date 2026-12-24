@@ -1,4 +1,5 @@
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
+import { isTouchDevice } from "./platform";
 
 type AnyKeyboardEvent = ReactKeyboardEvent | KeyboardEvent;
 
@@ -58,6 +59,15 @@ export function isComposingEvent(e: AnyKeyboardEvent): boolean {
  */
 export function isKey(e: AnyKeyboardEvent, ...keys: KeyName[]): boolean {
   return !isComposingEvent(e) && (keys as string[]).includes(e.key);
+}
+
+/**
+ * True for the Enter that submits a text field where Shift+Enter is its new
+ * line. An iPhone's on-screen Return arrives as Shift+Enter, so on a touch
+ * device Shift says nothing.
+ */
+export function isSubmitKey(e: AnyKeyboardEvent): boolean {
+  return isKey(e, "Enter") && (!e.shiftKey || isTouchDevice());
 }
 
 /**

@@ -45,6 +45,7 @@ export function InterviewStep() {
       canFinishEarly={interview.canFinishEarly}
       isLeaving={interview.isLeaving}
       finishFailure={interview.finishFailure}
+      isNarrow={interview.isNarrow}
       meter={interview.meter}
       isDetailsPending={interview.isDetailsPending}
       endsBeside={endsInPanel(panel?.state ?? null)}

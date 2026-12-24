@@ -45,7 +45,15 @@ import {
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse, type JsonBodyType, ws } from "msw";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import OnboardingPage from "../page";
 import { reportCallStart } from "../steps/InterviewStep/components/VoiceCall/callTimings";
 import { FINISH_WAIT_MS } from "../steps/InterviewStep/helpers";
@@ -72,6 +80,8 @@ const TICKET_KEY = `autogpt:onboarding-voice-call:${USER_ID}`;
 const GREETING = "Hi, I'm Otto, an AI. What do you do?";
 const OPENING_QUESTION =
   "Hi, I'm Otto, an AI assistant here to help set up your team. What do you do, and what does your business or project look like?";
+const ANDROID_PHONE =
+  "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36";
 // Any stage of the wait after a call.
 const FINISHING_LINE =
   /^(Saving what you said|Reading it back|Building your plan)$/;
@@ -937,6 +947,29 @@ describe("onboarding interview by voice: opening", () => {
 
     openInterview();
     expect(await screen.findByText(GREETING)).toBeDefined();
+  });
+
+  it("leads with typing on an Android phone, with the call second", async () => {
+    const userAgent = vi
+      .spyOn(navigator, "userAgent", "get")
+      .mockReturnValue(ANDROID_PHONE);
+    onTestFinished(() => userAgent.mockRestore());
+    render(<OnboardingPage />);
+
+    const type = await screen.findByRole("button", { name: "Type my answers" });
+    const talk = screen.getByRole("button", { name: "Talk to Otto" });
+    expect(type.className).toContain("bg-action");
+    expect(talk.className).not.toContain("bg-action");
+    expect(
+      type.compareDocumentPosition(talk) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Type instead" })).toBeNull();
+    expect(screen.getByText(/^Type your answers, or talk it/)).toBeDefined();
+
+    await userEvent.setup().click(type);
+
+    expect(await screen.findByText(GREETING)).toBeDefined();
+    expect(mints).toBe(0);
   });
 
   it("opens the typed interview with the notice when the browser has denied the microphone", async () => {
@@ -6503,6 +6536,37 @@ describe("onboarding interview by voice: a spent voice budget from an ending's C
     await clickButton("Start over");
     return screen.getByRole("group", { name: "Start over" });
   }
+  it("opens a fresh typed interview from a call that started one over, never the one set aside", async () => {
+    typedInterviewOver();
+    render(<OnboardingPage />);
+    await screen.findByText("I run a bakery with five staff.");
+    // Typed into the interview being set aside, and never sent.
+    sessionStorage.setItem(
+      `autogpt:chat-draft:${USER_ID}:onboarding-interview`,
+      "Half an answer",
+    );
+    await openStartOver();
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Call again" }));
+    const socket = await relaySocketAfter();
+    act(() => socket.accept());
+    ready(socket);
+    await screen.findByText("You're on the call with Otto");
+
+    const endTheCall = holdCallEnd();
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Type instead" }));
+
+    expect(await screen.findByText(OPENING_QUESTION)).toBeDefined();
+    expect(screen.queryByText("I run a bakery with five staff.")).toBeNull();
+    const box =
+      screen.getByPlaceholderText<HTMLTextAreaElement>("Type your answer…");
+    expect(box.value).toBe("");
+    endTheCall();
+  });
+
   it("keeps the typed ending, says so, and offers no call from then on", async () => {
     typedInterviewOver();
     refuseCallStartOnce({ status: 429, body: VOICE_BUDGET_SPENT });

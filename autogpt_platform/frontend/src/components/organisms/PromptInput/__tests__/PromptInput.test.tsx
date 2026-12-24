@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { PromptInput, PromptInputTextarea } from "../PromptInput";
 
-function renderComposer() {
+function renderComposer({ submitOnTouchEnter = false } = {}) {
   const onSubmit = vi.fn();
   render(
     <PromptInput onSubmit={onSubmit}>
@@ -10,6 +10,7 @@ function renderComposer() {
         aria-label="Message"
         value="こんにちは"
         onChange={() => {}}
+        submitOnTouchEnter={submitOnTouchEnter}
       />
     </PromptInput>,
   );
@@ -77,6 +78,35 @@ describe("PromptInputTextarea Enter handling", () => {
       // @ts-expect-error jsdom has no matchMedia by default
       delete window.matchMedia;
     }
+  });
+
+  // An iPhone's on-screen Return arrives as Shift+Enter.
+  it.each([false, true])(
+    "submits on a touch device's Enter where the host asked for it (Shift %s)",
+    (shiftKey) => {
+      window.matchMedia = vi.fn().mockReturnValue({ matches: true });
+      try {
+        const { textarea, onSubmit } = renderComposer({
+          submitOnTouchEnter: true,
+        });
+
+        fireEvent.keyDown(textarea, { key: "Enter", shiftKey });
+
+        expect(onSubmit).toHaveBeenCalledTimes(1);
+        expect(textarea.getAttribute("enterkeyhint")).toBe("send");
+      } finally {
+        // @ts-expect-error jsdom has no matchMedia by default
+        delete window.matchMedia;
+      }
+    },
+  );
+
+  it("keeps Shift+Enter a new line at a real keyboard, whatever the host asked for on touch", () => {
+    const { textarea, onSubmit } = renderComposer({ submitOnTouchEnter: true });
+
+    fireEvent.keyDown(textarea, { key: "Enter", shiftKey: true });
+
+    expect(onSubmit).not.toHaveBeenCalled();
   });
 
   it("lets a consumer onKeyDown claim the key first", () => {

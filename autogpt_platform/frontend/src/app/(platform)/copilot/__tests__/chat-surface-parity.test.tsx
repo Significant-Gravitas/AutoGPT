@@ -219,6 +219,7 @@ const OTHER_SURFACES: Surface[] = [
           canFinishEarly={false}
           isLeaving={false}
           finishFailure={null}
+          isNarrow={false}
           onSend={async () => {}}
           onStop={vi.fn()}
           onAskToFinish={vi.fn()}

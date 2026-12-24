@@ -34,6 +34,9 @@ interface Props {
   canFinishEarly: boolean;
   isLeaving: boolean;
   finishFailure: StartFailure | null;
+  // A phone or small tablet, where an on-screen keyboard takes half the
+  // height: what Otto asked sits right above the text box.
+  isNarrow: boolean;
   // Above the text box on a narrow screen while the interview runs: the
   // topics covered.
   meter: string[] | null;
@@ -67,6 +70,7 @@ export function InterviewChat({
   canFinishEarly,
   isLeaving,
   finishFailure,
+  isNarrow,
   meter,
   isDetailsPending,
   startOver,
@@ -100,11 +104,22 @@ export function InterviewChat({
         role="region"
         aria-label="Interview with Otto"
         className={cn(
-          "flex h-[calc(100dvh-12rem)] max-h-[40rem] min-h-[20rem] w-full flex-col overflow-hidden rounded-xl border border-border-base bg-surface lg:h-[60vh]",
+          // The least height gives way too once a keyboard has shrunk the
+          // page, so the text box and its Send stay above the keyboard, down
+          // to what the text box itself needs.
+          "flex h-[calc(100dvh-12rem)] max-h-[40rem] min-h-[clamp(11rem,calc(100dvh-5rem),20rem)] w-full flex-col overflow-hidden rounded-xl border border-border-base bg-surface lg:h-[60vh]",
           HIDDEN_FROM_REPLAY,
         )}
       >
-        <div className="flex min-h-0 flex-1 flex-col">
+        <div
+          className={cn(
+            "flex min-h-0 flex-1 flex-col",
+            // Otto's question is there at once and holds still while the
+            // server's copy of the chat takes its place.
+            !messages.some((message) => message.role === "user") &&
+              "[&_.is-assistant]:animate-none [&_[role=log]]:opacity-100 [&_[role=log]]:transition-none",
+          )}
+        >
           <InterviewSurfaceContext value={true}>
             {/* The interview is no chat of its own: no message shows its
                 time, copy, feedback or read-aloud footer. */}
@@ -124,6 +139,7 @@ export function InterviewChat({
                 // The step's heading names Otto; a chip floating over the top
                 // of a card this small would cover the transcript's first line.
                 showThreadHeader={false}
+                alignBottom={isNarrow}
               />
             </MessageFootersContext>
           </InterviewSurfaceContext>
@@ -171,6 +187,7 @@ export function InterviewChat({
                   hasSession={true}
                   variant="compact"
                   textOnly
+                  submitOnTouchEnter
                 />
               </div>
               {!meter && finishButton}

@@ -163,7 +163,7 @@ export function useInterviewStep() {
     onTypeInstead: openTyped,
     onLeave: (path) => leaveToTeam(path, "voice"),
     onSkip: skip,
-    onCallStarted: () => forgetTyping(userID),
+    onCallStarted: startedACall,
     onMicrophoneRefused: refuseMicrophone,
     onNoCall: openWithoutCall,
     onStartOverRefused: refuseStartOverByCall,
@@ -273,8 +273,10 @@ export function useInterviewStep() {
     );
   }, [sessionId, wasOpenHere, isTypedOver, turns]);
 
-  // On its way from the call, the typed chat shows while the call ends.
-  const isTypedShowing = shown === "type" || voice.isSwitchingToTyping;
+  // On its way from a call to an interview never opened, the typed chat shows
+  // while the call ends: all it holds is Otto's question.
+  const isTypedShowing =
+    shown === "type" || (voice.isSwitchingToTyping && isUnopened && !sessionId);
   const isOpening =
     isTypedShowing &&
     isUnopened &&
@@ -528,8 +530,17 @@ export function useInterviewStep() {
     setStartOverFailure(message);
   }
 
+  // The server takes a call after a typed interview that is over only by
+  // setting that one aside: typing from the call opens a fresh one.
+  function startedACall() {
+    forgetTyping(userID);
+    if (isTypedOver) clearTypedInterview();
+  }
+
+  // What the next typed start opens is a fresh interview.
   function clearTypedInterview() {
     endedByPersonRef.current = false;
+    setIsUnopened(true);
     draft.write("");
     setSessionId(null);
     setStartedStage(null);
@@ -887,6 +898,7 @@ export function useInterviewStep() {
   return {
     draftKey: DRAFT_KEY,
     mode,
+    isNarrow,
     voice,
     callProgress: {
       panel: isCallPanel ? callProgress : null,
@@ -925,9 +937,8 @@ export function useInterviewStep() {
     sessionId,
     startFailure,
     isOpening,
-    // Nothing can be sent before the interview is open, nor while a call
-    // still holds it.
-    isSendHeld: isOpening || voice.isSwitchingToTyping,
+    // Nothing can be sent before the interview is open.
+    isSendHeld: isOpening,
     isChatShowing:
       isTypedShowing && (!!sessionId || isOpening) && !startFailure,
     retryStart: start,
