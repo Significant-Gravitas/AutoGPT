@@ -1,13 +1,12 @@
 """Pydantic request/response models for organization management."""
 
-import re
 from datetime import datetime
 from email.utils import getaddresses
 from typing import Literal
-from urllib.parse import quote
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
+from backend.api.features.store import media as store_media
 from backend.util.text_limits import (
     MAX_DESCRIPTION_LENGTH,
     MAX_EMAIL_LENGTH,
@@ -52,6 +51,14 @@ class UpdateOrgRequest(BaseModel):
     # copilot/graphiti/tiers.hold_buffer_enabled reads.
     memory_hold_buffer: bool | None = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def _pictures_are_uploaded(cls, data: object) -> object:
+        """Refused rather than ignored, so a caller doesn't take it for saved."""
+        if isinstance(data, dict) and "avatar_url" in data:
+            raise ValueError("Upload the organization's picture instead")
+        return data
+
 
 class UpdateOrgData(BaseModel):
     """Structured data object for update_org DB function.
@@ -94,8 +101,7 @@ def _uploaded_avatar(org_id: str, avatar_url: str | None) -> str | None:
     """The organization's picture if it is one it uploaded
     (`store_media.upload_media`), else None: a stored address that points
     anywhere else is never given out."""
-    uploaded = rf"/api/orgs/{re.escape(quote(org_id, safe=''))}/avatar/\w[\w.-]*"
-    if avatar_url and re.fullmatch(uploaded, avatar_url, re.ASCII):
+    if avatar_url and store_media.is_org_avatar_path(org_id, avatar_url):
         return avatar_url
     return None
 

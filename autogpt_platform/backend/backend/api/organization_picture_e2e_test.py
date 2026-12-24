@@ -104,7 +104,9 @@ async def test_an_address_the_owner_sends_reaches_no_member(
         json={"name": "Renamed", "avatar_url": address},
     )
 
-    assert sent.status_code in (200, 422), sent.text
+    assert sent.status_code == 422, sent.text
+    unchanged = await _as(client, org.owner, "GET", f"/api/orgs/{org.id}", org)
+    assert unchanged.json()["name"] == "Acme"
     assert await _shown_to_each(client, org) == {uploaded}
 
 
@@ -162,7 +164,12 @@ async def _upload(client: httpx.AsyncClient, org: Org) -> str:
         files={"file": ("logo.png", PNG, "image/png")},
     )
     assert answer.status_code == 200, answer.text
-    return answer.json()["avatar_url"]
+    stored = await prisma.models.Organization.prisma().find_unique_or_raise(
+        where={"id": org.id}
+    )
+    uploaded = answer.json()["avatar_url"]
+    assert uploaded and uploaded == stored.avatarUrl
+    return uploaded
 
 
 async def _organization(

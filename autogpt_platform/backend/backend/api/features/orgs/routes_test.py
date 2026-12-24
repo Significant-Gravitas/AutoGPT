@@ -1422,12 +1422,41 @@ class TestOrgAvatarUpload:
     def test_org_response_carries_avatar_url(self):
         from backend.api.features.orgs.model import OrgResponse
 
+        # Written out, as existing rows hold it: a new format for uploads must
+        # keep giving these out.
         uploaded = f"/api/orgs/{ORG_ID}/avatar/logo.png"
         org = _make_org(id=ORG_ID, avatarUrl=uploaded)
 
         model = OrgResponse.from_db(org, member_count=3)
 
         assert model.avatar_url == uploaded
+
+    @pytest.mark.parametrize(
+        "address",
+        [
+            None,
+            "",
+            "https://cdn.example.com/logo.png",
+            "//cdn.example.com/logo.png",
+            f"https://cdn.example.com/api/orgs/{ORG_ID}/avatar/logo.png",
+            "/api/orgs/another-org/avatar/logo.png",
+            f"/api/orgs/{ORG_ID}/avatar/",
+            f"/api/orgs/{ORG_ID}/avatar/..",
+            f"/api/orgs/{ORG_ID}/avatar/%2E%2E",
+            f"/api/orgs/{ORG_ID}/avatar/../members",
+            f"/api/orgs/{ORG_ID}/avatar/a\\b.png",
+            f"/api/orgs/{ORG_ID}/avatar/a%2Fb.png",
+            f"/api/orgs/{ORG_ID}/avatar/logo.png?size=1",
+        ],
+    )
+    def test_org_response_leaves_out_an_address_that_is_no_upload(
+        self, address: str | None
+    ):
+        from backend.api.features.orgs.model import OrgResponse
+
+        org = _make_org(id=ORG_ID, avatarUrl=address)
+
+        assert OrgResponse.from_db(org, member_count=3).avatar_url is None
 
     def test_member_can_read_local_avatar(self, tmp_path, mocker):
         avatar = tmp_path / "orgs" / ORG_ID / "images" / "avatar.png"
