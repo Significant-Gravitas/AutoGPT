@@ -567,6 +567,10 @@ _WORKDIR_FILE_CALL_OFFENDERS: dict[str, tuple[int, str]] = {
         _CLI_PROJECTS,
     ),
     "copilot/sdk/service.py _write_cli_session_to_disk os.makedirs": (1, _CLI_PROJECTS),
+    "copilot/sdk/service.py _restore_cli_session_for_turn shutil.rmtree": (
+        1,
+        _CLI_PROJECTS,
+    ),
     "copilot/sdk/service.py delete_stale_cli_session_file .unlink": (1, _CLI_PROJECTS),
     "copilot/sdk/service.py read_cli_session_from_disk .read_bytes": (1, _CLI_PROJECTS),
     "copilot/sdk/service.py read_cli_session_from_disk .write_bytes": (
@@ -598,6 +602,7 @@ _WORKDIR_FILE_CALL_OFFENDERS: dict[str, tuple[int, str]] = {
         _CLI_PROJECTS,
     ),
     "copilot/transcript.py cleanup_stale_project_dirs .stat": (2, _CLI_PROJECTS),
+    "copilot/transcript.py clear_project_dir os.rename": (1, _CLI_PROJECTS),
     "copilot/transcript.py read_compacted_entries .read_text": (1, _CLI_PROJECTS),
 }
 

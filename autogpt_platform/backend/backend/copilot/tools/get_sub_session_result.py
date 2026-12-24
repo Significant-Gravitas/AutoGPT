@@ -27,6 +27,11 @@ from backend.copilot import stream_registry
 from backend.copilot.background_delivery import cancel_background_subtasks
 from backend.copilot.background_task import BackgroundChildResult
 from backend.copilot.executor.utils import enqueue_cancel_task
+from backend.copilot.expert_reach import (
+    reaches_chat,
+    reaches_expert,
+    still_reaches,
+)
 from backend.copilot.hidden_rows import visible_to_model
 from backend.copilot.legacy_first_turn_memory import without_stored_first_turn_memory
 from backend.copilot.markers import is_failure_marker
@@ -51,7 +56,7 @@ from backend.data.tenancy import ResourceAccess
 
 from .base import BaseTool
 from .delegated_turn import DelegatedTurn, delegated_turn
-from .expert_delegation import delegation_call_id, expert_matches_session_workspace
+from .expert_delegation import delegation_call_id
 from .models import (
     DelegatedExpertInfo,
     ErrorResponse,
@@ -169,14 +174,12 @@ class GetSubSessionResultTool(BaseTool):
         # shape for "doesn't exist" and "belongs to someone else" avoids
         # leaking session existence.
         sub = await get_chat_session(inner_session_id)
-        if sub is None or sub.user_id != user_id or not _in_caller_scope(sub, session):
-            return ErrorResponse(
-                message=(
-                    f"No sub-session with id {inner_session_id}. It may have "
-                    "never existed or belongs to another user."
-                ),
-                session_id=session.session_id,
-            ).from_outside()
+        if (
+            sub is None
+            or sub.user_id != user_id
+            or not await _in_caller_scope(user_id, sub, session)
+        ):
+            return _no_sub_session(inner_session_id, session)
 
         started_at = time.monotonic()
         delegate = await _delegated_expert_info(user_id, sub, session)
@@ -332,6 +335,9 @@ class GetSubSessionResultTool(BaseTool):
                 sub = asked.thread_then(latest)
                 stopped = sub if asked.ended and was_stopped(sub) else None
                 outcome, result = _outcome_of(asked, actor)
+
+        if waited and not await still_reaches(user_id, inner_session_id, session):
+            return _no_sub_session(inner_session_id, session)
 
         elapsed = time.monotonic() - started_at
 
@@ -537,7 +543,19 @@ def _nothing_reached_response(
     ).from_outside()
 
 
-def _in_caller_scope(sub: ChatSession, session: ChatSession) -> bool:
+def _no_sub_session(inner_session_id: str, session: ChatSession) -> ErrorResponse:
+    return ErrorResponse(
+        message=(
+            f"No sub-session with id {inner_session_id}. It may have "
+            "never existed or belongs to another user."
+        ),
+        session_id=session.session_id,
+    ).from_outside()
+
+
+async def _in_caller_scope(
+    user_id: str, sub: ChatSession, session: ChatSession
+) -> bool:
     """Whether *session* is allowed to poll *sub*.
 
     Same-scope subs (``run_sub_session``) are readable by their own expert.
@@ -554,17 +572,16 @@ def _in_caller_scope(sub: ChatSession, session: ChatSession) -> bool:
     restriction that stops a session steering a sub it did not open lives on
     the resume path in ``run_sub_session``, where the prompt is written.
     """
-    if (sub.organization_id, sub.team_id) != (
-        session.organization_id,
-        session.team_id,
-    ):
+    if sub.organization_id != session.organization_id:
         return False
-    if sub.expert_id == session.expert_id:
+    if (sub.team_id, sub.expert_id) == (session.team_id, session.expert_id):
         return True
     return (
         sub.metadata.handed_off_from_expert_id is None
         and session.session_id is not None
         and sub.metadata.delegated_by_session_id == session.session_id
+        # In another team, only while the expert there is still in reach.
+        and await reaches_chat(user_id, sub, session)
     )
 
 
@@ -597,9 +614,7 @@ async def _delegated_expert_info(
     except Exception as e:
         logger.warning(f"Delegated expert lookup failed for {sub.expert_id}: {e}")
         return None
-    if expert is None or not await expert_matches_session_workspace(
-        user_id, expert, session
-    ):
+    if expert is None or not await reaches_expert(user_id, expert, session):
         return None
     return DelegatedExpertInfo(
         id=expert.id,
