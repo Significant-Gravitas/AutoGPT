@@ -9,6 +9,7 @@ The generic `database.png` and `generic_webhook.png` icons are rendered from `Da
 | `allquiet.png`    | [All Quiet favicon](https://dtwty4t4iqzp9.cloudfront.net/img/favicon-v4/favicon-96x96.png), linked from [allquiet.app](https://allquiet.app)                                     |
 | `asana.png`       | [Asana organization logo](https://assets.asana.biz/m/5f083bc48e06e1e2/original/asana-logo-1200x1200.png), linked from [asana.com](https://asana.com); resized to 256x256         |
 | `ayrshare.png`    | [Ayrshare favicon](https://www.ayrshare.com/favicon-196x196.png)                                                                                                                 |
+| `claude.png`      | [Claude by Anthropic app icon](https://apps.apple.com/app/id6473753684), 256x256 from the App Store                                                                              |
 | `clickup.png`     | [ClickUp app icon](https://clickup.com/favicons/apple-touch-icon.png), rounded and resized to match the other logos                                                              |
 | `cloudflare.png`  | [Cloudflare developer docs favicon](https://developers.cloudflare.com/favicon.png), linked from [developers.cloudflare.com](https://developers.cloudflare.com)                   |
 | `compass.png`     | [Fieldy app icon](https://www.fieldy.ai/apple-touch-icon.png); the former Compass Wearable domain redirects to Fieldy                                                            |
@@ -25,6 +26,7 @@ The generic `database.png` and `generic_webhook.png` icons are rendered from `Da
 | `posthog.png`     | [PostHog brand logomark](https://github.com/PostHog/posthog.com/blob/master/static/brand/posthog-logomark%402x.png)                                                              |
 | `quickbooks.png`  | [Intuit QuickBooks for Business app icon](https://apps.apple.com/app/id584606479), 256x256 from the App Store                                                                    |
 | `rmfg.png`        | [RMFG app icon](https://rmfg.com/apple-icon.png)                                                                                                                                 |
+| `sam_gov.png`     | [SAM.gov hat mark](https://cdn.jsdelivr.net/npm/@gsa-sam/sam-styles@3.0.24/sam-styles/packages/images/logo-sam.svg) from GSA's `@gsa-sam/sam-styles` package; cropped from the horizontal logo, placed on a rounded white square and rendered at 256x256 |
 | `stripe_link.png` | [Link app icon](https://images.stripeassets.com/fzn2n1nzq965/35yClx6UuTze6h851WsJqW/18da88ac03bd96140d16bdac62b94578/app-icon.png), linked from [link.com](https://www.link.com) |
 | `typesafe.png`    | [TypeSafe app icon](https://framerusercontent.com/images/kcuF2BEp5XaVfkmFB634IPRKQH0.png), linked from [typesafe.ai](https://typesafe.ai)                                        |
 | `zendesk.png`     | [Zendesk app icon](https://d1eipm3vz40hy0.cloudfront.net/images/logos/favicons/zendesk-icon-152.png), linked from [zendesk.com](https://www.zendesk.com)                         |

@@ -8,9 +8,21 @@
 -- names a migration it would stop (one in section D stops
 -- 20261222120300_tenancy_keys_validate). The other lines are information.
 --
--- It reads the organizations release's tables, so it runs on a database on
--- that release or later. An older one stops it at its first query (column
--- "scopeResolved" does not exist), and can't hold what it looks for.
+-- It reads tables that autogpt-platform-beta-v0.12.7 added (migration
+-- 20261219120000_base_keys_and_views), so it can't check an older database:
+-- there it stops at its first query, with "relation ... does not exist" on
+-- one without 20260404000000_add_org_team_tables and "column ... does not
+-- exist" on one with it. Which of the two it has, not its newest migration,
+-- tells which (migrations don't arrive in name order). Upgrade such a
+-- database to v0.12.12 first, then run this check; for one from before
+-- v0.7.0, still on the Supabase stack, ask for help first
+-- (docs/platform/getting-started.md, "Upgrading from a release before
+-- v0.12.7").
+--
+-- It reads the schema that holds _prisma_migrations ("platform" first, if
+-- more than one does), not DB_SCHEMA, and its first env line names it:
+-- compare it with DB_SCHEMA. A database without that table prints no such
+-- line (0 rows) and isn't the platform's.
 --
 -- With psql and the database's URL (without Prisma's ?schema= parameter):
 --   psql "$URL" -v ON_ERROR_STOP=1 -f check_before_tenancy_keys.sql
@@ -30,9 +42,27 @@
 -- organizationId and teamId indexes where it can.
 
 BEGIN TRANSACTION READ ONLY;
-SET LOCAL search_path TO platform, public;
 SET LOCAL statement_timeout = '10min';
 SET LOCAL lock_timeout = '5s';
+
+-- The platform's tables are in the schema where Prisma keeps
+-- _prisma_migrations. The check reads that schema ("platform" first, if more
+-- than one has the table, then the first by name) and prints its name for the
+-- reader to compare with DB_SCHEMA, an app setting SQL can't read. A database
+-- without the table prints no line here (0 rows): it isn't the platform's,
+-- and the check stops at its first table, "relation ... does not exist".
+SELECT 'env' AS section,
+       'tables read with search_path ' || set_config(
+           'search_path', quote_ident(app.nspname) || ', public', true
+       ) AS item,
+       0 AS n
+FROM (
+    SELECT s.nspname
+    FROM pg_class c JOIN pg_namespace s ON s.oid = c.relnamespace
+    WHERE c.relname = '_prisma_migrations' AND c.relkind = 'r'
+    ORDER BY s.nspname <> 'platform', s.nspname
+    LIMIT 1
+) app;
 
 -- 20261222120201_general_team compares team names in normalize(..., NFKC),
 -- which needs a UTF8 database. On another encoding it would stop the upgrade
@@ -315,7 +345,11 @@ UNION ALL SELECT 'C general team', 'companies the migration changes (renamed, a 
 -- (20261222120202_tenancy_guards) refuse new rows of six of those tables, so
 -- their six lines must be 0 before these migrations run. Runs and chats get
 -- no guard, and account erasure moves one off the team before it deletes
--- the organization, so their two lines are information.
+-- the organization, so their two lines are information. These lines also
+-- count a leftover of an organization that no longer exists that the
+-- clean-up deletes before the validation (one nobody outside uses): that
+-- errs on the side of stopping, and asking, before an upgrade that would go
+-- through.
 SELECT 'D validate' AS section, 'must be 0: AgentGraph_owner_matches_placement violators' AS item, count(*) AS n
     FROM "AgentGraph"
     WHERE NOT (("ownerType" = 'USER' AND "userId" IS NOT NULL)
