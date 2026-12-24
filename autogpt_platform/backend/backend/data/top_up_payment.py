@@ -21,15 +21,17 @@ for a transaction only when both match (`paid_for`). With it:
 `backend.data.credit` imports this module, so it must not import that one.
 """
 
+from __future__ import annotations
+
 import asyncio
 import logging
+from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
 
 import stripe
 from prisma.enums import CreditTransactionType
 from prisma.models import CreditTransaction, User
-from pydantic import BaseModel, ConfigDict
 
 from backend.data.model import TopUpType
 from backend.data.stripe_client import stripe_call, stripe_dict
@@ -77,10 +79,13 @@ class DisputeRule(str, Enum):
     WAIT = "wait"
 
 
-class UnactivatedTopUp(BaseModel):
-    """A succeeded top-up payment and its transaction, still inactive."""
+@dataclass
+class UnactivatedTopUp:
+    """A succeeded top-up payment and its transaction, still inactive.
 
-    model_config = ConfigDict(arbitrary_types_allowed=True)
+    A plain dataclass: a pydantic model would read ``stripe.PaymentIntent`` as
+    the class is built, which loads the Stripe SDK in every process that
+    imports this module."""
 
     payment_intent: stripe.PaymentIntent
     transaction: CreditTransaction

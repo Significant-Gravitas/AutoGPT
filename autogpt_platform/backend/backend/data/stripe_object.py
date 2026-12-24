@@ -5,6 +5,8 @@ module: the test conftest imports readers of this before it sets the database UR
 that module reads once.
 """
 
+from __future__ import annotations
+
 from collections.abc import Mapping
 from typing import Any
 
@@ -12,7 +14,7 @@ import stripe
 
 
 def stripe_dict(
-    value: stripe.StripeObject | Mapping[str, Any] | None
+    value: stripe.StripeObject | Mapping[str, Any] | None,
 ) -> dict[str, Any]:
     """A Stripe object as the plain nested dict its JSON was; {} for None.
 

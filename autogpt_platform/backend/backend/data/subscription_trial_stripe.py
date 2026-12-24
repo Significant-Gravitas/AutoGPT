@@ -1,5 +1,7 @@
 """Reconcile trial entitlements from current Stripe state, never event order."""
 
+from __future__ import annotations
+
 from datetime import UTC, datetime
 
 import stripe

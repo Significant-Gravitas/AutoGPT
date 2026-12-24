@@ -19,6 +19,8 @@ can't settle on its own is named for a person once, and later runs leave it to
 that person (`name_for_a_person`).
 """
 
+from __future__ import annotations
+
 import logging
 from datetime import datetime, timedelta, timezone
 

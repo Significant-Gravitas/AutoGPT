@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import asyncio
 import logging
 import time
@@ -60,12 +62,7 @@ from backend.data.refund_notice import notice_sent, remember_notice
 from backend.data.spend_view import SpendView
 from backend.data.stripe_authentication import requires_authentication
 from backend.data.stripe_billing_period import billing_period
-from backend.data.stripe_client import (
-    api_base_override,
-    stripe_call,
-    stripe_dict,
-    stripe_list_items,
-)
+from backend.data.stripe_client import stripe_call, stripe_dict, stripe_list_items
 from backend.data.stripe_invoice_payments import paid_outside_stripe
 from backend.data.subscription_checkout import (
     CLASSIC_BILLING_MODE,
@@ -130,11 +127,6 @@ if TYPE_CHECKING:
     from backend.data.onboarding import OnboardingStep
 
 settings = Settings()
-stripe.api_key = settings.secrets.stripe_api_key
-if api_base := api_base_override(
-    settings.config.stripe_api_base, settings.secrets.stripe_api_key
-):
-    stripe.api_base = api_base
 logger = logging.getLogger(__name__)
 # Enabling a credit transaction is safe to repeat: it enables only an inactive
 # transaction, so one an earlier try enabled is left as it is. A top-up enables

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import stripe
 
 from backend.data.stripe_client import stripe_call, stripe_dict, stripe_list_items

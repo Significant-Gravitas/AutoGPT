@@ -5,6 +5,8 @@ is expanded. In a subscription list the customer's is one level deeper than the
 four Stripe expands, so it is read from the customer instead.
 """
 
+from __future__ import annotations
+
 from collections.abc import AsyncIterator
 
 import stripe
