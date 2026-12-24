@@ -1,15 +1,10 @@
 """A library PATCH that names a graph version and changes other fields, against
 Postgres: both land together, or neither does."""
 
-from collections.abc import AsyncIterator
-from types import SimpleNamespace
 from typing import NamedTuple
-from unittest.mock import AsyncMock
 
 import pytest
-import pytest_asyncio
 
-from backend.api.features.library import _schedule_info
 from backend.api.features.library import db as library_db
 from backend.api.request_path.conftest import Account, Accounts
 from backend.data import graph as graph_db
@@ -17,32 +12,6 @@ from backend.data.db import prisma
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
-
-
-@pytest_asyncio.fixture(loop_scope="session")
-async def accounts() -> AsyncIterator[Accounts]:
-    connected_here = not prisma.is_connected()
-    if connected_here:
-        await prisma.connect()
-    made = Accounts()
-    try:
-        yield made
-    finally:
-        try:
-            await made.clean_up()
-        finally:
-            if connected_here:
-                await prisma.disconnect()
-
-
-@pytest.fixture(autouse=True)
-def _no_scheduler(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A library entry's read asks the scheduler for schedules; there are
-    none."""
-    scheduler = SimpleNamespace(
-        get_graph_execution_schedules=AsyncMock(return_value=[])
-    )
-    monkeypatch.setattr(_schedule_info, "get_scheduler_client", lambda: scheduler)
 
 
 class _Place(NamedTuple):
@@ -169,6 +138,7 @@ async def test_a_version_in_another_organization_changes_nothing(accounts: Accou
 
 
 async def test_a_member_who_left_the_team_changes_nothing(accounts: Accounts):
+    """A guard: the refusal comes before the version is looked at."""
     owner, member = await accounts.personal(), await accounts.personal()
     place, graph_id = await _saved(accounts, owner, "the team's")
     await _add_version(owner, graph_id, place)
@@ -178,7 +148,7 @@ async def test_a_member_who_left_the_team_changes_nothing(accounts: Accounts):
         where={"teamId": place.team_id, "userId": member.user_id}
     )
 
-    with pytest.raises((NotFoundError, NotAuthorizedError)):
+    with pytest.raises(NotFoundError):
         await library_db.update_library_agent(
             entry_id, member.user_id, graph_version=2, is_archived=True
         )
