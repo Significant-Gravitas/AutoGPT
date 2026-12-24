@@ -1,3 +1,4 @@
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { FakeWebSocket } from "./websocket-fake";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -6,6 +7,10 @@ vi.mock("@/lib/auth/actions", () => ({
 }));
 
 import BackendAPI, { buildOAuthLoginQuery } from "../client";
+import {
+  ORG_HEADER_NAME,
+  TEAM_HEADER_NAME,
+} from "@/services/org-team/header-names";
 
 describe("BackendAPI.oAuthLogin", () => {
   it("passes credentialID through to buildOAuthLoginQuery", async () => {
@@ -125,6 +130,160 @@ describe("BackendAPI._makeClientRequest 204 handling", () => {
   });
 });
 
+describe("BackendAPI.getUserCredit", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function answerCredits(status: number, body: unknown) {
+    return vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+  }
+
+  it("reports a team organization's 403 as forbidden, not as a failure", async () => {
+    const api = new BackendAPI("http://test", "ws://test").withTenantScope({
+      organizationId: "org-team",
+      teamId: null,
+    });
+    const fetchSpy = answerCredits(403, {
+      detail: "Missing org permission: MANAGE_BILLING",
+    });
+
+    await expect(api.getUserCredit()).resolves.toEqual({
+      credits: null,
+      forbidden: true,
+    });
+    expect(
+      new Headers(fetchSpy.mock.calls[0][1]?.headers).get(ORG_HEADER_NAME),
+    ).toBe("org-team");
+  });
+
+  it("still reports any other failure as an unknown balance", async () => {
+    const api = new BackendAPI("http://test", "ws://test");
+    answerCredits(500, { detail: "boom" });
+
+    await expect(api.getUserCredit()).resolves.toEqual({ credits: null });
+  });
+
+  it("keeps an unpinned (personal) 403 an unknown balance, as before", async () => {
+    const api = new BackendAPI("http://test", "ws://test");
+    answerCredits(403, { detail: "Organization access is inactive" });
+
+    await expect(api.getUserCredit()).resolves.toEqual({ credits: null });
+  });
+});
+
+describe("BackendAPI tenant scope", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("attaches an explicit org and team to fetch requests", async () => {
+    const api = new BackendAPI("http://test", "ws://test").withTenantScope({
+      organizationId: "org-a",
+      teamId: "team-a",
+    });
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(
+        new Response(JSON.stringify({ ok: true }), { status: 200 }),
+      );
+
+    await (
+      api as unknown as {
+        _makeClientRequest: (
+          method: string,
+          path: string,
+          payload?: Record<string, unknown>,
+        ) => Promise<unknown>;
+      }
+    )._makeClientRequest("PATCH", "/library/presets/preset-1", {
+      is_active: true,
+    });
+
+    const headers = new Headers(fetchSpy.mock.calls[0][1]?.headers);
+    expect(headers.get(ORG_HEADER_NAME)).toBe("org-a");
+    expect(headers.get(TEAM_HEADER_NAME)).toBe("team-a");
+  });
+
+  it("captures the active org before awaiting request helpers and honors pinned scope", async () => {
+    const api = new BackendAPI("http://test", "ws://test");
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => new Response("[]", { status: 200 }));
+    useOrgTeamStore.setState({ activeOrgID: "org-a", activeTeamID: null });
+    try {
+      const request = api.listCredentials();
+      useOrgTeamStore.setState({ activeOrgID: "org-b" });
+      await request;
+      expect(
+        new Headers(fetchSpy.mock.calls[0][1]?.headers).get(ORG_HEADER_NAME),
+      ).toBe("org-a");
+      await api
+        .withTenantScope({ organizationId: "org-a", teamId: null })
+        .listCredentials();
+      expect(
+        new Headers(fetchSpy.mock.calls[1][1]?.headers).get(ORG_HEADER_NAME),
+      ).toBe("org-a");
+      await api
+        .withTenantScope({ organizationId: null, teamId: null })
+        .listCredentials();
+      expect(
+        new Headers(fetchSpy.mock.calls[2][1]?.headers).has(ORG_HEADER_NAME),
+      ).toBe(false);
+    } finally {
+      useOrgTeamStore.setState({ activeOrgID: null });
+    }
+  });
+
+  it("attaches the explicit scope to XHR uploads", async () => {
+    const requestHeaders = new Map<string, string>();
+    class FakeXMLHttpRequest {
+      status = 200;
+      responseText = JSON.stringify({ file_name: "example.txt" });
+      withCredentials = false;
+      upload = { addEventListener: vi.fn() };
+      private listeners = new Map<string, () => void>();
+
+      addEventListener(name: string, listener: () => void) {
+        this.listeners.set(name, listener);
+      }
+
+      open = vi.fn();
+
+      setRequestHeader(name: string, value: string) {
+        requestHeaders.set(name, value);
+      }
+
+      send() {
+        this.listeners.get("load")?.();
+      }
+    }
+    vi.stubGlobal("XMLHttpRequest", FakeXMLHttpRequest);
+    const api = new BackendAPI("http://test", "ws://test").withTenantScope({
+      organizationId: "org-a",
+      teamId: "team-a",
+    });
+
+    await (
+      api as unknown as {
+        _makeClientFileUploadWithProgress: (
+          path: string,
+          body: FormData,
+        ) => Promise<unknown>;
+      }
+    )._makeClientFileUploadWithProgress("/files/upload", new FormData());
+
+    expect(requestHeaders.get(ORG_HEADER_NAME)).toBe("org-a");
+    expect(requestHeaders.get(TEAM_HEADER_NAME)).toBe("team-a");
+  });
+});
+
 describe("BackendAPI on a banned account", () => {
   const banned = JSON.stringify({
     detail: {
@@ -166,7 +325,7 @@ describe("BackendAPI on a banned account", () => {
       (api: BackendAPI) => api.uploadFile(new File(["x"], "x.txt")),
     ],
   ])("signs the user out when %s is refused", async (_, call) => {
-    vi.stubGlobal("XMLHttpRequest", RefusedXHR);
+    vi.stubGlobal("XMLHttpRequest", refusingXHR(banned));
 
     await expect(
       call(new BackendAPI("http://test", "ws://test")),
@@ -174,10 +333,121 @@ describe("BackendAPI on a banned account", () => {
 
     expect(replace).toHaveBeenCalledWith("/logout?reason=banned");
   });
+});
 
-  class RefusedXHR {
+describe("BackendAPI in a team organization the caller was removed from", () => {
+  const notAMember = JSON.stringify({
+    detail: "User is not an active member of this organization",
+  });
+  const PERSONAL = {
+    id: "personal-1",
+    name: "Personal",
+    slug: "personal",
+    avatarUrl: null,
+    isPersonal: true,
+    memberCount: 1,
+  };
+  const TEAM_ORG = {
+    ...PERSONAL,
+    id: "acme",
+    name: "Acme",
+    slug: "acme",
+    isPersonal: false,
+    memberCount: 3,
+  };
+
+  beforeEach(() => {
+    useOrgTeamStore.setState({
+      activeOrgID: TEAM_ORG.id,
+      activeTeamID: null,
+      orgs: [PERSONAL, TEAM_ORG],
+      teams: [],
+      isLoaded: true,
+      personalOrgID: PERSONAL.id,
+    });
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () =>
+        new Response(notAMember, {
+          status: 403,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    useOrgTeamStore.setState({
+      activeOrgID: null,
+      orgs: [],
+      teams: [],
+      personalOrgID: null,
+    });
+    window.localStorage.clear();
+  });
+
+  it.each([
+    [
+      "a request",
+      (api: BackendAPI) => (api as any)._makeClientRequest("GET", "/x"),
+    ],
+    [
+      "an upload",
+      (api: BackendAPI) =>
+        (api as any)._uploadFile("/upload", new File(["x"], "x.txt")),
+    ],
+    [
+      "an upload with progress",
+      (api: BackendAPI) => api.uploadFile(new File(["x"], "x.txt")),
+    ],
+  ])(
+    "opens the personal organization when %s there is refused",
+    async (_, call) => {
+      vi.stubGlobal("XMLHttpRequest", refusingXHR(notAMember));
+
+      await expect(
+        call(new BackendAPI("http://test", "ws://test")),
+      ).rejects.toThrow();
+
+      expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL.id);
+    },
+  );
+
+  it("reports the refusal against the organization the request named, so one opened while it was out stays open", async () => {
+    const otherTeam = { ...TEAM_ORG, id: "other-team", name: "Other" };
+    useOrgTeamStore.setState({ orgs: [PERSONAL, TEAM_ORG, otherTeam] });
+    let answer: (response: Response) => void = () => {};
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          answer = resolve;
+        }),
+    );
+
+    const request = (
+      new BackendAPI("http://test", "ws://test") as any
+    )._makeClientRequest("GET", "/x");
+    useOrgTeamStore.getState().setActiveOrg(otherTeam.id);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    answer(
+      new Response(notAMember, {
+        status: 403,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    await expect(request).rejects.toThrow();
+
+    expect(
+      new Headers(fetchMock.mock.calls[0][1]?.headers).get(ORG_HEADER_NAME),
+    ).toBe(TEAM_ORG.id);
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(otherTeam.id);
+  });
+});
+
+function refusingXHR(body: string) {
+  return class RefusedXHR {
     status = 403;
-    responseText = banned;
+    responseText = body;
     withCredentials = false;
     upload = { addEventListener() {} };
     private onLoad: (() => void) | undefined;
@@ -188,11 +458,13 @@ describe("BackendAPI on a banned account", () => {
 
     open() {}
 
+    setRequestHeader() {}
+
     send() {
       this.onLoad?.();
     }
-  }
-});
+  };
+}
 
 describe("BackendAPI WebSocket failure logging", () => {
   const sockets = FakeWebSocket.instances;

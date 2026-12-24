@@ -5,6 +5,7 @@ import logging
 import secrets
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
+from copy import copy
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -24,6 +25,11 @@ from backend.data.model import (
     is_sdk_default,
 )
 from backend.data.redis_client import get_redis_async
+from backend.integrations.credential_scope import (
+    PersonalConnectionsClosedError,
+    acting_team_expert,
+    credential_organization_id,
+)
 from backend.integrations.providers import canonical_provider
 from backend.util.cache import thread_cached
 from backend.util.exceptions import InvalidInputError
@@ -335,6 +341,22 @@ def is_system_provider(provider: str) -> bool:
 
 
 class IntegrationCredentialsStore:
+    def __init__(self):
+        self._organization_id: str | None = None
+        self._scope_bound = False
+
+    @property
+    def organization_id(self) -> str | None:
+        return (
+            self._organization_id if self._scope_bound else credential_organization_id()
+        )
+
+    def scoped(self, organization_id: str | None) -> "IntegrationCredentialsStore":
+        store = copy(self)
+        store._organization_id = organization_id
+        store._scope_bound = True
+        return store
+
     @thread_cached
     async def locks(self) -> AsyncRedisKeyedMutex:
         # Per-thread: copilot executor runs worker threads with separate event
@@ -344,6 +366,14 @@ class IntegrationCredentialsStore:
 
     @property
     def db_manager(self):
+        """Every read and write of somebody's own connections goes through
+        here, so none is made for a team's expert.
+
+        Raises:
+            PersonalConnectionsClosedError: the work is a team's expert's.
+        """
+        if acting_team_expert() is not None:
+            raise PersonalConnectionsClosedError()
         if prisma.is_connected():
             from backend.data import user
 
@@ -368,7 +398,11 @@ class IntegrationCredentialsStore:
         ``locked_user_integrations(user_id)``, so the list it writes back
         can't drop a concurrent write.
         """
-        return list(await self.db_manager.get_user_credentials(user_id=user_id))
+        return list(
+            await self.db_manager.get_user_credentials(
+                user_id=user_id, organization_id=self.organization_id
+            )
+        )
 
     async def add_creds(self, user_id: str, credentials: Credentials) -> None:
         check_storable_size(credentials)
@@ -480,8 +514,7 @@ class IntegrationCredentialsStore:
                 f"System credential #{updated.id} cannot be updated directly"
             )
         async with await self.locked_user_integrations(user_id):
-            persisted = await self._get_persisted_user_creds_unlocked(user_id)
-            current = next((c for c in persisted if c.id == updated.id), None)
+            persisted, current = await self._persisted_with(user_id, updated.id)
             if not current:
                 raise ValueError(
                     f"Credentials with ID {updated.id} "
@@ -514,11 +547,31 @@ class IntegrationCredentialsStore:
                     f"to more restrictive set of scopes {updated.scopes}"
                 )
 
-            # Update only persisted credentials — no side-effectful provisioning
-            updated_credentials_list = [
-                updated if c.id == updated.id else c for c in persisted
-            ]
-            await self._set_user_integration_creds(user_id, updated_credentials_list)
+            await self._store_updated_creds(user_id, persisted, updated)
+
+    async def _persisted_with(
+        self, user_id: str, credentials_id: str
+    ) -> tuple[list[Credentials], Credentials | None]:
+        """The persisted list `_store_updated_creds` writes back, read under
+        the caller's lock, and the item *credentials_id* in it.
+        `SharedCredentialsStore` reads only that item, as it writes only that
+        row. The two go together: an override returning less than the whole
+        list must override `_store_updated_creds` too, or the base one writes
+        that partial list back as the whole."""
+        persisted = await self._get_persisted_user_creds_unlocked(user_id)
+        return persisted, next((c for c in persisted if c.id == credentials_id), None)
+
+    async def _store_updated_creds(
+        self, user_id: str, persisted: list[Credentials], updated: Credentials
+    ) -> None:
+        """Write *updated*, already checked against the stored copy, back.
+        A person's list is replaced whole; `SharedCredentialsStore` writes the
+        one row."""
+        # Update only persisted credentials — no side-effectful provisioning
+        updated_credentials_list = [
+            updated if c.id == updated.id else c for c in persisted
+        ]
+        await self._set_user_integration_creds(user_id, updated_credentials_list)
 
     async def upsert_single_provider_creds(
         self,
@@ -592,7 +645,7 @@ class IntegrationCredentialsStore:
 
     async def has_managed_credential(self, user_id: str, provider: str) -> bool:
         """Check if a managed credential exists for *provider*."""
-        persisted = await self.db_manager.get_user_credentials(user_id=user_id)
+        persisted = await self._get_persisted_user_creds_unlocked(user_id)
         return any(c.provider == provider and c.is_managed for c in persisted)
 
     async def add_managed_credential(
@@ -629,6 +682,7 @@ class IntegrationCredentialsStore:
         initiated_by_api_key_id: Optional[str] = None,
         credential_id: Optional[str] = None,
         native: bool = False,
+        server: Optional[str] = None,
     ) -> tuple[str, str]:
         token = secrets.token_urlsafe(32)
         if native:
@@ -644,10 +698,12 @@ class IntegrationCredentialsStore:
             expires_at=int(expires_at.timestamp()),
             scopes=scopes,
             credential_id=credential_id,
+            organization_id=self.organization_id,
             # External API OAuth flow fields
             callback_url=callback_url,
             state_metadata=state_metadata or {},
             initiated_by_api_key_id=initiated_by_api_key_id,
+            server=server,
         )
         check_storable_size(state)
 
@@ -785,7 +841,9 @@ class IntegrationCredentialsStore:
     ) -> None:
         # Remove default credentials from the list
         credentials = [c for c in credentials if c not in DEFAULT_CREDENTIALS]
-        await self.db_manager.set_user_credentials(user_id, credentials)
+        await self.db_manager.set_user_credentials(
+            user_id, credentials, organization_id=self.organization_id
+        )
 
     async def _get_user_integrations(self, user_id: str) -> UserIntegrations:
         return await self.db_manager.get_user_integrations(user_id=user_id)
@@ -800,7 +858,20 @@ class IntegrationCredentialsStore:
         ``_get_user_integrations`` or the edit-as-read trick, which would
         otherwise trigger a spurious DB write + Redis lock round-trip.
         """
-        return await self._get_user_integrations(user_id)
+        integrations = await self._get_user_integrations(user_id)
+        if not await self.is_personal_scope(user_id):
+            integrations = integrations.model_copy(deep=True)
+            integrations.credentials = []
+            integrations.managed_credentials.ayrshare_profile_key = None
+        return integrations
+
+    async def is_personal_scope(self, user_id: str) -> bool:
+        if self.organization_id is None:
+            return True
+        personal_org_id = await self.db_manager.get_user_personal_organization_id(
+            user_id=user_id
+        )
+        return self.organization_id == personal_org_id
 
     async def locked_user_integrations(self, user_id: str):
         key = (f"user:{user_id}", "integrations")

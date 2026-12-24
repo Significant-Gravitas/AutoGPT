@@ -772,6 +772,33 @@ describe("CredentialsInput – blocks that refuse the platform's keys", () => {
     );
   });
 
+  it("lets go of a refused system credential, and leaves the user's own to pick where it doesn't select by itself", async () => {
+    const onSelectionChange = vi.fn();
+    mockExa([systemCredential, ownCredential]);
+
+    render(
+      <StatefulCredentialsInput
+        schema={{ ...exaSchema, refuses_platform_credentials: true }}
+        initial={{
+          id: systemCredential.id,
+          provider: "exa",
+          title: systemCredential.title,
+          type: systemCredential.type,
+        }}
+        onSelectionChange={onSelectionChange}
+        autoSelect={false}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(onSelectionChange).toHaveBeenCalledWith(undefined),
+    );
+    expect(onSelectionChange).toHaveBeenCalledTimes(1);
+    expect(
+      await screen.findByRole("option", { name: /My Exa key/ }),
+    ).toBeDefined();
+  });
+
   it("still auto-selects a lone system credential for other blocks", async () => {
     const onSelectionChange = vi.fn();
     mockExa([systemCredential]);

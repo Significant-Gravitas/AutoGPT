@@ -125,7 +125,7 @@ class TestDescribeComputer:
         assert info.box.cpu_count == 1 and info.box.memory_mb == 2048
         assert info.screen_on is True
         assert info.mounts[SHARED_PATH].startswith("autogpt-user-")
-        list_mock.assert_awaited_once_with(owner, "k")
+        list_mock.assert_awaited_once_with(owner, "k", user_id=None)
         # Describing must never resume a paused box.
         desktop_cls.assert_not_called()
 
@@ -202,7 +202,7 @@ class TestOpenDesktopFromUI:
                 await open_desktop_from_ui(
                     owner, {}, "e2b-key", user_id=_USER, session_id=_SESSION
                 )
-        allowance.assert_awaited_once_with(_USER, surface="chat")
+        allowance.assert_awaited_once_with(_USER, None, surface="chat")
         opened.assert_not_awaited()
         charged.assert_not_awaited()
 
@@ -270,6 +270,36 @@ class TestOpenDesktopFromUI:
             )
         charged.assert_awaited_once()
         assert charged.await_args.kwargs["chat_session_id_override"] == owner.id
+
+    async def test_desktop_allowance_and_charge_use_saved_organization(self):
+        owner = SandboxOwner(kind="session", id=f"sess-{uuid4().hex}")
+        try:
+            with (
+                patch(
+                    f"{_C}.platform_spend_refusal", AsyncMock(return_value=None)
+                ) as allowance,
+                patch(f"{_C}.open_desktop", AsyncMock(return_value="stream")),
+                patch(f"{_C}.persist_and_record_usage", AsyncMock()) as charged,
+                patch(
+                    "backend.copilot.org_cost_context.team_org_id_for",
+                    AsyncMock(return_value="saved-org"),
+                ) as attribution,
+            ):
+                await open_desktop_from_ui(
+                    owner,
+                    {},
+                    "fixture",
+                    user_id=_USER,
+                    session_id=owner.id,
+                    organization_id="saved-org",
+                )
+            allowance.assert_awaited_once_with(_USER, "saved-org", surface="chat")
+            attribution.assert_awaited_once_with(_USER, "saved-org")
+            assert charged.await_args.kwargs["org_id"] == "saved-org"
+        finally:
+            await (await get_redis_async()).delete(
+                f"{self.prefix}{owner.kind}:{owner.id}"
+            )
 
     async def test_a_start_the_sandbox_limits_refuse_is_not_charged(self):
         """The limits refuse before any box is started or woken, so nothing ran."""

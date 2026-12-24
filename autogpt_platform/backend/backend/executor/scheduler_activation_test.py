@@ -1,5 +1,6 @@
 """Tests for the schedule.created record written when a schedule is persisted."""
 
+import uuid
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -83,6 +84,22 @@ def test_graph_schedule_records_activity_event_and_product_event(
     assert props["graph_id"] == "graph-1"
     assert props["schedule_id"] == "sched-1"
     assert "name" not in props
+
+
+def test_each_schedule_created_event_is_keyed_by_an_id_of_its_own(
+    db_client: Mock, track_created: Mock
+) -> None:
+    """Sent with an id minted for it, so the client's resend after a lost
+    answer records it once; two events never share one."""
+    _record_graph_schedule_created(_graph_args(), _job(), title="Daily digest")
+    _record_graph_schedule_created(_graph_args(), _job(), title="Daily digest")
+
+    keys = [
+        call.kwargs["event_id"]
+        for call in db_client.create_activity_event.call_args_list
+    ]
+    assert len(set(keys)) == 2
+    assert all(uuid.UUID(key).version == 4 for key in keys)
 
 
 def test_expert_schedule_targets_expert(db_client: Mock, track_created: Mock) -> None:

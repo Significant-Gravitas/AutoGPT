@@ -17,14 +17,14 @@ from backend.copilot.model import (
     ChatSessionOrigin,
     PendingQuestion,
 )
-from backend.data import notification_bus
 from backend.data.alerts import AlertConditionDTO
 from backend.data.notification_bus import (
     AsyncRedisNotificationEventBus,
     NotificationEvent,
 )
 from backend.notifications import review_alerts
-from backend.notifications.push import triggers
+from backend.notifications.alert_causes import AwaitingReviewCause
+from backend.notifications.push import delivery, triggers
 from backend.notifications.review_alerts import sync_awaiting_review
 
 USER = "user-1"
@@ -39,24 +39,6 @@ async def _settle() -> None:
         await asyncio.sleep(0)
 
 
-@pytest.fixture
-def sent(mocker):
-    messages: list = []
-
-    async def _send(user_id, message):
-        messages.append((user_id, message))
-        return 1
-
-    mocker.patch.object(triggers, "send_to_user", side_effect=_send)
-    return messages
-
-
-@pytest.fixture
-def web_push(mocker):
-    mocker.patch.object(AsyncRedisNotificationEventBus, "publish_event", AsyncMock())
-    return mocker.patch.object(notification_bus, "send_push_for_user", AsyncMock())
-
-
 # ---------- waiting approvals ---------- #
 
 
@@ -66,7 +48,12 @@ def _condition(count: int, status: AlertConditionStatus) -> AlertConditionDTO:
         user_id=USER,
         cause=AlertCause.AWAITING_REVIEW,
         cause_key=f"awaiting_review:chat:{SESSION}",
-        data={"count": count},
+        data=AwaitingReviewCause(
+            cta_path=f"/copilot?sessionId={SESSION}",
+            agent="Otto",
+            count=count,
+            since_label="3 Dec 2026, 09:30 UTC",
+        ).model_dump(mode="json"),
         status=status,
         created_at=NOW,
         sent_at=None,
@@ -122,7 +109,12 @@ def _seed_reviews(mocker, numbers: list[int]) -> None:
 
 
 def _review(number: int):
-    return review_alerts._QueueEnd(nodeExecId=f"review-{number}", createdAt=NOW)
+    return review_alerts._QueueEnd(
+        nodeExecId=f"review-{number}",
+        createdAt=NOW,
+        organizationId="org-1",
+        teamId="team-1",
+    )
 
 
 def _first_by(rows: list, order):
@@ -151,7 +143,9 @@ async def test_a_waiting_approval_reaches_the_phone_once(mocker, alerts, sent):
     assert user_id == USER
     assert message.kind == "approval" and message.category == "needs_you"
     assert message.title == "Otto is waiting on your review"
-    assert message.href == f"/copilot?sessionId={SESSION}"
+    assert message.href == (
+        f"/copilot?organizationId=org-1&teamId=team-1&sessionId={SESSION}"
+    )
     assert message.collapse_id == f"awaiting_review:chat:{SESSION}"
     assert message.badge == 1
 
@@ -234,7 +228,7 @@ async def test_a_resolved_alert_raised_again_counts_from_zero(mocker, alerts, se
 @pytest.mark.asyncio
 async def test_a_failing_sender_does_not_fail_the_review_sync(mocker, alerts):
     mocker.patch.object(
-        triggers, "send_to_user", AsyncMock(side_effect=RuntimeError("Expo down"))
+        delivery, "send_to_user", AsyncMock(side_effect=RuntimeError("Expo down"))
     )
     _seed_waiting(mocker, 1)
 
@@ -253,6 +247,7 @@ def _chat(
     question: str | None = None,
     messages: list[ChatMessage] | None = None,
     origin: ChatSessionOrigin | None = "interactive",
+    asked_at: datetime = NOW,
 ) -> PaginatedMessages:
     session = ChatSessionInfo(
         session_id=SESSION,
@@ -264,7 +259,9 @@ def _chat(
     )
     session.metadata.origin = origin
     if question:
-        session.metadata.pending_question = PendingQuestion(text=question, asked_at=NOW)
+        session.metadata.pending_question = PendingQuestion(
+            text=question, asked_at=asked_at
+        )
     return PaginatedMessages(
         messages=messages or [],
         has_more=False,
@@ -445,7 +442,7 @@ async def test_other_events_send_nothing_to_the_phone(chat, sent, web_push):
 @pytest.mark.asyncio
 async def test_a_failing_sender_does_not_fail_the_publish(mocker, chat, web_push):
     mocker.patch.object(
-        triggers, "send_to_user", AsyncMock(side_effect=RuntimeError("Expo down"))
+        delivery, "send_to_user", AsyncMock(side_effect=RuntimeError("Expo down"))
     )
     chat.chats.get_chat_messages_paginated.return_value = _chat(
         messages=[ChatMessage(role="assistant", content="Done.", sequence=1)],

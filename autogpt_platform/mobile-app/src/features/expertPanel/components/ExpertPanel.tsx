@@ -8,6 +8,7 @@ import { FileLibrary } from "@/features/files/components/FileLibrary";
 import { createStyles, spacing, useColors } from "@/lib/theme";
 
 import { ActivityTab } from "./ActivityTab";
+import { NotificationsRow } from "./NotificationsRow";
 import { PanelTopBar } from "./PanelTopBar";
 import { PanelTabs, type PanelTab } from "./PanelTabs";
 
@@ -71,6 +72,7 @@ export function ExpertPanel({
           </Text>
         ) : null}
       </View>
+      <NotificationsRow expertID={expertID} expertName={name} isOpen={isOpen} />
       <PanelTabs selected={tab} onSelect={setTab} />
       {tab === "activity" ? (
         <ActivityTab
