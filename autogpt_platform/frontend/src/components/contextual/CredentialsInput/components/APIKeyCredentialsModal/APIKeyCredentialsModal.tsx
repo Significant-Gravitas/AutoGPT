@@ -9,6 +9,8 @@ import {
   BlockIOCredentialsSubSchema,
   CredentialsMetaInput,
 } from "@/lib/autogpt-server-api/types";
+import { getApiKeyWording } from "../../helpers";
+import { ApiKeyHelpLink } from "./ApiKeyHelpLink";
 import { useAPIKeyCredentialsModal } from "./useAPIKeyCredentialsModal";
 
 type Props = {
@@ -40,9 +42,11 @@ export function APIKeyCredentialsModal({
     return null;
   }
 
+  const wording = getApiKeyWording(schema.credentials_provider?.[0]);
+
   return (
     <Dialog
-      title={`Add new API key for ${providerName ?? ""}`}
+      title={`Add new ${wording.lower} for ${providerName ?? ""}`}
       controlled={{
         isOpen: open,
         set: (isOpen) => {
@@ -56,10 +60,18 @@ export function APIKeyCredentialsModal({
     >
       <Dialog.Content>
         {schemaDescription && (
-          <Text variant="body-tight" as="p" tone="secondary" className="mb-4">
+          <Text
+            variant="body"
+            leading="5"
+            as="p"
+            tone="secondary"
+            className="mb-4"
+          >
             {schemaDescription}
           </Text>
         )}
+
+        <ApiKeyHelpLink wording={wording} className="mb-4" />
 
         <FormProvider {...form}>
           <form
@@ -74,7 +86,7 @@ export function APIKeyCredentialsModal({
                   id="title"
                   label="Name"
                   type="text"
-                  placeholder="Enter a name for this API Key..."
+                  placeholder={`Enter a name for this ${wording.title}...`}
                   {...field}
                 />
               )}
@@ -86,17 +98,20 @@ export function APIKeyCredentialsModal({
                 <>
                   <Input
                     id="apiKey"
-                    label="API Key"
+                    label={wording.title}
                     type="password"
-                    placeholder="Enter API Key..."
+                    placeholder={`Enter ${wording.title}...`}
                     hint={
                       schema.credentials_scopes ? (
-                        <FormDescription className="text-body-sm leading-inherit">
+                        <FormDescription size="body-sm">
                           Required scope(s) for this block:{" "}
                           {schema.credentials_scopes?.map((s, i, a) => (
                             <span key={i}>
                               <Text
-                                variant="small-mono-bold-tight"
+                                variant="small"
+                                weight="bold"
+                                mono
+                                leading="4"
                                 as="code"
                                 tone="inherit"
                               >
@@ -138,7 +153,7 @@ export function APIKeyCredentialsModal({
               loading={isSubmitting}
               disabled={isSubmitting}
             >
-              Add API Key
+              Add {wording.title}
             </Button>
           </form>
         </FormProvider>

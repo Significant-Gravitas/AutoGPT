@@ -1,9 +1,10 @@
+import asyncio
 from types import SimpleNamespace
 from typing import Any, Literal
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 
 from backend.blocks.mcp.block import MCPToolBlock
 from backend.copilot.rate_limit import UserPaywalledError
@@ -38,11 +39,29 @@ HTTPHeadersInput = CredentialsMetaInput[
 OPENAI_KEY = APIKeyCredentials(id="cred-1", provider="openai", api_key=SecretStr("k"))
 
 
+def _processor(manager: MagicMock) -> SimpleNamespace:
+    """The execution processor ``execute_node`` takes its credentials manager
+    from; scoping that manager to the run's organization returns the stub."""
+    manager.scoped = MagicMock(return_value=manager)
+    return SimpleNamespace(creds_manager=manager)
+
+
+def _lease(credentials):
+    lease = MagicMock(credentials=credentials, is_active=True)
+    lease.release = AsyncMock()
+    lease.validate = AsyncMock()
+
+    async def wait_for_failure():
+        await asyncio.Event().wait()
+
+    lease.wait_for_failure = wait_for_failure
+    return lease
+
+
 @pytest.mark.asyncio
 async def test_execute_node_injects_and_releases_credential_lease():
     credentials = _codex_credentials("cred-1")
-    lease = MagicMock(credentials=credentials)
-    lease.release = AsyncMock()
+    lease = _lease(credentials)
     manager = MagicMock()
     manager.acquire_lease = AsyncMock(return_value=lease)
     captured: dict[str, object] = {}
@@ -53,7 +72,7 @@ async def test_execute_node_injects_and_releases_credential_lease():
         async for item in execute_node(
             _node(block),
             _entry({"credentials": _credential_metadata("cred-1")}),
-            SimpleNamespace(creds_manager=manager),
+            _processor(manager),
         )
     ]
 
@@ -108,7 +127,7 @@ async def test_credentials_that_never_refresh_run_without_a_lease(
         async for item in execute_node(
             _node(block),
             _entry({"credentials": _metadata_of(credentials)}),
-            SimpleNamespace(creds_manager=manager),
+            _processor(manager),
         )
     ]
 
@@ -133,7 +152,7 @@ async def test_oauth_credential_labelled_as_an_api_key_is_refused():
             execute_node(
                 _node(block),
                 _entry({"credentials": mislabelled}),
-                SimpleNamespace(creds_manager=manager),
+                _processor(manager),
             )
         )
 
@@ -151,12 +170,12 @@ async def test_missing_api_key_fails_the_node_unless_the_field_has_a_default(
     captured: dict[str, object] = {}
     block = _block_with_credentials({"credentials": OpenAIKeyInput}, captured)
     block.input_schema.model_fields = {
-        "credentials": SimpleNamespace(default={} if field_has_default else None)
+        "credentials": Field(default={} if field_has_default else None)
     }
     run = execute_node(
         _node(block),
         _entry({"credentials": _metadata_of(OPENAI_KEY)}),
-        SimpleNamespace(creds_manager=manager),
+        _processor(manager),
     )
 
     if not field_has_default:
@@ -170,8 +189,7 @@ async def test_missing_api_key_fails_the_node_unless_the_field_has_a_default(
 
 @pytest.mark.asyncio
 async def test_execute_node_releases_first_lease_when_second_acquisition_fails():
-    first = MagicMock(credentials=_codex_credentials("cred-1"))
-    first.release = AsyncMock()
+    first = _lease(_codex_credentials("cred-1"))
     manager = MagicMock()
     manager.acquire_lease = AsyncMock(
         side_effect=[first, RuntimeError("second acquisition failed")]
@@ -193,7 +211,7 @@ async def test_execute_node_releases_first_lease_when_second_acquisition_fails()
             execute_node(
                 _node(block),
                 _entry(inputs),
-                SimpleNamespace(creds_manager=manager),
+                _processor(manager),
             )
         )
 
@@ -219,7 +237,7 @@ async def test_reference_only_credential_is_validated_without_outer_lease():
         async for item in execute_node(
             _node(block),
             _entry({"codex_credentials": metadata}),
-            SimpleNamespace(creds_manager=manager),
+            _processor(manager),
         )
     ]
 
@@ -229,6 +247,224 @@ async def test_reference_only_credential_is_validated_without_outer_lease():
     assert captured["input_data"]["codex_credentials"] == metadata
     assert "codex_credentials" not in captured
     assert "credential_leases" not in captured
+
+
+@pytest.mark.asyncio
+async def test_a_run_queued_to_use_its_owners_credentials_reads_only_its_runner():
+    """A run queued while grants could lend their owner's credentials, whose
+    node still names the owner's, reads the person running it alone: the
+    owner's store is never asked, and the node fails as for any connection
+    they don't have."""
+    manager = MagicMock()
+    manager.acquire_lease = AsyncMock(side_effect=ValueError("not theirs"))
+    block = _block_with_credentials({"credentials": CodexCredentialsInput}, {})
+    # Required, without a default: the node can't run without the connection.
+    block.input_schema.model_fields = {
+        "credentials": SimpleNamespace(default=None, is_required=lambda: True)
+    }
+    owners = _credential_metadata("owner-cred")
+    queued = ExecutionContext.model_validate(
+        {
+            "credentials_owner_id": "owner-1",
+            "credentials_grant_id": "grant-1",
+            "organization_id": "org-1",
+        }
+    )
+    source = AsyncMock(return_value=None)
+
+    with (
+        patch("backend.executor.manager.enforce_codex_access", new=AsyncMock()),
+        patch("backend.executor.run_credentials.shared_source", new=source),
+        pytest.raises(ValueError, match="not theirs"),
+    ):
+        async for _ in execute_node(
+            _node(block, input_default={"credentials": owners}),
+            _entry({"credentials": owners}, execution_context=queued),
+            _processor(manager),
+        ):
+            pass
+
+    manager.acquire_lease.assert_awaited_once_with("user-1", "owner-cred")
+    source.assert_awaited_once_with(manager, "user-1", "org-1", "owner-cred")
+
+
+@pytest.mark.asyncio
+async def test_a_persons_run_reads_a_shared_connection_through_its_owner():
+    """A connection that isn't the person's own, which their team owns and
+    they may use, is leased under the team's key once their own store has no
+    such one, and its title stays out of the run's record."""
+    lease = _lease(_codex_credentials("cred-1"))
+    manager = MagicMock()
+    manager.acquire_lease = AsyncMock(side_effect=[ValueError("not theirs"), lease])
+    captured: dict[str, object] = {}
+    block = _block_with_credentials({"credentials": CodexCredentialsInput}, captured)
+    source = AsyncMock(return_value=(manager, "team:team-1"))
+    metadata = {**_credential_metadata("cred-1"), "title": "Team sign-in"}
+
+    with patch("backend.executor.run_credentials.shared_source", new=source):
+        outputs = [
+            item
+            async for item in execute_node(
+                _node(block),
+                _entry(
+                    {"credentials": metadata},
+                    execution_context=ExecutionContext(organization_id="org-1"),
+                ),
+                _processor(manager),
+            )
+        ]
+
+    assert outputs == [("response", "ok")]
+    source.assert_awaited_once_with(manager, "user-1", "org-1", "cred-1")
+    assert manager.acquire_lease.await_args_list == [
+        call("user-1", "cred-1"),
+        call("team:team-1", "cred-1"),
+    ]
+    assert captured["input_data"]["credentials"]["title"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_persons_own_connection_needs_no_shared_lookup_and_keeps_its_title():
+    """A person's own connection is read as before: no lookup among the
+    team's and the organization's, so an outage there can't fail it, and its
+    title stays in the run's record."""
+    lease = _lease(_codex_credentials("cred-1"))
+    manager = MagicMock()
+    manager.acquire_lease = AsyncMock(return_value=lease)
+    captured: dict[str, object] = {}
+    block = _block_with_credentials({"credentials": CodexCredentialsInput}, captured)
+    source = AsyncMock(side_effect=ConnectionError("the database manager is down"))
+    metadata = {**_credential_metadata("cred-1"), "title": "My sign-in"}
+
+    with patch("backend.executor.run_credentials.shared_source", new=source):
+        outputs = [
+            item
+            async for item in execute_node(
+                _node(block),
+                _entry(
+                    {"credentials": metadata},
+                    execution_context=ExecutionContext(organization_id="org-1"),
+                ),
+                _processor(manager),
+            )
+        ]
+
+    assert outputs == [("response", "ok")]
+    source.assert_not_awaited()
+    manager.acquire_lease.assert_awaited_once_with("user-1", "cred-1")
+    assert captured["input_data"]["credentials"]["title"] == "My sign-in"
+
+
+@pytest.mark.parametrize(
+    "lookup_fails", [False, True], ids=["nothing shared matches", "lookup raised"]
+)
+@pytest.mark.asyncio
+async def test_a_field_with_a_default_runs_without_only_when_nothing_shared_matches(
+    lookup_fails: bool,
+):
+    """A field with a default, whose connection the person's own store
+    lacks, runs without one when no team's or organization's connection they
+    may use matches either. When that lookup raised, the node fails instead,
+    as a failed read of their own store does: an outage doesn't quietly run
+    the node without a connection they may have."""
+    manager = MagicMock()
+    manager.acquire_lease = AsyncMock(side_effect=ValueError("not theirs"))
+    captured: dict[str, object] = {}
+    block = _block_with_credentials({"credentials": CodexCredentialsInput}, captured)
+    block.input_schema.model_fields = {
+        "credentials": SimpleNamespace(default={}, is_required=lambda: False)
+    }
+    source = AsyncMock(
+        return_value=None,
+        side_effect=(
+            ConnectionError("the database manager is down") if lookup_fails else None
+        ),
+    )
+    run = execute_node(
+        _node(block),
+        _entry(
+            {"credentials": _credential_metadata("cred-1")},
+            execution_context=ExecutionContext(organization_id="org-1"),
+        ),
+        _processor(manager),
+    )
+
+    with patch("backend.executor.run_credentials.shared_source", new=source):
+        if lookup_fails:
+            with pytest.raises(ConnectionError):
+                [item async for item in run]
+            assert "input_data" not in captured
+        else:
+            assert [item async for item in run] == [("response", "ok")]
+            assert captured["input_data"]["credentials"] is None
+
+    source.assert_awaited_once_with(manager, "user-1", "org-1", "cred-1")
+
+
+@pytest.mark.asyncio
+async def test_a_reference_only_field_reads_a_shared_connection_through_its_owner():
+    """A runtime-managed reference to a team's connection is read in the
+    team's store once the person's own has no such one, as a leased one is,
+    and its title stays out of the run's record."""
+    credentials = _codex_credentials("cred-1")
+    manager = MagicMock()
+    manager.get = AsyncMock(side_effect=[None, credentials])
+    captured: dict[str, object] = {}
+    block = _block_with_credentials(
+        {"credentials": CodexCredentialsInput},
+        captured,
+        reference_only_fields={"credentials"},
+    )
+    source = AsyncMock(return_value=(manager, "team:team-1"))
+
+    with (
+        patch("backend.executor.run_credentials.shared_source", new=source),
+        patch("backend.executor.manager.enforce_codex_access", new=AsyncMock()),
+    ):
+        outputs = [
+            item
+            async for item in execute_node(
+                _node(block),
+                _entry(
+                    {
+                        "credentials": {
+                            **_credential_metadata("cred-1"),
+                            "title": "Team sign-in",
+                        }
+                    },
+                    execution_context=ExecutionContext(organization_id="org-1"),
+                ),
+                _processor(manager),
+            )
+        ]
+
+    assert outputs == [("response", "ok")]
+    assert manager.get.await_args_list == [
+        call("user-1", "cred-1"),
+        call("team:team-1", "cred-1"),
+    ]
+    assert captured["input_data"]["credentials"]["title"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_run_hands_its_organization_to_picker_credentials():
+    """Picked sign-ins resolve in the run's organization, as its other
+    credentials do."""
+    manager = MagicMock()
+    picker = AsyncMock(return_value=({}, []))
+
+    with patch("backend.executor.manager.acquire_auto_credentials", new=picker):
+        outputs = [
+            item
+            async for item in execute_node(
+                _node(_block_with_credentials({}, {})),
+                _entry({}, execution_context=ExecutionContext(organization_id="org-1")),
+                _processor(manager),
+            )
+        ]
+
+    assert outputs == [("response", "ok")]
+    assert picker.await_args.kwargs["organization_id"] == "org-1"
 
 
 def _discriminated_reference_block(
@@ -285,7 +521,7 @@ async def test_platform_transport_ignores_attached_codex_credential(
             async for item in execute_node(
                 node,
                 _entry(inputs),
-                SimpleNamespace(creds_manager=manager),
+                _processor(manager),
             )
         ]
 
@@ -320,7 +556,7 @@ async def test_legacy_and_codex_transports_resolve_attached_codex_credential(
             async for item in execute_node(
                 _node(block),
                 _entry(inputs),
-                SimpleNamespace(creds_manager=manager),
+                _processor(manager),
             )
         ]
 
@@ -347,7 +583,7 @@ async def test_required_unmapped_credential_still_fails_closed():
                         "codex_credentials": _credential_metadata("cred-1"),
                     }
                 ),
-                SimpleNamespace(creds_manager=manager),
+                _processor(manager),
             )
         )
 
@@ -357,8 +593,7 @@ async def test_required_unmapped_credential_still_fails_closed():
 @pytest.mark.asyncio
 async def test_codex_credential_is_rejected_and_released_without_entitlement():
     credentials = _codex_credentials("cred-1")
-    lease = MagicMock(credentials=credentials)
-    lease.release = AsyncMock()
+    lease = _lease(credentials)
     manager = MagicMock()
     manager.acquire_lease = AsyncMock(return_value=lease)
     block = _block_with_credentials({"credentials": CodexCredentialsInput}, {})
@@ -372,7 +607,7 @@ async def test_codex_credential_is_rejected_and_released_without_entitlement():
             execute_node(
                 _node(block),
                 _entry({"credentials": _credential_metadata("cred-1")}),
-                SimpleNamespace(creds_manager=manager),
+                _processor(manager),
             )
         )
 
@@ -384,8 +619,7 @@ async def test_codex_credential_is_rejected_and_released_without_entitlement():
 @pytest.mark.asyncio
 async def test_credential_metadata_cannot_hide_authoritative_codex_provider():
     credentials = _codex_credentials("cred-1")
-    lease = MagicMock(credentials=credentials)
-    lease.release = AsyncMock()
+    lease = _lease(credentials)
     manager = MagicMock()
     manager.acquire_lease = AsyncMock(return_value=lease)
     captured: dict[str, object] = {}
@@ -406,7 +640,7 @@ async def test_credential_metadata_cannot_hide_authoritative_codex_provider():
             execute_node(
                 _node(block),
                 _entry({"credentials": disguised_metadata}),
-                SimpleNamespace(creds_manager=manager),
+                _processor(manager),
             )
         )
 
@@ -424,8 +658,7 @@ async def test_mcp_node_takes_the_run_credentials_from_its_input_mask():
         scopes=[],
         metadata={"mcp_server_url": "https://mcp.example.com/mcp"},
     )
-    lease = MagicMock(credentials=credentials)
-    lease.release = AsyncMock()
+    lease = _lease(credentials)
     manager = MagicMock()
     manager.acquire_lease = AsyncMock(return_value=lease)
     block = MCPToolBlock()
@@ -448,7 +681,7 @@ async def test_mcp_node_takes_the_run_credentials_from_its_input_mask():
             async for item in execute_node(
                 node,
                 _entry({"credentials": "a tool argument"}),
-                SimpleNamespace(creds_manager=manager),
+                _processor(manager),
                 nodes_input_masks={"node-1": {"credentials": run_credentials}},
             )
         ]
@@ -464,22 +697,30 @@ def _block_with_credentials(
     captured: dict[str, object],
     *,
     reference_only_fields: set[str] | None = None,
+    credential_discriminators: (
+        dict[str, tuple[str, dict[str, ProviderName]]] | None
+    ) = None,
 ) -> MagicMock:
     reference_only_fields = reference_only_fields or set()
+    credential_discriminators = credential_discriminators or {}
     input_schema = MagicMock()
     input_schema.get_credentials_fields.return_value = credential_fields
     # A real `CredentialsFieldInfo`, not a stand-in carrying only the one
     # attribute the test happens to need: `execute_node` reads whatever the
     # field declares, so a partial fake fails with an AttributeError the moment
-    # the executor consults another one.
-    input_schema.get_credentials_fields_info.return_value = {
-        field_name: CredentialsFieldInfo(
-            credentials_provider=frozenset({ProviderName.CODEX}),
-            credentials_types=frozenset({"oauth2"}),
+    # the executor consults another one. Like a real block's, it matches the
+    # field's annotation, which `execute_node` holds the credentials to.
+    field_infos = {}
+    for field_name, input_type in credential_fields.items():
+        discriminator = credential_discriminators.get(field_name)
+        field_infos[field_name] = CredentialsFieldInfo(
+            credentials_provider=frozenset(input_type.allowed_providers()),
+            credentials_types=frozenset(input_type.allowed_cred_types()),
             credential_reference_only=field_name in reference_only_fields,
+            discriminator=discriminator[0] if discriminator else None,
+            discriminator_mapping=discriminator[1] if discriminator else None,
         )
-        for field_name in credential_fields
-    }
+    input_schema.get_credentials_fields_info.return_value = field_infos
     input_schema.get_auto_credentials_fields.return_value = {}
     block = MagicMock()
     block.id = "block-1"
@@ -497,10 +738,11 @@ def _block_with_credentials(
     return block
 
 
-def _node(block: MagicMock | MCPToolBlock) -> MagicMock:
+def _node(block: MagicMock | MCPToolBlock, *, input_default=None) -> MagicMock:
     node = MagicMock()
     node.block = block
-    node.input_default = {}
+    node.new_block.return_value = block
+    node.input_default = input_default or {}
     return node
 
 
@@ -532,7 +774,7 @@ async def test_an_expert_run_refuses_a_credential_not_granted_to_it(
             execute_node(
                 _node(block),
                 _entry({"credentials": metadata}, expert_id="expert-1"),
-                SimpleNamespace(creds_manager=manager),
+                _processor(manager),
             )
         )
 
@@ -569,7 +811,7 @@ async def test_a_granted_system_or_personal_credential_runs(
             async for item in execute_node(
                 _node(block),
                 _entry({"credentials": _metadata_of(OPENAI_KEY)}, expert_id=expert_id),
-                SimpleNamespace(creds_manager=manager),
+                _processor(manager),
             )
         ]
 
@@ -577,6 +819,88 @@ async def test_a_granted_system_or_personal_credential_runs(
     assert captured["credentials"] is OPENAI_KEY
     if expert_id is None or system:
         db.expert_allowed_credential_ids.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expert_id", [None, "expert-1"], ids=["personal", "expert"])
+async def test_a_resumed_run_on_a_retired_platform_key_says_what_to_use(
+    expert_id: str | None,
+):
+    """A run created before the platform's Ideogram key was retired skipped
+    the validation that explains it. Resumed, it fails with the same message,
+    not "not found" or an ungrantable expert grant."""
+    manager = MagicMock()
+    manager.get = AsyncMock()
+    manager.acquire_lease = AsyncMock()
+    db = MagicMock()
+    db.expert_allowed_credential_ids = AsyncMock(return_value=[])
+    block = _block_with_credentials({"credentials": OpenAIKeyInput}, {})
+    metadata = {
+        "id": "760f84fc-b270-42de-91f6-08efe1b512d0",
+        "provider": "openai",
+        "type": "api_key",
+        "title": None,
+    }
+
+    with (
+        patch("backend.executor.manager.experts_db", return_value=db),
+        pytest.raises(ValueError, match="your own Ideogram API key"),
+    ):
+        await anext(
+            execute_node(
+                _node(block),
+                _entry({"credentials": metadata}, expert_id=expert_id),
+                SimpleNamespace(creds_manager=manager),
+            )
+        )
+
+    db.expert_allowed_credential_ids.assert_not_awaited()
+    manager.get.assert_not_awaited()
+    manager.acquire_lease.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_still_simulates_a_node_on_a_retired_platform_key():
+    async def simulate(block, input_data, user_id, *, org_id):
+        assert org_id is None
+        assert input_data["credentials"] is None
+        yield "response", "simulated"
+
+    manager = MagicMock()
+    manager.get = AsyncMock()
+    manager.acquire_lease = AsyncMock()
+    captured: dict[str, object] = {}
+    block = _block_with_credentials({"credentials": OpenAIKeyInput}, captured)
+    entry = _entry(
+        {
+            "credentials": {
+                "id": "760f84fc-b270-42de-91f6-08efe1b512d0",
+                "provider": "openai",
+                "type": "api_key",
+                "title": None,
+            }
+        }
+    )
+    entry.execution_context.dry_run = True
+
+    with (
+        patch("backend.executor.manager.simulate_block", new=simulate),
+        patch(
+            "backend.executor.manager._sentry_get_current_scope",
+            return_value=MagicMock(_user=None, _tags={}),
+        ),
+    ):
+        outputs = [
+            item
+            async for item in execute_node(
+                _node(block), entry, SimpleNamespace(creds_manager=manager)
+            )
+        ]
+
+    assert outputs == [("response", "simulated")]
+    assert "input_data" not in captured
+    manager.get.assert_not_awaited()
+    manager.acquire_lease.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -602,7 +926,7 @@ async def test_an_expert_run_refuses_an_mcp_run_credential_not_granted_to_it():
             execute_node(
                 node,
                 _entry({"credentials": run_credentials}, expert_id="expert-1"),
-                SimpleNamespace(creds_manager=manager),
+                _processor(manager),
                 nodes_input_masks={"node-1": {"credentials": run_credentials}},
             )
         )
@@ -613,7 +937,10 @@ async def test_an_expert_run_refuses_an_mcp_run_credential_not_granted_to_it():
 
 
 def _entry(
-    inputs: dict[str, object], expert_id: str | None = None
+    inputs: dict[str, object],
+    *,
+    execution_context: ExecutionContext | None = None,
+    expert_id: str | None = None,
 ) -> NodeExecutionEntry:
     return NodeExecutionEntry(
         user_id="user-1",
@@ -624,7 +951,7 @@ def _entry(
         node_id="node-1",
         block_id="block-1",
         inputs=inputs,
-        execution_context=ExecutionContext(expert_id=expert_id),
+        execution_context=execution_context or ExecutionContext(expert_id=expert_id),
     )
 
 

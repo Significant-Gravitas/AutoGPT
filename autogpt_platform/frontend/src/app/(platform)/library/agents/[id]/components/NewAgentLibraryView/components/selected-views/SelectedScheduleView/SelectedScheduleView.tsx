@@ -1,13 +1,14 @@
 "use client";
 
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
-import { LoadingSpinner } from "@/components/atoms/LoadingSpinner/LoadingSpinner";
 import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { SchedulesUnavailableNotice } from "@/components/contextual/SchedulesUnavailableNotice/SchedulesUnavailableNotice";
 import { humanizeCronExpression } from "@/lib/cron-expression-utils";
 import { isLargeScreen, useBreakpoint } from "@/lib/hooks/useBreakpoint";
 import { useUserTimezone } from "@/lib/hooks/useUserTimezone";
+import { useAuth } from "@/lib/auth/hooks/useAuth";
+import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
 import {
   formatInTimezone,
   getTimezoneDisplayName,
@@ -18,7 +19,9 @@ import { LoadingSelectedContent } from "../LoadingSelectedContent";
 import { RunDetailCard } from "../RunDetailCard/RunDetailCard";
 import { RunDetailHeader } from "../RunDetailHeader/RunDetailHeader";
 import { SelectedViewLayout } from "../SelectedViewLayout";
+import { PausedScheduleNotice } from "./components/PausedScheduleNotice/PausedScheduleNotice";
 import { SelectedScheduleActions } from "./components/SelectedScheduleActions/SelectedScheduleActions";
+import { SkippedRunsNotice } from "./components/SkippedRunsNotice/SkippedRunsNotice";
 import { useSelectedScheduleView } from "./useSelectedScheduleView";
 
 interface Props {
@@ -36,13 +39,19 @@ export function SelectedScheduleView({
   onSelectRun,
   banner,
 }: Props) {
-  const { schedule, unavailable, isLoading, error } = useSelectedScheduleView(
+  const { schedule, unavailable, error } = useSelectedScheduleView(
     agent.graph_id,
     scheduleId,
+    agent.organization_id ?? null,
+    agent.team_id ?? null,
   );
 
   const viewerTimezone = getViewerTimezone(useUserTimezone());
   const scheduleTimezone = schedule?.timezone || "UTC";
+  const { user } = useAuth();
+  const { readOnlyReason } = useOrgPlanStatus(
+    schedule?.organization_id ?? agent.organization_id ?? null,
+  );
 
   const breakpoint = useBreakpoint();
   const isLgScreenUp = isLargeScreen(breakpoint);
@@ -81,7 +90,9 @@ export function SelectedScheduleView({
     );
   }
 
-  if (isLoading && !schedule) {
+  // Until the list holds the schedule: while it loads, while it is read again
+  // after the schedule was made, and before the page drops one that is gone.
+  if (!schedule) {
     return <LoadingSelectedContent agent={agent} />;
   }
 
@@ -94,54 +105,70 @@ export function SelectedScheduleView({
               <RunDetailHeader
                 agent={agent}
                 run={undefined}
-                scheduleRecurrence={
-                  schedule
-                    ? `${humanizeCronExpression(schedule.cron || "")} · ${getTimezoneDisplayName(scheduleTimezone)}`
-                    : undefined
-                }
+                isSchedulePaused={readOnlyReason !== null}
+                scheduleRecurrence={`${humanizeCronExpression(schedule.cron || "")} · ${getTimezoneDisplayName(scheduleTimezone)}`}
               />
-              {schedule && !isLgScreenUp ? (
+              {!isLgScreenUp ? (
                 <div className="mt-4">
                   <SelectedScheduleActions
                     agent={agent}
                     scheduleId={schedule.id}
                     schedule={schedule}
-                    onDeleted={() => onScheduleDeleted?.(schedule.id)}
+                    canDelete={schedule.user_id === user?.id}
+                    onDeleted={onScheduleDeleted}
                     onSelectRun={onSelectRun}
                   />
                 </div>
               ) : null}
             </div>
 
+            {readOnlyReason ? (
+              <PausedScheduleNotice reason={readOnlyReason} />
+            ) : null}
+
+            {schedule.skipped_runs ? (
+              <SkippedRunsNotice
+                skippedRuns={schedule.skipped_runs}
+                timezone={viewerTimezone}
+                forExpert={Boolean(schedule.expert_id)}
+              />
+            ) : null}
+
             {/* Schedule Section */}
             <div id="schedule" className="scroll-mt-4">
               <RunDetailCard title="Schedule">
-                {isLoading || !schedule ? (
-                  <div className="text-foreground-tertiary">
-                    <LoadingSpinner />
+                <div className="relative flex flex-col gap-8">
+                  <div className="flex flex-col gap-1.5">
+                    <Text variant="large" weight="medium">
+                      Name
+                    </Text>
+                    <Text variant="body">{schedule.name}</Text>
                   </div>
-                ) : (
-                  <div className="relative flex flex-col gap-8">
-                    <div className="flex flex-col gap-1.5">
-                      <Text variant="large-medium">Name</Text>
-                      <Text variant="body">{schedule.name}</Text>
+                  <div className="flex flex-col gap-1.5">
+                    <Text variant="large" weight="medium">
+                      Recurrence
+                    </Text>
+                    <div className="flex items-center gap-3">
+                      <Text variant="body" as="span">
+                        {humanizeCronExpression(schedule.cron)}
+                      </Text>{" "}
+                      <Text variant="body" as="span" tone="muted">
+                        •
+                      </Text>{" "}
+                      <Text variant="body" as="span" tone="muted">
+                        {getTimezoneDisplayName(scheduleTimezone)}
+                      </Text>
                     </div>
-                    <div className="flex flex-col gap-1.5">
-                      <Text variant="large-medium">Recurrence</Text>
-                      <div className="flex items-center gap-3">
-                        <Text variant="body" as="span">
-                          {humanizeCronExpression(schedule.cron)}
-                        </Text>{" "}
-                        <Text variant="body" as="span" tone="muted">
-                          •
-                        </Text>{" "}
-                        <Text variant="body" as="span" tone="muted">
-                          {getTimezoneDisplayName(scheduleTimezone)}
-                        </Text>
-                      </div>
-                    </div>
-                    <div className="flex flex-col gap-1.5">
-                      <Text variant="large-medium">Next run</Text>
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    <Text variant="large" weight="medium">
+                      Next run
+                    </Text>
+                    {readOnlyReason ? (
+                      <Text variant="body">
+                        Paused until the plan is renewed
+                      </Text>
+                    ) : (
                       <div className="flex items-center gap-3">
                         <Text variant="body" as="span">
                           {formatInTimezone(
@@ -164,9 +191,9 @@ export function SelectedScheduleView({
                           {getTimezoneDisplayName(viewerTimezone)}
                         </Text>
                       </div>
-                    </div>
+                    )}
                   </div>
-                )}
+                </div>
               </RunDetailCard>
             </div>
 
@@ -176,8 +203,8 @@ export function SelectedScheduleView({
                 <div className="relative">
                   <AgentInputsReadOnly
                     agent={agent}
-                    inputs={schedule?.input_data}
-                    credentialInputs={schedule?.input_credentials}
+                    inputs={schedule.input_data}
+                    credentialInputs={schedule.input_credentials}
                   />
                 </div>
               </RunDetailCard>
@@ -185,13 +212,14 @@ export function SelectedScheduleView({
           </div>
         </SelectedViewLayout>
       </div>
-      {schedule && isLgScreenUp ? (
+      {isLgScreenUp ? (
         <div className="max-w-[3.75rem] flex-shrink-0">
           <SelectedScheduleActions
             agent={agent}
             scheduleId={schedule.id}
             schedule={schedule}
-            onDeleted={() => onScheduleDeleted?.(schedule.id)}
+            canDelete={schedule.user_id === user?.id}
+            onDeleted={onScheduleDeleted}
             onSelectRun={onSelectRun}
           />
         </div>

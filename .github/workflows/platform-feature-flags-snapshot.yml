@@ -1,0 +1,89 @@
+name: AutoGPT Platform - PostHog Flag Snapshot
+
+# Reads which feature flags the Prod and Dev PostHog projects define and
+# publishes them as the `posthog-flag-keys` artifact: SHA-256 digests of the
+# keys and nothing else, because artifacts in this repository are public.
+# platform-feature-flags-ci.yml compares pull requests with the newest one.
+# Runbook: docs/engineering/feature-flags.md, "Adding a flag".
+#
+# Only the `snapshot` job holds the PostHog key, a read-only key limited to
+# reading flags. The feature-flag-check environment, which holds it, allows
+# branches dev and master only, and the job's `if` says the same. The `drift`
+# job then checks this branch's code against the new snapshot, so a flag
+# deleted in PostHog turns dev or master red.
+#
+# The schedule and the manual run work once this file is on master, the
+# default branch; until then every push to dev refreshes the snapshot. With
+# no POSTHOG_FLAG_CHECK_READ_KEY secret the job writes nothing and passes.
+
+on:
+  push:
+    branches: [master, dev]
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  snapshot:
+    if: github.repository == 'Significant-Gravitas/AutoGPT' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/master')
+    name: Read the flags PostHog defines
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: feature-flag-check
+    permissions:
+      contents: read
+    outputs:
+      written: ${{ steps.read.outputs.written }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/workflows/scripts/feature_flag_check.py
+          sparse-checkout-cone-mode: false
+
+      - name: Read the flag lists
+        id: read
+        env:
+          FLAG_CHECK_MODE: snapshot
+          FLAG_SNAPSHOT_PATH: ${{ runner.temp }}/flag-snapshot/posthog-flag-keys.json
+          POSTHOG_FLAG_CHECK_READ_KEY: ${{ secrets.POSTHOG_FLAG_CHECK_READ_KEY }}
+        run: python3 -I .github/workflows/scripts/feature_flag_check.py
+
+      - name: Publish the snapshot
+        if: steps.read.outputs.written == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: posthog-flag-keys
+          path: ${{ runner.temp }}/flag-snapshot/posthog-flag-keys.json
+          retention-days: 3
+          if-no-files-found: error
+
+  drift:
+    needs: snapshot
+    if: needs.snapshot.outputs.written == 'true'
+    name: PostHog still defines every declared flag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: posthog-flag-keys
+          path: ${{ runner.temp }}/flag-snapshot
+
+      - name: Check this branch against the snapshot
+        env:
+          FLAG_CHECK_MODE: check
+          FLAG_SNAPSHOT_PATH: ${{ runner.temp }}/flag-snapshot/posthog-flag-keys.json
+        run: python3 -I .github/workflows/scripts/feature_flag_check.py

@@ -19,15 +19,15 @@ from backend.api.features.library.model import (
 )
 from backend.copilot.model import ChatSession
 from backend.data.db_accessors import library_db, triggers_db
+from backend.data.tenancy import ResourceAccess
 from backend.util.exceptions import (
-    InvalidInputError,
     MissingConfigError,
     NotFoundError,
     WebhookRegistrationError,
 )
 
 from .base import BaseTool
-from .external_scope import external_tenant
+from .external_scope import graph_in_reach, graph_not_found
 from .models import ErrorResponse, ResponseType, ToolResponseBase
 
 logger = logging.getLogger(__name__)
@@ -37,14 +37,24 @@ _MAX_PAGE_SIZE = 100
 
 
 def _is_in_session_scope(preset: LibraryAgentPreset, session: ChatSession) -> bool:
-    return preset.expert_id == session.expert_id
+    return (
+        preset.expert_id == session.expert_id
+        and preset.organization_id == session.organization_id
+        and preset.team_id == session.team_id
+    )
 
 
 async def _get_scoped_preset(
     user_id: str, preset_id: str, session: ChatSession
 ) -> LibraryAgentPreset | None:
     try:
-        preset = await library_db().get_preset(user_id=user_id, preset_id=preset_id)
+        preset = await library_db().get_preset(
+            user_id=user_id,
+            preset_id=preset_id,
+            organization_id=session.organization_id,
+            team_id=session.team_id,
+            enforce_team_scope=True,
+        )
     except NotFoundError:
         return None
     if preset is None or not _is_in_session_scope(preset, session):
@@ -66,7 +76,9 @@ async def _list_scoped_presets(
         graph_id=graph_id,
         expert_id=session.expert_id,
         filter_by_expert=True,
-        organization_id=external_tenant(session),
+        organization_id=session.organization_id,
+        team_id=session.team_id,
+        enforce_team_scope=True,
     )
     scoped = [
         preset for preset in response.presets if _is_in_session_scope(preset, session)
@@ -128,6 +140,10 @@ class ListPresetsTool(BaseTool):
     @property
     def name(self) -> str:
         return "list_presets"
+
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "view"
 
     @property
     def allow_external_use(self):
@@ -211,8 +227,16 @@ class ListPresetsTool(BaseTool):
         if library_agent_id:
             try:
                 lib_agent = await ldb.get_library_agent(
-                    id=library_agent_id, user_id=user_id
+                    id=library_agent_id,
+                    user_id=user_id,
+                    organization_id=session.organization_id,
+                    team_id_restriction=session.team_id,
                 )
+                if (lib_agent.organization_id, lib_agent.team_id) != (
+                    session.organization_id,
+                    session.team_id,
+                ):
+                    raise NotFoundError("not found")
             except NotFoundError as e:
                 return ErrorResponse(
                     message=f"Library workflow not found: {e}",
@@ -220,6 +244,10 @@ class ListPresetsTool(BaseTool):
                     session_id=session_id,
                 )
             graph_id = lib_agent.graph_id
+        elif graph_id is not None and not await graph_in_reach(
+            user_id, graph_id, session
+        ):
+            return graph_not_found(graph_id, "preset", session)
 
         page_presets, total_count = await _list_scoped_presets(
             user_id, graph_id, session, page, page_size
@@ -248,8 +276,7 @@ class ListPresetsTool(BaseTool):
             )
         elif start > 0 or start + len(presets) < total_count:
             message = (
-                f"Showing presets {start + 1}-{start + len(presets)} "
-                f"of {total_count}."
+                f"Showing presets {start + 1}-{start + len(presets)} of {total_count}."
             )
         else:
             message = f"Found {total_count} preset(s)."
@@ -269,6 +296,10 @@ class UpdatePresetTool(BaseTool):
     @property
     def name(self) -> str:
         return "update_preset"
+
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "create"
 
     @property
     def allow_external_use(self):
@@ -418,6 +449,9 @@ class UpdatePresetTool(BaseTool):
                 # description here means "not given", never "clear it".
                 description=kwargs.get("description") or None,
                 is_active=kwargs.get("is_active"),
+                organization_id=session.organization_id,
+                team_id=session.team_id,
+                enforce_team_scope=True,
             )
         except NotFoundError:
             return ErrorResponse(
@@ -425,7 +459,7 @@ class UpdatePresetTool(BaseTool):
                 error="preset_not_found",
                 session_id=session_id,
             )
-        except (InvalidInputError, MissingConfigError, WebhookRegistrationError) as e:
+        except (MissingConfigError, ValueError, WebhookRegistrationError) as e:
             return ErrorResponse(
                 message=str(e),
                 error="preset_update_failed",
@@ -463,6 +497,10 @@ class DeletePresetTool(BaseTool):
     @property
     def requires_auth(self) -> bool:
         return True
+
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "delete"
 
     @property
     def parameters(self) -> dict[str, Any]:
@@ -510,7 +548,11 @@ class DeletePresetTool(BaseTool):
             )
 
         await triggers_db().delete_preset_with_webhook_cleanup(
-            user_id=user_id, preset_id=preset_id
+            user_id=user_id,
+            preset_id=preset_id,
+            organization_id=session.organization_id,
+            team_id=session.team_id,
+            enforce_team_scope=True,
         )
 
         return PresetDeletedResponse(

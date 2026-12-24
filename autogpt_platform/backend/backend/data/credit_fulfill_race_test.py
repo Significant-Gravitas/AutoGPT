@@ -104,10 +104,11 @@ class _ForcedOrder:
     call's statement is waiting on a lock, then commits. The second call runs
     plainly once the first holds its locks, so it blocks behind them.
 
-    A wait that runs out fails the test there and then. Raised as an error
-    into `_enable_transaction`, it would be retried: the retry rolls the
-    first activation back, the second then activates alone, and every
-    assertion passes without the two having overlapped at all."""
+    A wait that runs out fails the test there and then, with pytest's
+    failure, which no retry catches. Were `_enable_transaction` to retry it,
+    the retry would roll the first activation back, the second would then
+    activate alone, and every assertion would pass without the two having
+    overlapped at all."""
 
     def __init__(self, real_query, other_client: Prisma):
         self._real_query = real_query

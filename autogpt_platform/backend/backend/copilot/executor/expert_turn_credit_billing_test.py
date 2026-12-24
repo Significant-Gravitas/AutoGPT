@@ -60,6 +60,9 @@ WAITS = [
 ]
 
 
+pytestmark = pytest.mark.usefixtures("own_ledger_holds", "live_workspace_access")
+
+
 class _Balance:
     """The owner's credit balance, kept as the credit model keeps it, and
     every debit the turn takes from it."""
@@ -74,7 +77,9 @@ class _Balance:
     async def get_credits(self, user_id: str) -> int:
         return self.credits
 
-    async def spend_credits(self, *, user_id: str, cost: int, metadata) -> int:
+    async def spend_credits(
+        self, *, user_id: str, cost: int, metadata, transaction_key: str | None = None
+    ) -> int:
         assert user_id == "user-1"
         self.credits -= cost
         self.events.append(f"charged {cost}")
@@ -155,12 +160,15 @@ async def _run_block_turn(
         expert_id="expert-1",
     )
     session.session_id = "sess-1"
+    # Queued in the chat's workspace, which the executor checks it against.
     entry = CoPilotExecutionEntry(
         session_id="sess-1",
         turn_id="turn-1",
         user_id="user-1",
         message="Run the weekly report",
         tool_name=AUTOPILOT_BLOCK_TOOL_NAME,
+        organization_id=session.organization_id,
+        team_id=session.team_id,
     )
     refused = None
     with ExitStack() as stack:

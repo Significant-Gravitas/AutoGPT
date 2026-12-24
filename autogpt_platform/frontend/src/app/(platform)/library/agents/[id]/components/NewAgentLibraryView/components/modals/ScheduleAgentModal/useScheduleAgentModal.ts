@@ -4,13 +4,15 @@ import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { invalidateAllScheduleQueries } from "@/services/schedules/invalidate-schedules";
-import { scheduleCreateErrorToast } from "@/services/schedules/schedule-create-error";
+import { describeScheduleCreateError } from "@/services/schedules/schedule-create-error";
 import {
   forgetScheduleCreateKey,
   withScheduleCreateKey,
 } from "@/services/schedules/schedule-create-key";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
+import { defaultScheduleNameFor } from "./components/ModalScheduleSection/helpers";
 
 interface UseScheduleAgentModalCallbacks {
   onCreateSchedule?: (schedule: GraphExecutionJobInfo) => void;
@@ -27,13 +29,22 @@ export function useScheduleAgentModal(
   const queryClient = useQueryClient();
   const userId = useAuthStore((state) => state.user?.id);
 
-  const defaultScheduleName = useMemo(() => `Run ${agent.name}`, [agent.name]);
+  const defaultScheduleName = useMemo(
+    () => defaultScheduleNameFor(agent.name),
+    [agent.name],
+  );
   const [scheduleName, setScheduleName] = useState(defaultScheduleName);
   const [cronExpression, setCronExpression] = useState(
     agent.recommended_schedule_cron || "0 9 * * 1",
   );
+  // A schedule for a saved workflow belongs to that workflow's team.
+  const teamRequestInit = getTenantRequestInit(
+    agent.organization_id ?? null,
+    agent.team_id ?? null,
+  );
 
   const createScheduleMutation = useCreateSchedule({
+    request: teamRequestInit,
     mutation: {
       onSuccess: (response, create) => {
         forgetScheduleCreateKey({ userId, create });
@@ -51,10 +62,15 @@ export function useScheduleAgentModal(
       },
       onError: (error: unknown, create) => {
         forgetScheduleCreateKey({ userId, create, error });
+        const { shouldRefresh, toast: errorToast } =
+          describeScheduleCreateError(error);
+        if (shouldRefresh) {
+          invalidateAllScheduleQueries(queryClient, create.graphId);
+        }
         toast({
           title: "❌ Failed to create schedule",
           variant: "destructive",
-          ...scheduleCreateErrorToast(error),
+          ...errorToast,
         });
       },
     },

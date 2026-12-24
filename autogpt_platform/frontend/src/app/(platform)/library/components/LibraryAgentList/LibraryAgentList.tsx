@@ -25,6 +25,7 @@ import { LowCreditBanner } from "@/components/layout/TopUpPrompt/LowCreditBanner
 import { useAgentStatusMap, getAgentStatus } from "../../hooks/useAgentStatus";
 import { ArrowLeft02Icon, FavouriteIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { duration, spring } from "@/components/styles/motion";
 
 // cancels the current spring and starts a new one from current state.
 const containerVariants = {
@@ -33,7 +34,7 @@ const containerVariants = {
   exit: {
     opacity: 0,
     filter: "blur(4px)",
-    transition: { duration: 0.12 },
+    transition: { duration: duration.instant },
   },
 };
 
@@ -42,7 +43,7 @@ const reducedContainerVariants = {
   show: {},
   exit: {
     opacity: 0,
-    transition: { duration: 0.12 },
+    transition: { duration: duration.instant },
   },
 };
 
@@ -58,15 +59,14 @@ const itemAnimate = {
 
 const itemTransition = {
   type: "spring" as const,
-  stiffness: 300,
-  damping: 25,
-  opacity: { duration: 0.2 },
-  filter: { duration: 0.15 },
+  ...spring.gentle,
+  opacity: { duration: duration.base },
+  filter: { duration: duration.fast },
 };
 
 const reducedItemInitial = { opacity: 0 };
 const reducedItemAnimate = { opacity: 1 };
-const reducedItemTransition = { duration: 0.15 };
+const reducedItemTransition = { duration: duration.fast };
 
 interface Props {
   searchTerm: string;
@@ -127,6 +127,7 @@ export function LibraryAgentList({
     deletingFolder,
     setDeletingFolder,
     handleAgentDrop,
+    handleFolderSelect,
     handleFolderDeleted,
   } = useLibraryAgentList({
     searchTerm,
@@ -195,7 +196,7 @@ export function LibraryAgentList({
           <div className="mb-4 flex items-center gap-2">
             <button
               type="button"
-              onClick={() => onFolderSelect(null)}
+              onClick={() => handleFolderSelect(null)}
               className="inline-flex items-center gap-1 text-body text-foreground-tertiary hover:text-foreground-strong"
             >
               <Icon icon={ArrowLeft02Icon} className="h-4 w-4" />
@@ -259,7 +260,7 @@ export function LibraryAgentList({
                           color={folder.color ?? undefined}
                           icon={folder.icon ?? "📁"}
                           onAgentDrop={handleAgentDrop}
-                          onClick={() => onFolderSelect(folder.id)}
+                          onClick={() => handleFolderSelect(folder)}
                           onEdit={() => setEditingFolder(folder)}
                           onDelete={() => setDeletingFolder(folder)}
                         />
@@ -282,10 +283,7 @@ export function LibraryAgentList({
                     >
                       <LibraryAgentCard
                         agent={agent}
-                        statusInfo={getAgentStatus(
-                          agentStatusMap,
-                          agent.graph_id,
-                        )}
+                        statusInfo={getAgentStatus(agentStatusMap, agent)}
                       />
                     </motion.div>
                   ))}

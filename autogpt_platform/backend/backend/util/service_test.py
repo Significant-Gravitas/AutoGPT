@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import inspect
 import logging
+import re
 import sys
 import threading
 import time
@@ -27,13 +28,12 @@ from backend.util import service_rpc_models_test_support as rpc_models
 from backend.util import tracing
 from backend.util.exceptions import (
     ConflictError,
-    DatabaseError,
-    ExpertLimitExceededError,
     ExpertNotFoundError,
     ExpertPrivateTenancyNotFoundError,
     GraphValidationError,
     NotFoundError,
-    WebhookSetupUnavailableError,
+    OrganizationBusyError,
+    ScopeLocksBusyError,
 )
 from backend.util.process import AppProcess
 from backend.util.service import (
@@ -42,6 +42,7 @@ from backend.util.service import (
     HTTPClientError,
     HTTPServerError,
     RemoteCallError,
+    UnhealthyServiceError,
     _build_return_adapter,
     _usable_adapter,
     endpoint_to_async,
@@ -134,7 +135,8 @@ class ServiceTest(AppService):
 
     @expose
     def failing_add(self, a: int, b: int) -> int:
-        """Method that fails 2 times then succeeds - for testing retry logic"""
+        """Fails its first two calls, then adds: a retrying client that sent a
+        method's error again would have its sum on the third attempt."""
         self.fail_count += 1
         if self.fail_count <= 2:
             raise RuntimeError(f"Intended error for testing {self.fail_count}/2")
@@ -169,31 +171,63 @@ class ServiceTestClient(AppServiceClient):
     list_records = endpoint_to_async(ServiceTest.list_records)
 
 
+@pytest.fixture(scope="module")
+def running_service_test(server):
+    """One ``ServiceTest`` process for the tests that only call it.
+
+    Each start is a cold process launch of several seconds, and none of these
+    tests stops or restarts the service. Only
+    ``test_a_method_error_is_its_answer_and_sent_once`` calls ``failing_add``,
+    whose fail count lives in this process.
+    """
+    with ServiceTest():
+        yield
+
+
 @pytest.mark.asyncio
-async def test_rpc_resolves_future_annotations_for_request_and_return(server):
+async def test_rpc_resolves_future_annotations_for_request_and_return(
+    running_service_test,
+):
     """A model-valued argument and a ``Model | None`` return declared with
     string annotations in another module must round-trip as models, not
     raw dicts, and ``None`` must survive."""
-    with ServiceTest():
-        client = get_service_client(ServiceTestClient)
-        echoed = await client.echo_record(rpc_models.SampleRecord(id="r1", count=2))
-        assert isinstance(echoed, rpc_models.SampleRecord)
-        assert echoed.count == 3
-        assert await client.echo_record(rpc_models.SampleRecord(id="missing")) is None
-        listed = await client.list_records(["a", "b"])
-        assert [r.id for r in listed] == ["a", "b"]
-        assert all(isinstance(r, rpc_models.SampleRecord) for r in listed)
+    client = get_service_client(ServiceTestClient)
+    echoed = await client.echo_record(rpc_models.SampleRecord(id="r1", count=2))
+    assert isinstance(echoed, rpc_models.SampleRecord)
+    assert echoed.count == 3
+    assert await client.echo_record(rpc_models.SampleRecord(id="missing")) is None
+    listed = await client.list_records(["a", "b"])
+    assert [r.id for r in listed] == ["a", "b"]
+    assert all(isinstance(r, rpc_models.SampleRecord) for r in listed)
 
 
 @pytest.mark.asyncio
-async def test_service_creation(server):
-    with ServiceTest():
-        client = get_service_client(ServiceTestClient)
-        assert client.add(5, 3) == 8
-        assert client.subtract(10, 4) == 6
-        assert client.fun_with_async(5, 3) == 8
-        assert await client.add_async(5, 3) == 8
-        assert await client.subtract_async(10, 4) == 6
+async def test_service_creation(running_service_test):
+    client = get_service_client(ServiceTestClient)
+    assert client.add(5, 3) == 8
+    assert client.subtract(10, 4) == 6
+    assert client.fun_with_async(5, 3) == 8
+    assert await client.add_async(5, 3) == 8
+    assert await client.subtract_async(10, 4) == 6
+
+
+def test_a_failed_health_check_is_a_503_logged_once(caplog):
+    """A 503, not the 400 every ``ValueError`` gets; and the error, which logs
+    itself when raised, is not logged again by the handler."""
+    app = FastAPI()
+    AppService._register_exception_handlers(app)
+
+    @app.get("/health_check")
+    async def health_check():
+        raise UnhealthyServiceError("Database is not connected", log=False)
+
+    with contextlib.closing(TestClient(app, raise_server_exceptions=False)) as raw:
+        with caplog.at_level(logging.WARNING, logger=service_module.logger.name):
+            response = raw.get("/health_check")
+
+    assert response.status_code == 503
+    assert response.json()["type"] == "UnhealthyServiceError"
+    assert [r for r in caplog.records if r.name == service_module.logger.name] == []
 
 
 def test_expert_lookup_errors_preserve_rpc_status_and_type():
@@ -263,6 +297,25 @@ def test_a_conflict_is_answered_as_a_409_not_a_server_error():
         client._handle_call_method_response(
             response=response, method_name="add_graph_execution_schedule"
         )
+
+
+def test_a_change_the_organization_was_too_busy_for_is_a_503():
+    """Busy, not broken: the change was rolled back, so the server answers
+    503, its message for the person who made it, rather than the catch-all's
+    500."""
+    app = FastAPI()
+    AppService._register_exception_handlers(app)
+
+    @app.post("/busy")
+    def busy():
+        raise OrganizationBusyError()
+
+    response = TestClient(app, raise_server_exceptions=False).post("/busy")
+
+    assert (response.status_code, response.json()["type"]) == (
+        503,
+        "OrganizationBusyError",
+    )
 
 
 class TestDynamicClientConnectionHealing:
@@ -513,30 +566,30 @@ def test_cached_property_behavior():
     assert resource1 != resource3
 
 
-def test_service_with_runtime_error_retries(server):
-    """Test a real service method that throws RuntimeError and gets retried"""
-    with ServiceTest():
-        # Get client with retry enabled
-        client = get_service_client(ServiceTestClient, request_retry=True)
+def test_a_method_error_is_its_answer_and_sent_once(running_service_test):
+    """A method's error, answered 500, is the call's answer: the retrying
+    client raises it from the first attempt, where sending the call again
+    would have had it succeed on the third."""
+    client = get_service_client(ServiceTestClient, request_retry=True)
 
-        # This should succeed after retries (fails 2 times, succeeds on 3rd try)
-        result = client.failing_add(5, 3)
-        assert result == 8
+    with pytest.raises(RuntimeError, match="Intended error for testing 1/2"):
+        client.failing_add(5, 3)
 
 
-def test_service_no_retry_when_disabled(server):
+def test_service_no_retry_when_disabled(running_service_test):
     """Test that retry doesn't happen when disabled"""
-    with ServiceTest():
-        # Get client with retry disabled
-        client = get_service_client(ServiceTestClient, request_retry=False)
+    # Get client with retry disabled
+    client = get_service_client(ServiceTestClient, request_retry=False)
 
-        # This should fail immediately without retry
-        with pytest.raises(RuntimeError, match="Intended error for testing"):
-            client.always_failing_add(5, 3)
+    # This should fail immediately without retry
+    with pytest.raises(RuntimeError, match="Intended error for testing"):
+        client.always_failing_add(5, 3)
 
 
 class TestHTTPErrorRetryBehavior:
-    """Test that HTTP client errors (4xx) are not retried but server errors (5xx) can be."""
+    """A 4xx or 5xx answer whose error the client can't rebuild is raised as
+    one of its own; neither is sent again unless the server said to ask
+    again (`ASK_AGAIN_HEADER`)."""
 
     # Note: These tests access private methods for testing internal behavior
     # Type ignore comments are used to suppress warnings about accessing private methods
@@ -564,8 +617,8 @@ class TestHTTPErrorRetryBehavior:
         assert exc_info.value.status_code == 404
         assert "404" in str(exc_info.value)
 
-    def test_http_server_error_can_be_retried(self):
-        """Test that 5xx errors are wrapped as HTTPServerError and can be retried."""
+    def test_http_server_error_is_wrapped(self):
+        """Test that 5xx errors are wrapped as HTTPServerError."""
         # Create a mock response with 500 status
         mock_response = Mock()
         mock_response.status_code = 500
@@ -938,7 +991,9 @@ async def test_service():
         service.stop()
 
 
-async def wait_until_service_ready(base_url: str, timeout: float = 10):
+# CI has no forkserver preload, so each child imports the backend cold: up to
+# ~9.5 s on a runner. 90 s keeps ~10x margin; a ready service passes at once.
+async def wait_until_service_ready(base_url: str, timeout: float = 90):
     start_time = time.time()
     while time.time() - start_time <= timeout:
         async with httpx.AsyncClient(timeout=5) as client:
@@ -1439,10 +1494,11 @@ async def test_a_call_to_a_route_the_old_server_lacks_waits_for_the_new_one(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("call_path", ["sync", "async"])
 @pytest.mark.parametrize("transport_error_at", [None, 100.0])
-async def test_each_call_waits_300_s_from_its_first_missing_route(
+async def test_each_call_is_sent_again_for_300_s_from_its_first_attempt(
     fake_clock, call_path, transport_error_at
 ):
-    """A transport error between the 404s must not restart the wait."""
+    """A route the server lacks is waited for, a transport error between the
+    404s with it: the call has one deadline, counted from its first attempt."""
     attempts: list[float] = []
     transport_errors: list[float] = []
 
@@ -1477,7 +1533,7 @@ async def test_each_call_waits_300_s_from_its_first_missing_route(
 async def test_a_not_found_raised_by_the_method_is_not_retried(
     previous_release, monkeypatch
 ):
-    monkeypatch.setattr(service_module, "rpc_client_missing_route_wait_seconds", 2)
+    monkeypatch.setattr(service_module.config, "rpc_call_deadline_seconds", 2)
     client = get_service_client(RolloutServiceClient, request_retry=True)
 
     with pytest.raises(NotFoundError, match="record-1"):
@@ -1584,43 +1640,102 @@ class RolloutServiceClient(AppServiceClient):
     lookup_calls = endpoint_to_async(RolloutServicePreviousRelease.lookup_calls)
 
 
-class _RefusedOnPurpose(Exception):
-    """A deliberate error defined outside ``backend/util/exceptions.py``."""
-
-
-class _NotReadyYet(RuntimeError):
-    """A transient condition defined outside the retry list, by its base."""
-
-
-class _RefusedWithFields(Exception):
-    def __init__(self, kind: str, item_id: str):
-        super().__init__(f"{kind} {item_id} unavailable")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "error, expected, attempts_expected",
-    [
-        (_RefusedOnPurpose("not yours"), _RefusedOnPurpose, 1),
-        (ExpertLimitExceededError(3), ExpertLimitExceededError, 1),
-        (_RefusedWithFields("skill", "s-1"), HTTPServerError, 1),
-        (DatabaseError("connection reset"), DatabaseError, 3),
-        (WebhookSetupUnavailableError("lock busy"), WebhookSetupUnavailableError, 3),
-        (_NotReadyYet("still processing"), _NotReadyYet, 3),
-        (RuntimeError("engine restarting"), RuntimeError, 3),
-    ],
-)
-async def test_only_an_error_a_retry_can_cure_is_retried(
-    fake_clock, three_attempts, error, expected, attempts_expected
-):
-    attempts = await _attempts_until_raised(_answer_raised(error), expected)
-    assert attempts == attempts_expected
+def test_tests_post_no_alert_for_a_call_that_gives_up():
+    """Every test runs with the given-up alert replaced and the alerts' rate
+    limit fresh (`backend.conftest.no_given_up_alerts`): a call that gives up
+    in one starts no thread, makes no notification call and leaves no limit
+    for the next."""
+    assert (
+        service_module._send_critical_alert
+        is not retry_module.send_critical_alert_in_background
+    )
+    assert retry_module._alert_rate_limiter == {}
 
 
 @pytest.mark.asyncio
-async def test_a_forged_error_class_imports_nothing_and_retries_as_before(
-    fake_clock, three_attempts
+async def test_retries_stopped_for_shutdown_are_not_reported(
+    fake_clock, alerts, caplog, monkeypatch
 ):
+    """A process told to stop ends its calls' retries at once: the call
+    raises its error, and nothing is logged or alerted as giving up."""
+    told_to_stop = threading.Event()
+    told_to_stop.set()
+    monkeypatch.setattr(retry_module, "_shutdown_event", told_to_stop)
+    asked_again = _answer_raised(shared_errors.RedisError("cache out of reach"))
+    sent = 0
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        nonlocal sent
+        sent += 1
+        return asked_again()
+
+    client = await _rollout_client_answered_by(answer)
+    try:
+        with caplog.at_level(logging.ERROR, logger=service_module.logger.name):
+            with pytest.raises(shared_errors.RedisError):
+                await asyncio.wait_for(client.lookup(), timeout=30)
+    finally:
+        await client.aclose()
+
+    assert sent == 1
+    assert [r for r in map(_gave_up_report, caplog.records) if r] == []
+    assert alerts == []
+
+
+@pytest.mark.asyncio
+async def test_a_call_stopped_at_its_busy_limit_is_a_warning_and_an_answer_is_not(
+    fake_clock, alerts, caplog
+):
+    """Busy answers on locks a change held that use up their three tries end
+    the call while its deadline still allowed more: logged as giving up, as a
+    warning, and not alerted, since a few busy answers are one organization's
+    contention. A method's own error is its answer, not a call that gave up."""
+    busy = _answer_raised(ScopeLocksBusyError("held"))
+    a_bug = _answer_raised(RuntimeError("a bug"))
+    client = await _rollout_client_answered_by(
+        lambda request: busy() if request.url.path == "/lookup" else a_bug()
+    )
+    try:
+        with caplog.at_level(logging.WARNING, logger=service_module.logger.name):
+            with pytest.raises(ScopeLocksBusyError):
+                await asyncio.wait_for(client.lookup(), timeout=30)
+            with pytest.raises(RuntimeError, match="a bug"):
+                await asyncio.wait_for(client.lookup_calls(), timeout=30)
+    finally:
+        await client.aclose()
+
+    reports = [r for r in map(_gave_up_report, caplog.records) if r]
+    assert [(r["call"], r["limit"], r["attempts"], r["level"]) for r in reports] == [
+        ("RolloutServiceNewRelease.lookup", "busy limit", "3", "WARNING")
+    ]
+    assert alerts == []
+
+
+@pytest.fixture
+def alerts(monkeypatch) -> list[str]:
+    """The critical alerts calls that gave up send, each one's message, with
+    the alerts' rate limit fresh for the test."""
+    sent: list[str] = []
+    monkeypatch.setattr(retry_module, "_alert_rate_limiter", {})
+    monkeypatch.setattr(service_module, "_send_critical_alert", sent.append)
+    return sent
+
+
+def _gave_up_report(record: logging.LogRecord) -> dict[str, str] | None:
+    """The parts of a "gave up" log, its level among them, or None for any
+    other record."""
+    found = re.fullmatch(
+        r"(?P<call>\S+) gave up at its (?P<limit>deadline|busy limit) after "
+        r"(?P<attempts>\d+) attempts in (?P<seconds>\d+) s: (?P<error>.*)",
+        record.getMessage(),
+    )
+    if found is None:
+        return None
+    return {**found.groupdict(), "level": record.levelname}
+
+
+@pytest.mark.asyncio
+async def test_a_forged_error_class_imports_nothing_and_is_sent_once(fake_clock):
     unloaded = "backend.util.service_unloaded_error_test_support"
     assert unloaded not in sys.modules
     forged = {"type": "Refusal", "module": unloaded, "args": ["no"]}
@@ -1629,14 +1744,12 @@ async def test_a_forged_error_class_imports_nothing_and_retries_as_before(
         lambda: httpx.Response(500, json=forged), HTTPServerError
     )
 
-    assert attempts == 3
+    assert attempts == 1
     assert unloaded not in sys.modules
 
 
 @pytest.mark.asyncio
-async def test_a_method_error_answered_404_is_not_a_missing_route(
-    fake_clock, three_attempts
-):
+async def test_a_method_error_answered_404_is_not_a_missing_route(fake_clock):
     unknown = {"type": "Gone", "module": "backend.t803_never_loaded", "args": []}
 
     attempts = await _attempts_until_raised(
@@ -1646,17 +1759,22 @@ async def test_a_method_error_answered_404_is_not_a_missing_route(
     assert attempts == 1
 
 
-@pytest.fixture
-def three_attempts(monkeypatch):
-    monkeypatch.setattr(service_module, "api_comm_retry", 3)
+def _answer_raised(error: Exception) -> Callable[..., httpx.Response]:
+    """The answer, its status, headers and body, that a service's own error
+    handlers (`AppService._register_exception_handlers`) give for *error*,
+    raised by a method; made with or without the request it answers."""
+    app = FastAPI()
+    AppService._register_exception_handlers(app)
 
+    @app.post("/lookup")
+    def lookup() -> None:
+        raise error
 
-def _answer_raised(error: Exception) -> Callable[[], httpx.Response]:
-    """The answer the real server handler gives for *error*, as a 500."""
-    response = AppService._handle_internal_http_error(500, log_error=False)(
-        cast(Any, None), error
+    with contextlib.closing(TestClient(app, raise_server_exceptions=False)) as raw:
+        answer = raw.post("/lookup")
+    return lambda *_request: httpx.Response(
+        answer.status_code, headers=answer.headers, content=answer.content
     )
-    return lambda: httpx.Response(500, content=bytes(response.body))
 
 
 async def _attempts_until_raised(
@@ -1678,70 +1796,35 @@ async def _attempts_until_raised(
     return attempts
 
 
-# Every class in util/exceptions.py, by how a retrying client treats it; a new
-# class fails the test below until its author decides which it is.
-_RETRIED_SHARED_ERRORS = {
-    "DatabaseError",
-    "ExpertHireUnavailableError",
-    "RedisError",
-    "WebhookSetupUnavailableError",
-}
-_ANSWERED_AT_ONCE_SHARED_ERRORS = {
-    "BlockError",
-    "BlockExecutionError",
-    "BlockInputError",
-    "BlockOutputError",
-    "BlockUnknownError",
-    "ConflictError",
-    "CredentialsExpiredError",
-    "DuplicateChatMessageError",
-    "EmailUndeliverableError",
-    "ExpertLimitExceededError",
-    "ExpertNotFoundError",
-    "ExpertPrivateTenancyNotFoundError",
-    "ExpertRunPausedError",
-    "ExpertTemplateNotFoundError",
-    "ExpertWriteNotReadableError",
-    "GraphActivationError",
-    "GraphInUseError",
-    "GraphNotAccessibleError",
-    "GraphNotFoundError",
-    "GraphNotInLibraryError",
-    "GraphValidationError",
-    "InsufficientBalanceError",
-    "InvalidInputError",
-    "LinkAlreadyExistsError",
-    "LinkFlowMismatchError",
-    "LinkTokenExpiredError",
-    "MissingConfigError",
-    "ModerationError",
-    "NeedConfirmation",
-    "NotAuthorizedError",
-    "NotFoundError",
-    "PreconditionFailed",
-    "RaisedExpertLifetimeLimitExceededError",
-    "RoutineNotFoundError",
-    "RoutineUnansweredAsksError",
-    "ScheduleLimitError",
-    "SchedulerUnavailableError",
-    "SharedCredentialsRefusedError",
-    "UserBannedError",
-    "UserPaywalledError",
-    "WebhookRegistrationError",
-}
+def test_shared_event_loop_runs_shutdown_asyncgens_before_close(caplog):
+    from unittest.mock import MagicMock
+
+    loop = MagicMock()
+    loop.shutdown_asyncgens.return_value = "coro"
+    service = MagicMock(shared_event_loop=loop)
+
+    AppService._run_shared_event_loop(service)
+
+    loop.run_forever.assert_called_once()
+    loop.run_until_complete.assert_called_once_with("coro")
+    loop.close.assert_called_once()
+    assert [c[0] for c in loop.mock_calls] == [
+        "run_forever",
+        "shutdown_asyncgens",
+        "run_until_complete",
+        "close",
+    ]
 
 
-def test_every_shared_error_is_classed_as_retried_or_answered_at_once():
-    defined = {
-        name: cls
-        for name, cls in inspect.getmembers(shared_errors, inspect.isclass)
-        if issubclass(cls, BaseException) and cls.__module__ == shared_errors.__name__
-    }
+def test_shared_event_loop_logs_and_closes_when_shutdown_asyncgens_fails(caplog):
+    from unittest.mock import MagicMock
 
-    assert set(defined) == _RETRIED_SHARED_ERRORS | _ANSWERED_AT_ONCE_SHARED_ERRORS
-    retried = {
-        name
-        for name, cls in defined.items()
-        if not service_module._raised_on_purpose(cls)
-    }
-    assert retried == _RETRIED_SHARED_ERRORS
+    loop = MagicMock()
+    loop.shutdown_asyncgens.return_value = "coro"
+    loop.run_until_complete.side_effect = RuntimeError("boom")
+    service = MagicMock(shared_event_loop=loop)
+
+    AppService._run_shared_event_loop(service)
+
+    assert "shutdown_asyncgens failed during teardown" in caplog.text
+    loop.close.assert_called_once()

@@ -26,6 +26,13 @@ def conversation(body: dict[str, Any]) -> Conversation:
         for block in _blocks(answered)
         if block.get("type") == "tool_use"
     }
+    every_tool_name = {
+        block.get("id"): bare_name(str(block.get("name")))
+        for message in messages
+        if message.get("role") == "assistant"
+        for block in _blocks(message)
+        if block.get("type") == "tool_use"
+    }
     return Conversation(
         model=str(body.get("model", "")),
         stream=bool(body.get("stream")),
@@ -53,6 +60,16 @@ def conversation(body: dict[str, Any]) -> Conversation:
         system_text=_text(body.get("system")),
         assistant_messages_before_marker=assistant_messages_before_marker(
             [(str(m.get("role")), _text(m.get("content"))) for m in messages]
+        ),
+        all_tool_results=tuple(
+            ToolResult(
+                tool=every_tool_name.get(block.get("tool_use_id"), "<unknown>"),
+                content=_text(block.get("content")),
+                is_error=bool(block.get("is_error")),
+            )
+            for message in messages
+            for block in _blocks(message)
+            if block.get("type") == "tool_result"
         ),
     )
 

@@ -298,3 +298,13 @@ class MemoryEnvelope(BaseModel):
         default=None,
         description="Structured procedure data — populate when memory_kind=procedure",
     )
+
+
+class RecallStamp(BaseModel):
+    """A fact's recall stamps as ``recall_stamp_columns`` reads them; ``None``
+    where it has none (never recalled)."""
+
+    uuid: str
+    recall_count: int | None = None
+    last_recalled_at: str | None = None
+    prev_recalled_at: str | None = None

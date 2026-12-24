@@ -1,4 +1,8 @@
+import asyncio
+import logging
 import time
+import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Optional, cast
 
@@ -12,20 +16,27 @@ from backend.blocks._base import BlockSchema
 from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.anysearch.extract import AnySearchExtractBlock
 from backend.blocks.autopilot import AutoPilotBlock
+from backend.blocks.basic import StoreValueBlock
 from backend.blocks.github.issues import GithubCommentBlock
 from backend.blocks.google._drive import GoogleDriveFile
 from backend.blocks.google.sheets import GoogleSheetsReadBlock
+from backend.blocks.ideogram import IdeogramModelBlock
+from backend.blocks.io import AgentNumberInputBlock
 from backend.blocks.llm import AITextGeneratorBlock
 from backend.blocks.mcp.block import MCPToolBlock
+from backend.blocks.rss import ReadRSSFeedBlock
+from backend.data.block_cost_config import BLOCK_COSTS
 from backend.data.dynamic_fields import merge_execution_input, parse_execution_output
 from backend.data.execution import (
     ExecutionContext,
     ExecutionStatus,
     ExecutionTrigger,
+    GraphExecutionMeta,
     GraphExecutionWithNodes,
 )
-from backend.data.graph import GraphSettings, Node
-from backend.data.model import APIKeyCredentials, User
+from backend.data.graph import GraphSettings, Link, Node
+from backend.data.model import APIKeyCredentials, CredentialsMetaInput, User
+from backend.executor.run_started import reporting_started_runs
 from backend.executor.utils import (
     CRED_ERR_INVALID_PREFIX,
     CRED_ERR_INVALID_TYPE_MISMATCH,
@@ -33,18 +44,43 @@ from backend.executor.utils import (
     CRED_ERR_REQUIRED,
     CRED_ERR_UNKNOWN_PREFIX,
     ExecutionNotRequeuedError,
+    _enforce_expert_credential_scope,
     _is_optional_picker,
     _user_timezone,
     _validate_node_input_credentials,
     add_graph_execution,
     is_credential_validation_error_message,
+    stop_graph_execution,
     validate_exec,
 )
+from backend.integrations.credentials_store import (
+    DEFAULT_CREDENTIALS,
+    RETIRED_SYSTEM_CREDENTIALS,
+    CredentialsSnapshot,
+    is_system_credential,
+    is_system_provider,
+)
+from backend.util.exceptions import GraphNotInLibraryError
 from backend.util.mock import MockObject
 
 
 @pytest.fixture(autouse=True)
+def stub_shared_cache(mocker: MockerFixture):
+    redis = mocker.MagicMock()
+    redis.get.return_value = None
+    redis.getex.return_value = None
+    redis.scan_iter.return_value = iter(())
+    redis.delete.return_value = 0
+    redis.setex.return_value = True
+    mocker.patch("backend.util.cache._get_redis", return_value=redis)
+
+
+@pytest.fixture(autouse=True)
 def mock_account_state(mocker: MockerFixture) -> None:
+    mocker.patch(
+        "backend.api.features.library.db.resolve_unique_library_agent_scope",
+        new=mocker.AsyncMock(return_value=("test-org", "test-team")),
+    )
     mocker.patch(
         "backend.executor.utils.onboarding_db.increment_onboarding_runs",
         new=mocker.AsyncMock(),
@@ -356,6 +392,32 @@ def test_merge_execution_input():
     assert result["mixed"].attr[0]["key"] == "value3"
 
 
+@pytest.mark.parametrize(
+    "linked_pin,conflicting_default,expected",
+    [
+        ("input_#_a", "input_#_a_$_0", {"a": 42}),
+        ("input_#_a_$_0", "input_#_a", {"a": [42]}),
+        ("input_#_a", "input_#_a_#_b", {"a": 42}),
+        ("input_#_a_#_b", "input_#_a", {"a": {"b": 42}}),
+    ],
+)
+def test_validate_exec_applies_linked_pin_after_all_defaults(
+    linked_pin, conflicting_default, expected
+):
+    link = Link(
+        source_id="source", source_name="output", sink_id="sink", sink_name=linked_pin
+    )
+    node = Node(
+        id=link.sink_id,
+        block_id=StoreValueBlock().id,
+        input_default={linked_pin: 0, conflicting_default: 2},
+        input_links=[link],
+    )
+    data, message = validate_exec(node, {link.sink_name: 42})
+    assert data is not None, message
+    assert data["input"] == expected
+
+
 @pytest.mark.asyncio
 async def test_add_graph_execution_is_repeatable(mocker: MockerFixture):
     """
@@ -365,6 +427,15 @@ async def test_add_graph_execution_is_repeatable(mocker: MockerFixture):
     from backend.data.model import CredentialsMetaInput
     from backend.executor.utils import add_graph_execution
     from backend.integrations.providers import ProviderName
+
+    mocker.patch(
+        "backend.api.features.library.db.get_preset",
+        new=mocker.AsyncMock(return_value=None),
+    )
+    mocker.patch(
+        "backend.api.features.library.db.resolve_unique_library_agent_scope",
+        new=mocker.AsyncMock(return_value=(None, None)),
+    )
 
     # Mock data
     graph_id = "test-graph-id"
@@ -423,6 +494,10 @@ async def test_add_graph_execution_is_repeatable(mocker: MockerFixture):
         "backend.executor.utils.get_async_execution_event_bus"
     )
     mock_wdb = mocker.patch("backend.executor.utils.workspace_db")
+    mocker.patch(
+        "backend.executor.utils.onboarding_db.increment_onboarding_runs",
+        new=mocker.AsyncMock(),
+    )
     mock_workspace = mocker.MagicMock()
     mock_workspace.id = "test-workspace-id"
     mock_wdb.get_or_create_workspace = mocker.AsyncMock(return_value=mock_workspace)
@@ -447,7 +522,6 @@ async def test_add_graph_execution_is_repeatable(mocker: MockerFixture):
     mock_user.timezone = "UTC"
     mock_settings = mocker.MagicMock()
     mock_settings.human_in_the_loop_safe_mode = True
-    mock_settings.sensitive_action_safe_mode = False
 
     mock_udb.get_user_by_id = mocker.AsyncMock(return_value=mock_user)
     mock_gdb.get_graph_settings = mocker.AsyncMock(return_value=mock_settings)
@@ -465,8 +539,10 @@ async def test_add_graph_execution_is_repeatable(mocker: MockerFixture):
         nodes_input_masks=nodes_input_masks,
     )
 
-    # Store the parameters used in the first call to create_graph_execution
-    first_call_kwargs = mock_edb.create_graph_execution.call_args[1]
+    # Store the parameters used in the first call to create_graph_execution,
+    # apart from the run's id, minted for each run it starts.
+    first_call_kwargs = dict(mock_edb.create_graph_execution.call_args.kwargs)
+    first_run_id = first_call_kwargs.pop("graph_exec_id")
 
     # Verify the create_graph_execution was called with correct parameters
     mock_edb.create_graph_execution.assert_called_once_with(
@@ -487,6 +563,15 @@ async def test_add_graph_execution_is_repeatable(mocker: MockerFixture):
         trigger_ref=None,
         schedule_id=None,
         webhook_id=None,
+        graph_exec_id=first_run_id,
+    )
+    assert uuid.UUID(first_run_id).version == 4
+    mock_gdb.get_graph_settings.assert_awaited_once_with(
+        user_id=user_id,
+        graph_id=graph_id,
+        graph_version=graph_version,
+        organization_id=None,
+        team_id=None,
     )
 
     # Set up the graph execution mock to have properties we can extract
@@ -531,10 +616,14 @@ async def test_add_graph_execution_is_repeatable(mocker: MockerFixture):
     )
 
     # Verify that create_graph_execution was called with identical parameters
-    second_call_kwargs = mock_edb.create_graph_execution.call_args[1]
+    second_call_kwargs = dict(mock_edb.create_graph_execution.call_args.kwargs)
+    second_run_id = second_call_kwargs.pop("graph_exec_id")
 
-    # The sanity check: both calls should use identical parameters
+    # The sanity check: both calls should use identical parameters, but for
+    # the id each run is started under: a second run is a second write, not
+    # a resend of the first.
     assert first_call_kwargs == second_call_kwargs
+    assert second_run_id != first_run_id
 
     # Both executions should succeed (though they create different objects)
     assert result1 == mock_graph_exec
@@ -609,9 +698,7 @@ async def test_add_graph_execution_via_rpc_returns_typed_user(
     mock_db_client = mocker.MagicMock()
     mock_db_client.get_user_by_id = mocker.AsyncMock(return_value=mock_user)
     mock_db_client.get_graph_settings = mocker.AsyncMock(
-        return_value=mocker.MagicMock(
-            human_in_the_loop_safe_mode=False, sensitive_action_safe_mode=False
-        )
+        return_value=mocker.MagicMock(human_in_the_loop_safe_mode=False)
     )
     mock_db_client.create_graph_execution = mocker.AsyncMock(
         return_value=mock_graph_exec
@@ -626,7 +713,13 @@ async def test_add_graph_execution_via_rpc_returns_typed_user(
         return_value=mock_workspace
     )
     mock_db_client.increment_onboarding_runs = mocker.AsyncMock()
-    mock_db_client.resolve_default_tenancy = mocker.AsyncMock(return_value=(None, None))
+    mock_db_client.resolve_unique_library_agent_scope = mocker.AsyncMock(
+        return_value=("org-rpc", "team-rpc")
+    )
+    # The runner belongs to the org/team the run is given.
+    mock_db_client.resolve_member_tenancy = mocker.AsyncMock(
+        side_effect=lambda user_id, org_id, team_id: (org_id, team_id)
+    )
 
     mocker.patch(
         "backend.executor.utils.get_database_manager_async_client",
@@ -649,7 +742,7 @@ async def test_add_graph_execution_via_rpc_returns_typed_user(
 
 
 @pytest.mark.asyncio
-async def test_add_graph_execution_born_tenanted_via_rpc_when_prisma_disconnected(
+async def test_add_graph_execution_resolves_unique_scope_before_validation_via_rpc(
     mocker: MockerFixture,
 ):
     """In the scheduler/executor process (no direct prisma), the born-tenanted
@@ -675,7 +768,7 @@ async def test_add_graph_execution_born_tenanted_via_rpc_when_prisma_disconnecte
     mock_graph_exec.graph_version = 1
     mock_graph_exec.to_graph_execution_entry.return_value = mocker.MagicMock()
 
-    mocker.patch(
+    mock_validate = mocker.patch(
         "backend.executor.utils.validate_and_construct_node_execution_input",
         return_value=(mock_graph, [], {}, set()),
     )
@@ -694,9 +787,7 @@ async def test_add_graph_execution_born_tenanted_via_rpc_when_prisma_disconnecte
     mock_db_client = mocker.MagicMock()
     mock_db_client.get_user_by_id = mocker.AsyncMock(return_value=mock_user)
     mock_db_client.get_graph_settings = mocker.AsyncMock(
-        return_value=mocker.MagicMock(
-            human_in_the_loop_safe_mode=False, sensitive_action_safe_mode=False
-        )
+        return_value=mocker.MagicMock(human_in_the_loop_safe_mode=False)
     )
     mock_db_client.create_graph_execution = mocker.AsyncMock(
         return_value=mock_graph_exec
@@ -711,7 +802,11 @@ async def test_add_graph_execution_born_tenanted_via_rpc_when_prisma_disconnecte
     mock_db_client.increment_onboarding_runs = mocker.AsyncMock()
     # The RPC resolver (runs in the DB-manager process, which HAS prisma).
     mock_rpc_resolve = mocker.AsyncMock(return_value=("org-rpc", "team-rpc"))
-    mock_db_client.resolve_default_tenancy = mock_rpc_resolve
+    mock_db_client.resolve_unique_library_agent_scope = mock_rpc_resolve
+    # The runner belongs to the org/team the run is given.
+    mock_db_client.resolve_member_tenancy = mocker.AsyncMock(
+        side_effect=lambda user_id, org_id, team_id: (org_id, team_id)
+    )
 
     mocker.patch(
         "backend.executor.utils.get_database_manager_async_client",
@@ -728,10 +823,36 @@ async def test_add_graph_execution_born_tenanted_via_rpc_when_prisma_disconnecte
 
     await add_graph_execution(graph_id="g", user_id="sched-user")
 
-    mock_rpc_resolve.assert_awaited_once_with("sched-user")
+    mock_rpc_resolve.assert_awaited_once_with("sched-user", "g", None)
+    validate_kwargs = mock_validate.await_args.kwargs
+    assert validate_kwargs["organization_id"] == "org-rpc"
+    assert validate_kwargs["team_id_restriction"] == "team-rpc"
     create_kwargs = mock_db_client.create_graph_execution.call_args.kwargs
     assert create_kwargs["organization_id"] == "org-rpc"
     assert create_kwargs["team_id"] == "team-rpc"
+
+
+@pytest.mark.asyncio
+async def test_add_graph_execution_rejects_ambiguous_legacy_scope_before_validation(
+    mocker: MockerFixture,
+):
+    mocker.patch("backend.executor.utils.prisma").is_connected.return_value = False
+    mock_db_client = mocker.MagicMock()
+    mock_db_client.resolve_unique_library_agent_scope = mocker.AsyncMock(
+        return_value=None
+    )
+    mocker.patch(
+        "backend.executor.utils.get_database_manager_async_client",
+        return_value=mock_db_client,
+    )
+    validate = mocker.patch(
+        "backend.executor.utils.validate_and_construct_node_execution_input"
+    )
+
+    with pytest.raises(GraphNotInLibraryError):
+        await add_graph_execution(graph_id="graph-in-team-a-and-b", user_id="user-1")
+
+    validate.assert_not_awaited()
 
 
 # ============================================================================
@@ -948,7 +1069,6 @@ async def test_add_graph_execution_with_nodes_to_skip(mocker: MockerFixture):
     mock_user.timezone = "UTC"
     mock_settings = mocker.MagicMock()
     mock_settings.human_in_the_loop_safe_mode = True
-    mock_settings.sensitive_action_safe_mode = False
 
     mock_udb.get_user_by_id = mocker.AsyncMock(return_value=mock_user)
     mock_gdb.get_graph_settings = mocker.AsyncMock(return_value=mock_settings)
@@ -994,6 +1114,7 @@ async def test_add_graph_execution_resume_backfills_org_from_row(mocker: MockerF
     mock_graph_exec.graph_id = "test-graph-id"
     mock_graph_exec.credential_inputs = None
     mock_graph_exec.id = "exec-resume-1"
+    mock_graph_exec.graph_id = "test-graph-id"
     mock_graph_exec.node_executions = []
     mock_graph_exec.status = ExecutionStatus.QUEUED
     mock_graph_exec.graph_version = 1
@@ -1002,6 +1123,7 @@ async def test_add_graph_execution_resume_backfills_org_from_row(mocker: MockerF
     mock_graph_exec.trigger_source = None
     mock_graph_exec.expert_id = None
     mock_graph_exec.team_id = "team-row"
+    mock_graph_exec.parent_execution_id = None
 
     captured_kwargs: dict = {}
 
@@ -1023,6 +1145,9 @@ async def test_add_graph_execution_resume_backfills_org_from_row(mocker: MockerF
         return_value=mock_graph_exec
     )
     mock_edb.update_node_execution_status_batch = mocker.AsyncMock()
+    mocker.patch("backend.executor.utils.onboarding_db").increment_onboarding_runs = (
+        mocker.AsyncMock()
+    )
     mock_get_queue.return_value = mocker.AsyncMock()
     mock_get_event_bus.return_value = mocker.MagicMock(publish=mocker.AsyncMock())
 
@@ -1080,10 +1205,15 @@ async def test_stop_graph_execution_in_review_status_cancels_pending_reviews(
     )
 
     mock_execution_db = mocker.patch("backend.executor.utils.execution_db")
+    mock_execution_db.get_graph_execution_status = mocker.AsyncMock(
+        return_value=ExecutionStatus.REVIEW
+    )
     mock_execution_db.get_graph_execution_meta = mocker.AsyncMock(
         return_value=mock_graph_exec
     )
-    mock_execution_db.update_graph_execution_stats = mocker.AsyncMock()
+    mock_execution_db.update_graph_execution_status = mocker.AsyncMock(
+        return_value=True
+    )
 
     mock_get_event_bus = mocker.patch(
         "backend.executor.utils.get_async_execution_event_bus"
@@ -1093,7 +1223,7 @@ async def test_stop_graph_execution_in_review_status_cancels_pending_reviews(
     mock_get_event_bus.return_value = mock_event_bus
 
     mock_get_child_executions = mocker.patch(
-        "backend.executor.utils._get_child_executions"
+        "backend.executor.utils._get_unfinished_child_execution_ids"
     )
     mock_get_child_executions.return_value = []  # No children
 
@@ -1111,10 +1241,35 @@ async def test_stop_graph_execution_in_review_status_cancels_pending_reviews(
     )
 
     # Verify execution status was updated to TERMINATED
-    mock_execution_db.update_graph_execution_stats.assert_called_once()
-    call_kwargs = mock_execution_db.update_graph_execution_stats.call_args[1]
-    assert call_kwargs["graph_exec_id"] == graph_exec_id
-    assert call_kwargs["status"] == ExecutionStatus.TERMINATED
+    mock_execution_db.update_graph_execution_status.assert_awaited_once_with(
+        graph_exec_id=graph_exec_id, status=ExecutionStatus.TERMINATED
+    )
+
+
+@pytest.mark.asyncio
+async def test_stop_graph_execution_rejects_before_any_cancel_side_effect(mocker):
+    from backend.executor.utils import stop_graph_execution
+    from backend.util.exceptions import NotFoundError
+
+    mock_prisma = mocker.patch("backend.executor.utils.prisma")
+    mock_prisma.is_connected.return_value = True
+    mock_execution_db = mocker.patch("backend.executor.utils.execution_db")
+    mock_execution_db.get_graph_execution_meta = mocker.AsyncMock(return_value=None)
+    mock_get_queue = mocker.patch("backend.executor.utils.get_async_execution_queue")
+    mock_get_children = mocker.patch(
+        "backend.executor.utils._get_unfinished_child_execution_ids"
+    )
+
+    with pytest.raises(NotFoundError, match="Graph execution #foreign-exec not found"):
+        await stop_graph_execution(
+            user_id="caller",
+            graph_exec_id="foreign-exec",
+            wait_timeout=0,
+            cascade=True,
+        )
+
+    mock_get_queue.assert_not_awaited()
+    mock_get_children.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1147,13 +1302,16 @@ async def test_stop_graph_execution_with_database_manager_when_prisma_disconnect
         "backend.executor.utils.get_database_manager_async_client"
     )
     mock_db_manager = mocker.AsyncMock()
+    mock_db_manager.get_graph_execution_status = mocker.AsyncMock(
+        return_value=ExecutionStatus.REVIEW
+    )
     mock_db_manager.get_graph_execution_meta = mocker.AsyncMock(
         return_value=mock_graph_exec
     )
     mock_db_manager.cancel_pending_reviews_for_execution = mocker.AsyncMock(
         return_value=3  # 3 reviews cancelled
     )
-    mock_db_manager.update_graph_execution_stats = mocker.AsyncMock()
+    mock_db_manager.update_graph_execution_status = mocker.AsyncMock(return_value=True)
     mock_get_db_manager.return_value = mock_db_manager
 
     mock_get_event_bus = mocker.patch(
@@ -1164,7 +1322,7 @@ async def test_stop_graph_execution_with_database_manager_when_prisma_disconnect
     mock_get_event_bus.return_value = mock_event_bus
 
     mock_get_child_executions = mocker.patch(
-        "backend.executor.utils._get_child_executions"
+        "backend.executor.utils._get_unfinished_child_execution_ids"
     )
     mock_get_child_executions.return_value = []  # No children
 
@@ -1182,7 +1340,145 @@ async def test_stop_graph_execution_with_database_manager_when_prisma_disconnect
     )
 
     # Verify execution status was updated via database manager
-    mock_db_manager.update_graph_execution_stats.assert_called_once()
+    mock_db_manager.update_graph_execution_status.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_stop_waits_on_the_status_alone(mocker: MockerFixture):
+    """However long the wait, a stop reads the run's whole row twice: once to
+    refuse a run its user can't see, before any cancel, and once for the event
+    it publishes when the run has ended."""
+    mocker.patch(
+        "backend.executor.utils.get_async_execution_queue",
+        return_value=mocker.AsyncMock(),
+    )
+    mocker.patch("backend.executor.utils.prisma").is_connected.return_value = True
+    execution_store = mocker.patch("backend.executor.utils.execution_db")
+    execution_store.get_graph_execution_status = mocker.AsyncMock(
+        side_effect=[
+            ExecutionStatus.RUNNING,
+            ExecutionStatus.RUNNING,
+            ExecutionStatus.TERMINATED,
+        ]
+    )
+    ended = mocker.MagicMock(spec=GraphExecutionMeta)
+    execution_store.get_graph_execution_meta = mocker.AsyncMock(return_value=ended)
+    event_bus = mocker.MagicMock(publish=mocker.AsyncMock())
+    mocker.patch(
+        "backend.executor.utils.get_async_execution_event_bus",
+        return_value=event_bus,
+    )
+
+    await stop_graph_execution(
+        user_id="test-user", graph_exec_id="run-1", wait_timeout=10.0, cascade=False
+    )
+
+    assert execution_store.get_graph_execution_status.await_count == 3
+    assert execution_store.get_graph_execution_meta.await_args_list == [
+        mocker.call(execution_id="run-1", user_id="test-user"),
+        mocker.call(execution_id="run-1", user_id="test-user", include_deleted=True),
+    ]
+    event_bus.publish.assert_awaited_once_with(ended)
+
+
+@pytest.mark.asyncio
+async def test_a_run_the_stop_ends_itself_is_published_as_terminated(
+    mocker: MockerFixture,
+):
+    """The event is read after the write, so the page and a waiting block see
+    the run TERMINATED."""
+    stored = {"status": ExecutionStatus.QUEUED}
+    mocker.patch(
+        "backend.executor.utils.get_async_execution_queue",
+        return_value=mocker.AsyncMock(),
+    )
+    mocker.patch("backend.executor.utils.prisma").is_connected.return_value = True
+    store = mocker.patch("backend.executor.utils.execution_db")
+    store.get_graph_execution_status = mocker.AsyncMock(
+        side_effect=lambda **_: stored["status"]
+    )
+
+    def write(*, graph_exec_id: str, status: ExecutionStatus) -> bool:
+        stored["status"] = status
+        return True
+
+    def read(**_) -> GraphExecutionMeta:
+        run = mocker.MagicMock(spec=GraphExecutionMeta)
+        run.status = stored["status"]
+        return run
+
+    store.update_graph_execution_status = mocker.AsyncMock(side_effect=write)
+    store.get_graph_execution_meta = mocker.AsyncMock(side_effect=read)
+    bus = mocker.patch("backend.executor.utils.get_async_execution_event_bus")
+    bus.return_value.publish = mocker.AsyncMock()
+
+    await stop_graph_execution(user_id="u", graph_exec_id="run-1", cascade=False)
+
+    bus.return_value.publish.assert_awaited_once()
+    assert bus.return_value.publish.await_args.args[0].status == (
+        ExecutionStatus.TERMINATED
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_run_resumed_before_the_event_read_is_published_as_stopped(
+    mocker: MockerFixture,
+):
+    """A resume can queue a stopped run again under the same ID before the stop
+    reads it for its event; the event still reports the stop."""
+    mocker.patch(
+        "backend.executor.utils.get_async_execution_queue",
+        return_value=mocker.AsyncMock(),
+    )
+    mocker.patch("backend.executor.utils.prisma").is_connected.return_value = True
+    store = mocker.patch("backend.executor.utils.execution_db")
+    store.get_graph_execution_status = mocker.AsyncMock(
+        return_value=ExecutionStatus.QUEUED
+    )
+    store.update_graph_execution_status = mocker.AsyncMock(return_value=True)
+    resumed = mocker.MagicMock(spec=GraphExecutionMeta)
+    resumed.status = ExecutionStatus.QUEUED
+    store.get_graph_execution_meta = mocker.AsyncMock(return_value=resumed)
+    bus = mocker.patch("backend.executor.utils.get_async_execution_event_bus")
+    bus.return_value.publish = mocker.AsyncMock()
+
+    await stop_graph_execution(user_id="u", graph_exec_id="run-1", cascade=False)
+
+    bus.return_value.publish.assert_awaited_once()
+    assert bus.return_value.publish.await_args.args[0].status == (
+        ExecutionStatus.TERMINATED
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_ends_before_the_stops_write_is_published_as_it_ended(
+    mocker: MockerFixture,
+):
+    """The stop's write is refused once the run has ended on its own; the event
+    then reports how it ended."""
+    mocker.patch(
+        "backend.executor.utils.get_async_execution_queue",
+        return_value=mocker.AsyncMock(),
+    )
+    mocker.patch("backend.executor.utils.prisma").is_connected.return_value = True
+    store = mocker.patch("backend.executor.utils.execution_db")
+    reads = iter([ExecutionStatus.QUEUED, ExecutionStatus.COMPLETED])
+    store.get_graph_execution_status = mocker.AsyncMock(
+        side_effect=lambda **_: next(reads)
+    )
+    store.update_graph_execution_status = mocker.AsyncMock(return_value=False)
+    completed = mocker.MagicMock(spec=GraphExecutionMeta)
+    completed.status = ExecutionStatus.COMPLETED
+    store.get_graph_execution_meta = mocker.AsyncMock(return_value=completed)
+    bus = mocker.patch("backend.executor.utils.get_async_execution_event_bus")
+    bus.return_value.publish = mocker.AsyncMock()
+
+    await stop_graph_execution(user_id="u", graph_exec_id="run-1", cascade=False)
+
+    bus.return_value.publish.assert_awaited_once()
+    assert bus.return_value.publish.await_args.args[0].status == (
+        ExecutionStatus.COMPLETED
+    )
 
 
 @pytest.mark.asyncio
@@ -1226,22 +1522,30 @@ async def test_stop_graph_execution_cascades_to_child_with_reviews(
     # Track call count to simulate status transition
     call_count = {"count": 0}
 
-    async def get_exec_meta_side_effect(execution_id, user_id):
+    async def get_exec_status_side_effect(user_id, execution_id):
         call_count["count"] += 1
         if execution_id == parent_exec_id:
             # After a few calls (child processing happens), transition parent to TERMINATED
             # This simulates the executor service processing the stop request
             if call_count["count"] > 3:
                 mock_parent_exec.status = ExecutionStatus.TERMINATED
-            return mock_parent_exec
+            return mock_parent_exec.status
         elif execution_id == child_exec_id:
-            return mock_child_exec
+            return mock_child_exec.status
         return None
 
-    mock_execution_db.get_graph_execution_meta = mocker.AsyncMock(
-        side_effect=get_exec_meta_side_effect
+    mock_execution_db.get_graph_execution_status = mocker.AsyncMock(
+        side_effect=get_exec_status_side_effect
     )
-    mock_execution_db.update_graph_execution_stats = mocker.AsyncMock()
+    mock_execution_db.get_graph_execution_meta = mocker.AsyncMock(
+        side_effect=lambda execution_id, user_id, **_: {
+            parent_exec_id: mock_parent_exec,
+            child_exec_id: mock_child_exec,
+        }.get(execution_id)
+    )
+    mock_execution_db.update_graph_execution_status = mocker.AsyncMock(
+        return_value=True
+    )
 
     mock_get_event_bus = mocker.patch(
         "backend.executor.utils.get_async_execution_event_bus"
@@ -1250,14 +1554,14 @@ async def test_stop_graph_execution_cascades_to_child_with_reviews(
     mock_event_bus.publish = mocker.AsyncMock()
     mock_get_event_bus.return_value = mock_event_bus
 
-    # Mock _get_child_executions to return the child
+    # Mock the child lookup to return the child
     mock_get_child_executions = mocker.patch(
-        "backend.executor.utils._get_child_executions"
+        "backend.executor.utils._get_unfinished_child_execution_ids"
     )
 
     def get_children_side_effect(parent_id):
         if parent_id == parent_exec_id:
-            return [mock_child_exec]
+            return [child_exec_id]
         return []
 
     mock_get_child_executions.side_effect = get_children_side_effect
@@ -1276,7 +1580,193 @@ async def test_stop_graph_execution_cascades_to_child_with_reviews(
     )
 
     # Verify both parent and child status updates
-    assert mock_execution_db.update_graph_execution_stats.call_count >= 1
+    assert mock_execution_db.update_graph_execution_status.call_count >= 1
+
+
+@pytest.fixture
+def child_stops(mocker: MockerFixture):
+    """A parent run with 12 unfinished children (no grandchildren), whose
+    cancels are recorded with how many are in flight at once."""
+    from backend.data.execution import ExecutionStatus
+    from backend.executor import utils
+
+    mocker.patch("backend.executor.utils.prisma").is_connected.return_value = True
+    # Every run here is the caller's, which a stop reads before it sends
+    # anything.
+    mocker.patch.object(
+        utils.execution_db,
+        "get_graph_execution_meta",
+        new=mocker.AsyncMock(
+            return_value=mocker.MagicMock(status=ExecutionStatus.RUNNING)
+        ),
+    )
+    children = [f"child-{n}" for n in range(3 * utils.CHILD_STOP_CONCURRENCY)]
+    mocker.patch(
+        "backend.executor.utils._get_unfinished_child_execution_ids",
+        side_effect=lambda parent_id: children if parent_id == "parent" else [],
+    )
+    state = {"in_flight": 0, "most": 0, "cancelled": [], "failing": None}
+
+    async def publish_message(*, message: str, **_: object) -> None:
+        run_id = utils.CancelExecutionEvent.model_validate_json(message).graph_exec_id
+        state["in_flight"] += 1
+        state["most"] = max(state["most"], state["in_flight"])
+        await asyncio.sleep(0)
+        state["in_flight"] -= 1
+        if run_id == state["failing"]:
+            raise RuntimeError("queue unavailable")
+        state["cancelled"].append(run_id)
+
+    queue = mocker.AsyncMock()
+    queue.publish_message.side_effect = publish_message
+    mocker.patch("backend.executor.utils.get_async_execution_queue", return_value=queue)
+    state["children"] = children
+    return state
+
+
+@pytest.mark.asyncio
+async def test_a_runs_children_are_stopped_a_few_at_a_time(child_stops):
+    from backend.executor.utils import CHILD_STOP_CONCURRENCY, stop_graph_execution
+
+    await stop_graph_execution(user_id="u", graph_exec_id="parent", wait_timeout=0)
+
+    assert sorted(child_stops["cancelled"]) == sorted(
+        child_stops["children"] + ["parent"]
+    )
+    assert child_stops["most"] == CHILD_STOP_CONCURRENCY
+
+
+@pytest.mark.asyncio
+async def test_a_child_that_fails_to_stop_does_not_stop_the_parents_cancel(
+    child_stops,
+):
+    from backend.executor.utils import stop_graph_execution
+
+    child_stops["failing"] = child_stops["children"][0]
+
+    await stop_graph_execution(user_id="u", graph_exec_id="parent", wait_timeout=0)
+
+    assert "parent" in child_stops["cancelled"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wait_timeout,child_wait", [(15.0, 1.0), (0, 0)])
+async def test_a_child_stop_waits_at_most_briefly(
+    mocker: MockerFixture, child_stops, wait_timeout: float, child_wait: float
+):
+    from backend.data.execution import ExecutionStatus
+    from backend.executor import utils
+
+    stop = utils.stop_graph_execution
+    child_waits: dict[str, float] = {}
+
+    async def record_child(*, graph_exec_id: str, wait_timeout: float, **_) -> None:
+        child_waits[graph_exec_id] = wait_timeout
+
+    mocker.patch.object(utils, "stop_graph_execution", side_effect=record_child)
+    mocker.patch.object(
+        utils.execution_db,
+        "get_graph_execution_status",
+        new=mocker.AsyncMock(return_value=ExecutionStatus.TERMINATED),
+    )
+    mocker.patch.object(
+        utils.execution_db,
+        "get_graph_execution_meta",
+        new=mocker.AsyncMock(return_value=mocker.MagicMock(spec=GraphExecutionMeta)),
+    )
+    bus = mocker.patch("backend.executor.utils.get_async_execution_event_bus")
+    bus.return_value.publish = mocker.AsyncMock()
+
+    await stop(user_id="u", graph_exec_id="parent", wait_timeout=wait_timeout)
+
+    assert child_waits == {child: child_wait for child in child_stops["children"]}
+
+
+@pytest.mark.asyncio
+async def test_a_queued_child_stopped_by_its_parent_is_cancelled_again_once_written(
+    mocker: MockerFixture,
+):
+    """A child the cascade stops gets the same stop as a run stopped directly:
+    written TERMINATED, then cancelled again, after the parent's own cancel,
+    which nothing about its children holds up."""
+    from backend.data.execution import ExecutionStatus
+    from backend.executor import utils
+
+    statuses = {"parent": ExecutionStatus.TERMINATED, "child": ExecutionStatus.QUEUED}
+    events: list[tuple[str, str]] = []
+    mocker.patch("backend.executor.utils.prisma").is_connected.return_value = True
+    mocker.patch(
+        "backend.executor.utils._get_unfinished_child_execution_ids",
+        side_effect=lambda parent_id: ["child"] if parent_id == "parent" else [],
+    )
+
+    async def publish_message(*, message: str, **_: object) -> None:
+        run_id = utils.CancelExecutionEvent.model_validate_json(message).graph_exec_id
+        events.append(("cancel", run_id))
+
+    queue = mocker.AsyncMock()
+    queue.publish_message.side_effect = publish_message
+    mocker.patch("backend.executor.utils.get_async_execution_queue", return_value=queue)
+
+    def read(*, execution_id: str, user_id: str) -> ExecutionStatus:
+        return statuses[execution_id]
+
+    def write(*, graph_exec_id: str, status: ExecutionStatus) -> bool:
+        statuses[graph_exec_id] = status
+        events.append((status.value, graph_exec_id))
+        return True
+
+    execution_db = mocker.patch("backend.executor.utils.execution_db")
+    execution_db.get_graph_execution_status = mocker.AsyncMock(side_effect=read)
+    execution_db.update_graph_execution_status = mocker.AsyncMock(side_effect=write)
+    execution_db.get_graph_execution_meta = mocker.AsyncMock(
+        return_value=mocker.MagicMock(spec=GraphExecutionMeta)
+    )
+    bus = mocker.patch("backend.executor.utils.get_async_execution_event_bus")
+    bus.return_value.publish = mocker.AsyncMock()
+
+    await utils.stop_graph_execution(user_id="u", graph_exec_id="parent")
+
+    assert events == [
+        ("cancel", "parent"),
+        ("cancel", "child"),
+        ("TERMINATED", "child"),
+        ("cancel", "child"),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prisma_connected", [True, False])
+async def test_the_child_lookup_goes_through_the_database_manager_without_prisma(
+    mocker: MockerFixture, prisma_connected: bool
+):
+    from backend.data.db_manager import DatabaseManagerAsyncClient
+    from backend.executor import utils
+
+    mocker.patch("backend.executor.utils.prisma").is_connected.return_value = (
+        prisma_connected
+    )
+    client = mocker.MagicMock(spec_set=DatabaseManagerAsyncClient)
+    mocker.patch.object(
+        client,
+        "get_unfinished_child_graph_execution_ids",
+        new=mocker.AsyncMock(return_value=["via-database-manager"]),
+    )
+    mocker.patch(
+        "backend.executor.utils.get_database_manager_async_client",
+        return_value=client,
+    )
+    mocker.patch.object(
+        utils.execution_db,
+        "get_unfinished_child_graph_execution_ids",
+        new=mocker.AsyncMock(return_value=["via-prisma"]),
+    )
+
+    child_ids = await utils._get_unfinished_child_execution_ids("parent")
+
+    assert child_ids == (
+        ["via-prisma"] if prisma_connected else ["via-database-manager"]
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1394,7 +1884,10 @@ async def test_validate_node_input_credentials_auto_creds_valid(
     mock_store = mocker.MagicMock()
     mock_creds = mocker.MagicMock()
     mock_creds.id = "valid-cred-id"
+    mock_creds.provider = "google"
+    mock_creds.type = "oauth2"
     mock_store.get_all_creds = mocker.AsyncMock(return_value=[mock_creds])
+    mock_store.scoped.return_value = mock_store
     mocker.patch(
         "backend.executor.utils.get_integration_credentials_store",
         return_value=mock_store,
@@ -1450,6 +1943,7 @@ async def test_validate_node_input_credentials_auto_creds_missing(
     # Mock the credentials store to return None (cred not found for this user)
     mock_store = mocker.MagicMock()
     mock_store.get_all_creds = mocker.AsyncMock(return_value=[])
+    mock_store.scoped.return_value = mock_store
     mocker.patch(
         "backend.executor.utils.get_integration_credentials_store",
         return_value=mock_store,
@@ -1466,7 +1960,7 @@ async def test_validate_node_input_credentials_auto_creds_missing(
     # A CRED_ERR_* marker lets the copilot credential-race fallback recognise
     # it as a credentials gate failure, and the text says how to fix it.
     assert is_credential_validation_error_message(message)
-    assert "select the file again with your own account" in message
+    assert "select the file again with an account you can use" in message
 
 
 @pytest.mark.asyncio
@@ -1528,10 +2022,13 @@ async def test_validate_node_input_credentials_both_regular_and_auto(
 
     mock_auto_creds = mocker.MagicMock()
     mock_auto_creds.id = "auto-cred-id"
+    mock_auto_creds.provider = "google"
+    mock_auto_creds.type = "oauth2"
 
     mock_store.get_all_creds = mocker.AsyncMock(
         return_value=[mock_regular_creds, mock_auto_creds]
     )
+    mock_store.scoped.return_value = mock_store
     mocker.patch(
         "backend.executor.utils.get_integration_credentials_store",
         return_value=mock_store,
@@ -1584,6 +2081,7 @@ async def test_validate_node_input_credentials_auto_creds_optional_missing(
 
     mock_store = mocker.MagicMock()
     mock_store.get_all_creds = mocker.AsyncMock(return_value=[])
+    mock_store.scoped.return_value = mock_store
     mocker.patch(
         "backend.executor.utils.get_integration_credentials_store",
         return_value=mock_store,
@@ -1781,7 +2279,7 @@ async def test_validate_node_input_credentials_auto_creds_optional_none_value_sk
         nodes_input_masks=None,
     )
 
-    # Optional + missing → node MUST land in nodes_to_skip so the executor
+    # Optional + missing â†’ node MUST land in nodes_to_skip so the executor
     # never enters a run that would crash in `_acquire_auto_credentials`.
     assert mock_node.id not in errors
     assert mock_node.id in nodes_to_skip
@@ -1837,6 +2335,55 @@ async def test_validate_node_input_credentials_field_level_optional_none_value_s
 
     assert mock_node.id not in errors
     assert mock_node.id in nodes_to_skip
+
+
+@pytest.mark.asyncio
+async def test_validate_node_input_credentials_optional_picker_lookup_failure_errors(
+    mocker: MockerFixture,
+):
+    """An optional picked file whose credentials can't be read (the store,
+    or the call to it, failed) is a failed lookup, not a missing file: the
+    node isn't skipped, and the error stays on record so a schedule retries
+    the run rather than running it without the node."""
+    mock_node = mocker.MagicMock()
+    mock_node.id = "node-optional-picker-lookup-failed"
+    mock_node.credentials_optional = False
+    mock_node.input_default = {
+        "spreadsheet": {
+            "_credentials_id": "cred-1",
+            "id": "file-1",
+            "name": "sheet.xlsx",
+            "mimeType": "application/vnd.google-apps.spreadsheet",
+        }
+    }
+    mock_block = mocker.MagicMock()
+    mock_block.input_schema.get_credentials_fields.return_value = {}
+    mock_block.input_schema.get_auto_credentials_fields.return_value = {
+        "credentials": {
+            "field_name": "spreadsheet",
+            "config": {"provider": "google", "type": "oauth2"},
+        }
+    }
+    mock_block.input_schema.get_required_fields.return_value = []
+    mock_block.input_schema.model_fields = {
+        "spreadsheet": mocker.MagicMock(annotation=Optional[GoogleDriveFile])
+    }
+    mock_node.block = mock_block
+    snapshot = CredentialsSnapshot(
+        mocker.AsyncMock(side_effect=ConnectionError("store down"))
+    )
+
+    errors, nodes_to_skip = await _validate_node_input_credentials(
+        graph=mocker.MagicMock(nodes=[mock_node]),
+        user_id="some-user",
+        user_credentials=snapshot,
+    )
+
+    assert list(errors[mock_node.id].values()) == [
+        f"{CRED_ERR_NOT_AVAILABLE_PREFIX} store down"
+    ]
+    assert mock_node.id not in nodes_to_skip
+    assert snapshot.failed
 
 
 @pytest.mark.asyncio
@@ -2136,13 +2683,14 @@ async def test_add_graph_execution_paywall_blocks_paywalled_user(
     mocker: MockerFixture,
 ):
     """Sanity: with ``bypass_paywall=False`` (default), a paywalled user
-    is rejected before any DB work happens."""
+    is rejected, in the org the run lands in, before the run is created."""
     from backend.copilot.rate_limit import UserPaywalledError
 
-    mocker.patch(
-        "backend.executor.utils.is_user_paywalled",
-        new=mocker.AsyncMock(return_value=True),
+    gate = mocker.patch(
+        "backend.executor.utils.require_entitlement",
+        new=mocker.AsyncMock(side_effect=UserPaywalledError("no plan")),
     )
+    mocker.patch("backend.executor.utils.prisma").is_connected.return_value = True
     mock_edb = mocker.patch("backend.executor.utils.execution_db")
     mock_edb.create_graph_execution = mocker.AsyncMock()
 
@@ -2150,7 +2698,10 @@ async def test_add_graph_execution_paywall_blocks_paywalled_user(
         await add_graph_execution(
             graph_id="g",
             user_id="paywalled-user",
+            organization_id="org-1",
         )
+
+    gate.assert_awaited_once_with("paywalled-user", "org-1", action="run workflows")
 
     mock_edb.create_graph_execution.assert_not_called()
 
@@ -2162,8 +2713,8 @@ async def test_add_graph_execution_bypass_paywall_skips_check(
     """``bypass_paywall=True`` skips the paywall gate entirely — admin
     requeue paths must succeed even when the original user is NO_TIER."""
     paywall_mock = mocker.patch(
-        "backend.executor.utils.is_user_paywalled",
-        new=mocker.AsyncMock(return_value=True),
+        "backend.executor.utils.require_entitlement",
+        new=mocker.AsyncMock(side_effect=AssertionError("gate must not run")),
     )
     # Stub everything downstream — we only care that the gate didn't fire.
     mocker.patch("backend.executor.utils.prisma").is_connected.return_value = True
@@ -2224,12 +2775,12 @@ async def test_add_graph_execution_refuses_a_banned_owner(
 def _mock_add_graph_execution_create_path(
     mocker: MockerFixture,
     *,
-    org_id: object = None,
-    team_id: object = None,
+    org_id: object = "test-org",
+    team_id: object = "test-team",
 ):
     """Wire up the mocks ``add_graph_execution`` needs on the CREATE path.
 
-    Returns ``(mock_edb, mock_get_default_team)``. ``get_user_default_team`` is
+    Returns ``(mock_edb, mock_resolve_scope)``. The installed scope resolver is
     patched at its source module (``backend.api.features.orgs.db``) because
     ``add_graph_execution`` does a call-time local import of it; it resolves to
     ``(org_id, team_id)``.
@@ -2250,9 +2801,11 @@ def _mock_add_graph_execution_create_path(
     mock_graph_exec.team_id = team_id
     mock_graph_exec.expert_id = None
     mock_graph_exec.id = "exec-id"
+    mock_graph_exec.graph_id = "g"
     mock_graph_exec.node_executions = []
     mock_graph_exec.status = ExecutionStatus.QUEUED
     mock_graph_exec.graph_version = 1
+    mock_graph_exec.parent_execution_id = None
     mock_graph_exec.to_graph_execution_entry.return_value = mocker.MagicMock()
 
     mock_validate = mocker.patch(
@@ -2262,6 +2815,16 @@ def _mock_add_graph_execution_create_path(
 
     mock_edb = mocker.patch("backend.executor.utils.execution_db")
     mock_edb.create_graph_execution = mocker.AsyncMock(return_value=mock_graph_exec)
+
+    async def get_persisted_execution(*, execution_id: str, **_kwargs):
+        parent = mocker.MagicMock(spec=GraphExecutionWithNodes)
+        parent.id = execution_id
+        parent.parent_execution_id = None
+        parent.organization_id = None
+        parent.team_id = None
+        return parent
+
+    mock_edb.get_graph_execution = mocker.AsyncMock(side_effect=get_persisted_execution)
     mock_edb.update_graph_execution_stats = mocker.AsyncMock(
         return_value=mock_graph_exec
     )
@@ -2276,7 +2839,6 @@ def _mock_add_graph_execution_create_path(
 
     mock_settings = mocker.MagicMock()
     mock_settings.human_in_the_loop_safe_mode = True
-    mock_settings.sensitive_action_safe_mode = False
     mock_gdb = mocker.patch("backend.executor.utils.graph_db")
     mock_gdb.get_graph_settings = mocker.AsyncMock(return_value=mock_settings)
 
@@ -2297,12 +2859,11 @@ def _mock_add_graph_execution_create_path(
         "backend.executor.utils.get_async_execution_event_bus"
     ).return_value = mock_event_bus
 
-    # Overrides the autouse (None, None) default from executor/conftest.py.
-    mock_get_default_team = mocker.patch(
-        "backend.api.features.orgs.db.get_user_default_team",
-        new=mocker.AsyncMock(return_value=(org_id, team_id)),
+    mock_resolve_scope = mocker.patch(
+        "backend.api.features.library.db.resolve_unique_library_agent_scope",
+        new=mocker.AsyncMock(return_value=(org_id, team_id) if org_id else None),
     )
-    return mock_edb, mock_get_default_team
+    return mock_edb, mock_resolve_scope
 
 
 def _mock_expert_personal_tenancy(
@@ -2332,8 +2893,9 @@ def _mock_add_graph_execution_requeue_path(
     expert_id: str | None,
     organization_id: str | None,
     team_id: str | None,
+    parent_execution_id: str | None = None,
 ):
-    from backend.data.execution import GraphExecutionWithNodes
+    from backend.data.execution import GraphExecutionMeta, GraphExecutionWithNodes
 
     graph_exec = mocker.MagicMock(spec=GraphExecutionWithNodes)
 
@@ -2342,6 +2904,7 @@ def _mock_add_graph_execution_requeue_path(
     graph_exec.graph_id = "test-graph-id"
     graph_exec.credential_inputs = None
     graph_exec.id = "existing-execution"
+    graph_exec.graph_id = "g"
     graph_exec.node_executions = []
     graph_exec.status = ExecutionStatus.QUEUED
     graph_exec.graph_version = 1
@@ -2349,6 +2912,7 @@ def _mock_add_graph_execution_requeue_path(
     graph_exec.expert_id = expert_id
     graph_exec.organization_id = organization_id
     graph_exec.team_id = team_id
+    graph_exec.parent_execution_id = parent_execution_id
     graph_exec.trigger_source = None
     graph_exec.trigger_ref = None
 
@@ -2362,7 +2926,21 @@ def _mock_add_graph_execution_requeue_path(
 
     mocker.patch("backend.executor.utils.prisma").is_connected.return_value = True
     execution_store = mocker.patch("backend.executor.utils.execution_db")
-    execution_store.get_graph_execution = mocker.AsyncMock(return_value=graph_exec)
+
+    persisted_parent = mocker.MagicMock(spec=GraphExecutionMeta)
+    persisted_parent.id = parent_execution_id
+    persisted_parent.parent_execution_id = None
+
+    async def get_persisted_execution(*, execution_id: str, **_kwargs):
+        if execution_id == graph_exec.id:
+            return graph_exec
+        if parent_execution_id and execution_id == parent_execution_id:
+            return persisted_parent
+        return None
+
+    execution_store.get_graph_execution = mocker.AsyncMock(
+        side_effect=get_persisted_execution
+    )
     execution_store.get_graph_execution_meta = mocker.AsyncMock(return_value=graph_exec)
     execution_store.update_graph_execution_stats = mocker.AsyncMock(
         return_value=graph_exec
@@ -2372,10 +2950,7 @@ def _mock_add_graph_execution_requeue_path(
     mocker.patch("backend.executor.utils.user_db").get_user_by_id = mocker.AsyncMock(
         return_value=user
     )
-    settings = mocker.MagicMock(
-        human_in_the_loop_safe_mode=True,
-        sensitive_action_safe_mode=False,
-    )
+    settings = mocker.MagicMock(human_in_the_loop_safe_mode=True)
     mocker.patch("backend.executor.utils.graph_db").get_graph_settings = (
         mocker.AsyncMock(return_value=settings)
     )
@@ -2394,6 +2969,177 @@ def _mock_add_graph_execution_requeue_path(
         return_value=event_bus,
     )
     return graph_exec, execution_store, queue, captured
+
+
+@pytest.mark.asyncio
+async def test_persisted_execution_root_walks_all_ancestors(mocker: MockerFixture):
+    from backend.executor.utils import _resolve_persisted_execution_root
+
+    child = mocker.MagicMock(id="child", parent_execution_id="parent")
+    parent = mocker.MagicMock(id="parent", parent_execution_id="root")
+    root = mocker.MagicMock(id="root", parent_execution_id=None)
+    execution_store = mocker.MagicMock()
+    execution_store.get_graph_execution = mocker.AsyncMock(
+        side_effect=lambda *, execution_id, **_: {
+            "parent": parent,
+            "root": root,
+        }.get(execution_id)
+    )
+
+    assert (
+        await _resolve_persisted_execution_root(execution_store, "user", child)
+        == "root"
+    )
+
+
+@pytest.mark.asyncio
+async def test_persisted_execution_root_rejects_missing_parent(
+    mocker: MockerFixture,
+):
+    from backend.executor.utils import _resolve_persisted_execution_root
+
+    child = mocker.MagicMock(id="child", parent_execution_id="missing")
+    execution_store = mocker.MagicMock()
+    execution_store.get_graph_execution = mocker.AsyncMock(return_value=None)
+
+    with pytest.raises(ValueError, match="missing parent #missing"):
+        await _resolve_persisted_execution_root(execution_store, "user", child)
+
+
+@pytest.mark.asyncio
+async def test_persisted_execution_root_rejects_cycles(mocker: MockerFixture):
+    from backend.executor.utils import _resolve_persisted_execution_root
+
+    first = mocker.MagicMock(id="first", parent_execution_id="second")
+    second = mocker.MagicMock(id="second", parent_execution_id="first")
+    execution_store = mocker.MagicMock()
+    execution_store.get_graph_execution = mocker.AsyncMock(
+        side_effect=lambda *, execution_id, **_: {
+            "first": first,
+            "second": second,
+        }.get(execution_id)
+    )
+
+    with pytest.raises(ValueError, match="Cycle detected"):
+        await _resolve_persisted_execution_root(execution_store, "user", first)
+
+
+@pytest.mark.asyncio
+async def test_child_requeue_uses_persisted_hierarchy(
+    mocker: MockerFixture,
+):
+    from backend.data.execution import ExecutionContext
+
+    _, _, _, captured = _mock_add_graph_execution_requeue_path(
+        mocker,
+        expert_id=None,
+        organization_id="org",
+        team_id="team",
+        parent_execution_id="persisted-parent",
+    )
+
+    await add_graph_execution(
+        graph_id="g",
+        user_id="consumer",
+        graph_exec_id="existing-execution",
+        execution_context=ExecutionContext(user_id="consumer"),
+    )
+
+    context = captured["execution_context"]
+    assert context.parent_execution_id == "persisted-parent"
+    assert context.root_execution_id == "persisted-parent"
+
+
+@pytest.mark.asyncio
+async def test_top_level_requeue_ignores_stale_caller_parent(
+    mocker: MockerFixture,
+):
+    from backend.data.execution import ExecutionContext
+
+    _, _, _, captured = _mock_add_graph_execution_requeue_path(
+        mocker,
+        expert_id=None,
+        organization_id="org",
+        team_id="team",
+    )
+
+    await add_graph_execution(
+        graph_id="g",
+        user_id="consumer",
+        graph_exec_id="existing-execution",
+        execution_context=ExecutionContext(
+            user_id="consumer", parent_execution_id="stale-parent"
+        ),
+    )
+
+    context = captured["execution_context"]
+    assert context.parent_execution_id is None
+    assert context.root_execution_id == "existing-execution"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("graph_id", "graph_version", "error"),
+    [
+        ("different-graph", None, "does not match persisted execution"),
+        ("g", 2, "does not match persisted execution"),
+    ],
+)
+async def test_requeue_rejects_graph_identity_mismatch(
+    mocker: MockerFixture,
+    graph_id: str,
+    graph_version: int | None,
+    error: str,
+):
+    _, _, queue, _ = _mock_add_graph_execution_requeue_path(
+        mocker,
+        expert_id=None,
+        organization_id="org",
+        team_id="team",
+    )
+
+    with pytest.raises(ValueError, match=error):
+        await add_graph_execution(
+            graph_id=graph_id,
+            graph_version=graph_version,
+            user_id="consumer",
+            graph_exec_id="existing-execution",
+        )
+
+    queue.publish_message.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("organization_id", "team_id", "error"),
+    [
+        ("different-org", None, "Organization scope does not match"),
+        (None, "different-team", "Team scope does not match"),
+    ],
+)
+async def test_requeue_rejects_caller_scope_mismatch(
+    mocker: MockerFixture,
+    organization_id: str | None,
+    team_id: str | None,
+    error: str,
+):
+    _, _, queue, _ = _mock_add_graph_execution_requeue_path(
+        mocker,
+        expert_id=None,
+        organization_id="org",
+        team_id="team",
+    )
+
+    with pytest.raises(ValueError, match=error):
+        await add_graph_execution(
+            graph_id="g",
+            user_id="consumer",
+            graph_exec_id="existing-execution",
+            organization_id=organization_id,
+            team_id=team_id,
+        )
+
+    queue.publish_message.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -2592,51 +3338,58 @@ def _runner_is_not_in_the_given_org(mocker: MockerFixture):
 
 
 @pytest.mark.asyncio
-async def test_a_run_given_an_org_the_user_isnt_in_goes_to_their_own(
+async def test_a_run_given_an_org_the_user_isnt_in_is_refused(
     mocker: MockerFixture,
 ):
     """A run can be handed an org the user isn't in, such as one a preset
-    carries from before presets were checked. The run, and the context billing
-    reads, get the user's own."""
+    carries from before presets were checked. It is refused, never moved to
+    the user's own org, and nothing is created or queued."""
+    from backend.util.exceptions import NotAuthorizedError
+
     mock_edb, _ = _mock_add_graph_execution_create_path(mocker)
     membership = _runner_is_not_in_the_given_org(mocker)
+    queue = mocker.patch("backend.executor.utils.get_async_execution_queue")
 
-    await add_graph_execution(
-        graph_id="g",
-        user_id="runner",
-        organization_id="other-org",
-        team_id="other-team",
-    )
+    with pytest.raises(NotAuthorizedError, match="aren't a member"):
+        await add_graph_execution(
+            graph_id="g",
+            user_id="runner",
+            organization_id="other-org",
+            team_id="other-team",
+        )
 
     membership.assert_awaited_once_with("runner", "other-org", "other-team")
-    create_kwargs = mock_edb.create_graph_execution.call_args.kwargs
-    assert create_kwargs["organization_id"] == "runner-org"
-    assert create_kwargs["team_id"] == "runner-team"
-    context = mock_edb.create_graph_execution.return_value.to_graph_execution_entry.call_args.kwargs[
-        "execution_context"
-    ]
-    assert (context.organization_id, context.team_id) == ("runner-org", "runner-team")
+    mock_edb.create_graph_execution.assert_not_called()
+    queue.assert_not_called()
 
 
-@pytest.mark.asyncio
-async def test_a_triggered_run_moves_to_the_runners_org_with_its_nested_inputs(
-    mocker: MockerFixture,
-):
-    """A delivery to a preset tagged with an org its owner isn't in runs in the
-    owner's own, and the trigger still gets only its config and the payload."""
-    import backend.executor.utils as executor_utils
-    from backend.api.features.integrations.router import _execute_webhook_preset_trigger
+def _webhook_preset_delivery(mocker: MockerFixture):
+    """A delivery of a push to a preset whose inputs hold a graph input and,
+    under the trigger node's mask, the trigger's config. The router's own live
+    checks pass; what's left to decide is the executor's."""
+    import backend.api.features.integrations.router as router
 
-    mock_edb, _ = _mock_add_graph_execution_create_path(mocker)
-    membership = _runner_is_not_in_the_given_org(mocker)
     trigger_node = mocker.MagicMock(id="abc123-0")
     trigger_node.block.is_triggered_by_event_type.return_value = True
-    mocker.patch(
-        "backend.api.features.integrations.router.get_graph",
+    mocker.patch.object(
+        router,
+        "get_graph",
         new=mocker.AsyncMock(
             return_value=mocker.MagicMock(webhook_input_node=trigger_node)
         ),
     )
+    mocker.patch.object(
+        router, "has_live_resource_access", new=mocker.AsyncMock(return_value=True)
+    )
+    mocker.patch.object(
+        router, "background_start_refusal", new=mocker.AsyncMock(return_value=None)
+    )
+
+    @asynccontextmanager
+    async def live_preset(preset, _webhook):
+        yield preset
+
+    mocker.patch.object(router, "_live_preset_webhook_trigger", live_preset)
     preset = mocker.MagicMock(
         id="preset-1",
         is_active=True,
@@ -2651,13 +3404,49 @@ async def test_a_triggered_run_moves_to_the_runners_org_with_its_nested_inputs(
     )
     webhook = mocker.MagicMock(id="wh-1", user_id="runner")
 
-    await _execute_webhook_preset_trigger(preset, webhook, "wh-1", "push", {"event": 1})
+    async def deliver():
+        await router._execute_webhook_preset_trigger(
+            preset, webhook, "wh-1", "push", {"event": 1}
+        )
+
+    return deliver
+
+
+@pytest.mark.asyncio
+async def test_a_triggered_run_in_an_org_its_owner_isnt_in_is_refused(
+    mocker: MockerFixture,
+):
+    """A delivery to a preset tagged with an org its owner isn't in starts
+    nothing, rather than running in the owner's own org."""
+    mock_edb, _ = _mock_add_graph_execution_create_path(mocker)
+    membership = _runner_is_not_in_the_given_org(mocker)
+    deliver = _webhook_preset_delivery(mocker)
+
+    await deliver()
 
     membership.assert_awaited_once_with("runner", "other-org", "other-team")
+    mock_edb.create_graph_execution.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_triggered_run_hands_the_trigger_only_its_config_and_payload(
+    mocker: MockerFixture,
+):
+    """The preset's graph inputs are the run's inputs; the trigger node gets
+    only its config and the payload. The run stays in the preset's org."""
+    import backend.executor.utils as executor_utils
+
+    mock_edb, _ = _mock_add_graph_execution_create_path(
+        mocker, org_id="other-org", team_id="other-team"
+    )
+    deliver = _webhook_preset_delivery(mocker)
+
+    await deliver()
+
     create_kwargs = mock_edb.create_graph_execution.call_args.kwargs
     assert (create_kwargs["organization_id"], create_kwargs["team_id"]) == (
-        "runner-org",
-        "runner-team",
+        "other-org",
+        "other-team",
     )
     validate = executor_utils.validate_and_construct_node_execution_input
     assert validate.call_args.kwargs["graph_inputs"] == {"topic": "news"}
@@ -2667,12 +3456,14 @@ async def test_a_triggered_run_moves_to_the_runners_org_with_its_nested_inputs(
 
 
 @pytest.mark.asyncio
-async def test_a_sub_run_moved_to_the_runners_org_is_billed_there(
+async def test_a_sub_run_in_an_org_its_user_left_is_refused(
     mocker: MockerFixture,
 ):
-    """A sub-graph run is handed its parent's context, and billing reads the
-    context rather than the run: when the run moves, the context moves too."""
+    """A sub-graph run is handed its parent's context. When its user has left
+    the parent's org since, the sub-run is refused rather than billed to the
+    user's own org."""
     from backend.data.execution import ExecutionContext
+    from backend.util.exceptions import NotAuthorizedError
 
     mock_edb, _ = _mock_add_graph_execution_create_path(
         mocker, org_id="runner-org", team_id="runner-team"
@@ -2685,20 +3476,16 @@ async def test_a_sub_run_moved_to_the_runners_org_is_billed_there(
         team_id="other-team",
     )
 
-    await add_graph_execution(
-        graph_id="g",
-        user_id="runner",
-        execution_context=parent_context,
-        organization_id="other-org",
-        team_id="other-team",
-    )
+    with pytest.raises(NotAuthorizedError):
+        await add_graph_execution(
+            graph_id="g",
+            user_id="runner",
+            execution_context=parent_context,
+            organization_id="other-org",
+            team_id="other-team",
+        )
 
-    create_kwargs = mock_edb.create_graph_execution.call_args.kwargs
-    assert create_kwargs["organization_id"] == "runner-org"
-    context = mock_edb.create_graph_execution.return_value.to_graph_execution_entry.call_args.kwargs[
-        "execution_context"
-    ]
-    assert (context.organization_id, context.team_id) == ("runner-org", "runner-team")
+    mock_edb.create_graph_execution.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -2733,19 +3520,12 @@ async def test_the_org_check_runs_over_rpc_where_sub_runs_start(
     """Sub-graph and scheduled runs start in processes without direct DB
     access, so the membership check has to go through the DB manager there."""
     import backend.executor.utils as executor_utils
+    from backend.util.exceptions import NotAuthorizedError
 
     mock_edb, _ = _mock_add_graph_execution_create_path(mocker)
     executor_utils.prisma.is_connected.return_value = False
     rpc = mocker.MagicMock()
     rpc.create_graph_execution = mock_edb.create_graph_execution
-    rpc.update_graph_execution_stats = mock_edb.update_graph_execution_stats
-    rpc.update_node_execution_status_batch = mock_edb.update_node_execution_status_batch
-    rpc.get_user_by_id = executor_utils.user_db.get_user_by_id
-    rpc.get_graph_settings = executor_utils.graph_db.get_graph_settings
-    rpc.get_or_create_workspace = executor_utils.workspace_db.get_or_create_workspace
-    rpc.increment_onboarding_runs = (
-        executor_utils.onboarding_db.increment_onboarding_runs
-    )
     rpc.resolve_member_tenancy = mocker.AsyncMock(
         return_value=("runner-org", "runner-team")
     )
@@ -2753,26 +3533,25 @@ async def test_the_org_check_runs_over_rpc_where_sub_runs_start(
         "backend.executor.utils.get_database_manager_async_client", return_value=rpc
     )
 
-    await add_graph_execution(
-        graph_id="g",
-        user_id="runner",
-        organization_id="other-org",
-        team_id="other-team",
-    )
+    with pytest.raises(NotAuthorizedError):
+        await add_graph_execution(
+            graph_id="g",
+            user_id="runner",
+            organization_id="other-org",
+            team_id="other-team",
+        )
 
     rpc.resolve_member_tenancy.assert_awaited_once_with(
         "runner", "other-org", "other-team"
     )
-    create_kwargs = mock_edb.create_graph_execution.call_args.kwargs
-    assert create_kwargs["organization_id"] == "runner-org"
-    assert create_kwargs["team_id"] == "runner-team"
+    mock_edb.create_graph_execution.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_a_new_expert_run_isnt_put_through_the_org_check(
     mocker: MockerFixture,
 ):
-    """An expert run keeps its own tenancy rule, so the check that replaces
+    """An expert run keeps its own tenancy rule, so the check that refuses
     an org its runner isn't in doesn't apply to it."""
     mock_edb, _ = _mock_add_graph_execution_create_path(mocker)
     _mock_expert_personal_tenancy(mocker)
@@ -2806,7 +3585,9 @@ async def test_a_resumed_run_stays_in_the_org_it_started_in(
     the org and team it's stored in, so it isn't moved out of them, even when
     its runner has left them since, and whatever the caller passes: the
     executor stops such a run when it picks it up. Review resume hands in a
-    context that has no org yet."""
+    context that has no org yet. A caller naming the run's own org isn't put
+    through the membership check either; one naming another org is refused
+    (``test_requeue_rejects_caller_scope_mismatch``)."""
     from backend.data.execution import ExecutionContext
 
     context = {
@@ -2816,7 +3597,7 @@ async def test_a_resumed_run_stays_in_the_org_it_started_in(
         ),
     }.get(caller)
     organization_id, team_id = (
-        ("runner-org", "runner-team") if caller == "org-passed-in" else (None, None)
+        ("other-org", "other-team") if caller == "org-passed-in" else (None, None)
     )
     _, execution_store, queue, captured = _mock_add_graph_execution_requeue_path(
         mocker,
@@ -2919,7 +3700,7 @@ async def test_expert_requeue_keeps_persisted_expert_and_personal_tenancy(
     expert_store.resolve_private_expert_tenancy.assert_awaited_once_with(
         "owner", "expert-1"
     )
-    enforce_budget.assert_awaited_once_with("owner", "expert-1")
+    enforce_budget.assert_awaited_once_with("owner", "expert-1", short_windows=False)
     context = captured["execution_context"]
     assert context.organization_id == "personal-org"
     assert context.team_id == "personal-team"
@@ -3052,7 +3833,7 @@ async def test_expert_requeue_uses_current_tenancy_after_conversion(
     expert_store.resolve_private_expert_tenancy.assert_awaited_once_with(
         "owner", "expert-1"
     )
-    enforce_budget.assert_awaited_once_with("owner", "expert-1")
+    enforce_budget.assert_awaited_once_with("owner", "expert-1", short_windows=False)
     context = captured["execution_context"]
     assert context.organization_id == "current-personal-org"
     assert context.team_id == "current-personal-team"
@@ -3142,48 +3923,41 @@ async def test_expert_requeue_rejects_context_expert_swap(
 
 
 @pytest.mark.asyncio
-async def test_add_graph_execution_born_tenanted_resolves_default_team(
+async def test_add_graph_execution_resolves_unique_installed_scope(
     mocker: MockerFixture,
 ):
-    """CREATE path with no org → the row is tenanted at creation with the
-    user's default org/team."""
-    mock_edb, mock_get_default_team = _mock_add_graph_execution_create_path(
+    """An unscoped call uses the graph's uniquely installed tenant."""
+    mock_edb, mock_resolve_scope = _mock_add_graph_execution_create_path(
         mocker, org_id="org-x", team_id="team-x"
     )
 
     await add_graph_execution(graph_id="g", user_id="user-1")
 
-    mock_get_default_team.assert_awaited_once_with("user-1")
+    mock_resolve_scope.assert_awaited_once_with("user-1", "g", None)
     create_kwargs = mock_edb.create_graph_execution.call_args.kwargs
     assert create_kwargs["organization_id"] == "org-x"
     assert create_kwargs["team_id"] == "team-x"
 
 
 @pytest.mark.asyncio
-async def test_add_graph_execution_no_default_team_stays_untenanted(
+async def test_add_graph_execution_without_unique_scope_is_refused(
     mocker: MockerFixture,
 ):
-    """CREATE path when bootstrap hasn't provisioned an org → (None, None)
-    resolves, no crash, row stays untenanted."""
     mock_edb, _ = _mock_add_graph_execution_create_path(
         mocker, org_id=None, team_id=None
     )
-
-    result = await add_graph_execution(graph_id="g", user_id="user-1")
-
-    assert result is not None
-    create_kwargs = mock_edb.create_graph_execution.call_args.kwargs
-    assert create_kwargs["organization_id"] is None
-    assert create_kwargs["team_id"] is None
+    with pytest.raises(GraphNotInLibraryError):
+        await add_graph_execution(graph_id="g", user_id="user-1")
+    mock_edb.create_graph_execution.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_add_graph_execution_explicit_org_not_overridden(
     mocker: MockerFixture,
 ):
-    """CREATE path with an explicit org → the fallback does NOT fire; the
+    """CREATE path with an explicit org â†’ the fallback does NOT fire; the
     caller's org/team are passed through untouched."""
-    mock_edb, mock_get_default_team = _mock_add_graph_execution_create_path(
+    mock_edb, mock_resolve_scope = _mock_add_graph_execution_create_path(
         mocker, org_id="fallback-org", team_id="fallback-team"
     )
 
@@ -3194,7 +3968,7 @@ async def test_add_graph_execution_explicit_org_not_overridden(
         team_id="explicit-team",
     )
 
-    mock_get_default_team.assert_not_called()
+    mock_resolve_scope.assert_not_called()
     create_kwargs = mock_edb.create_graph_execution.call_args.kwargs
     assert create_kwargs["organization_id"] == "explicit-org"
     assert create_kwargs["team_id"] == "explicit-team"
@@ -3206,7 +3980,7 @@ async def test_add_graph_execution_explicit_team_id_preserved_when_org_absent(
 ):
     """An explicit team_id with no org must NOT be clobbered by the default-
     team lookup — the fallback only fires when BOTH fields are unset."""
-    mock_edb, mock_get_default_team = _mock_add_graph_execution_create_path(
+    mock_edb, mock_resolve_scope = _mock_add_graph_execution_create_path(
         mocker, org_id="fallback-org", team_id="fallback-team"
     )
 
@@ -3217,32 +3991,21 @@ async def test_add_graph_execution_explicit_team_id_preserved_when_org_absent(
         team_id="explicit-team",
     )
 
-    mock_get_default_team.assert_not_called()
+    mock_resolve_scope.assert_not_called()
     create_kwargs = mock_edb.create_graph_execution.call_args.kwargs
     assert create_kwargs["team_id"] == "explicit-team"
     assert create_kwargs["organization_id"] is None
 
 
 @pytest.mark.asyncio
-async def test_add_graph_execution_default_team_lookup_failure_stays_untenanted(
+async def test_add_graph_execution_scope_lookup_failure_is_refused(
     mocker: MockerFixture,
 ):
-    """The default-team lookup is best-effort: if it RAISES, the run is still
-    created (untenanted) rather than aborted."""
-    mock_edb, _ = _mock_add_graph_execution_create_path(
-        mocker, org_id=None, team_id=None
-    )
-    mocker.patch(
-        "backend.api.features.orgs.db.get_user_default_team",
-        new=mocker.AsyncMock(side_effect=RuntimeError("bootstrap unavailable")),
-    )
-
-    result = await add_graph_execution(graph_id="g", user_id="user-1")
-
-    assert result is not None
-    create_kwargs = mock_edb.create_graph_execution.call_args.kwargs
-    assert create_kwargs["organization_id"] is None
-    assert create_kwargs["team_id"] is None
+    mock_edb, resolve = _mock_add_graph_execution_create_path(mocker)
+    resolve.side_effect = RuntimeError("scope unavailable")
+    with pytest.raises(RuntimeError, match="scope unavailable"):
+        await add_graph_execution(graph_id="g", user_id="user-1")
+    mock_edb.create_graph_execution.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -3251,11 +4014,11 @@ async def test_add_graph_execution_subgraph_untenanted_parent_triggers_fallback(
 ):
     """A sub-graph inheriting an untenanted parent arrives with
     organization_id=None (AgentExecutorBlock passes
-    execution_context.organization_id) → the fallback fires and the child row
+    execution_context.organization_id) â†’ the fallback fires and the child row
     is born tenanted."""
     from backend.data.execution import ExecutionContext
 
-    mock_edb, mock_get_default_team = _mock_add_graph_execution_create_path(
+    mock_edb, mock_resolve_scope = _mock_add_graph_execution_create_path(
         mocker, org_id="org-sub", team_id="team-sub"
     )
     # The parent's own context, as AgentExecutorBlock passes it on: the
@@ -3278,11 +4041,62 @@ async def test_add_graph_execution_subgraph_untenanted_parent_triggers_fallback(
         team_id=None,
     )
 
-    mock_get_default_team.assert_awaited_once_with("user-1")
+    mock_resolve_scope.assert_awaited_once_with("user-1", "g", None)
     create_kwargs = mock_edb.create_graph_execution.call_args.kwargs
     assert create_kwargs["organization_id"] == "org-sub"
     assert create_kwargs["team_id"] == "team-sub"
     assert create_kwargs["parent_graph_exec_id"] == "parent-123"
+
+
+@pytest.mark.asyncio
+async def test_new_child_derives_root_from_persisted_parent_not_caller_context(
+    mocker: MockerFixture,
+):
+    from backend.data.execution import ExecutionContext
+
+    mock_edb, _ = _mock_add_graph_execution_create_path(
+        mocker, org_id="org-sub", team_id="team-sub"
+    )
+    caller_context = ExecutionContext(
+        user_id="user-1",
+        parent_execution_id="persisted-parent",
+        root_execution_id="forged-root",
+    )
+
+    await add_graph_execution(
+        graph_id="g",
+        user_id="user-1",
+        execution_context=caller_context,
+    )
+
+    context = mock_edb.create_graph_execution.return_value.to_graph_execution_entry.call_args.kwargs[
+        "execution_context"
+    ]
+    assert context.parent_execution_id == "persisted-parent"
+    assert context.root_execution_id == "persisted-parent"
+
+
+@pytest.mark.asyncio
+async def test_new_child_rejects_missing_parent_even_with_caller_root(
+    mocker: MockerFixture,
+):
+    from backend.data.execution import ExecutionContext
+
+    mock_edb, _ = _mock_add_graph_execution_create_path(mocker)
+    mock_edb.get_graph_execution = mocker.AsyncMock(return_value=None)
+
+    with pytest.raises(ValueError, match="missing parent #missing-parent"):
+        await add_graph_execution(
+            graph_id="g",
+            user_id="user-1",
+            execution_context=ExecutionContext(
+                user_id="user-1",
+                parent_execution_id="missing-parent",
+                root_execution_id="forged-root",
+            ),
+        )
+
+    mock_edb.create_graph_execution.assert_not_awaited()
 
 
 def _counter(name: str, **labels) -> float:
@@ -3370,13 +4184,20 @@ async def test_expert_execution_at_threshold_is_parked_unpublished(
     _mock_expert_personal_tenancy(mocker)
     needed = _spend_needed()
     required, park, queue = _mock_spend_gate(mocker, needed)
+    reported: list[str] = []
 
-    result = await add_graph_execution(
-        graph_id="g", user_id="owner", expert_id="expert-1"
-    )
+    async def report(run_id: str) -> None:
+        reported.append(run_id)
+
+    with reporting_started_runs(report):
+        result = await add_graph_execution(
+            graph_id="g", user_id="owner", expert_id="expert-1"
+        )
 
     required.assert_awaited_once_with("owner", "expert-1")
     assert result.status == ExecutionStatus.REVIEW
+    # Parked, it starts once approved, so a retry key must keep pointing at it.
+    assert reported == ["exec-id"]
     park_kwargs = park.await_args.kwargs
     assert park_kwargs["graph_exec_id"] == "exec-id"
     assert park_kwargs["needed"] is needed
@@ -3490,177 +4311,17 @@ async def test_approved_or_hitl_review_resumes(mocker: MockerFixture, decision):
 
 
 # ============================================================================
-# A run started from an attended chat pauses before irreversible blocks,
-# whatever the graph's own sensitive_action_safe_mode setting says.
+# A resumed sub-graph run keeps the human-in-the-loop safe mode of the runs
+# that nested it as a floor over its own graph's setting.
 # ============================================================================
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("pause", [True, False])
-async def test_pause_override_parks_a_marked_block_with_library_setting_off(
-    mocker: MockerFixture, pause: bool
+@pytest.mark.parametrize("parent_hitl", [True, False])
+async def test_resume_of_a_subgraph_keeps_the_safe_mode_of_the_run_that_nested_it(
+    mocker: MockerFixture, parent_hitl: bool
 ):
-    from backend.blocks.email_block import SendEmailBlock
-    from backend.blocks.helpers.review import HITLReviewHelper
-
-    mock_edb, _ = _mock_add_graph_execution_create_path(mocker)
-    graph_exec = mock_edb.create_graph_execution.return_value
-
-    await add_graph_execution(
-        graph_id="g", user_id="u", pause_irreversible_actions=pause
-    )
-
-    context = graph_exec.to_graph_execution_entry.call_args.kwargs["execution_context"]
-    assert context.sensitive_action_safe_mode is pause
-
-    mocker.patch.object(
-        HITLReviewHelper,
-        "get_stored_review",
-        new=mocker.AsyncMock(return_value=None),
-    )
-    park = mocker.patch.object(
-        HITLReviewHelper,
-        "_handle_review_request",
-        new=mocker.AsyncMock(return_value=None),
-    )
-    block = SendEmailBlock()
-    assert block.is_irreversible_action
-    should_pause, _ = await block.is_block_exec_need_review(
-        {"to_email": "someone@example.com"},
-        user_id="u",
-        node_id="n",
-        node_exec_id="ne",
-        graph_exec_id="exec-id",
-        graph_id="g",
-        graph_version=1,
-        execution_context=context,
-    )
-    assert should_pause is pause
-    assert park.await_count == int(pause)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "origin, expected",
-    [("interactive", True), (None, True), ("automation", False)],
-)
-async def test_resume_of_a_chat_started_run_keeps_the_pause(
-    mocker: MockerFixture, origin, expected: bool
-):
-    from backend.copilot.model import ChatSessionMetadata
-    from backend.data.execution import ExecutionContext
-
-    graph_exec, _, _, captured = _mock_add_graph_execution_requeue_path(
-        mocker, expert_id=None, organization_id="org", team_id="team"
-    )
-    graph_exec.trigger_source = ExecutionTrigger.COPILOT.value
-    graph_exec.trigger_ref = "session-1"
-    chat_store = mocker.MagicMock()
-    chat_store.get_chat_session_metadata = mocker.AsyncMock(
-        return_value=mocker.MagicMock(metadata=ChatSessionMetadata(origin=origin))
-    )
-    mocker.patch("backend.executor.utils.chat_db", return_value=chat_store)
-
-    # The review-resume route rebuilds its context from the graph settings.
-    await add_graph_execution(
-        graph_id="g",
-        user_id="u",
-        graph_exec_id="existing-execution",
-        execution_context=ExecutionContext(sensitive_action_safe_mode=False),
-    )
-
-    chat_store.get_chat_session_metadata.assert_awaited_once_with("session-1")
-    assert captured["execution_context"].sensitive_action_safe_mode is expected
-
-
-@pytest.mark.asyncio
-async def test_resume_of_a_subgraph_follows_the_chat_of_the_run_that_nested_it(
-    mocker: MockerFixture,
-):
-    from backend.copilot.model import ChatSessionMetadata
-
-    graph_exec, execution_store, _, captured = _mock_add_graph_execution_requeue_path(
-        mocker, expert_id=None, organization_id="org", team_id="team"
-    )
-    graph_exec.trigger_source = ExecutionTrigger.SUBGRAPH.value
-    graph_exec.trigger_ref = "parent-exec"
-    execution_store.get_graph_execution_meta = mocker.AsyncMock(
-        return_value=mocker.MagicMock(
-            trigger_source=ExecutionTrigger.COPILOT.value, trigger_ref="session-1"
-        )
-    )
-    chat_store = mocker.MagicMock()
-    chat_store.get_chat_session_metadata = mocker.AsyncMock(
-        return_value=mocker.MagicMock(
-            metadata=ChatSessionMetadata(origin="interactive")
-        )
-    )
-    mocker.patch("backend.executor.utils.chat_db", return_value=chat_store)
-
-    await add_graph_execution(
-        graph_id="g", user_id="u", graph_exec_id="existing-execution"
-    )
-
-    execution_store.get_graph_execution_meta.assert_awaited_once_with(
-        user_id="u", execution_id="parent-exec"
-    )
-    assert captured["execution_context"].sensitive_action_safe_mode is True
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "parent_origin, expected",
-    [("interactive", True), (None, True), ("automation", False), ("gone", True)],
-)
-async def test_resume_of_a_run_a_sub_session_started_follows_the_chat_it_came_from(
-    mocker: MockerFixture, parent_origin, expected: bool
-):
-    """A sub-session is opened as an automation whatever chat delegated to it;
-    the run it started pauses when that chat would have."""
-    from backend.copilot.model import ChatSessionMetadata
-    from backend.data.execution import ExecutionContext
-
-    graph_exec, _, _, captured = _mock_add_graph_execution_requeue_path(
-        mocker, expert_id=None, organization_id="org", team_id="team"
-    )
-    graph_exec.trigger_source = ExecutionTrigger.COPILOT.value
-    graph_exec.trigger_ref = "sub-session"
-    sessions = {
-        "sub-session": ChatSessionMetadata(
-            origin="automation", delegated_by_session_id="parent-chat"
-        ),
-    }
-    if parent_origin != "gone":
-        sessions["parent-chat"] = ChatSessionMetadata(origin=parent_origin)
-
-    async def metadata(session_id):
-        found = sessions.get(session_id)
-        return None if found is None else mocker.MagicMock(metadata=found)
-
-    chat_store = mocker.MagicMock(
-        get_chat_session_metadata=mocker.AsyncMock(side_effect=metadata)
-    )
-    mocker.patch("backend.executor.utils.chat_db", return_value=chat_store)
-    mocker.patch("backend.copilot.model.chat_db", return_value=chat_store)
-
-    await add_graph_execution(
-        graph_id="g",
-        user_id="u",
-        graph_exec_id="existing-execution",
-        execution_context=ExecutionContext(sensitive_action_safe_mode=False),
-    )
-
-    assert captured["execution_context"].sensitive_action_safe_mode is expected
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "parent_sensitive, parent_hitl", [(True, False), (False, True), (True, True)]
-)
-async def test_resume_of_a_subgraph_keeps_the_safe_modes_of_the_run_that_nested_it(
-    mocker: MockerFixture, parent_sensitive: bool, parent_hitl: bool
-):
-    """A resumed sub-graph keeps the safe modes of the run that nested it."""
+    """A resumed sub-graph keeps the safe mode of the run that nested it."""
     from backend.data.execution import ExecutionContext
 
     graph_exec, execution_store, _, captured = _mock_add_graph_execution_requeue_path(
@@ -3679,13 +4340,8 @@ async def test_resume_of_a_subgraph_keeps_the_safe_modes_of_the_run_that_nested_
 
     async def settings(user_id, graph_id, graph_version):
         if graph_id == "parent-graph":
-            return GraphSettings(
-                human_in_the_loop_safe_mode=parent_hitl,
-                sensitive_action_safe_mode=parent_sensitive,
-            )
-        return GraphSettings(
-            human_in_the_loop_safe_mode=False, sensitive_action_safe_mode=False
-        )
+            return GraphSettings(human_in_the_loop_safe_mode=parent_hitl)
+        return GraphSettings(human_in_the_loop_safe_mode=False)
 
     mocker.patch("backend.executor.utils.graph_db").get_graph_settings = (
         mocker.AsyncMock(side_effect=settings)
@@ -3696,19 +4352,15 @@ async def test_resume_of_a_subgraph_keeps_the_safe_modes_of_the_run_that_nested_
         graph_id="g",
         user_id="u",
         graph_exec_id="existing-execution",
-        execution_context=ExecutionContext(
-            human_in_the_loop_safe_mode=False, sensitive_action_safe_mode=False
-        ),
+        execution_context=ExecutionContext(human_in_the_loop_safe_mode=False),
     )
 
     context = captured["execution_context"]
-    assert context.sensitive_action_safe_mode is parent_sensitive
     assert context.human_in_the_loop_safe_mode is parent_hitl
-    assert context.graph_sensitive_action_safe_mode is parent_sensitive
 
 
 @pytest.mark.asyncio
-async def test_resume_of_a_subgraph_whose_parent_is_gone_keeps_both_safe_modes(
+async def test_resume_of_a_subgraph_whose_parent_is_gone_keeps_the_safe_mode(
     mocker: MockerFixture,
 ):
     from backend.data.execution import ExecutionContext
@@ -3724,18 +4376,15 @@ async def test_resume_of_a_subgraph_whose_parent_is_gone_keeps_both_safe_modes(
         graph_id="g",
         user_id="u",
         graph_exec_id="existing-execution",
-        execution_context=ExecutionContext(
-            human_in_the_loop_safe_mode=False, sensitive_action_safe_mode=False
-        ),
+        execution_context=ExecutionContext(human_in_the_loop_safe_mode=False),
     )
 
     context = captured["execution_context"]
     assert context.human_in_the_loop_safe_mode is True
-    assert context.sensitive_action_safe_mode is True
 
 
 @pytest.mark.asyncio
-async def test_resume_of_a_top_level_run_keeps_its_own_safe_modes(
+async def test_resume_of_a_top_level_run_keeps_its_own_safe_mode(
     mocker: MockerFixture,
 ):
     from backend.data.execution import ExecutionContext
@@ -3749,47 +4398,19 @@ async def test_resume_of_a_top_level_run_keeps_its_own_safe_modes(
         graph_id="g",
         user_id="u",
         graph_exec_id="existing-execution",
-        execution_context=ExecutionContext(
-            human_in_the_loop_safe_mode=False, sensitive_action_safe_mode=False
-        ),
+        execution_context=ExecutionContext(human_in_the_loop_safe_mode=False),
     )
 
     context = captured["execution_context"]
     assert context.human_in_the_loop_safe_mode is False
-    assert context.sensitive_action_safe_mode is False
     execution_store.get_graph_execution_meta.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("gone", ["chat", "parent"])
-async def test_resume_pauses_when_the_originating_chat_or_parent_is_gone(
-    mocker: MockerFixture, gone: str
-):
-    graph_exec, execution_store, _, captured = _mock_add_graph_execution_requeue_path(
-        mocker, expert_id=None, organization_id="org", team_id="team"
-    )
-    if gone == "chat":
-        graph_exec.trigger_source = ExecutionTrigger.COPILOT.value
-        graph_exec.trigger_ref = "deleted-session"
-    else:
-        graph_exec.trigger_source = ExecutionTrigger.SUBGRAPH.value
-        graph_exec.trigger_ref = "deleted-parent"
-        execution_store.get_graph_execution_meta = mocker.AsyncMock(return_value=None)
-    chat_store = mocker.MagicMock()
-    chat_store.get_chat_session_metadata = mocker.AsyncMock(return_value=None)
-    mocker.patch("backend.executor.utils.chat_db", return_value=chat_store)
-
-    await add_graph_execution(
-        graph_id="g", user_id="u", graph_exec_id="existing-execution"
-    )
-
-    assert captured["execution_context"].sensitive_action_safe_mode is True
-
-
-@pytest.mark.asyncio
-async def test_subgraph_inherits_the_pause_through_its_context(
+async def test_subgraph_inherits_the_safe_mode_through_its_context(
     mocker: MockerFixture,
 ):
+    """The parent's own setting, off here, reaches the sub-graph's run."""
     from backend.blocks.agent import AgentExecutorBlock
     from backend.data.execution import ExecutionContext
 
@@ -3798,7 +4419,7 @@ async def test_subgraph_inherits_the_pause_through_its_context(
         new=mocker.AsyncMock(side_effect=RuntimeError("stop after the call")),
     )
     block = AgentExecutorBlock()
-    parent_context = ExecutionContext(sensitive_action_safe_mode=True)
+    parent_context = ExecutionContext(human_in_the_loop_safe_mode=False)
     with pytest.raises(RuntimeError, match="stop after the call"):
         async for _ in block.run(
             block.input_schema(
@@ -3816,7 +4437,7 @@ async def test_subgraph_inherits_the_pause_through_its_context(
             pass
 
     child_context = add.await_args.kwargs["execution_context"]
-    assert child_context.sensitive_action_safe_mode is True
+    assert child_context.human_in_the_loop_safe_mode is False
 
 
 # ============================================================================
@@ -4048,10 +4669,10 @@ async def test_non_admin_requeue_keeps_silent_skip_when_cas_fails(
         mocker, expert_id=None, organization_id="org-1", team_id="team-1"
     )
     execution_store.update_graph_execution_stats = mocker.AsyncMock(return_value=None)
-    # Avoid the real paywall client (retries forever without a local service).
+    # Avoid the real entitlement client (retries forever without a local service).
     mocker.patch(
-        "backend.executor.utils.is_user_paywalled",
-        new=mocker.AsyncMock(return_value=False),
+        "backend.executor.utils.require_entitlement",
+        new=mocker.AsyncMock(return_value=None),
     )
 
     await add_graph_execution(
@@ -4126,8 +4747,8 @@ async def _resume_and_capture_entry(
 
     mocker.patch("backend.executor.utils.prisma").is_connected.return_value = True
     mocker.patch(
-        "backend.executor.utils.is_user_paywalled",
-        new=mocker.AsyncMock(return_value=False),
+        "backend.executor.utils.require_entitlement",
+        new=mocker.AsyncMock(return_value=None),
     )
     mock_edb = mocker.patch("backend.executor.utils.execution_db")
     mock_edb.get_graph_execution = mocker.AsyncMock(return_value=graph_exec)
@@ -4149,7 +4770,6 @@ async def _resume_and_capture_entry(
     # What process_review_action passes: safety/user settings, no identity.
     review_resume_ctx = ExecutionContext(
         human_in_the_loop_safe_mode=True,
-        sensitive_action_safe_mode=True,
         user_timezone="UTC",
         workspace_id="ws-1",
     )
@@ -4170,7 +4790,7 @@ async def _resume_and_capture_entry(
 @pytest.mark.asyncio
 async def test_resume_pins_execution_identity_from_the_row(mocker: MockerFixture):
     """#15300: review-resume passed a context without graph_exec_id, so the
-    executor skipped the review gate for irreversible blocks on resume."""
+    executor skipped a resumed step's stored review on resume."""
     entry = await _resume_and_capture_entry(mocker, _resumable_graph_exec())
 
     ctx = entry.execution_context
@@ -4180,7 +4800,6 @@ async def test_resume_pins_execution_identity_from_the_row(mocker: MockerFixture
     assert ctx.graph_version == 3
     assert ctx.root_execution_id == "exec-resume-real"
     # Caller-supplied settings survive the pin.
-    assert ctx.sensitive_action_safe_mode is True
     assert ctx.workspace_id == "ws-1"
     assert ctx.organization_id == "org-row"
 
@@ -4285,12 +4904,22 @@ async def test_a_subgraph_run_gets_its_own_identity_and_keeps_its_tree(
     )
     mocker.patch("backend.executor.utils.prisma").is_connected.return_value = True
     mocker.patch(
-        "backend.executor.utils.is_user_paywalled",
-        new=mocker.AsyncMock(return_value=False),
+        "backend.executor.utils.require_entitlement",
+        new=mocker.AsyncMock(return_value=None),
     )
     mock_edb = mocker.patch("backend.executor.utils.execution_db")
     mock_edb.create_graph_execution = mocker.AsyncMock(return_value=child)
     mock_edb.update_graph_execution_stats = mocker.AsyncMock(return_value=child)
+    # A sub-run's parent is read back, and its root is the one the rows record.
+    persisted_tree = {
+        "parent-exec": _resumable_graph_exec(
+            id="parent-exec", parent_execution_id="root-exec"
+        ),
+        "root-exec": _resumable_graph_exec(id="root-exec"),
+    }
+    mock_edb.get_graph_execution = mocker.AsyncMock(
+        side_effect=lambda *, execution_id, **_: persisted_tree.get(execution_id)
+    )
     mocker.patch("backend.executor.utils.onboarding_db")
     queue = mocker.AsyncMock()
     mocker.patch(
@@ -4327,140 +4956,6 @@ async def test_a_subgraph_run_gets_its_own_identity_and_keeps_its_tree(
         "root-exec",
         "parent-exec",
     )
-
-
-# ============================================================================
-# A run carries the chat that started it, whose approval gate answers its
-# steps' review pauses (OPEN-3592).
-# ============================================================================
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "trigger, dry_run, stamped",
-    [
-        (ExecutionTrigger.COPILOT, False, "chat-1"),
-        (ExecutionTrigger.COPILOT, True, None),
-        (ExecutionTrigger.MANUAL, False, None),
-    ],
-)
-async def test_a_new_run_is_stamped_with_the_chat_that_started_it(
-    mocker: MockerFixture, trigger, dry_run: bool, stamped
-):
-    mock_edb, _ = _mock_add_graph_execution_create_path(mocker)
-    graph_exec = mock_edb.create_graph_execution.return_value
-    graph_exec.is_dry_run = dry_run
-
-    await add_graph_execution(
-        graph_id="g",
-        user_id="u",
-        trigger=trigger,
-        trigger_ref="chat-1",
-        dry_run=dry_run,
-        pause_irreversible_actions=True,
-    )
-
-    context = graph_exec.to_graph_execution_entry.call_args.kwargs["execution_context"]
-    assert context.approval_chat_id == stamped
-    # The workflow's own setting is kept apart from the pause the chat forced.
-    assert context.sensitive_action_safe_mode is True
-    assert context.graph_sensitive_action_safe_mode is False
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "trigger, stamped",
-    [(ExecutionTrigger.SUBGRAPH, "chat-1"), (ExecutionTrigger.MANUAL, None)],
-)
-async def test_only_a_sub_graph_inherits_its_parents_chat(
-    mocker: MockerFixture, trigger, stamped
-):
-    from backend.data.execution import ExecutionContext
-
-    mock_edb, _ = _mock_add_graph_execution_create_path(mocker)
-    graph_exec = mock_edb.create_graph_execution.return_value
-    graph_exec.is_dry_run = False
-
-    await add_graph_execution(
-        graph_id="g",
-        user_id="u",
-        trigger=trigger,
-        trigger_ref="parent-exec",
-        execution_context=ExecutionContext(
-            approval_chat_id="chat-1",
-            parent_execution_id="parent-exec",
-            sensitive_action_safe_mode=True,
-            graph_sensitive_action_safe_mode=False,
-        ),
-    )
-
-    context = graph_exec.to_graph_execution_entry.call_args.kwargs["execution_context"]
-    assert context.approval_chat_id == stamped
-    assert context.graph_sensitive_action_safe_mode is False
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("nested", [False, True])
-async def test_a_resumed_run_is_stamped_with_the_chat_at_the_end_of_its_chain(
-    mocker: MockerFixture, nested: bool
-):
-    from backend.copilot.model import ChatSessionMetadata
-    from backend.data.execution import ExecutionContext
-
-    graph_exec, execution_store, _, captured = _mock_add_graph_execution_requeue_path(
-        mocker, expert_id=None, organization_id="org", team_id="team"
-    )
-    graph_exec.is_dry_run = False
-    if nested:
-        graph_exec.trigger_source = ExecutionTrigger.SUBGRAPH.value
-        graph_exec.trigger_ref = "parent-exec"
-        execution_store.get_graph_execution_meta = mocker.AsyncMock(
-            return_value=mocker.MagicMock(
-                trigger_source=ExecutionTrigger.COPILOT.value, trigger_ref="session-1"
-            )
-        )
-    else:
-        graph_exec.trigger_source = ExecutionTrigger.COPILOT.value
-        graph_exec.trigger_ref = "session-1"
-    chat_store = mocker.MagicMock()
-    chat_store.get_chat_session_metadata = mocker.AsyncMock(
-        return_value=mocker.MagicMock(
-            metadata=ChatSessionMetadata(origin="interactive")
-        )
-    )
-    mocker.patch("backend.executor.utils.chat_db", return_value=chat_store)
-
-    # As the review route resumes it: a context rebuilt from the graph settings.
-    await add_graph_execution(
-        graph_id="g",
-        user_id="u",
-        graph_exec_id="existing-execution",
-        execution_context=ExecutionContext(sensitive_action_safe_mode=False),
-    )
-
-    assert captured["execution_context"].approval_chat_id == "session-1"
-    assert captured["execution_context"].graph_sensitive_action_safe_mode is False
-
-
-@pytest.mark.asyncio
-async def test_a_resumed_sub_graph_whose_parent_is_gone_names_no_chat(
-    mocker: MockerFixture,
-):
-    graph_exec, execution_store, _, captured = _mock_add_graph_execution_requeue_path(
-        mocker, expert_id=None, organization_id="org", team_id="team"
-    )
-    graph_exec.is_dry_run = False
-    graph_exec.trigger_source = ExecutionTrigger.SUBGRAPH.value
-    graph_exec.trigger_ref = "deleted-parent"
-    execution_store.get_graph_execution_meta = mocker.AsyncMock(return_value=None)
-
-    await add_graph_execution(
-        graph_id="g", user_id="u", graph_exec_id="existing-execution"
-    )
-
-    context = captured["execution_context"]
-    assert context.approval_chat_id is None
-    assert context.sensitive_action_safe_mode is True
 
 
 # ============ validate_exec: optional credentials ============ #
@@ -4564,6 +5059,49 @@ def test_validate_exec_rejects_unset_required_credentials():
     assert "'id' is a required property" in msg
 
 
+# ============ validate_exec: null for a number left empty ============ #
+# The Library's run form sends an emptied number with no default as null where
+# its schema takes null, or where a template's stored value must be cleared.
+
+
+def test_validate_exec_takes_null_for_a_number_input_as_no_value():
+    """A Number input's value is Optional[int]; null is no value."""
+    node = Node(block_id=AgentNumberInputBlock().id, input_default={"name": "n"})
+
+    data, msg = validate_exec(node, {"value": None})
+
+    assert data is not None, msg
+    assert data["value"] is None
+
+
+def test_validate_exec_takes_null_for_an_optional_integer_as_not_given():
+    """A plain int field with a default takes null too: the schema check
+    leaves a null out, and `Block._execute` builds the block's input without
+    it, as here, so the default applies."""
+    node = Node(
+        block_id=ReadRSSFeedBlock().id,
+        input_default={"rss_url": "https://example.com/rss", "polling_rate": 60},
+    )
+
+    data, msg = validate_exec(node, {"time_period": None})
+
+    assert data is not None, msg
+    given = {k: v for k, v in data.items() if v is not None}
+    assert ReadRSSFeedBlock.Input(**given).time_period == 1440
+
+
+def test_validate_exec_refuses_null_for_a_required_integer():
+    node = Node(
+        block_id=ReadRSSFeedBlock().id,
+        input_default={"rss_url": "https://example.com/rss"},
+    )
+
+    data, msg = validate_exec(node, {"polling_rate": None})
+
+    assert data is None
+    assert "'polling_rate' is a required property" in msg
+
+
 # ============ _validate_node_input_credentials: API key expiry ============ #
 
 
@@ -4588,6 +5126,7 @@ async def test_validate_node_input_credentials_rejects_expired_api_key(
     )
     store = mocker.MagicMock()
     store.get_all_creds = mocker.AsyncMock(return_value=[key])
+    store.scoped.return_value = store
     mocker.patch(
         "backend.executor.utils.get_integration_credentials_store",
         return_value=store,
@@ -4678,14 +5217,22 @@ def test_only_reviewed_blocks_override_the_input_check():
     }
     assert overriders == {
         ("AgentExecutorBlock", "get_mismatch_error"),
-        # Read a saved gpt-5.1-codex as gpt-5.3-codex, on a copy (#17138).
+        # Read a saved MusicGen version as Lyria 3.5, on a copy.
+        ("AIMusicGeneratorBlock", "validate_data"),
+        # Read a saved Mochi or Luma Dream Machine as LTX-2.5 Fast, on a copy.
+        ("AIVideoGeneratorBlock", "validate_data"),
+        # Read a saved retired Codex model as gpt-6.2-sol, on a copy (#17138).
         ("CodeGenerationBlock", "validate_data"),
         ("MCPToolBlock", "get_mismatch_error"),
         ("PerplexityBlock", "validate_data"),
-        # Read a saved Claude Sonnet 4.5 as Sonnet 4.6, on a copy (#17103).
+        # Read a saved deprecated model as its replacement, on a copy.
+        ("ReplicateFluxAdvancedModelBlock", "validate_data"),
+        # Read a saved retired model as its replacement, on a copy (#17103).
         ("StagehandActBlock", "validate_data"),
         ("StagehandExtractBlock", "validate_data"),
         ("StagehandObserveBlock", "validate_data"),
+        # As the Flux block.
+        ("VideoNarrationBlock", "validate_data"),
     }
 
 
@@ -4702,3 +5249,119 @@ def test_validate_exec_keeps_an_mcp_tools_own_credentials_argument():
     data, msg = validate_exec(node, {})
 
     assert data == {"credentials": tool_credentials}, msg
+
+
+# ============ retired platform keys ============ #
+
+
+@pytest.mark.asyncio
+async def test_a_saved_node_on_the_retired_ideogram_key_says_what_to_do(
+    mocker: MockerFixture,
+):
+    """The platform no longer supplies an Ideogram key. A saved Ideogram node
+    still naming it is refused before the store is read, with what to do
+    instead, and the refusal still reads as a credential error."""
+    retired_id = "760f84fc-b270-42de-91f6-08efe1b512d0"
+    assert retired_id in RETIRED_SYSTEM_CREDENTIALS
+    node = Node(
+        block_id=IdeogramModelBlock().id,
+        input_default={
+            "credentials": {
+                "id": retired_id,
+                "provider": "ideogram",
+                "type": "api_key",
+                "title": "Use Credits for Ideogram",
+            },
+            "prompt": "a cat",
+        },
+    )
+    graph = mocker.MagicMock()
+    graph.nodes = [node]
+    snapshot = mocker.MagicMock()
+    snapshot.get = mocker.AsyncMock(side_effect=AssertionError("store read"))
+
+    errors, nodes_to_skip = await _validate_node_input_credentials(
+        graph=graph, user_id="user-1", user_credentials=snapshot
+    )
+
+    message = errors[node.id]["credentials"]
+    assert message.startswith(CRED_ERR_NOT_AVAILABLE_PREFIX)
+    assert "your own Ideogram API key" in message
+    assert "AI Image Generator block" in message
+    assert is_credential_validation_error_message(message)
+    assert node.id not in nodes_to_skip
+    snapshot.get.assert_not_called()
+
+
+def test_the_retired_ideogram_key_is_not_offered_or_billed():
+    retired_id = "760f84fc-b270-42de-91f6-08efe1b512d0"
+    assert all(cred.provider != "ideogram" for cred in DEFAULT_CREDENTIALS)
+    assert not is_system_credential(retired_id)
+    assert not is_system_provider("ideogram")
+    assert IdeogramModelBlock not in BLOCK_COSTS
+
+
+@pytest.mark.asyncio
+async def test_an_expert_run_on_the_retired_ideogram_key_reaches_validation(
+    mocker: MockerFixture,
+):
+    """The retired key can't be granted to an expert, so the grant check lets
+    it through to validation, which says what to use instead."""
+    mocker.patch(
+        "backend.executor.utils.get_experts_db",
+        return_value=mocker.MagicMock(
+            expert_allowed_credential_ids=mocker.AsyncMock(return_value=[])
+        ),
+    )
+
+    await _enforce_expert_credential_scope(
+        "user-1",
+        "expert-1",
+        {
+            "credentials": CredentialsMetaInput(
+                id="760f84fc-b270-42de-91f6-08efe1b512d0",
+                provider="ideogram",
+                type="api_key",
+            )
+        },
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["QUEUED", "COMPLETED"])
+async def test_a_failed_read_for_the_closing_event_does_not_fail_the_stop(
+    mocker: MockerFixture, caplog: pytest.LogCaptureFixture, status: str
+):
+    """The run has ended once its status reads or is written as such, so a read
+    that fails after that loses only the event, and is logged."""
+    from backend.data.execution import ExecutionStatus
+    from backend.executor import utils
+
+    mocker.patch("backend.executor.utils.prisma").is_connected.return_value = True
+    mocker.patch(
+        "backend.executor.utils.get_async_execution_queue",
+        return_value=mocker.AsyncMock(),
+    )
+    store = mocker.patch("backend.executor.utils.execution_db")
+    store.get_graph_execution_status = mocker.AsyncMock(
+        return_value=ExecutionStatus(status)
+    )
+    store.update_graph_execution_status = mocker.AsyncMock(return_value=True)
+    store.get_graph_execution_meta = mocker.AsyncMock(
+        side_effect=[
+            mocker.MagicMock(spec=GraphExecutionMeta),
+            ConnectionError("database unavailable"),
+        ]
+    )
+    bus = mocker.patch("backend.executor.utils.get_async_execution_event_bus")
+    bus.return_value.publish = mocker.AsyncMock()
+
+    with caplog.at_level(logging.WARNING, logger=utils.__name__):
+        await utils.stop_graph_execution(
+            user_id="u", graph_exec_id="run-1", cascade=False
+        )
+
+    bus.return_value.publish.assert_not_awaited()
+    assert [r.levelno for r in caplog.records if "run-1" in r.getMessage()] == [
+        logging.WARNING
+    ]

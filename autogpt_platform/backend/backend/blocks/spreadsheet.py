@@ -180,10 +180,10 @@ class ReadSpreadsheetBlock(Block):
                     raise ValueError(f"Unable to read Excel file: {e}")
             else:
                 # Handle CSV/text files
-                csv_content = Path(file_path).read_text(encoding="utf-8")
+                csv_content = Path(file_path).read_text(encoding="utf-8-sig")
         elif input_data.contents:
             # Use direct string content
-            csv_content = input_data.contents
+            csv_content = input_data.contents.removeprefix("\ufeff")
         else:
             raise ValueError("Either 'contents' or 'file_input' must be provided")
 
@@ -230,10 +230,12 @@ class ReadSpreadsheetBlock(Block):
                 extra_names[i] = _claim_name(f"column_{i + 1}", header_names, {})
             return extra_names[i]
 
+        skip_columns = set(input_data.skip_columns)
+
         def process_row(row):
             data = {}
             for i, value in enumerate(row):
-                if str(i) not in input_data.skip_columns:
+                if str(i) not in skip_columns:
                     data[column_key(i)] = value.strip() if input_data.strip else value
             return data
 

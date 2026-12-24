@@ -1,5 +1,6 @@
 import asyncio
 import inspect
+import itertools
 import logging
 import os
 import signal
@@ -8,13 +9,21 @@ import threading
 import time
 import typing
 from abc import ABC, abstractmethod
-from contextlib import asynccontextmanager
+from collections import Counter
+from collections.abc import Iterator
+from contextlib import (
+    AbstractContextManager,
+    asynccontextmanager,
+    contextmanager,
+    nullcontext,
+)
 from functools import update_wrapper
 from time import monotonic
 from typing import (
     Any,
     Awaitable,
     Callable,
+    ClassVar,
     Concatenate,
     Coroutine,
     Optional,
@@ -33,12 +42,14 @@ from fastapi import FastAPI, Request, responses
 from prisma.errors import DataError, UniqueViolationError
 from pydantic import BaseModel, TypeAdapter, ValidationError, create_model
 from sentry_sdk.api import capture_exception as _sentry_capture_exception
+from starlette.types import ASGIApp
 from tenacity import RetryCallState
 from tenacity.stop import stop_base
 
 import backend.util.exceptions as exceptions
 from backend.api.utils.validation_errors import describe_validation_error
 from backend.data import redis_client
+from backend.data.db_errors import DatabaseConnectionError, DatabasePoolBusyError
 from backend.monitoring.instrumentation import instrument_fastapi
 from backend.util import tracing
 from backend.util.json import to_dict
@@ -46,7 +57,24 @@ from backend.util.metrics import sentry_init
 from backend.util.process import AppProcess, freeze_startup_heap
 from backend.util.request import HTTPServerError as RequestHTTPServerError
 from backend.util.request_credentials import remember_request_credentials
-from backend.util.retry import conn_retry, create_retry_decorator, stop_retry_loops
+from backend.util.retry import (
+    alert_due,
+    conn_retry,
+    create_retry_decorator,
+    is_shutting_down,
+    send_critical_alert_in_background,
+    stop_retry_loops,
+)
+from backend.util.rpc_metrics import (
+    CALL_ATTEMPT_HEADER,
+    CallsInFlight,
+    answer_status,
+    call_attempt,
+    count_attempt,
+    count_busy_answer,
+    report_calls_in_flight_at_shutdown,
+    watch_loop_lag,
+)
 from backend.util.service_auth import internal_auth_headers, require_internal_key
 from backend.util.settings import Config, get_service_name
 
@@ -64,9 +92,26 @@ api_comm_max_wait = config.pyro_client_max_wait
 # call written into a connection as the server closes it fails with httpx.ReadError.
 rpc_server_keepalive_seconds = 60
 rpc_client_keepalive_expiry_seconds = rpc_server_keepalive_seconds / 2
-# How long a call waits, from its first missing-route answer, for a server on the
-# previous release to be replaced mid-rollout; past that the method is likelier misnamed.
-rpc_client_missing_route_wait_seconds = 300
+# A call answered busy, on locks a change held past its lock wait
+# (`ScopeLocksBusyError`) or by a pool with no connection free
+# (`DatabasePoolBusyError`), is tried this many times in all: a change stuck
+# holding the locks then fails a checked write, and a pool that stays busy any
+# call, within about half a minute, instead of the call being sent again until
+# its deadline (`_CallDeadline`), each try holding one of the database
+# manager's request slots, or its pool, for its whole wait.
+BUSY_ANSWER_ATTEMPTS = 3
+# How long the RPC server, told to stop, keeps answering the calls it has
+# before it cuts them: past the 30 s a checked write's transaction may last
+# (`backend.data.db.TRANSACTION_TIMEOUT`), and under the pod's grace period,
+# which also covers the pause before the signal (the infra repo's preStop).
+RPC_GRACEFUL_SHUTDOWN_SECONDS = 45
+# Set on an answer the client may send its call again for
+# (`AppService._handle_internal_http_error`, ``retried``). The server decides
+# which of its errors pass; the client sends a call again on this header
+# alone, whatever the error's class.
+ASK_AGAIN_HEADER = "X-Ask-Again"
+# Set on the error a call ended in when its answer carried `ASK_AGAIN_HEADER`.
+_ASKED_AGAIN = "asked_again"
 
 
 def _validate_no_prisma_objects(obj: Any, path: str = "result") -> None:
@@ -185,7 +230,17 @@ class BaseAppService(AppProcess, ABC):
             self.shared_event_loop.run_forever()
         finally:
             logger.info(f"[{self.service_name}] 🛑 Shared event loop stopped")
-            self.shared_event_loop.close()  # ensure held resources are released
+            try:
+                self.shared_event_loop.run_until_complete(
+                    self.shared_event_loop.shutdown_asyncgens()
+                )
+            except Exception:
+                logger.warning(
+                    f"[{self.service_name}] shutdown_asyncgens failed during teardown",
+                    exc_info=True,
+                )
+            finally:
+                self.shared_event_loop.close()  # ensure held resources are released
 
     def run_and_wait(
         self, coro: Coroutine[Any, Any, T], timeout: float | None = None
@@ -283,7 +338,7 @@ class UnhealthyServiceError(ValueError):
 
 
 class HTTPClientError(Exception):
-    """Exception for HTTP client errors (4xx status codes) that should not be retried."""
+    """An answer of 4xx status whose error the client couldn't rebuild."""
 
     def __init__(self, status_code: int, message: str):
         self.status_code = status_code
@@ -301,15 +356,13 @@ class MissingRouteError(HTTPClientError):
 
 
 class HTTPServerError(Exception):
-    """Exception for HTTP server errors (5xx status codes) that can be retried."""
+    """An answer of 5xx status whose error the client couldn't rebuild. Like
+    any answer, it is sent again only when the server said to ask again
+    (`ASK_AGAIN_HEADER`)."""
 
     def __init__(self, status_code: int, message: str):
         self.status_code = status_code
         super().__init__(f"HTTP {status_code}: {message}")
-
-
-class UnrebuiltServerError(HTTPServerError):
-    """A 5xx a method raised on purpose, whose class could not be rebuilt here."""
 
 
 EXCEPTION_MAPPING = {
@@ -339,6 +392,18 @@ class AppService(BaseAppService, ABC):
     fastapi_app: FastAPI
     http_server: uvicorn.Server | None = None
     log_level: str = "info"
+    # Told to stop, it answers the calls it has for this long; a parent
+    # stopping it (`AppProcess.stop`) waits that out before it kills it.
+    drain_seconds: ClassVar[float] = RPC_GRACEFUL_SHUTDOWN_SECONDS
+    # Middleware of the service's own, inside the internal key check: each
+    # takes the app it wraps, as Starlette's do.
+    call_middleware: tuple[Callable[[ASGIApp], ASGIApp], ...] = ()
+
+    def answering_a_call(self) -> AbstractContextManager[None]:
+        """Entered around each call the service answers, inside the call's
+        own context; nothing by default. The database manager tracks the
+        call's writes there (`DatabaseManager.answering_a_call`)."""
+        return nullcontext()
 
     def set_log_level(self, log_level: str):
         """Set the uvicorn log level. Returns self for chaining."""
@@ -346,15 +411,31 @@ class AppService(BaseAppService, ABC):
         return self
 
     @staticmethod
-    def _handle_internal_http_error(status_code: int = 500, log_error: bool = True):
+    def _handle_internal_http_error(
+        status_code: int = 500, log_error: bool = True, retried: bool = False
+    ):
+        """``retried`` marks a failure the clients send their call again for:
+        its answer carries `ASK_AGAIN_HEADER`, and it is logged as a warning
+        without a traceback, so an outage logs no error per attempt."""
+
         def handler(request: Request, exc: Exception):
+            if isinstance(exc, exceptions.ScopeLocksBusyError) and request is not None:
+                count_busy_answer(
+                    getattr(request.app.state, "service_name", "unknown"),
+                    request.url.path.lstrip("/"),
+                    exc.lock,
+                )
             if log_error:
                 logged = (
                     ValidationFailure.of(exc)
                     if isinstance(exc, ValidationError)
                     else exc
                 )
-                if status_code >= 500:
+                if retried:
+                    logger.warning(
+                        f"{request.method} {request.url.path} failed: {logged}"
+                    )
+                elif status_code >= 500:
                     logger.error(
                         f"{request.method} {request.url.path} failed: {logged}",
                         exc_info=logged,
@@ -390,6 +471,7 @@ class AppService(BaseAppService, ABC):
                     args=exc.args or (str(exc),),
                     extras=extras,
                 ).model_dump(),
+                headers={ASK_AGAIN_HEADER: "1"} if retried else None,
             )
 
         return handler
@@ -437,9 +519,13 @@ class AppService(BaseAppService, ABC):
         if asyncio.iscoroutinefunction(f):
 
             async def async_endpoint(body: RequestBodyModel):  # type: ignore #RequestBodyModel being variable
-                result = await f(
-                    **{name: getattr(body, name) for name in type(body).model_fields}
-                )
+                with self.answering_a_call():
+                    result = await f(
+                        **{
+                            name: getattr(body, name)
+                            for name in type(body).model_fields
+                        }
+                    )
                 _validate_no_prisma_objects(result, f"{func.__name__} result")
                 return result
 
@@ -447,9 +533,13 @@ class AppService(BaseAppService, ABC):
         else:
 
             def sync_endpoint(body: RequestBodyModel):  # type: ignore #RequestBodyModel being variable
-                result = f(
-                    **{name: getattr(body, name) for name in type(body).model_fields}
-                )
+                with self.answering_a_call():
+                    result = f(
+                        **{
+                            name: getattr(body, name)
+                            for name in type(body).model_fields
+                        }
+                    )
                 _validate_no_prisma_objects(result, f"{func.__name__} result")
                 return result
 
@@ -467,11 +557,26 @@ class AppService(BaseAppService, ABC):
             exceptions.ConflictError, cls._handle_internal_http_error(409)
         )
         app.add_exception_handler(DataError, cls._handle_internal_http_error(400))
+        for passing in ASKED_AGAIN_ERRORS:
+            app.add_exception_handler(
+                passing, cls._handle_internal_http_error(503, retried=True)
+            )
         app.add_exception_handler(
             UniqueViolationError, cls._handle_internal_http_error(400)
         )
         app.add_exception_handler(
             exceptions.MissingConfigError, cls._handle_internal_http_error(503)
+        )
+        # A change that waited out its bound for its locks: nothing changed,
+        # and the person who made it is told to try again (logged where raised).
+        # An answer, not "ask again": the client doesn't send it again.
+        app.add_exception_handler(
+            exceptions.OrganizationBusyError,
+            cls._handle_internal_http_error(503, log_error=False),
+        )
+        # A health check's failure, which logs itself when raised.
+        app.add_exception_handler(
+            UnhealthyServiceError, cls._handle_internal_http_error(503, log_error=False)
         )
         app.add_exception_handler(Exception, cls._handle_internal_http_error(500))
 
@@ -487,6 +592,7 @@ class AppService(BaseAppService, ABC):
                 host=api_host,
                 port=self.get_port(),
                 timeout_keep_alive=rpc_server_keepalive_seconds,
+                timeout_graceful_shutdown=RPC_GRACEFUL_SHUTDOWN_SECONDS,
                 log_config=None,  # Explicitly None to avoid uvicorn replacing the logger.
                 log_level=self.log_level,
             )
@@ -512,6 +618,17 @@ class AppService(BaseAppService, ABC):
                     "Entering RPC server graceful shutdown"
                 )
                 self.http_server.handle_exit(signum, frame)  # stop accepting requests
+                # After the server is told, so counting can't keep it from
+                # stopping; `_calls_in_flight` is built with the app, before
+                # the server that's running.
+                try:
+                    report_calls_in_flight_at_shutdown(
+                        self.service_name, self._calls_in_flight
+                    )
+                except Exception:
+                    logger.exception(
+                        f"[{self.service_name}] Counting the calls in flight failed"
+                    )
 
                 # NOTE: Actually stopping the process is triggered by:
                 # 1. The call to self.cleanup() at the end of __start_fastapi() 👆🏼
@@ -571,6 +688,18 @@ class AppService(BaseAppService, ABC):
         """A method to check the health of the process."""
         return "OK"
 
+    async def _readiness(self) -> str:
+        """The health check the routes answer: failed from the moment the
+        server is told to stop (`_self_terminate`), so it leaves rotation
+        while it finishes the calls it has. A check already under way when
+        it is told fails too: looked at again once the check is done."""
+        if self._shutting_down:
+            raise UnhealthyServiceError("Shutting down", log=False)
+        health = await self.health_check()
+        if self._shutting_down:
+            raise UnhealthyServiceError("Shutting down", log=False)
+        return health
+
     def run(self):
         sentry_init()
         super().run()
@@ -592,6 +721,10 @@ class AppService(BaseAppService, ABC):
         """The service's HTTP app: one POST route per exposed method, the
         health checks and metrics, and nothing else."""
         app = FastAPI(lifespan=self._serving_lifespan)
+        # What the error handlers count a busy answer under.
+        app.state.service_name = self.service_name
+        # The calls being handled, by method, for the count made at SIGTERM.
+        self._calls_in_flight: Counter[str] = Counter()
 
         # Add Prometheus instrumentation to all services
         try:
@@ -612,6 +745,7 @@ class AppService(BaseAppService, ABC):
             )
 
         # Register the exposed API routes.
+        exposed: set[str] = set()
         for attr_name, attr in vars(type(self)).items():
             if getattr(attr, EXPOSED_FLAG, False):
                 route_path = f"/{attr_name}"
@@ -620,14 +754,26 @@ class AppService(BaseAppService, ABC):
                     self._create_fastapi_endpoint(attr),
                     methods=["POST"],
                 )
-        app.add_api_route("/health_check", self.health_check, methods=["POST", "GET"])
+                exposed.add(attr_name)
+        app.add_api_route("/health_check", self._readiness, methods=["POST", "GET"])
         app.add_api_route(
-            "/health_check_async", self.health_check, methods=["POST", "GET"]
+            "/health_check_async", self._readiness, methods=["POST", "GET"]
         )
         self._register_exception_handlers(app)
+        for middleware in self.call_middleware:
+            app.add_middleware(middleware)
+        app.add_middleware(
+            CallsInFlight,
+            service=self.service_name,
+            in_flight=self._calls_in_flight,
+            methods=frozenset(exposed),
+        )
         remember_request_credentials(app)
         # Last, so it is the outermost middleware: every request but the health
         # checks and /metrics needs the internal key before anything reads it.
+        # `CallsInFlight` trusts a call's `X-Call-Attempt`, which keyed writes
+        # read to tell a resend, only because of this order
+        # (`rpc_metrics_test.py` pins it).
         require_internal_key(app, self.service_name)
         return app
 
@@ -636,7 +782,12 @@ class AppService(BaseAppService, ABC):
         async with self.lifespan(app):
             # After every subclass's startup, so its long-lived state is frozen too.
             freeze_startup_heap()
-            yield
+            loop_lag = asyncio.create_task(watch_loop_lag(self.service_name))
+            try:
+                yield
+            finally:
+                loop_lag.cancel()
+                await asyncio.gather(loop_lag, return_exceptions=True)
 
 
 # --------------------------------------------------
@@ -650,6 +801,14 @@ class AppServiceClient(ABC):
     @abstractmethod
     def get_service_type(cls) -> Type[AppService]:
         pass
+
+    @classmethod
+    def call_headers(cls) -> dict[str, str]:
+        """Headers a call made now carries besides the internal key, read as it
+        is sent: what the caller's context says about the call, such as whom
+        it acts for. None here; a client whose service reads one overrides
+        this."""
+        return {}
 
     def health_check(self):
         pass
@@ -736,32 +895,147 @@ def get_service_client(
     request_retry: bool = False,
 ) -> ASC:
 
-    def _maybe_retry(fn: Callable[..., R]) -> Callable[..., R]:
-        """Decorate *fn* with tenacity retry when enabled."""
-        if not request_retry:
-            return fn
+    def _call_headers() -> dict[str, str]:
+        """A method call's headers: the service's own, and the attempt's
+        number (`rpc_metrics.CALL_ATTEMPT_HEADER`)."""
+        return {
+            **service_client_type.call_headers(),
+            CALL_ATTEMPT_HEADER: str(call_attempt.get()),
+        }
 
-        def retrying() -> Callable[..., Any]:
-            # Built per call, so the missing-route deadline is one call's alone.
-            return create_retry_decorator(
-                max_attempts=api_comm_retry,
-                max_wait=api_comm_max_wait,
-                context="Service communication",
-                retry_if=lambda error: not _raised_on_purpose(type(error)),
-                also_stop=_MissingRouteDeadline(),
-            )(fn)
+    def _counted(
+        fn: Callable[..., Any], attempts: Iterator[int] | None = None
+    ) -> Callable[..., Any]:
+        """*fn*, one attempt of a call, counted by how it ended
+        (`rpc_metrics.count_attempt`), its number in `call_attempt` for the
+        header it sends. *fn* takes the method's name first, then anything
+        else it is passed. *attempts*
+        numbers a call's attempts across its retries; without it every call
+        is a first attempt."""
+        service = service_client_type.get_service_type().__name__
+
+        @contextmanager
+        def one_attempt(method_name: str) -> Iterator[None]:
+            """An attempt of *method_name*: its number in `call_attempt`, and
+            counted by how it ended, with the answer's status it read."""
+            attempt = next(attempts) if attempts is not None else 1
+            attempt_token = call_attempt.set(attempt)
+            status_token = answer_status.set(None)
+            try:
+                yield
+            except BaseException as error:
+                count_attempt(service, method_name, attempt, error)
+                raise
+            else:
+                count_attempt(service, method_name, attempt, None)
+            finally:
+                answer_status.reset(status_token)
+                call_attempt.reset(attempt_token)
 
         if inspect.iscoroutinefunction(fn):
 
-            async def call_async(*args: Any, **kwargs: Any) -> Any:
-                return await retrying()(*args, **kwargs)
+            async def attempt_async(
+                self: Any, method_name: str, *args: Any, **kwargs: Any
+            ) -> Any:
+                with one_attempt(method_name):
+                    return await fn(self, method_name, *args, **kwargs)
+
+            return attempt_async
+
+        def attempt_sync(self: Any, method_name: str, *args: Any, **kwargs: Any) -> Any:
+            with one_attempt(method_name):
+                return fn(self, method_name, *args, **kwargs)
+
+        return attempt_sync
+
+    def _numbered_per_call(
+        fn: Callable[..., R],
+        service: str,
+        retry: Callable[[str, "_CallDeadline"], Callable[..., Any]],
+    ) -> Callable[..., R]:
+        """*fn* retried by the decorator *retry* builds, built afresh for each
+        call from its method's name and its deadline: its attempts are
+        numbered from one (`_counted`), what the retry keeps is that call's
+        alone, and no attempt is sent once its deadline has passed
+        (`_CallDeadline.unsent_once_passed`): a call whose wait carried it
+        past it is reported as given up there, and raises its last error."""
+
+        def retrying(method_name: str, deadline: "_CallDeadline") -> Any:
+            return retry(method_name, deadline)(
+                deadline.unsent_once_passed(
+                    _counted(fn, itertools.count(1)), method_name
+                )
+            )
+
+        if inspect.iscoroutinefunction(fn):
+
+            async def call_async(self: Any, method_name: str, **kwargs: Any) -> Any:
+                deadline = _CallDeadline()
+                try:
+                    return await retrying(method_name, deadline)(
+                        self, method_name, **kwargs
+                    )
+                except _DeadlinePassed:
+                    pass
+                raise deadline.ran_out(service, method_name)
 
             return cast(Callable[..., R], call_async)
 
-        def call_sync(*args: Any, **kwargs: Any) -> Any:
-            return retrying()(*args, **kwargs)
+        def call_sync(self: Any, method_name: str, **kwargs: Any) -> Any:
+            deadline = _CallDeadline()
+            try:
+                return retrying(method_name, deadline)(self, method_name, **kwargs)
+            except _DeadlinePassed:
+                pass
+            raise deadline.ran_out(service, method_name)
 
         return cast(Callable[..., R], call_sync)
+
+    def _maybe_retry(fn: Callable[..., R]) -> Callable[..., R]:
+        """*fn*, each attempt counted and numbered (`_counted`), and, for a
+        retrying client, sent again as `_sent_again` says, within its call's
+        deadline (`_CallDeadline`) and ``BUSY_ANSWER_ATTEMPTS`` busy answers;
+        a call that runs out of either is reported (`_report_given_up`).
+
+        A retried call goes through these, from the outside in:
+
+        1. ``call_async`` or ``call_sync`` (`_numbered_per_call`) makes the
+           call's deadline and the rest, afresh for each call; a call whose
+           wait carried it past its deadline raises its last error here.
+        2. The retry (``sending_again``) sends the attempt again as
+           `_sent_again` says, until the busy limit or the deadline stops it.
+        3. ``sent_async`` or ``sent_sync`` (`_CallDeadline.unsent_once_passed`)
+           sends nothing once the deadline has passed.
+        4. `_counted` numbers and counts the attempt, around *fn*, the HTTP
+           request itself."""
+        if not request_retry:
+            return cast(Callable[..., R], _counted(fn))
+        service = service_client_type.get_service_type().__name__
+
+        def sending_again(
+            method_name: str, deadline: "_CallDeadline"
+        ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+            busy = _BusyAnswerAttempts()
+            return create_retry_decorator(
+                max_attempts=None,
+                max_wait=api_comm_max_wait,
+                context=f"Service communication {service}",
+                retry_if=_sent_again,
+                # Stops are asked in turn until one says stop: the busy count
+                # first, so a busy answer that also meets the deadline is
+                # still counted, and reported as the busy limit.
+                also_stop=busy | deadline,
+                gave_up=lambda retry_state: _report_given_up(
+                    service,
+                    method_name,
+                    deadline.sends,
+                    busy.busy >= BUSY_ANSWER_ATTEMPTS,
+                    deadline.started_at,
+                    _last_error(retry_state),
+                ),
+            )
+
+        return _numbered_per_call(fn, service, sending_again)
 
     class DynamicClient:
         def __init__(self) -> None:
@@ -859,90 +1133,100 @@ def get_service_client(
         def _handle_call_method_response(
             self, *, response: httpx.Response, method_name: str
         ) -> Any:
+            answer_status.set(response.status_code)
             try:
                 response.raise_for_status()
                 # Reset failure count on successful response
                 self._connection_failure_count = 0
                 return response.json()
             except httpx.HTTPStatusError as e:
-                status_code = e.response.status_code
+                with _marked_if_asked_again(e.response):
+                    self._raise_the_answers_error(e, method_name)
 
-                # Try to parse the error response as RemoteCallError for mapped exceptions
+        def _raise_the_answers_error(
+            self, e: httpx.HTTPStatusError, method_name: str
+        ) -> typing.NoReturn:
+            """Raise what an error answer says: the method's own error, rebuilt
+            where the client has its class, else the answer's status as an
+            error of its own."""
+            status_code = e.response.status_code
+
+            # Try to parse the error response as RemoteCallError for mapped exceptions
+            error_response = None
+            try:
+                error_response = RemoteCallError.model_validate(e.response.json())
+            except Exception:
+                pass
+            # FastAPI's own errors carry ``detail``; only a method's error names a type.
+            if error_response and "type" not in error_response.model_fields_set:
                 error_response = None
+
+            exception_class = (
+                _remote_error_class(error_response) if error_response else None
+            )
+            if error_response and exception_class:
+                args = error_response.args or [str(e)]
+
+                # Prisma DataError subclasses expect a dict `data` arg,
+                # but RPC serialization only preserves the string message
+                # from exc.args.  Wrap it in the expected structure so
+                # the constructor doesn't crash on `.get()`.
+                if issubclass(exception_class, DataError):
+                    msg = str(args[0]) if args else str(e)
+                    raise exception_class({"user_facing_error": {"message": msg}})
+
+                # GraphValidationError carries a structured ``node_errors``
+                # attribute that ``exc.args`` alone doesn't preserve.
+                # If the server included it in ``extras``, thread it
+                # back into the reconstructed exception.
+                #
+                # Identity check (``is``) is deliberate here — unlike the
+                # DataError path above which uses ``issubclass`` to catch
+                # all subclasses, GraphValidationError subclasses should
+                # fall through to the generic ``raise exception_class(*args)``
+                # below rather than silently losing their custom attributes.
+                if exception_class is exceptions.GraphValidationError:
+                    msg = str(args[0]) if args else str(e)
+                    node_errors = (
+                        error_response.extras.node_errors
+                        if error_response.extras
+                        else None
+                    )
+                    raise exception_class(msg, node_errors=node_errors)
+
                 try:
-                    error_response = RemoteCallError.model_validate(e.response.json())
+                    rebuilt = exception_class(*args)
                 except Exception:
-                    pass
-                # FastAPI's own errors carry ``detail``; only a method's error names a type.
-                if error_response and "type" not in error_response.model_fields_set:
-                    error_response = None
-
-                exception_class = (
-                    _remote_error_class(error_response) if error_response else None
-                )
-                if error_response and exception_class:
-                    args = error_response.args or [str(e)]
-
-                    # Prisma DataError subclasses expect a dict `data` arg,
-                    # but RPC serialization only preserves the string message
-                    # from exc.args.  Wrap it in the expected structure so
-                    # the constructor doesn't crash on `.get()`.
-                    if issubclass(exception_class, DataError):
-                        msg = str(args[0]) if args else str(e)
-                        raise exception_class({"user_facing_error": {"message": msg}})
-
-                    # GraphValidationError carries a structured ``node_errors``
-                    # attribute that ``exc.args`` alone doesn't preserve.
-                    # If the server included it in ``extras``, thread it
-                    # back into the reconstructed exception.
-                    #
-                    # Identity check (``is``) is deliberate here — unlike the
-                    # DataError path above which uses ``issubclass`` to catch
-                    # all subclasses, GraphValidationError subclasses should
-                    # fall through to the generic ``raise exception_class(*args)``
-                    # below rather than silently losing their custom attributes.
-                    if exception_class is exceptions.GraphValidationError:
-                        msg = str(args[0]) if args else str(e)
-                        node_errors = (
-                            error_response.extras.node_errors
-                            if error_response.extras
-                            else None
-                        )
-                        raise exception_class(msg, node_errors=node_errors)
-
-                    try:
-                        rebuilt = exception_class(*args)
-                    except Exception:
-                        logger.warning(
-                            f"Cannot rebuild {exception_class.__module__}."
-                            f"{exception_class.__name__} from its args over RPC; "
-                            f"its __init__ must accept exc.args"
-                        )
-                    else:
-                        raise rebuilt
-                    if 500 <= status_code < 600 and _raised_on_purpose(exception_class):
-                        raise UnrebuiltServerError(status_code, str(e))
-
-                # Otherwise categorize by HTTP status code. A 404 without an error
-                # body is FastAPI's own: the server has no such route.
-                if status_code == 404 and error_response is None:
-                    raise MissingRouteError(method_name, self.base_url)
-                if 400 <= status_code < 500:
-                    # Client errors (4xx) - wrap to prevent retries
-                    raise HTTPClientError(status_code, str(e))
-                elif 500 <= status_code < 600:
-                    # Server errors (5xx) - wrap but allow retries
-                    raise HTTPServerError(status_code, str(e))
+                    logger.warning(
+                        f"Cannot rebuild {exception_class.__module__}."
+                        f"{exception_class.__name__} from its args over RPC; "
+                        f"its __init__ must accept exc.args"
+                    )
                 else:
-                    # Other status codes (1xx, 2xx, 3xx) - re-raise original error
-                    raise e
+                    raise rebuilt
+
+            # Otherwise categorize by HTTP status code. A 404 without an error
+            # body is FastAPI's own: the server has no such route.
+            if status_code == 404 and error_response is None:
+                raise MissingRouteError(method_name, self.base_url)
+            if 400 <= status_code < 500:
+                raise HTTPClientError(status_code, str(e))
+            elif 500 <= status_code < 600:
+                raise HTTPServerError(status_code, str(e))
+            else:
+                # Other status codes (1xx, 2xx, 3xx) - re-raise original error
+                raise e
 
         @_maybe_retry
         def _call_method_sync(self, method_name: str, **kwargs: Any) -> Any:
             try:
                 return self._handle_call_method_response(
                     method_name=method_name,
-                    response=self.sync_client.post(method_name, json=to_dict(kwargs)),
+                    response=self.sync_client.post(
+                        method_name,
+                        json=to_dict(kwargs),
+                        headers=_call_headers(),
+                    ),
                 )
             except (httpx.ConnectError, httpx.ConnectTimeout) as e:
                 self._handle_connection_error(e)
@@ -954,7 +1238,9 @@ def get_service_client(
                 return self._handle_call_method_response(
                     method_name=method_name,
                     response=await self.async_client.post(
-                        method_name, json=to_dict(kwargs)
+                        method_name,
+                        json=to_dict(kwargs),
+                        headers=_call_headers(),
                     ),
                 )
             except (httpx.ConnectError, httpx.ConnectTimeout) as e:
@@ -1076,9 +1362,55 @@ def get_service_client(
     return client
 
 
-# A backend error class not covered here is answered at once, never retried: a new
-# transient one (lost connection, lock, not ready yet) subclasses a base or joins this.
-RETRYABLE_SERVICE_ERRORS: tuple[type[BaseException], ...] = (
+# What a server answers "ask again" (HTTP 503 with `ASK_AGAIN_HEADER`): a
+# condition that passes, so the same call can succeed when sent again: a lost
+# database connection, or a pool with no connection free (`DatabasePoolBusyError`,
+# one of them); a lock or request slot a call outside a request waited out
+# (`ScopeLocksBusyError`); Redis or a webhook's setup lock out of reach; an
+# expert whose hire couldn't reattach its triggers. Anything else a method
+# raises is its answer, and a new passing condition joins this.
+ASKED_AGAIN_ERRORS: tuple[type[Exception], ...] = (
+    DatabaseConnectionError,
+    exceptions.ScopeLocksBusyError,
+    exceptions.RedisError,
+    exceptions.WebhookSetupUnavailableError,
+    exceptions.ExpertHireUnavailableError,
+)
+
+
+def _sent_again(error: BaseException) -> bool:
+    """Whether a retrying client sends a call that ended in *error* again: its
+    answer was lost, or the request never reached the server or was cut off
+    on the way (`httpx.TransportError`); the server lacks the call's route, as
+    one on the previous release does mid-rollout (`MissingRouteError`); or the
+    server answered to ask again (`ASK_AGAIN_HEADER`). Anything else is the
+    call's answer, a 500, a 4xx or a 503 without that header among them, and
+    is never sent again."""
+    return isinstance(error, (httpx.TransportError, MissingRouteError)) or getattr(
+        error, _ASKED_AGAIN, False
+    )
+
+
+@contextmanager
+def _marked_if_asked_again(response: httpx.Response) -> Iterator[None]:
+    """Mark the error raised inside as one the server answered "ask again",
+    for `_sent_again`, when *response* is a 503 with `ASK_AGAIN_HEADER`. Only
+    the header marks it: an answer without it is final, whatever its error."""
+    try:
+        yield
+    except Exception as error:
+        if response.status_code == 503 and response.headers.get(ASK_AGAIN_HEADER):
+            setattr(error, _ASKED_AGAIN, True)
+        raise
+
+
+# What a call can end in when the service didn't answer it as asked: its answer
+# lost, a route the service lacks, a failure on the server, a passing condition
+# there. A caller with another way to its answer, such as the executor's expert
+# check, takes it on these. Wider than what a client sends again (`_sent_again`),
+# where a failure the server answered is the call's answer: another way to the
+# answer doesn't run the call a second time, so a failed answer is reason enough.
+UNANSWERED_CALL_ERRORS: tuple[type[BaseException], ...] = (
     ConnectionError,
     TimeoutError,
     RuntimeError,
@@ -1087,16 +1419,8 @@ RETRYABLE_SERVICE_ERRORS: tuple[type[BaseException], ...] = (
     MissingRouteError,
     RequestHTTPServerError,
     exceptions.DatabaseError,
-    exceptions.ExpertHireUnavailableError,
-    exceptions.RedisError,
-    exceptions.WebhookSetupUnavailableError,
+    *ASKED_AGAIN_ERRORS,
 )
-
-
-def _raised_on_purpose(error_class: type[BaseException]) -> bool:
-    return issubclass(error_class, UnrebuiltServerError) or not issubclass(
-        error_class, RETRYABLE_SERVICE_ERRORS
-    )
 
 
 def _remote_error_class(remote: RemoteCallError) -> type[BaseException] | None:
@@ -1120,22 +1444,143 @@ def _loaded_backend_error_class(
     return None
 
 
-class _MissingRouteDeadline(stop_base):
-    """Stops a call's retries, of any error, before an attempt that would start more
-    than ``rpc_client_missing_route_wait_seconds`` after its first missing route."""
+class _BusyAnswerAttempts(stop_base):
+    """Stops a call's retries once ``BUSY_ANSWER_ATTEMPTS`` of its attempts
+    have ended busy: on a lock a change held (`ScopeLocksBusyError`), or with
+    no pooled connection free (`DatabasePoolBusyError`). Each such attempt held
+    the server for its whole wait, so asking on and on would keep up the load
+    that made it busy."""
 
     def __init__(self) -> None:
-        self.expires_at: float | None = None
+        self.busy = 0
 
     def __call__(self, retry_state: RetryCallState) -> bool:
-        now = monotonic()
-        if self.expires_at is None:
-            if not retry_state.outcome or not isinstance(
-                retry_state.outcome.exception(), MissingRouteError
-            ):
-                return False
-            self.expires_at = now + rpc_client_missing_route_wait_seconds
-        return now + retry_state.upcoming_sleep >= self.expires_at
+        if isinstance(
+            _last_error(retry_state),
+            (exceptions.ScopeLocksBusyError, DatabasePoolBusyError),
+        ):
+            self.busy += 1
+        return self.busy >= BUSY_ANSWER_ATTEMPTS
+
+
+class _DeadlinePassed(Exception):
+    """An attempt not sent: its call's deadline passed while it waited."""
+
+
+class _CallDeadline(stop_base):
+    """Stops a call's retries, of any error, before an attempt that would start
+    more than ``Config.rpc_call_deadline_seconds`` after its first: five
+    minutes by default, the time a rollout may take to replace a server that
+    lacks the call's route, and that a lost database connection or held locks
+    may take to clear. Made for each call, as its first attempt starts
+    (`_numbered_per_call`). It stops them before each wait, by the time the
+    wait asks for; one that ends later than it asked, past the deadline, sends
+    nothing more (`unsent_once_passed`)."""
+
+    def __init__(self) -> None:
+        self.started_at = monotonic()
+        self.expires_at = self.started_at + config.rpc_call_deadline_seconds
+        # The attempts sent, and the error the last of them ended in.
+        self.sends = 0
+        self.last_error: BaseException | None = None
+
+    def __call__(self, retry_state: RetryCallState) -> bool:
+        return monotonic() + retry_state.upcoming_sleep >= self.expires_at
+
+    def unsent_once_passed(
+        self, attempt: Callable[..., Any], method: str
+    ) -> Callable[..., Any]:
+        """*attempt* of *method*, sent only while the deadline hasn't
+        passed: a retry its wait carried past it raises `_DeadlinePassed`
+        instead, which the call's retry doesn't send again (`_sent_again`).
+        It carries *method*'s name, which the retry's warnings give."""
+        if inspect.iscoroutinefunction(attempt):
+
+            async def sent_async(*args: Any, **kwargs: Any) -> Any:
+                self._sending()
+                try:
+                    return await attempt(*args, **kwargs)
+                except BaseException as error:
+                    self.last_error = error
+                    raise
+
+            sent_async.__name__ = method
+            return sent_async
+
+        def sent_sync(*args: Any, **kwargs: Any) -> Any:
+            self._sending()
+            try:
+                return attempt(*args, **kwargs)
+            except BaseException as error:
+                self.last_error = error
+                raise
+
+        sent_sync.__name__ = method
+        return sent_sync
+
+    def _sending(self) -> None:
+        if self.sends and monotonic() >= self.expires_at:
+            raise _DeadlinePassed()
+        self.sends += 1
+
+    def ran_out(self, service: str, method: str) -> BaseException:
+        """The error the call's last attempt ended in, once a wait carried
+        the call past its deadline, reported as a call that gave up there."""
+        error = self.last_error
+        if error is None:
+            raise RuntimeError("A retry ran out of time with no attempt before it")
+        _report_given_up(service, method, self.sends, False, self.started_at, error)
+        return error
+
+
+def _last_error(retry_state: RetryCallState) -> BaseException | None:
+    outcome = retry_state.outcome
+    return outcome.exception() if outcome is not None else None
+
+
+def _report_given_up(
+    service: str,
+    method: str,
+    attempts: int,
+    at_busy_limit: bool,
+    started_at: float,
+    error: BaseException | None,
+) -> None:
+    """A retrying call to *service*'s *method* stopped sending itself again
+    after *attempts*, its last error one it sends again for. At its deadline:
+    logged as an error with the service, method, attempts and time taken,
+    and alerted at most once every ``ALERT_RATE_LIMIT_SECONDS`` for each
+    service and method. At its busy limit: logged as a warning, and not
+    alerted, since a few busy answers are contention that passes, each
+    counted already: on a lock where it was answered
+    (`rpc_metrics.BUSY_ANSWERS`), on the pool where it waited out
+    (`db_errors.POOL_TIMEOUTS`). Retries stopped for the process's shutdown
+    are neither."""
+    if is_shutting_down():
+        return
+    took = monotonic() - started_at
+    if at_busy_limit:
+        logger.warning(
+            f"{service}.{method} gave up at its busy limit after {attempts} "
+            f"attempts in {took:.0f} s: {type(error).__name__}: {error}"
+        )
+        return
+    logger.error(
+        f"{service}.{method} gave up at its deadline after {attempts} attempts "
+        f"in {took:.0f} s: {type(error).__name__}: {error}"
+    )
+    if alert_due(f"Service call gave up:{service}.{method}"):
+        _send_critical_alert(
+            f"🚨 CRITICAL: Service call gave up: {service}.{method}\n\n"
+            f"{attempts} attempts in {took:.0f} s, ended at its deadline.\n"
+            f"Last error: {type(error).__name__}: {str(error)[:100]}\n\n"
+            f"Calls to {service} kept failing for that long. Investigate it."
+        )
+
+
+# How `_report_given_up` sends its alert: from a thread of its own, so the call
+# that gave up raises at once.
+_send_critical_alert = send_critical_alert_in_background
 
 
 def endpoint_to_sync(

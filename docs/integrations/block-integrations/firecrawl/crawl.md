@@ -1,7 +1,16 @@
+---
+description: Crawl multiple pages of a website and extract their data with Firecrawl.
+layout:
+  description:
+    visible: false
+---
+
 # Firecrawl Crawl
 <!-- MANUAL: file_description -->
 Blocks for crawling multiple pages of a website using Firecrawl.
 <!-- END MANUAL -->
+
+[Firecrawl on AutoGPT](https://agpt.co/integrations/firecrawl/)
 
 ## Firecrawl Crawl
 
