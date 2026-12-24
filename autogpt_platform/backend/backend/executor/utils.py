@@ -2431,9 +2431,6 @@ async def _add_graph_execution(
             human_in_the_loop_safe_mode=settings.human_in_the_loop_safe_mode,
             dry_run=dry_run,
             # User settings
-            # Pass the raw value through: blocks that opt into the user's
-            # timezone must be able to tell "not set" apart from UTC so they
-            # can fall back to their own timezone instead.
             user_timezone=user.timezone,
             # Execution hierarchy
             root_execution_id=root_exec_id,

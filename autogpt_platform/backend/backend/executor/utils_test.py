@@ -636,8 +636,9 @@ async def test_add_graph_execution_is_repeatable(mocker: MockerFixture):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("user_timezone", ["Asia/Tokyo", "not-set"])
 async def test_add_graph_execution_via_rpc_returns_typed_user(
-    mocker: MockerFixture,
+    mocker: MockerFixture, user_timezone: str
 ):
     """
     Regression test: `add_graph_execution` accesses `user.timezone` on the User
@@ -692,7 +693,7 @@ async def test_add_graph_execution_via_rpc_returns_typed_user(
         updated_at=datetime.now(timezone.utc),
         stripe_customer_id=None,
         top_up_config=None,
-        timezone="UTC",
+        timezone=user_timezone,
     )
 
     mock_db_client = mocker.MagicMock()
@@ -739,6 +740,10 @@ async def test_add_graph_execution_via_rpc_returns_typed_user(
         user_id=user_id,
     )
     assert result == mock_graph_exec
+    context = mock_graph_exec.to_graph_execution_entry.call_args.kwargs[
+        "execution_context"
+    ]
+    assert context.user_timezone == user_timezone
 
 
 @pytest.mark.asyncio

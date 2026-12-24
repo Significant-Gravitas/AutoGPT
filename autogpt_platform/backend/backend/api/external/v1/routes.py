@@ -53,7 +53,6 @@ from backend.integrations.webhooks.graph_lifecycle_hooks import before_graph_act
 from backend.util.exceptions import InsufficientBalanceError
 from backend.util.models import MAX_PAGE
 from backend.util.settings import Settings
-from backend.util.timezone_utils import get_user_timezone_or_utc
 
 from .integrations import integrations_router
 from .tools import tools_router
@@ -206,7 +205,7 @@ async def _run_direct_block(
     # with the caller's identity and timezone.
     execution_context = ExecutionContext(
         user_id=auth.user_id,
-        user_timezone=get_user_timezone_or_utc(user_timezone),
+        user_timezone=user_timezone,
         organization_id=auth.organization_id,
         team_id=auth.team_id_restriction,
     )
@@ -287,7 +286,7 @@ async def create_graph(
             # Dual-write org/team tenancy to BOTH the graph and the library entry,
             # matching the internal create route. An org- or team-scoped API key must
             # not leave the graph untenanted while its library row is org-tagged.
-            await graph_db.create_graph(
+            saved = await graph_db.create_graph(
                 graph_model,
                 user_id=auth.user_id,
                 organization_id=auth.organization_id,
@@ -300,7 +299,7 @@ async def create_graph(
                 team_id=auth.team_id_restriction,
             )
 
-    return graph_model
+    return graph_model.owned_as(saved)
 
 
 @v1_router.post(

@@ -17,6 +17,7 @@ from backend.copilot.context import (
     get_current_envelope,
     get_workspace_manager,
 )
+from backend.copilot.expert_reach import carry_own_team_only
 from backend.copilot.google_data_redaction import (
     GOOGLE_DATA_METADATA_KEY,
     is_google_call,
@@ -703,6 +704,7 @@ class BaseTool:
 
         # Hiding a tool from the schema is presentation; this is the boundary.
         # A spawned turn's envelope can only ever be narrower than its spawner's.
+        carry_own_team_only(session)
         envelope = get_current_envelope()
         if envelope is not None and not envelope.permits(self.name):
             logger.warning(

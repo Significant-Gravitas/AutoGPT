@@ -8,7 +8,9 @@ from pydantic import ValidationError
 from backend.blocks.basic import StoreValueBlock
 from backend.blocks.time_blocks import (
     CountdownTimerBlock,
+    GetCurrentDateAndTimeBlock,
     GetCurrentDateBlock,
+    GetCurrentTimeBlock,
     _get_timezone,
 )
 from backend.data.execution import ExecutionContext
@@ -205,11 +207,8 @@ def test_validate_graph_skips_bound_check_when_field_is_linked():
 
 
 def test_get_timezone_falls_back_to_block_timezone_when_profile_not_set():
-    """A profile that never set a timezone carries the "not-set" sentinel, and
-    the execution context used to swap it for "UTC" before the block saw it —
-    so "Use user timezone" silently overrode the block's own timezone for
-    every account that never opened the profile page. The sentinel must fall
-    back to the block's timezone instead (issue #16725)."""
+    """A profile that never set a timezone carries the "not-set" sentinel: the block\'s own
+    timezone is used (#16725)."""
     format_type = SimpleNamespace(timezone="Asia/Tokyo", use_user_timezone=True)
 
     tz = _get_timezone(format_type, USER_TIMEZONE_NOT_SET)
@@ -231,9 +230,41 @@ def test_get_timezone_falls_back_when_user_timezone_missing():
 
 
 def test_get_timezone_keeps_utc_fallback_for_unknown_stored_timezone():
-    """A stored profile value that is not a valid IANA zone used to be
-    normalized to UTC by the producers before the block ran; the raw
-    passthrough must keep that fallback instead of crashing execution."""
+    """A stored profile value that is not a valid IANA zone reads as UTC."""
     format_type = SimpleNamespace(timezone="Asia/Tokyo", use_user_timezone=True)
 
     assert str(_get_timezone(format_type, "Mars/Olympus Base")) == "UTC"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "user_timezone, offset", [("not-set", "+0900"), ("Asia/Kathmandu", "+0545")]
+)
+@pytest.mark.parametrize(
+    "block, output",
+    [
+        (GetCurrentTimeBlock(), "time"),
+        (GetCurrentDateBlock(), "date"),
+        (GetCurrentDateAndTimeBlock(), "date_time"),
+    ],
+)
+async def test_each_time_block_uses_its_own_timezone_until_the_profile_has_one(
+    block, output: str, user_timezone: str, offset: str
+):
+    outputs = [
+        item
+        async for item in block.execute(
+            {
+                "trigger": "go",
+                "format_type": {
+                    "discriminator": "strftime",
+                    "format": "%z",
+                    "timezone": "Asia/Tokyo",
+                    "use_user_timezone": True,
+                },
+            },
+            execution_context=ExecutionContext(user_timezone=user_timezone),
+        )
+    ]
+
+    assert outputs == [(output, offset)]

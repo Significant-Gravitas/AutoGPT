@@ -908,7 +908,7 @@ async def test_org_a_key_cannot_execute_an_org_b_preset(
     [
         ("get", None),
         ("update", "update_triggered_preset"),
-        ("delete", "delete_preset_with_webhook_cleanup"),
+        ("delete", "delete_preset_detaching_webhook"),
     ],
 )
 async def test_org_a_key_cannot_reach_an_org_b_preset(
@@ -926,7 +926,7 @@ async def test_org_a_key_cannot_reach_an_org_b_preset(
         name: mocker.patch(
             f"backend.api.features.library.triggers.{name}", new_callable=AsyncMock
         )
-        for name in ("update_triggered_preset", "delete_preset_with_webhook_cleanup")
+        for name in ("update_triggered_preset", "delete_preset_detaching_webhook")
     }
     handler = {
         "get": lambda: presets.get_preset(preset_id="p-1", auth=_key_for(ORG_A)),

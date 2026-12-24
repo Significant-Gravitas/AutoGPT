@@ -18,6 +18,11 @@ from typing import Any
 
 from backend.api.features.experts.models import Expert
 from backend.copilot.context import is_unattended_turn
+from backend.copilot.expert_reach import (
+    OWN_TEAM_ONLY_KEY,
+    own_team_only,
+    reaches_expert,
+)
 from backend.copilot.model import ChatSession, get_chat_session, get_user_sessions
 from backend.copilot.tree import MAX_DEPTH
 from backend.data.db_accessors import experts_db
@@ -38,6 +43,18 @@ MAX_DELEGATION_DEPTH = MAX_DEPTH
 _FRAMING_DELIMITERS = str.maketrans("", "", "[]")
 
 
+# On the message that hands over a task, next to who sent it: a message sent with
+# ``message_session`` names its sender too, and can land in anyone's turn.
+DELEGATED_TASK_KEY = "delegated_task"
+# What every such message starts with.
+SESSION_MESSAGE_OPENING = "<session_message from_session_id="
+
+
+def delegation_call_id(session_id: str) -> str:
+    """What the turn of a task delegated from *session_id* is registered under."""
+    return f"delegate:{session_id}"
+
+
 def sent_from_metadata(
     session: ChatSession, expert_name: str | None = None
 ) -> dict[str, Any]:
@@ -54,6 +71,8 @@ def sent_from_metadata(
     }
     if expert_name:
         metadata["from_expert_name"] = expert_name
+    if own_team_only(session):
+        metadata[OWN_TEAM_ONLY_KEY] = True
     return metadata
 
 
@@ -112,21 +131,6 @@ async def has_chat_with(user_id: str, expert_id: str) -> bool:
     return bool(sessions)
 
 
-async def expert_matches_session_workspace(
-    user_id: str, expert: Expert, session: ChatSession
-) -> bool:
-    if (expert.organization_id, expert.team_id) != (
-        session.organization_id,
-        session.team_id,
-    ):
-        return False
-    try:
-        scope = await experts_db().resolve_private_expert_tenancy(user_id, expert.id)
-    except Exception:
-        return False
-    return scope == (session.organization_id, session.team_id)
-
-
 async def resolve_target_expert(
     user_id: str, reference: str, session: ChatSession
 ) -> Expert | None:
@@ -136,7 +140,8 @@ async def resolve_target_expert(
     user message, so a session opened before the team was hired knows its
     teammates by name alone. An id miss therefore retries as a
     case-insensitive name lookup; an ambiguous name stays unresolved so the
-    model is told the roster instead of the tool guessing between twins.
+    model is told of both (``unknown_target_message``) instead of the tool
+    guessing between twins.
 
     ``Expert.id`` is a plain string column, so a bare name simply misses here
     rather than raising — which leaves any exception meaning a real database
@@ -145,25 +150,32 @@ async def resolve_target_expert(
     """
     expert = await experts_db().get_expert(user_id, reference, include_workflows=False)
     if expert is not None:
-        return (
-            expert
-            if await expert_matches_session_workspace(user_id, expert, session)
-            else None
-        )
-    wanted = reference.strip().casefold()
-    if not wanted:
+        return expert if await reaches_expert(user_id, expert, session) else None
+    if not reference.strip():
         return None
-    matches = []
-    for candidate in await experts_db().list_experts(
-        user_id, with_metrics=False, organization_id=session.organization_id
-    ):
-        if (
-            not candidate.is_archived
-            and candidate.name.strip().casefold() == wanted
-            and await expert_matches_session_workspace(user_id, candidate, session)
-        ):
-            matches.append(candidate)
+    matches = await _named(
+        user_id,
+        reference,
+        await experts_db().list_experts(
+            user_id, with_metrics=False, organization_id=session.organization_id
+        ),
+        session,
+    )
     return matches[0] if len(matches) == 1 else None
+
+
+async def _named(
+    user_id: str, name: str, experts: list[Expert], session: ChatSession
+) -> list[Expert]:
+    """The active ones called *name* that *session* may work with."""
+    wanted = name.strip().casefold()
+    return [
+        expert
+        for expert in experts
+        if not expert.is_archived
+        and expert.name.strip().casefold() == wanted
+        and await reaches_expert(user_id, expert, session)
+    ]
 
 
 async def unknown_target_message(
@@ -182,7 +194,7 @@ async def unknown_target_message(
     another failed call.
     """
     fallback = (
-        f"No active expert matching {reference!r} on this team. Pick a "
+        f"No active expert matching {reference!r} you can work with here. Pick a "
         "teammate from your team context."
     )
     try:
@@ -192,21 +204,43 @@ async def unknown_target_message(
     except Exception as e:
         logger.warning(f"Roster lookup for delegation error failed: {e}")
         return fallback
+    twins = await _named(user_id, reference, experts, session)
+    if len(twins) > 1:
+        return await _which_one(user_id, reference, twins)
     teammates = []
     for candidate in experts:
         if (
             not candidate.is_archived
             and candidate.id != exclude_expert_id
             and candidate.schedules_paused_at is None
-            and await expert_matches_session_workspace(user_id, candidate, session)
+            and await reaches_expert(user_id, candidate, session)
         ):
             teammates.append(candidate)
     if not teammates:
         return fallback
     roster = "; ".join(f"{e.name} (expert_id: {e.id})" for e in teammates)
     return (
-        f"No active expert matching {reference!r} on this team. "
+        f"No active expert matching {reference!r} you can work with here. "
         f"Use one of these expert_ids: {roster}."
+    )
+
+
+async def _which_one(user_id: str, name: str, twins: list[Expert]) -> str:
+    try:
+        teams = await experts_db().expert_team_names(user_id, [e.id for e in twins])
+    except Exception as e:
+        logger.warning(f"Team names for a name two experts share failed: {e}")
+        teams = {}
+    each = "; ".join(
+        f"{e.name}, {e.role}"
+        f"{f', in the team {teams[e.id]}' if e.id in teams else ''}"
+        f" (expert_id: {e.id})"
+        for e in twins
+    )
+    return (
+        f"The user has {len(twins)} experts called {name.strip()!r}: {each}. "
+        "Unless it's clear from the chat which one is meant, ask them, naming the "
+        "teams. Then use that expert_id."
     )
 
 

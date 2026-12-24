@@ -53,6 +53,7 @@ from backend.api.features.experts.routine_scope import (
 from backend.copilot.credential_selection import CredentialPin, CredentialPins
 from backend.copilot.permissions import CopilotPermissions
 from backend.copilot.scheduled_chats.forget import forget_routine
+from backend.data.expert_access import owned_rows_where
 from backend.data.keyed_writes import created_once
 from backend.data.scoped_writes import checked_writes, refuse_without_access
 from backend.data.user import get_user_by_id
@@ -440,7 +441,7 @@ async def create_routine(
         owner: prisma.types.ExpertRoutineWhereInput = (
             {"userId": user_id, "expertId": None}
             if expert_id is None
-            else {"expertId": expert_id, "Expert": {"is": {"ownerUserId": user_id}}}
+            else {"expertId": expert_id, "Expert": {"is": owned_rows_where(user_id)}}
         )
         row = await prisma.models.ExpertRoutine.prisma().find_first(
             where={"id": routine_id, "title": title.strip(), **owner}
@@ -673,7 +674,7 @@ async def _owner_where(
         "expertId": expert_id,
         "Expert": {
             "is": {
-                "ownerUserId": user_id,
+                **owned_rows_where(user_id),
                 "isTemplate": False,
                 "isArchived": False,
             }
@@ -692,7 +693,7 @@ async def _owned_owner(user_id: str, expert_id: str | None) -> None:
     expert = await prisma.models.Expert.prisma().find_first(
         where={
             "id": expert_id,
-            "ownerUserId": user_id,
+            **owned_rows_where(user_id),
             "isTemplate": False,
             "isArchived": False,
         }

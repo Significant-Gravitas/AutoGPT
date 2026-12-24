@@ -14,6 +14,7 @@ from backend.blocks.apollo.models import Contact
 from backend.blocks.basic import StoreValueBlock
 from backend.blocks.exa.search import ExaSearchBlock
 from backend.blocks.google._drive import GoogleDriveFile
+from backend.blocks.time_blocks import GetCurrentTimeBlock
 from backend.copilot.constants import COPILOT_NODE_PREFIX, COPILOT_SESSION_PREFIX
 from backend.copilot.context import set_turn_unattended
 from backend.copilot.credential_selection import CredentialPin, set_turn_credential_pins
@@ -888,6 +889,40 @@ async def test_coerce_json_string_to_dict():
 
     assert isinstance(response, BlockOutputResponse)
     assert block._captured_inputs["config"] == {"key": "value", "foo": "bar"}
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_chats_time_block_uses_its_own_timezone_when_the_profile_has_none():
+    users = MagicMock(
+        get_user_by_id=AsyncMock(return_value=MagicMock(timezone="not-set"))
+    )
+    block = GetCurrentTimeBlock()
+
+    with (
+        _patch_workspace(),
+        patch("backend.copilot.tools.helpers.user_db", return_value=users),
+    ):
+        response = await execute_block(
+            block=block,
+            block_id=block.id,
+            input_data={
+                "trigger": "go",
+                "format_type": {
+                    "discriminator": "strftime",
+                    "format": "%Z",
+                    "timezone": "Asia/Tokyo",
+                    "use_user_timezone": True,
+                },
+            },
+            user_id=_TEST_USER_ID,
+            session_id=_TEST_SESSION_ID,
+            node_exec_id="exec-time",
+            matched_credentials={},
+            dry_run=False,
+        )
+
+    assert isinstance(response, BlockOutputResponse), response
+    assert response.outputs == {"time": ["JST"]}
 
 
 @pytest.mark.asyncio(loop_scope="session")

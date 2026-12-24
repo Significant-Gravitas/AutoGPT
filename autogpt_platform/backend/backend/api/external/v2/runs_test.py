@@ -2,6 +2,7 @@
 the same service as the web app, so a revoked share can't keep its files
 downloadable."""
 
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -72,11 +73,21 @@ def run_db(mocker: pytest_mock.MockFixture) -> SimpleNamespace:
     for name, value in vars(db).items():
         if name != "calls":
             mocker.patch.object(execution_db, name, new=value)
-    # The role in the run's own org and team, read from membership rows.
+    # The role in the run's own org and team, read from membership rows, and
+    # for a delete under the scope's locks.
     mocker.patch(
         "backend.api.features.graph_executions.sharing"
         ".require_role_where_resource_lives",
         new=AsyncMock(),
+    )
+
+    @asynccontextmanager
+    async def allowed(*_args, **_kwargs):
+        yield
+
+    mocker.patch(
+        "backend.api.features.graph_executions.sharing.live_resource_delete_barrier",
+        new=allowed,
     )
     return db
 

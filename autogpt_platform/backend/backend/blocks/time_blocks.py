@@ -85,9 +85,6 @@ def _get_timezone(
     Returns:
         ZoneInfo object for the determined timezone
     """
-    # A profile that never set a timezone carries the "not-set" sentinel; the
-    # callers used to swap it for "UTC" before the block saw it, which made
-    # this fallback unreachable and silently overrode the block's timezone.
     if (
         format_type.use_user_timezone
         and user_timezone
@@ -96,9 +93,6 @@ def _get_timezone(
         try:
             tz = ZoneInfo(user_timezone)
         except (ZoneInfoNotFoundError, ValueError):
-            # A stored profile value that is not a valid IANA zone used to be
-            # normalized to UTC by the producers before the block ran; the raw
-            # passthrough must keep that fallback instead of crashing.
             logger.warning(
                 f"Invalid user timezone '{user_timezone}', falling back to UTC"
             )

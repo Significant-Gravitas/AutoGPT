@@ -47,6 +47,7 @@ export function AddCreditsDialog({ org }: Props) {
               type="amount"
               decimalCount={0}
               size="small"
+              textSize="body-lg"
               hint="100 credits = $1"
               placeholder="50,000"
               value={dialog.amount}
@@ -57,6 +58,7 @@ export function AddCreditsDialog({ org }: Props) {
               id={`${idPrefix}-reference`}
               label="Invoice or payment reference"
               size="small"
+              textSize="body-lg"
               autoComplete="off"
               spellCheck={false}
               maxLength={REFERENCE_MAX_LENGTH}

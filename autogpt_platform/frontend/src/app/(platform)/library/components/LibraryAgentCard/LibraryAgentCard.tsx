@@ -12,6 +12,7 @@ import { cn } from "@/lib/utils";
 import { AgentCardMenu } from "./components/AgentCardMenu";
 import { FavoriteButton } from "./components/FavoriteButton";
 import { useImageFallback } from "@/hooks/useImageFallback";
+import { isInAPersonsLibrary } from "./helpers";
 import { useLibraryAgentCard } from "./useLibraryAgentCard";
 import { useFavoriteAnimation } from "../../context/FavoriteAnimationContext";
 import { StatusBadge } from "../StatusBadge/StatusBadge";
@@ -72,12 +73,18 @@ export function LibraryAgentCard({
   });
 
   const hasError = statusInfo.status === "error";
+  // A card is dragged into a folder, so one that can't go in any stays put.
+  const isDraggable = draggable && isInAPersonsLibrary(agent);
 
   const card = (
     <div
-      draggable={draggable}
+      draggable={isDraggable}
       onDragStart={handleDragStart}
-      className="[@media(pointer:fine)]:cursor-grab [@media(pointer:fine)]:active:cursor-grabbing"
+      className={
+        isDraggable
+          ? "[@media(pointer:fine)]:cursor-grab [@media(pointer:fine)]:active:cursor-grabbing"
+          : undefined
+      }
     >
       <motion.div
         layoutId={`agent-card-${id}`}

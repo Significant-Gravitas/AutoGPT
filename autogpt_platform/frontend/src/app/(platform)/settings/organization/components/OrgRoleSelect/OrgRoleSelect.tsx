@@ -13,6 +13,7 @@ import {
 interface Props {
   id: string;
   ariaLabel: string;
+  ariaDescribedBy?: string;
   value: OrgRole;
   onChange: (role: OrgRole) => void;
   disabled?: boolean;
@@ -23,6 +24,7 @@ interface Props {
 export function OrgRoleSelect({
   id,
   ariaLabel,
+  ariaDescribedBy,
   value,
   onChange,
   disabled,
@@ -34,6 +36,7 @@ export function OrgRoleSelect({
       <Select
         id={id}
         label={ariaLabel}
+        aria-describedby={ariaDescribedBy}
         hideLabel
         size={size}
         wrapperClassName={cn("!mb-0 w-44", selectClassName)}

@@ -37,11 +37,22 @@ interface OrgTeamState {
   // organization (`team-use.ts`): a use of it again sends nothing. Null until
   // one is sent, and again when another organization opens.
   lastSentTeamUse: string | null;
+  // The organization's teams have loaded too (or failed to).
   isLoaded: boolean;
+  // The active organization is the server's own answer and nothing cached
+  // before it opened is left, so requests may name it, though its teams are
+  // still loading. Read it through `isWorkspaceOpen`.
+  isOrgOpen: boolean;
+  // The page a switch is leaving for Home, until another page opens. It must
+  // not load the new organization's data, which would hold up Home's own
+  // scripts, nor write to the URL, which would cancel the navigation.
+  leavingPath: string | null;
   // Goes up each time an organization gives way to another (or is closed),
   // never as the first one opens: what rebuilds the parts of the app that
   // belong to one organization.
   switchCount: number;
+  // Goes up each time someone asks to load the organizations again.
+  lookupRetries: number;
   // The caller's own personal organization, as the server names it (`GET
   // /api/orgs/default`), once it has answered. Never picked from the list,
   // which can hold someone else's personal organization too.
@@ -50,7 +61,11 @@ interface OrgTeamState {
   // go out with no organization until it is, then it opens.
   awaitingPersonalOrg: boolean;
 
-  setActiveOrg(orgID: string): void;
+  // `leavingPath`: the page a switch leaves for Home, if it isn't Home.
+  setActiveOrg(orgID: string, leavingPath?: string | null): void;
+  // `pathname` is the page now open: a switch that was leaving another has
+  // left it.
+  arriveAt(pathname: string | null): void;
   setActiveTeam(teamID: string | null): void;
   setOrgs(orgs: Org[]): void;
   setTeams(teams: Team[]): void;
@@ -64,6 +79,10 @@ interface OrgTeamState {
   // sent again.
   forgetTeamUseSent(teamID: string): void;
   setLoaded(loaded: boolean): void;
+  // Loads the organizations again after they failed to.
+  retryLookup(): void;
+  // `orgID` is open: ignored if another organization is active by now.
+  setOrgOpen(orgID: string): void;
   // The caller's own personal organization and its default team, as the server
   // gave them, in one update. Saves nothing: without organizations there is no
   // choice to remember.
@@ -78,9 +97,17 @@ interface OrgTeamState {
   // named that, requests go out with none. A refusal for an organization
   // already left, or for the personal one, changes nothing.
   loseOrg(orgID: string): void;
+  // The server refused the open team of the open organization: the caller
+  // left it or was taken out of it, or it was archived. In one update,
+  // before any other request can name it, the organization's home opens in
+  // its place and the list drops it; the organization stays open. A refusal
+  // for a team that isn't the open one changes nothing.
+  loseTeam(orgID: string, teamID: string): void;
   // Records the caller's own personal organization, and opens it if a lost
   // organization left the app waiting for it.
   setPersonalOrgID(orgID: string): void;
+  // The server couldn't name it: nothing waits for it until a retry.
+  stopAwaitingPersonalOrg(): void;
   clearContext(): void;
 }
 
@@ -108,6 +135,8 @@ function openScope(
     listedTeamIDs: listTeams(null, teams),
     lastSentTeamUse: null,
     isLoaded: false,
+    isOrgOpen: false,
+    leavingPath: null,
     switchCount: countSwitch(state, orgID),
     awaitingPersonalOrg: false,
   };
@@ -124,14 +153,24 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
   listedTeamIDs: null,
   lastSentTeamUse: null,
   isLoaded: false,
+  isOrgOpen: false,
+  leavingPath: null,
   switchCount: 0,
+  lookupRetries: 0,
   personalOrgID: null,
   awaitingPersonalOrg: false,
 
-  setActiveOrg(orgID: string) {
+  setActiveOrg(orgID: string, leavingPath: string | null = null) {
     storage.set(Key.ACTIVE_ORG, orgID);
-    set((state) => openScope(state, orgID));
+    set((state) => ({ ...openScope(state, orgID), leavingPath }));
     storage.clean(Key.ACTIVE_TEAM);
+  },
+
+  arriveAt(pathname: string | null) {
+    const { leavingPath } = get();
+    if (leavingPath !== null && leavingPath !== pathname) {
+      set({ leavingPath: null });
+    }
   },
 
   setActiveTeam(teamID: string | null) {
@@ -182,6 +221,17 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
     set({ isLoaded: loaded });
   },
 
+  retryLookup() {
+    set((state) => ({
+      lookupRetries: state.lookupRetries + 1,
+      isLoaded: state.activeOrgID !== null && state.isLoaded,
+    }));
+  },
+
+  setOrgOpen(orgID: string) {
+    if (get().activeOrgID === orgID) set({ isOrgOpen: true });
+  },
+
   setPersonalScope(org: Org, team: Team) {
     set((state) => ({
       ...openScope(state, org.id, team),
@@ -213,6 +263,18 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
     });
   },
 
+  loseTeam(orgID: string, teamID: string) {
+    const state = get();
+    if (state.activeOrgID !== orgID || state.activeTeamID !== teamID) return;
+    storage.clean(Key.ACTIVE_TEAM);
+    const teams = state.teams.filter((team) => team.id !== teamID);
+    set({
+      activeTeamID: null,
+      teams,
+      listedTeamIDs: listTeams(state.listedTeamIDs, teams),
+    });
+  },
+
   setPersonalOrgID(orgID: string) {
     if (!get().awaitingPersonalOrg) {
       set({ personalOrgID: orgID });
@@ -220,6 +282,10 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
     }
     storage.set(Key.ACTIVE_ORG, orgID);
     set((state) => ({ ...openScope(state, orgID), personalOrgID: orgID }));
+  },
+
+  stopAwaitingPersonalOrg() {
+    set({ awaitingPersonalOrg: false });
   },
 
   // Signing out isn't a switch: switchCount stays, so the subtrees keyed on it
@@ -236,6 +302,8 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
       listedTeamIDs: null,
       lastSentTeamUse: null,
       isLoaded: false,
+      isOrgOpen: false,
+      leavingPath: null,
       personalOrgID: null,
       awaitingPersonalOrg: false,
     });
@@ -252,5 +320,27 @@ interface ActiveOrgScope {
 export function isTeamOrgActive(state: ActiveOrgScope): boolean {
   return state.orgs.some(
     (org) => org.id === state.activeOrgID && !org.isPersonal,
+  );
+}
+
+interface OpenWorkspace {
+  activeTeamID: string | null;
+  isLoaded: boolean;
+  isOrgOpen: boolean;
+  leavingPath: string | null;
+}
+
+/**
+ * Whether requests for the active organization may go out: as soon as it is
+ * open, without waiting for its teams. It opens at its home, with no team
+ * active: the saved team is never read back. One made active before the teams
+ * load waits for them, in case the person isn't in it. What lists or picks
+ * teams waits for `isLoaded`. On a switch it waits for Home too, or for the
+ * teams if Home takes longer: the page being left has no use for the answers.
+ */
+export function isWorkspaceOpen(state: OpenWorkspace): boolean {
+  if (state.isLoaded) return true;
+  return (
+    state.isOrgOpen && state.activeTeamID === null && state.leavingPath === null
   );
 }

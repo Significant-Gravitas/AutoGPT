@@ -51,10 +51,24 @@ _SLUG = re.compile(r"[a-z0-9_-]+")
 _INVOCATION = re.compile(r"^/([A-Za-z0-9][A-Za-z0-9_.:-]*)(?:\s+(.*))?$", re.DOTALL)
 
 # ``(\\*)`` captures the backslashes in front so a single one can escape the
-# placeholder while ``\\`` and longer runs leave it live.
+# placeholder while ``\\`` and longer runs leave it live; a match starts only
+# where a run of backslashes starts.
 _PLACEHOLDER = re.compile(
-    r"(\\*)\$(?:ARGUMENTS\[(\d+)\]|(ARGUMENTS)\b|(\d+)|([A-Za-z_][A-Za-z0-9_]*))"
+    r"(?<!\\)(\\*)\$(?:ARGUMENTS\[(\d+)\]|(ARGUMENTS)\b|(\d+)|([A-Za-z_][A-Za-z0-9_]*))"
 )
+
+
+# A full-size body with a full-size message filled in twice fits.
+MAX_RENDERED_BODY_CHARS = 200_000
+
+
+class SkillRenderTooLargeError(ValueError):
+    """Filling in the arguments would pass ``MAX_RENDERED_BODY_CHARS``."""
+
+    def __init__(self, chars: int) -> None:
+        super().__init__(f"the render claimed {chars} characters")
+        # What the render had claimed of the budget when it ran out.
+        self.chars = chars
 
 
 class SkillInvocation(BaseModel):
@@ -106,10 +120,25 @@ def split_arguments(arguments: str) -> list[str]:
 
 
 def render_skill_body(body: str, arguments: str, names: list[str]) -> str:
-    """The skill body with its argument placeholders filled in."""
+    """The skill body with its argument placeholders filled in.
+
+    Raises ``SkillRenderTooLargeError`` when it would pass
+    ``MAX_RENDERED_BODY_CHARS``.
+    """
     positional = split_arguments(arguments) if arguments else []
     named = {name: index for index, name in enumerate(names)}
     received = False
+    room = MAX_RENDERED_BODY_CHARS - len(body)
+
+    def insert(value: str, replaced: str = "") -> str:
+        nonlocal room
+        # Net: what *replaced* takes out of the text pays for what goes in.
+        room -= len(value) - len(replaced)
+        # A later substitution can shrink the text too, by at most the body's
+        # own length, so only a wider overrun proves the finished render fails.
+        if room + len(body) < 0:
+            raise SkillRenderTooLargeError(MAX_RENDERED_BODY_CHARS - room)
+        return value
 
     def substitute(match: re.Match[str]) -> str:
         nonlocal received
@@ -119,28 +148,36 @@ def render_skill_body(body: str, arguments: str, names: list[str]) -> str:
             # Not one of ours: leave ``$word`` and any backslash alone.
             return match.group(0)
         if len(backslashes) == 1:
-            return token
+            return insert(token, match.group(0))
         if whole is not None:
             received = True
-            return backslashes + arguments
+            return backslashes + insert(arguments, token)
         index = bracket_index or digit_index
         if index is not None:
-            position = int(index)
+            try:
+                position = int(index)
+            except ValueError:
+                # Python refuses a decimal string past 4,300 digits and a body
+                # can hold one; an index we cannot read is left as written.
+                return match.group(0)
             if position >= len(positional):
                 return match.group(0)
             received = True
-            return backslashes + positional[position]
+            return backslashes + insert(positional[position], token)
         # A declared name counts as receiving even when its position is empty.
         if name is None:
             return match.group(0)
         received = True
         position = named[name]
         value = positional[position] if position < len(positional) else ""
-        return backslashes + value
+        return backslashes + insert(value, token)
 
     rendered = _PLACEHOLDER.sub(substitute, body)
     if arguments and not received:
-        rendered = f"{rendered.rstrip()}\n\nARGUMENTS: {arguments}"
+        kept = rendered.rstrip()
+        rendered = kept + insert(f"\n\nARGUMENTS: {arguments}", rendered[len(kept) :])
+    if room < 0:
+        raise SkillRenderTooLargeError(len(rendered))
     return rendered
 
 
@@ -268,6 +305,10 @@ def render_invocation(found: InvocableSkill, invocation: SkillInvocation) -> str
             # Claude Code's name for the skill's directory: here, the copy
             # in the shell's working directory that read_skill also makes.
             body = body.replace("${CLAUDE_SKILL_DIR}", package.package_dir)
+            # A body at the cap can hold thousands of the placeholder, each
+            # growing by the directory's length, so the cap is read again.
+            if len(body) > MAX_RENDERED_BODY_CHARS:
+                raise SkillRenderTooLargeError(len(body))
             lines.append(
                 f"If they are gone on a later turn, read_skill('{skill.name}') "
                 "copies them there again."
@@ -294,7 +335,9 @@ async def inject_skill_invocation(
     skill stays in context and the chat still shows what the user typed.
 
     Returns the new message, or None when there is nothing to expand. A failed lookup
-    leaves the message unchanged; persistence failures raise before sending.
+    leaves the message unchanged; persistence failures raise before sending. A
+    skill too long once its arguments are filled in is logged and replaced by
+    a note asking the model to tell the user.
     """
     if not user_id:
         return None
@@ -316,11 +359,25 @@ async def inject_skill_invocation(
         return None
     if found is None:
         return None
-    block = (
-        f"<{SKILL_INVOCATION_TAG}>\n"
-        f"{render_invocation(found, invocation)}\n"
-        f"</{SKILL_INVOCATION_TAG}>\n\n"
-    )
+    try:
+        rendered = render_invocation(found, invocation)
+    except SkillRenderTooLargeError as exc:
+        # ERROR so Sentry raises an event for it; not logger.exception, whose
+        # frame locals would carry the user's arguments to Sentry.
+        logger.error(
+            f"[skills] /{invocation.name} not expanded: rendering skill "
+            f"'{found.skill.name}' claimed {exc.chars:,} characters against a "
+            f"cap of {MAX_RENDERED_BODY_CHARS:,} "
+            f"(user_id={user_id} session_id={session_id})"
+        )
+        rendered = (
+            f"The user ran /{invocation.name}, but the '{found.skill.name}' skill "
+            f"with these arguments filled in would be longer than "
+            f"{MAX_RENDERED_BODY_CHARS:,} characters, so it was not loaded. Tell "
+            "the user, and ask them to shorten the arguments; the skill can "
+            "fill them in more than once, so a small cut may be enough."
+        )
+    block = f"<{SKILL_INVOCATION_TAG}>\n{rendered}\n</{SKILL_INVOCATION_TAG}>\n\n"
     return await persist_current_user_message(
         session_id,
         session_messages,
