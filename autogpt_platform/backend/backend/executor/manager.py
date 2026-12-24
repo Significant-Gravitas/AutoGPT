@@ -2052,9 +2052,16 @@ class ExecutionProcessor:
                 )
 
     async def charge_node_usage(
-        self,
-        node_exec: NodeExecutionEntry,
+        self, node: Node, node_exec: NodeExecutionEntry
     ) -> tuple[int, int]:
+        """Charge for a tool node before it runs, on the input it will run on.
+        One that can only fail on that input costs nothing, as in the queue: it
+        is marked with the error instead, so nothing is settled for it either."""
+        _, _, node_exec.input_error = _validate_queued_input(
+            node, dict(node_exec.inputs), dry_run=False, resolve_input=False
+        )
+        if node_exec.input_error is not None:
+            return 0, 0
         return await billing.charge_node_usage(node_exec)
 
     @time_measured

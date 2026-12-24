@@ -1307,11 +1307,12 @@ class OrchestratorBlock(Block):
             # amount spent, so the reconciliation inside on_node_execution
             # settles against what was actually collected: a failed tool call
             # is refunded down to its tracked usage, never below what was paid.
-            # Skipped for dry runs.
+            # Skipped for dry runs, and nothing is collected for an input the
+            # node can't use.
             if not execution_params.execution_context.dry_run:
                 try:
                     cost, _ = await execution_processor.charge_node_usage(
-                        node_exec_entry
+                        target_node, node_exec_entry
                     )
                     # Count it in the run's cost, as the main queue does for
                     # every node it charges: the tool node's own stats only

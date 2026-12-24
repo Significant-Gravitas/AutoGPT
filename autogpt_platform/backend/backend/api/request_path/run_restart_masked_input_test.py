@@ -200,6 +200,36 @@ async def test_a_restart_doesnt_change_what_an_overridden_step_costs(
     assert wallets.paid == {run.payer: USED}
 
 
+@pytest.mark.parametrize("interrupted", [False, True], ids=["straight", "restarted"])
+@pytest.mark.parametrize(
+    "saved, override",
+    [(UNUSABLE, {}), (ADD, {"operation": UNUSABLE}), (UNUSABLE, {"a": 7})],
+    ids=["saved", "override", "saved-beside-an-override"],
+)
+async def test_a_tool_call_with_an_unusable_input_costs_nothing(
+    run: Run,
+    wallets: Wallets,
+    worker: ExecutionProcessor,
+    saved: str,
+    override: dict[str, Any],
+    interrupted: bool,
+):
+    await prisma.agentnode.update(
+        where={"id": run.node_id},
+        data={"constantInput": SafeJson({"operation": saved})},
+    )
+    masks = {run.node_id: override}
+
+    await _call_as_tool(run, worker, masks, {"a": 2, "b": 3}, dies=interrupted)
+    if interrupted:
+        await _pick_up(run, worker, masks)
+
+    [step] = await get_node_executions(run.context.graph_exec_id or "")
+    assert step.status == ExecutionStatus.FAILED
+    assert "operation" in step.output_data["error"][0]
+    assert wallets.movements == []
+
+
 @pytest.mark.parametrize(
     "masks",
     [{}, {"a": 2}, {"operation": UNUSABLE}],
