@@ -90,6 +90,9 @@ MAX_XLSX_XML_DEPTH = 256
 # The cells a sheet may list, plus a row per cell to carry them: what
 # load_workbook builds an object per for a sheet with no <dimension>.
 MAX_XLSX_SHEET_XML_ELEMENTS = MAX_XLSX_SHEET_CELLS_LISTED + MAX_XLSX_SHEET_ROWS
+# What every member holds together: the cap above bounds one part, and a workbook
+# may hold any number. Measured: an 86 MB four-sheet text workbook holds 4,960,394.
+MAX_XLSX_WORKBOOK_XML_ELEMENTS = 20_000_000
 
 # ---------------------------------------------------------------------------
 # Extension / MIME → format label mapping
@@ -506,9 +509,18 @@ class XlsxSheetTooLarge(ValueError):
         limit: int,
         what: str,
         subject: str = "sheet",
+        hint: str = "",
     ):
-        super().__init__(f"The {subject} {what}, more than can be read.")
+        refusal = f"The {subject} {what}, more than can be read."
+        super().__init__(f"{refusal} {hint}" if hint else refusal)
         self.limit_name, self.counted, self.limit = limit_name, counted, limit
+
+
+# What to do about a sheet whose shape is too large: reading it in pages cannot
+# help, because every page walks the whole sheet to find its own rows.
+SHEET_SHAPE_HINT = (
+    "Clear unused cells to the right of or below your data, or save the sheet as CSV."
+)
 
 
 def _walk_sheet(sheet: Any, *, bound_memory: bool) -> tuple[int, int]:
@@ -529,6 +541,7 @@ def _walk_sheet(sheet: Any, *, bound_memory: bool) -> tuple[int, int]:
                 number,
                 MAX_XLSX_SHEET_ROWS,
                 f"has more than {MAX_XLSX_SHEET_ROWS:,} rows",
+                hint=SHEET_SHAPE_HINT,
             )
         walked += len(row)
         used = len(row)
@@ -543,6 +556,7 @@ def _walk_sheet(sheet: Any, *, bound_memory: bool) -> tuple[int, int]:
                 walked,
                 MAX_XLSX_SHEET_CELLS_WALKED,
                 f"reads to more than {MAX_XLSX_SHEET_CELLS_WALKED:,} cells",
+                hint=SHEET_SHAPE_HINT,
             )
         if not bound_memory:
             continue
@@ -576,18 +590,22 @@ def check_xlsx_sheet_xml(
     that carries no ``<dimension>`` element through to its end, and builds a tree
     for every part it reads. Every member is counted, whatever it is named or
     rooted in, since openpyxl takes a sheet's path from the workbook's
-    relationships and does not look at its extension.
+    relationships and does not look at its extension, and what they hold together
+    is counted too, which is the only bound on a workbook of many parts.
     """
     if not zipfile.is_zipfile(file):
         return
     with zipfile.ZipFile(file) as archive:
+        spent = 0
         for member in archive.infolist():
-            _scan_member_xml(archive, member, source)
+            spent += _scan_member_xml(archive, member, source, spent)
 
 
-def _scan_member_xml(archive: zipfile.ZipFile, member: Any, source: str) -> None:
+def _scan_member_xml(
+    archive: zipfile.ZipFile, member: Any, source: str, spent: int
+) -> int:
     try:
-        _scan_xml(archive, member)
+        return _scan_xml(archive, member, spent)
     except XlsxSheetTooLarge as e:
         _report_xlsx_refusal(
             "xlsx sheet over size limit",
@@ -606,9 +624,10 @@ def _scan_member_xml(archive: zipfile.ZipFile, member: Any, source: str) -> None
         raise
 
 
-def _scan_xml(archive: zipfile.ZipFile, member: Any) -> None:
+def _scan_xml(archive: zipfile.ZipFile, member: Any, spent: int) -> int:
     """Check the element, row-cells, listed-cells and depth caps on one member's
-    XML, counting cells as openpyxl reads them.
+    XML and the workbook budget ``spent`` leaves, counting cells as openpyxl
+    reads them, and report the elements this member holds.
 
     The element and depth caps apply whatever the member's root element is, since
     openpyxl takes a sheet's path from the workbook's relationships and builds a
@@ -617,7 +636,7 @@ def _scan_xml(archive: zipfile.ZipFile, member: Any) -> None:
     """
     from openpyxl.xml.constants import SHEET_MAIN_NS
 
-    cells = _SheetCells(namespace=SHEET_MAIN_NS)
+    cells = _SheetCells(namespace=SHEET_MAIN_NS, spent=spent)
     parser = expat.ParserCreate(namespace_separator=" ")
     parser.StartElementHandler = cells.start
     parser.EndElementHandler = cells.end
@@ -631,7 +650,8 @@ def _scan_xml(archive: zipfile.ZipFile, member: Any) -> None:
     except (expat.ExpatError, ValueError, LookupError):
         # Not XML, malformed, or declaring an encoding expat refuses (ValueError
         # multi-byte, LookupError unknown): openpyxl's to refuse, by the part it needs.
-        return
+        pass
+    return cells.elements
 
 
 def _refuse_entity_declaration(*_: Any) -> None:
@@ -647,7 +667,7 @@ class _SheetCells:
     """Counts cells as openpyxl does: every child of a row is a cell, at the column
     its reference names or else the one after the cell before it."""
 
-    def __init__(self, namespace: str):
+    def __init__(self, namespace: str, *, spent: int):
         from openpyxl.utils.cell import coordinate_to_tuple
 
         # Resolved once a member: the scan reads a reference per listed cell.
@@ -656,6 +676,7 @@ class _SheetCells:
         # Per open element: [cells, column] for a row, None for anything else.
         self.open: list[list[int] | None] = []
         self.listed = self.elements = 0
+        self.spent = spent
 
     def start(self, tag: str, attributes: dict[str, str]) -> None:
         if len(self.open) >= MAX_XLSX_XML_DEPTH:
@@ -675,6 +696,15 @@ class _SheetCells:
                 self.elements,
                 MAX_XLSX_SHEET_XML_ELEMENTS,
                 f"holds more than {MAX_XLSX_SHEET_XML_ELEMENTS:,} XML elements",
+                subject="workbook",
+            )
+        if self.spent + self.elements > MAX_XLSX_WORKBOOK_XML_ELEMENTS:
+            raise XlsxSheetTooLarge(
+                "MAX_XLSX_WORKBOOK_XML_ELEMENTS",
+                self.spent + self.elements,
+                MAX_XLSX_WORKBOOK_XML_ELEMENTS,
+                f"holds more than {MAX_XLSX_WORKBOOK_XML_ELEMENTS:,} XML elements"
+                " in all",
                 subject="workbook",
             )
         row = self.open[-1] if self.open else None

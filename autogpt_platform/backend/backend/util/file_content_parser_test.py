@@ -754,7 +754,7 @@ class TestXlsxSheetSize:
                     (rb'<row r="2"', b'<row r="1048577"'),
                     (rb'r="A2"', b'r="A1048577"'),
                 ),
-                "has more than 1,048,576 rows",
+                "has more than 1,048,576 rows, more than can be read[.] Clear unused",
             ),
         ],
         ids=["table-cap", "dimension", "external-link", "row-cap"],
@@ -894,6 +894,46 @@ class TestXlsxSheetSize:
             parse_file_content(data, "xlsx", strict=True)
 
     @pytest.mark.parametrize(
+        "budget, refused",
+        [(100_000, False), (2_000, True)],
+        ids=["within-the-budget", "over-the-budget"],
+    )
+    def test_a_workbook_is_refused_by_what_its_members_hold_together(
+        self, monkeypatch, budget, refused
+    ):
+        """Four members of 501 elements each stay well under the per-member cap,
+        so only the budget over the whole workbook can refuse this one."""
+        monkeypatch.setattr(
+            file_content_parser, "MAX_XLSX_WORKBOOK_XML_ELEMENTS", budget
+        )
+        junk = b"<r>" + b"<a/>" * 500 + b"</r>"
+        data = _with_members(
+            _sheet({"A1": "Name", "A2": "a"}),
+            **{f"xl/junk{i}.xml": junk for i in range(4)},
+        )
+
+        if refused:
+            with pytest.raises(XlsxSheetTooLarge, match="XML elements in all"):
+                parse_file_content(data, "xlsx", strict=True)
+        else:
+            assert parse_file_content(data, "xlsx", strict=True) == [["Name"], ["a"]]
+
+    def test_a_member_the_scan_cannot_finish_still_spends_the_budget(self, monkeypatch):
+        """A member that stops parsing partway has been walked up to there, so
+        what it held counts; otherwise a broken last byte buys a free walk."""
+        monkeypatch.setattr(
+            file_content_parser, "MAX_XLSX_WORKBOOK_XML_ELEMENTS", 2_000
+        )
+        broken = b"<r>" + b"<a/>" * 500 + b"</r><"
+        data = _with_members(
+            _sheet({"A1": "Name", "A2": "a"}),
+            **{f"xl/junk{i}.xml": broken for i in range(4)},
+        )
+
+        with pytest.raises(XlsxSheetTooLarge, match="XML elements in all"):
+            parse_file_content(data, "xlsx", strict=True)
+
+    @pytest.mark.parametrize(
         "part",
         ["xl/worksheets/sheet1.xml", "docProps/app.xml"],
         ids=["a-sheet", "a-part-openpyxl-never-reads"],
@@ -972,6 +1012,20 @@ def _sheet(cells: dict[str, object]) -> bytes:
     buf = io.BytesIO()
     workbook.save(buf)
     return buf.getvalue()
+
+
+def _with_members(xlsx: bytes, **members: bytes) -> bytes:
+    """The workbook with extra parts added under the given names."""
+    out = io.BytesIO()
+    with (
+        zipfile.ZipFile(io.BytesIO(xlsx)) as source,
+        zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as target,
+    ):
+        for item in source.infolist():
+            target.writestr(item, source.read(item))
+        for name, content in members.items():
+            target.writestr(name, content)
+    return out.getvalue()
 
 
 def _rewrite(xlsx: bytes, part: str, *edits: tuple[bytes, bytes]) -> bytes:
