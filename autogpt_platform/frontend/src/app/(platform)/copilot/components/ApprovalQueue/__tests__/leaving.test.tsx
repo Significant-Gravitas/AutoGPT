@@ -83,6 +83,85 @@ test("a new held call brings the box back without the earlier receipt", async ()
   expect(screen.queryByText("· Approved")).toBeNull();
 });
 
+test.each([
+  ["answered here", true],
+  ["answered elsewhere", false],
+])(
+  "a call %s that Otto asks again under the same id waits again",
+  async (_, answerHere) => {
+    const asked = folder("a", "Q3 reports");
+    const other = folder("b", "Invoices");
+    waiting = [asked, other];
+    const user = renderQueue();
+    await screen.findByRole("heading", {
+      name: "Create library folder Q3 reports",
+    });
+    if (answerHere) await approve(user, "Create library folder Q3 reports");
+    waiting = [other];
+    await advance(2500);
+    expect(screen.getByText(/^· (Approved|Answered elsewhere)$/)).toBeDefined();
+
+    // The gate deletes a decided card, so the same call gets its old id back.
+    waiting = [other, asked];
+    await advance(2500);
+    expect(approveButton("Create library folder Q3 reports")).toBeDefined();
+    expect(screen.queryByText(/^· (Approved|Answered elsewhere)$/)).toBeNull();
+
+    waiting = [other];
+    await advance(2500);
+    expect(screen.getByText("· Answered elsewhere")).toBeDefined();
+  },
+);
+
+test("an answered card stays answered while the server's list still has it", async () => {
+  server.use(
+    http.post("*/api/review/action", () =>
+      HttpResponse.json({
+        approved_count: 1,
+        rejected_count: 0,
+        failed_count: 0,
+      }),
+    ),
+  );
+  waiting = [folder("a", "Q3 reports"), folder("b", "Invoices")];
+  const user = renderQueue();
+
+  await approve(user, "Create library folder Q3 reports");
+  await advance(5000);
+
+  expect(screen.getByText("· Approved")).toBeDefined();
+  expect(screen.getAllByRole("button", { name: "Approve" })).toHaveLength(1);
+});
+
+test("an answer to a call asked again can be continued with, as the first was", async () => {
+  let continues = 0;
+  server.use(
+    http.post(`*/api/review/session/${CHAT_SESSION}/continue`, () => {
+      continues += 1;
+      return new HttpResponse(null, { status: 204 });
+    }),
+  );
+  const asked = folder("a", "Q3 reports");
+  const other = folder("b", "Invoices");
+  waiting = [asked, other];
+  const user = renderQueue();
+  await approve(user, "Create library folder Q3 reports");
+  await user.click(screen.getByRole("button", { name: "Close and continue" }));
+  await advance(2500);
+  expect(continues).toBe(1);
+
+  waiting = [other, asked];
+  await advance(2500);
+  await user.click(approveButton("Create library folder Q3 reports"));
+  // Only the card left waiting before is left, so the box folds over it again.
+  await user.click(
+    await screen.findByRole("button", { name: "Show waiting cards" }),
+  );
+  await user.click(screen.getByRole("button", { name: "Close and continue" }));
+
+  await vi.waitFor(() => expect(continues).toBe(2));
+});
+
 test("an open review dialog keeps its answers past the linger, and the box leaves once it closes", async () => {
   waiting = [folder("a", "Q3 reports"), folder("b", "Invoices")];
   const user = renderQueue();
@@ -124,9 +203,14 @@ function box() {
 }
 
 async function approve(user: ReturnType<typeof userEvent.setup>, name: string) {
-  const card = (await screen.findByRole("heading", { name })).closest("li")!;
-  await user.click(within(card).getByRole("button", { name: "Approve" }));
+  await screen.findByRole("heading", { name });
+  await user.click(approveButton(name));
   await screen.findByText("· Approved");
+}
+
+function approveButton(name: string) {
+  const card = screen.getByRole("heading", { name }).closest("li")!;
+  return within(card).getByRole("button", { name: "Approve" });
 }
 
 async function advance(ms: number) {
