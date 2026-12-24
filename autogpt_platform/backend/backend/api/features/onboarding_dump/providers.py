@@ -26,11 +26,10 @@ def known_providers() -> dict[str, str | None]:
     ``load_all_blocks`` is ``@cached``, so the two jobs that share this
     helper also share one import pass rather than each paying for it.
 
-    A provider registered with no way to connect is left out. An OAuth-only
-    provider such as QuickBooks or Zendesk registers itself even where its
-    client id and secret are unset, but there it declares no auth type,
-    offers no sign-in and has its blocks off, so recommending it would send
-    the user to a dead end.
+    A provider registered with no supported auth type is left out: there it
+    offers no sign-in and its blocks are off, so recommending it would send
+    the user to a dead end. That is an OAuth-only provider (QuickBooks and
+    Zendesk among them) wherever its client id and secret are unset.
     """
     try:
         load_all_blocks()

@@ -383,6 +383,12 @@ def test_turbotax_mail_and_a_business_s_invoice_are_not_quickbooks_usage():
             from_email="quickbooks@notification.intuit.com",
             subject="Invoice: 1001 from Acme Corp",
         ),
+        # ...or a number and no "from"
+        InboxMessageHeader(
+            from_name="QuickBooks",
+            from_email="quickbooks@notification.intuit.com",
+            subject="Acme Corp: Invoice 1001",
+        ),
         # TurboTax shares Intuit's domain
         InboxMessageHeader(
             from_name="TurboTax",
@@ -396,18 +402,23 @@ def test_turbotax_mail_and_a_business_s_invoice_are_not_quickbooks_usage():
     assert result.detected_tools == []
     assert result.unsupported_tools == []
 
-    own = classify_inbox_headers(
-        [
-            InboxMessageHeader(
-                from_name="QuickBooks",
-                from_email="quickbooks@notification.intuit.com",
-                subject="Your QuickBooks Online subscription invoice",
-            )
-        ],
-        source="google",
-        user_email="dana@example.com",
-    )
-    assert [t.slug for t in own.detected_tools] == ["quickbooks"]
+    # QuickBooks' and Intuit's own billing mail to the user still counts.
+    for subject in (
+        "Your QuickBooks Online subscription invoice",
+        "Your receipt from Intuit",
+    ):
+        own = classify_inbox_headers(
+            [
+                InboxMessageHeader(
+                    from_name="QuickBooks",
+                    from_email="quickbooks@notification.intuit.com",
+                    subject=subject,
+                )
+            ],
+            source="google",
+            user_email="dana@example.com",
+        )
+        assert [t.slug for t in own.detected_tools] == ["quickbooks"], subject
 
 
 def test_detects_supported_and_unsupported_roadmap_demand_without_leaking_unknowns():

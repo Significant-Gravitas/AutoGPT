@@ -163,10 +163,12 @@ _ZENDESK_AGENT_RE = re.compile(
     re.IGNORECASE,
 )
 
-# A business's own document sent through QuickBooks ("Invoice 1001 from Acme
-# Corp", "Payment receipt from Acme Corp").
+# A business's own document sent through QuickBooks: one from someone ("Invoice
+# 1001 from Acme Corp", "Payment receipt from Acme Corp") or one with a number
+# ("Acme Corp: Invoice 1001").
 _QUICKBOOKS_DOCUMENT_RE = re.compile(
-    r"\b(?:invoice|estimate|receipt|statement)\b.{0,60}?\bfrom\b",
+    r"\b(?:invoice|estimate|receipt|statement)\b"
+    r"(?:.{0,60}?\bfrom\b|\s*(?:no\.?|#)?\s*\d)",
     re.IGNORECASE,
 )
 
@@ -260,14 +262,18 @@ def _classify_message(
     # Intuit mails TurboTax and Intuit-account users from intuit.com too, and
     # QuickBooks delivers its users' invoices to their customers under the
     # business's name. Intuit mail counts only when it names QuickBooks, and
-    # a business's document sent through QuickBooks never counts.
+    # a document counts only when its subject names QuickBooks or Intuit
+    # ("Your receipt from Intuit"), not when a business sent it.
     if supported is not None and supported.slug == "quickbooks":
-        names_quickbooks = "quickbooks" in subject.lower()
+        lowered = subject.lower()
+        names_quickbooks = "quickbooks" in lowered
         if reg_domain == "intuit.com" and not (
             names_quickbooks or "quickbooks" in from_name.lower()
         ):
             return None, None, None
-        if _QUICKBOOKS_DOCUMENT_RE.search(subject) and not names_quickbooks:
+        if _QUICKBOOKS_DOCUMENT_RE.search(subject) and not (
+            names_quickbooks or "intuit" in lowered
+        ):
             return None, None, None
 
     has_billing = bool(_BILLING_PROOF_RE.search(subject))

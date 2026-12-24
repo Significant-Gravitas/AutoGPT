@@ -82,6 +82,20 @@ def test_the_real_registry_keeps_providers_it_does_not_hold(mocker: MockerFixtur
     assert "unconfigured_oauth_only" not in known
 
 
+def test_known_providers_with_every_block_loaded():
+    # Nothing mocked: the registry as the app builds it. Providers outside it
+    # stay, and an OAuth-only provider is known exactly when this
+    # environment set its client id and secret.
+    known = providers.known_providers()
+
+    for name in ("slack", "stripe", "github"):
+        assert name in known, name
+    for name in ("quickbooks", "zendesk"):
+        provider = providers.AutoRegistry.get_provider(name)
+        assert provider is not None, name
+        assert (name in known) == bool(provider.supported_auth_types), name
+
+
 def test_provider_lines_omits_the_colon_for_undescribed_providers():
     lines = providers.provider_lines({"slack": "Team chat", "notion": None})
 
