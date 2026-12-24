@@ -121,14 +121,9 @@ async def metadata(
     if not bucket_name:
         return await local_media.media_metadata(user_id, media_type, filename)
 
-    storage_path = object_path(user_id, media_type, filename)
-    try:
-        async with async_storage.Storage() as async_client:
-            return await async_client.download_metadata(bucket_name, storage_path)
-    except Exception as error:
-        if is_not_found_error(error):
-            raise FileNotFoundError("Private media not found") from error
-        raise
+    return await object_metadata(
+        bucket_name, object_path(user_id, media_type, filename)
+    )
 
 
 async def stream(
@@ -145,7 +140,29 @@ async def stream(
             yield chunk
         return
 
-    storage_path = object_path(user_id, media_type, filename)
+    async for chunk in stream_object(
+        bucket_name, object_path(user_id, media_type, filename), byte_range
+    ):
+        yield chunk
+
+
+async def object_metadata(bucket_name: str, storage_path: str) -> Mapping[str, object]:
+    """A private object's metadata; `FileNotFoundError` when there is none.
+    Organization avatars are read through this too."""
+    try:
+        async with async_storage.Storage() as async_client:
+            return await async_client.download_metadata(bucket_name, storage_path)
+    except Exception as error:
+        if is_not_found_error(error):
+            raise FileNotFoundError("Private media not found") from error
+        raise
+
+
+async def stream_object(
+    bucket_name: str,
+    storage_path: str,
+    byte_range: tuple[int, int] | None = None,
+) -> AsyncIterator[bytes]:
     headers = None
     if byte_range is not None:
         start, end = byte_range

@@ -302,6 +302,35 @@ def _build_catalog() -> CatalogPayload:
                 ),
             ),
             CatalogModel(
+                slug="claude-opus-5-6",
+                display_name="Claude Opus 5.6",
+                provider="anthropic",
+                creator="anthropic",
+                # Keep the existing Anthropic compaction cap; native window is 1M.
+                context_window=200000,
+                supports_image_input=True,
+                supports_pdf_input=True,
+                max_output_tokens=128000,
+                price_tier=3,
+                supports_tools=True,
+                supports_json_output=True,
+                supports_reasoning=True,
+                # $4/$20 per Mtok, cache read $0.20, cache write (5m) $5: the
+                # same prices as Opus 5.5 (Anthropic's pricing page and
+                # OpenRouter, read 2026-12-21).
+                cost=CatalogModelCost(
+                    run_credits=11,
+                    input_credits_per_1m=600.0,
+                    output_credits_per_1m=3000.0,
+                    cache_read_credits_per_1m=30.0,
+                    cache_creation_credits_per_1m=750.0,
+                    provider_input_usd_per_1m=4.00,
+                    provider_output_usd_per_1m=20.00,
+                    provider_cache_read_usd_per_1m=0.20,
+                    provider_cache_creation_usd_per_1m=5.00,
+                ),
+            ),
+            CatalogModel(
                 slug="claude-sonnet-4-5-20250929",
                 display_name="Claude Sonnet 4.5",
                 provider="anthropic",
@@ -400,6 +429,36 @@ def _build_catalog() -> CatalogPayload:
                 # $4.00/1M, per Anthropic's sonnet-5-5 overview (checked
                 # 2026-10-12); no intro-pricing end date is published,
                 # unlike Sonnet 5. Credits at the standard 1.5x margin.
+                cost=CatalogModelCost(
+                    run_credits=9,
+                    input_credits_per_1m=300.0,
+                    output_credits_per_1m=1500.0,
+                    cache_read_credits_per_1m=15.0,
+                    cache_creation_credits_per_1m=375.0,
+                    provider_input_usd_per_1m=2.00,
+                    provider_output_usd_per_1m=10.00,
+                    provider_cache_read_usd_per_1m=0.10,
+                    provider_cache_creation_usd_per_1m=2.50,
+                ),
+            ),
+            CatalogModel(
+                slug="claude-sonnet-5-6",
+                display_name="Claude Sonnet 5.6",
+                provider="anthropic",
+                creator="anthropic",
+                # Same compaction-cap convention as the rest of the Claude
+                # 5 family: native window is 1M, capped at 200K here.
+                context_window=200000,
+                supports_image_input=True,
+                supports_pdf_input=True,
+                max_output_tokens=128000,
+                price_tier=3,
+                supports_tools=True,
+                supports_json_output=True,
+                supports_reasoning=True,
+                # $2/$10 per Mtok, cache read $0.10, cache write (5m) $2.50:
+                # the same prices as Sonnet 5.5 (Anthropic's pricing page and
+                # OpenRouter, read 2026-12-21).
                 cost=CatalogModelCost(
                     run_credits=9,
                     input_credits_per_1m=300.0,
@@ -1119,6 +1178,28 @@ def _build_catalog() -> CatalogPayload:
                 ),
             ),
             CatalogModel(
+                slug="google/gemini-helium",
+                display_name="Gemini Helium",
+                provider="open_router",
+                creator="google",
+                context_window=1048576,
+                supports_image_input=True,
+                supports_pdf_input=True,
+                max_output_tokens=65536,
+                price_tier=2,
+                supports_tools=True,
+                supports_json_output=True,
+                supports_reasoning=True,
+                # Live OpenRouter listing 2026-12-18, Google's successor to
+                # Gemini 4 Hydrogen: $1.50/$7.50 per Mtok, cache read $0.075/1M.
+                cost=CatalogModelCost(
+                    run_credits=4,
+                    input_credits_per_1m=225.0,
+                    output_credits_per_1m=1125.0,
+                    cache_read_credits_per_1m=11.25,
+                ),
+            ),
+            CatalogModel(
                 slug="google/gemini-4-carbon",
                 display_name="Gemini 4 Carbon",
                 provider="open_router",
@@ -1291,6 +1372,28 @@ def _build_catalog() -> CatalogPayload:
                 ),
             ),
             CatalogModel(
+                slug="meta/muse-glimmer-1.5",
+                display_name="Muse Glimmer 1.5",
+                provider="open_router",
+                creator="meta",
+                context_window=1048576,
+                supports_image_input=True,
+                max_output_tokens=943718,
+                price_tier=1,
+                supports_tools=True,
+                supports_json_output=True,
+                supports_reasoning=True,
+                # Meta's 30B open-weight model. Live OpenRouter listing
+                # 2026-12-19 (DeepInfra and Inworld agree): $0.30/$1.20 per
+                # Mtok, cache read $0.04/1M.
+                cost=CatalogModelCost(
+                    run_credits=1,
+                    input_credits_per_1m=45.0,
+                    output_credits_per_1m=180.0,
+                    cache_read_credits_per_1m=6.0,
+                ),
+            ),
+            CatalogModel(
                 slug="meta/muse-spark-open",
                 display_name="Muse Spark Open",
                 provider="open_router",
@@ -1355,6 +1458,29 @@ def _build_catalog() -> CatalogPayload:
                     input_credits_per_1m=15.0,
                     output_credits_per_1m=75.0,
                     cache_read_credits_per_1m=0.6,
+                ),
+            ),
+            CatalogModel(
+                slug="meta/muse-ember-1.1",
+                display_name="Muse Ember 1.1",
+                provider="open_router",
+                creator="meta",
+                context_window=1048576,
+                supports_image_input=True,
+                supports_pdf_input=True,
+                max_output_tokens=943718,
+                price_tier=1,
+                supports_tools=True,
+                supports_json_output=True,
+                supports_reasoning=True,
+                # Meta list price $0.07/$0.35 per Mtok, cache read
+                # $0.002/1M -- live OpenRouter listing 2026-12-22
+                # (meta/muse-ember-1.1).
+                cost=CatalogModelCost(
+                    run_credits=1,
+                    input_credits_per_1m=10.5,
+                    output_credits_per_1m=52.5,
+                    cache_read_credits_per_1m=0.3,
                 ),
             ),
             CatalogModel(
@@ -1520,6 +1646,52 @@ def _build_catalog() -> CatalogPayload:
                     input_credits_per_1m=105.0,
                     output_credits_per_1m=315.0,
                     cache_read_credits_per_1m=10.5,
+                ),
+            ),
+            CatalogModel(
+                slug="mistralai/mistral-5-flash",
+                display_name="Mistral 5 Flash",
+                provider="open_router",
+                creator="mistral-ai",
+                context_window=1048576,
+                supports_image_input=True,
+                max_output_tokens=262144,
+                price_tier=1,
+                # Reasons by default (mandatory on OpenRouter); a small call
+                # asks for low effort (``small_call_reasoning``).
+                supports_reasoning=True,
+                # Live OpenRouter rate as of 2026-12-17: $0.105/$0.30 per 1M, cache read $0.0125.
+                # OpenRouter applies a 50% launch discount on the Mistral
+                # route, so the list rate may double when it ends; 150 credits
+                # per USD.
+                cost=CatalogModelCost(
+                    run_credits=1,
+                    input_credits_per_1m=15.75,
+                    output_credits_per_1m=45.0,
+                    cache_read_credits_per_1m=1.875,
+                ),
+            ),
+            CatalogModel(
+                slug="mistralai/mistral-5-nano",
+                display_name="Mistral 5 Nano",
+                provider="open_router",
+                creator="mistral-ai",
+                context_window=1048576,
+                supports_image_input=True,
+                max_output_tokens=262144,
+                price_tier=1,
+                # Reasons by default (mandatory on OpenRouter); a small call
+                # asks for low effort (``small_call_reasoning``).
+                supports_reasoning=True,
+                # Live OpenRouter rate as of 2026-12-17: $0.0525/$0.15 per 1M, cache read $0.00625.
+                # OpenRouter applies a 50% launch discount on the Mistral
+                # route, so the list rate may double when it ends; 150 credits
+                # per USD.
+                cost=CatalogModelCost(
+                    run_credits=1,
+                    input_credits_per_1m=7.875,
+                    output_credits_per_1m=22.5,
+                    cache_read_credits_per_1m=0.9375,
                 ),
             ),
             CatalogModel(

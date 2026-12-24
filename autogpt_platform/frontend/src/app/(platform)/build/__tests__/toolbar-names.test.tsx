@@ -110,6 +110,7 @@ const SAVED_WORKFLOW = getGetV1GetSpecificGraphResponseMock200({
   name: "Saved workflow",
   description: "",
   user_id: USER_ID,
+  owner_type: "USER",
   nodes: [
     {
       id: "c019852e-7d1c-4d6e-9a43-0f3b8a2e5d11",
@@ -143,7 +144,6 @@ const SAVED_WORKFLOW = getGetV1GetSpecificGraphResponseMock200({
   credentials_input_schema: { type: "object", properties: {} },
   has_external_trigger: false,
   has_human_in_the_loop: false,
-  has_sensitive_action: false,
   trigger_setup_info: null,
 });
 

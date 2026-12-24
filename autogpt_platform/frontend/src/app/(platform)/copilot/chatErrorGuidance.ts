@@ -1,3 +1,9 @@
+import {
+  paywallDetail,
+  TEAM_ORG_PLAN_REQUIRED,
+} from "@/components/contextual/PaywallToast/paywall-detail";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import { organizationRefusalMessage } from "@/services/org-team/lost-organization";
 import { CopilotAuthError } from "./helpers";
 import {
   ChatUnavailableError,
@@ -20,8 +26,16 @@ export interface ChatErrorGuidance {
   note?: string;
 }
 
+interface Scope {
+  /** The person works in a team organization, whose plan decides there. */
+  isTeamOrg?: boolean;
+}
+
 /** Guidance for a failed send or stream; it promises a resend only where one can succeed. */
-export function describeChatError(error: Error): ChatErrorGuidance {
+export function describeChatError(
+  error: Error,
+  { isTeamOrg = false }: Scope = {},
+): ChatErrorGuidance {
   const status = statusOf(error);
   if (
     error instanceof CopilotAuthError ||
@@ -47,6 +61,23 @@ export function describeChatError(error: Error): ChatErrorGuidance {
       title:
         "This conversation is too long to continue. Start a new chat to keep going.",
       action: "new-chat",
+    };
+  // Work in an organization the sender lost (whose place the personal one
+  // has taken already) or an archived one: say why, in their words.
+  const organizationRefusal = organizationRefusalOf(error, status);
+  if (organizationRefusal)
+    return {
+      title: "This message wasn't sent.",
+      action: null,
+      note: organizationRefusal,
+    };
+  // In a team organization a personal plan can't help: say what the
+  // backend said, which names the organization's own way forward.
+  if (status === 402 && isTeamOrg)
+    return {
+      title: "This message wasn't sent.",
+      action: null,
+      note: paywallDetail(error) ?? TEAM_ORG_PLAN_REQUIRED,
     };
   if (status === 402)
     return {
@@ -92,4 +123,21 @@ export function describeChatError(error: Error): ChatErrorGuidance {
 function statusOf(error: Error) {
   const status = (error as { status?: unknown }).status;
   return typeof status === "number" ? status : null;
+}
+
+// The refusal's body: an API error's, or the JSON a refused send carries as
+// its message.
+function organizationRefusalOf(error: Error, status: number | null) {
+  if (status === null) return undefined;
+  const body =
+    error instanceof ApiError ? error.response : parseJson(error.message);
+  return organizationRefusalMessage(status, body);
+}
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
 }

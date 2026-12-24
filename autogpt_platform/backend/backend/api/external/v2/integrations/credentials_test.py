@@ -1,5 +1,7 @@
 """v2 credential creation checks a login's scope and refuses blank secrets."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, Mock
 
 import fastapi
@@ -33,9 +35,18 @@ def _auth(mocker: pytest_mock.MockFixture):
 
     app.dependency_overrides[require_auth] = fake_auth
     mocker.patch(
-        "backend.api.external.v2.tenancy.enforce_payment_paywall",
+        "backend.api.external.v2.tenancy.enforce_entitlement",
         new_callable=AsyncMock,
     )
+
+    # The live checks a credential read or change takes, letting it through;
+    # `api/request_path/v2_credential_scope_test.py` runs them for real.
+    @asynccontextmanager
+    async def allowed(*_args, **_kwargs) -> AsyncIterator[bool]:
+        yield True
+
+    mocker.patch.object(credentials_mod, "live_resource_access_barrier", allowed)
+    mocker.patch.object(credentials_mod, "live_resource_permission_barrier", allowed)
     yield
     app.dependency_overrides.clear()
 
@@ -101,6 +112,20 @@ def test_login_with_a_scope_stores_it(create: AsyncMock, provider: str, scope: s
 
 def _api_key(api_key: str, title: str = "t") -> dict:
     return {"type": "api_key", "provider": "openai", "title": title, "api_key": api_key}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {**_api_key("sk-x"), "provider": "ProviderName.OPENAI"},
+        {**_login("smtp", None), "provider": "ProviderName.SMTP"},
+    ],
+)
+def test_provider_in_the_python_3_13_form_is_rejected(create: AsyncMock, body: dict):
+    response = client.post("/integrations/credentials", json=body)
+
+    assert response.status_code == 422
+    create.assert_not_awaited()
 
 
 def test_blank_secret_is_rejected_and_nothing_stored(create: AsyncMock):

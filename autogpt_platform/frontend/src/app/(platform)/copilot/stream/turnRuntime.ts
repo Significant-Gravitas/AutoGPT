@@ -2,10 +2,15 @@ import { getV2GetSession } from "@/app/api/__generated__/endpoints/chat/chat";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { AuthTokenUnavailableError } from "@/lib/autogpt-server-api/helpers";
 import { environment } from "@/services/environment";
+import {
+  organizationRefusalMessage,
+  withRefusedScopeHandling,
+} from "@/services/org-team/lost-organization";
 import * as Sentry from "@sentry/nextjs";
 import type { FileUIPart, UIMessage } from "ai";
 import { v4 as uuidv4 } from "uuid";
 
+import { holdBehindStops } from "../chatRequestOrder";
 import { streamRequestBody } from "../copilotStreamTransport";
 import {
   CopilotAuthError,
@@ -409,15 +414,18 @@ export class TurnRuntime {
   }
 
   /** Promoted follow-ups; a drained row in the turn with the same text stands in for one. */
-  appendLocalUserRows(entries: readonly { id: string; text: string }[]) {
+  appendLocalUserRows(
+    entries: readonly { id: string; text: string; drainedBefore?: number }[],
+  ) {
     if (entries.length === 0) return;
     this.claimTail(this.nextSequence());
     for (const entry of entries) {
       const key = chipKey(entry.id);
       if (this.segments.some((s) => s.key === key)) continue;
-      this.segments.push(
-        userSegment(userMessage(key, { text: entry.text }), "chip"),
-      );
+      this.segments.push({
+        ...userSegment(userMessage(key, { text: entry.text }), "chip"),
+        drainedBefore: entry.drainedBefore,
+      });
     }
     this.emit();
   }
@@ -953,9 +961,11 @@ export class TurnRuntime {
     }
   }
 
-  // The banner tells the user we were notified of these.
+  // The banner tells the user we were notified of these. A refusal of work in
+  // the organization, lost or archived, is the backend's to give, not a bug.
   private reportIfUnexpected(end: Extract<ConnectionEnd, { kind: "refused" }>) {
     if (!isUnexpectedRefusal(end.status)) return;
+    if (organizationRefusalMessage(end.status, end.body)) return;
     this.deps.report("refused", {
       status: end.status,
       body: reportableBody(end.body),
@@ -1937,9 +1947,14 @@ function defaultDeps(sessionId: string): RuntimeDeps {
     baseUrl: () => environment.getAGPTServerBaseUrl(),
     headers: getCopilotAuthHeaders,
     // The token devtool reads the `: usage` comments off the same response.
-    fetch: isTokenDevtoolEnabled()
-      ? createUsageCapturingFetch(sessionId)
-      : (input, init) => fetch(input, init),
+    fetch: holdBehindStops(
+      sessionId,
+      withRefusedScopeHandling(
+        isTokenDevtoolEnabled()
+          ? createUsageCapturingFetch(sessionId)
+          : (input, init) => fetch(input, init),
+      ),
+    ),
     fetchSession: async () => {
       const response = await getV2GetSession(sessionId);
       return response.status === 200 ? (response.data as SessionView) : null;
