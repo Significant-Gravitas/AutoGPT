@@ -1,3 +1,6 @@
+import { getCopilotAuthHeaders, type CopilotTenantScope } from "./helpers";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
+import { getV2GetSession } from "@/app/api/__generated__/endpoints/chat/chat";
 import { useReadEveryRender } from "@/hooks/useReadEveryRender";
 import { getGetV2GetCopilotUsageQueryKey } from "@/app/api/__generated__/endpoints/chat/chat";
 import { useQueryClient } from "@tanstack/react-query";
@@ -40,6 +43,7 @@ import {
 } from "./stream/renderTail";
 import {
   getTurnRuntime,
+  SendInFlightError,
   type RuntimePhase,
   type RuntimeSnapshot,
   type SendInput,
@@ -48,6 +52,7 @@ import {
 } from "./stream/turnRuntime";
 import type { PersistedRow } from "./stream/turnLog";
 import { useCopilotStop } from "./useCopilotStop";
+import { useRereadOnTurnEnd } from "./useRereadOnTurnEnd";
 
 const NOTICE_TEXT = {
   "catching-up": "Catching up…",
@@ -68,13 +73,15 @@ const EMPTY_SNAPSHOT: RuntimeSnapshot = {
 interface Args {
   userId?: string | null;
   sessionId: string | null;
+  sessionTenantScope?: CopilotTenantScope;
   /** The fresh session GET: its rows are the history above the runtime's tail. */
   sessionView: SessionView | null;
   hydratedMessages: UIMessage[] | undefined;
   rawSessionMessages?: unknown[];
   sessionAuthProvider?: string | null;
   sessionCredentialId?: string | null;
-  refetchSession: () => Promise<{ data?: unknown }>;
+  /** A failed refetch still answers, with the last good `data`. */
+  refetchSession: () => Promise<{ data?: unknown; isError: boolean }>;
   copilotModel: CopilotLlmModel | undefined;
 }
 
@@ -86,6 +93,7 @@ interface Args {
 export function useCopilotRuntimeStream({
   userId = null,
   sessionId,
+  sessionTenantScope,
   sessionView,
   hydratedMessages,
   rawSessionMessages,
@@ -110,14 +118,33 @@ export function useCopilotRuntimeStream({
   // Kept as a memo: getting a runtime bumps it in the registry and can
   // dispose an idle one, so it runs once per session.
   const runtime = useMemo(
-    () => (sessionId ? getTurnRuntime(sessionId) : null),
-    [sessionId],
+    () =>
+      sessionId && sessionTenantScope
+        ? getTurnRuntime(sessionId, {
+            headers: () => getCopilotAuthHeaders(sessionTenantScope),
+            fetchSession: async () => {
+              const response = await getV2GetSession(
+                sessionId,
+                undefined,
+                getTenantRequestInit(
+                  sessionTenantScope.organizationId,
+                  sessionTenantScope.teamId,
+                ),
+              );
+              return response.status === 200
+                ? (response.data as SessionView)
+                : null;
+            },
+          })
+        : null,
+    [sessionId, sessionTenantScope],
   );
   const snapshot = useSyncExternalStore(
     runtime?.subscribe ?? subscribeNothing,
     runtime?.getSnapshot ?? emptySnapshot,
     runtime?.getSnapshot ?? emptySnapshot,
   );
+  useRereadOnTurnEnd(runtime);
   const isUserStoppingRef = useRef(snapshot.stopped);
   useInsertionEffect(() => {
     isUserStoppingRef.current = snapshot.stopped;
@@ -136,9 +163,9 @@ export function useCopilotRuntimeStream({
         lastSubmittedKickoffExpertId: null,
         lastSubmittedKickoffAttemptToken: null,
       });
-    // The backend refuses a turn over our cap (429) or without a plan (402)
-    // before persisting its prompt: put the text back in an empty composer
-    // and drop the bubble.
+    // The backend refuses a turn over our cap (429), without a plan (402) or
+    // while another reply holds the chat (409) before persisting its prompt:
+    // put the text back in an empty composer and drop the bubble.
     function restoreUnsentSend() {
       if (!coord.lastSubmittedMessageText) return;
       if (kickoffExpertId) clearRecovery();
@@ -163,6 +190,8 @@ export function useCopilotRuntimeStream({
       },
       onReconnect: () => runtime?.ensureConnected(),
       onPaywall: restoreUnsentSend,
+      // A kickoff is no one's message to hand back; it keeps its old path.
+      onConflict: kickoffExpertId ? undefined : restoreUnsentSend,
       isUserStoppingRef,
     });
     if (!kickoffExpertId) return;
@@ -191,7 +220,11 @@ export function useCopilotRuntimeStream({
           }
         },
       },
-      async () => viewOf((await refetchSession()).data),
+      async () => {
+        const read = await refetchSession();
+        // The cached view is no news: the runtime reads again later.
+        return read.isError ? null : viewOf(read.data);
+      },
     );
   });
 
@@ -227,6 +260,20 @@ export function useCopilotRuntimeStream({
   useInsertionEffect(() => {
     messagesRef.current = messages;
   });
+  // The side panel reads the chat from this snapshot (its files, runs and
+  // schedules), as it does on the AI SDK path. An empty list is published
+  // only after this mount published messages for the session (a refused
+  // first send dropped its row): before history loads, an earlier visit's
+  // snapshot stays.
+  const publishedSessionRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!sessionId) return;
+    if (messages.length === 0 && publishedSessionRef.current !== sessionId) {
+      return;
+    }
+    publishedSessionRef.current = messages.length > 0 ? sessionId : null;
+    useCopilotStreamStore.getState().setMessageSnapshot(sessionId, messages);
+  }, [sessionId, messages]);
   const turnStats = withLatestUser(
     messages,
     statsOfAssistantRuns(
@@ -235,20 +282,41 @@ export function useCopilotRuntimeStream({
     ),
   );
 
-  async function sendMessage(input: SendInput) {
-    if (!runtime || !sessionId) return;
-    const metadata = input.metadata;
+  // What the duplicate-POST guard compares, and what a refused send restores.
+  function recordSubmitted(text: string, metadata: unknown) {
+    if (!sessionId) return;
     useCopilotStreamStore.getState().updateCoord(sessionId, {
-      lastSubmittedMessageText: "text" in input ? input.text : textOf(input),
+      lastSubmittedMessageText: text,
       lastSubmittedKickoffExpertId: getKickoffExpertIdFromMetadata(metadata),
       lastSubmittedKickoffAttemptToken:
         getKickoffAttemptTokenFromMetadata(metadata),
     });
+  }
+
+  async function sendMessage(input: SendInput) {
+    if (!runtime || !sessionId) return;
+    // Refused before the recovery text changes: it is still the text of the
+    // send in flight, which a 429 or 402 puts back in the composer.
+    if (runtime.isPostPending()) throw new SendInFlightError();
+    recordSubmitted(
+      "text" in input ? input.text : textOf(input),
+      input.metadata,
+    );
     await runtime.send(input, copilotModel);
+  }
+
+  // The message no check could confirm goes out again under its first id.
+  function resendUnconfirmed() {
+    if (!runtime || !sessionId) return false;
+    const message = runtime.resendUnconfirmed(copilotModel);
+    if (!message) return false;
+    recordSubmitted(textOf(message), message.metadata);
+    return true;
   }
 
   const stop = useCopilotStop({
     sessionId,
+    sessionTenantScope,
     stopStream: () => runtime?.stop(),
     isUserStoppingRef,
     setIsUserStopping: () => {},
@@ -313,6 +381,7 @@ export function useCopilotRuntimeStream({
     /** Follow-ups drained into the running turns, for the chip strip. */
     drainedCount: drainedRowCount(snapshot),
     sendMessage,
+    resendUnconfirmed,
     stop,
     status: chatStatus(snapshot.phase),
     error: snapshot.error ?? undefined,

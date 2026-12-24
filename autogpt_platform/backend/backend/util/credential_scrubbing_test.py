@@ -23,7 +23,12 @@ import pytest
 import sentry_sdk
 from fastapi import FastAPI, Request, WebSocket
 from prisma.errors import ClientNotConnectedError
-from prisma.models import AgentGraphExecution, IntegrationWebhook
+from prisma.models import (
+    AgentGraphExecution,
+    AgentNode,
+    AgentPreset,
+    IntegrationWebhook,
+)
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from websockets.asyncio.client import connect
 from websockets.exceptions import InvalidStatus
@@ -479,6 +484,8 @@ async def test_webhook_ingress_logs_its_webhook_ids_only_by_prefix(
         COMPASS_WEBHOOK_ID: _webhook_row(COMPASS_WEBHOOK_ID, "compass"),
     }
     monkeypatch.setattr(IntegrationWebhook, "prisma", lambda: _WebhookTable(webhooks))
+    monkeypatch.setattr(AgentPreset, "prisma", lambda: _NoTriggers())
+    monkeypatch.setattr(AgentNode, "prisma", lambda: _NoTriggers())
     monkeypatch.setattr(
         integrations_router, "is_user_refused", AsyncMock(return_value=False)
     )
@@ -577,6 +584,11 @@ async def test_setting_up_a_webhook_logs_no_secret_or_ingress_credential(
         integrations_db, "find_webhook_by_graph_and_props", AsyncMock(return_value=None)
     )
     monkeypatch.setattr(integrations_db, "create_webhook", stored)
+    monkeypatch.setattr(
+        webhooks_utils,
+        "tenancy_for_new_row",
+        AsyncMock(return_value=("personal-org", "personal-team")),
+    )
     for config in (webhooks_base.app_config, webhooks_utils.app_config):
         monkeypatch.setattr(config, "platform_base_url", "https://platform.example")
 
@@ -1118,6 +1130,7 @@ def _webhook_row(
         AgentNodes=[],
         AgentPresets=[],
         visibility="PRIVATE",
+        organizationId="org-1",
     )
 
 
@@ -1139,3 +1152,14 @@ class _WebhookTable:
 
     async def find_unique(self, where: dict, include: object = None):
         return self.rows.get(where["id"])
+
+
+class _NoTriggers:
+    """What ``AgentPreset.prisma()`` and ``AgentNode.prisma()`` read for a
+    webhook with no triggers, without a database."""
+
+    async def count(self, **kwargs: object) -> int:
+        return 0
+
+    async def find_many(self, **kwargs: object) -> list:
+        return []

@@ -15,6 +15,8 @@ import {
   budgetOutTitle,
   budgetResetSentence,
 } from "@/services/usageExperience/budget";
+import { BillingLink } from "@/services/usageExperience/BillingLink";
+import { LostOrganizationNotice } from "./components/LostOrganizationNotice";
 import type { UsageNoticeContext } from "./useUsageLimitReachedCard";
 import { useUsageLimitReachedCard } from "./useUsageLimitReachedCard";
 
@@ -24,6 +26,8 @@ export function UsageLimitReachedCard(props: UsageNoticeContext = {}) {
   const resetSentence = useReadEveryRender(() =>
     state.wait ? budgetResetSentence(state.wait) : null,
   );
+  if (state.lostOrganizationMessage)
+    return <LostOrganizationNotice message={state.lostOrganizationMessage} />;
   if (state.isLoading || (!state.experience.blocked && !state.isError))
     return null;
   const copy = usagePresentation(state.experience, state.offer.usageMultiplier);
@@ -38,7 +42,7 @@ export function UsageLimitReachedCard(props: UsageNoticeContext = {}) {
       className="mx-auto w-full rounded-2xl border border-border-base bg-surface p-5 shadow-sm"
     >
       <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-        <Text tone="muted" variant="small-tight">
+        <Text tone="muted" variant="small" leading="4">
           {state.isRefreshing
             ? "Checking your allowance"
             : state.isError
@@ -46,17 +50,17 @@ export function UsageLimitReachedCard(props: UsageNoticeContext = {}) {
               : copy.eyebrow}
         </Text>
         {!state.isError && (
-          <Button
-            as="NextLink"
-            href="/settings/billing"
+          <BillingLink
+            organizationId={state.organizationId}
             size="inline-xs"
-            variant="ghost-muted"
+            variant="ghost"
+            tone="quiet"
             className="min-w-[5.5rem]"
           >
             {state.experience.inactiveTrialStatus === "payment_failed"
               ? "Review billing"
               : "View usage"}
-          </Button>
+          </BillingLink>
         )}
       </div>
       <Text variant="h4" className="!text-lead !leading-6">
@@ -68,7 +72,7 @@ export function UsageLimitReachedCard(props: UsageNoticeContext = {}) {
               ? budgetOutTitle(state.wait.window)
               : copy.noticeTitle}
       </Text>
-      <Text tone="muted" variant="small-loose" className="mt-2">
+      <Text tone="muted" variant="small" leading="5" className="mt-2">
         {state.isRefreshing
           ? "Refreshing your plan and usage…"
           : state.isError
@@ -95,7 +99,7 @@ export function UsageLimitReachedCard(props: UsageNoticeContext = {}) {
             {getUsageOfferAction(state.experience, state.offer)}
           </Button>
           {state.experience.freshProUsage && (
-            <Text tone="muted" variant="small-tight">
+            <Text tone="muted" variant="small" leading="4">
               + tax. Review before you pay.
             </Text>
           )}
@@ -119,8 +123,9 @@ export function UsageLimitReachedCard(props: UsageNoticeContext = {}) {
         />
       )}
       <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-        <Text tone="subtle" variant="small-tight">
-          You can keep editing your draft.
+        <Text tone="subtle" variant="small" leading="4">
+          {(!state.isError && copy.teamNote) ||
+            "You can keep editing your draft."}
         </Text>
         {state.isError ? (
           <Button
@@ -131,7 +136,9 @@ export function UsageLimitReachedCard(props: UsageNoticeContext = {}) {
           >
             {state.isRefreshing ? "Checking…" : "Try again"}
           </Button>
-        ) : state.experience.isTopTier && state.isBillingEnabled ? (
+        ) : state.experience.isTopTier &&
+          !state.experience.isTeamPlan &&
+          state.isBillingEnabled ? (
           <Button
             as="NextLink"
             href="mailto:contact@agpt.co"

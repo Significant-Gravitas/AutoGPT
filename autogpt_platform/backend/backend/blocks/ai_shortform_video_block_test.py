@@ -1,22 +1,42 @@
 from unittest.mock import AsyncMock
 
+import pytest
+
 from backend.blocks import ai_shortform_video_block as revid
 from backend.data.execution import ExecutionContext
 
 
-async def test_shortform_video_runs_when_webhook_site_is_unavailable(monkeypatch):
-    block = revid.AIShortformVideoCreatorBlock()
-    webhook = AsyncMock(side_effect=ConnectionError("Webhook.site unavailable"))
-    render = AsyncMock(return_value={"pid": "test_pid"})
+@pytest.mark.parametrize(
+    "block_type",
+    [
+        revid.AIShortformVideoCreatorBlock,
+        revid.AIAdMakerVideoCreatorBlock,
+        revid.AIScreenshotToVideoAdBlock,
+    ],
+)
+async def test_a_video_is_made_with_requests_to_revid_alone(monkeypatch, block_type):
+    """The render is polled for, so no other service has to answer."""
+    block = block_type()
     ready_url = "data:video/mp4;base64,AAAA"
-    status = AsyncMock(return_value={"status": "ready", "videoUrl": ready_url})
     store = AsyncMock(return_value="workspace://test_video")
-    monkeypatch.setattr(block, "create_webhook", webhook)
-    monkeypatch.setattr(block, "create_video", render)
-    monkeypatch.setattr(block, "check_video_status", status)
     monkeypatch.setattr(revid, "store_media_file", store)
+    sent: list[tuple[str, dict | None]] = []
 
+    def answering(answer: dict):
+        async def request(self, url: str, json: dict | None = None, **_):
+            sent.append((url, json))
+            if not url.startswith("https://www.revid.ai/"):
+                raise ConnectionError(f"{url} is unavailable")
+            return AsyncMock(json=lambda: answer, status=200, text="")
+
+        return request
+
+    monkeypatch.setattr(revid.Requests, "post", answering({"pid": "test_pid"}))
+    monkeypatch.setattr(
+        revid.Requests, "get", answering({"status": "ready", "videoUrl": ready_url})
+    )
     context = ExecutionContext()
+
     outputs = [
         output
         async for output in block.run(
@@ -27,13 +47,9 @@ async def test_shortform_video_runs_when_webhook_site_is_unavailable(monkeypatch
     ]
 
     assert outputs == [("video_url", "workspace://test_video")]
-    webhook.assert_not_awaited()
-    render.assert_awaited_once()
-    assert render.await_args is not None
-    assert render.await_args.args[1]["webhook"] is None
-    status.assert_awaited_once_with(revid.TEST_CREDENTIALS.api_key, "test_pid")
+    [(_, render), (status_url, _)] = sent
+    assert render is not None and render["webhook"] is None
+    assert status_url.endswith("pid=test_pid")
     store.assert_awaited_once_with(
-        file=ready_url,
-        execution_context=context,
-        return_format="for_block_output",
+        file=ready_url, execution_context=context, return_format="for_block_output"
     )

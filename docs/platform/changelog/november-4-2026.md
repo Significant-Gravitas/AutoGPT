@@ -1,3 +1,10 @@
+---
+description: "AutoGPT Platform updates for 4 November 2026: connecting tools from the chat, what's new on the login page and a friendlier confirmation email."
+layout:
+  description:
+    visible: false
+---
+
 # Connect tools from the chat, a login page that shows what's new, and a friendlier first email
 
 *November 4, 2026*

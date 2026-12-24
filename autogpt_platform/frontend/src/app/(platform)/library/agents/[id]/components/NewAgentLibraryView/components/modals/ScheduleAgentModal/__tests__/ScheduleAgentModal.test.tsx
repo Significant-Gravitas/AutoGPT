@@ -5,9 +5,10 @@ import {
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import type { ScheduleCreationRequest } from "@/app/api/__generated__/models/scheduleCreationRequest";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { ScheduleAgentModal } from "../ScheduleAgentModal";
 
 const agent = {
@@ -165,5 +166,71 @@ describe("ScheduleAgentModal custom interval (#15275)", () => {
     await user.type(field, "12");
     await user.click(scheduleButton());
     await waitFor(() => expect(crons).toEqual(["0 */12 * * *"]));
+  });
+});
+
+describe("ScheduleAgentModal team", () => {
+  afterEach(() => {
+    delete process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS;
+  });
+
+  test("schedules a saved workflow in its own team, with no team to choose", async () => {
+    process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
+    useOrgTeamStore.setState({
+      activeOrgID: "org-1",
+      activeTeamID: null,
+      orgs: [
+        {
+          id: "org-1",
+          name: "Acme",
+          slug: "acme",
+          avatarUrl: null,
+          isPersonal: false,
+          memberCount: 3,
+        },
+      ],
+      teams: ["team-a", "team-b"].map((id) => ({
+        id,
+        name: id,
+        slug: id,
+        isDefault: false,
+        joinPolicy: "OPEN",
+        orgId: "org-1",
+      })),
+      isLoaded: true,
+    });
+    const sent: { org: string | null; team: string | null }[] = [];
+    server.use(
+      getPostV1CreateExecutionScheduleMockHandler(async ({ request }) => {
+        sent.push({
+          org: request.headers.get("X-Org-Id"),
+          team: request.headers.get("X-Team-Id"),
+        });
+        return getPostV1CreateExecutionScheduleResponseMock({});
+      }),
+    );
+    const user = userEvent.setup();
+    render(
+      <ScheduleAgentModal
+        isOpen
+        onClose={vi.fn()}
+        agent={
+          {
+            ...agent,
+            organization_id: "org-1",
+            team_id: "team-b",
+          } as LibraryAgent
+        }
+        inputValues={{}}
+        inputCredentials={{}}
+      />,
+    );
+
+    await screen.findByRole("combobox", { name: "Repeats" });
+    expect(screen.queryByRole("combobox", { name: "Team" })).toBeNull();
+    await user.click(scheduleButton());
+    await waitFor(() =>
+      expect(sent).toEqual([{ org: "org-1", team: "team-b" }]),
+    );
   });
 });

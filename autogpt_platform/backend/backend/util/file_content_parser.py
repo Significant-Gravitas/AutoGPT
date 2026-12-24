@@ -18,21 +18,26 @@ Supported formats:
 - **YAML** (``.yaml``, ``.yml``) — parsed via PyYAML's safe loader within size
   limits; containers only
 - **TOML** (``.toml``) — parsed via stdlib ``tomllib``
-- **Parquet** (``.parquet``) — via pandas/pyarrow → ``list[list[Any]]`` with header row
+- **Parquet** (``.parquet``) — via pandas/pyarrow in a child process with cell,
+  memory and time limits (``parquet_rows``) → ``list[list[Any]]`` with header row
 - **Excel** (``.xlsx``) — via pandas/openpyxl → ``list[list[Any]]`` with header row
   (legacy ``.xls`` is **not** supported — only the modern OOXML format)
 
 The **fallback contract** is enforced by :func:`parse_file_content`, not by
-individual parser functions.  If any parser raises, ``parse_file_content``
-catches the exception and returns the original content unchanged (string for
-text formats, bytes for binary formats).  Callers should never see an
-exception from the public API when ``strict=False``.
+individual parser functions.  If a parser fails, including on content nested
+too deeply to parse, ``parse_file_content`` returns the content it was given.
+The one change is that bytes given for a known text format come back decoded
+as UTF-8, with undecodable bytes replaced.  With
+``strict=False`` the only exceptions that reach the caller are memory errors
+(``MemoryError``, PyArrow's included) and process-control exceptions such as
+``KeyboardInterrupt``.
 """
 
 import csv
 import io
 import json
 import logging
+import sys
 import tomllib
 import zipfile
 from collections.abc import Callable
@@ -40,13 +45,14 @@ from collections.abc import Callable
 # posixpath.splitext handles forward-slash URI paths correctly on all platforms,
 # unlike os.path.splitext which uses platform-native separators.
 from posixpath import splitext
-from typing import IO, Any, Literal
+from typing import IO, Any, Literal, Protocol, cast
 
 import sentry_sdk
 import yaml
 
 from backend.util.bounded_yaml import load_bounded_yaml
 from backend.util.csv_delimiter import guess_delimiter
+from backend.util.parquet_rows import read_parquet_rows
 from backend.util.zip_member import ZipMemberTooLarge, check_unpacked_size
 
 logger = logging.getLogger(__name__)
@@ -135,11 +141,15 @@ def infer_format_from_uri(uri: str) -> str | None:
 def parse_file_content(content: str | bytes, fmt: str, *, strict: bool = False) -> Any:
     """Parse *content* according to *fmt* and return a native Python value.
 
-    When *strict* is ``False`` (default), returns the original *content*
-    unchanged if *fmt* is not recognised or parsing fails for any reason.
-    This mode **never raises**.
+    When *strict* is ``False`` (default), returns *content* if *fmt* is not
+    recognised or a parse error occurs. Bytes given for a known text format
+    come back decoded as UTF-8, with undecodable bytes replaced; anything else
+    comes back unchanged.
+    Memory errors and process-control exceptions propagate from this function in
+    either mode.
 
     When *strict* is ``True``, parsing errors are propagated to the caller.
+    A parser recursion error is reported as a ``ValueError``.
     Unrecognised formats or type mismatches (e.g. text for a binary format)
     still return *content* unchanged without raising.
     """
@@ -166,69 +176,72 @@ def parse_file_content(content: str | bytes, fmt: str, *, strict: bool = False) 
             content = content.decode("utf-8", errors="replace")
         return parser(content)
 
-    except PARSE_EXCEPTIONS:
+    except RecursionError as exc:
         if strict:
+            raise ValueError(f"{fmt} content is nested too deeply to parse") from exc
+        # Default mode falls through to the raw-text fallback below.
+    except Exception as exc:
+        # PyArrow's memory error is also an ArrowException.
+        if not is_parse_exception(exc) or strict or isinstance(exc, MemoryError):
             raise
-        logger.debug("Structured parsing failed for format=%s, falling back", fmt)
-        return content
+
+    logger.debug("Structured parsing failed for format=%s, falling back", fmt)
+    return content
 
 
 # ---------------------------------------------------------------------------
-# Exception loading helpers
+# Exception matching helpers
 # ---------------------------------------------------------------------------
-
-
-def _load_openpyxl_exception() -> type[Exception]:
-    """Return openpyxl's InvalidFileException, raising ImportError if absent."""
-    from openpyxl.utils.exceptions import InvalidFileException  # noqa: PLC0415
-
-    return InvalidFileException
-
-
-def _load_arrow_exception() -> type[Exception]:
-    """Return pyarrow's ArrowException, raising ImportError if absent."""
-    from pyarrow import ArrowException  # noqa: PLC0415
-
-    return ArrowException
-
-
-def _optional_exc(loader: "Callable[[], type[Exception]]") -> "type[Exception] | None":
-    """Return the exception class from *loader*, or ``None`` if the dep is absent."""
-    try:
-        return loader()
-    except ImportError:
-        return None
-
 
 # Exception types that can be raised during file content parsing.
 # Shared between ``parse_file_content`` (which catches them in non-strict mode)
 # and ``file_ref._expand_bare_ref`` (which re-raises them as FileRefExpansionError).
 #
-# Optional-dependency exception types are loaded via a helper that raises
-# ``ImportError`` at *parse time* rather than silently becoming ``None`` here.
-# This ensures mypy sees clean types and missing deps surface as real errors.
-PARSE_EXCEPTIONS: tuple[type[BaseException], ...] = tuple(
-    exc
-    for exc in (
-        json.JSONDecodeError,
-        csv.Error,
-        yaml.YAMLError,
-        tomllib.TOMLDecodeError,
-        ValueError,
-        UnicodeDecodeError,
-        ImportError,
-        OSError,
-        KeyError,
-        TypeError,
-        zipfile.BadZipFile,
-        _optional_exc(_load_openpyxl_exception),
-        # ArrowException covers ArrowIOError and ArrowCapacityError which
-        # do not inherit from standard exceptions; ArrowInvalid/ArrowTypeError
-        # already map to ValueError/TypeError but this catches the rest.
-        _optional_exc(_load_arrow_exception),
-    )
-    if exc is not None
+# Optional-dependency exception types (``pyarrow.ArrowException`` and
+# ``openpyxl.utils.exceptions.InvalidFileException``) are matched via
+# ``is_parse_exception`` only when those modules are already loaded in
+# ``sys.modules``, avoiding eager startup imports per process.
+PARSE_EXCEPTIONS: tuple[type[BaseException], ...] = (
+    json.JSONDecodeError,
+    csv.Error,
+    yaml.YAMLError,
+    tomllib.TOMLDecodeError,
+    ValueError,
+    UnicodeDecodeError,
+    ImportError,
+    OSError,
+    KeyError,
+    TypeError,
+    zipfile.BadZipFile,
 )
+
+
+class _PyArrowModule(Protocol):
+    ArrowException: type[BaseException]
+
+
+class _OpenPyxlExceptionsModule(Protocol):
+    InvalidFileException: type[BaseException]
+
+
+def is_parse_exception(exc: BaseException) -> bool:
+    """Return True if *exc* is a structured-file parsing error."""
+    if isinstance(exc, PARSE_EXCEPTIONS):
+        return True
+    pyarrow_mod = sys.modules.get("pyarrow")
+    if pyarrow_mod is not None and "ArrowException" in pyarrow_mod.__dict__:
+        typed_pyarrow = cast(_PyArrowModule, pyarrow_mod)
+        if isinstance(exc, typed_pyarrow.ArrowException):
+            return True
+    openpyxl_exc_mod = sys.modules.get("openpyxl.utils.exceptions")
+    if (
+        openpyxl_exc_mod is not None
+        and "InvalidFileException" in openpyxl_exc_mod.__dict__
+    ):
+        typed_openpyxl = cast(_OpenPyxlExceptionsModule, openpyxl_exc_mod)
+        if isinstance(exc, typed_openpyxl.InvalidFileException):
+            return True
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -358,13 +371,6 @@ _TEXT_PARSERS: dict[str, Callable[[str], Any]] = {
 # ---------------------------------------------------------------------------
 
 
-def _parse_parquet(content: bytes) -> list[list[Any]]:
-    import pandas as pd
-
-    df = pd.read_parquet(io.BytesIO(content))
-    return _df_to_rows(df)
-
-
 def _parse_xlsx(content: bytes) -> list[list[Any]]:
     import pandas as pd
 
@@ -436,6 +442,6 @@ def _is_nan(cell: Any) -> bool:
 
 
 _BINARY_PARSERS: dict[str, Callable[[bytes], Any]] = {
-    "parquet": _parse_parquet,
+    "parquet": read_parquet_rows,
     "xlsx": _parse_xlsx,
 }

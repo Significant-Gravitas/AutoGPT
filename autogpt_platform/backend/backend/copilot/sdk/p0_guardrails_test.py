@@ -795,7 +795,7 @@ class TestDoTransientBackoff:
         state.usage = MagicMock()
 
         events = []
-        with patch("asyncio.sleep", new=AsyncMock()):
+        with patch("backend.copilot.sdk.service.sleep", new=AsyncMock()):
             async for evt in _do_transient_backoff(5, state, _backoff_ctx()):
                 events.append(evt)
 
@@ -813,7 +813,7 @@ class TestDoTransientBackoff:
         state.usage = MagicMock()
 
         mock_sleep = AsyncMock()
-        with patch("asyncio.sleep", new=mock_sleep):
+        with patch("backend.copilot.sdk.service.sleep", new=mock_sleep):
             async for _ in _do_transient_backoff(7, state, _backoff_ctx()):
                 pass
 
@@ -831,7 +831,7 @@ class TestDoTransientBackoff:
         state.usage = MagicMock()
 
         with (
-            patch("asyncio.sleep", new=AsyncMock()),
+            patch("backend.copilot.sdk.service.sleep", new=AsyncMock()),
             patch("backend.copilot.sdk.service.SDKResponseAdapter") as mock_cls,
         ):
             new_adapter = MagicMock()
@@ -863,7 +863,7 @@ class TestDoTransientBackoff:
             cli_session_total_usd=1.1,
         )
 
-        with patch("asyncio.sleep", new=AsyncMock()):
+        with patch("backend.copilot.sdk.service.sleep", new=AsyncMock()):
             async for _ in _do_transient_backoff(2, state, _backoff_ctx()):
                 pass
 
@@ -1255,7 +1255,9 @@ class TestHandledStreamErrorTransientRetry:
                         events_yielded, transient_retries, max_transient_retries
                     )
                     if backoff is not None:
-                        with patch("asyncio.sleep", new=AsyncMock()):
+                        with patch(
+                            "backend.copilot.sdk.service.sleep", new=AsyncMock()
+                        ):
                             async for evt in _do_transient_backoff(
                                 backoff, state, _backoff_ctx()
                             ):
@@ -1337,7 +1339,9 @@ class TestHandledStreamErrorTransientRetry:
                         events_yielded, transient_retries, max_transient_retries
                     )
                     if backoff is not None:
-                        with patch("asyncio.sleep", new=AsyncMock()):
+                        with patch(
+                            "backend.copilot.sdk.service.sleep", new=AsyncMock()
+                        ):
                             async for evt in _do_transient_backoff(
                                 backoff, state, _backoff_ctx()
                             ):
@@ -1443,7 +1447,9 @@ class TestGenericExceptionTransientRetry:
                         events_yielded, transient_retries, max_transient_retries
                     )
                     if backoff is not None:
-                        with patch("asyncio.sleep", new=AsyncMock()):
+                        with patch(
+                            "backend.copilot.sdk.service.sleep", new=AsyncMock()
+                        ):
                             async for evt in _do_transient_backoff(
                                 backoff, state, _backoff_ctx()
                             ):
@@ -1571,7 +1577,8 @@ class TestSessionMessagesToTranscript:
         result = _session_messages_to_transcript(messages)
         entries = self._parse_jsonl(result)
 
-        assert len(entries) == 2
+        # user + assistant + the call's one result
+        assert len(entries) == 3
         assistant_entry = entries[1]
         assert assistant_entry["type"] == "assistant"
         blocks = assistant_entry["message"]["content"]
@@ -1633,6 +1640,7 @@ class TestSessionMessagesToTranscript:
         big_output = "x" * 10_000
         messages = [
             ChatMessage(role="user", content="q"),
+            ChatMessage(role="assistant", content="", tool_calls=[{"id": "call_big"}]),
             ChatMessage(
                 role="tool",
                 tool_call_id="call_big",
@@ -1652,6 +1660,30 @@ class TestSessionMessagesToTranscript:
             if b.get("type") == "tool_result"
         )
         assert tr_block["content"] == big_output, "Tool result must not be truncated"
+
+    def test_every_call_gets_one_result(self):
+        """A Stop leaves a call open, and compaction can keep a result whose
+        call it dropped: a provider refuses either."""
+        from backend.copilot.model import ChatMessage
+        from backend.copilot.sdk.service import _session_messages_to_transcript
+        from backend.copilot.session_cleanup import INTERRUPTED_TOOL_RESULT
+
+        messages = [
+            ChatMessage(role="tool", tool_call_id="dropped", content="old"),
+            ChatMessage(
+                role="assistant", content="", tool_calls=[{"id": "a"}, {"id": "b"}]
+            ),
+            ChatMessage(role="user", content="and Friday"),
+            ChatMessage(role="tool", tool_call_id="b", content="b ran"),
+        ]
+        entries = self._parse_jsonl(_session_messages_to_transcript(messages))
+
+        assert len(entries) == 4
+        content = [entry["message"]["content"] for entry in entries]
+        assert [block["id"] for block in content[0]] == ["a", "b"]
+        results = [(b["tool_use_id"], b["content"]) for [b] in content[1:3]]
+        assert results == [("b", "b ran"), ("a", INTERRUPTED_TOOL_RESULT)]
+        assert content[3:] == ["and Friday"]
 
     def test_parent_uuid_chain_is_correct(self):
         """Each entry's parentUuid must equal the previous entry's uuid."""
@@ -1695,7 +1727,7 @@ class TestSessionMessagesToTranscript:
         ]
         result = _session_messages_to_transcript(messages)
         entries = self._parse_jsonl(result)
-        assert len(entries) == 1
+        assert len(entries) == 2
         blocks = entries[0]["message"]["content"]
         tu = next(b for b in blocks if b.get("type") == "tool_use")
         assert tu["input"] == {}

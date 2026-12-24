@@ -7,6 +7,7 @@ import { ExpiredLinkMessage } from "@/components/auth/ExpiredLinkMessage";
 import { FormField } from "@/components/molecules/Form/Form";
 import { LoadingSpinner } from "@/components/atoms/LoadingSpinner/LoadingSpinner";
 import { useToast } from "@/components/molecules/Toast/use-toast";
+import { useServerRenderedForm } from "@/hooks/useServerRenderedForm";
 import { changePasswordFormSchema, sendEmailFormSchema } from "@/types/auth";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -90,6 +91,15 @@ function ResetPasswordContent() {
     },
   });
 
+  // Both forms are in the server HTML. Until the page hydrates, a submit is
+  // the browser's own, so their buttons wait for it, and one that comes
+  // anyway (a password manager's) posts what was typed instead of putting it
+  // in the URL.
+  const { formRef: sendEmailFormRef, isHydrated: canSendEmail } =
+    useServerRenderedForm(sendEmailForm);
+  const { formRef: changePasswordFormRef, isHydrated: canChangePassword } =
+    useServerRenderedForm(changePasswordForm);
+
   const onSendEmail = useCallback(
     async (data: z.infer<typeof sendEmailFormSchema>) => {
       setIsLoading(true);
@@ -171,6 +181,8 @@ function ResetPasswordContent() {
       <AuthCard title="Reset Password">
         {resetToken ? (
           <form
+            ref={changePasswordFormRef}
+            method="post"
             onSubmit={changePasswordForm.handleSubmit(onChangePassword)}
             className="flex w-full flex-col gap-1"
           >
@@ -212,6 +224,7 @@ function ResetPasswordContent() {
               <Button
                 variant="primary"
                 loading={isLoading}
+                disabled={!canChangePassword}
                 type="submit"
                 className="mt-6 w-full"
               >
@@ -221,6 +234,8 @@ function ResetPasswordContent() {
           </form>
         ) : (
           <form
+            ref={sendEmailFormRef}
+            method="post"
             onSubmit={sendEmailForm.handleSubmit(onSendEmail)}
             className="flex w-full flex-col gap-1"
           >
@@ -243,7 +258,7 @@ function ResetPasswordContent() {
               <Button
                 variant="primary"
                 loading={isLoading}
-                disabled={disabled}
+                disabled={!canSendEmail || disabled}
                 type="submit"
                 className="mt-6 w-full"
               >

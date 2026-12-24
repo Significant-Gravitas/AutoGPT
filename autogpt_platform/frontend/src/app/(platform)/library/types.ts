@@ -65,8 +65,12 @@ export interface SitrepItemData {
   agentName: string;
   agentImageUrl?: string | null;
   executionID?: string;
+  organizationId: string | null;
+  teamId: string | null;
   priority: SitrepPriority;
   message: string;
+  /** Set while `message` is the "Running for …" clock: when the run started. */
+  runningSince?: Date | string;
   status: AgentStatus;
 }
 
