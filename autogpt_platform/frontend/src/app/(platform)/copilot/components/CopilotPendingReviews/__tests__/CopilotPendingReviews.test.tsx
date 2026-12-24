@@ -9,6 +9,9 @@ import {
 import type { ReviewRequest } from "@/app/api/__generated__/models/reviewRequest";
 import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
 import { server } from "@/mocks/mock-server";
+import { Toaster } from "@/components/molecules/Toast/toaster";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import {
   cleanup,
   render,
@@ -25,9 +28,14 @@ vi.mock("../../CopilotChatActionsProvider/useCopilotChatActions", () => ({
   useCopilotChatActions: () => ({ onSend }),
 }));
 
+vi.mock("@/hooks/useIsBillingEnabled", () => ({
+  useIsBillingEnabled: () => true,
+}));
+
 afterEach(() => {
   cleanup();
   onSend.mockReset();
+  useOrgTeamStore.setState(useOrgTeamStore.getInitialState());
 });
 
 function makeReview(
@@ -63,7 +71,13 @@ test("a chat's queue is read from the chat, and the resume is AutoPilot's", asyn
     }),
   );
 
-  render(<CopilotPendingReviews chatSessionId="chat-1" />);
+  render(
+    <CopilotPendingReviews
+      organizationId={null}
+      teamId={null}
+      chatSessionId="chat-1"
+    />,
+  );
 
   expect((await screen.findAllByText("Create Folder")).length).toBeGreaterThan(
     0,
@@ -77,6 +91,144 @@ test("a chat's queue is read from the chat, and the resume is AutoPilot's", asyn
   });
   expect(onSend.mock.calls[0][0]).toContain("resume_capability");
 });
+
+test.each([
+  { scope: "chat", isRun: false },
+  { scope: "workflow run", isRun: true },
+])(
+  "reports a failed follow-up after saving the $scope review",
+  async ({ isRun }) => {
+    const review = makeReview(
+      isRun ? { session_id: null, graph_exec_id: "exec-9" } : {},
+    );
+    let waiting = [review];
+    const decisions: ReviewRequest[] = [];
+    onSend.mockRejectedValue(new Error("Connection lost"));
+    server.use(
+      getGetV2GetPendingReviewsForChatSessionMockHandler(() => waiting),
+      getGetV2GetPendingReviewsForExecutionMockHandler(() => waiting),
+      getPostV2ProcessReviewActionMockHandler200(async ({ request }) => {
+        decisions.push((await request.json()) as ReviewRequest);
+        waiting = [];
+        return { approved_count: 1, rejected_count: 0, failed_count: 0 };
+      }),
+    );
+
+    render(
+      <>
+        {isRun ? (
+          <CopilotPendingReviews
+            organizationId={null}
+            teamId={null}
+            runs={[{ graphExecId: "exec-9" }]}
+          />
+        ) : (
+          <CopilotPendingReviews
+            organizationId={null}
+            teamId={null}
+            chatSessionId="chat-1"
+          />
+        )}
+        <Toaster />
+      </>,
+    );
+
+    const [approve] = await screen.findAllByRole("button", {
+      name: /^Approve/,
+    });
+    await userEvent.click(approve);
+
+    await screen.findByText(
+      isRun
+        ? /saved review decisions still apply[.] Open the workflow run/
+        : /saved review decisions still apply[.] Check the chat before asking Otto to continue/,
+    );
+    expect(
+      screen.getByText("Couldn't send the review follow-up"),
+    ).toBeDefined();
+    expect(decisions).toHaveLength(1);
+    expect(decisions[0].reviews).toEqual([
+      expect.objectContaining({
+        node_exec_id: review.node_exec_id,
+        approved: true,
+      }),
+    ]);
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: /^Approve/ })).toBeNull();
+  },
+);
+
+const ORG_NEEDS_A_PLAN = "This organization needs an active plan.";
+const ORGS = [
+  { id: "org-personal", name: "Ada's Org", slug: "ada", isPersonal: true },
+  { id: "org-acme", name: "Acme", slug: "acme", isPersonal: false },
+  { id: "org-other", name: "Other Inc", slug: "other", isPersonal: false },
+].map((org) => ({ ...org, avatarUrl: null, memberCount: 2 }));
+
+test.each([
+  {
+    chat: "a team organization's chat",
+    organizationId: "org-acme",
+    open: "org-personal",
+    says: /^This organization needs an active plan[.] Saved review decisions/,
+    offersPlans: false,
+  },
+  {
+    chat: "a personal chat",
+    organizationId: "org-personal",
+    open: "org-other",
+    says: /^Choose one to keep chatting — saved review decisions/,
+    offersPlans: true,
+  },
+  {
+    chat: "a chat from before organizations",
+    organizationId: null,
+    open: "org-other",
+    says: /^Choose one to keep chatting — saved review decisions/,
+    offersPlans: true,
+  },
+])(
+  "a follow-up refused for want of a plan in $chat names that chat's plan, whichever workspace is open",
+  async ({ organizationId, open, says, offersPlans }) => {
+    useOrgTeamStore.setState({
+      activeOrgID: open,
+      personalOrgID: "org-personal",
+      orgs: ORGS,
+      isLoaded: true,
+    });
+    let waiting = [makeReview()];
+    onSend.mockRejectedValue(
+      new ApiError("Payment Required", 402, { detail: ORG_NEEDS_A_PLAN }),
+    );
+    server.use(
+      getGetV2GetPendingReviewsForChatSessionMockHandler(() => waiting),
+      getPostV2ProcessReviewActionMockHandler200(() => {
+        waiting = [];
+        return { approved_count: 1, rejected_count: 0, failed_count: 0 };
+      }),
+    );
+    render(
+      <>
+        <CopilotPendingReviews
+          organizationId={organizationId}
+          teamId={null}
+          chatSessionId="chat-1"
+        />
+        <Toaster />
+      </>,
+    );
+
+    const [approve] = await screen.findAllByRole("button", {
+      name: /^Approve/,
+    });
+    await userEvent.click(approve);
+
+    expect(await screen.findByText(says)).toBeDefined();
+    expect(screen.queryAllByText("See plans")).toHaveLength(
+      offersPlans ? 1 : 0,
+    );
+  },
+);
 
 test("an agent run's queue is read from its execution", async () => {
   server.use(
@@ -94,7 +246,13 @@ test("an agent run's queue is read from its execution", async () => {
     ]),
   );
 
-  render(<CopilotPendingReviews runs={[{ graphExecId: "exec-9" }]} />);
+  render(
+    <CopilotPendingReviews
+      organizationId={null}
+      teamId={null}
+      runs={[{ graphExecId: "exec-9" }]}
+    />,
+  );
 
   expect((await screen.findAllByText("Send Email")).length).toBeGreaterThan(0);
   expect(screen.queryByText("Not the run's review")).toBeNull();
@@ -123,6 +281,8 @@ function ChatCards({ messages }: { messages: Message[] }) {
   return (
     <CopilotPendingReviews
       chatSessionId="chat-1"
+      organizationId={null}
+      teamId={null}
       pollWhileEmpty={extractReviewTargets(messages).chat}
       refetchKey={reviewRefetchKey(messages)}
     />
@@ -238,6 +398,8 @@ function serveSpendRuns({
 function renderRuns() {
   render(
     <CopilotPendingReviews
+      organizationId={null}
+      teamId={null}
       runs={RUNS.map((graphExecId) => ({ graphExecId }))}
     />,
   );

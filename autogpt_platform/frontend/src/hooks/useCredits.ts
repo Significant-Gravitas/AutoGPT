@@ -3,6 +3,7 @@ import {
   RefundRequest,
   TransactionHistory,
 } from "@/lib/autogpt-server-api/types";
+import { useActiveOrgWallet } from "@/services/org-team/useActiveOrgWallet";
 import {
   useCallback,
   useEffect,
@@ -36,6 +37,7 @@ function isSameCursor(a: Date | null, b: Date | null) {
 }
 
 interface BillingState {
+  creditsForbidden: boolean;
   identityScope: symbol;
   credits: number | null;
   autoTopUpConfig: { amount: number; threshold: number } | null;
@@ -47,6 +49,7 @@ function emptyBillingState(identityScope: symbol): BillingState {
   return {
     identityScope,
     credits: null,
+    creditsForbidden: false,
     autoTopUpConfig: null,
     transactionHistory: EMPTY_TRANSACTION_HISTORY,
     refundRequests: EMPTY_REFUND_REQUESTS,
@@ -67,6 +70,7 @@ export default function useCredits({
   fetchInitialRefundRequests?: boolean;
 } = {}): {
   credits: number | null;
+  isCreditsForbidden: boolean;
   fetchCredits: () => void;
   requestTopUp: (credit_amount: number) => Promise<boolean>;
   openBillingPortal: () => Promise<void>;
@@ -86,7 +90,15 @@ export default function useCredits({
   fetchRefundRequests: () => void;
   formatCredits: (credit: number | null) => string;
 } {
-  const scopedIdentityKey = identityKey ?? null;
+  // A team organization has its own wallet: pin every request to it and keep
+  // its balance apart from the personal one. Personal organizations keep the
+  // client and identity they always had.
+  const wallet = useActiveOrgWallet();
+  const pinnedOrgID = wallet.isTeamOrg ? wallet.organizationID : null;
+  const scopedIdentityKey = pinnedOrgID
+    ? `${identityKey ?? ""}::${pinnedOrgID}`
+    : (identityKey ?? null);
+
   const identityScopeRef = useRef<IdentityScope>({
     identityKey: scopedIdentityKey,
     token: Symbol(),
@@ -135,7 +147,12 @@ export default function useCredits({
     ? billingState.refundRequests
     : EMPTY_REFUND_REQUESTS;
 
-  const api = useMemo(() => new AutoGPTServerAPI(), []);
+  const api = useMemo(() => {
+    const client = new AutoGPTServerAPI();
+    return pinnedOrgID
+      ? client.withTenantScope({ organizationId: pinnedOrgID, teamId: null })
+      : client;
+  }, [pinnedOrgID]);
   const router = useRouter();
 
   const fetchCredits = useCallback(async () => {
@@ -150,11 +167,15 @@ export default function useCredits({
     if (read < appliedCreditsReadRef.current) return;
     // A failed read keeps the last balance; the wallet hides itself on null.
     const balance = response.credits;
-    if (balance == null) return;
+    if (balance == null && !response.forbidden) return;
     appliedCreditsReadRef.current = read;
     setBillingState((current) =>
       current.identityScope === requestScope
-        ? { ...current, credits: balance }
+        ? {
+            ...current,
+            credits: response.credits ?? null,
+            creditsForbidden: Boolean(response.forbidden),
+          }
         : current,
     );
   }, [api, scopedIdentityKey, identityScope]);
@@ -353,6 +374,10 @@ export default function useCredits({
 
   return {
     credits,
+    isCreditsForbidden:
+      isCurrentIdentity &&
+      pinnedOrgID !== null &&
+      billingState.creditsForbidden,
     fetchCredits,
     requestTopUp,
     openBillingPortal,

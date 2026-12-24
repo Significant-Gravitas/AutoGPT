@@ -58,6 +58,7 @@ from backend.copilot.model import (
 )
 from backend.copilot.onboarding_interview import INTERVIEW_CLOSED
 from backend.util.settings import BehaveAs
+from backend.util.testing import DroppedCancel, cancel_left_running
 from backend.voice_relay import locks, tokens
 from backend.voice_relay.conftest import MemoryRecordings, ScriptedTranscriber
 from backend.voice_relay.locks import TurnMark
@@ -652,6 +653,31 @@ async def test_a_long_hand_off_renews_its_claim(rig: Rig, mocker: MockerFixture)
     assert await voice_handoff.hand_off_owed(call_id, trigger="status") == (
         locks.HANDED_OFF
     )
+
+
+async def test_a_claim_is_let_go_when_its_renewal_drops_the_cancel(
+    mocker: MockerFixture,
+):
+    """The hand-off's end stops the claim's renewal, and waits for it. A
+    renewal that drops that cancel, as redis-py's can on Python 3.11,
+    mustn't keep the renewal, and so the claim, going."""
+    mocker.patch.object(voice_handoff, "HANDOFF_RENEW_S", 0.01)
+    claim = voice_handoff.HandOffClaim(MagicMock(), "call-1", "holder-1")
+    renewal = DroppedCancel()
+    mocker.patch.object(claim, "check", new=renewal.call)
+
+    async def hand_off() -> None:
+        async with claim.renewed():
+            await renewal.in_flight.wait()
+
+    handing_off = asyncio.create_task(hand_off())
+    try:
+        done, _ = await asyncio.wait([handing_off], timeout=10)
+    finally:
+        await cancel_left_running(handing_off)
+
+    assert handing_off in done
+    assert renewal.dropped
 
 
 async def test_the_sweep_runs_only_where_the_relays_public_url_is_not_blank(

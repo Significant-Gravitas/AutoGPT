@@ -77,6 +77,12 @@ const MAIN: Surface = {
   mount: (messages) =>
     render(
       <ChatContainer
+        {...{
+          createTeamId: null,
+          onCreateTeamChange: () => {},
+          isTeamContextReady: true,
+          canSelectCreateTeam: false,
+        }}
         messages={messages}
         status="ready"
         error={undefined}
@@ -104,12 +110,14 @@ const OTHER_SURFACES: Surface[] = [
           isStarting={false}
           startError={false}
           sessionId={SESSION_ID}
+          organizationId={null}
           messages={messages}
           status="ready"
           error={undefined}
           queuedMessages={[]}
           isTurnSettling={false}
           onSend={async () => {}}
+          onBackendTurn={vi.fn()}
           onStop={vi.fn()}
           onRetry={vi.fn()}
           onClose={vi.fn()}
@@ -138,6 +146,7 @@ const OTHER_SURFACES: Surface[] = [
         bootstrapError: null,
         retryBind: vi.fn(),
         retryBootstrap: vi.fn(),
+        tenantScope: { organizationId: null, teamId: null, isReady: true },
       } as unknown as ReturnType<typeof useBuilderChatPanel>);
       render(<BuilderChatPanel />);
     },
@@ -148,6 +157,7 @@ const OTHER_SURFACES: Surface[] = [
     mount: (messages) => {
       vi.mocked(useExpertChatDrawer).mockReturnValue({
         sessionId: SESSION_ID,
+        chatScope: { organizationId: null, teamId: null },
         startNewThread: vi.fn(),
         messages,
         status: "ready",
@@ -191,6 +201,7 @@ const OTHER_SURFACES: Surface[] = [
     mount: (messages) =>
       render(
         <InterviewChat
+          draftKey="test-interview-draft"
           sessionId={SESSION_ID}
           messages={messages}
           status="ready"

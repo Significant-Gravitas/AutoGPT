@@ -362,6 +362,14 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         "is paywalled and the billing pages offer plans. Off for self-hosted "
         "installs; the hosted platform sets it.",
     )
+    org_plan_grace_days: int = Field(
+        default=0,
+        ge=0,
+        le=365,
+        description="Days a team organization keeps full access after its "
+        "plan's end date, under a banner saying until when. 0 makes it "
+        "read-only at the end date.",
+    )
     mobile_min_app_version: str = Field(
         default="",
         description="Oldest mobile app version (MAJOR.MINOR.PATCH) still allowed "
@@ -515,7 +523,7 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         default=[],
         description=(
             "Outside services this stack does not use, so the account erasure "
-            "may skip their step: a JSON list of any of buckets, falkordb, "
+            "may skip their step: a JSON list of any of buckets, e2b, falkordb, "
             'posthog, mailerlite, stripe, e.g. \'["posthog", "mailerlite"]\'. '
             "A step skipped for a service not listed stops the erasure before "
             "the account's rows go, and the request stays open."
@@ -865,6 +873,12 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         "Empty: it answers at {platform_base_url}/api/v2/mcp only.",
     )
 
+    quickbooks_use_sandbox: bool = Field(
+        default=False,
+        description="Connect QuickBooks Online sandbox companies, which an Intuit "
+        "app's development keys reach, instead of real ones.",
+    )
+
     claude_code_key_in_sandbox: bool = Field(
         default=False,
         description="Give the Claude Code block's E2B sandbox the user's Anthropic "
@@ -944,6 +958,14 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         "direct. Do not set it before the proxy exists: E2B fails closed, so a "
         "box pointed at nothing has no egress at all.",
     )
+    e2b_egress_proxy_per_user: bool = Field(
+        default=False,
+        description="With e2b_egress_proxy_address set: False pins every box "
+        "to the proxy; True pins only the boxes of users the "
+        "e2b-egress-proxy feature flag is on for, so a deployment can switch "
+        "the proxy on user by user. A box follows its user's flag at its next "
+        "create or reconnect.",
+    )
     # Documented in docs/platform/rate-limits.md: update it with any change here.
     e2b_deployment_sandbox_limit: int = Field(
         default=0,
@@ -1011,6 +1033,11 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         description="Legacy single GCS bucket for public media and private user "
         "data. Split deployments should configure public_site_media_bucket and "
         "private_user_data_bucket.",
+    )
+
+    media_storage_dir: str = Field(
+        default="",
+        description="Local media directory used when GCS is not configured",
     )
 
     public_site_media_bucket: str = Field(
@@ -1501,6 +1528,16 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         description=(
             "Hours between periodic Stripe subscription-tier reconciliation "
             "sweeps (1-168 hours)"
+        ),
+    )
+
+    stripe_top_up_reconcile_interval_minutes: int = Field(
+        default=15,
+        ge=1,
+        le=1440,
+        description=(
+            "Minutes between runs of the job that finishes paid top-ups whose "
+            "credits were never activated (1-1440 minutes)"
         ),
     )
 
@@ -2166,6 +2203,13 @@ class Secrets(UpdateTrackingModel["Secrets"], BaseSettings):
 
     todoist_client_id: str = Field(default="", description="Todoist client ID")
     todoist_client_secret: str = Field(default="", description="Todoist client secret")
+
+    quickbooks_client_id: str = Field(
+        default="", description="Intuit app client ID for QuickBooks Online"
+    )
+    quickbooks_client_secret: str = Field(
+        default="", description="Intuit app client secret for QuickBooks Online"
+    )
 
     stripe_api_key: str = Field(default="", description="Stripe API Key")
     stripe_webhook_secret: str = Field(default="", description="Stripe Webhook Secret")

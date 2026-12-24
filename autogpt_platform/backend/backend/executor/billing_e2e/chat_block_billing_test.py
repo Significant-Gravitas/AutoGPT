@@ -37,10 +37,15 @@ from backend.copilot.tools.run_block import RunBlockTool
 from backend.data import credit
 from backend.data import graph as graph_model
 from backend.data.credit import UserCredit
-from backend.data.execution import GraphExecutionEntry, get_graph_execution
+from backend.data.execution import (
+    ExecutionStatus,
+    GraphExecutionEntry,
+    get_graph_execution,
+)
 from backend.data.user import get_or_create_user
 from backend.integrations import credentials_store
 from backend.util.llm import providers
+from backend.util.settings import Settings
 from backend.util.test import SpinTestServer
 
 from .agent_run_billing_test import (
@@ -87,9 +92,11 @@ EXECUTOR_POD = textwrap.dedent(
 
 class FakeOpenRouter:
     """OpenRouter's chat completions on localhost. Every call is answered and
-    reports its cost on ``usage.cost``, as OpenRouter does when asked to."""
+    reports its cost on ``usage.cost``, as OpenRouter does when asked to:
+    ``cost_usd``, $0.075 unless a test says otherwise."""
 
-    def __init__(self) -> None:
+    def __init__(self, cost_usd: float = COST_PER_CALL_USD) -> None:
+        self.cost_usd = cost_usd
         self.calls = 0
         self.url = ""
         self._runner: web.AppRunner | None = None
@@ -128,7 +135,7 @@ class FakeOpenRouter:
                     "prompt_tokens": 1_000,
                     "completion_tokens": 10,
                     "total_tokens": 1_010,
-                    "cost": COST_PER_CALL_USD,
+                    "cost": self.cost_usd,
                 },
             }
         )
@@ -150,7 +157,7 @@ async def test_a_block_priced_on_usage_costs_the_same_from_a_chat_as_in_a_workfl
     async with FakeOpenRouter() as openrouter:
         monkeypatch.setattr(providers, "OPENROUTER_BASE_URL", openrouter.url)
         run_entry = await _start_run(graph, workflow_user, monkeypatch)
-        await _run_on_an_executor_pod(run_entry, openrouter.url)
+        pod_output = await _run_on_an_executor_pod(run_entry, openrouter.url)
         chat_replies = [
             await _run_from_a_chat(
                 chat_user, AITextGeneratorBlock(), {"prompt": f"Say hi to {n}."}
@@ -161,8 +168,24 @@ async def test_a_block_priced_on_usage_costs_the_same_from_a_chat_as_in_a_workfl
     run = await get_graph_execution(
         workflow_user, GraphExecutionEntry.model_validate_json(run_entry).graph_exec_id
     )
+    # How the run went first: the pod exits 0 for a run it skipped, stopped or
+    # failed too, and a node that fails doesn't fail the run, so both checks
+    # below say how it ended and what the pod logged.
+    assert run is not None, pod_output[-6000:]
+    how_it_went = (
+        f"The run ended {run.status.value}, error: "
+        f"{run.stats.error if run.stats else None}, node errors: "
+        f"{run.stats.node_error_count if run.stats else None}. The pod said:\n"
+        f"{pod_output[-6000:]}"
+    )
+    assert run.status == ExecutionStatus.COMPLETED, how_it_went
+    # A node that fails after its model call leaves the run COMPLETED, and the
+    # call count and the bill below would still add up.
+    assert run.stats is not None, how_it_went
+    assert run.stats.error is None, how_it_went
+    assert run.stats.node_error_count == 0, how_it_went
     # Every run reached the model: three nodes and three chat calls.
-    assert openrouter.calls == 2 * RUNS
+    assert openrouter.calls == 2 * RUNS, how_it_went
     assert all(isinstance(reply, BlockOutputResponse) for reply in chat_replies)
     # 3 runs at 12 credits each: both wallets paid 36, and the run page
     # shows what the workflow's wallet paid.
@@ -206,6 +229,9 @@ def _bill_credits_on_the_platform_key(monkeypatch: pytest.MonkeyPatch) -> None:
     """Credits on, and the platform's OpenRouter key offered to every user,
     as a deployment with one does."""
     monkeypatch.setattr(credit.settings.config, "enable_credit", True)
+    # A new Settings() copies the config read at import, so code that makes
+    # its own (the expert metering of a chat's block run) needs it there too.
+    monkeypatch.setattr(Settings.model_fields["config"].default, "enable_credit", True)
     monkeypatch.setattr(
         credentials_store.settings.secrets,
         "open_router_api_key",
@@ -268,7 +294,8 @@ async def _run_from_a_chat(
 
 async def _run_on_an_executor_pod(
     run_entry: str, openrouter_url: str, script: str = EXECUTOR_POD
-) -> None:
+) -> str:
+    """Run the pod to its end and return what it printed."""
     pod = await asyncio.create_subprocess_exec(
         sys.executable,
         "-c",
@@ -294,4 +321,6 @@ async def _run_on_an_executor_pod(
             _kill_process_tree(pod.pid)
             await pod.wait()
         raise
-    assert pod.returncode == 0, output.decode(errors="replace")[-6000:]
+    printed = output.decode(errors="replace")
+    assert pod.returncode == 0, printed[-6000:]
+    return printed

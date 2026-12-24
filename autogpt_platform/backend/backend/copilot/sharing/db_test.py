@@ -68,6 +68,7 @@ def _mock_session(*, auto_share_executions: bool = False) -> PrismaChatSession:
         shareToken="token-A",
         sharedAt=now,
         autoShareExecutions=auto_share_executions,
+        organizationId="org-1",
     )
 
 
@@ -87,6 +88,7 @@ def _mock_execution(
         shareToken="token-exec",
         sharedAt=now,
         sharedVia=shared_via,
+        organizationId="org-1",
     )
 
 
@@ -110,6 +112,7 @@ class _TxStub:
 
     def __init__(self) -> None:
         self.tx = MagicMock(name="tx")
+        self.tx.query_raw = AsyncMock(return_value=[{"id": "locked"}])
 
     async def __aenter__(self):
         return self.tx
@@ -232,6 +235,9 @@ def mock_prisma_calls():
     ):
         msg_prisma.return_value.count = AsyncMock(return_value=0)
         msg_prisma.return_value.find_many = AsyncMock(return_value=[])
+        session_prisma.return_value.find_unique = AsyncMock(
+            return_value=_mock_session()
+        )
         workspace_prisma.return_value.find_unique = AsyncMock(return_value=None)
         workspace_file_prisma.return_value.find_many = AsyncMock(return_value=[])
         # Default no-op for the execution-file allowlist so tests that
@@ -662,23 +668,33 @@ async def test_the_share_scans_read_the_chat_a_page_at_a_time(
     )
     mock_prisma_calls["session"].return_value.update_many = AsyncMock(return_value=1)
 
-    with _paged([first], [second]):
+    scanned_in: list[Any] = []
+    with _paged([first], [second], scanned_in=scanned_in):
         counted = await _count_referenced_workspace_files(
-            session_id=SESSION_ID, user_id=USER_ID
+            session_id=SESSION_ID,
+            user_id=USER_ID,
+            organization_id="org-1",
+            team_id=None,
         )
         await enable_chat_session_share(SESSION_ID, USER_ID, auto_share_executions=True)
 
     assert counted == 2
+    # The count runs on its own; the share scans runs and files under its lock.
+    locked = mock_transaction.return_value.tx
+    assert scanned_in == [None, locked, locked]
     assert sorted(linked.await_args.kwargs["where"]["id"]["in"]) == ["exec-A", "exec-B"]
     assert sorted(
         call.kwargs["data"]["fileId"] for call in allowlisted.await_args_list
     ) == [file_a, file_b]
 
 
-def _paged(*pages: list[Any]) -> Any:
-    """The chat's rows as the pager hands them over, a page at a time."""
+def _paged(*pages: list[Any], scanned_in: list[Any] | None = None) -> Any:
+    """The chat's rows as the pager hands them over, a page at a time;
+    *scanned_in* collects the transaction each scan ran in."""
 
-    async def iterate(_session_id: str, *, role: str | None = None):
+    async def iterate(_session_id: str, *, role: str | None = None, tx: Any = None):
+        if scanned_in is not None:
+            scanned_in.append(tx)
         for page in pages:
             yield [row for row in page if role is None or row.role == role]
 
@@ -863,7 +879,11 @@ class TestSharedExecutionFileAllowlist:
             },
             Input=None,
         )
-        execution = SimpleNamespace(NodeExecutions=[hidden_node, output_node])
+        execution = SimpleNamespace(
+            NodeExecutions=[hidden_node, output_node],
+            organizationId="org-1",
+            teamId=None,
+        )
 
         mock_prisma_calls["execution"].return_value.find_unique = AsyncMock(
             return_value=execution

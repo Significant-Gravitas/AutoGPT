@@ -2,6 +2,7 @@
 user typed and what the assistant wrote and called, cut before the message
 making the call, as the offline benchmark cut its transcripts."""
 
+from backend.copilot.hidden_rows import visible_to_model
 from backend.copilot.legacy_first_turn_memory import without_stored_first_turn_memory
 from backend.copilot.model import ChatMessage
 
@@ -20,7 +21,7 @@ def rows_before(
     messages = without_stored_first_turn_memory(messages)
     end = _making_call(messages, tool_name, tool_call_id)
     rows: list[Row] = []
-    for message in messages[max(0, end - TRANSCRIPT_ROWS) : end]:
+    for message in visible_to_model(messages[max(0, end - TRANSCRIPT_ROWS) : end]):
         if message.role == "assistant":
             rows.extend(assistant_rows(message.content, message.tool_calls))
         elif (

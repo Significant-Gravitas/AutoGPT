@@ -8,7 +8,8 @@ the share lookups and the allowlist build all run.
 """
 
 import json
-from contextlib import ExitStack
+from collections.abc import AsyncIterator
+from contextlib import ExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -32,6 +33,9 @@ SHARE_TOKEN = "550e8400-e29b-41d4-a716-446655440000"
 SESSION_ID = "c0ffee00-1111-2222-3333-444444444444"
 OWNER_ID = "owner-1"
 WORKSPACE_ID = "ws-1"
+# The chat and the files it names live in one organization's team.
+ORG_ID = "org-1"
+TEAM_ID = "team-1"
 OUTPUT_ID = "0c1f8a52-6a1e-4c58-9d0b-3f1f6d2a7e11"
 REPORT_ID = "5a0e3f4d-2b7c-4e1a-9c3d-8f6b1a2e4d70"
 SECRET = "access-canary-71c3"
@@ -45,12 +49,11 @@ app.include_router(public_router, prefix="/api/public/shared/chats")
 async def _saved_output() -> tuple[UserWorkspaceFile, bytes]:
     """A large block output saved in full, as copilot/tools/base.py saves it."""
     output = {"type": "block_output", "access_token": SECRET, "rows": ["r" * 99] * 600}
-    db = AsyncMock()
-    db.get_or_create_workspace = AsyncMock(return_value=MagicMock(id=WORKSPACE_ID))
     manager = AsyncMock()
-    with (
-        patch("backend.copilot.tools.base.workspace_db", return_value=db),
-        patch("backend.copilot.tools.base.WorkspaceManager", return_value=manager),
+    # The chat's own workspace manager, scoped to its organization and team.
+    with patch(
+        "backend.copilot.tools.base.get_workspace_manager",
+        AsyncMock(return_value=manager),
     ):
         await _persist_and_summarize(
             json.dumps(output), OWNER_ID, SESSION_ID, "call-1", False
@@ -96,6 +99,10 @@ def _file_row(
         metadata=metadata,
         isInternal=is_internal_workspace_file(name=name, path=path, metadata=metadata),
         folderId=None,
+        organizationId=ORG_ID,
+        teamId=TEAM_ID,
+        scopeResolved=True,
+        isUserGlobalConfig=False,
     )
 
 
@@ -155,6 +162,9 @@ class _Database:
             isShared=True,
             shareToken=SHARE_TOKEN,
             autoShareExecutions=False,
+            organizationId=ORG_ID,
+            teamId=TEAM_ID,
+            isMultiplayer=False,
             metadata={},
         )
         self.messages = messages
@@ -205,7 +215,9 @@ class _Database:
             PrismaChatSession: self.table(lambda: [self.session]),
             PrismaChatMessage: self.table(lambda: self.messages),
             UserWorkspace: self.table(lambda: [workspace]),
-            UserWorkspaceFile: self.table(lambda: list(self.files.values())),
+            UserWorkspaceFile: self.table(
+                lambda: list(self.files.values()), related={"Workspace": workspace}
+            ),
             SharedChatFile: self.table(
                 lambda: self.allowlist, related={"Session": self.session}
             ),
@@ -223,7 +235,21 @@ class _Database:
                 ),
             )
         )
+        stack.enter_context(patch.object(share_db, "transaction", self.transaction))
         return stack
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[MagicMock]:
+        """A download holds the shared chat's row while it reads the file:
+        a raw `SELECT ... FOR SHARE` of the chat its token names."""
+
+        async def lock(_query: str, share_token: str) -> list[dict[str, str]]:
+            shared = self.session.isShared and self.session.shareToken == share_token
+            return [{"id": self.session.id}] if shared else []
+
+        tx = MagicMock()
+        tx.query_raw = AsyncMock(side_effect=lock)
+        yield tx
 
 
 async def _database(allowlisted: tuple[str, ...] = ()) -> tuple[_Database, bytes]:
@@ -252,9 +278,13 @@ async def test_a_share_allowlists_and_counts_only_the_users_files():
             SESSION_ID,
             SHARE_TOKEN,
             OWNER_ID,
+            ORG_ID,
+            TEAM_ID,
             await share_db._referenced_file_ids(SESSION_ID),
         )
-        state = await share_db.get_chat_share_state(SESSION_ID, OWNER_ID)
+        state = await share_db.get_chat_share_state(
+            SESSION_ID, OWNER_ID, ORG_ID, TEAM_ID
+        )
 
     assert created == 1
     assert [row.fileId for row in database.allowlist] == [REPORT_ID]
