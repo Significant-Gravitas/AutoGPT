@@ -1,5 +1,6 @@
 "use client";
 
+import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 
 import {
@@ -9,11 +10,13 @@ import {
 import type { AutoTopUpConfig } from "@/app/api/__generated__/models/autoTopUpConfig";
 import { toast } from "@/components/molecules/Toast/use-toast";
 
+import { refreshCredits } from "../../../refresh-credits";
+
 export function useAutoRefillCard() {
   const {
     data: config,
     isLoading,
-    refetch,
+    refetch: refetchConfig,
   } = useGetV1GetAutoTopUp({
     query: {
       select: (res) => {
@@ -27,6 +30,8 @@ export function useAutoRefillCard() {
 
   const { mutateAsync: configureAutoTopUp, isPending: isSaving } =
     usePostV1ConfigureAutoTopUp();
+
+  const queryClient = useQueryClient();
 
   const isEnabled = Boolean(config && (config.amount || config.threshold));
 
@@ -105,6 +110,13 @@ export function useAutoRefillCard() {
         variant: "destructive",
       });
     }
+  }
+
+  // Saving under the threshold charges the card at once, so the settings aren't
+  // all that changed.
+  async function refetch() {
+    refreshCredits(queryClient);
+    await refetchConfig();
   }
 
   return {

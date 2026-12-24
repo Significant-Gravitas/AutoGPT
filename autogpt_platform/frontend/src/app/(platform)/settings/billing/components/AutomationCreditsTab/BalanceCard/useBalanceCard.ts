@@ -62,9 +62,7 @@ export function useBalanceCard() {
         return;
       }
 
-      throw new Error(
-        "Stripe didn't return a checkout URL. Check backend logs for the underlying Stripe error.",
-      );
+      throw new Error("Checkout didn't start. Please try again later.");
     } catch (error) {
       toast({
         title: "Couldn't start checkout",

@@ -17,32 +17,26 @@ def _card(pm_id: str) -> MagicMock:
     return card
 
 
-def _declined(message: str = "Your card has insufficient funds.") -> stripe.CardError:
+def _declined(
+    message: str = "Your card has insufficient funds.",
+    decline_code: str | None = "insufficient_funds",
+    code: str = "card_declined",
+) -> stripe.CardError:
+    error = {"type": "card_error", "code": code, "message": message}
+    if decline_code:
+        error["decline_code"] = decline_code
     return stripe.CardError(
         message,
         None,
-        "card_declined",
+        code,
         http_status=402,
+        json_body={"error": error},
         headers={"request-id": "req_secret123"},
     )
 
 
 def _hard_declined() -> stripe.CardError:
-    message = "Your card was declined."
-    return stripe.CardError(
-        message,
-        None,
-        "card_declined",
-        http_status=402,
-        json_body={
-            "error": {
-                "type": "card_error",
-                "code": "card_declined",
-                "decline_code": "stolen_card",
-                "message": message,
-            }
-        },
-    )
+    return _declined("Your card was declined.", "stolen_card")
 
 
 def _succeeded(intent_id: str) -> MagicMock:
@@ -115,7 +109,7 @@ async def test_a_declined_card_moves_on_to_the_next_saved_card():
 async def test_every_card_declined_raises_the_last_decline_and_saves_nothing():
     credit = UserCredit()
     cards = [_card("pm_1"), _card("pm_2")]
-    declines = [_declined("Your card was declined."), _declined()]
+    declines = [_hard_declined(), _declined()]
     with (
         _stripe(credit, cards, declines) as (enable, payment_intent, _),
         pytest.raises(CardDeclinedError) as exc,
@@ -161,12 +155,54 @@ async def test_a_decline_stripe_sends_without_a_decline_code_moves_on():
 async def test_a_decline_without_a_message_still_says_the_card_was_declined():
     credit = UserCredit()
     with (
-        _stripe(credit, [_card("pm_1")], [_declined("")]),
+        _stripe(credit, [_card("pm_1")], [_declined("", None)]),
         pytest.raises(CardDeclinedError) as exc,
     ):
         await credit._top_up_credits("user-1", 500)
 
     assert str(exc.value) == "Your card was declined."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stripes_text, code, decline_code, shown",
+    [
+        (
+            "This payment requires authentication. If the customer is off session,"
+            " ask them to return to your application and complete the payment.",
+            "authentication_required",
+            "authentication_required",
+            "Your card was declined.",
+        ),
+        (
+            "This card has been declined too many times. You can try to charge this"
+            " card again after 24 hours. We suggest reaching out to your customer.",
+            "card_decline_rate_limit_exceeded",
+            None,
+            "Your card has been declined too many times in the last day.",
+        ),
+        (
+            "Your card was declined. Your request was in live mode, but used a"
+            " known test card.",
+            "card_declined",
+            "live_mode_test_card",
+            "Your card was declined.",
+        ),
+        ("Your card has expired.", "expired_card", None, "Your card has expired."),
+    ],
+)
+async def test_a_decline_never_shows_what_stripe_wrote_for_the_merchant(
+    stripes_text: str, code: str, decline_code: str | None, shown: str
+):
+    credit = UserCredit()
+    decline = _declined(stripes_text, decline_code, code)
+    with (
+        _stripe(credit, [_card("pm_1")], [decline]),
+        pytest.raises(CardDeclinedError) as exc,
+    ):
+        await credit._top_up_credits("user-1", 500)
+
+    assert str(exc.value) == shown
 
 
 @pytest.mark.asyncio
