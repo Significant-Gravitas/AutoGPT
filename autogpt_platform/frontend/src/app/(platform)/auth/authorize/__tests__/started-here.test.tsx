@@ -27,7 +27,7 @@ const PAGE = "http://localhost/auth/authorize";
 const realLocation = Object.getOwnPropertyDescriptor(window, "location")!;
 const CLAUDE_CALLBACK = "https://claude.ai/api/mcp/auth_callback";
 const STARTED_HERE =
-  "Only continue if you just started this from claude.ai. If someone sent you this link, choose Deny.";
+  "Only continue if you just started this from Claude (claude.ai). If someone sent you this link, choose Deny.";
 
 function openFor(redirectURI: string) {
   mockUseSearchParams.mockReturnValue(
@@ -89,15 +89,24 @@ describe("AuthorizePage, for a verified app", () => {
     expect(screen.queryByText(/Only continue if you just started/)).toBeNull();
   });
 
-  test("leaves a verified app on this computer to its own notice", async () => {
-    serveClient("claude.ai", true);
-    openFor("http://localhost:8765/callback");
+  test.each([
+    [
+      "http://localhost:8765/callback",
+      "This goes back to an app on this computer",
+    ],
+    ["com.example.app:/callback", "This goes back to an app on this device"],
+  ])(
+    "leaves a verified app coming back to %s to its own notice",
+    async (redirectURI, notice) => {
+      serveClient("claude.ai", true);
+      openFor(redirectURI);
 
-    render(<AuthorizePage />);
+      render(<AuthorizePage />);
 
-    expect(
-      await screen.findByText("This goes back to an app on this computer"),
-    ).toBeDefined();
-    expect(screen.queryByText(/Only continue if you just started/)).toBeNull();
-  });
+      expect(await screen.findByText(notice)).toBeDefined();
+      expect(
+        screen.queryByText(/Only continue if you just started/),
+      ).toBeNull();
+    },
+  );
 });

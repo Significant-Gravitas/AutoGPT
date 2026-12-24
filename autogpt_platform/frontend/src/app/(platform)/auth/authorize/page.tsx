@@ -245,6 +245,10 @@ export default function AuthorizePage() {
     );
   }
 
+  // A verified app's page asks the person to have started the sign-in: by
+  // its own notice when it comes back to this device, else by one line.
+  const onThisDevice = staysOnThisDevice(redirectURI!);
+
   if (connectsThisComputer(appInfo, requestedScopes, redirectURI!)) {
     return (
       <div className="flex h-full min-h-[85vh] flex-col items-center justify-center py-10">
@@ -275,11 +279,13 @@ export default function AuthorizePage() {
                 verified={!!appInfo.verified}
               />
             )}
-            {appInfo.verified &&
-              appInfo.client_host &&
-              !staysOnThisDevice(redirectURI!) && (
-                <StartedHereNotice host={appInfo.client_host} />
-              )}
+            {appInfo.verified && appInfo.client_host && !onThisDevice && (
+              <StartedHereNotice
+                appName={appInfo.name}
+                host={appInfo.client_host}
+                refuseLabel="Deny"
+              />
+            )}
             {appInfo.description && (
               <Text variant="body" tone="secondary">
                 {appInfo.description}
@@ -290,7 +296,7 @@ export default function AuthorizePage() {
           {appInfo.self_registered && !appInfo.verified && (
             <UnreviewedAppNotice redirectURI={redirectURI!} />
           )}
-          {appInfo.verified && staysOnThisDevice(redirectURI!) && (
+          {appInfo.verified && onThisDevice && (
             <LocalAppNotice appName={appInfo.name} redirectURI={redirectURI!} />
           )}
 
