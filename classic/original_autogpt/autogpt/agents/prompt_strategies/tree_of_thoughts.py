@@ -61,14 +61,14 @@ class ToTThoughts(ModelWithSummary):
 
     current_path: list[str] = Field(
         default_factory=list,
-        description="The reasoning path taken to reach this point",
+        description="The approaches chosen to reach this point",
     )
     alternatives_considered: int = Field(
         default=0,
         description="Number of alternative paths explored",
     )
-    reasoning: str = Field(description="Current reasoning at this node")
-    evaluation: str = Field(description="Self-evaluation of this reasoning path")
+    reasoning: str = Field(description="Why you chose this approach")
+    evaluation: str = Field(description="How promising this approach is")
     confidence: float = Field(
         default=0.0,
         ge=0.0,
@@ -306,9 +306,9 @@ class ToTPromptConfiguration(BasePromptStrategyConfiguration):
         "angle.\n\n"
         "Current context:\n{context}\n\n"
         "For each approach, specify:\n"
-        "1. The reasoning/thought\n"
-        "2. Whether it leads directly to an action (or needs more reasoning)\n"
-        "3. If it leads to an action, specify the command and arguments\n\n"
+        "1. 'approach': what you would do, in one or two sentences\n"
+        "2. 'leads_to_action': whether it leads directly to an action\n"
+        "3. 'action_name' and 'action_arguments': the command, if it does\n\n"
         "Format as a JSON array of candidates."
     )
 
@@ -341,7 +341,7 @@ class ToTPromptConfiguration(BasePromptStrategyConfiguration):
 
     DEFAULT_SELECT_INSTRUCTION: str = (
         "Based on the evaluations, select the best path forward.\n\n"
-        "Provide your thoughts in the required JSON format, then invoke "
+        "Respond in the required JSON format, then invoke "
         "the command if the selected path leads to an action."
     )
 
@@ -456,7 +456,7 @@ class TreeOfThoughtsPromptStrategy(BaseMultiStepPromptStrategy):
         if self.tree:
             path = self.tree.get_current_path_contents()
             if path:
-                context = "Reasoning path so far:\n" + "\n→ ".join(path)
+                context = "Approach so far:\n" + "\n→ ".join(path)
         if not context:
             context = f"Starting fresh. Task: {task}"
 
@@ -593,8 +593,8 @@ class TreeOfThoughtsPromptStrategy(BaseMultiStepPromptStrategy):
             + [self.build_body(ai_directives, commands)]
             + [
                 "## Tree of Thoughts Mode\n"
-                "You solve problems by exploring multiple reasoning paths.\n"
-                "Generate diverse thoughts, evaluate them, and select the best path.\n"
+                "You solve problems by exploring several approaches.\n"
+                "Suggest different approaches, evaluate them, and select the best.\n"
                 f"Current phase: {phase_desc}"
             ]
             + ["## RESPONSE FORMAT\n" + response_fmt_instruction]
@@ -701,7 +701,9 @@ class TreeOfThoughtsPromptStrategy(BaseMultiStepPromptStrategy):
                 candidates_data = json.loads(array_match.group())
                 self.pending_candidates = [
                     ThoughtCandidate(
-                        thought=c.get("thought", c.get("reasoning", "")),
+                        thought=c.get(
+                            "approach", c.get("thought", c.get("reasoning", ""))
+                        ),
                         leads_to_action=c.get("leads_to_action", False),
                         action_name=c.get("action_name"),
                         action_arguments=c.get("action_arguments"),

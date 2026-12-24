@@ -392,6 +392,8 @@ class ChatModelInfo(ModelInfo[_ModelName]):
     """Whether the model supports Anthropic's extended thinking feature."""
     supports_reasoning_effort: bool = False
     """Whether the model supports OpenAI's reasoning_effort parameter."""
+    keeps_reasoning_private: bool = False
+    """Whether the model refuses prompts that ask it to write out its reasoning."""
 
 
 class ChatModelResponse(ModelResponse, Generic[_T]):
