@@ -284,12 +284,16 @@ RETURNING r."packageManifest"
 """
 
 
+# The listed hashes are read once and anti-joined: probing every version for each
+# file takes files times versions, minutes for a few skills at the caps.
 _DELETE_UNLISTED = (
     'DELETE FROM {schema_prefix}"SkillFileContent" c WHERE c."userId" = $1 '
     "AND NOT EXISTS ("
-    'SELECT 1 FROM {schema_prefix}"SkillVersion" v WHERE v."userId" = $1 '
-    'AND v."packageManifest" @> jsonb_build_array('
-    "jsonb_build_object('sha256', c.\"sha256\")))"
+    'SELECT 1 FROM {schema_prefix}"SkillVersion" v '
+    "CROSS JOIN LATERAL jsonb_array_elements("
+    "CASE WHEN jsonb_typeof(v.\"packageManifest\") = 'array' "
+    'THEN v."packageManifest" END) ref '
+    'WHERE v."userId" = $1 AND ref->>\'sha256\' = c."sha256")'
 )
 
 

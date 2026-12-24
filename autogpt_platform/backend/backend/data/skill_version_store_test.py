@@ -68,6 +68,24 @@ async def test_a_file_unchanged_across_versions_skills_and_paths_is_stored_once(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_version_summary_is_its_owners_row_without_the_package(server):
+    user, other = str(uuid4()), str(uuid4())
+    await _create_user(user)
+    await _create_user(other)
+    try:
+        first = await _save(user, [SCRIPT])
+        await _save(user, [_file("notes.md", "new")])
+
+        summary = await versions.get_version_summary(user, first.id)
+
+        assert first.files
+        assert summary == first.model_copy(update={"files": None})
+        assert await versions.get_version_summary(other, first.id) is None
+    finally:
+        await _cleanup(user, other)
+
+
+@pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize("other_user_holds_it", [False, True])
 async def test_another_users_copy_of_a_file_changes_nothing_for_this_user(
     server, other_user_holds_it
