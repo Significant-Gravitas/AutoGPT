@@ -113,6 +113,13 @@ from backend.copilot.gate.shell_syntax import SimpleCommand, read_syntax
         ("node - --fast < x.js", ["x.js"]),
         # A named script wins over stdin, which is then its data.
         ("bash < data.txt ./x.sh", ["./x.sh"]),
+        # A shell that also gets another option may run the script it checks.
+        ("bash -n +o noexec ./x.sh", ["./x.sh"]),
+        ("bash -ni ./x.sh", ["./x.sh"]),
+        # Node loads its modules to check a file too.
+        ("node --check -r ./hook.js x.js", ["./hook.js"]),
+        # Perl runs some of a script to check it.
+        ("perl -c x.pl", ["x.pl"]),
         # Every test file named runs, in whichever order the options come.
         (
             "node --test --test-name-pattern 'a b' a.test.mjs b.test.js",
@@ -217,6 +224,14 @@ def test_a_shell_finds_a_script_by_its_name_or_is_given_code(command, run):
         "ruby --version x.rb",
         # Ruby reads letters, and `-e` takes the rest of them.
         "ruby -verbose x.rb",
+        # Only the syntax of the file is checked.
+        "bash -n x.sh",
+        "sudo sh -n -- ./x.sh",
+        "bash -n < x.sh",
+        "node --check x.js",
+        "node -c server",
+        "node -i --check x.js",
+        "php -l x.php",
         # Node looks for the tests itself, as `npm test` does.
         "node --test",
         "node --test tests/",

@@ -32,6 +32,8 @@ OptionKind = Literal[
     "interactive",
     # Every file named after the options runs, as a test.
     "tests",
+    # The file is read for its syntax, and none of it runs (``node --check x.js``).
+    "check",
 ]
 _TAKE_A_VALUE = frozenset({"valued", "module", "file", "eval", "script"})
 # Stands after a command for the words it is given that are not in it: the items that
@@ -77,6 +79,7 @@ def _opts(
     stdin: str = "",
     interactive: str = "",
     tests: str = "",
+    check: str = "",
     endings: str = "",
     shell: bool = False,
 ) -> ProgramOptions:
@@ -84,6 +87,7 @@ def _opts(
         **{"flag": flags, "valued": valued, "module": module, "file": file},
         **{"eval": evals, "print": prints, "script": script, "inline": inline},
         **{"code": code, "stdin": stdin, "interactive": interactive, "tests": tests},
+        **{"check": check},
     }
     return ProgramOptions(
         kinds={name: kind for kind, names in named.items() for name in names.split()},
@@ -93,13 +97,14 @@ def _opts(
 
 
 _SHELL = _opts(
-    flags="-a -b -e -f -h -i -k -l -m -n -p -r -t -u -v -x -B -C -E -H -P -T "
+    flags="-a -b -e -f -h -i -k -l -m -p -r -t -u -v -x -B -C -E -H -P -T "
     "--login --norc --noprofile --posix --restricted --verbose --noediting",
     valued="-o +o -O +O",
     file="--rcfile --init-file",
     inline="--version --help",
     code="-c",
     stdin="-s",
+    check="-n",
     shell=True,
 )
 # What their `-c` takes is not read as bash does.
@@ -109,7 +114,7 @@ _OTHER_SHELL = _SHELL.model_copy(
 _NODE = _opts(
     flags="--inspect --inspect-brk --no-warnings --no-deprecation --enable-source-maps "
     "--trace-warnings --trace-uncaught --throw-deprecation --preserve-symlinks "
-    "--expose-gc --abort-on-uncaught-exception --watch --no-addons --check -c "
+    "--expose-gc --abort-on-uncaught-exception --watch --no-addons "
     "--test-only --test-force-exit --test-update-snapshots "
     "--experimental-test-coverage --experimental-test-module-mocks "
     # Printing the help, it still loads its modules.
@@ -127,6 +132,7 @@ _NODE = _opts(
     stdin="-",
     interactive="-i --interactive",
     tests="--test",
+    check="--check -c",
     endings=".js",
 )
 _TYPESCRIPT = _NODE.model_copy(update={"endings": (".ts", ".tsx", ".js")})
@@ -164,11 +170,12 @@ INTERPRETERS = {
         stdin="-",
     ),
     "php": _opts(
-        flags="-a -e -h -H -i -l -m -n -q -s -v",
+        flags="-a -e -h -H -i -m -n -q -s -v",
         valued="-c -d --define",
         module="-z --zend-extension",
         evals="-r -R -B -E --run --process-code --process-begin --process-end",
         script="-f -F --file --process-file",
+        check="-l",
     ),
     # The file comes first, with no options.
     **dict.fromkeys(
@@ -225,6 +232,8 @@ def read_options(
     while index < len(words):
         word = words[index]
         if word == ITEMS:
+            if any(option.kind == "check" for option in options):
+                break  # They are the files to check.
             raise Unclear(word)  # An item may be an option, with what that takes.
         if word in program.subcommands:
             index += 1

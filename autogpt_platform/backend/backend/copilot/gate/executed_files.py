@@ -225,6 +225,9 @@ def _interpreted(
     kinds = {option.kind for option in options}
     files = [file for option in options for file in _loaded(option, program)]
     script = _spelled_out(given[0], program) if given and "inline" not in kinds else []
+    # Another option of a shell can have it run the script after all: `bash -n +o noexec`.
+    if "check" in kinds and (not program.shell or kinds == {"check"}):
+        return Run(files=files)
     if "interactive" in kinds:
         return Run(files=files + script + _feeding(command.stdin))
     if {"code", "stdin"} <= kinds:
