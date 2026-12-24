@@ -16,6 +16,8 @@ from .e2b_sandbox import (
     _pin_ceilings_key,
     _release_turn,
     _shared_ceiling,
+    cached_chat_sandbox_id,
+    forget_chat_sandbox,
 )
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -35,6 +37,22 @@ async def test_pins_narrow_each_other_and_a_release_drops_only_its_own():
     finally:
         await redis.delete(_active_turns_key(owner))
         await redis.delete(_pin_ceilings_key(owner))
+
+
+async def test_a_chats_box_is_forgotten_only_while_it_is_still_the_cached_one():
+    chat_id = f"chat-{uuid.uuid4().hex}"
+    key = SandboxOwner.for_session(chat_id).key()
+    redis = await get_redis_async()
+    try:
+        await redis.set(key, "box-of-the-next-chat")
+        await forget_chat_sandbox(chat_id, "box-1")
+        assert await cached_chat_sandbox_id(chat_id) == "box-of-the-next-chat"
+
+        await redis.set(key, "box-1")
+        await forget_chat_sandbox(chat_id, "box-1")
+        assert await cached_chat_sandbox_id(chat_id) is None
+    finally:
+        await redis.delete(key)
 
 
 async def test_a_grant_is_recorded_with_its_expiry():

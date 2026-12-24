@@ -10,6 +10,7 @@ import {
 } from "@/app/api/__generated__/endpoints/chat/chat";
 import type { CreateSessionRequest } from "@/app/api/__generated__/models/createSessionRequest";
 import type { PublicChatSessionMetadata } from "@/app/api/__generated__/models/publicChatSessionMetadata";
+import { useNewChatOrganization } from "./useNewChatOrganization";
 import { SESSION_LIST_QUERY_KEY } from "./useSessionList";
 import {
   type CopilotLlmAuthSelection,
@@ -635,6 +636,24 @@ export function useChatSession({
     sessionQuery.data?.status === 200
       ? (sessionQuery.data.data.organization_id ?? null)
       : null;
+  const newChatOrganization = useNewChatOrganization({
+    expertID: sessionId ? null : expertId,
+    organizationID: requestOrganizationId,
+  });
+  // The one organization the chat runs in, whose plan and usage count: what a
+  // send, the picker and the plan notices go by. The server opens a chat only
+  // in the organization the request names, so until the chat loads, or if it
+  // can't or names none, that is the one.
+  const chatOrganizationId = sessionId
+    ? (sessionOrganizationId ?? requestOrganizationId)
+    : newChatOrganization.organizationID;
+  // A link that names no organization asks for the chat in the open
+  // workspace, which may not be the chat's. A new chat's isn't known while
+  // its expert loads, nor, with Otto, while the workspace is still opening.
+  const isUsageOrganizationPending = sessionId
+    ? explicitScope === null && sessionQuery.data?.status !== 200
+    : newChatOrganization.isLoading ||
+      (!newChatOrganization.isSettled && !isRequestScopeReady);
   const sessionTeamId =
     sessionQuery.data?.status === 200
       ? (sessionQuery.data.data.team_id ?? null)
@@ -687,7 +706,8 @@ export function useChatSession({
     sessionLlmCredentialId,
     chatLlmAuthProvider,
     sessionExpertId,
-    sessionOrganizationId,
+    chatOrganizationId,
+    isUsageOrganizationPending,
     sessionTeamId,
     sessionTenantScope,
     isAdoptingExpertSession,

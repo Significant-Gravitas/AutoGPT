@@ -22,6 +22,8 @@ interface Props {
   /** The field that takes focus after a pick. */
   composerID: string;
   onOpenChange?: (isOpen: boolean) => void;
+  /** The place is settled: a chat is being created there. */
+  isDisabled: boolean;
   className?: string;
 }
 
@@ -33,6 +35,7 @@ export function TeamChip({
   onSelect,
   composerID,
   onOpenChange,
+  isDisabled,
   className,
 }: Props) {
   const {
@@ -61,6 +64,7 @@ export function TeamChip({
         <ChipButton
           place={places.selected}
           className={className}
+          disabled={isDisabled}
           aria-haspopup="dialog"
           aria-expanded={isOpen}
           data-state={isOpen ? "open" : "closed"}
@@ -80,7 +84,11 @@ export function TeamChip({
   return (
     <Popover open={isOpen} onOpenChange={setIsOpen}>
       <PopoverTrigger asChild>
-        <ChipButton place={places.selected} className={className} />
+        <ChipButton
+          place={places.selected}
+          className={className}
+          disabled={isDisabled}
+        />
       </PopoverTrigger>
       <PopoverContent
         align="start"
@@ -111,7 +119,7 @@ const ChipButton = forwardRef<HTMLButtonElement, ChipButtonProps>(
         {...props}
         className={cn(
           CHIP_CLASS,
-          "group max-w-full min-w-0 transition-colors hover:bg-canvas",
+          "group max-w-full min-w-0 transition-colors hover:bg-canvas disabled:pointer-events-none",
           className,
         )}
       >

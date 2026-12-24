@@ -11,7 +11,7 @@ import { startPendingOpen } from "./pending-open";
 import { useOrgTeamStore } from "./store";
 import { whenOrganizationOpens } from "./when-organization-opens";
 
-const HOME_PATH = "/home";
+export const HOME_PATH = "/home";
 
 export function useOrganizationNavigation() {
   const router = useRouter();

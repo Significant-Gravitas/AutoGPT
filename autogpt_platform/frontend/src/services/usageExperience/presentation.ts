@@ -10,6 +10,11 @@ import { formatPaymentDue } from "./payment";
 const TEAM_USAGE_NOTE =
   "Your organization's plan sets this limit. Its owner, admins and billing managers can ask AutoGPT for more.";
 
+// In a chat of an organization the person can't work in any more, where no
+// plan, payment or retry of theirs would help.
+export const LOST_ORGANIZATION_NOTE =
+  "This chat belongs to that organization, so you can't send anything new here.";
+
 export function usagePresentation(
   experience: UsageExperience,
   usageMultiplier?: number,
@@ -52,6 +57,20 @@ export function usagePresentation(
       description:
         "Its owner, admins and billing managers can contact AutoGPT to start or renew one. Your chats, workflows and results are saved.",
       supportLabel: "Contact support",
+      secondary: "Back to my work",
+      trialSpent: false,
+      teamNote: null,
+    };
+  }
+  if (experience.needsPlan) {
+    const title = "Sending needs an active plan";
+    return {
+      eyebrow: "No active plan",
+      title,
+      noticeTitle: title,
+      description:
+        "Choose a plan to continue. Your chats, workflows and results are saved.",
+      supportLabel: "Contact us",
       secondary: "Back to my work",
       trialSpent: false,
       teamNote: null,

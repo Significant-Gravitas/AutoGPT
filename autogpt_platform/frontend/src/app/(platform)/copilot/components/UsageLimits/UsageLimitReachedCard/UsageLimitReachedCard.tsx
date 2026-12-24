@@ -15,6 +15,8 @@ import {
   budgetOutTitle,
   budgetResetSentence,
 } from "@/services/usageExperience/budget";
+import { BillingLink } from "@/services/usageExperience/BillingLink";
+import { LostOrganizationNotice } from "./components/LostOrganizationNotice";
 import type { UsageNoticeContext } from "./useUsageLimitReachedCard";
 import { useUsageLimitReachedCard } from "./useUsageLimitReachedCard";
 
@@ -24,6 +26,8 @@ export function UsageLimitReachedCard(props: UsageNoticeContext = {}) {
   const resetSentence = useReadEveryRender(() =>
     state.wait ? budgetResetSentence(state.wait) : null,
   );
+  if (state.lostOrganizationMessage)
+    return <LostOrganizationNotice message={state.lostOrganizationMessage} />;
   if (state.isLoading || (!state.experience.blocked && !state.isError))
     return null;
   const copy = usagePresentation(state.experience, state.offer.usageMultiplier);
@@ -46,9 +50,8 @@ export function UsageLimitReachedCard(props: UsageNoticeContext = {}) {
               : copy.eyebrow}
         </Text>
         {!state.isError && (
-          <Button
-            as="NextLink"
-            href="/settings/billing"
+          <BillingLink
+            organizationId={state.organizationId}
             size="inline-xs"
             variant="ghost"
             tone="quiet"
@@ -57,7 +60,7 @@ export function UsageLimitReachedCard(props: UsageNoticeContext = {}) {
             {state.experience.inactiveTrialStatus === "payment_failed"
               ? "Review billing"
               : "View usage"}
-          </Button>
+          </BillingLink>
         )}
       </div>
       <Text variant="h4" className="!text-lead !leading-6">

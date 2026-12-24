@@ -54,7 +54,9 @@ from backend.data.tenancy import ResourceAccess
 
 from .base import BaseTool
 from .expert_delegation import (
+    DELEGATED_TASK_KEY,
     chain_refusal,
+    delegation_call_id,
     expert_matches_session_workspace,
     is_card_retry,
     is_first_task,
@@ -71,6 +73,7 @@ from .run_sub_session import (
     list_sub_workspace_files,
     response_from_outcome,
 )
+from .stopped_sub_session import stopped_response, stopped_while_waiting
 
 logger = logging.getLogger(__name__)
 
@@ -334,13 +337,18 @@ async def run_delegated_turn(
             timeout=max(0, min(wait_for_result, MAX_SUB_SESSION_WAIT_SECONDS)),
             permissions=get_current_permissions(),
             tool_call_id=(
-                f"delegate:{session.session_id}" if session.session_id else "delegate"
+                delegation_call_id(session.session_id)
+                if session.session_id
+                else "delegate"
             ),
             tool_name="delegate_to_expert",
             # A teammate keeps their own teammates; depth still bounds the chain.
             spawn=SpawnRequest(may_spawn=True),
             allow_queue=False,
-            message_metadata=sent_from_metadata(session, caller),
+            message_metadata={
+                **sent_from_metadata(session, caller),
+                DELEGATED_TASK_KEY: True,
+            },
         )
     except TurnNotDispatched:
         # Nothing reached the queue, so a thread opened for this task is
@@ -369,16 +377,27 @@ async def run_delegated_turn(
         if outcome == "completed"
         else None
     )
-    delegated = response_from_outcome(
-        outcome=outcome,
-        result=result,
-        inner_session_id=inner_session_id,
-        parent_session_id=session.session_id,
-        elapsed=elapsed,
-        workspace_files=workspace_files,
-        actor=target.name,
-        organization_id=target.organization_id,
-        team_id=target.team_id,
+    stopped = await stopped_while_waiting(outcome, inner_session_id)
+    delegated = (
+        stopped_response(
+            stopped,
+            parent_session_id=session.session_id,
+            actor=target.name,
+            borrowed=True,
+            elapsed=elapsed,
+        )
+        if stopped is not None
+        else response_from_outcome(
+            outcome=outcome,
+            result=result,
+            inner_session_id=inner_session_id,
+            parent_session_id=session.session_id,
+            elapsed=elapsed,
+            workspace_files=workspace_files,
+            actor=target.name,
+            organization_id=target.organization_id,
+            team_id=target.team_id,
+        )
     )
     delegated.message += await _spawn_note()
     return apply_delegated_expert(

@@ -171,7 +171,10 @@ from backend.copilot.service import (
     inject_user_context,
     strip_user_context_tags,
 )
-from backend.copilot.session_cleanup import prune_orphan_tool_calls
+from backend.copilot.session_cleanup import (
+    prune_orphan_tool_calls,
+    with_paired_tool_results,
+)
 from backend.copilot.skill_invocation import (
     get_persisted_skill_invocation,
     inject_skill_invocation,
@@ -1845,13 +1848,14 @@ def _append_gap_to_builder(
     Converts ChatMessage (OpenAI format) to TranscriptBuilder entries
     (Claude CLI JSONL format) so the uploaded transcript covers all turns.
 
-    Pre-condition: ``gap`` always starts at a user or assistant boundary
-    (never mid-turn at a ``tool`` role), because ``detect_gap`` enforces
-    ``session_messages[wm-1].role == 'assistant'`` before returning a non-empty
-    gap.  Any ``tool`` role messages within the gap always follow an assistant
-    entry that already exists in the builder or in the gap itself.
+    Every call gets exactly one result (``with_paired_tool_results``), as a
+    model provider requires. The gap can start with the results of the calls
+    the loaded transcript ends on, so those calls are paired along with it.
     """
-    for msg in gap:
+    open_calls = ChatMessage(
+        role="assistant", tool_calls=[{"id": call} for call in builder.open_tool_calls]
+    )
+    for msg in with_paired_tool_results([open_calls, *gap])[1:]:
         if msg.role == "user":
             builder.append_user(msg.content or "")
         elif msg.role == "assistant":
@@ -1871,23 +1875,14 @@ def _append_gap_to_builder(
                         }
                     )
             if not content_blocks:
-                # Fallback: ensure every assistant gap message produces an entry
-                # so the builder's entry count matches the gap length.
+                # An assistant entry without blocks would be dropped.
                 content_blocks.append({"type": "text", "text": ""})
             builder.append_assistant(content_blocks=content_blocks)
-        elif msg.role == "tool":
-            if msg.tool_call_id:
-                builder.append_tool_result(
-                    tool_use_id=msg.tool_call_id,
-                    content=msg.content or "",
-                )
-            else:
-                # Malformed tool message — no tool_call_id to link to an
-                # assistant tool_use block.  Skip to avoid an unmatched
-                # tool_result entry in the builder (which would confuse --resume).
-                logger.warning(
-                    "[Baseline] Skipping tool gap message with no tool_call_id"
-                )
+        elif msg.role == "tool" and msg.tool_call_id:
+            builder.append_tool_result(
+                tool_use_id=msg.tool_call_id,
+                content=msg.content or "",
+            )
 
 
 async def _load_prior_transcript(
@@ -1968,11 +1963,12 @@ async def _load_prior_transcript(
         hole = await fill_hole_between_transcript_and_gap(
             session_id, restore.message_count, gap
         )
+    # The transcript is what later turns read back as their own history,
+    # so a row kept from the model never enters it. The upload's
+    # watermark still counts it, so it is not found again as a gap.
+    # Without a gap this still answers a call the transcript was cut off at.
+    _append_gap_to_builder(visible_to_model(hole + gap), transcript_builder)
     if hole or gap:
-        # The transcript is what later turns read back as their own history,
-        # so a row kept from the model never enters it. The upload's
-        # watermark still counts it, so it is not found again as a gap.
-        _append_gap_to_builder(visible_to_model(hole + gap), transcript_builder)
         logger.info(
             "[Baseline] Filled gap: loaded %d transcript msgs + %d hole msgs "
             "+ %d gap msgs from DB",
@@ -2506,7 +2502,7 @@ async def stream_chat_completion_baseline(
         openai_messages: list[dict[str, Any]] = [
             {"role": "system", "content": system_prompt}
         ]
-        for msg in messages_for_context:
+        for msg in with_paired_tool_results(messages_for_context):
             if msg.role == "assistant":
                 entry: dict[str, Any] = {"role": "assistant"}
                 if msg.content:

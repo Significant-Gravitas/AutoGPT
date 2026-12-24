@@ -28,6 +28,8 @@ interface Props {
    * link — showing the Otto fallback there would name the wrong
    * recipient. */
   isLoading?: boolean;
+  /** The recipient is settled: a chat with them is being created. */
+  isDisabled?: boolean;
 }
 
 export function RecipientChip({
@@ -35,6 +37,7 @@ export function RecipientChip({
   options,
   onSelect,
   isLoading,
+  isDisabled,
 }: Props) {
   if (isLoading) {
     return (
@@ -50,8 +53,12 @@ export function RecipientChip({
       <DropdownMenuTrigger asChild>
         <button
           type="button"
+          disabled={isDisabled}
           aria-label={`Sending to ${recipient.name} — change recipient`}
-          className={cn(CHIP_CLASS, "group transition-colors hover:bg-canvas")}
+          className={cn(
+            CHIP_CLASS,
+            "group transition-colors hover:bg-canvas disabled:pointer-events-none",
+          )}
         >
           <RecipientAvatar option={recipient} />
           {recipient.name}

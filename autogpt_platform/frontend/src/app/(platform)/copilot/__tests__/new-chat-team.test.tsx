@@ -2,6 +2,8 @@ import {
   getGetV2ListChatTransportsMockHandler200,
   getPostV2CreateSessionResponseMock200,
 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
+import { getGetExpertQueryKey } from "@/app/api/__generated__/endpoints/experts/experts";
+import type { ChatTransportsResponse } from "@/app/api/__generated__/models/chatTransportsResponse";
 import { makeDashboard } from "@/app/(platform)/home/__tests__/heldItems";
 import { server } from "@/mocks/mock-server";
 import {
@@ -24,9 +26,12 @@ import {
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse, type ResponseResolver } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CopilotChatHost } from "../CopilotChatHost";
+import { FLOATING_CONTROLS_BAND_ID } from "../helpers/floatingControlsBand";
 import { useCopilotStreamStore } from "../copilotStreamStore";
 import { useCopilotUIStore } from "../store";
 import {
+  createTestQueryClient,
   renderHost,
   resetChatRuntimes,
   TEST_BACKEND_BASE_URL,
@@ -102,6 +107,18 @@ const MARIA = {
   is_archived: false,
 };
 
+const TRANSPORTS: ChatTransportsResponse = {
+  transports: [
+    {
+      auth_provider: "platform",
+      credential_id: null,
+      label: "AutoGPT Platform",
+      available: true,
+      default: true,
+    },
+  ],
+};
+
 const DESKTOP_WIDTH = window.innerWidth;
 
 function setScreenWidth(width: number) {
@@ -110,20 +127,45 @@ function setScreenWidth(width: number) {
 }
 
 // Reports what a test says is on screen; the environment has no layout.
-let reportVisibility: (ratio: number) => void = () => {};
+// `box` is what the ratio is of: the page, or the box under the controls band.
+let observers: { box: unknown; report: (ratio: number) => void }[] = [];
+
+function reportVisibility(ratio: number, box: Element | null = null) {
+  observers
+    .filter((observer) => observer.box === box)
+    .forEach(({ report }) => report(ratio));
+}
 
 class FakeIntersectionObserver {
-  constructor(callback: IntersectionObserverCallback) {
-    reportVisibility = (intersectionRatio) =>
-      callback(
-        [{ intersectionRatio } as IntersectionObserverEntry],
-        this as unknown as IntersectionObserver,
-      );
+  private entry;
+  constructor(
+    callback: IntersectionObserverCallback,
+    options: IntersectionObserverInit = {},
+  ) {
+    this.entry = {
+      box: options.root ?? null,
+      report: (intersectionRatio: number) =>
+        callback(
+          [{ intersectionRatio } as IntersectionObserverEntry],
+          this as unknown as IntersectionObserver,
+        ),
+    };
   }
-  observe() {}
+  observe() {
+    observers.push(this.entry);
+  }
   disconnect() {
-    reportVisibility = () => {};
+    observers = observers.filter((observer) => observer !== this.entry);
   }
+}
+
+// A request a test holds open, let go in teardown if the test fails first.
+let releaseHeld = () => {};
+
+function holdRequests() {
+  return new Promise<void>((resolve) => {
+    releaseHeld = resolve;
+  });
 }
 
 let scopes: { org: string | null; team: string | null }[] = [];
@@ -148,17 +190,7 @@ beforeEach(() => {
       HttpResponse.json(makeDashboard([])),
     ),
     http.get("*/api/experts/identities", () => HttpResponse.json([MARIA])),
-    getGetV2ListChatTransportsMockHandler200({
-      transports: [
-        {
-          auth_provider: "platform",
-          credential_id: null,
-          label: "AutoGPT Platform",
-          available: true,
-          default: true,
-        },
-      ],
-    }),
+    getGetV2ListChatTransportsMockHandler200(TRANSPORTS),
     http.post("*/api/chat/sessions", ({ request }) => {
       scopes.push({
         org: request.headers.get("X-Org-Id"),
@@ -177,9 +209,12 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  releaseHeld();
   cleanup();
+  observers = [];
   setScreenWidth(DESKTOP_WIDTH);
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   resetChatRuntimes();
   useCopilotStreamStore.getState().resetAll();
   useCopilotUIStore.setState({ initialPrompt: null });
@@ -297,25 +332,26 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
 
   async function pickMaria(saved: ResponseResolver) {
     const user = userEvent.setup();
-    let answered = 0;
-    server.use(
-      http.get(`*/api/experts/${MARIA.id}`, (info) => {
-        answered += 1;
-        return saved(info);
-      }),
-    );
+    server.use(http.get(`*/api/experts/${MARIA.id}`, saved));
+    const queryClient = createTestQueryClient();
     // What the page has picked for Otto must not be said of the expert.
     setLastUsedTeam("org-1", CreateSurface.Copilot, "team-b");
-    renderHost({ newChat: true });
+    renderHost({ newChat: true, queryClient });
     await screen.findByRole("button", startingIn("Research"));
     await user.click(screen.getByRole("button", { name: /^Sending to Otto/ }));
     await user.click(await screen.findByRole("menuitem", { name: /^Maria/ }));
     await screen.findByRole("button", { name: /^Sending to Maria/ });
     expect(screen.queryByRole("button", { name: /^Starting in/ })).toBeNull();
-    await waitFor(() => expect(answered).toBe(1));
     // The line reads the same while the answer is on its way as when it names
-    // no place, so give the page time to show the answer.
-    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    // no place, so wait for the answer itself.
+    await waitFor(() => {
+      const [query] = queryClient.getQueryCache().findAll({
+        predicate: ({ queryKey }) =>
+          queryKey[0] === getGetExpertQueryKey(MARIA.id)[0],
+      });
+      expect(query.state.status).not.toBe("pending");
+      expect(query.state.fetchStatus).toBe("idle");
+    });
   }
 
   function ownerLine() {
@@ -420,6 +456,107 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     );
   });
 
+  async function sendAndHoldCreate(answer: () => Response) {
+    const held = holdRequests();
+    server.use(
+      http.post("*/api/chat/sessions", async ({ request }) => {
+        scopes.push({
+          org: request.headers.get("X-Org-Id"),
+          team: request.headers.get("X-Team-Id"),
+        });
+        await held;
+        return answer();
+      }),
+    );
+    setLastUsedTeam("org-1", CreateSurface.Copilot, "team-b");
+    renderHost({ newChat: true });
+    await screen.findByRole("button", startingIn("Research"));
+    await typeAndSend("plan the launch");
+    await waitFor(() =>
+      expect(scopes).toEqual([{ org: "org-1", team: "team-b" }]),
+    );
+  }
+
+  const RESEARCH_LINE =
+    "Only you see this chat. Workflows Otto makes belong to Research.";
+
+  it("keeps the place a message was sent to while its chat is being created", async () => {
+    await sendAndHoldCreate(() =>
+      HttpResponse.json(
+        getPostV2CreateSessionResponseMock200({ id: TEST_SESSION_ID }),
+      ),
+    );
+
+    const chip = screen.getByRole("button", startingIn("Research"));
+    expect(chip.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(chip);
+    expect(screen.queryByRole("radiogroup")).toBeNull();
+    const recipient = screen.getByRole("button", { name: /^Sending to Otto/ });
+    expect(recipient.hasAttribute("disabled")).toBe(true);
+    // Taken out of the team meanwhile, the person's pick reads as the
+    // organization, which is not where the message went.
+    act(() => useOrgTeamStore.getState().setTeams([TEAMS[0], TEAMS[2]]));
+    expect(screen.queryByRole("button", startingIn("Acme"))).toBeNull();
+    expect(ownerLine()).toBe("Only you see this chat.");
+    act(() => useOrgTeamStore.getState().setTeams(TEAMS));
+    expect(ownerLine()).toBe(RESEARCH_LINE);
+
+    releaseHeld();
+    await screen.findByText("On it.");
+    expect(scopes).toHaveLength(1);
+  });
+
+  it("settles the place from the send, before the create goes out", async () => {
+    const held = holdRequests();
+    // The create waits for the list of AI connections.
+    server.use(
+      http.get("*/api/chat/transports", async () => {
+        await held;
+        return HttpResponse.json(TRANSPORTS);
+      }),
+    );
+    setLastUsedTeam("org-1", CreateSurface.Copilot, "team-b");
+    renderHost({ newChat: true });
+    await screen.findByRole("button", startingIn("Research"));
+    await typeAndSend("plan the launch");
+
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("button", startingIn("Research"))
+          .hasAttribute("disabled"),
+      ).toBe(true),
+    );
+    expect(scopes).toEqual([]);
+    releaseHeld();
+    await waitFor(() =>
+      expect(scopes).toEqual([{ org: "org-1", team: "team-b" }]),
+    );
+  });
+
+  it("gives the message and the picker back when the chat can't be created", async () => {
+    await sendAndHoldCreate(() =>
+      HttpResponse.json({ detail: "down" }, { status: 422 }),
+    );
+    expect(ownerLine()).toBe(RESEARCH_LINE);
+
+    releaseHeld();
+    const composer = screen.getByLabelText(
+      "Chat message input",
+    ) as HTMLTextAreaElement;
+    await waitFor(() => expect(composer.value).toBe("plan the launch"));
+    await waitFor(() => expect(composer.disabled).toBe(false));
+    const recipient = screen.getByRole("button", { name: /^Sending to Otto/ });
+    expect(recipient.hasAttribute("disabled")).toBe(false);
+    const list = await openMenu("Research");
+    fireEvent.click(within(list).getByRole("radio", { name: /^Finance/ }));
+    await screen.findByRole("button", startingIn("Finance"));
+    expect(ownerLine()).toBe(
+      "Only you see this chat. Workflows Otto makes belong to Finance.",
+    );
+    expect(composer.value).toBe("plan the launch");
+  });
+
   it("searches and lists all of many teams", async () => {
     const user = userEvent.setup();
     const many = Array.from({ length: 11 }, (_, index) =>
@@ -494,4 +631,35 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
       ).toBeNull(),
     );
   });
+
+  it.each([
+    ["a phone", 390, 64],
+    ["a tablet, where the controls have no band", 800, 0],
+  ])(
+    "counts the greeting's chip as out of sight under the band on %s",
+    async (_, width, bandHeight) => {
+      setScreenWidth(width);
+      vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(
+        bandHeight,
+      );
+      renderHost({
+        newChat: true,
+        ui: (
+          <div data-testid="page">
+            <CopilotChatHost
+              droppedFiles={[]}
+              onDroppedFilesConsumed={() => {}}
+            />
+            <div id={FLOATING_CONTROLS_BAND_ID} />
+          </div>
+        ),
+      });
+      await screen.findByRole("button", startingIn("Acme"));
+      act(() => reportVisibility(1));
+      act(() => reportVisibility(0, screen.getByTestId("page")));
+
+      const chips = screen.getAllByRole("button", startingIn("Acme"));
+      expect(chips).toHaveLength(bandHeight ? 2 : 1);
+    },
+  );
 });

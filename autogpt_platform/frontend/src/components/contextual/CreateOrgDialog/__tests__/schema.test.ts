@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { createOrgSchema, slugify } from "../schema";
+import { createOrgSchema, slugForRequiredName, slugify } from "../schema";
 
 describe("slugify", () => {
   it("lowercases and dash-separates a name", () => {
@@ -22,5 +22,21 @@ describe("slugify", () => {
       createOrgSchema.safeParse({ name: "long org", slug, description: "" })
         .success,
     ).toBe(true);
+  });
+});
+
+describe("slugForRequiredName", () => {
+  it.each(["東京商事", "AB", "???"])(
+    "gives %s a slug the form accepts",
+    (name) => {
+      const slug = slugForRequiredName(name);
+      expect(slug).toMatch(/^team-/);
+      expect(createOrgSchema.safeParse({ name, slug }).success).toBe(true);
+    },
+  );
+
+  it("keeps a name's own slug, and leaves the form empty without a name", () => {
+    expect(slugForRequiredName("Acme Inc")).toBe("acme-inc");
+    expect(slugForRequiredName("")).toBe("");
   });
 });
