@@ -50,10 +50,12 @@ function serveSchedules(createStatus: number, answered = Promise.resolve()) {
       listed.push(orgOf(request));
       return HttpResponse.json(byOrg.get(orgOf(request)));
     }),
-    http.get("/api/proxy/api/schedules/*", ({ request }) => {
-      listed.push(orgOf(request));
-      return HttpResponse.json([]);
-    }),
+    ...["followups", "followups/paused"].map((path) =>
+      http.get(`/api/proxy/api/schedules/${path}`, ({ request }) => {
+        listed.push(orgOf(request));
+        return HttpResponse.json([]);
+      }),
+    ),
     http.post(
       "/api/proxy/api/graphs/:graphId/schedules",
       async ({ request }) => {
