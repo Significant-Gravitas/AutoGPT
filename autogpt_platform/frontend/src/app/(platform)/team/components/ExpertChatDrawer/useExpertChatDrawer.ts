@@ -124,17 +124,16 @@ export function useExpertChatDrawer({
     : openScope;
   const chatScope =
     (sessionId ? sessionScopes.current.get(sessionId) : undefined) ??
-    newChatScope;
+    (sessionId ? { ...newChatScope, teamId: null } : newChatScope);
+  // Chats are looked up in the organization alone. Naming a team hides those
+  // from before the expert joined it, and one that has moved out of it since.
   const latestParams = latestExpertSessionParams(expertId);
   const latestQueryKey = getTeamScopedQueryKey(
     getGetV2ListSessionsQueryKey(latestParams),
     newChatScope.organizationId,
-    newChatScope.teamId,
+    null,
   );
-  const latestRequest = getTenantRequestInit(
-    newChatScope.organizationId,
-    newChatScope.teamId,
-  );
+  const latestRequest = getTenantRequestInit(newChatScope.organizationId, null);
 
   // Otto threads carry no expert id to look up by, so they always
   // start fresh; expert threads resume the latest one.
@@ -219,13 +218,13 @@ export function useExpertChatDrawer({
   ]);
 
   const sessionQuery = useGetV2GetSession(sessionId ?? "", undefined, {
-    request: getTenantRequestInit(chatScope.organizationId, chatScope.teamId),
+    request: getTenantRequestInit(chatScope.organizationId, null),
     query: {
       enabled: !!sessionId,
       queryKey: getTeamScopedQueryKey(
         getGetV2GetSessionQueryKey(sessionId ?? ""),
         chatScope.organizationId,
-        chatScope.teamId,
+        null,
       ),
       // Another tab (or a turn that finished while this chat was closed) may
       // have saved messages this cache has never seen, so a cached thread is
@@ -247,14 +246,14 @@ export function useExpertChatDrawer({
   // started. Without that, the two draw one bubble, and resuming the turn
   // removes the answer with it.
   const activeStreamStartedAt = activeStream?.started_at ?? null;
-  // A chat never changes organization, so the first one recorded is kept.
-  if (
-    sessionQuery.data?.status === 200 &&
-    sessionId &&
-    !sessionScopes.current.has(sessionId)
-  ) {
+  // A chat never changes organization, so the first one recorded is kept. Its
+  // team can change: a turn moves it to where its expert is now.
+  if (sessionQuery.data?.status === 200 && sessionId) {
+    const known = sessionScopes.current.get(sessionId);
     sessionScopes.current.set(sessionId, {
-      organizationId: sessionQuery.data.data.organization_id ?? null,
+      organizationId: known
+        ? known.organizationId
+        : (sessionQuery.data.data.organization_id ?? null),
       teamId: sessionQuery.data.data.team_id ?? null,
     });
   }
