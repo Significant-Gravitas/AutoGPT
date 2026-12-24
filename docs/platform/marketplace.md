@@ -1,3 +1,10 @@
+---
+description: Browse the AutoGPT Marketplace for agents to add to your library, publish your own through the review form, and duplicate a read-only agent to edit it.
+layout:
+  description:
+    visible: false
+---
+
 # Marketplace
 
 ## Overview

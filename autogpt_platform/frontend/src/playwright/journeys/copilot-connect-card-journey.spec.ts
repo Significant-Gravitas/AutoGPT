@@ -17,6 +17,7 @@ import {
 import {
   chatStreamCount,
   expectChatSettled,
+  FOLLOW_UP_REFUSED_AS_TURN_ENDS,
   finishedChatStreams,
   recordChatStreams,
 } from "./copilot-chat";
@@ -27,6 +28,7 @@ import {
   openIntegrations,
 } from "./credentials";
 import { expect, test } from "./fixtures";
+import { pinKnownFailure } from "./known-failure";
 import connectScript from "./model-scripts/connect-card-api-key.json";
 import cancelScript from "./model-scripts/connect-card-cancelled.json";
 import {
@@ -56,6 +58,8 @@ const TWO_TURN_TEST_TIMEOUT = 150_000;
 const REDO_CHECK_TIMEOUT = 5_000;
 
 test.describe("copilot connect card journey", () => {
+  // The card sends its follow-up as Otto's turn ends, which the queue can refuse.
+  test.use({ expectedResponses: [FOLLOW_UP_REFUSED_AS_TURN_ENDS] });
   test.beforeAll(requireScriptedModel);
 
   test("Otto asks for an API key on one connect card, the user adds it there, and the chat carries on by itself and runs the step once with that key", async ({
@@ -142,7 +146,7 @@ test.describe("copilot connect card journey", () => {
   });
 
   test(
-    "after a reload, the finished step's connect card stays gone and nothing offers to run the step again",
+    "after a reload, nothing offers to run the finished step again, and its connect card stays gone",
     {
       annotation: {
         type: "issue",
@@ -186,22 +190,37 @@ test.describe("copilot connect card journey", () => {
         await expect(
           page.getByRole("textbox", { name: "Chat message input" }),
         ).toBeEnabled();
-        // A known failure from here on, so anything above failing still
-        // fails the run.
-        test.fail(true, "#17253: the finished step's card comes back");
+        // The row names the saved key once it has picked it, which is when a
+        // Proceed would show if the finished step offered one.
         await expect(
-          connectCards(reloaded),
-          "the finished step's connect card should not come back after a reload",
-        ).toHaveCount(0, { timeout: REDO_CHECK_TIMEOUT });
+          reloaded.getByText(newKey.keyName, { exact: true }),
+          "the reloaded card's row should name the saved key",
+        ).toBeVisible();
         await expect(
           reloaded.getByRole("button", { name: /^(Connect|Proceed)$/ }),
           "nothing should offer to run the finished step again",
         ).toHaveCount(0, { timeout: REDO_CHECK_TIMEOUT });
+        // Whether a finished card shows at all is still open (#17253): a
+        // known failure on this check alone, so anything above it, and any
+        // other failure after it, still fails the run.
+        const pinned = pinKnownFailure(
+          "#17253: the finished step's card comes back",
+          "the finished step's connect card should not come back after a reload",
+        );
+        await expect(connectCards(reloaded), pinned).toHaveCount(0, {
+          timeout: REDO_CHECK_TIMEOUT,
+        });
       } finally {
         if (save.credential) await deleteCredential(page, save.credential);
       }
     },
   );
+});
+
+test.describe("copilot connect card journey, cancelled", () => {
+  // The card sends nothing, and the next message goes once the chat has
+  // settled, so a 409 from the queue stays unexpected here.
+  test.beforeAll(requireScriptedModel);
 
   test("cancelling the key on the card saves nothing and sends nothing: the chat stays where Otto said it needs the key, nothing is left running, and the next message is answered", async ({
     page,

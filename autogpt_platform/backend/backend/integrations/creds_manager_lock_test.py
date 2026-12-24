@@ -203,7 +203,9 @@ class _RefreshScenario:
         ]
         self._mock_storage(mocker)
         self._mock_runtime(mocker)
-        self.clock = mocker.patch("time.time", return_value=time.time())
+        self.clock = mocker.patch(
+            "backend.integrations.oauth.base.time", return_value=time.time()
+        )
 
     def _mock_storage(self, mocker):
         mocker.patch.object(self.manager, "locks", AsyncMock(return_value=self.mutex))

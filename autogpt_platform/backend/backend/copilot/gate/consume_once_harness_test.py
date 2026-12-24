@@ -644,7 +644,7 @@ async def seeded_round(user_id: str, tool: PostStub, seed: int) -> list[str]:
     ]
     gate = AsyncMock(return_value=True)
     with ExitStack() as stack:
-        stack.enter_context(patch("backend.copilot.gate.is_feature_enabled", gate))
+        stack.enter_context(patch("backend.copilot.gate.get_flag_variant", gate))
         if same_instant:
             stack.enter_context(patch.object(held, "datetime", SameMillisecond))
         if through_a_handler:

@@ -27,6 +27,32 @@ const COMPLETED_ONBOARDING_STEPS = [
   "WORKFLOWS_MOVED",
 ];
 
+export interface ProvisionOptions {
+  /**
+   * Whether the user gets PLAYWRIGHT_JOURNEY_TIER's plan (`subscription-tier.ts`),
+   * as most journeys need to get past the hosted paywall. A journey about
+   * buying a plan passes false: its user keeps the tier a new hosted user
+   * really has.
+   */
+  grantTier?: boolean;
+  /**
+   * The domain a new user's address is at, in place of the journeys' default.
+   * A journey that reads the user's email passes CAPTURED_EMAIL_DOMAIN
+   * (`fake-postmark.ts`).
+   */
+  emailDomain?: string;
+}
+
+/** Whether journeys sign in as an existing account
+ * (PLAYWRIGHT_JOURNEY_EMAIL and PLAYWRIGHT_JOURNEY_PASSWORD) rather than a
+ * brand-new user, so what they leave behind accumulates there. */
+export function reusesJourneyAccount() {
+  return Boolean(
+    process.env.PLAYWRIGHT_JOURNEY_EMAIL &&
+      process.env.PLAYWRIGHT_JOURNEY_PASSWORD,
+  );
+}
+
 /**
  * Signs a user into the page's browser context, ready to use the app.
  *
@@ -36,18 +62,21 @@ const COMPLETED_ONBOARDING_STEPS = [
  * existing account instead, e.g. a paid user on a preview where fresh users
  * meet the paywall.
  */
-export async function provisionJourneyUser(page: Page): Promise<JourneyUser> {
+export async function provisionJourneyUser(
+  page: Page,
+  options: ProvisionOptions = {},
+): Promise<JourneyUser> {
   const existingEmail = process.env.PLAYWRIGHT_JOURNEY_EMAIL;
   const existingPassword = process.env.PLAYWRIGHT_JOURNEY_PASSWORD;
   if (!existingEmail || !existingPassword) {
-    return provisionNewJourneyUser(page);
+    return provisionNewJourneyUser(page, options);
   }
   const user = await signIn(page, {
     email: existingEmail,
     password: existingPassword,
     name: existingEmail.split("@")[0],
   });
-  return readyForTheApp(page, user);
+  return readyForTheApp(page, user, options);
 }
 
 /**
@@ -58,13 +87,19 @@ export async function provisionJourneyUser(page: Page): Promise<JourneyUser> {
  */
 export async function provisionNewJourneyUser(
   page: Page,
+  options: ProvisionOptions = {},
 ): Promise<JourneyUser> {
-  return readyForTheApp(page, await signUp(page, newJourneyUser()));
+  const user = newJourneyUser(options.emailDomain);
+  return readyForTheApp(page, await signUp(page, user), options);
 }
 
-async function readyForTheApp(page: Page, user: JourneyUser) {
+async function readyForTheApp(
+  page: Page,
+  user: JourneyUser,
+  { grantTier = true }: ProvisionOptions,
+) {
   // Before anything reads the tier: the backend caches it for minutes.
-  if (user.id) await grantSubscriptionTier(user.id);
+  if (user.id && grantTier) await grantSubscriptionTier(user.id);
   await finishAccountSetup(page);
   await completeOnboarding(page);
   return user;
@@ -97,10 +132,10 @@ export async function signUpWithoutOnboarding(
   return user;
 }
 
-export function newJourneyUser(): JourneyUser {
+export function newJourneyUser(domain = journeyEmailDomain()): JourneyUser {
   const id = `${Date.now()}-${randomBytes(3).toString("hex")}`;
   return {
-    email: `journey-${id}@${journeyEmailDomain()}`,
+    email: `journey-${id}@${domain}`,
     password: `Journey-${randomBytes(12).toString("hex")}`,
     name: `Journey ${id}`,
   };
@@ -112,10 +147,15 @@ function journeyEmailDomain() {
   if (process.env.PLAYWRIGHT_JOURNEY_EMAIL_DOMAIN) {
     return process.env.PLAYWRIGHT_JOURNEY_EMAIL_DOMAIN;
   }
-  return isLoopback(appOrigin()) ? "example.com" : "previews.agpt.co";
+  return isLoopbackHost(appOrigin()) ? "example.com" : "previews.agpt.co";
 }
 
-async function signUp(page: Page, user: JourneyUser) {
+/**
+ * Signs a user up through Better Auth alone: signed in, with no account set
+ * up yet (POST /auth/user), the state an OAuth or email-link sign-up hands
+ * /auth/callback. Nothing else may call the API as them before that runs.
+ */
+export async function signUp(page: Page, user: JourneyUser) {
   const response = await page.request.post("/api/auth/sign-up/email", {
     headers: authHeaders(),
     data: user,
@@ -148,7 +188,7 @@ export async function signIn(page: Page, user: JourneyUser) {
 
 // The app's sign-up, sign-in and /auth/callback do this before the user's
 // first page; among other things it creates their personal org.
-async function finishAccountSetup(page: Page) {
+export async function finishAccountSetup(page: Page) {
   const response = await page.request.post("/api/proxy/api/auth/user");
   expect(
     response.ok(),
@@ -173,24 +213,28 @@ async function completeOnboarding(page: Page) {
 // behind a proxy sets the real address and the cap applies as usual.
 export function authHeaders(): Record<string, string> {
   const origin = appOrigin();
-  if (!isLoopback(origin)) return { Origin: origin };
-  return {
-    Origin: origin,
-    "X-Forwarded-For": `10.${randomInt(256)}.${randomInt(256)}.${randomInt(1, 255)}`,
-  };
+  if (!isLoopbackHost(origin)) return { Origin: origin };
+  return { Origin: origin, "X-Forwarded-For": randomClientAddress() };
 }
 
 /** Whether the journeys run against a stack on this machine, not a deployed one. */
 export function isLocalStack() {
-  return isLoopback(appOrigin());
+  return isLoopbackHost(appOrigin());
+}
+
+/** Whether a URL's host is this machine. */
+export function isLoopbackHost(url: string) {
+  const { hostname } = new URL(url);
+  return ["localhost", "127.0.0.1", "[::1]"].includes(hostname);
+}
+
+/** A made-up client address, for a stack on this machine that takes the
+ * client from X-Forwarded-For. */
+export function randomClientAddress() {
+  return `10.${randomInt(256)}.${randomInt(256)}.${randomInt(1, 255)}`;
 }
 
 function appOrigin() {
   return new URL(process.env.PLAYWRIGHT_BASE_URL ?? "http://localhost:3000")
     .origin;
-}
-
-function isLoopback(origin: string) {
-  const { hostname } = new URL(origin);
-  return ["localhost", "127.0.0.1", "[::1]"].includes(hostname);
 }

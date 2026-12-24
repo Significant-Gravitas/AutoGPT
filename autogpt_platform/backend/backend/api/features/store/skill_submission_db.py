@@ -22,28 +22,41 @@ from backend.copilot.tools.skills import (
     read_user_skill_package,
 )
 from backend.data.db import transaction
+from backend.data.personal_scope import personal_org_ids
 from backend.util.exceptions import NotFoundError, PreconditionFailed
 
 from . import db as store_db
 from . import skill_db, skill_model
 
 _MAX_LICENSE_CHARS = 256
+# Each pending version stores its own copy of the package until a reviewer
+# answers it.
+MAX_PENDING_SUBMISSIONS_PER_USER = 10
 
 
 async def submit_skill(
-    user_id: str, request: skill_model.SkillSubmissionRequest
+    user_id: str,
+    request: skill_model.SkillSubmissionRequest,
+    *,
+    organization_id: str | None = None,
 ) -> skill_model.SkillSubmission:
     """Create a pending version for the caller's library skill.
 
     Re-publishing an already-listed skill adds a version rather than editing
-    the live one, so what the marketplace serves only changes on approval.
+    the live one, so what the marketplace serves only changes on approval. A
+    version still waiting for review is replaced instead, as an edit would.
     """
     slug = request.skill_name.strip().lower()
     await _require_profile(user_id)
+    organization_id = await _named_or_personal(user_id, organization_id)
     # One bracketed read, after the refusals: the body and the files must be the
     # same version of the skill, and these are blob reads of up to 20 MiB.
-    skill, files = await _read_library_package(user_id, slug)
-    return await _create_pending_version(user_id, slug, request, skill, files)
+    skill, files = await _read_library_package(
+        user_id, slug, organization_id=organization_id
+    )
+    return await _create_pending_version(
+        user_id, slug, request, skill, files, organization_id=organization_id
+    )
 
 
 async def submit_skill_package(
@@ -51,6 +64,8 @@ async def submit_skill_package(
     request: skill_model.SkillSubmissionRequest,
     skill: ParsedSkill,
     files: list[SkillFile],
+    *,
+    organization_id: str | None = None,
 ) -> skill_model.SkillSubmission:
     """Create a pending version for a package that is not in a library.
 
@@ -60,7 +75,14 @@ async def submit_skill_package(
     """
     slug = request.skill_name.strip().lower()
     await _require_profile(user_id)
-    return await _create_pending_version(user_id, slug, request, skill, files)
+    return await _create_pending_version(
+        user_id,
+        slug,
+        request,
+        skill,
+        files,
+        organization_id=await _named_or_personal(user_id, organization_id),
+    )
 
 
 async def _create_pending_version(
@@ -69,19 +91,41 @@ async def _create_pending_version(
     request: skill_model.SkillSubmissionRequest,
     skill: ParsedSkill,
     files: list[SkillFile],
+    *,
+    organization_id: str | None,
 ) -> skill_model.SkillSubmission:
     async with transaction() as tx:
+        await lock_creator_submissions(tx, user_id)
         listing = await prisma.models.SkillListing.prisma(tx).find_unique(
             where={"slug": slug}
         )
-        if listing is None:
-            listing = await prisma.models.SkillListing.prisma(tx).create(
-                data={"slug": slug, "owningUserId": user_id}
-            )
-        elif listing.owningUserId != user_id:
+        if listing is not None and (
+            listing.owningUserId != user_id or listing.organizationId != organization_id
+        ):
             raise PreconditionFailed(
                 f"The marketplace slug '{slug}' is taken. Rename your skill "
                 "and publish it again."
+            )
+        pending = await _pending_version(tx, listing.id) if listing else None
+        if listing and pending:
+            replaced = await _replace_pending_version(
+                tx,
+                pending.id,
+                request,
+                skill,
+                files,
+                request.changes_summary or pending.changesSummary,
+            )
+            if replaced:
+                return skill_model.SkillSubmission.from_db(replaced, listing)
+        await _ensure_pending_room(tx, user_id)
+        if listing is None:
+            listing = await prisma.models.SkillListing.prisma(tx).create(
+                data={
+                    "slug": slug,
+                    "owningUserId": user_id,
+                    "organizationId": organization_id,
+                }
             )
         version = await prisma.models.SkillListingVersion.prisma(tx).create(
             data={
@@ -105,10 +149,14 @@ async def _create_pending_version(
 
 
 async def list_my_skill_submissions(
-    user_id: str,
+    user_id: str, *, organization_id: str | None = None
 ) -> list[skill_model.SkillSubmission]:
     listings = await prisma.models.SkillListing.prisma().find_many(
-        where={"owningUserId": user_id, "isDeleted": False},
+        where={
+            "owningUserId": user_id,
+            "organizationId": await _named_or_personal(user_id, organization_id),
+            "isDeleted": False,
+        },
         include={"Versions": True},
         order={"createdAt": "desc"},
     )
@@ -126,13 +174,18 @@ async def edit_skill_submission(
     user_id: str,
     skill_listing_version_id: str,
     request: skill_model.SkillSubmissionRequest,
+    *,
+    organization_id: str | None = None,
 ) -> skill_model.SkillSubmission:
     """Update a pending submission and re-snapshot the library skill.
 
     Only a pending version is editable — an approved one is what the
     marketplace serves, and a rejected one is a closed record.
     """
-    version, listing = await _owned_version(user_id, skill_listing_version_id)
+    organization_id = await _named_or_personal(user_id, organization_id)
+    version, listing = await _owned_version(
+        user_id, skill_listing_version_id, organization_id=organization_id
+    )
     if version.submissionStatus != prisma.enums.SubmissionStatus.PENDING:
         raise PreconditionFailed("Only a pending submission can be edited")
     # The slug and sourceSkillSlug were fixed at submit time, so re-pointing the
@@ -143,26 +196,58 @@ async def edit_skill_submission(
             f"This submission publishes '{listing.slug}'. Publish '{slug}' as "
             "its own listing instead."
         )
-    skill, files = await _read_library_package(user_id, slug)
+    skill, files = await _read_library_package(
+        user_id, slug, organization_id=organization_id
+    )
 
     async with transaction() as tx:
-        updated = await prisma.models.SkillListingVersion.prisma(tx).update(
-            where={"id": version.id},
-            data={
-                "name": skill.name,
-                "description": skill.description,
-                "body": skill.body,
-                "triggers": list(skill.triggers),
-                "categories": request.categories,
-                "requiredProviders": request.required_providers,
-                "license": _license_of(skill),
-                "changesSummary": request.changes_summary or version.changesSummary,
-            },
+        updated = await _replace_pending_version(
+            tx,
+            version.id,
+            request,
+            skill,
+            files,
+            request.changes_summary or version.changesSummary,
         )
-        if updated is None:
-            raise NotFoundError(f"Submission #{skill_listing_version_id} not found")
-        await snapshot_version_files(updated.id, files, tx)
+    if updated is None:
+        raise PreconditionFailed("Only a pending submission can be edited")
     return skill_model.SkillSubmission.from_db(updated, listing)
+
+
+async def _replace_pending_version(
+    tx: prisma.Prisma,
+    skill_listing_version_id: str,
+    request: skill_model.SkillSubmissionRequest,
+    skill: ParsedSkill,
+    files: list[SkillFile],
+    changes_summary: str | None,
+) -> prisma.models.SkillListingVersion | None:
+    """Re-point a pending version at *skill* and its files; None when the
+    version is no longer pending."""
+    # PENDING in the WHERE, as in review_skill_submission: a verdict that lands
+    # after the caller's check keeps the package it was given on.
+    replaced = await prisma.models.SkillListingVersion.prisma(tx).update_many(
+        where={
+            "id": skill_listing_version_id,
+            "submissionStatus": prisma.enums.SubmissionStatus.PENDING,
+        },
+        data={
+            "name": skill.name,
+            "description": skill.description,
+            "body": skill.body,
+            "triggers": list(skill.triggers),
+            "categories": request.categories,
+            "requiredProviders": request.required_providers,
+            "license": _license_of(skill),
+            "changesSummary": changes_summary,
+        },
+    )
+    if replaced == 0:
+        return None
+    await snapshot_version_files(skill_listing_version_id, files, tx)
+    return await prisma.models.SkillListingVersion.prisma(tx).find_unique(
+        where={"id": skill_listing_version_id}
+    )
 
 
 def _license_of(skill: ParsedSkill) -> str | None:
@@ -285,12 +370,14 @@ async def snapshot_version_files(
 
 
 async def _read_library_package(
-    user_id: str, slug: str
+    user_id: str, slug: str, *, organization_id: str | None = None
 ) -> tuple[ParsedSkill, list[SkillFile]]:
     """The creator's skill as one consistent version — its parsed ``SKILL.md``
     and the files beside it, read together so a store landing between them
     cannot publish one version's body with another's files."""
-    package = await read_user_skill_package(user_id, slug)
+    package = await read_user_skill_package(
+        user_id, slug, organization_id=organization_id
+    )
     skill = (
         parse_skill_markdown(package.skill_md, fallback_name=slug)
         if package is not None
@@ -302,7 +389,7 @@ async def _read_library_package(
 
 
 async def _owned_version(
-    user_id: str, skill_listing_version_id: str
+    user_id: str, skill_listing_version_id: str, *, organization_id: str | None = None
 ) -> tuple[prisma.models.SkillListingVersion, prisma.models.SkillListing]:
     version = await prisma.models.SkillListingVersion.prisma().find_unique(
         where={"id": skill_listing_version_id}, include={"SkillListing": True}
@@ -311,9 +398,49 @@ async def _owned_version(
         version is None
         or version.SkillListing is None
         or version.SkillListing.owningUserId != user_id
+        or version.SkillListing.organizationId != organization_id
     ):
         raise NotFoundError(f"Submission #{skill_listing_version_id} not found")
     return version, version.SkillListing
+
+
+async def _pending_version(
+    tx: prisma.Prisma, skill_listing_id: str
+) -> prisma.models.SkillListingVersion | None:
+    return await prisma.models.SkillListingVersion.prisma(tx).find_first(
+        where={
+            "skillListingId": skill_listing_id,
+            "submissionStatus": prisma.enums.SubmissionStatus.PENDING,
+            "isDeleted": False,
+        },
+        order={"version": "desc"},
+    )
+
+
+async def _ensure_pending_room(tx: prisma.Prisma, user_id: str) -> None:
+    pending = await prisma.models.SkillListingVersion.prisma(tx).count(
+        where={
+            "submissionStatus": prisma.enums.SubmissionStatus.PENDING,
+            "isDeleted": False,
+            "SkillListing": {"is": {"owningUserId": user_id, "isDeleted": False}},
+        }
+    )
+    if pending >= MAX_PENDING_SUBMISSIONS_PER_USER:
+        raise PreconditionFailed(
+            f"You have {pending} skills waiting for review, the most at once. "
+            "Publish this one once a reviewer has answered one of them."
+        )
+
+
+async def lock_creator_submissions(tx: prisma.Prisma, user_id: str) -> None:
+    """Serialize one creator's publishes, so two at once cannot both find no
+    pending version, or both find room for one. The catalog takes it too
+    before it moves one of the creator's listings."""
+    # execute_raw, not query_raw: pg_advisory_xact_lock returns void.
+    await tx.execute_raw(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        f"skill-submissions:{user_id}",
+    )
 
 
 async def _next_version(tx, skill_listing_id: str) -> int:
@@ -321,6 +448,17 @@ async def _next_version(tx, skill_listing_id: str) -> int:
         where={"skillListingId": skill_listing_id}, order={"version": "desc"}
     )
     return (latest.version + 1) if latest else 1
+
+
+async def _named_or_personal(user_id: str, organization_id: str | None) -> str | None:
+    """The organization a caller names, or for one naming none the person's
+    personal organization: a listing with an owner always carries one (the
+    database gives one written without it the personal one), so naming none
+    reaches the personal one's."""
+    if organization_id is not None:
+        return organization_id
+    personal = await personal_org_ids(user_id)
+    return personal[0] if personal else None
 
 
 async def _require_profile(user_id: str) -> None:

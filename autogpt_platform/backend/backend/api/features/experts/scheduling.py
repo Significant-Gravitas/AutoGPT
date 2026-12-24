@@ -13,18 +13,37 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 import prisma.models
-from prisma.enums import ResourceVisibility
+import prisma.types
 
 from backend.api.features.experts import routine_jobs
-from backend.api.features.experts.errors import ExpertScheduleCleanupError
+from backend.api.features.experts.errors import (
+    BudgetResetFailedError,
+    ExpertScheduleCleanupError,
+)
 from backend.api.features.experts.models import ExpertDetachPreview
 from backend.copilot import db as chat_db
 from backend.copilot.dream.registry import sync_expert_scope
-from backend.data.expert_spend import get_weekly_spend, reset_weekly_spend
+from backend.data.db_accessors import experts_db as expert_data
+from backend.data.expert_access import owned_rows_where, owner_access_where
+from backend.data.expert_spend import (
+    SpendWindow,
+    get_reset_count,
+    get_spend,
+    get_weekly_spend,
+    reset_weekly_spend,
+    spend_now,
+    window_end,
+    window_start,
+)
 from backend.data.model import CredentialsMetaInput
+from backend.data.tenancy import agent_graph_attachment_barrier
 from backend.data.user import get_user_by_id
 from backend.util.clients import get_scheduler_client
-from backend.util.exceptions import ExpertRunPausedError, NotFoundError
+from backend.util.exceptions import (
+    ExpertRunPausedError,
+    NotFoundError,
+    ScheduleCreatorAccessRevoked,
+)
 from backend.util.settings import Settings
 from backend.util.timezone_utils import get_user_timezone_or_utc
 
@@ -52,6 +71,20 @@ def effective_weekly_budget(row: prisma.models.Expert) -> int | None:
     return budget if budget > 0 else None
 
 
+def _optional_cap(value: object) -> int | None:
+    return value if isinstance(value, int) and value > 0 else None
+
+
+def effective_daily_budget(row: prisma.models.Expert) -> int | None:
+    """The optional per-day cap, or None when the owner set none."""
+    return _optional_cap(row.dailyBudget)
+
+
+def effective_five_hour_budget(row: prisma.models.Expert) -> int | None:
+    """The optional per-5-hour cap, or None when the owner set none."""
+    return _optional_cap(row.fiveHourBudget)
+
+
 async def create_workflow_schedule(
     workflow_row_id: str,
     expert_id: str,
@@ -74,20 +107,30 @@ async def create_workflow_schedule(
     A graph that still needs user-supplied input gets no schedule at all,
     for the same reason: a surprise run whose input node yields nothing is
     worse than no run, and the missing fields are named on the setup card.
+
+    The workflow's attachment lock is held while its graph and credentials
+    are read, and while the schedule is recorded: never across the call to
+    the scheduler, which checks the owner's access itself just before it
+    writes the job (`add_graph_execution_schedule`). So a grant, a transfer
+    or a membership change never waits for the scheduler.
     """
     try:
-        graph = await _load_workflow_graph(user_id, graph_id, graph_version)
-        input_credentials: dict[str, CredentialsMetaInput] = {}
-        if graph is not None:
-            if missing := unsatisfied_required_inputs(graph):
-                logger.info(
-                    f"Schedule for expert #{expert_id} workflow #{workflow_row_id} "
-                    f"not created (needs input): {', '.join(missing)}"
-                )
-                return False
-            input_credentials = await _resolve_workflow_credentials(
-                user_id, expert_id, graph
+        async with agent_graph_attachment_barrier(graph_id):
+            graph = await _load_workflow_graph(
+                user_id, expert_id, graph_id, graph_version
             )
+            input_credentials: dict[str, CredentialsMetaInput] = {}
+            if graph is not None:
+                if missing := unsatisfied_required_inputs(graph):
+                    logger.info(
+                        f"Schedule for expert #{expert_id} workflow "
+                        f"#{workflow_row_id} not created (needs input): "
+                        f"{', '.join(missing)}"
+                    )
+                    return False
+                input_credentials = await _resolve_workflow_credentials(
+                    user_id, expert_id, graph
+                )
         schedule = await get_scheduler_client().add_execution_schedule(
             user_id=user_id,
             graph_id=graph_id,
@@ -99,6 +142,14 @@ async def create_workflow_schedule(
             user_timezone=user_timezone,
             expert_id=expert_id,
         )
+    except ScheduleCreatorAccessRevoked as e:
+        # The scheduler's own check of the owner's access refused it
+        # (`add_graph_execution_schedule`): access lost, not setup to finish.
+        logger.info(
+            f"Schedule for expert #{expert_id} workflow #{workflow_row_id} "
+            f"not created (access refused): {e}"
+        )
+        return False
     except Exception as e:
         logger.warning(
             f"Schedule for expert #{expert_id} workflow #{workflow_row_id} "
@@ -108,11 +159,13 @@ async def create_workflow_schedule(
     try:
         # Guarded write makes registration idempotent: only the first
         # concurrent registration claims the row; any loser's job is a
-        # duplicate that must be deleted, never left firing twice.
-        updated = await prisma.models.ExpertWorkflow.prisma().update_many(
-            where={"id": workflow_row_id, "scheduleId": None},
-            data={"scheduleId": schedule.id},
-        )
+        # duplicate that must be deleted, never left firing twice. The lock is
+        # taken again for the record only, never across the scheduler call.
+        async with agent_graph_attachment_barrier(graph_id):
+            updated = await prisma.models.ExpertWorkflow.prisma().update_many(
+                where={"id": workflow_row_id, "scheduleId": None},
+                data={"scheduleId": schedule.id},
+            )
     except Exception as e:
         logger.warning(
             f"Failed to record schedule #{schedule.id} on workflow "
@@ -145,13 +198,24 @@ def unsatisfied_required_inputs(graph: "GraphModel") -> list[str]:
 
 
 async def _load_workflow_graph(
-    user_id: str, graph_id: str, graph_version: int
+    user_id: str, expert_id: str, graph_id: str, graph_version: int
 ) -> "GraphModel | None":
     # Imported here: graph loading pulls in the executor, which imports this
     # package at module load.
     from backend.data.graph import get_graph
 
-    return await get_graph(graph_id, graph_version, user_id, include_subgraphs=True)
+    # The expert's workflows are in the library of the organization it works
+    # in, which a read outside that organization doesn't find.
+    organization_id, _team_id = await expert_data().resolve_private_expert_tenancy(
+        user_id, expert_id
+    )
+    return await get_graph(
+        graph_id,
+        graph_version,
+        user_id,
+        include_subgraphs=True,
+        organization_id=organization_id,
+    )
 
 
 async def _resolve_workflow_credentials(
@@ -167,7 +231,12 @@ async def _resolve_workflow_credentials(
     # package at module load.
     from backend.copilot.tools.utils import match_user_credentials_to_graph
 
-    matched, _missing = await match_user_credentials_to_graph(user_id, graph, expert_id)
+    organization_id, _team_id = await expert_data().resolve_private_expert_tenancy(
+        user_id, expert_id
+    )
+    matched, _missing = await match_user_credentials_to_graph(
+        user_id, graph, expert_id, organization_id=organization_id
+    )
     return matched
 
 
@@ -185,7 +254,7 @@ async def create_pending_workflow_schedules(user_id: str, expert_id: str) -> int
         where={
             "expertId": expert_id,
             "scheduleId": None,
-            "Expert": {"is": {"ownerUserId": user_id}},
+            "Expert": {"is": owned_rows_where(user_id)},
         },
         include={"LibraryAgent": True, "StoreListingVersion": True},
     )
@@ -287,6 +356,10 @@ async def detach_expert_triggers(user_id: str, expert_id: str) -> None:
     through the scheduling UI or chat. Deleting used to lose the latter set
     permanently, because only template-seeded cadences are recoverable from
     ``ExpertWorkflow.scheduleCron``.
+
+    Each pause marks its job as the archive's (``paused_by_expert_archive``),
+    so re-hire resumes exactly these. Only running schedules are listed, so
+    one the user had paused is never marked and stays paused.
     """
     # Only presets this flow turns off are marked, so re-hire restores
     # exactly them — one the user had deliberately disabled before archiving
@@ -308,7 +381,9 @@ async def detach_expert_triggers(user_id: str, expert_id: str) -> None:
     scheduler = get_scheduler_client()
     for schedule in await _get_expert_schedules(user_id, expert_id):
         try:
-            await scheduler.pause_schedule(schedule.id, user_id=user_id)
+            await scheduler.pause_schedule(
+                schedule.id, user_id=user_id, for_expert_archive=True
+            )
         except Exception as e:
             # A schedule that refuses to pause keeps firing, so the run-time
             # gate is what actually stops it. Log by id so the survivor is
@@ -391,10 +466,10 @@ async def reattach_expert_triggers(user_id: str, expert_id: str) -> None:
     reactivate the presets archiving deactivated (never ones the user had
     turned off themselves) and resume the schedules archiving paused.
 
-    Resume is by expert attribution, the same key the pause used, so every
-    schedule comes back regardless of who created it. APScheduler recomputes
-    the next fire from the trigger, so a long-archived expert resumes at her
-    next cadence rather than replaying every run she missed.
+    Only schedules marked ``paused_by_expert_archive`` resume, whoever
+    created them; an unmarked paused schedule stays paused. APScheduler
+    recomputes the next fire from the trigger, so a long-archived expert
+    resumes at her next cadence rather than replaying every run she missed.
     """
     # Local import avoids the experts_db -> scheduling module cycle. Re-hire
     # may happen after a personal-org conversion, so restoring a trigger also
@@ -425,7 +500,9 @@ async def reattach_expert_triggers(user_id: str, expert_id: str) -> None:
         user_id, expert_id, include_paused=True
     ):
         try:
-            await scheduler.resume_schedule(schedule.id, user_id=user_id)
+            await scheduler.resume_schedule(
+                schedule.id, user_id=user_id, only_if_paused_by_expert_archive=True
+            )
         except Exception as e:
             logger.warning(
                 f"Failed to resume schedule #{schedule.id} while reviving "
@@ -445,10 +522,8 @@ async def pause_expert_schedules(user_id: str, expert_id: str, reason: str) -> b
     updated = await prisma.models.Expert.prisma().update_many(
         where={
             "id": expert_id,
-            "ownerUserId": user_id,
-            "isTemplate": False,
+            **owner_access_where(user_id),
             "isArchived": False,
-            "visibility": ResourceVisibility.PRIVATE,
             "schedulesPausedAt": None,
         },
         data={"schedulesPausedAt": datetime.now(timezone.utc)},
@@ -462,15 +537,43 @@ async def pause_expert_schedules(user_id: str, expert_id: str, reason: str) -> b
     return True
 
 
-async def resume_expert_schedules(user_id: str, expert_id: str) -> bool:
+# has_open_weekly_budget_pause finds a weekly-budget pause by this prefix,
+# in pause rows already stored as well as new ones. Changing it would leave
+# every stored weekly pause one the weekly Reset can't lift.
+WEEKLY_PAUSE_REASON_PREFIX = "Weekly credit budget reached"
+
+
+async def has_open_weekly_budget_pause(expert_id: str) -> bool:
+    """True when the expert's open pause was caused by the weekly budget (as
+    opposed to a manual pause), the only pause a weekly-counter reset can
+    safely lift."""
+    event = await prisma.models.ExpertPauseEvent.prisma().find_first(
+        where={"expertId": expert_id, "clearedAt": None},
+        order={"createdAt": "desc"},
+    )
+    return event is not None and event.reason.startswith(WEEKLY_PAUSE_REASON_PREFIX)
+
+
+async def resume_expert_schedules(
+    user_id: str, expert_id: str, reset_all_windows: bool = True
+) -> bool:
     """One-click reversal of a pause; stamps the open pause event.
 
-    Also forgives the week's tracked spend: after a budget pause the
-    counter still reads >= budget, so without the reset the very next fire
-    would re-pause her and Resume would be a no-op until the ISO week rolls
-    over. Resuming is the user explicitly accepting more spend this week —
-    the durable billing ledger is untouched, only the guardrail's counter
-    restarts.
+    Also forgives the tracked spend (every window) unless
+    ``reset_all_windows`` is False: after a budget pause the counter still
+    reads >= budget, so without the reset the very next fire would re-pause
+    her and Resume would be a no-op until the ISO week rolls over. Resuming
+    is the user explicitly accepting more spend this week — the durable
+    billing ledger is untouched, only the guardrail's counter restarts. The
+    weekly Reset button passes ``reset_all_windows=False`` because it has
+    already restarted the weekly counter and must leave the daily and 5-hour
+    counters alone.
+
+    The counters are reset before anything else changes, each one tried even
+    when another fails. If any of them could not be reset, the pause stays as
+    it is (its column, its open events and the memory crons) and
+    ``BudgetResetFailedError`` tells the owner to try again: a counter left
+    full would otherwise stop the runs the owner was just told can start.
 
     Refuses archived experts: resuming one would un-pause schedules for an
     expert every other surface 404s on (the route would then report 404
@@ -480,19 +583,22 @@ async def resume_expert_schedules(user_id: str, expert_id: str) -> bool:
     The expert's memory crons resume with the schedules (registered if the
     expert never had any); that part is bounded by the registry deadline
     and fails soft."""
+    owned: prisma.types.ExpertWhereInput = {
+        "id": expert_id,
+        **owner_access_where(user_id),
+        "isArchived": False,
+    }
+    if reset_all_windows:
+        # Only the owner's own expert gets its counters reset.
+        if await prisma.models.Expert.prisma().find_first(where=owned) is None:
+            return False
+        if not await reset_weekly_spend(expert_id):
+            raise BudgetResetFailedError(expert_id)
     updated = await prisma.models.Expert.prisma().update_many(
-        where={
-            "id": expert_id,
-            "ownerUserId": user_id,
-            "isTemplate": False,
-            "isArchived": False,
-            "visibility": ResourceVisibility.PRIVATE,
-        },
-        data={"schedulesPausedAt": None},
+        where=owned, data={"schedulesPausedAt": None}
     )
     if updated == 0:
         return False
-    await reset_weekly_spend(expert_id)
     await prisma.models.ExpertPauseEvent.prisma().update_many(
         where={"expertId": expert_id, "clearedAt": None},
         data={"clearedAt": datetime.now(timezone.utc)},
@@ -501,14 +607,21 @@ async def resume_expert_schedules(user_id: str, expert_id: str) -> bool:
     return True
 
 
-async def enforce_expert_run_budget(user_id: str, expert_id: str) -> None:
+async def enforce_expert_run_budget(
+    user_id: str, expert_id: str, *, short_windows: bool = True
+) -> None:
     """Run-start gate for expert-attributed executions: schedules, triggers,
     and agent runs launched from an expert's chat (``run_agent`` passes the
     session's expert_id). Chat turns and ``run_block`` are not executions.
 
-    Raises ExpertRunPausedError when the expert is archived, paused, or has
+    Raises ExpertRunPausedError when the expert is archived, paused, has
     hit her weekly credit budget — breaching pauses her and posts an
-    in-thread message. Approaching the budget posts a once-per-week warning.
+    in-thread message — or has spent a daily or 5-hour limit, which only
+    blocks the run. Approaching the budget posts a once-per-week warning.
+
+    A spent daily or 5-hour limit stops new runs only. A run already started,
+    resumed after its review or requeued, passes ``short_windows=False``: the
+    weekly budget and a pause still stop it, but those limits don't hold it up.
 
     The spend read is a snapshot, not an atomic reservation: N runs firing
     in the same instant can each pass the check before any of them meters
@@ -520,9 +633,7 @@ async def enforce_expert_run_budget(user_id: str, expert_id: str) -> None:
     expert = await prisma.models.Expert.prisma().find_first(
         where={
             "id": expert_id,
-            "ownerUserId": user_id,
-            "isTemplate": False,
-            "visibility": ResourceVisibility.PRIVATE,
+            **owner_access_where(user_id),
         }
     )
     if expert is None:
@@ -533,24 +644,115 @@ async def enforce_expert_run_budget(user_id: str, expert_id: str) -> None:
         )
     if expert.schedulesPausedAt is not None:
         raise ExpertRunPausedError(f"{expert.name}'s schedules are paused.", expert_id)
+    # The weekly budget first: its breach pauses the schedules until the
+    # owner resumes them, which a spent daily or 5-hour limit, lifting on its
+    # own, must not hide.
+    await _enforce_weekly_budget(user_id, expert)
+    if short_windows:
+        await _enforce_short_windows(user_id, expert)
+
+
+async def _enforce_weekly_budget(user_id: str, expert: prisma.models.Expert) -> None:
     budget = effective_weekly_budget(expert)
     if budget is None:
         return
-    spent = await get_weekly_spend(expert_id)
+    spent = await get_weekly_spend(expert.id)
     if spent >= budget:
         await pause_expert_schedules(
             user_id,
-            expert_id,
-            reason=f"Weekly credit budget reached ({spent}/{budget})",
+            expert.id,
+            reason=f"{WEEKLY_PAUSE_REASON_PREFIX} ({spent}/{budget})",
         )
         await _post_budget_message(user_id, expert, spent, budget, breached=True)
         raise ExpertRunPausedError(
             f"{expert.name} hit her weekly credit budget ({spent}/{budget}); "
             "schedules are paused until you resume them.",
-            expert_id,
+            expert.id,
         )
     if spent >= int(budget * _BUDGET_WARN_FRACTION):
         await _post_budget_message(user_id, expert, spent, budget, breached=False)
+
+
+_WINDOW_LABELS: dict[SpendWindow, str] = {
+    "day": "daily",
+    "fivehour": "5-hour",
+}
+
+
+async def _enforce_short_windows(user_id: str, expert: prisma.models.Expert) -> None:
+    """Block a new run when a daily or 5-hour cap is spent. These caps never
+    pause the schedules: the counter restarts on its own when the window
+    rolls over, so runs resume then (or at once on the owner's reset), and
+    the blocked fires are simply skipped. A run already started isn't
+    checked here. One thread message per window, and one more each time the
+    owner resets it.
+
+    The spend and the message read one clock, taken before the reads, so a
+    read that runs past the end of a window is reported as that window's."""
+    caps: list[tuple[SpendWindow, int | None]] = [
+        ("fivehour", effective_five_hour_budget(expert)),
+        ("day", effective_daily_budget(expert)),
+    ]
+    now = spend_now()
+    for window, cap in caps:
+        if cap is None:
+            continue
+        spent = await get_spend(expert.id, window, now)
+        if spent < cap:
+            continue
+        await _post_window_message(user_id, expert, window, spent, cap, now)
+        label = _WINDOW_LABELS[window]
+        raise ExpertRunPausedError(
+            f"{expert.name} hit her {label} credit limit ({spent}/{cap}); "
+            "new runs can start again when it resets.",
+            expert.id,
+        )
+
+
+async def _post_window_message(
+    user_id: str,
+    expert: prisma.models.Expert,
+    window: SpendWindow,
+    spent: int,
+    cap: int,
+    now: datetime,
+) -> None:
+    """Tell the owner a short limit stopped a run, in the window *now* falls
+    in, the one its spend was read from. Deduped via the deterministic
+    message id: once per expert per window, and once more each time the
+    owner resets it there, so a limit reset and used up again in the same
+    window is said again. Never raises."""
+    if expert.organizationId is None:
+        return
+    label = _WINDOW_LABELS[window]
+    bucket = window_start(window, now).isoformat()
+    resets_so_far = await get_reset_count(expert.id, window, now)
+    message_id = str(
+        uuid.uuid5(
+            _POST_NAMESPACE,
+            f"budget-{window}:{expert.id}:{bucket}:{resets_so_far}",
+        )
+    )
+    resets = window_end(window, now).strftime("%H:%M UTC")
+    content = (
+        f"I've reached my {label} credit limit ({spent} of {cap} credits), "
+        f"so new runs are skipped until it resets at {resets}. You can also "
+        "reset it on my page, which you can open from the Team page."
+    )
+    try:
+        await chat_db.append_expert_run_message(
+            user_id=user_id,
+            expert_id=expert.id,
+            content=content,
+            message_id=message_id,
+            organization_id=expert.organizationId,
+            team_id=expert.teamId,
+        )
+    except Exception as e:
+        logger.warning(
+            f"Failed to post {window} limit message for expert #{expert.id}: "
+            f"{type(e).__name__}: {e}"
+        )
 
 
 async def _post_budget_message(
@@ -563,6 +765,8 @@ async def _post_budget_message(
     """Post the warning/pause message into the expert's thread. Deduped to
     once per expert per week per kind via the deterministic message id.
     Never raises — a failed post must not affect the run decision."""
+    if expert.organizationId is None:
+        return
     year, week, _ = datetime.now(timezone.utc).isocalendar()
     kind = "pause" if breached else "warn"
     message_id = str(
@@ -587,6 +791,8 @@ async def _post_budget_message(
             expert_id=expert.id,
             content=content,
             message_id=message_id,
+            organization_id=expert.organizationId,
+            team_id=expert.teamId,
         )
     except Exception as e:
         logger.warning(

@@ -1,7 +1,16 @@
+---
+description: Create, list, update and delete monitors that keep Exa Websets updated on a schedule.
+layout:
+  description:
+    visible: false
+---
+
 # Exa Websets Monitor
 <!-- MANUAL: file_description -->
 Blocks for creating scheduled monitors to automatically update Exa websets.
 <!-- END MANUAL -->
+
+[Exa on AutoGPT](https://agpt.co/integrations/exa/)
 
 ## Exa Create Monitor
 

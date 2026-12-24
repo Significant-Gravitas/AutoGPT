@@ -20,8 +20,14 @@ import { PostgresDialect } from "kysely";
 import { assertSignInAllowed, assertSignUpAllowed } from "./access-blocks";
 import { authDbPool } from "./auth-db-pool";
 import { assertNotBannedAddress } from "./ban-record";
+import {
+  AUTH_COOKIE_PREFIX,
+  getAuthBaseURL,
+  usesSecureCookies,
+} from "./base-url";
 import { getTrustedClientIP, trustedProxies } from "./client-ip";
 import { DISABLED_AUTH_PATHS } from "./disabled-paths";
+import { IP_ADDRESS_HEADERS } from "./ip-address-headers";
 import { assertNotDisposableEmail } from "./disposable-email";
 import { runAfterResponse } from "./background-tasks";
 import { mirrorVerifiedEmailToPlatformUser } from "./email-mirror";
@@ -37,6 +43,12 @@ import { emailRepeatSignUp } from "./existing-user-sign-up";
 import { capAuthEmailsPerIP, IP_CAPPED_PATHS } from "./ip-email-cap";
 import { recordAuthIP } from "./ip-log";
 import {
+  isLinkForAnotherAccount,
+  OTHER_ACCOUNT_PATH,
+  readVerificationLink,
+} from "./link-account";
+import { assertFollowedAsPage } from "./page-loads";
+import {
   AUTH_PASSWORD_BCRYPT_COST,
   AUTH_PASSWORD_MIN_LENGTH,
 } from "./password-policy";
@@ -44,6 +56,10 @@ import {
   platformUserExists,
   provisionPlatformUser,
 } from "./provision-platform-user";
+import {
+  assertProfileFieldsFit,
+  USER_ROW_MAX_LENGTHS,
+} from "./profile-field-limits";
 import { assertProviderVerifiedEmail } from "./provider-verified-email";
 import {
   recordResetLinkAddress,
@@ -62,7 +78,7 @@ import {
   noteSignUp,
 } from "./sign-in-code-emails";
 import { signInCode } from "./sign-in-code-plugin";
-import { JWKS_ALG } from "./service-token";
+import { SIGNING_KEY_OPTIONS } from "./signing-keys";
 import {
   isSignupAllowed,
   readSignupGateConfig,
@@ -70,6 +86,7 @@ import {
 } from "./signup-gate";
 import { supabaseBridge } from "./supabase-bridge";
 import { getMicrosoftLoginProvider } from "./microsoft-login";
+import { nativeMicrosoftIdToken } from "./microsoft-native-sign-in";
 import {
   assertSignInScopes,
   withoutProviderTokens,
@@ -80,13 +97,14 @@ import {
   microsoftLoginProvider,
 } from "./sign-in-connection";
 import { assertMicrosoftSignUpAllowed } from "./microsoft-sign-up-policy";
-import { assertTeamEmailUsesGoogle } from "./team-email-policy";
+import {
+  assertTeamEmailUsesGoogle,
+  CHANGE_EMAIL_PATH,
+  isTeamEmail,
+} from "./team-email-policy";
 import { sendVerificationLink } from "./verification-link";
 
-const baseURL =
-  process.env.BETTER_AUTH_URL ||
-  process.env.NEXT_PUBLIC_FRONTEND_BASE_URL ||
-  "http://localhost:3000";
+const baseURL = getAuthBaseURL();
 
 function getSocialProviders() {
   const providers: NonNullable<BetterAuthOptions["socialProviders"]> = {};
@@ -107,9 +125,14 @@ function getSocialProviders() {
   if (apple) providers.apple = apple;
 
   const microsoft = getMicrosoftLoginProvider();
-  return microsoft
-    ? { ...providers, microsoft: microsoftLoginProvider(microsoft) }
-    : providers;
+  if (!microsoft) return providers;
+  return {
+    ...providers,
+    microsoft: {
+      ...microsoftLoginProvider(microsoft),
+      ...nativeMicrosoftIdToken(microsoft),
+    },
+  };
 }
 
 async function findAppleAccountUser(
@@ -173,6 +196,19 @@ export const auth = betterAuth({
   disabledPaths: DISABLED_AUTH_PATHS,
   hooks: {
     before: createAuthMiddleware(async (ctx) => {
+      assertFollowedAsPage(ctx.path, ctx.headers ?? ctx.request?.headers);
+      // Before the endpoint reads the link, so it still works after a sign-out.
+      if (ctx.path === "/verify-email") {
+        const link = await readVerificationLink(
+          ctx.query?.token,
+          ctx.context.secret,
+        );
+        if (link && isLinkForAnotherAccount(link, await readSession(ctx))) {
+          throw ctx.redirect(OTHER_ACCOUNT_PATH);
+        }
+      }
+      // Before the lookups, so a sign-up is answered alike with or without an account.
+      assertProfileFieldsFit(ctx.body);
       assertAppleSignInRequest(ctx.path, ctx.body);
       await assertSignInScopes(ctx.path, ctx.body);
       // Sign-in and reset emails are limited per IP and address (attempt-limits.ts).
@@ -215,6 +251,14 @@ export const auth = betterAuth({
       // Also before the lookup, so it answers alike with or without an account.
       if (signUpEmail) {
         assertSignUpPolicy(signUpEmail, ctx);
+      }
+      // A change of address too, as in user.update.before, but here before the
+      // lookup, so a team address is answered alike with or without an account.
+      if (
+        ctx.path === CHANGE_EMAIL_PATH &&
+        typeof ctx.body?.newEmail === "string"
+      ) {
+        await assertEmailChangePolicy(ctx, ctx.body.newEmail);
       }
     }),
     // A reset link only reaches whoever holds the address it was mailed to,
@@ -260,6 +304,8 @@ export const auth = betterAuth({
           // First, so an unverified address is answered the same whether or
           // not an account uses it, before any later check tells them apart.
           assertProviderVerifiedEmail(user, ctx);
+          // Also covers rows no request body carried: a provider's profile.
+          assertProfileFieldsFit(user, USER_ROW_MAX_LENGTHS);
           // Microsoft's next: its refusals carry codes /login explains.
           assertMicrosoftSignUpAllowed(user, ctx);
           assertSignUpPolicy(user.email, ctx);
@@ -303,6 +349,17 @@ export const auth = betterAuth({
         },
       },
       update: {
+        // Every check shares this one hook; a `before` key cannot be declared twice.
+        // An admin's update carries its fields nested, out of hooks.before's view.
+        // An address an account moves to without proving it gets the same
+        // team-address rule as a sign-up (team-email-policy.ts).
+        before: async (
+          user: Record<string, unknown> & { email?: string },
+          ctx: HookContext,
+        ) => {
+          assertProfileFieldsFit(user, USER_ROW_MAX_LENGTHS);
+          if (user.email) assertTeamEmailUsesGoogle(user.email, ctx);
+        },
         // updateUserByEmail (fired when a change-email link is confirmed)
         // runs this hook post-commit; mirror the now-verified email onto the
         // platform User row so notifications/Stripe track the confirmed
@@ -391,9 +448,16 @@ export const auth = betterAuth({
     },
   },
   advanced: {
+    // Better Auth's own choices, made explicit: the middleware looks the
+    // session cookie and its cache up under the names these give them.
+    cookiePrefix: AUTH_COOKIE_PREFIX,
+    useSecureCookies: usesSecureCookies(baseURL),
     // Behind a proxy chain the client IP is only resolvable from the hops the
     // operator lists; without them every such caller shares one rate-limit bucket.
-    ipAddress: { trustedProxies: trustedProxies() },
+    ipAddress: {
+      ipAddressHeaders: IP_ADDRESS_HEADERS,
+      trustedProxies: trustedProxies(),
+    },
     database: {
       // Keep UUID ids: platform User rows reuse the auth user id, and all
       // pre-migration ids are Supabase UUIDs.
@@ -517,12 +581,13 @@ export const auth = betterAuth({
       // confirmation link sent to their CURRENT address. That's the
       // anti-takeover protection Supabase's secure-email-change gave us, so
       // the backend mailer (Postmark) must be configured for it to work in
-      // production. Unverified users (email verification is off) have the
-      // change applied immediately with no email. `sendChangeEmailVerification`
-      // is NOT a Better Auth key; the real ones are `sendChangeEmailConfirmation`
-      // (verified path) + `updateEmailWithoutVerification` (unverified path).
+      // production. An unverified user's change applies at once only with
+      // email verification off; with it on, it waits for the link Better Auth
+      // mails the new address. `sendChangeEmailVerification` is NOT a Better
+      // Auth key; the real ones are `sendChangeEmailConfirmation` (verified
+      // path) + `updateEmailWithoutVerification` (unverified path).
       enabled: true,
-      updateEmailWithoutVerification: true,
+      updateEmailWithoutVerification: !requireEmailVerification,
       sendChangeEmailConfirmation: async ({
         user,
         newEmail,
@@ -551,11 +616,8 @@ export const auth = betterAuth({
       schema: {
         jwks: { modelName: "UserAuthJwks" },
       },
-      jwks: {
-        // Shared with mintServiceToken — whichever signs first creates the
-        // JWKS keypair, so the two must never disagree.
-        keyPairConfig: { alg: JWKS_ALG },
-      },
+      // Shared with mintServiceToken, so the two never disagree on the key.
+      ...SIGNING_KEY_OPTIONS,
       jwt: {
         issuer: baseURL,
         // The Python backend validates `aud == "authenticated"` — the same
@@ -596,6 +658,25 @@ function assertSignUpPolicy(email: string, ctx: { path?: string } | null) {
       message: decision.reason ?? "Signups are not allowed.",
     });
   }
+}
+
+// The session a hook's endpoint will see, a bearer token included: hooks.before
+// runs ahead of the bearer plugin's own.
+async function readSession(ctx: { headers?: Headers }) {
+  return auth.api.getSession({
+    headers: ctx.headers ?? new Headers(),
+    query: { disableCookieCache: true, disableRefresh: true },
+  });
+}
+
+async function assertEmailChangePolicy(
+  ctx: { path?: string; headers?: Headers },
+  newEmail: string,
+) {
+  if (!isTeamEmail(newEmail)) return;
+  const session = await readSession(ctx);
+  if (!session || session.user.emailVerified === true) return;
+  assertTeamEmailUsesGoogle(newEmail, ctx);
 }
 
 // IP and email-domain blocks from /admin/users (access-blocks.ts) and the ban

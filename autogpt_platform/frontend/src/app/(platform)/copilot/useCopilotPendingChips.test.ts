@@ -136,6 +136,7 @@ function setupHook(initialMessages: Messages) {
   const view = renderHook(
     ({ messages }) =>
       useCopilotPendingChips({
+        sessionTenantScope: { organizationId: null, teamId: null },
         sessionId: "s1",
         status: "streaming",
         messages,
@@ -160,6 +161,69 @@ describe("useCopilotPendingChips", () => {
     mockBufferDrained();
   });
   afterEach(cleanup);
+
+  it("remembers how many rows were already drained when a follow-up was queued", async () => {
+    const appendLocalUserRows = vi.fn();
+    const view = renderHook(
+      (drainedCount: number) =>
+        useCopilotPendingChips({
+          sessionTenantScope: { organizationId: null, teamId: null },
+          sessionId: "s1",
+          status: "streaming",
+          messages: [],
+          drainedCount,
+          appendLocalUserRows,
+        }),
+      { initialProps: 1 },
+    );
+
+    act(() => {
+      view.result.current.queueMessage("mike");
+    });
+    view.rerender(2);
+    await waitFor(() =>
+      expect(appendLocalUserRows).toHaveBeenCalledWith([
+        expect.objectContaining({ text: "mike", drainedBefore: 1 }),
+      ]),
+    );
+  });
+
+  it("uses the row count at the peek when restoring a queued follow-up", async () => {
+    mockGetPending.mockResolvedValueOnce({
+      status: 200,
+      data: { count: 1, messages: ["mike"] },
+      headers: new Headers(),
+    } as Awaited<ReturnType<typeof getV2GetPendingMessages>>);
+    const appendLocalUserRows = vi.fn();
+    const view = renderHook(
+      ({
+        status,
+        drainedCount,
+      }: {
+        status: ChatStatus;
+        drainedCount: number;
+      }) =>
+        useCopilotPendingChips({
+          sessionTenantScope: { organizationId: null, teamId: null },
+          sessionId: "s1",
+          status,
+          messages: [],
+          drainedCount,
+          appendLocalUserRows,
+        }),
+      { initialProps: { status: "ready" as ChatStatus, drainedCount: 1 } },
+    );
+    await waitFor(() =>
+      expect(view.result.current.queuedMessages).toEqual(["mike"]),
+    );
+    view.rerender({ status: "submitted", drainedCount: 1 });
+    view.rerender({ status: "streaming", drainedCount: 2 });
+    await waitFor(() =>
+      expect(appendLocalUserRows).toHaveBeenCalledWith([
+        expect.objectContaining({ text: "mike", drainedBefore: 1 }),
+      ]),
+    );
+  });
 
   it("queues a message on a plain-HTTP LAN origin, where crypto.randomUUID is missing", () => {
     const originalCrypto = globalThis.crypto;
@@ -196,7 +260,9 @@ describe("useCopilotPendingChips", () => {
     });
 
     await waitFor(() => {
-      expect(mockGetPending).toHaveBeenCalledWith("s1");
+      expect(mockGetPending).toHaveBeenCalledWith("s1", {
+        headers: { "X-Org-Id": "", "X-Team-Id": "" },
+      });
       // Chip cleared from the strip…
       expect(view.result.current.queuedMessages).toEqual([]);
     });
@@ -243,7 +309,9 @@ describe("useCopilotPendingChips", () => {
     });
 
     await waitFor(() => {
-      expect(mockGetPending).toHaveBeenCalledWith("s1");
+      expect(mockGetPending).toHaveBeenCalledWith("s1", {
+        headers: { "X-Org-Id": "", "X-Team-Id": "" },
+      });
       expect(view.result.current.queuedMessages).toEqual([]);
     });
     expect(renderedUserRows(getMessages())).toEqual([
@@ -426,7 +494,9 @@ describe("useCopilotPendingChips", () => {
     });
 
     await waitFor(() => {
-      expect(mockGetPending).toHaveBeenCalledWith("s1");
+      expect(mockGetPending).toHaveBeenCalledWith("s1", {
+        headers: { "X-Org-Id": "", "X-Team-Id": "" },
+      });
       expect(view.result.current.queuedMessages).toEqual([]);
     });
 
@@ -463,7 +533,11 @@ describe("useCopilotPendingChips", () => {
       rerender([placeholder, assistantMessage(0)]);
     });
 
-    await waitFor(() => expect(mockGetPending).toHaveBeenCalledWith("s1"));
+    await waitFor(() =>
+      expect(mockGetPending).toHaveBeenCalledWith("s1", {
+        headers: { "X-Org-Id": "", "X-Team-Id": "" },
+      }),
+    );
     expect(view.result.current.queuedMessages).toEqual(["follow up"]);
     expect(getMessages().some((m) => m.id.startsWith("promoted-"))).toBe(false);
 
@@ -491,7 +565,9 @@ describe("useCopilotPendingChips", () => {
     });
 
     await waitFor(() => {
-      expect(mockGetPending).toHaveBeenCalledWith("s1");
+      expect(mockGetPending).toHaveBeenCalledWith("s1", {
+        headers: { "X-Org-Id": "", "X-Team-Id": "" },
+      });
       expect(view.result.current.queuedMessages).toEqual([]);
     });
     const ids = getMessages().map((m) => m.id);
@@ -657,7 +733,11 @@ describe("useCopilotPendingChips", () => {
       view.rerender({ messages: [assistantMessage(1)] });
     });
 
-    await waitFor(() => expect(mockGetPending).toHaveBeenCalledWith("s1"));
+    await waitFor(() =>
+      expect(mockGetPending).toHaveBeenCalledWith("s1", {
+        headers: { "X-Org-Id": "", "X-Team-Id": "" },
+      }),
+    );
     expect(
       getMessages().some((m) =>
         m.id.startsWith("promoted-midturn-pending-chip-"),
@@ -677,6 +757,7 @@ describe("useCopilotPendingChips", () => {
     const view = renderHook(
       ({ messages, sessionId }) =>
         useCopilotPendingChips({
+          sessionTenantScope: { organizationId: null, teamId: null },
           sessionId,
           status: "streaming",
           messages,
@@ -728,7 +809,9 @@ describe("useCopilotPendingChips", () => {
         await vi.advanceTimersByTimeAsync(10_000);
       });
 
-      expect(mockGetPending).toHaveBeenCalledWith("s1");
+      expect(mockGetPending).toHaveBeenCalledWith("s1", {
+        headers: { "X-Org-Id": "", "X-Team-Id": "" },
+      });
       expect(
         getMessages().some((m) =>
           m.id.startsWith("promoted-midturn-pending-chip-"),
@@ -776,6 +859,7 @@ describe("useCopilotPendingChips", () => {
       const view = renderHook(
         ({ status }) =>
           useCopilotPendingChips({
+            sessionTenantScope: { organizationId: null, teamId: null },
             sessionId: "s1",
             status,
             messages: [],
@@ -807,6 +891,7 @@ describe("useCopilotPendingChips", () => {
       const view = renderHook(
         () =>
           useCopilotPendingChips({
+            sessionTenantScope: { organizationId: null, teamId: null },
             sessionId: "s1",
             status: "ready",
             messages: [],
@@ -829,6 +914,7 @@ describe("useCopilotPendingChips", () => {
       const view = renderHook(
         ({ status }) =>
           useCopilotPendingChips({
+            sessionTenantScope: { organizationId: null, teamId: null },
             sessionId: "s1",
             status,
             messages: [],
@@ -861,6 +947,7 @@ describe("useCopilotPendingChips", () => {
       const view = renderHook(
         ({ status }) =>
           useCopilotPendingChips({
+            sessionTenantScope: { organizationId: null, teamId: null },
             sessionId: "s1",
             status,
             messages: [],
@@ -891,6 +978,7 @@ describe("useCopilotPendingChips", () => {
       const view = renderHook(
         ({ status }) =>
           useCopilotPendingChips({
+            sessionTenantScope: { organizationId: null, teamId: null },
             sessionId: "s1",
             status,
             messages: [],
@@ -922,6 +1010,7 @@ describe("useCopilotPendingChips", () => {
       const setMessages = vi.fn();
       const view = renderHook(() =>
         useCopilotPendingChips({
+          sessionTenantScope: { organizationId: null, teamId: null },
           sessionId: "s1",
           status: "ready",
           messages: [],
@@ -955,6 +1044,7 @@ describe("useCopilotPendingChips", () => {
       const { rendered, reasons } = await unhandledRejectionsDuring(() =>
         renderHook(() =>
           useCopilotPendingChips({
+            sessionTenantScope: { organizationId: null, teamId: null },
             sessionId: "s1",
             status: "ready",
             messages: [],
@@ -963,18 +1053,27 @@ describe("useCopilotPendingChips", () => {
         ),
       );
 
-      expect(mockGetPending).toHaveBeenCalledWith("s1");
+      expect(mockGetPending).toHaveBeenCalledWith("s1", {
+        headers: { "X-Org-Id": "", "X-Team-Id": "" },
+      });
       expect(rendered.result.current.queuedMessages).toEqual([]);
       expect(reasons).toEqual([]);
     });
 
-    it("still surfaces a peek that fails for any other reason", async () => {
-      const serverError = new ApiError("Internal Server Error", 500, {});
-      mockGetPending.mockRejectedValue(serverError);
+    it.each([
+      [
+        "the proxy cannot reach the backend",
+        new ApiError("fetch failed", 502, { detail: "fetch failed" }),
+      ],
+      ["the backend errors", new ApiError("Internal Server Error", 500, {})],
+      ["the network drops", new TypeError("Failed to fetch")],
+    ])("ends the peek quietly when %s", async (_case, transientError) => {
+      mockGetPending.mockRejectedValue(transientError);
 
-      const { reasons } = await unhandledRejectionsDuring(() =>
+      const { rendered, reasons } = await unhandledRejectionsDuring(() =>
         renderHook(() =>
           useCopilotPendingChips({
+            sessionTenantScope: { organizationId: null, teamId: null },
             sessionId: "s1",
             status: "ready",
             messages: [],
@@ -983,7 +1082,60 @@ describe("useCopilotPendingChips", () => {
         ),
       );
 
-      expect(reasons).toEqual([serverError]);
+      expect(mockGetPending).toHaveBeenCalledWith("s1", {
+        headers: { "X-Org-Id": "", "X-Team-Id": "" },
+      });
+      expect(rendered.result.current.queuedMessages).toEqual([]);
+      expect(reasons).toEqual([]);
+    });
+
+    it("keeps the chips already shown when a later peek fails", async () => {
+      mockGetPending.mockResolvedValueOnce({
+        status: 200,
+        data: { count: 1, messages: ["queued earlier"] },
+        headers: new Headers(),
+      } as Awaited<ReturnType<typeof getV2GetPendingMessages>>);
+      const view = renderHook(
+        ({ status }) =>
+          useCopilotPendingChips({
+            sessionTenantScope: { organizationId: null, teamId: null },
+            sessionId: "s1",
+            status,
+            messages: [],
+            setMessages: vi.fn(),
+          }),
+        { initialProps: { status: "ready" as ChatStatus } },
+      );
+      await waitFor(() =>
+        expect(view.result.current.queuedMessages).toEqual(["queued earlier"]),
+      );
+
+      mockGetPending.mockRejectedValue(new ApiError("Bad Gateway", 502, {}));
+      view.rerender({ status: "submitted" });
+      view.rerender({ status: "streaming" });
+      await act(async () => {});
+
+      expect(mockGetPending).toHaveBeenCalledTimes(2);
+      expect(view.result.current.queuedMessages).toEqual(["queued earlier"]);
+    });
+
+    it("still surfaces a peek that fails for any other reason", async () => {
+      const badRequest = new ApiError("Bad Request", 400, {});
+      mockGetPending.mockRejectedValue(badRequest);
+
+      const { reasons } = await unhandledRejectionsDuring(() =>
+        renderHook(() =>
+          useCopilotPendingChips({
+            sessionTenantScope: { organizationId: null, teamId: null },
+            sessionId: "s1",
+            status: "ready",
+            messages: [],
+            setMessages: vi.fn(),
+          }),
+        ),
+      );
+
+      expect(reasons).toEqual([badRequest]);
     });
   });
 });
@@ -1001,3 +1153,61 @@ async function unhandledRejectionsDuring<T>(render: () => T) {
     process.off("unhandledRejection", record);
   }
 }
+
+describe("saved pending-message scope", () => {
+  afterEach(cleanup);
+  it("waits for saved scope and pins every read across navigation", async () => {
+    mockGetPending.mockReset();
+    mockBufferDrained();
+    const { useOrgTeamStore } = await import("@/services/org-team/store");
+    useOrgTeamStore.setState({
+      activeOrgID: "nav-b",
+      activeTeamID: "nav-team-b",
+    });
+    const view = renderHook(
+      ({ scope, status }) =>
+        useCopilotPendingChips({
+          sessionId: "saved-chat",
+          sessionTenantScope: scope,
+          status,
+          messages: [],
+        }),
+      {
+        initialProps: {
+          scope: undefined as Parameters<
+            typeof useCopilotPendingChips
+          >[0]["sessionTenantScope"],
+          status: "ready" as ChatStatus,
+        },
+      },
+    );
+    expect(mockGetPending).not.toHaveBeenCalled();
+    view.rerender({
+      scope: { organizationId: "saved-a", teamId: "saved-team-a" },
+      status: "ready",
+    });
+    await waitFor(() =>
+      expect(mockGetPending).toHaveBeenLastCalledWith("saved-chat", {
+        headers: { "X-Org-Id": "saved-a", "X-Team-Id": "saved-team-a" },
+      }),
+    );
+    useOrgTeamStore.setState({
+      activeOrgID: "nav-c",
+      activeTeamID: "nav-team-c",
+    });
+    view.rerender({
+      scope: { organizationId: "saved-a", teamId: "saved-team-a" },
+      status: "submitted",
+    });
+    view.rerender({
+      scope: { organizationId: "saved-a", teamId: "saved-team-a" },
+      status: "streaming",
+    });
+    await waitFor(() => expect(mockGetPending).toHaveBeenCalledTimes(2));
+    expect(mockGetPending).toHaveBeenLastCalledWith("saved-chat", {
+      headers: { "X-Org-Id": "saved-a", "X-Team-Id": "saved-team-a" },
+    });
+    view.unmount();
+    useOrgTeamStore.setState({ activeOrgID: null, activeTeamID: null });
+  });
+});

@@ -6,19 +6,23 @@ import sys
 from collections.abc import Callable
 from contextlib import nullcontext
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from autogpt_libs.auth.permissions import TeamAction
 from fastapi import WebSocket
 from redis.exceptions import ConnectionError as RedisConnectionError
 
+from backend.api import conn_manager as conn_manager_module
 from backend.api.conn_manager import (
     MAX_SOCKETS_PER_USER,
     MAX_SUBSCRIPTIONS_PER_SOCKET,
+    SCOPE_CHECK_HOLDS_S,
     WS_CLOSE_EVENT_STREAM_LOST,
     WS_CLOSE_TRY_AGAIN_LATER,
     ConnectionManager,
+    _ExecutionSubscriptionScope,
     _graph_execs_channel_key,
     _notification_bus_channel,
     _ShardStream,
@@ -29,6 +33,7 @@ from backend.api.model import WSMethod
 from backend.api.ws_outbox import ENTRY_OVERHEAD_BYTES, WSBacklog, WSOutbox
 from backend.data.execution import GraphExecutionMeta, graph_all_channel
 from backend.data.sharded_pubsub import EventStreamLostError
+from backend.util.testing import cancel_left_running
 
 
 class _FakePubSub:
@@ -42,6 +47,11 @@ class _FakePubSub:
         self.aclose = AsyncMock()
         self.connection: MagicMock | None = None
         self.inbox: asyncio.Queue[Any] = asyncio.Queue()
+        # Set by a test: a read cancelled from then on ends only once this is
+        # set too (or it is cancelled again), as redis-py's can take a while
+        # dropping its connection. ``ending`` is set while it waits.
+        self.end_after: asyncio.Event | None = None
+        self.ending = asyncio.Event()
 
     async def connect(self) -> None:
         self.connection = MagicMock()
@@ -58,6 +68,11 @@ class _FakePubSub:
                 item = await self.inbox.get()
         except TimeoutError:
             return None
+        except asyncio.CancelledError:
+            if self.end_after is not None:
+                self.ending.set()
+                await self.end_after.wait()
+            raise
         if isinstance(item, BaseException):
             raise item
         return item
@@ -105,8 +120,10 @@ def fake_redis():
 
 
 @pytest.fixture
-async def connection_manager():
+async def connection_manager(monkeypatch):
+    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
     cm = ConnectionManager()
+    cm._execution_scope_is_live = AsyncMock(return_value=True)
     yield cm
     # Stop every pump a test left running.
     for ws in list(cm._ws_streams):
@@ -133,6 +150,8 @@ def _meta(graph_id: str = "test_graph") -> MagicMock:
     meta.id = "graph-exec-1"
     meta.user_id = "user-1"
     meta.graph_id = graph_id
+    meta.organization_id = "org-1"
+    meta.team_id = "team-1"
     return meta
 
 
@@ -196,19 +215,31 @@ async def test_unsubscribe(
     mock_websocket: AsyncMock,
     fake_redis: _FakeRedis,
 ) -> None:
-    await connection_manager.subscribe_graph_execs(
-        user_id="user-1", graph_id="graph-1", websocket=mock_websocket
-    )
-    await connection_manager.subscribe_graph_execs(
-        user_id="user-1", graph_id="graph-2", websocket=mock_websocket
-    )
+    for graph_id in ("graph-1", "graph-2"):
+        await connection_manager.subscribe_graph_execs(
+            user_id="user-1",
+            graph_id=graph_id,
+            organization_id="org-1",
+            team_id="team-1",
+            websocket=mock_websocket,
+        )
 
     await connection_manager.unsubscribe_graph_execs(
-        user_id="user-1", graph_id="graph-1", websocket=mock_websocket
+        user_id="user-1",
+        graph_id="graph-1",
+        organization_id="org-1",
+        team_id="team-1",
+        websocket=mock_websocket,
     )
 
-    assert "user-1|graph#graph-1|executions" not in connection_manager.subscriptions
-    assert "user-1|graph#graph-2|executions" in connection_manager.subscriptions
+    assert (
+        "user-1|org#org-1|team#team-1|graph#graph-1|executions"
+        not in connection_manager.subscriptions
+    )
+    assert (
+        "user-1|org#org-1|team#team-1|graph#graph-2|executions"
+        in connection_manager.subscriptions
+    )
     fake_redis.pubsubs[0].sunsubscribe.assert_awaited_once_with(
         event_bus_channel("{user-1/graph-1}/all")
     )
@@ -237,7 +268,15 @@ def test_graph_exec_channel_key_shape() -> None:
 
 
 def test_graph_execs_channel_key_shape() -> None:
-    assert _graph_execs_channel_key("u", graph_id="g") == "u|graph#g|executions"
+    assert (
+        _graph_execs_channel_key(
+            "u",
+            graph_id="g",
+            organization_id="org-1",
+            team_id="team-1",
+        )
+        == "u|org#org-1|team#team-1|graph#g|executions"
+    )
 
 
 # ---------- One Redis connection per shard per socket ----------
@@ -257,7 +296,11 @@ async def test_a_sockets_subscriptions_share_one_connection_per_shard(
         await connection_manager.connect_socket(mock_websocket, user_id="user-1")
     for i in range(60):
         await connection_manager.subscribe_graph_execs(
-            user_id="user-1", graph_id=f"graph-{i}", websocket=mock_websocket
+            user_id="user-1",
+            graph_id=f"graph-{i}",
+            organization_id=None,
+            team_id=None,
+            websocket=mock_websocket,
         )
 
     assert len(fake_redis.subscribed()) == 61  # 60 graphs + notifications
@@ -341,7 +384,11 @@ async def test_subscriptions_per_socket_are_capped(
     async def subscribe(i: int) -> str:
         if method == "graph_execs":
             return await connection_manager.subscribe_graph_execs(
-                user_id="user-1", graph_id=f"g-{i}", websocket=mock_websocket
+                user_id="user-1",
+                graph_id=f"g-{i}",
+                organization_id=None,
+                team_id=None,
+                websocket=mock_websocket,
             )
         return await connection_manager.subscribe_graph_exec(
             user_id="user-1", graph_exec_id=f"e-{i}", websocket=mock_websocket
@@ -407,7 +454,11 @@ async def test_streams_per_shard_are_capped_per_process(
     # Shard 1 now holds two streams (ws1's and ws3's notifications).
     with pytest.raises(ValueError, match="Server busy"):
         await connection_manager.subscribe_graph_execs(
-            user_id="u-b", graph_id="g", websocket=ws2
+            user_id="u-b",
+            graph_id="g",
+            organization_id=None,
+            team_id=None,
+            websocket=ws2,
         )
     assert not await connection_manager.connect_socket(ws4, user_id="u-c")
     assert ws4.close.await_args.kwargs["code"] == WS_CLOSE_TRY_AGAIN_LATER
@@ -458,12 +509,20 @@ async def test_unsubscribing_a_streams_last_channel_frees_its_slot(
     ):
         assert await connection_manager.connect_socket(mock_websocket, user_id="u-a")
         await connection_manager.subscribe_graph_execs(
-            user_id="u-a", graph_id="g", websocket=mock_websocket
+            user_id="u-a",
+            graph_id="g",
+            organization_id=None,
+            team_id=None,
+            websocket=mock_websocket,
         )
         assert not await connection_manager.connect_socket(other, user_id="u-b")
 
         await connection_manager.unsubscribe_graph_execs(
-            user_id="u-a", graph_id="g", websocket=mock_websocket
+            user_id="u-a",
+            graph_id="g",
+            organization_id=None,
+            team_id=None,
+            websocket=mock_websocket,
         )
         assert await connection_manager.connect_socket(other, user_id="u-b")
 
@@ -1242,12 +1301,17 @@ async def test_subscribe_graph_execs_opens_aggregate_channel(
     await connection_manager.subscribe_graph_execs(
         user_id="user-1",
         graph_id="graph-1",
+        organization_id="org-1",
+        team_id="team-1",
         websocket=mock_websocket,
     )
 
     # Aggregate channel uses {user_id/graph_id} hash tag + /all suffix.
     assert fake_redis.subscribed()[0].endswith("{user-1/graph-1}/all")
-    assert "user-1|graph#graph-1|executions" in connection_manager.subscriptions
+    assert (
+        "user-1|org#org-1|team#team-1|graph#graph-1|executions"
+        in connection_manager.subscriptions
+    )
 
 
 @pytest.mark.asyncio
@@ -1264,7 +1328,11 @@ async def test_a_failed_subscribe_leaves_no_bookkeeping(
         pytest.raises(EventStreamLostError),
     ):
         await connection_manager.subscribe_graph_execs(
-            user_id="user-1", graph_id="graph-1", websocket=mock_websocket
+            user_id="user-1",
+            graph_id="graph-1",
+            organization_id=None,
+            team_id=None,
+            websocket=mock_websocket,
         )
 
     assert connection_manager.subscriptions == {}
@@ -1296,7 +1364,11 @@ async def test_disconnect_closes_every_stream_and_clears_bookkeeping(
     await connection_manager.connect_socket(mock_websocket, user_id="user-1")
     for graph_id in ("a", "b"):
         await connection_manager.subscribe_graph_execs(
-            user_id="user-1", graph_id=graph_id, websocket=mock_websocket
+            user_id="user-1",
+            graph_id=graph_id,
+            organization_id=None,
+            team_id=None,
+            websocket=mock_websocket,
         )
 
     await connection_manager.disconnect_socket(mock_websocket, user_id="user-1")
@@ -1321,7 +1393,11 @@ async def test_a_lost_stream_closes_the_socket(
     """Pub/sub keeps no history, so a socket whose stream broke is closed and
     the client reconnects, resubscribes and refetches what it missed."""
     await connection_manager.subscribe_graph_execs(
-        user_id="user-1", graph_id="graph-1", websocket=mock_websocket
+        user_id="user-1",
+        graph_id="graph-1",
+        organization_id=None,
+        team_id=None,
+        websocket=mock_websocket,
     )
 
     fake_redis.pubsubs[0].inbox.put_nowait(RedisConnectionError("shard gone"))
@@ -1334,6 +1410,152 @@ async def _until(predicate: Callable[[], bool], timeout: float = 5.0) -> None:
     async with asyncio.timeout(timeout):
         while not predicate():
             await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+async def test_subscription_closes_before_forwarding_after_scope_revocation(
+    connection_manager: ConnectionManager,
+    mock_websocket: AsyncMock,
+    fake_redis: _FakeRedis,
+) -> None:
+    connection_manager._execution_scope_is_live.side_effect = [True, False]
+    with patch(
+        "backend.api.conn_manager.execution_db",
+        return_value=_execution_db(_meta()),
+    ):
+        await connection_manager.subscribe_graph_exec(
+            user_id="user-1",
+            graph_exec_id="graph-exec-1",
+            websocket=mock_websocket,
+        )
+
+    fake_redis.pubsubs[0].inbox.put_nowait(
+        {
+            "type": "smessage",
+            "channel": fake_redis.subscribed()[0],
+            "data": b'{"payload":{"event_type":"graph_execution_update"}}',
+        }
+    )
+
+    await _until(lambda: mock_websocket.close.await_count == 1)
+    mock_websocket.close.assert_awaited_once_with(
+        code=4003,
+        reason="Execution subscription access was revoked",
+    )
+    mock_websocket.send_text.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_revoked_member_stops_receiving_once_the_check_is_old(
+    connection_manager: ConnectionManager,
+    mock_websocket: AsyncMock,
+    fake_redis: _FakeRedis,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A socket's scope is checked at its first event and again once that
+    check is SCOPE_CHECK_HOLDS_S old, and a run's scope is read once per hold:
+    events in between cost no database read, and a member whose access was
+    taken away stops receiving at the first event after the hold."""
+    now = [1000.0]
+    monkeypatch.setattr(conn_manager_module, "monotonic", lambda: now[0])
+    reads = _execution_db(_meta("graph-1"))
+    with patch("backend.api.conn_manager.execution_db", return_value=reads):
+        await connection_manager.subscribe_graph_execs(
+            user_id="user-1",
+            graph_id="graph-1",
+            organization_id="org-1",
+            team_id="team-1",
+            websocket=mock_websocket,
+        )
+        live = connection_manager._execution_scope_is_live
+        live.reset_mock()
+        inbox = fake_redis.pubsubs[0].inbox
+        event = {
+            "type": "smessage",
+            "channel": fake_redis.subscribed()[0],
+            "data": json.dumps(
+                {
+                    "payload": {
+                        "event_type": "graph_execution_update",
+                        "id": "graph-exec-1",
+                    }
+                }
+            ),
+        }
+
+        for sent in (1, 2, 3):
+            inbox.put_nowait(event)
+            await _until(lambda: mock_websocket.send_text.await_count == sent)
+        assert live.await_count == 1
+        assert reads.get_graph_execution_meta.await_count == 1
+
+        live.return_value = False
+        now[0] += SCOPE_CHECK_HOLDS_S - 0.5
+        inbox.put_nowait(event)
+        await _until(lambda: mock_websocket.send_text.await_count == 4)
+        mock_websocket.close.assert_not_awaited()
+
+        now[0] += 1.0
+        inbox.put_nowait(event)
+        await _until(lambda: mock_websocket.close.await_count == 1)
+    mock_websocket.close.assert_awaited_once_with(
+        code=4003,
+        reason="Execution subscription access was revoked",
+    )
+    assert mock_websocket.send_text.await_count == 4
+
+
+@pytest.mark.asyncio
+async def test_one_graph_followed_in_two_scopes_shares_its_channel(
+    connection_manager: ConnectionManager,
+    mock_websocket: AsyncMock,
+    fake_redis: _FakeRedis,
+) -> None:
+    """A socket following one graph in two org/team scopes holds one
+    SSUBSCRIBE for it, judges each event against every scope, and keeps the
+    other scope's events flowing when one is dropped."""
+    for team_id in ("team-a", "team-b"):
+        await connection_manager.subscribe_graph_execs(
+            user_id="user-1",
+            graph_id="graph-1",
+            organization_id="org-1",
+            team_id=team_id,
+            websocket=mock_websocket,
+        )
+    assert len(fake_redis.subscribed()) == 1
+    event = {"type": "smessage", "channel": fake_redis.subscribed()[0], "data": "e"}
+    inbox = fake_redis.pubsubs[0].inbox
+    forward = AsyncMock()
+
+    with patch.object(connection_manager, "_forward_exec_event", forward):
+        inbox.put_nowait(event)
+        await _until(lambda: forward.await_count == 2)
+        assert {
+            call.kwargs["required_scope"].team_id for call in forward.await_args_list
+        } == {"team-a", "team-b"}
+
+        await connection_manager.unsubscribe_graph_execs(
+            user_id="user-1",
+            graph_id="graph-1",
+            organization_id="org-1",
+            team_id="team-a",
+            websocket=mock_websocket,
+        )
+        fake_redis.pubsubs[0].sunsubscribe.assert_not_awaited()
+        forward.reset_mock()
+        inbox.put_nowait(event)
+        await _until(lambda: forward.await_count == 1)
+        assert forward.await_args.kwargs["required_scope"].team_id == "team-b"
+
+    await connection_manager.unsubscribe_graph_execs(
+        user_id="user-1",
+        graph_id="graph-1",
+        organization_id="org-1",
+        team_id="team-b",
+        websocket=mock_websocket,
+    )
+    fake_redis.clients[0].aclose.assert_awaited_once()
+    assert connection_manager._ws_scopes[mock_websocket] == {}
 
 
 async def _join(task: asyncio.Task[Any] | None) -> None:
@@ -1368,6 +1590,28 @@ def _graph_event(graph_id: str) -> dict[str, Any]:
     }
 
 
+@pytest.fixture
+def personal_runs():
+    """The runs ``_graph_event`` names, as each event's scope check reads
+    them: the user's, in no organization or team, the scope these tests
+    subscribe in."""
+
+    async def get_graph_execution_meta(*, user_id: str, execution_id: str):
+        run = _meta(execution_id.removeprefix("exec-"))
+        run.id = execution_id
+        run.organization_id = None
+        run.team_id = None
+        return run
+
+    with patch(
+        "backend.api.conn_manager.execution_db",
+        return_value=MagicMock(
+            get_graph_execution_meta=AsyncMock(side_effect=get_graph_execution_meta)
+        ),
+    ):
+        yield
+
+
 class _StuckClient:
     """A socket's client that has stopped reading: each send waits until
     ``reading`` is set, as uvicorn's does while the transport is paused."""
@@ -1388,6 +1632,7 @@ class _StuckClient:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("personal_runs")
 async def test_a_subscribe_is_confirmed_while_a_send_waits_on_the_client(
     connection_manager: ConnectionManager,
     mock_websocket: AsyncMock,
@@ -1400,14 +1645,22 @@ async def test_a_subscribe_is_confirmed_while_a_send_waits_on_the_client(
     monkeypatch.setattr("backend.api.conn_manager._SUBSCRIBE_TIMEOUT_S", 60.0)
     client = _StuckClient(mock_websocket)
     await connection_manager.subscribe_graph_execs(
-        user_id="user-1", graph_id="graph-a", websocket=mock_websocket
+        user_id="user-1",
+        graph_id="graph-a",
+        organization_id=None,
+        team_id=None,
+        websocket=mock_websocket,
     )
     fake_redis.pubsubs[0].inbox.put_nowait(_graph_event("graph-a"))
     try:
         async with asyncio.timeout(_HANG_SECONDS):
             await client.waited_on.wait()
             await connection_manager.subscribe_graph_execs(
-                user_id="user-1", graph_id="graph-b", websocket=mock_websocket
+                user_id="user-1",
+                graph_id="graph-b",
+                organization_id=None,
+                team_id=None,
+                websocket=mock_websocket,
             )
         graph_b = event_bus_channel(graph_all_channel("user-1", "graph-b"))
         assert graph_b in fake_redis.subscribed()
@@ -1419,6 +1672,7 @@ async def test_a_subscribe_is_confirmed_while_a_send_waits_on_the_client(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("personal_runs")
 async def test_a_socket_waiting_on_its_client_holds_up_no_other_socket(
     connection_manager: ConnectionManager, fake_redis: _FakeRedis
 ) -> None:
@@ -1428,7 +1682,11 @@ async def test_a_socket_waiting_on_its_client_holds_up_no_other_socket(
     healthy_ws.send_text = AsyncMock()
     for ws, graph_id in ((stuck_ws, "graph-a"), (healthy_ws, "graph-b")):
         await connection_manager.subscribe_graph_execs(
-            user_id="user-1", graph_id=graph_id, websocket=ws
+            user_id="user-1",
+            graph_id=graph_id,
+            organization_id=None,
+            team_id=None,
+            websocket=ws,
         )
     stuck_inbox, healthy_inbox = (p.inbox for p in fake_redis.pubsubs)
     try:
@@ -1442,6 +1700,7 @@ async def test_a_socket_waiting_on_its_client_holds_up_no_other_socket(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("personal_runs")
 async def test_a_sockets_streams_on_every_shard_share_its_bound(
     connection_manager: ConnectionManager,
     mock_websocket: AsyncMock,
@@ -1455,7 +1714,11 @@ async def test_a_sockets_streams_on_every_shard_share_its_bound(
     client = _StuckClient(mock_websocket)
     for graph_id in ("graph-a", "graph-b"):
         await connection_manager.subscribe_graph_execs(
-            user_id="user-1", graph_id=graph_id, websocket=mock_websocket
+            user_id="user-1",
+            graph_id=graph_id,
+            organization_id=None,
+            team_id=None,
+            websocket=mock_websocket,
         )
     first, second = (p.inbox for p in fake_redis.pubsubs)
     try:
@@ -1516,6 +1779,7 @@ async def test_a_queued_event_of_a_dropped_subscription_never_reaches_the_client
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("personal_runs")
 async def test_a_socket_whose_client_falls_too_far_behind_is_closed(
     connection_manager: ConnectionManager,
     mock_websocket: AsyncMock,
@@ -1529,7 +1793,11 @@ async def test_a_socket_whose_client_falls_too_far_behind_is_closed(
     monkeypatch.setattr("backend.api.ws_outbox.MAX_QUEUED_EVENTS", 3)
     client = _StuckClient(mock_websocket)
     await connection_manager.subscribe_graph_execs(
-        user_id="user-1", graph_id="graph-a", websocket=mock_websocket
+        user_id="user-1",
+        graph_id="graph-a",
+        organization_id=None,
+        team_id=None,
+        websocket=mock_websocket,
     )
     inbox = fake_redis.pubsubs[0].inbox
     inbox.put_nowait(_graph_event("graph-a"))
@@ -1549,6 +1817,7 @@ async def test_a_socket_whose_client_falls_too_far_behind_is_closed(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("personal_runs")
 async def test_a_socket_closed_for_falling_behind_stops_reading_redis(
     connection_manager: ConnectionManager,
     fake_redis: _FakeRedis,
@@ -1566,7 +1835,11 @@ async def test_a_socket_closed_for_falling_behind_stops_reading_redis(
     healthy_ws.send_text = AsyncMock()
     for ws, graph_id in ((stuck_ws, "graph-a"), (healthy_ws, "graph-b")):
         await connection_manager.subscribe_graph_execs(
-            user_id="user-1", graph_id=graph_id, websocket=ws
+            user_id="user-1",
+            graph_id=graph_id,
+            organization_id=None,
+            team_id=None,
+            websocket=ws,
         )
     stuck_redis, healthy_redis = fake_redis.clients
     stuck_inbox, healthy_inbox = (p.inbox for p in fake_redis.pubsubs)
@@ -1579,7 +1852,11 @@ async def test_a_socket_closed_for_falling_behind_stops_reading_redis(
         stuck_redis.aclose.assert_awaited_once()
         with pytest.raises(EventStreamLostError):
             await connection_manager.subscribe_graph_execs(
-                user_id="user-1", graph_id="graph-c", websocket=stuck_ws
+                user_id="user-1",
+                graph_id="graph-c",
+                organization_id=None,
+                team_id=None,
+                websocket=stuck_ws,
             )
         assert len(fake_redis.clients) == 2
 
@@ -1603,7 +1880,11 @@ async def _two_streams_one_slow_to_stop(
     client = _StuckClient(ws)
     for graph_id in ("graph-a", "graph-b"):
         await connection_manager.subscribe_graph_execs(
-            user_id="user-1", graph_id=graph_id, websocket=ws
+            user_id="user-1",
+            graph_id=graph_id,
+            organization_id=None,
+            team_id=None,
+            websocket=ws,
         )
     first, _ = connection_manager._ws_streams[ws].values()
     stopping, release = asyncio.Event(), asyncio.Event()
@@ -1632,6 +1913,7 @@ async def _fall_behind(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("personal_runs")
 async def test_a_slow_client_is_closed_while_its_socket_changes_streams(
     connection_manager: ConnectionManager,
     fake_redis: _FakeRedis,
@@ -1652,14 +1934,26 @@ async def test_a_slow_client_is_closed_while_its_socket_changes_streams(
         async with asyncio.timeout(_HANG_SECONDS):
             await stopping.wait()
         await connection_manager.unsubscribe_graph_execs(
-            user_id="user-1", graph_id="graph-b", websocket=ws
+            user_id="user-1",
+            graph_id="graph-b",
+            organization_id=None,
+            team_id=None,
+            websocket=ws,
         )
         with pytest.raises(EventStreamLostError):
             await connection_manager.subscribe_graph_execs(
-                user_id="user-1", graph_id="graph-c", websocket=ws
+                user_id="user-1",
+                graph_id="graph-c",
+                organization_id=None,
+                team_id=None,
+                websocket=ws,
             )
         await connection_manager.subscribe_graph_execs(
-            user_id="user-1", graph_id="graph-d", websocket=healthy_ws
+            user_id="user-1",
+            graph_id="graph-d",
+            organization_id=None,
+            team_id=None,
+            websocket=healthy_ws,
         )
         release.set()
 
@@ -1681,15 +1975,20 @@ async def test_a_slow_client_is_closed_while_its_socket_changes_streams(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stop", ["raises", "is-cancelled"])
+@pytest.mark.usefixtures("personal_runs")
+@pytest.mark.parametrize(
+    "stop", ["raises", "is-cancelled-closing", "is-cancelled-while-its-pump-ends"]
+)
 async def test_a_slow_client_is_closed_whatever_a_stream_stop_does(
     connection_manager: ConnectionManager,
     fake_redis: _FakeRedis,
     monkeypatch: pytest.MonkeyPatch,
     stop: str,
 ) -> None:
-    """A stop that fails, or a close cancelled midway (as disconnecting the
-    socket does), still sends the client its close."""
+    """A stop that fails still sends the client its close. So does a close
+    cancelled midway (as disconnecting the socket does), whether the stop
+    was closing the stream's connection or waiting for its pump to end; the
+    close is then cancelled itself, with that stream's connection closed."""
     monkeypatch.setattr("backend.api.ws_outbox.MAX_QUEUED_EVENTS", 1)
     ws, client, first, stopping, release = await _two_streams_one_slow_to_stop(
         connection_manager, fake_redis
@@ -1699,14 +1998,22 @@ async def test_a_slow_client_is_closed_whatever_a_stream_stop_does(
         if stop == "raises"
         else nullcontext()
     )
+    pump_ended = asyncio.Event()
+    if stop == "is-cancelled-while-its-pump-ends":
+        fake_redis.pubsubs[0].end_after = pump_ended
     try:
         with failing_stop:
             await _fall_behind(connection_manager, fake_redis, ws, client)
             closer = connection_manager._outboxes[ws]._closer
             assert closer is not None
-            if stop == "is-cancelled":
+            if stop != "raises":
+                waits_on = (
+                    stopping
+                    if stop == "is-cancelled-closing"
+                    else fake_redis.pubsubs[0].ending
+                )
                 async with asyncio.timeout(_HANG_SECONDS):
-                    await stopping.wait()
+                    await waits_on.wait()
                 closer.cancel()
             release.set()
             async with asyncio.timeout(_HANG_SECONDS):
@@ -1718,7 +2025,11 @@ async def test_a_slow_client_is_closed_whatever_a_stream_stop_does(
             assert closer.exception() is None
             # The stream after the failed one still stopped.
             fake_redis.clients[1].aclose.assert_awaited()
+        else:
+            assert closer.cancelled(), "the close kept its cancel"
+            fake_redis.clients[0].aclose.assert_awaited()
     finally:
+        pump_ended.set()
         release.set()
         client.reading.set()
 
@@ -1800,6 +2111,7 @@ async def test_a_stream_stopped_while_a_subscribe_waits_keeps_nothing_running(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("personal_runs")
 async def test_a_stream_stopped_while_it_opens_keeps_nothing_open(
     connection_manager: ConnectionManager,
     fake_redis: _FakeRedis,
@@ -1814,7 +2126,11 @@ async def test_a_stream_stopped_while_it_opens_keeps_nothing_open(
     ws: AsyncMock = AsyncMock(spec=WebSocket)
     client = _StuckClient(ws)
     await connection_manager.subscribe_graph_execs(
-        user_id="user-1", graph_id="graph-a", websocket=ws
+        user_id="user-1",
+        graph_id="graph-a",
+        organization_id=None,
+        team_id=None,
+        websocket=ws,
     )
     opening, opened = asyncio.Event(), asyncio.Event()
     connect = fake_redis.connect
@@ -1833,7 +2149,11 @@ async def test_a_stream_stopped_while_it_opens_keeps_nothing_open(
         ):
             subscribing = asyncio.create_task(
                 connection_manager.subscribe_graph_execs(
-                    user_id="user-1", graph_id="graph-c", websocket=ws
+                    user_id="user-1",
+                    graph_id="graph-c",
+                    organization_id=None,
+                    team_id=None,
+                    websocket=ws,
                 )
             )
             async with asyncio.timeout(_HANG_SECONDS):
@@ -1857,6 +2177,7 @@ async def test_a_stream_stopped_while_it_opens_keeps_nothing_open(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("personal_runs")
 async def test_a_subscribe_that_opens_after_its_socket_retired_fails_at_once(
     connection_manager: ConnectionManager,
     fake_redis: _FakeRedis,
@@ -1871,7 +2192,11 @@ async def test_a_subscribe_that_opens_after_its_socket_retired_fails_at_once(
     ws: AsyncMock = AsyncMock(spec=WebSocket)
     client = _StuckClient(ws)
     await connection_manager.subscribe_graph_execs(
-        user_id="user-1", graph_id="graph-a", websocket=ws
+        user_id="user-1",
+        graph_id="graph-a",
+        organization_id=None,
+        team_id=None,
+        websocket=ws,
     )
     first_stopping, first_stopped = asyncio.Event(), asyncio.Event()
 
@@ -1897,7 +2222,11 @@ async def test_a_subscribe_that_opens_after_its_socket_retired_fails_at_once(
         ):
             subscribing = asyncio.create_task(
                 connection_manager.subscribe_graph_execs(
-                    user_id="user-1", graph_id="graph-c", websocket=ws
+                    user_id="user-1",
+                    graph_id="graph-c",
+                    organization_id=None,
+                    team_id=None,
+                    websocket=ws,
                 )
             )
             async with asyncio.timeout(_HANG_SECONDS):
@@ -1934,6 +2263,7 @@ async def test_a_subscribe_that_opens_after_its_socket_retired_fails_at_once(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("personal_runs")
 async def test_a_full_process_closes_the_socket_furthest_behind(
     connection_manager: ConnectionManager,
     fake_redis: _FakeRedis,
@@ -1948,7 +2278,11 @@ async def test_a_full_process_closes_the_socket_furthest_behind(
     healthy_ws.send_text = AsyncMock()
     for ws, graph_id in ((stuck_ws, "graph-a"), (healthy_ws, "graph-b")):
         await connection_manager.subscribe_graph_execs(
-            user_id="user-1", graph_id=graph_id, websocket=ws
+            user_id="user-1",
+            graph_id=graph_id,
+            organization_id=None,
+            team_id=None,
+            websocket=ws,
         )
     stuck_inbox, healthy_inbox = (p.inbox for p in fake_redis.pubsubs)
     # What each queued event counts: its payload and the queue entry itself.
@@ -1976,17 +2310,25 @@ async def test_a_full_process_closes_the_socket_furthest_behind(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("personal_runs")
 async def test_a_disconnect_cancelled_mid_stop_still_frees_the_sockets_backlog(
     connection_manager: ConnectionManager,
     mock_websocket: AsyncMock,
     fake_redis: _FakeRedis,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """At shutdown a socket's handler is cancelled, maybe while one of its
-    streams is stopping; its outbox must stop anyway, so its backlog stops
-    counting against the process and its send stops waiting."""
+    streams is stopping, and even one whose close outlasts the cancel's wait
+    for it; its outbox must stop anyway, so its backlog stops counting
+    against the process and its send stops waiting."""
+    monkeypatch.setattr("backend.data.sharded_pubsub._CLOSE_WAIT_S", 0.05)
     client = _StuckClient(mock_websocket)
     await connection_manager.subscribe_graph_execs(
-        user_id="user-1", graph_id="graph-a", websocket=mock_websocket
+        user_id="user-1",
+        graph_id="graph-a",
+        organization_id=None,
+        team_id=None,
+        websocket=mock_websocket,
     )
     fake_redis.pubsubs[0].inbox.put_nowait(_graph_event("graph-a"))
     stopping, release = asyncio.Event(), asyncio.Event()
@@ -2020,6 +2362,7 @@ async def test_a_disconnect_cancelled_mid_stop_still_frees_the_sockets_backlog(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("personal_runs")
 async def test_disconnect_ends_a_send_waiting_on_the_client(
     connection_manager: ConnectionManager,
     mock_websocket: AsyncMock,
@@ -2027,7 +2370,11 @@ async def test_disconnect_ends_a_send_waiting_on_the_client(
 ) -> None:
     client = _StuckClient(mock_websocket)
     await connection_manager.subscribe_graph_execs(
-        user_id="user-1", graph_id="graph-a", websocket=mock_websocket
+        user_id="user-1",
+        graph_id="graph-a",
+        organization_id=None,
+        team_id=None,
+        websocket=mock_websocket,
     )
     fake_redis.pubsubs[0].inbox.put_nowait(_graph_event("graph-a"))
     try:
@@ -2038,6 +2385,570 @@ async def test_disconnect_ends_a_send_waiting_on_the_client(
         assert mock_websocket not in connection_manager._outboxes
     finally:
         client.reading.set()
+
+
+# ---------- a cancel that lands while a stream stops ----------
+
+
+@pytest.mark.asyncio
+async def test_a_stop_leaves_its_caller_uncancelled(
+    fake_redis: _FakeRedis, outbox: WSOutbox
+) -> None:
+    """The pump ends on the cancel ``stop()`` sends it, and ``stop()`` sees
+    that end as a ``CancelledError`` of its own: the pump's, not the
+    caller's, which goes on with no cancel left for a later read to raise."""
+    handler = AsyncMock()
+    stream = _ShardStream(on_lost=AsyncMock(), outbox=outbox)
+    await stream.add("{u/g}/exec/a", handler)
+    try:
+        pump = stream._task
+        fake_redis.pubsubs[0].inbox.put_nowait(
+            {"type": "smessage", "channel": "{u/g}/exec/a", "data": "event"}
+        )
+        await _until(lambda: handler.await_count == 1)
+        caller = asyncio.current_task()
+        assert caller is not None and caller.cancelling() == 0
+
+        await stream.stop()
+
+        assert caller.cancelling() == 0
+        assert pump is not None and pump.cancelled()
+        fake_redis.clients[0].aclose.assert_awaited_once()
+    finally:
+        await stream.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_stop_cancelled_while_its_pump_ends_is_cancelled(
+    fake_redis: _FakeRedis, outbox: WSOutbox
+) -> None:
+    """A caller cancelled while ``stop()`` waits for the pump to end (the
+    server shutting down) gets its cancel once the pump has ended and the
+    connection is closed. Kept from it, the cancel would leave the caller
+    running on, marked cancelling, until a later ``open()`` raised it."""
+    stream = _ShardStream(on_lost=AsyncMock(), outbox=outbox)
+    await stream.add("{u/g}/exec/a", AsyncMock())
+    pump = stream._task
+    pubsub = fake_redis.pubsubs[0]
+    release = pubsub.end_after = asyncio.Event()
+    stopping = asyncio.create_task(stream.stop())
+    try:
+        async with asyncio.timeout(_HANG_SECONDS):
+            await pubsub.ending.wait()
+        stopping.cancel()
+        async with asyncio.timeout(_HANG_SECONDS):
+            await asyncio.wait([stopping])
+        assert stopping.cancelled(), "stop() kept its caller's cancel"
+        assert pump is not None and pump.done()
+        assert stream._task is None
+        pubsub.aclose.assert_awaited_once()
+        fake_redis.clients[0].aclose.assert_awaited_once()
+    finally:
+        release.set()
+        await _join(stopping)
+        await stream.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_disconnect_cancelled_mid_stop_stops_every_stream_first(
+    connection_manager: ConnectionManager,
+    mock_websocket: AsyncMock,
+    fake_redis: _FakeRedis,
+) -> None:
+    """At shutdown a socket's handler is cancelled, maybe while it waits for
+    its first stream's pump to end. The socket's other streams stop all the
+    same, each frees its slot on its shard, the outbox stops and the
+    socket's bookkeeping goes, and only then is the handler cancelled: a
+    stream left running would read Redis for a socket that is gone."""
+    fake_redis.shard_of = lambda channel: (
+        "redis",
+        2 if "graph-a" in channel else 3 if "graph-b" in channel else 1,
+    )
+    await connection_manager.connect_socket(mock_websocket, user_id="user-1")
+    for graph_id in ("graph-a", "graph-b"):
+        await connection_manager.subscribe_graph_execs(
+            user_id="user-1",
+            graph_id=graph_id,
+            organization_id=None,
+            team_id=None,
+            websocket=mock_websocket,
+        )
+    streams = list(connection_manager._ws_streams[mock_websocket].values())
+    pumps = [stream._task for stream in streams]
+    outbox = connection_manager._outboxes[mock_websocket]
+    # The stream the disconnect stops first, whichever that is.
+    first, _ = _fakes_of(streams[0])
+    release = first.end_after = asyncio.Event()
+    disconnecting = asyncio.create_task(
+        connection_manager.disconnect_socket(mock_websocket, user_id="user-1")
+    )
+    try:
+        async with asyncio.timeout(_HANG_SECONDS):
+            await first.ending.wait()
+        disconnecting.cancel()
+        async with asyncio.timeout(_HANG_SECONDS):
+            await asyncio.wait([disconnecting])
+        assert disconnecting.cancelled(), "the disconnect kept its caller's cancel"
+        assert len(pumps) == 3
+        assert all(pump is not None and pump.done() for pump in pumps)
+        for client in fake_redis.clients:
+            client.aclose.assert_awaited_once()
+        assert not connection_manager._streams_per_shard
+        assert not connection_manager._user_streams
+        assert not outbox.is_open
+        assert mock_websocket not in connection_manager._outboxes
+        assert mock_websocket not in connection_manager._ws_streams
+        assert mock_websocket not in connection_manager._ws_subs
+        assert mock_websocket not in connection_manager._ws_notifications
+        assert connection_manager.subscriptions == {}
+        assert connection_manager._user_sockets == {}
+        assert not connection_manager.active_connections
+    finally:
+        release.set()
+        await _join(disconnecting)
+        for stream in streams:
+            await stream.stop()
+
+
+@pytest.mark.asyncio
+async def test_an_unsubscribe_cancelled_while_its_stream_stops_frees_the_stream(
+    connection_manager: ConnectionManager,
+    mock_websocket: AsyncMock,
+    fake_redis: _FakeRedis,
+) -> None:
+    """Dropping a stream's last channel stops the stream. A handler cancelled
+    meanwhile is cancelled itself, with the stream's connection closed and
+    its slot on the shard free."""
+    await connection_manager.subscribe_graph_execs(
+        user_id="user-1",
+        graph_id="graph-a",
+        organization_id=None,
+        team_id=None,
+        websocket=mock_websocket,
+    )
+    pubsub = fake_redis.pubsubs[0]
+    release = pubsub.end_after = asyncio.Event()
+    unsubscribing = asyncio.create_task(
+        connection_manager.unsubscribe_graph_execs(
+            user_id="user-1",
+            graph_id="graph-a",
+            organization_id=None,
+            team_id=None,
+            websocket=mock_websocket,
+        )
+    )
+    try:
+        async with asyncio.timeout(_HANG_SECONDS):
+            await pubsub.ending.wait()
+        unsubscribing.cancel()
+        async with asyncio.timeout(_HANG_SECONDS):
+            await asyncio.wait([unsubscribing])
+        assert unsubscribing.cancelled(), "the unsubscribe kept its caller's cancel"
+        fake_redis.clients[0].aclose.assert_awaited_once()
+        assert connection_manager._ws_streams[mock_websocket] == {}
+        assert not connection_manager._streams_per_shard
+        assert not connection_manager._user_streams
+    finally:
+        release.set()
+        await _join(unsubscribing)
+
+
+def _fakes_of(stream: _ShardStream) -> tuple[_FakePubSub, MagicMock]:
+    """The fake pub/sub connection and client behind a stream's open
+    subscription."""
+    subscription = stream._subscription
+    assert subscription is not None
+    return (
+        cast(_FakePubSub, subscription._pubsub),
+        cast(MagicMock, subscription._client),
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_disconnect_whose_stream_stop_fails_still_stops_the_rest(
+    connection_manager: ConnectionManager,
+    mock_websocket: AsyncMock,
+    fake_redis: _FakeRedis,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A stop that fails is logged, and the socket's other streams stop all
+    the same: they are out of its bookkeeping by then, so nothing else
+    would stop them."""
+    fake_redis.shard_of = lambda channel: (
+        "redis",
+        2 if "graph-a" in channel else 3 if "graph-b" in channel else 1,
+    )
+    await connection_manager.connect_socket(mock_websocket, user_id="user-1")
+    for graph_id in ("graph-a", "graph-b"):
+        await connection_manager.subscribe_graph_execs(
+            user_id="user-1",
+            graph_id=graph_id,
+            organization_id=None,
+            team_id=None,
+            websocket=mock_websocket,
+        )
+    first, *others = connection_manager._ws_streams[mock_websocket].values()
+    other_pumps = [stream._task for stream in others]
+    other_clients = [_fakes_of(stream)[1] for stream in others]
+    try:
+        with patch.object(first, "stop", AsyncMock(side_effect=RuntimeError("boom"))):
+            async with asyncio.timeout(_HANG_SECONDS):
+                await connection_manager.disconnect_socket(
+                    mock_websocket, user_id="user-1"
+                )
+        assert len(other_pumps) == 2
+        assert all(pump is not None and pump.done() for pump in other_pumps)
+        for client in other_clients:
+            client.aclose.assert_awaited_once()
+        assert not connection_manager._streams_per_shard
+        assert mock_websocket not in connection_manager._ws_subs
+        assert mock_websocket not in connection_manager._outboxes
+        assert "Failed to stop a disconnected socket's stream" in caplog.text
+    finally:
+        await first.stop()
+
+
+def _close_that_waits(pubsub: _FakePubSub) -> tuple[asyncio.Event, asyncio.Event]:
+    """Make the pub/sub connection's close wait until the second event is
+    set, as redis-py's does to hand its connection back while another task
+    holds the client pool's lock. The first is set once the close waits."""
+    waiting, release = asyncio.Event(), asyncio.Event()
+
+    async def close() -> None:
+        waiting.set()
+        await release.wait()
+
+    pubsub.aclose.side_effect = close
+    return waiting, release
+
+
+@pytest.mark.asyncio
+async def test_an_unsubscribe_cancelled_while_its_stream_closes_closes_it(
+    connection_manager: ConnectionManager,
+    mock_websocket: AsyncMock,
+    fake_redis: _FakeRedis,
+) -> None:
+    """Dropping a stream's last channel closes its connection. A handler
+    cancelled while that close waits on the client's pool waits for it to
+    end, so the client is closed and the slot free when the cancel goes on."""
+    await connection_manager.subscribe_graph_execs(
+        user_id="user-1",
+        graph_id="graph-a",
+        organization_id=None,
+        team_id=None,
+        websocket=mock_websocket,
+    )
+    waiting, release = _close_that_waits(fake_redis.pubsubs[0])
+    unsubscribing = asyncio.create_task(
+        connection_manager.unsubscribe_graph_execs(
+            user_id="user-1",
+            graph_id="graph-a",
+            organization_id=None,
+            team_id=None,
+            websocket=mock_websocket,
+        )
+    )
+    try:
+        async with asyncio.timeout(_HANG_SECONDS):
+            await waiting.wait()
+        unsubscribing.cancel()
+        done, _ = await asyncio.wait([unsubscribing], timeout=0.2)
+        assert not done, "the cancel went on with the stream still closing"
+        release.set()
+        async with asyncio.timeout(_HANG_SECONDS):
+            await asyncio.wait([unsubscribing])
+        assert unsubscribing.cancelled()
+        fake_redis.clients[0].aclose.assert_awaited_once()
+        assert connection_manager._ws_streams[mock_websocket] == {}
+        assert not connection_manager._streams_per_shard
+    finally:
+        release.set()
+        await _join(unsubscribing)
+
+
+@pytest.mark.asyncio
+async def test_a_stream_whose_close_outlasts_a_cancel_stays_for_the_disconnect(
+    connection_manager: ConnectionManager,
+    mock_websocket: AsyncMock,
+    fake_redis: _FakeRedis,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cancelled handler waits for a stream's close only so long. The
+    stream whose close is still running stays, holding its slot, and the
+    socket's disconnect waits for that same close before it frees it."""
+    monkeypatch.setattr("backend.data.sharded_pubsub._CLOSE_WAIT_S", 0.05)
+    await connection_manager.subscribe_graph_execs(
+        user_id="user-1",
+        graph_id="graph-a",
+        organization_id=None,
+        team_id=None,
+        websocket=mock_websocket,
+    )
+    shard = ("redis", 1)
+    waiting, release = _close_that_waits(fake_redis.pubsubs[0])
+    unsubscribing = asyncio.create_task(
+        connection_manager.unsubscribe_graph_execs(
+            user_id="user-1",
+            graph_id="graph-a",
+            organization_id=None,
+            team_id=None,
+            websocket=mock_websocket,
+        )
+    )
+    try:
+        async with asyncio.timeout(_HANG_SECONDS):
+            await waiting.wait()
+        unsubscribing.cancel()
+        async with asyncio.timeout(_HANG_SECONDS):
+            await asyncio.wait([unsubscribing])
+        assert unsubscribing.cancelled()
+        assert shard in connection_manager._ws_streams[mock_websocket]
+        assert connection_manager._streams_per_shard[shard] == 1
+        fake_redis.clients[0].aclose.assert_not_awaited()
+
+        release.set()
+        async with asyncio.timeout(_HANG_SECONDS):
+            await connection_manager.disconnect_socket(mock_websocket, user_id="user-1")
+        fake_redis.pubsubs[0].aclose.assert_awaited_once()
+        fake_redis.clients[0].aclose.assert_awaited_once()
+        assert not connection_manager._streams_per_shard
+        assert mock_websocket not in connection_manager._ws_streams
+    finally:
+        release.set()
+        await _join(unsubscribing)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("personal_runs")
+@pytest.mark.parametrize(
+    "path", ["unsubscribe", "unsubscribe-cancelled", "slow-client"]
+)
+async def test_a_streams_slot_comes_back_exactly_once(
+    connection_manager: ConnectionManager,
+    fake_redis: _FakeRedis,
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+) -> None:
+    """Issue #16967's rule: however a stream ends (its last channel dropped,
+    that close cut short by a cancel, its client falling behind), its slot
+    on the shard, and in the user's count there, comes back exactly once by
+    the time its socket is gone. Another of the user's sockets holds a
+    stream on the same shard throughout, so a second release shows as a
+    count below one, and a missing one as two."""
+    monkeypatch.setattr("backend.data.sharded_pubsub._CLOSE_WAIT_S", 0.05)
+    monkeypatch.setattr("backend.api.ws_outbox.MAX_QUEUED_EVENTS", 1)
+    shard = ("redis", 1)
+    ws: AsyncMock = AsyncMock(spec=WebSocket)
+    client = _StuckClient(ws)
+    witness: AsyncMock = AsyncMock(spec=WebSocket)
+    for socket in (ws, witness):
+        await connection_manager.subscribe_graph_execs(
+            user_id="user-1",
+            graph_id="graph-a",
+            organization_id=None,
+            team_id=None,
+            websocket=socket,
+        )
+
+    def held() -> tuple[int, int]:
+        return (
+            connection_manager._streams_per_shard[shard],
+            connection_manager._user_streams[("user-1", shard)],
+        )
+
+    assert held() == (2, 2)
+    release = asyncio.Event()
+    unsubscribing: asyncio.Task[str | None] | None = None
+    try:
+        if path == "unsubscribe":
+            await connection_manager.unsubscribe_graph_execs(
+                user_id="user-1",
+                graph_id="graph-a",
+                organization_id=None,
+                team_id=None,
+                websocket=ws,
+            )
+            assert held() == (1, 1)
+        elif path == "unsubscribe-cancelled":
+            pubsub, _ = _fakes_of(connection_manager._ws_streams[ws][shard])
+            waiting, release = _close_that_waits(pubsub)
+            unsubscribing = asyncio.create_task(
+                connection_manager.unsubscribe_graph_execs(
+                    user_id="user-1",
+                    graph_id="graph-a",
+                    organization_id=None,
+                    team_id=None,
+                    websocket=ws,
+                )
+            )
+            async with asyncio.timeout(_HANG_SECONDS):
+                await waiting.wait()
+            unsubscribing.cancel()
+            async with asyncio.timeout(_HANG_SECONDS):
+                await asyncio.wait([unsubscribing])
+            # Its close still running, the stream keeps its slot.
+            assert held() == (2, 2)
+            release.set()
+        else:
+            closing = asyncio.Event()
+
+            async def blocked_close(**kwargs: object) -> None:
+                closing.set()
+                await release.wait()
+
+            ws.close.side_effect = blocked_close
+            await _fall_behind(connection_manager, fake_redis, ws, client)
+            closer = connection_manager._outboxes[ws]._closer
+            assert closer is not None
+            try:
+                async with asyncio.timeout(_HANG_SECONDS):
+                    await closing.wait()
+                # The transport may never disconnect. Only the witness
+                # should still count while the close frame is blocked.
+                assert not closer.done()
+                assert held() == (1, 1)
+                monkeypatch.setattr("backend.api.conn_manager.MAX_STREAMS_PER_SHARD", 2)
+                healthy = AsyncMock(spec=WebSocket)
+                assert await connection_manager.connect_socket(
+                    healthy, user_id="user-2"
+                )
+                await connection_manager.disconnect_socket(healthy, user_id="user-2")
+            finally:
+                release.set()
+                async with asyncio.timeout(_HANG_SECONDS):
+                    await closer
+            ws.close.assert_awaited_once()
+
+        async with asyncio.timeout(_HANG_SECONDS):
+            await connection_manager.disconnect_socket(ws, user_id="user-1")
+        assert held() == (1, 1)
+        async with asyncio.timeout(_HANG_SECONDS):
+            await connection_manager.disconnect_socket(witness, user_id="user-1")
+        assert not connection_manager._streams_per_shard
+        assert not connection_manager._user_streams
+    finally:
+        release.set()
+        client.reading.set()
+        await _join(unsubscribing)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("close", ["ends", "outlasts-the-wait"])
+async def test_a_disconnect_cancelled_while_a_stream_closes_closes_every_client(
+    connection_manager: ConnectionManager,
+    mock_websocket: AsyncMock,
+    fake_redis: _FakeRedis,
+    monkeypatch: pytest.MonkeyPatch,
+    close: str,
+) -> None:
+    """At shutdown a socket's handler can be cancelled while its first
+    stream's close waits on the client's pool. That close still reaches the
+    client, before the cancel goes on or, when it outlasts the cancel's wait
+    for it, after; the other streams close too, and the handler is cancelled."""
+    if close == "outlasts-the-wait":
+        monkeypatch.setattr("backend.data.sharded_pubsub._CLOSE_WAIT_S", 0.05)
+    fake_redis.shard_of = lambda channel: (
+        "redis",
+        2 if "graph-a" in channel else 3 if "graph-b" in channel else 1,
+    )
+    await connection_manager.connect_socket(mock_websocket, user_id="user-1")
+    for graph_id in ("graph-a", "graph-b"):
+        await connection_manager.subscribe_graph_execs(
+            user_id="user-1",
+            graph_id=graph_id,
+            organization_id=None,
+            team_id=None,
+            websocket=mock_websocket,
+        )
+    # The stream the disconnect stops first, whichever that is.
+    streams = connection_manager._ws_streams[mock_websocket].values()
+    (first, first_client), *others = [_fakes_of(stream) for stream in streams]
+    other_clients = [client for _, client in others]
+    waiting, release = _close_that_waits(first)
+    disconnecting = asyncio.create_task(
+        connection_manager.disconnect_socket(mock_websocket, user_id="user-1")
+    )
+    try:
+        async with asyncio.timeout(_HANG_SECONDS):
+            await waiting.wait()
+        disconnecting.cancel()
+        if close == "ends":
+            done, _ = await asyncio.wait([disconnecting], timeout=0.2)
+            assert not done, "the cancel went on with a stream still closing"
+            release.set()
+        async with asyncio.timeout(_HANG_SECONDS):
+            await asyncio.wait([disconnecting])
+        assert disconnecting.cancelled()
+        for client in other_clients:
+            client.aclose.assert_awaited_once()
+        assert not connection_manager._streams_per_shard
+        assert mock_websocket not in connection_manager._ws_streams
+        if close == "ends":
+            first_client.aclose.assert_awaited_once()
+        else:
+            first_client.aclose.assert_not_awaited()
+            release.set()
+            await _until(lambda: first_client.aclose.await_count == 1)
+    finally:
+        release.set()
+        await _join(disconnecting)
+
+
+@pytest.mark.asyncio
+async def test_a_disconnect_already_being_cancelled_waits_out_no_hung_close(
+    connection_manager: ConnectionManager,
+    mock_websocket: AsyncMock,
+    fake_redis: _FakeRedis,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At shutdown the router's finally disconnects a socket whose handler is
+    already being cancelled. Each stream's close is waited for only
+    ``_CLOSE_WAIT_S`` then, so closes that hang can't hold the shutdown: the
+    disconnect ends in about twice that for two streams, its cancel reaches
+    the handler, and the closes go on to the end."""
+    monkeypatch.setattr("backend.data.sharded_pubsub._CLOSE_WAIT_S", 0.05)
+    fake_redis.shard_of = lambda channel: ("redis", 2 if "graph-a" in channel else 1)
+    await connection_manager.connect_socket(mock_websocket, user_id="user-1")
+    await connection_manager.subscribe_graph_execs(
+        user_id="user-1",
+        graph_id="graph-a",
+        organization_id=None,
+        team_id=None,
+        websocket=mock_websocket,
+    )
+    streams = connection_manager._ws_streams[mock_websocket].values()
+    fakes = [_fakes_of(stream) for stream in streams]
+    assert len(fakes) == 2
+    releases = [_close_that_waits(pubsub)[1] for pubsub, _ in fakes]
+    reading = asyncio.Event()
+
+    async def handle_the_socket() -> None:
+        try:
+            reading.set()
+            await asyncio.Event().wait()  # reading the socket, until shutdown
+        finally:
+            await connection_manager.disconnect_socket(mock_websocket, user_id="user-1")
+
+    handling = asyncio.create_task(handle_the_socket())
+    try:
+        async with asyncio.timeout(_HANG_SECONDS):
+            await reading.wait()
+        handling.cancel()
+        done, _ = await asyncio.wait([handling], timeout=5)
+        assert done, "the disconnect waited out the hung closes"
+        assert handling.cancelled()
+        assert not connection_manager._streams_per_shard
+        for _, client in fakes:
+            client.aclose.assert_not_awaited()
+
+        for release in releases:
+            release.set()
+        for _, client in fakes:
+            await _until(lambda: client.aclose.await_count == 1)
+    finally:
+        for release in releases:
+            release.set()
+        await _join(handling)
 
 
 # ---------- _forward_exec_event ----------
@@ -2089,6 +3000,174 @@ async def test_forward_exec_event_accepts_str_payload(
     wrapper = json.dumps({"payload": inner})
     await connection_manager._forward_exec_event(mock_websocket, "chan", wrapper)
     mock_websocket.send_text.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_forward_aggregate_event_drops_execution_from_other_team(
+    connection_manager: ConnectionManager, mock_websocket: AsyncMock
+) -> None:
+    scope = _ExecutionSubscriptionScope(
+        user_id="user-1",
+        organization_id="org-1",
+        team_id="team-a",
+        graph_id="g",
+        execution_id=None,
+        team_action=TeamAction.VIEW_AGENTS,
+    )
+    wrapper = json.dumps(
+        {
+            "payload": {
+                "event_type": "graph_execution_update",
+                "id": "exec-team-b",
+                "graph_id": "g",
+            }
+        }
+    )
+    exact_lookup = AsyncMock(return_value=None)
+
+    with patch(
+        "backend.api.conn_manager.get_graph_execution_exact_scope",
+        exact_lookup,
+    ):
+        await connection_manager._forward_exec_event(
+            mock_websocket,
+            "tenant-scoped-channel",
+            wrapper,
+            required_scope=scope,
+        )
+
+    exact_lookup.assert_awaited_once_with("user-1", "exec-team-b", "org-1", "team-a")
+    mock_websocket.send_text.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_forward_aggregate_event_sends_execution_from_exact_team(
+    connection_manager: ConnectionManager, mock_websocket: AsyncMock
+) -> None:
+    scope = _ExecutionSubscriptionScope(
+        user_id="user-1",
+        organization_id="org-1",
+        team_id="team-a",
+        graph_id="g",
+        execution_id=None,
+        team_action=TeamAction.VIEW_AGENTS,
+    )
+    wrapper = json.dumps(
+        {
+            "payload": {
+                "event_type": "graph_execution_update",
+                "id": "graph-exec-1",
+                "graph_id": "g",
+            }
+        }
+    )
+    exact_execution = _meta("g")
+
+    with patch(
+        "backend.api.conn_manager.get_graph_execution_exact_scope",
+        AsyncMock(return_value=exact_execution),
+    ):
+        await connection_manager._forward_exec_event(
+            mock_websocket,
+            "tenant-scoped-channel",
+            wrapper,
+            required_scope=scope,
+        )
+
+    mock_websocket.send_text.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_subscription_remembers_no_more_runs_than_its_cap(
+    connection_manager: ConnectionManager,
+    mock_websocket: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Runs all within their hold still fit the cap: the one read longest ago
+    goes."""
+    monkeypatch.setattr(conn_manager_module, "_RUNS_REMEMBERED", 2)
+    # One instant for every read, so none is out of its hold on a slow run.
+    monkeypatch.setattr(conn_manager_module, "monotonic", lambda: 1000.0)
+    scope = _ExecutionSubscriptionScope(
+        user_id="user-1",
+        organization_id="org-1",
+        team_id="team-a",
+        graph_id="g",
+        execution_id=None,
+        team_action=TeamAction.VIEW_AGENTS,
+    )
+
+    with patch(
+        "backend.api.conn_manager.get_graph_execution_exact_scope",
+        AsyncMock(return_value=_meta("g")),
+    ):
+        for run in ("run-1", "run-2", "run-3"):
+            await connection_manager._run_in_scope(mock_websocket, "chan", scope, run)
+
+    assert list(connection_manager._runs_in_scope[mock_websocket]["chan"]) == [
+        "run-2",
+        "run-3",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_reading_a_run_again_never_pushes_out_another(
+    connection_manager: ConnectionManager,
+    mock_websocket: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two reads of one run under way at once, with the cache full: the second
+    finds the first one's fresh answer and keeps the other run."""
+    monkeypatch.setattr(conn_manager_module, "_RUNS_REMEMBERED", 2)
+    scope = _ExecutionSubscriptionScope(
+        user_id="user-1",
+        organization_id="org-1",
+        team_id="team-a",
+        graph_id="g",
+        execution_id=None,
+        team_action=TeamAction.VIEW_AGENTS,
+    )
+    now = 1000.0
+    monkeypatch.setattr(conn_manager_module, "monotonic", lambda: now)
+    held_out = conn_manager_module.SCOPE_CHECK_HOLDS_S + 1
+    runs = {
+        "run-2": (True, now),
+        "run-1": (True, now - held_out),
+    }
+    connection_manager._runs_in_scope[mock_websocket] = {"chan": runs}
+    answer = [asyncio.Event(), asyncio.Event()]
+    both_reading = asyncio.Event()
+    reads = 0
+
+    async def read(*_args):
+        nonlocal reads
+        mine = answer[reads]
+        reads += 1
+        if reads == 2:
+            both_reading.set()
+        await asyncio.wait_for(mine.wait(), timeout=5)
+        return _meta("g")
+
+    with patch("backend.api.conn_manager.get_graph_execution_exact_scope", read):
+        first, second = (
+            asyncio.create_task(
+                connection_manager._run_in_scope(mock_websocket, "chan", scope, run)
+            )
+            for run in ("run-1", "run-1")
+        )
+        try:
+            await asyncio.wait_for(both_reading.wait(), timeout=5)
+            answer[0].set()
+            await asyncio.wait_for(first, timeout=5)
+            answer[1].set()
+            await asyncio.wait_for(second, timeout=5)
+        finally:
+            await cancel_left_running(first, second)
+
+    assert list(connection_manager._runs_in_scope[mock_websocket]["chan"]) == [
+        "run-2",
+        "run-1",
+    ]
 
 
 @pytest.mark.asyncio

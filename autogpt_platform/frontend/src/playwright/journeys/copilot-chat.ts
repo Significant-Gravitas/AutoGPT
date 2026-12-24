@@ -3,6 +3,19 @@ import {
   type Page,
   type Request as PlaywrightRequest,
 } from "@playwright/test";
+import type { ExpectedResponse } from "./guard";
+
+// POST queues a follow-up behind the running turn; GET peeks at the queue.
+export const FOLLOW_UP_QUEUE_URL =
+  /\/api\/chat\/sessions\/[^/]+\/messages\/pending$/;
+
+/** The queue refuses a follow-up that reaches it as the turn ends, and the
+ * page sends it again as a turn of its own (#17249). */
+export const FOLLOW_UP_REFUSED_AS_TURN_ENDS: ExpectedResponse = {
+  status: 409,
+  method: "POST",
+  url: FOLLOW_UP_QUEUE_URL,
+};
 
 /** Opens AutoPilot and sends the first message of a new chat. */
 export async function startChat(page: Page, message: string) {
@@ -22,7 +35,8 @@ export async function startChat(page: Page, message: string) {
   await input.press("Enter");
 }
 
-interface RecordedStream {
+/** A chat stream's body as recordChatStreams saw it. */
+export interface RecordedStream {
   method: string;
   text: string;
   done: boolean;
@@ -203,6 +217,11 @@ export async function hasActiveTurn(page: Page, sessionID: string) {
   return Boolean((await readSession(page, sessionID)).active_stream);
 }
 
+/** The id of the turn the server is running in the chat, or null. */
+export async function runningTurnID(page: Page, sessionID: string) {
+  return (await readSession(page, sessionID)).active_stream?.turn_id ?? null;
+}
+
 async function readSession(page: Page, sessionID: string) {
   const response = await page.request.get(
     `/api/proxy/api/chat/sessions/${sessionID}`,
@@ -210,7 +229,7 @@ async function readSession(page: Page, sessionID: string) {
   expect(response.ok(), `GET chat session: ${response.status()}`).toBe(true);
   return (await response.json()) as {
     messages: SavedMessage[];
-    active_stream?: unknown;
+    active_stream?: { turn_id?: string } | null;
   };
 }
 
