@@ -136,6 +136,11 @@ async def test_sync_reads_the_customers_current_subscriptions(posthog):
     assert sent["signup_at"] == "2026-01-01T00:00:00+00:00"
 
 
+def test_the_list_expands_no_deeper_than_stripe_allows():
+    """Stripe answers 400 to a path of more than four properties."""
+    assert max(len(path.split(".")) for path in LIST_EXPAND) <= 4
+
+
 async def test_sync_skips_stripe_for_users_without_a_customer(posthog):
     find_unique = AsyncMock(return_value=db_user(customer=None, tier=None))
     list_async = AsyncMock()
