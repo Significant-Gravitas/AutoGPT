@@ -17,6 +17,7 @@ from backend.copilot.pending_message_helpers import (
     check_pending_call_rate,
     combine_pending_with_current,
     drain_pending_safe,
+    drained_rows_entry,
     insert_pending_before_last,
     is_turn_in_flight,
     persist_session_safe,
@@ -25,6 +26,7 @@ from backend.copilot.pending_message_helpers import (
 )
 from backend.copilot.pending_messages import MAX_PENDING_MESSAGES, PendingMessage
 from backend.copilot.service import EmptyUserMessage
+from backend.copilot.tree import HELD_IN_TREES_KEY
 from backend.data.db_accessors import LiveResourceAccessRevoked
 from backend.data.redis_helpers import (
     RedisHashNotTheSenders,
@@ -1722,3 +1724,19 @@ async def test_the_pending_route_refuses_an_empty_message_before_any_claim(
     assert exc_info.value.status_code == 422
     claim_mock.assert_not_awaited()
     queue_mock.assert_not_awaited()
+
+
+def test_the_page_is_not_told_whose_turn_a_picked_up_message_was() -> None:
+    result = PendingMessage(
+        content="Done",
+        metadata={"held_call": {"outcome": "approved"}, HELD_IN_TREES_KEY: ["t"]},
+    )
+    typed = PendingMessage(content="and Friday")
+
+    entry = drained_rows_entry([result, typed])
+
+    assert [message.metadata for message in entry.messages or []] == [
+        {"held_call": {"outcome": "approved"}},
+        None,
+    ]
+    assert result.metadata is not None and HELD_IN_TREES_KEY in result.metadata
