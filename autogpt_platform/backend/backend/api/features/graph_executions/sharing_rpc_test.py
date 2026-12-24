@@ -121,7 +121,10 @@ async def test_a_chat_shares_and_stops_sharing_only_the_runs_in_its_own_team(
     async def call(tool: str, run_id: str) -> ToolResponseBase:
         return await TOOL_REGISTRY[tool]._execute(owner.user_id, chat, run_id=run_id)
 
-    refused = [await call("share_run", run_there), await call("unshare_run", shared_there)]
+    refused = [
+        await call("share_run", run_there),
+        await call("unshare_run", shared_there),
+    ]
     shared_here = await call("share_run", run_here)
 
     for reply in refused:

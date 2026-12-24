@@ -355,9 +355,13 @@ from ._test_data import make_session
 #     dev e3d0a658c9                              85,820 (94 tools)
 #     + share_run, unshare_run         +761       86,581 (96 tools)
 #     + headroom                       +300       86,881
-# On conflict keep the higher value: this line must cover every in-flight PR.
 # Dev 8671b3d10d plus Orgs: measured 86,881, plus 300 headroom.
-_CHAR_BUDGET = 87_181
+# Re-measured with both on one tree, dev 504d4c3f5c plus the two tools:
+#     dev 504d4c3f5c                              86,927 (94 tools)
+#     + share_run, unshare_run         +761       87,688 (96 tools)
+#     + headroom                       +300       87,988
+# On conflict keep the higher value: this line must cover every in-flight PR.
+_CHAR_BUDGET = 87_988
 
 
 @pytest.fixture(scope="module")
