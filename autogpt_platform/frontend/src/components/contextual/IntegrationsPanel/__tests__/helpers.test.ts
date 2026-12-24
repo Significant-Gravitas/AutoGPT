@@ -51,6 +51,7 @@ describe("formatProviderName", () => {
     expect(formatProviderName("aiml_api")).toBe("AI/ML API");
     expect(formatProviderName("anysearch")).toBe("AnySearch");
     expect(formatProviderName("quickbooks")).toBe("QuickBooks");
+    expect(formatProviderName("sam_gov")).toBe("SAM.gov");
   });
 
   test("title-cases unknown snake_case slugs", () => {

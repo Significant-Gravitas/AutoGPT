@@ -36,7 +36,7 @@ from backend.data.db_accessors import chat_db
 from backend.data.redis_helpers import RedisListCapacityExceeded
 
 from .base import BaseTool
-from .expert_delegation import sent_from_metadata
+from .expert_delegation import SESSION_MESSAGE_OPENING, sent_from_metadata
 from .models import ErrorResponse, SessionMessageResponse, ToolResponseBase
 
 logger = logging.getLogger(__name__)
@@ -256,7 +256,7 @@ def _render(sender: ChatSession, body: str) -> str:
         else ""
     )
     return (
-        f'<session_message from_session_id="{sender.session_id}">\n'
+        f'{SESSION_MESSAGE_OPENING}"{sender.session_id}">\n'
         f"{escape_prompt_xml_tags(body)}\n"
         f"</session_message>\n"
         f'Reply with tool:message_session (session_id="{sender.session_id}") '

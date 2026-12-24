@@ -227,6 +227,39 @@ class TestLoadPriorTranscript:
         assert builder.last_entry_type == "assistant"
 
     @pytest.mark.asyncio
+    async def test_a_call_a_current_transcript_ends_on_gets_its_result(self):
+        """The transcript was stored with an open call, and nothing came after."""
+        builder = TranscriptBuilder()
+        stored = TranscriptBuilder()
+        stored.append_user("one")
+        stored.append_assistant(
+            [{"type": "tool_use", "id": "a", "name": "t", "input": {}}]
+        )
+        restore = TranscriptDownload(
+            content=stored.to_jsonl().encode(), message_count=2, mode="baseline"
+        )
+
+        with patch(
+            "backend.copilot.baseline.service.download_transcript",
+            new=AsyncMock(return_value=restore),
+        ):
+            await _load_prior_transcript(
+                user_id="user-1",
+                session_id="session-1",
+                session_messages=_make_session_messages("user", "assistant", "user"),
+                transcript_builder=builder,
+            )
+
+        assert builder.entry_count == 3
+        assert builder.entries_as_dicts()[-1]["message"]["content"] == [
+            {
+                "type": "tool_result",
+                "tool_use_id": "a",
+                "content": INTERRUPTED_TOOL_RESULT,
+            }
+        ]
+
+    @pytest.mark.asyncio
     async def test_fills_gap_when_transcript_is_behind(self):
         """When transcript covers fewer messages than session, gap is filled from DB."""
         builder = TranscriptBuilder()
