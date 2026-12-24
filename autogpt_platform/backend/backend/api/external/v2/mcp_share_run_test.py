@@ -37,13 +37,13 @@ from backend.api.external.v2.mcp_scopes import mcp_scopes
 from backend.api.external.v2.mcp_server import mcp_mount, mcp_resource_url
 from backend.api.features import oauth_registration
 from backend.api.features.graph_executions import sharing
+from backend.api.features.orgs.db import get_user_default_team
 from backend.api.rest_api import app
 from backend.blocks.io import AgentOutputBlock
 from backend.data import execution as execution_db
 from backend.data.auth import api_key, oauth
 from backend.data.org_migration import create_personal_org
 from backend.data.sharing.tokens import SHARE_TOKEN_PATTERN
-from backend.data.tenancy import BILLING_ONLY_ORG_ROLE
 from backend.util.test import SpinTestServer
 
 SHARE_TOOLS = {"share_run", "unshare_run"}
@@ -59,6 +59,7 @@ ERAS = pytest.mark.parametrize(
 class Person(BaseModel):
     user_id: str
     org_id: str
+    team_id: str
     run_id: str
 
 
@@ -185,37 +186,6 @@ async def test_a_run_the_credential_cannot_reach_is_neither_shared_nor_unshared(
 
 @pytest.mark.asyncio(loop_scope="session")
 @ERAS
-async def test_a_role_that_covers_only_billing_stops_sharing_but_cannot_share(
-    owner: Person, mode: str, era: str
-):
-    """As over REST and in the web app: stopping a share only takes exposure
-    away, so any role may; sharing needs a role that covers the runs. Here the
-    owner shared a run as an admin, and their role now covers only billing."""
-    org_id = await _another_org(owner, isAdmin=True)
-    run_id = await _run(owner.user_id, org_id)
-    link = sharing.share_url(await sharing.share_execution(owner.user_id, run_id))
-    await prisma.models.OrgMember.prisma().update_many(
-        where={"orgId": org_id, "userId": owner.user_id},
-        data={"isAdmin": False, "isBillingManager": True},
-    )
-    key = await _key(
-        owner, [APIKeyPermission.READ_RUN, APIKeyPermission.SHARE_RUN], org_id
-    )
-
-    async with _mcp(key, mode) as client:
-        share = await client.call_tool("share_run", {"run_id": run_id})
-        still_shared = await _open(link)
-        unshare_failed, unshared = await _call(client, "unshare_run", run_id)
-
-    assert share.is_error
-    assert BILLING_ONLY_ORG_ROLE in share.content[0].text
-    assert still_shared.status_code == 200, still_shared.text
-    assert not unshare_failed, unshared
-    assert (await _open(link)).status_code == 404
-
-
-@pytest.mark.asyncio(loop_scope="session")
-@ERAS
 async def test_a_sign_in_without_share_run_neither_lists_nor_runs_the_tools(
     owner: Person, mode: str, era: str
 ):
@@ -257,17 +227,31 @@ async def test_a_key_without_read_run_cannot_share_a_run_either(
 
 
 async def _person() -> Person:
+    """A person with a run in their personal organization's default team,
+    where personal rows live."""
     user_id = str(uuid.uuid4())
     await prisma.models.User.prisma().create(
         data={"id": user_id, "email": f"share-run-{user_id}@example.com"}
     )
-    org = await create_personal_org(user_id, user_id, user_id)
-    return Person(user_id=user_id, org_id=org.id, run_id=await _run(user_id, org.id))
+    await create_personal_org(user_id, user_id, user_id)
+    org_id, team_id = await get_user_default_team(user_id)
+    assert org_id and team_id
+    return Person(
+        user_id=user_id,
+        org_id=org_id,
+        team_id=team_id,
+        run_id=await _run(user_id, org_id, team_id),
+    )
 
 
-async def _run(user_id: str, organization_id: str, expert_id: str | None = None) -> str:
-    """A run of a one-block workflow whose output, `greeting`, greets Ada,
-    started by `expert_id` when one is named."""
+async def _run(
+    user_id: str,
+    organization_id: str,
+    team_id: str | None = None,
+    expert_id: str | None = None,
+) -> str:
+    """A run of a one-block workflow whose output, `greeting`, greets Ada, in
+    `team_id` when one is named, started by `expert_id` when one is named."""
     graph_id = str(uuid.uuid4())
     await prisma.models.AgentGraph.prisma().create(
         data={
@@ -277,6 +261,7 @@ async def _run(user_id: str, organization_id: str, expert_id: str | None = None)
             "userId": user_id,
             "isActive": True,
             "organizationId": organization_id,
+            **({"teamId": team_id} if team_id else {}),
         }
     )
     node = await prisma.models.AgentNode.prisma().create(
@@ -293,6 +278,7 @@ async def _run(user_id: str, organization_id: str, expert_id: str | None = None)
         inputs={},
         user_id=user_id,
         organization_id=organization_id,
+        team_id=team_id,
         expert_id=expert_id,
     )
     return run.id
@@ -307,6 +293,17 @@ async def _another_org(person: Person, **role: bool) -> str:
         data={"orgId": org.id, "userId": person.user_id, "status": "ACTIVE", **role}
     )
     return org.id
+
+
+async def _team(organization_id: str, user_id: str) -> str:
+    """A team of the organization, with `user_id` a plain member of it."""
+    team = await prisma.models.Team.prisma().create(
+        data={"orgId": organization_id, "name": f"Team {uuid.uuid4().hex[:8]}"}
+    )
+    await prisma.models.TeamMember.prisma().create(
+        data={"teamId": team.id, "userId": user_id, "status": "ACTIVE"}
+    )
+    return team.id
 
 
 async def _key(

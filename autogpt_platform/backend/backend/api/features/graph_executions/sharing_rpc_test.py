@@ -3,8 +3,9 @@
 Otto's executor keeps no Prisma connection of its own, so its share_run and
 unshare_run reach the sharing service over the database manager: the real
 one here. The run's public page is read from the route the share page loads
-it from, signed out. An expert's chat reaches only the runs that expert
-started, as view_agent_output shows it only those.
+it from, signed out. A chat reaches only the runs view_agent_output shows it:
+an expert's only the runs that expert started, and every chat only runs in
+its own org and team.
 """
 
 import prisma.models
@@ -13,11 +14,15 @@ import pytest_mock
 
 from backend.api.external.v2.mcp_share_run_test import (
     GREETING,
+    Person,
+    _another_org,
     _is_shared,
     _open,
     _person,
     _run,
+    _team,
 )
+from backend.api.features.graph_executions import sharing
 from backend.copilot.model import ChatSession
 from backend.copilot.tools import TOOL_REGISTRY
 from backend.copilot.tools.models import ErrorResponse, ToolResponseBase
@@ -35,7 +40,7 @@ async def test_otto_shares_a_run_and_stops_sharing_it_from_its_executor(
     await get_database_manager_async_client().health_check_async()
     # The executor's view of the database: only the database manager.
     mocker.patch("backend.data.db.is_connected", return_value=False)
-    session = ChatSession.new(owner.user_id, dry_run=False, origin="interactive")
+    session = _chat(owner)
 
     shared = await TOOL_REGISTRY["share_run"]._execute(
         owner.user_id, session, run_id=owner.run_id
@@ -61,13 +66,13 @@ async def test_an_expert_shares_and_stops_sharing_only_the_runs_it_started(
     owner = await _person()  # owner.run_id: a run personal Otto started
     scout = await _expert(owner.user_id, "Scout")
     sage = await _expert(owner.user_id, "Sage")
-    scouts_run = await _run(owner.user_id, owner.org_id, expert_id=scout)
+    scouts_run = await _run(owner.user_id, owner.org_id, owner.team_id, scout)
     await get_database_manager_async_client().health_check_async()
     mocker.patch("backend.data.db.is_connected", return_value=False)
 
     async def call(tool: str, expert_id: str | None, run_id: str) -> ToolResponseBase:
         """`tool` in a chat with `expert_id`, or in personal Otto's."""
-        chat = ChatSession.new(owner.user_id, dry_run=False, expert_id=expert_id)
+        chat = _chat(owner, expert_id=expert_id)
         return await TOOL_REGISTRY[tool]._execute(owner.user_id, chat, run_id=run_id)
 
     refused = [await call("share_run", sage, scouts_run)]
@@ -87,6 +92,56 @@ async def test_an_expert_shares_and_stops_sharing_only_the_runs_it_started(
     assert page.status_code == 200, page.text
     assert isinstance(by_otto, RunShareResponse) and not by_otto.shared
     assert (await _open(by_scout.share_url)).status_code == 404
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_chat_shares_and_stops_sharing_only_the_runs_in_its_own_team(
+    server: SpinTestServer, mocker: pytest_mock.MockFixture
+):
+    """A run in another team of the chat's organization is answered as not
+    found and its share is left as it was, though the owner is in that team
+    too and their role there would let them share it."""
+    owner = await _person()
+    org_id = await _another_org(owner, isOwner=True, isAdmin=True)
+    here, there = await _team(org_id, owner.user_id), await _team(org_id, owner.user_id)
+    run_here = await _run(owner.user_id, org_id, here)
+    run_there = await _run(owner.user_id, org_id, there)
+    shared_there = await _run(owner.user_id, org_id, there)
+    link = sharing.share_url(await sharing.share_execution(owner.user_id, shared_there))
+    await get_database_manager_async_client().health_check_async()
+    mocker.patch("backend.data.db.is_connected", return_value=False)
+    chat = ChatSession.new(
+        owner.user_id,
+        dry_run=False,
+        origin="interactive",
+        organization_id=org_id,
+        team_id=here,
+    )
+
+    async def call(tool: str, run_id: str) -> ToolResponseBase:
+        return await TOOL_REGISTRY[tool]._execute(owner.user_id, chat, run_id=run_id)
+
+    refused = [await call("share_run", run_there), await call("unshare_run", shared_there)]
+    shared_here = await call("share_run", run_here)
+
+    for reply in refused:
+        assert isinstance(reply, ErrorResponse), reply
+        assert reply.error == "execution_not_found"
+    assert not await _is_shared(run_there)
+    assert (await _open(link)).status_code == 200
+    assert isinstance(shared_here, RunShareResponse) and shared_here.shared
+
+
+def _chat(owner: Person, expert_id: str | None = None) -> ChatSession:
+    """A chat in the owner's personal organization, where their runs are."""
+    return ChatSession.new(
+        owner.user_id,
+        dry_run=False,
+        origin="interactive",
+        expert_id=expert_id,
+        organization_id=owner.org_id,
+        team_id=owner.team_id,
+    )
 
 
 async def _expert(owner_id: str, name: str) -> str:

@@ -14,11 +14,11 @@ from prisma.enums import APIKeyPermission
 from backend.api.features.graph_executions.sharing import share_url
 from backend.copilot.model import ChatSession
 from backend.data.db_accessors import execution_db, run_sharing_db
+from backend.data.tenancy import ResourceAccess
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
 
-from .agent_output import _run_visible
+from .agent_output import run_in_chat_scope
 from .base import BaseTool
-from .external_scope import external_tenant
 from .models import ErrorResponse, ResponseType, ToolResponseBase
 
 # What the public page shows, which a caller must know before sharing.
@@ -44,6 +44,13 @@ class _RunShareTool(BaseTool):
     @property
     def requires_auth(self) -> bool:
         return True
+
+    @property
+    def resource_access(self) -> ResourceAccess:
+        # The tool reads the run. Sharing it also takes the role the web app
+        # shares with where the run lives, which the sharing service checks;
+        # stopping a share is open to the run's owner whatever their role.
+        return "view"
 
     @property
     def parameters(self) -> dict[str, Any]:
@@ -150,19 +157,22 @@ class UnshareRunTool(_RunShareTool):
 
 
 async def _in_reach(user_id: str, run_id: str, session: ChatSession) -> bool:
-    """Whether the chat may see the run, by view_agent_output's rule.
+    """Whether the chat may act on the run, by view_agent_output's rule
+    (`run_in_chat_scope`).
 
-    The sharing service checks only that the account owns the run. An expert's
-    chat may share or unshare only runs that expert started, and an External
-    API call only runs in its organization. Personal Otto reaches every run
-    the account owns.
+    The sharing service checks that the account owns the run, and for a share
+    the person's role where the run lives, but not which chat asks. So an
+    expert's chat reaches only runs that expert started, an External API call
+    only runs in its organization, and every chat only runs in exactly its own
+    org and team.
     """
     run = await execution_db().get_graph_execution_meta(
-        user_id=user_id, execution_id=run_id
+        user_id=user_id,
+        execution_id=run_id,
+        organization_id=session.organization_id,
+        team_id_restriction=session.team_id,
     )
-    return run is not None and _run_visible(
-        run, session.expert_id, external_tenant(session)
-    )
+    return run is not None and run_in_chat_scope(run, session)
 
 
 def _not_found(run_id: str, session: ChatSession) -> ErrorResponse:
