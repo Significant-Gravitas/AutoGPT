@@ -15,6 +15,7 @@ from backend.copilot.constants import (
     STOPPED_BY_USER_MARKER,
     STREAM_ERROR_MARKER,
 )
+from backend.copilot.context_blocks import ContextBlock
 from backend.copilot.executor import utils as executor_utils
 from backend.copilot.expert_kickoff import (
     is_expert_kickoff_turn,
@@ -30,7 +31,6 @@ from backend.copilot.model import (
     ChatSessionMetadata,
 )
 from backend.copilot.onboarding_interview import (
-    INTERVIEW_ALREADY_STARTED,
     INTERVIEW_CLOSED,
     INTERVIEW_NO_ATTACHMENTS,
     INTERVIEW_NO_EXPERT_KICKOFF,
@@ -39,6 +39,7 @@ from backend.copilot.onboarding_interview import (
     INTERVIEW_USER_MESSAGES_ONLY,
     MAX_FIRST_TASK_CHARS,
     ONBOARDING_INTERVIEW_KICKOFF_MESSAGE,
+    ONBOARDING_INTERVIEW_OPENING,
     ONBOARDING_INTERVIEW_TITLE,
     InterviewTurnPlan,
     InterviewTurnRefused,
@@ -51,10 +52,12 @@ from backend.copilot.onboarding_interview import (
     get_or_create_onboarding_interview_session,
     interview_is_over,
     is_onboarding_interview,
-    kick_off_onboarding_interview,
     onboarding_interview_kickoff_message_id,
     onboarding_interview_kickoff_metadata,
+    open_onboarding_interview,
+    plan_interview_turn,
     render_interview_state,
+    user_has_spoken,
 )
 from backend.copilot.onboarding_interview_goals import ONBOARDING_INTERVIEW_GOALS
 from backend.copilot.prompting import VOICE_TURN_PREFIX
@@ -189,7 +192,6 @@ def test_the_interview_ends_once_their_team_can_start_on_something() -> None:
 
 
 def test_the_supplement_names_the_end_signal_the_interview_is_offered() -> None:
-    from backend.copilot.session_permissions import ONBOARDING_INTERVIEW_ALLOWED_TOOLS
     from backend.copilot.tools import TOOL_REGISTRY
 
     supplement = get_onboarding_interview_supplement(ONBOARDING_INTERVIEW_KIND)
@@ -682,9 +684,18 @@ class _OnboardingRows:
         return self.ids[user_id]
 
 
+# The user's personal organization and its default team.
+PERSONAL_SCOPE = ("org-personal", "team-default")
+
+
 @pytest.fixture
 def onboarding_rows(mocker: MockerFixture) -> _OnboardingRows:
     rows = _OnboardingRows()
+    mocker.patch.object(
+        onboarding_interview,
+        "get_user_default_team",
+        new=AsyncMock(return_value=PERSONAL_SCOPE),
+    )
     mocker.patch.object(
         onboarding_interview,
         "claim_onboarding_interview_session_id",
@@ -765,18 +776,42 @@ async def test_each_open_offers_a_fresh_random_id(
 
 
 @pytest.mark.asyncio
-async def test_the_interview_names_no_organization_or_team_when_created(
+async def test_the_interview_is_created_in_the_users_personal_organization(
     mocker: MockerFixture, onboarding_rows: _OnboardingRows
 ) -> None:
-    """The interview asks for no tenancy; the writer puts the row in the
-    owner's personal organization (``tenancy_for_new_row``)."""
+    """In the personal organization's default team, where the chat routes,
+    which match a session's organization and team, will find it."""
     _, chat_db = _session_store(mocker)
 
     await get_or_create_onboarding_interview_session("user-1")
 
     call = chat_db.create_chat_session.await_args.kwargs
-    assert call["organization_id"] is None
-    assert call["team_id"] is None
+    assert (call["organization_id"], call["team_id"]) == PERSONAL_SCOPE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "scope",
+    [(None, None), ("org-personal", None)],
+    ids=["no-organization", "no-default-team"],
+)
+async def test_no_interview_is_made_without_a_personal_organization_and_team(
+    mocker: MockerFixture,
+    onboarding_rows: _OnboardingRows,
+    scope: tuple[str | None, str | None],
+) -> None:
+    """An interview outside the personal organization's default team would be
+    refused by the chat routes, which match both, so none is made."""
+    _, chat_db = _session_store(mocker)
+    mocker.patch(
+        "backend.copilot.onboarding_interview.get_user_default_team",
+        new=AsyncMock(return_value=scope),
+    )
+
+    with pytest.raises(RuntimeError, match="no personal organization"):
+        await get_or_create_onboarding_interview_session("user-1")
+
+    chat_db.create_chat_session.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -893,185 +928,160 @@ def test_the_kickoff_turn_is_not_an_expert_kickoff() -> None:
     assert not is_expert_kickoff_turn(_interview(_kickoff()))
 
 
+class _Saved:
+    """The chat store's stand-in: like the real one, it keeps one row per id
+    and refuses a second."""
+
+    def __init__(self, session: ChatSession) -> None:
+        self.session = session
+
+    async def append(
+        self, session_id: str, message: ChatMessage, *, dedupe_content: bool = True
+    ) -> ChatSession | None:
+        assert session_id == self.session.session_id
+        # The same words open every interview, so only the id may rule out a
+        # second copy.
+        assert dedupe_content is False
+        await asyncio.sleep(0)
+        if any(row.id == message.id for row in self.session.messages):
+            return None
+        self.session.messages.append(message)
+        return self.session
+
+
 @pytest.fixture
-def kickoff_io(mocker: MockerFixture) -> tuple[AsyncMock, AsyncMock]:
-    replied = mocker.patch(
-        "backend.copilot.db.chat_message_has_assistant_reply",
+def known(mocker: MockerFixture) -> AsyncMock:
+    """What is known about the person as the interview opens."""
+    mocker.patch(
+        "backend.copilot.service.fetch_business_understanding",
         new=AsyncMock(return_value=None),
     )
-    schedule = mocker.patch(
-        "backend.copilot.executor.utils.schedule_chat_turn",
-        new=AsyncMock(return_value="turn-1"),
+    return mocker.patch(
+        "backend.copilot.service.first_turn_context_blocks",
+        new=AsyncMock(return_value=[]),
     )
-    return replied, schedule
+
+
+def _saved(mocker: MockerFixture, session: ChatSession) -> ChatSession:
+    mocker.patch(
+        "backend.copilot.onboarding_interview.append_and_save_message",
+        new=_Saved(session).append,
+    )
+    mocker.patch(
+        "backend.copilot.onboarding_interview.get_chat_session",
+        new=AsyncMock(return_value=session),
+    )
+    return session
+
+
+def test_the_opening_says_otto_is_an_ai_and_ends_on_his_question() -> None:
+    assert ONBOARDING_INTERVIEW_OPENING.startswith("Hi, I'm Otto, an AI")
+    assert ONBOARDING_INTERVIEW_OPENING.endswith("?")
 
 
 @pytest.mark.asyncio
-async def test_kicking_off_writes_the_server_kickoff_and_starts_otto(
-    kickoff_io: tuple[AsyncMock, AsyncMock],
+async def test_an_interview_opens_on_a_hidden_kickoff_and_otto_s_question(
+    mocker: MockerFixture, known: AsyncMock
 ) -> None:
-    replied, schedule = kickoff_io
-    session = _interview()
-    kickoff_id = onboarding_interview_kickoff_message_id(
+    session = _saved(mocker, _interview())
+
+    opened = await open_onboarding_interview(session)
+
+    kickoff, opening = opened.messages
+    assert kickoff.role == "user"
+    assert kickoff.id == onboarding_interview_kickoff_message_id(
         session.user_id, session.session_id
     )
-
-    assert await kick_off_onboarding_interview(session) == "turn-1"
-
-    replied.assert_awaited_once_with(kickoff_id, session.session_id)
-    call = schedule.await_args.kwargs
-    assert call["session_id"] == session.session_id
-    assert call["user_id"] == session.user_id
-    assert call["message"] == ONBOARDING_INTERVIEW_KICKOFF_MESSAGE
-    assert call["message_id"] == kickoff_id
-    assert call["message_metadata"] == {
-        "hidden": True,
-        "kind": "onboarding_interview_kickoff",
-    }
-    assert call["message_already_persisted"] is False
-    assert call["require_fresh_slot"] is True
-    # The first turn runs under the interview's allowlist like every other.
-    assert call["permissions"] == resolve_session_permissions(session)
-    assert call["permissions"].tools == list(ONBOARDING_INTERVIEW_ALLOWED_TOOLS)
-
-
-def _rows_in_database(mocker: MockerFixture, *rows: ChatMessage) -> MagicMock:
-    page = MagicMock(messages=list(rows))
-    chat_db = MagicMock(get_chat_messages_paginated=AsyncMock(return_value=page))
-    mocker.patch("backend.copilot.onboarding_interview.chat_db", return_value=chat_db)
-    return chat_db
+    assert kickoff.content == ONBOARDING_INTERVIEW_KICKOFF_MESSAGE
+    assert is_hidden_chat_message(kickoff.metadata)
+    assert opening.role == "assistant"
+    assert opening.content == ONBOARDING_INTERVIEW_OPENING
+    assert not is_hidden_chat_message(opening.metadata)
+    assert not user_has_spoken(opened)
 
 
 @pytest.mark.asyncio
-async def test_an_answered_kickoff_is_never_sent_again(
-    kickoff_io: tuple[AsyncMock, AsyncMock], mocker: MockerFixture
+async def test_the_answer_to_the_opening_gets_otto_s_second_reply(
+    mocker: MockerFixture, known: AsyncMock
 ) -> None:
-    replied, schedule = kickoff_io
-    replied.return_value = True
-    session = _interview()
-    _rows_in_database(mocker, _kickoff(session), _otto("Hi, I'm Otto, an AI."))
+    """The opening counts against the reply cap like any other of his."""
+    opened = await open_onboarding_interview(_saved(mocker, _interview()))
 
-    assert await kick_off_onboarding_interview(session) is None
-
-    schedule.assert_not_awaited()
+    assert plan_interview_turn(opened).reply == 2
 
 
 @pytest.mark.asyncio
-async def test_a_greeting_that_failed_is_dispatched_again_without_a_new_row(
-    kickoff_io: tuple[AsyncMock, AsyncMock], mocker: MockerFixture
+async def test_the_kickoff_carries_what_is_known_about_the_person(
+    mocker: MockerFixture, known: AsyncMock
 ) -> None:
-    """An error the turn wrote after the kickoff is not Otto's greeting: the
-    kickoff is dispatched again, so the next start greets the person."""
-    replied, schedule = kickoff_io
-    replied.return_value = True
+    known.return_value = [ContextBlock(tag="user_context", head="Role: Founder")]
+    session = _saved(mocker, _interview())
+
+    opened = await open_onboarding_interview(session)
+
+    assert opened.messages[0].content == (
+        "<user_context>\nRole: Founder\n</user_context>\n\n"
+        + ONBOARDING_INTERVIEW_KICKOFF_MESSAGE
+    )
+    assert known.await_args.kwargs["user_id"] == session.user_id
+    assert known.await_args.kwargs["organization_id"] == session.organization_id
+    assert known.await_args.kwargs["kickoff_turn"] is False
+
+
+@pytest.mark.asyncio
+async def test_an_interview_opens_without_context_that_cannot_be_read(
+    mocker: MockerFixture, known: AsyncMock
+) -> None:
+    known.side_effect = ConnectionError()
+
+    opened = await open_onboarding_interview(_saved(mocker, _interview()))
+
+    assert [row.content for row in opened.messages] == [
+        ONBOARDING_INTERVIEW_KICKOFF_MESSAGE,
+        ONBOARDING_INTERVIEW_OPENING,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_two_starts_at_once_write_each_row_once(
+    mocker: MockerFixture, known: AsyncMock
+) -> None:
+    session = _saved(mocker, _interview())
+
+    await asyncio.gather(
+        open_onboarding_interview(session), open_onboarding_interview(session)
+    )
+
+    assert [row.role for row in session.messages] == ["user", "assistant"]
+
+
+@pytest.mark.asyncio
+async def test_a_kickoff_left_without_a_reply_gets_the_opening_after_it(
+    mocker: MockerFixture, known: AsyncMock
+) -> None:
+    """Its turn wrote only an error, which is not Otto's question."""
     session = _interview()
     error = _otto(f"{COPILOT_ERROR_PREFIX} The model is unavailable.")
     session.messages = [_kickoff(session), error]
-    _rows_in_database(mocker, _kickoff(session), error)
+    _saved(mocker, session)
 
-    assert await kick_off_onboarding_interview(session) == "turn-1"
+    opened = await open_onboarding_interview(session)
 
-    assert schedule.await_args.kwargs["message_already_persisted"] is True
-
-
-@pytest.mark.asyncio
-async def test_a_greeting_counts_as_written_from_the_database_not_the_cache(
-    kickoff_io: tuple[AsyncMock, AsyncMock], mocker: MockerFixture
-) -> None:
-    """A cached copy can trail a greeting just written; the stored rows
-    decide, so Otto never greets twice."""
-    replied, schedule = kickoff_io
-    replied.return_value = True
-    session = _interview()
-    session.messages = [_kickoff(session)]
-    _rows_in_database(mocker, _kickoff(session), _otto("Hi, I'm Otto, an AI."))
-
-    assert await kick_off_onboarding_interview(session) is None
-
-    schedule.assert_not_awaited()
+    assert [row.role for row in opened.messages] == ["user", "assistant", "assistant"]
+    assert opened.messages[-1].content == ONBOARDING_INTERVIEW_OPENING
+    assert count_answered_turns(opened.messages) == 1
 
 
 @pytest.mark.asyncio
-async def test_a_kickoff_whose_turn_died_is_dispatched_again_without_a_new_row(
-    kickoff_io: tuple[AsyncMock, AsyncMock],
+async def test_only_an_interview_can_be_opened(
+    mocker: MockerFixture, known: AsyncMock
 ) -> None:
-    replied, schedule = kickoff_io
-    replied.return_value = False
-    session = _interview()
-    session.messages = [_kickoff(session)]
-
-    await kick_off_onboarding_interview(session)
-
-    assert schedule.await_args.kwargs["message_already_persisted"] is True
-
-
-@pytest.mark.asyncio
-async def test_no_kickoff_once_the_user_has_spoken(
-    kickoff_io: tuple[AsyncMock, AsyncMock],
-) -> None:
-    """A hidden kickoff in the middle of a conversation would restart it."""
-    _, schedule = kickoff_io
-    session = _interview()
-    session.messages = [_user("Hello?")]
-
-    with pytest.raises(InterviewTurnRefused) as refused:
-        await kick_off_onboarding_interview(session)
-
-    assert refused.value.code == INTERVIEW_ALREADY_STARTED
-    schedule.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_only_an_interview_can_be_kicked_off(
-    kickoff_io: tuple[AsyncMock, AsyncMock],
-) -> None:
-    _, schedule = kickoff_io
+    plain = _saved(mocker, ChatSession.new("user-1", dry_run=False))
 
     with pytest.raises(ValueError):
-        await kick_off_onboarding_interview(ChatSession.new("user-1", dry_run=False))
+        await open_onboarding_interview(plain)
 
-    schedule.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_two_kickoffs_at_once_start_one_turn(mocker: MockerFixture) -> None:
-    """The second finds the chat's slot taken by the first, and a kickoff
-    never queues behind another turn, so it saves and starts nothing."""
-    mocker.patch(
-        "backend.copilot.db.chat_message_has_assistant_reply",
-        new=AsyncMock(return_value=None),
-    )
-    holder = asyncio.Lock()
-
-    @asynccontextmanager
-    async def acquire(*_args, **_kwargs):
-        admitted = not holder.locked()
-        if admitted:
-            await holder.acquire()
-        try:
-            # Both requests are inside the slot at the same time.
-            await asyncio.sleep(0)
-            yield MagicMock(admitted=admitted)
-        finally:
-            if admitted:
-                holder.release()
-
-    append = AsyncMock(side_effect=lambda _session_id, message, **_: message)
-    dispatch = AsyncMock()
-    mocker.patch.object(executor_utils, "acquire_turn_slot", new=acquire)
-    mocker.patch("backend.copilot.model.append_and_save_message", new=append)
-    mocker.patch("backend.copilot.tracking.track_user_message", new=MagicMock())
-    mocker.patch.object(executor_utils, "dispatch_turn", new=dispatch)
-    session = _interview()
-
-    turns = await asyncio.gather(
-        kick_off_onboarding_interview(session),
-        kick_off_onboarding_interview(session),
-    )
-
-    assert sorted(turn is None for turn in turns) == [False, True]
-    append.assert_awaited_once()
-    dispatch.assert_awaited_once()
+    assert plain.messages == []
 
 
 # ---------- the interview's lookups ----------
