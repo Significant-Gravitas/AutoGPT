@@ -25,7 +25,8 @@ from backend.copilot.tools import TOOL_REGISTRY
 # The mode table each policy version decided with. Shadow decisions are counted
 # by version, so a new table is a new policy: raise POLICY_VERSION and add it.
 # Version 2 kept the table: it finds the script in commands version 1 asked about.
-_TABLE_OF_POLICY_VERSION = {1: "4aebe009aea2", 2: "4aebe009aea2"}
+# So did version 3, which reads more of the files a command runs.
+_TABLE_OF_POLICY_VERSION = {1: "4aebe009aea2", 2: "4aebe009aea2", 3: "4aebe009aea2"}
 
 
 def test_every_registry_tool_has_an_effect():
