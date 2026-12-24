@@ -766,7 +766,10 @@ class SendDiscordFileBlock(Block):
                 if file.startswith("data:"):
                     decoded = decode_data_uri(file)
                     if decoded is None:
-                        raise ValueError("Invalid data URI format")
+                        raise ValueError(
+                            "Invalid data URI format. "
+                            "Expected data:<mime>[;base64],<data>"
+                        )
                     mime_type, file_bytes = decoded
 
                     # Suggest a filename from the MIME type if not provided

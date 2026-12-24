@@ -3,6 +3,7 @@
 attachment ReadDiscordMessagesBlock adds to the message."""
 
 import asyncio
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -407,7 +408,8 @@ async def test_a_link_to_an_internal_address_is_refused(mocker, link: str):
 
     result, _, send = await _attach(mocker, link)
 
-    assert result["status"].startswith("Error sending file: ")
+    # An IPv6 literal is refused as a host name, before its address is looked at.
+    assert re.search("blocked or private IP|unsupported characters", result["status"])
     connect.assert_not_called()
     send.assert_not_awaited()
 

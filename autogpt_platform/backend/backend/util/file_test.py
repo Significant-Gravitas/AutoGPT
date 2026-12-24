@@ -401,11 +401,22 @@ class TestDecodeDataUri:
         assert decode_data_uri("data:text/plain") is None
 
     @pytest.mark.parametrize(
-        "text", ["data:\n  names: a,b", "data: one, two", "data:x;y,z"]
+        "text", ["data:\n  names: a,b", "data: one, two", "data: a/b, c", "data:x;y,z"]
     )
     def test_other_text_that_starts_with_data_is_not_a_uri(self, text: str):
         assert decode_data_uri(text) is None
         assert get_mime_type(text) == "application/octet-stream"
+
+    @pytest.mark.parametrize(
+        "uri, mime_type",
+        [
+            ("data:Image/PNG;base64,AA==", "image/png"),
+            ("data:text/csv,a", "text/csv"),
+            ("data:,a", "text/plain"),
+        ],
+    )
+    def test_the_media_type_is_read_without_the_data(self, uri: str, mime_type: str):
+        assert get_mime_type(uri) == mime_type
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

@@ -606,11 +606,12 @@ def _split_data_uri(value: str) -> tuple[str, bool, str] | None:
     header, sep, data = value.removeprefix("data:").partition(",")
     if not sep:
         return None
-    mime_type, *parameters = (part.strip().lower() for part in header.split(";"))
-    is_base64 = bool(parameters) and parameters[-1] == "base64"
+    mime_type, *parameters = header.lower().split(";")
+    is_base64 = bool(parameters) and parameters[-1].strip() == "base64"
+    # Unstripped: "data: a/b, c" is text, with a space where a URI has none.
     if not is_base64 and mime_type and not _MEDIA_TYPE.fullmatch(mime_type):
         return None
-    return mime_type or "text/plain", is_base64, data
+    return mime_type.strip() or "text/plain", is_base64, data
 
 
 def decode_data_uri(value: str) -> tuple[str, bytes] | None:
@@ -619,6 +620,8 @@ def decode_data_uri(value: str) -> tuple[str, bytes] | None:
 
     The data is percent-encoded, and base64 under that when ``;base64`` ends
     the header; a URI that names no media type holds ``text/plain``.
+
+    Raises ValueError when the data isn't the base64 the header says it is.
     """
     parts = _split_data_uri(value)
     if parts is None:
