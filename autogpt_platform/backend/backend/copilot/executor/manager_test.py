@@ -246,6 +246,7 @@ def test_a_finished_turn_gives_its_heap_back_last(monkeypatch, error):
         MagicMock(), MagicMock(), MagicMock(), entry.model_dump_json().encode()
     )
     assert order == []
+    assert after_turn.running_here("turn-1")
     if error:
         turn.set_exception(error)
     else:
