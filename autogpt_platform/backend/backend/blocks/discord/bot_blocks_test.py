@@ -448,6 +448,7 @@ async def _send_file(mocker, filename: str) -> tuple[dict, str, discord.File]:
     channel.id = 987654321098765432
     channel.send = AsyncMock(return_value=MagicMock(id=123456789012345678))
     _patch_client(mocker, channel)
+    mocker.patch("backend.blocks.discord.bot_blocks.scan_content_safe", AsyncMock())
     file_cls = mocker.patch(
         "backend.blocks.discord.bot_blocks.discord.File", wraps=discord.File
     )
