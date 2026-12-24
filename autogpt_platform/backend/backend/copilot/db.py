@@ -1151,7 +1151,7 @@ async def get_user_chat_sessions(
     experts_only: bool = False,
     pinned_first: bool = True,
     pinned: bool | None = None,
-    experts_elsewhere: dict[str, str] | None = None,
+    experts_elsewhere: dict[str, str | None] | None = None,
 ) -> list[ChatSessionInfo]:
     """Get chat sessions for a user, ordered by most recent.
 
@@ -1179,8 +1179,9 @@ async def get_user_chat_sessions(
     ``pinned`` keeps only pinned (``True``) or only unpinned (``False``)
     sessions; ``None`` keeps both.
 
-    ``experts_elsewhere``, expert id to team id, adds to those of ``team_id`` the
-    user's own private sessions with these experts, each in its expert's team.
+    ``experts_elsewhere``, expert id to team id or None, adds to those of
+    ``team_id`` the user's own private sessions with these experts, each in its
+    expert's team, or in no team with its expert.
     """
     where, params = _visible_sessions_where(
         user_id,
@@ -1341,7 +1342,7 @@ def _visible_sessions_where(
     autopilot_only: bool = False,
     experts_only: bool = False,
     pinned: bool | None = None,
-    experts_elsewhere: dict[str, str] | None = None,
+    experts_elsewhere: dict[str, str | None] | None = None,
 ) -> tuple[str, list[Any]]:
     """The WHERE clause, and its parameters, for the sessions a user sees in
     lists. The session list, its count and the grouped read all build theirs
@@ -1380,12 +1381,12 @@ def _visible_sessions_where(
                 params.append(team_id)
                 in_team = f'"teamId" = ${len(params)}'
             if experts_elsewhere:
-                params.extend(
-                    (list(experts_elsewhere), list(experts_elsewhere.values()))
-                )
+                # A missing team as "": NULL is IN nothing.
+                teams = [team or "" for team in experts_elsewhere.values()]
+                params.extend((list(experts_elsewhere), teams))
                 in_team = (
                     f'({in_team} OR ("userId" = $1 AND NOT "isMultiplayer" '
-                    'AND ("expertId", "teamId") IN (SELECT * FROM '
+                    'AND ("expertId", COALESCE("teamId", \'\')) IN (SELECT * FROM '
                     f"unnest(${len(params) - 1}::text[], ${len(params)}::text[]))))"
                 )
             conditions.append(in_team)
@@ -2202,7 +2203,7 @@ async def list_recent_chat_sessions(
     status: str | None = None,
     limit: int = 50,
     skip: int = 0,
-    experts_elsewhere: dict[str, str] | None = None,
+    experts_elsewhere: dict[str, str | None] | None = None,
 ) -> list[ChatSessionInfo]:
     """The user's most recently active sessions, newest first.
 
@@ -2217,8 +2218,8 @@ async def list_recent_chat_sessions(
     the caller past rows it has already looked at, for the one filter that
     cannot move into the query (``task`` reads the metadata JSON). Only the
     exact organization and team are listed, with the private sessions with
-    ``experts_elsewhere`` (expert id to team id), each in its expert's team: a chat
-    reaches no others of another workspace.
+    ``experts_elsewhere`` (expert id to team id or None), each in its expert's team
+    or in none with it: a chat reaches no others of another workspace.
     """
     where: ChatSessionWhereInput = {
         "userId": user_id,

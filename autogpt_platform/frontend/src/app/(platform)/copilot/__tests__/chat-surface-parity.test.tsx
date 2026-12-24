@@ -203,6 +203,7 @@ const OTHER_SURFACES: Surface[] = [
         <InterviewChat
           draftKey="test-interview-draft"
           sessionId={SESSION_ID}
+          isSendHeld={false}
           messages={messages}
           status="ready"
           error={undefined}
@@ -218,6 +219,7 @@ const OTHER_SURFACES: Surface[] = [
           canFinishEarly={false}
           isLeaving={false}
           finishFailure={null}
+          isNarrow={false}
           onSend={async () => {}}
           onStop={vi.fn()}
           onAskToFinish={vi.fn()}

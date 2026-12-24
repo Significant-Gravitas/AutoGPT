@@ -390,7 +390,9 @@ async def create_new_graph(
         # persisting, so a credential issue can't leave the graph/library agent
         # half-saved. before_graph_activate may also mutate input_default; those
         # edits need to be persisted, so it must run before create_graph.
-        graph = await before_graph_activate(graph, user_id=user_id)
+        graph = await before_graph_activate(
+            graph, user_id=user_id, organization_id=ctx.org_id
+        )
 
         saved = await graph_db.create_graph(
             graph,
@@ -647,9 +649,11 @@ async def update_graph(
     # behind. before_graph_activate may also clear stale optional credentials —
     # those edits must be persisted, hence the pre-save call.
     if graph.is_active:
-        graph = await before_graph_activate(graph, user_id=user_id)
+        graph = await before_graph_activate(
+            graph, user_id=user_id, organization_id=ctx.org_id
+        )
     else:
-        await clear_unowned_auto_credentials(graph, user_id)
+        await clear_unowned_auto_credentials(graph, user_id, organization_id=ctx.org_id)
 
     new_graph_version = await graph_db.create_graph(
         graph,
@@ -755,7 +759,11 @@ async def set_graph_active_version(
     # Capture the returned graph: before_graph_activate may clear stale
     # optional credential references, which we want propagated to the library
     # agent's settings sync below.
-    new_active_graph = await before_graph_activate(new_active_graph, user_id=user_id)
+    new_active_graph = await before_graph_activate(
+        new_active_graph,
+        user_id=user_id,
+        organization_id=new_active_graph.organization_id,
+    )
     # Ensure new version is the only active version
     await graph_db.set_graph_active_version(
         graph_id=graph_id,

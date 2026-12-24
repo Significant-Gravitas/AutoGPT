@@ -9,11 +9,15 @@ name: AutoGPT Platform - Rollout sheet and weekly digest
 #   seven days and every flag whose audience changed.
 # Runbook: docs/engineering/release-rollout.md
 #
-# One job, on master only. The collect step reads git and GitHub's release
-# list and holds only the job's read-only GitHub token; the report step reads
-# PostHog and posts, and runs no git command. Both environments, release-rollout and release-rollout-test,
-# allow master only. Nothing is read or posted until the environment has its
-# secrets.
+# Two jobs, on master only. `collect` reads git and GitHub's release list and
+# holds only a read-only GitHub token. `report` reads PostHog and posts, and
+# runs no git command; it alone is in an environment, and it alone can ask
+# GitHub for an OIDC token. No PostHog key is stored anywhere: PostHog's
+# workload identity trusts this repository's jobs in each environment and
+# trades the OIDC token for a read-only token that lasts minutes. Both
+# environments, release-rollout and release-rollout-test, allow master only,
+# and each holds only its Discord webhook. Nothing is read or posted until the
+# environment has that secret.
 
 on:
   schedule:
@@ -41,25 +45,29 @@ on:
 
 permissions: {}
 
+# One run per channel at a time, so a scheduled digest and a production sheet
+# never interleave their messages. Others wait their turn, and no waiting run
+# is replaced by a newer one. The whole run waits, not just the post, so the
+# facts are collected once its turn comes and a sheet reads the branch tip of
+# the moment it is posted.
+concurrency:
+  group: release-rollout-${{ (github.event_name == 'schedule' || inputs.target == 'production') && 'production' || 'test' }}
+  cancel-in-progress: false
+  queue: max
+
 jobs:
-  rollout:
+  collect:
     if: github.repository == 'Significant-Gravitas/AutoGPT' && github.ref == 'refs/heads/master'
-    name: Build and send the rollout sheet or digest
+    name: Collect the release range and the declared flags
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
-    environment: ${{ (github.event_name == 'schedule' || inputs.target == 'production') && 'release-rollout' || 'release-rollout-test' }}
     env:
-      # The environment's name for the script: the same expression as above.
+      # Picks whose flags a digest reads: master's for production, dev's for
+      # a test. The same expression as the report job's environment; this job
+      # is in no environment.
       ROLLOUT_ENVIRONMENT: ${{ (github.event_name == 'schedule' || inputs.target == 'production') && 'release-rollout' || 'release-rollout-test' }}
-    # One run per channel at a time, so a scheduled digest and a production
-    # sheet never interleave their messages. Others wait their turn, and no
-    # waiting run is replaced by a newer one.
-    concurrency:
-      group: release-rollout-${{ (github.event_name == 'schedule' || inputs.target == 'production') && 'production' || 'test' }}
-      cancel-in-progress: false
-      queue: max
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -76,10 +84,47 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 -I .github/workflows/scripts/release_rollout.py
 
+      # The facts are tags, dates, pull request numbers and titles, release
+      # highlights and flag keys: all public in this repository already. Kept
+      # a week, so re-running only a failed report posts what was collected.
+      # Re-running every job collects again and replaces them: the run then
+      # holds one set, the one the report downloads.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rollout-facts
+          path: ${{ runner.temp }}/rollout/facts.json
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: error
+
+  report:
+    needs: collect
+    if: github.repository == 'Significant-Gravitas/AutoGPT' && github.ref == 'refs/heads/master'
+    name: Build and send the rollout sheet or digest
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # traded with PostHog for a token that reads flags for minutes
+    environment: ${{ (github.event_name == 'schedule' || inputs.target == 'production') && 'release-rollout' || 'release-rollout-test' }}
+    env:
+      # The environment's name for the script: the same expression as above.
+      ROLLOUT_ENVIRONMENT: ${{ (github.event_name == 'schedule' || inputs.target == 'production') && 'release-rollout' || 'release-rollout-test' }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/workflows/scripts/release_rollout.py
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rollout-facts
+          path: ${{ runner.temp }}/rollout
+
       - name: Read PostHog and post to Discord
         env:
           ROLLOUT_STEP: report
           ROLLOUT_FACTS_PATH: ${{ runner.temp }}/rollout/facts.json
-          POSTHOG_FLAGS_READ_KEY: ${{ secrets.POSTHOG_FLAGS_READ_KEY }}
           DISCORD_ROLLOUT_WEBHOOK_URL: ${{ secrets.DISCORD_ROLLOUT_WEBHOOK_URL }}
         run: python3 -I .github/workflows/scripts/release_rollout.py
