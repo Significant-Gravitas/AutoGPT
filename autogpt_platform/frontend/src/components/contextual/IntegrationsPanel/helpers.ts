@@ -82,9 +82,9 @@ const MCP_DISPLAY_NAMES = new Map([
   ["mcp_openseo", "OpenSEO"],
   ["mcp_parallel", "Parallel Search"],
   ["mcp_paypal", "PayPal"],
+  ["mcp_traxy", "traxy"],
   ["mcp_posthog", "PostHog"],
   ["mcp_superme", "SuperMe"],
-  ["mcp_traxy", "traxy"],
 ]);
 
 export function formatProviderName(slug: unknown): string {
