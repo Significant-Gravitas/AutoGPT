@@ -68,6 +68,21 @@ def _builder_stub() -> MagicMock:
 
 
 class TestInterruptedAttemptCapture:
+    def test_the_rollback_reaches_a_copy_that_shares_the_messages(self):
+        """The executor's session, once a save handed the turn a copy of it."""
+        executors = _make_session(
+            [
+                ChatMessage(role="user", content="hi"),
+                ChatMessage(role="assistant", content="part-1"),
+            ]
+        )
+        session = executors.model_copy()
+        _InterruptedAttempt().capture(
+            session, _builder_stub(), object(), pre_attempt_msg_count=1
+        )
+        session.messages.append(ChatMessage(role="user", content="and Friday"))
+        assert [m.content for m in executors.messages] == ["hi", "and Friday"]
+
     def test_keeps_partial_when_no_marker_present(self):
         session = _make_session(
             [
@@ -79,6 +94,26 @@ class TestInterruptedAttemptCapture:
         attempt.capture(session, _builder_stub(), object(), pre_attempt_msg_count=1)
         assert [m.content for m in attempt.partial] == ["part-1"]
         assert [m.content for m in session.messages] == ["hi"]
+
+    @pytest.mark.parametrize("retry_added", [False, True])
+    def test_put_back_undoes_the_rollback_until_the_retry_adds_a_row(
+        self, retry_added: bool
+    ):
+        session = _make_session(
+            [
+                ChatMessage(role="user", content="hi"),
+                ChatMessage(role="user", content="and Friday"),
+            ]
+        )
+        attempt = _InterruptedAttempt()
+        attempt.capture(session, _builder_stub(), object(), pre_attempt_msg_count=1)
+        if retry_added:
+            session.messages.append(ChatMessage(role="assistant", content="Sure"))
+
+        attempt.put_back(session)
+
+        last = "Sure" if retry_added else "and Friday"
+        assert [m.content for m in session.messages] == ["hi", last]
 
     def test_strips_trailing_error_marker(self):
         # _run_stream_attempt may append a marker (idle timeout, circuit

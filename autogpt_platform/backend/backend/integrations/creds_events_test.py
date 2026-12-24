@@ -7,7 +7,7 @@ import logging
 import socket
 import subprocess
 import sys
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Coroutine, Iterator
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -165,7 +165,10 @@ async def test_publish_reaches_a_subscriber_in_another_event_loop(
         )
     finally:
         problems = await _stop({listener: "the listener", publisher: "the publisher"})
-        await redis_client.disconnect_async()
+        # A publisher still stuck after both cancels can hold the lock this
+        # needs. Async tests share one session-scoped loop, so with a bound
+        # the test reports that first, and a hang moves to session teardown.
+        problems += await _within(redis_client.disconnect_async(), "the disconnect")
 
     saw = _what_happened(seen, published, backend_warnings)
     assert not problems, f"{'; '.join(problems)}. {saw}"
@@ -193,6 +196,18 @@ async def _stop(tasks: dict[asyncio.Task, str]) -> list[str]:
         if not task.cancelled() and (error := task.exception()) is not None:
             problems.append(f"{tasks[task]} raised {error!r}")
     return problems
+
+
+async def _within(work: Coroutine[Any, Any, None], what: str) -> list[str]:
+    """Run *work* as a task for at most 5 s, then stop it as ``_stop`` does
+    if it is still running. Returns what went wrong."""
+    task = asyncio.create_task(work)
+    done, _ = await asyncio.wait({task}, timeout=5)
+    if not done:
+        return [f"{what} took over 5 s", *await _stop({task: what})]
+    if not task.cancelled() and (error := task.exception()) is not None:
+        return [f"{what} raised {error!r}"]
+    return []
 
 
 @pytest.fixture
@@ -223,9 +238,10 @@ def _note_the_listeners_stream(
     async def messages_noting(
         self: ShardedSubscription,
     ) -> AsyncIterator[dict[str, Any]]:
-        async for message in real_messages(self):
-            note(f"{message['type']} on {message['channel']}")
-            yield message
+        async with contextlib.aclosing(real_messages(self)) as messages:
+            async for message in messages:
+                note(f"{message['type']} on {message['channel']}")
+                yield message
 
     monkeypatch.setattr(ShardedSubscription, "open", open_noting)
     monkeypatch.setattr(ShardedSubscription, "messages", messages_noting)

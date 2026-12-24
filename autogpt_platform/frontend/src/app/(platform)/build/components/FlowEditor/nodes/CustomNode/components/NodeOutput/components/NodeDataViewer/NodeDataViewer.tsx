@@ -11,7 +11,8 @@ import {
   OutputItem,
 } from "@/components/contextual/OutputRenderers";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
-import { beautifyString } from "@/lib/utils";
+import { HIDDEN_FROM_REPLAY } from "@/lib/replay-privacy";
+import { beautifyString, cn } from "@/lib/utils";
 import React, { FC } from "react";
 import { useNodeDataViewer } from "./useNodeDataViewer";
 import { useNodeStore } from "@/app/(platform)/build/stores/nodeStore";
@@ -189,7 +190,7 @@ export const NodeDataViewer: FC<NodeDataViewerProps> = ({
           </Text>
         </div>
 
-        <div className="flex-1">
+        <div className={cn("flex-1", HIDDEN_FROM_REPLAY)}>
           <div className="my-4">
             {shouldGroupExecutions ? (
               <div className="space-y-4">

@@ -1,7 +1,16 @@
+---
+description: List, get and delete sections within Todoist projects.
+layout:
+  description:
+    visible: false
+---
+
 # Todoist Sections
 <!-- MANUAL: file_description -->
 Blocks for managing sections within Todoist projects.
 <!-- END MANUAL -->
+
+[Todoist on AutoGPT](https://agpt.co/integrations/todoist/)
 
 ## Todoist Delete Section
 

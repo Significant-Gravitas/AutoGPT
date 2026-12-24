@@ -13,7 +13,16 @@ import {
   SidebarMenuAction,
   SidebarMenuButton,
   SidebarMenuItem,
+  useSidebar,
 } from "@/components/molecules/Sidebar/Sidebar";
+import { OverflowText } from "@/components/atoms/OverflowText/OverflowText";
+import { Text } from "@/components/atoms/Text/Text";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipPortal,
+  TooltipTrigger,
+} from "@/components/atoms/Tooltip/BaseTooltip";
 import Link, { useLinkStatus } from "next/link";
 import { memo, useRef } from "react";
 import {
@@ -26,17 +35,27 @@ import {
   PinIcon,
   PinOffIcon,
   Share03Icon,
+  UserMultipleIcon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { getHomeSessionHref } from "@/services/org-team/builder";
+import type { RecentChatSession } from "../../useRecentChats";
 import { isKey } from "@/lib/keyboard";
 
-interface Session {
-  id: string;
-  title?: string | null;
-  source_platform?: string | null;
-  is_processing?: boolean | null;
-  is_pinned?: boolean | null;
-  updated_at: string;
+type Session = RecentChatSession;
+
+// Hovering a chat this long shows its full title and date.
+const DETAILS_DELAY = 500;
+
+function formatChatDate(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const sameYear = date.getFullYear() === new Date().getFullYear();
+  return date.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: sameYear ? undefined : "numeric",
+  });
 }
 
 interface Props {
@@ -53,10 +72,10 @@ interface Props {
   onPin: (id: string, isPinned: boolean) => void;
   onRename: (id: string, title: string | null | undefined) => void;
   onExport: (id: string, title: string | null | undefined) => void;
-  onShare: (id: string) => void;
+  onShare: (session: Session) => void;
   isLearningEnabled: boolean;
   onExcludeFromLearning: (id: string) => void;
-  onDelete: (id: string, title: string | null | undefined) => void;
+  onDelete: (session: Session) => void;
 }
 
 // Rendered inside the <Link>, so useLinkStatus reports that link's pending
@@ -76,7 +95,8 @@ function ChatLinkLoader() {
 }
 
 // Memoised: the list hands every row the same shared callbacks (taking the
-// session id), so a list refetch only re-renders rows whose session changed.
+// session or its id), so a list refetch only re-renders rows whose session
+// changed.
 export const RecentChatItem = memo(function RecentChatItem({
   session,
   isActive,
@@ -97,6 +117,7 @@ export const RecentChatItem = memo(function RecentChatItem({
   onDelete,
 }: Props) {
   const title = session.title || "Untitled chat";
+  const { isMobile } = useSidebar();
   const hasPlatformLogo = !!resolvePlatformLogo(session.source_platform);
 
   // Enter and Escape both blur the input, which would otherwise trigger a
@@ -138,29 +159,63 @@ export const RecentChatItem = memo(function RecentChatItem({
     );
   }
 
+  const chatLink = (
+    <SidebarMenuButton
+      asChild
+      isActive={isActive}
+      variant="chat"
+      className="max-md:h-11"
+    >
+      <Link
+        href={getHomeSessionHref(
+          session.id,
+          session.organization_id ?? null,
+          session.team_id ?? null,
+        )}
+      >
+        {session.is_processing ? (
+          <LoadingSpinner
+            size="small"
+            tone="brand-strong"
+            className="size-4 shrink-0"
+          />
+        ) : hasPlatformLogo ? (
+          <ChatOriginIcon sourcePlatform={session.source_platform} />
+        ) : null}
+        <OverflowText value={title} overflow="fade" tooltip={false} inherit />
+        {session.is_multiplayer && (
+          <Icon
+            icon={UserMultipleIcon}
+            role="img"
+            aria-label="Shared with other people"
+            tone="muted"
+          />
+        )}
+        <ChatLinkLoader />
+      </Link>
+    </SidebarMenuButton>
+  );
+
   return (
     <SidebarMenuItem>
-      <SidebarMenuButton
-        asChild
-        isActive={isActive}
-        tooltip={title}
-        variant="chat"
-        className="max-md:h-11"
-      >
-        <Link href={`/home?sessionId=${session.id}`}>
-          {session.is_processing ? (
-            <LoadingSpinner
-              size="small"
-              tone="brand-strong"
-              className="size-4 shrink-0"
-            />
-          ) : hasPlatformLogo ? (
-            <ChatOriginIcon sourcePlatform={session.source_platform} />
-          ) : null}
-          <span className="truncate">{title}</span>
-          <ChatLinkLoader />
-        </Link>
-      </SidebarMenuButton>
+      {/* Tooltips never show on a phone, and one per chat slows the sheet. */}
+      {isMobile ? (
+        chatLink
+      ) : (
+        <Tooltip delayDuration={DETAILS_DELAY}>
+          <TooltipTrigger asChild>{chatLink}</TooltipTrigger>
+          <TooltipPortal>
+            <TooltipContent variant="card" side="right" sideOffset={12}>
+              <Text variant="body" as="p" tone="base" className="break-words">
+                {title}
+              </Text>
+              <Text variant="small" as="p" tone="muted">
+                {formatChatDate(session.created_at ?? session.updated_at)}
+              </Text>
+            </TooltipContent>
+          </TooltipPortal>
+        </Tooltip>
+      )}
 
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
@@ -203,7 +258,7 @@ export const RecentChatItem = memo(function RecentChatItem({
             )}
             {isExporting ? "Exporting…" : "Export chat"}
           </DropdownMenuItem>
-          <DropdownMenuItem onClick={() => onShare(session.id)}>
+          <DropdownMenuItem onClick={() => onShare(session)}>
             <Icon icon={Share03Icon} className="mr-2 h-4 w-4" />
             Share chat
           </DropdownMenuItem>
@@ -214,7 +269,7 @@ export const RecentChatItem = memo(function RecentChatItem({
             </DropdownMenuItem>
           )}
           <DropdownMenuItem
-            onClick={() => onDelete(session.id, session.title)}
+            onClick={() => onDelete(session)}
             disabled={isDeleting}
             tone="error-strong"
           >

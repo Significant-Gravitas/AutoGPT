@@ -47,7 +47,10 @@ below). Wait until Docker reports the container as `healthy`, then open
 [http://localhost:3000](http://localhost:3000).
 Registration starts open; the loopback-only port binding above keeps it local.
 If you expose the app to a network, anyone who can reach it can register until
-you close signup.
+you close signup. To let only your own address create an account from the first
+boot, add `-e AUTH_SIGNUP_ALLOWLIST=you@example.com` to the quick-start command.
+The address isn't verified, so keep the port private until you've signed up and
+promoted your account.
 
 After creating your account, promote it to administrator:
 
@@ -130,6 +133,11 @@ below also covers direct Anthropic and local-model profiles. The
 lists common settings for `--env-file`. The FalkorDB service always runs, while
 Graphiti memory is enabled by the image's default feature configuration; memory
 extraction also needs a configured chat model and embedding provider.
+
+Organizations (teams of people working together) are off unless turned on.
+Turn them on for every account with `-e FORCE_FLAG_SHOW_ORG_SETTINGS=true` on
+`docker run`, or for one account at a time from **Admin › Organizations**. The
+web app reads the switch from the backend, so no rebuild is needed.
 
 The image supports `linux/amd64` and `linux/arm64`. Test installations used
 about 5–6 GiB of memory during startup and steady-state health checks, though

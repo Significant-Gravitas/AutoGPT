@@ -55,6 +55,12 @@ export interface RouteRule {
   shows?: string;
   /** Showing the error card is the page's job. */
   showsErrorCard?: boolean;
+  /**
+   * The page is only for people with this flag on: anyone else gets the
+   * not-found page. A visit expects that page while the flags its browser is
+   * served (fixtures.ts) leave the flag off.
+   */
+  onlyWithFlag?: string;
   /** API responses of 400 or more the page gets by design. */
   expectedResponses?: ExpectedResponse[];
   /** It ends the session it is opened with, so it gets one of its own. */
@@ -104,48 +110,18 @@ function cutOffByTheShell(controls: RegExp) {
 // bug's boxes and controls by their text, a test id or a data-slot rather
 // than their classes, so a restyle doesn't break it: `\S*` stands for any
 // selector.
-const SETTINGS_CUT_OFF = 17501;
 const ADMIN_CUT_OFF = 17502;
-const HOME_COMPOSER_WIDE = 17517;
 
 // The admin pages' filters, and their tables' row actions in every state a
-// row can be in, with the pager. Which ones a page loses depends on its data:
-// Platform Costs' filter row wraps to the content's width, so with no cost
-// data yet its Path select is cut off too.
+// row can be in, with the pager. Which ones a page loses depends on its data.
 const ADMIN_SHELL_CONTROLS: Record<string, RegExp> = {
   "/admin/diagnostics":
     /button\S* "Refresh"|button\[data-slot="button"\]|button\[data-slot="tabs-trigger"\] "[^"]+ \(\d+\)"/,
-  "/admin/marketplace":
-    /input\S* "Search agents by[^"]*"|button\S* "(Search|All|Preview|Download|Approve|Reject|Revoke|Previous|Next)"|a\S* "Preview"/,
-  "/admin/platform-costs":
-    /(input|select)#[\w-]+-(date|filter)( "[^"]*")?|button\S* "(Apply|Clear)"|input\S* "Rate for [^"]+"/,
   "/admin/spending":
     /input\S* "Search users by[^"]*"|button\S* "(Export CSV|Copilot Usage CSV|All|Rate Limits|Add Dollars|Previous|Next)"|button\[data-slot="button"\]/,
 };
 
 export const KNOWN_BUGS: KnownBug[] = [
-  {
-    route: "/settings/account",
-    issue: SETTINGS_CUT_OFF,
-    who: "user",
-    what: "on a phone, Account is wider than the screen and its right edge is cut off",
-    problem: cutOffByTheShell(
-      /button\S* "Edit email"|a\S* "Reset password"|button#timezone "Timezone"|button\[data-slot="switch"\]|button\S* "(Save changes|Discard)"/,
-    ),
-    atPhoneWidth: true,
-  },
-  {
-    route: "/settings/integrations",
-    issue: SETTINGS_CUT_OFF,
-    who: "user",
-    what: "on a phone, Integrations is wider than the screen and its right edge is cut off",
-    // The list's rows are named by the integrations catalog, so their class
-    // (ProviderRow's) is what marks them.
-    problem: cutOffByTheShell(
-      /button\S* "Microsoft 365 Copilot"|input\S* "Search integrations"|button\.group\.flex\.min-h-20 "[^"]+"|button\S* "Show more services"/,
-    ),
-    atPhoneWidth: true,
-  },
   ...Object.entries(ADMIN_SHELL_CONTROLS).map(
     ([route, controls]): KnownBug => ({
       route,
@@ -156,17 +132,6 @@ export const KNOWN_BUGS: KnownBug[] = [
       atPhoneWidth: true,
     }),
   ),
-  {
-    route: "/home",
-    issue: HOME_COMPOSER_WIDE,
-    who: "user",
-    what: "on a phone, the composer runs past Home's chat pane and its left edge is cut off",
-    // The pane is the box Otto's greeting ("Hey, <name>…") is in.
-    problem: phoneProblem(
-      /its (textarea\S* "Chat message input"|button\S* "Add files and more") is cut off on the left, by div\S* "Hey, [^"]*": it spans /,
-    ),
-    atPhoneWidth: true,
-  },
 ];
 
 /** Whether the page has a known bug pinned for `who`: that visit is crawled
@@ -235,6 +200,21 @@ export const ROUTE_RULES: Record<string, RouteRule> = {
     reason:
       "Billing: a self-hosted stack without payments answers it with the not-found page (useBillingStatus)",
     hostedOnly: true,
+  },
+  "/settings/organization": {
+    reason:
+      "Organizations: only a person with them on has the page, and anyone else gets the not-found page. The crawl's people have them off: hosted-flags.json leaves SHOW_ORG_SETTINGS out, because CI also hands that file to the backend as FORCE_FLAG_ overrides, and one for this flag would switch every admin's grant off",
+    onlyWithFlag: "SHOW_ORG_SETTINGS",
+  },
+  "/teams": {
+    reason:
+      "All teams: only a person with organizations on, in a company organization, has the page (useTeamPagesGate), and anyone else gets the not-found page. The crawl's people have organizations off, as at Organization settings. With them on, a personal account still gets the not-found page, so a crawl serving them on would need a company's member",
+    onlyWithFlag: "SHOW_ORG_SETTINGS",
+  },
+  "/teams/[teamId]": {
+    reason:
+      "a team's place: as with All teams, only a person with organizations on, in a company organization, has it (useTeamPagesGate), and anyone else, the crawl's people included, gets the not-found page",
+    onlyWithFlag: "SHOW_ORG_SETTINGS",
   },
   "/profile/dashboard": {
     reason: "an old link: the page moved to Settings",
@@ -326,6 +306,49 @@ export const ROUTE_RULES: Record<string, RouteRule> = {
     showsErrorCard: true,
     shows: "Error code: bad_oauth_callback",
   },
+  "/auth/other-account": {
+    reason:
+      "where an emailed link for another account leads: it names the account that's signed in, and once signed out says to open the link again",
+    access: "public",
+  },
+};
+
+/** What a page's tab says when the page doesn't name itself. */
+export const APP_TITLE = "AutoGPT Platform";
+
+/**
+ * What the tab says once a page that names itself has loaded; every other
+ * page's says APP_TITLE. A visit that sends the person on is checked
+ * against the page it lands on. A dynamic route's title names what the page
+ * shows, so it is a pattern here, which the route's sample can make exact.
+ */
+export const PAGE_TITLES: Record<string, string | RegExp> = {
+  "/artifacts": "Files – AutoGPT Platform",
+  "/desktop-screen-off": "Desktop view ended – AutoGPT Platform",
+  "/library": "Library – AutoGPT Platform",
+  "/library/agents/[id]": /^.+ - Library - AutoGPT Platform$/,
+  "/library/followups": "Scheduled – AutoGPT Platform",
+  "/library/skills": "Skills – AutoGPT Platform",
+  "/marketplace": "Marketplace - AutoGPT Platform",
+  "/marketplace/agent/[creator]/[slug]": /^.+ - AutoGPT Marketplace$/,
+  "/marketplace/creator/[creator]": /^.+ - AutoGPT Store$/,
+  "/marketplace/experts/[expertId]":
+    /^.+, .+ · AI Expert - AutoGPT Marketplace$/,
+  "/marketplace/skills": "Skills - AutoGPT Marketplace",
+  "/marketplace/skills/[slug]": /^.+ - AutoGPT Marketplace$/,
+  // Its title shows until it sends the person on to Settings, where its
+  // visit is checked; the app's tab-title test holds its layout to it.
+  "/profile/dashboard": "Creator Dashboard – AutoGPT Platform",
+  "/profile/oauth-apps": "OAuth Apps - AutoGPT Platform",
+  "/profile/settings": "Settings – AutoGPT Platform",
+  "/settings/account": "Account – AutoGPT Platform",
+  "/settings/billing": "Billing – AutoGPT Platform",
+  "/settings/creator-dashboard": "Creator dashboard – AutoGPT Platform",
+  "/settings/memory": "Memory – AutoGPT Platform",
+  "/share/[token]": "Shared Workflow Run - AutoGPT",
+  "/share/chat/[token]": "Shared Chat - AutoGPT",
+  "/tour": "Watch AutoGPT build a working agent in 60 seconds",
+  "/tour/chat": "Watch AutoGPT build a working agent in 60 seconds",
 };
 
 /** The route crawl's test that samples a page with a dynamic segment. */
@@ -369,6 +392,16 @@ export const DYNAMIC_ROUTES: Record<string, DynamicRoute> = {
     sampledIn: "own data",
     sample:
       "an unknown setup link, which shows the page's own failure state: only a chat bot makes real ones",
+  },
+  "/org/invite/[token]": {
+    sampledIn: "own data",
+    sample:
+      "an unknown invitation link, which shows the page's own not-found state: a real one needs a team organization, which the stack's organizations-off flags can't make",
+  },
+  "/teams/[teamId]": {
+    sampledIn: "own data",
+    sample:
+      "an unknown team, which shows what the crawl's people get at any team's place, the not-found page: a real one needs a team organization, which the stack's organizations-off flags can't make",
   },
   "/share/[token]": { sampledIn: "shared", sample: "a run the journey shares" },
   "/share/chat/[token]": {
@@ -441,6 +474,13 @@ function addsSegment(folder: string) {
 
 export function isDynamic(route: string) {
   return route.includes("[");
+}
+
+/** Whether a visit to `route`, in a browser served `flags`, must find the
+ *  not-found page: the page is only for people with a flag those leave off. */
+export function showsNotFound(route: string, flags: Record<string, unknown>) {
+  const flag = ROUTE_RULES[route]?.onlyWithFlag;
+  return flag !== undefined && flags[flag] !== true;
 }
 
 export function accessOf(route: string): Access {

@@ -1,6 +1,7 @@
-"""What both Postmark clients send over HTTP to a POSTMARK_API_URL other than
-Postmark's own: the journeys stack's fake answers them as Postmark does, and no
-redirect takes the server token anywhere else."""
+"""What both Postmark clients, and the notifications the sender posts itself,
+send over HTTP to a POSTMARK_API_URL other than Postmark's own: the journeys
+stack's fake answers them as Postmark does, and no redirect takes the server
+token anywhere else."""
 
 import http.server
 import json
@@ -15,18 +16,21 @@ import urllib.request
 from collections.abc import Iterator
 from pathlib import Path
 
+import httpx
 import pytest
 import requests
 from postmarker.exceptions import ClientError
+from prisma.enums import NotificationType
 
 from backend.notifications import email as delivery
+from backend.notifications.renderer import RenderedEmail, build_urls
 from backend.util.settings import AppEnvironment, BehaveAs
 
 # The journeys stack's fake Postmark lives in autogpt_platform/scripted_model.
 SCRIPTED_MODEL_DIR = Path(__file__).resolve().parents[3] / "scripted_model"
 FAKE_STARTUP_DEADLINE_S = 30
-# scripted_model/__main__.py's first line names the port it bound.
-SERVING_ON = re.compile(rb"serving on :(\d+) ")
+# scripted_model/__main__.py's first line names the address and port it bound.
+SERVING_ON = re.compile(rb"serving on [^ ]*:(\d+) ")
 
 
 def test_both_clients_reach_the_journeys_fake_postmark(
@@ -86,6 +90,65 @@ def test_neither_client_follows_a_redirect(
         sender.postmark_lookups.session.close()
 
     assert followed == []
+
+
+@pytest.mark.asyncio
+async def test_a_notification_reaches_the_journeys_fake_postmark(
+    fake_postmark: str, monkeypatch: pytest.MonkeyPatch
+):
+    """Notifications go out over httpx rather than postmarker, to the same
+    API: a journey reads a review's email from the fake as it reads a reset
+    link."""
+    sender = _self_hosted_sender(f"{fake_postmark}/", monkeypatch)
+    try:
+        await sender._deliver(
+            NotificationType.VERDICT,
+            "sam@example.com",
+            _notification("Your listing is live"),
+            build_urls("https://example.org/unsubscribe?token=abc"),
+        )
+    finally:
+        await _close(sender)
+
+    [kept] = _inbox(fake_postmark, "sam@example.com")
+    assert kept["subject"] == "Your listing is live"
+    assert kept["tag"] == "verdict"
+    assert kept["headers"]["List-Unsubscribe-Post"] == "List-Unsubscribe=One-Click"
+
+
+@pytest.mark.asyncio
+async def test_a_notification_follows_no_redirect(
+    redirecting_relay: tuple[str, list[str]], monkeypatch: pytest.MonkeyPatch
+):
+    """The notification's request carries the server token too, so it stops
+    at the first redirect, as both clients do."""
+    root, followed = redirecting_relay
+    sender = _self_hosted_sender(root, monkeypatch)
+    try:
+        with pytest.raises(httpx.HTTPStatusError):
+            await sender._deliver(
+                NotificationType.VERDICT,
+                "sam@example.com",
+                _notification("Your listing is live"),
+                build_urls("https://example.org/unsubscribe?token=abc"),
+            )
+    finally:
+        await _close(sender)
+
+    assert followed == []
+
+
+def _notification(subject: str) -> RenderedEmail:
+    return RenderedEmail(
+        subject=subject, preheader=subject, html=f"<p>{subject}</p>", text=subject
+    )
+
+
+async def _close(sender: delivery.EmailSender) -> None:
+    await sender.close()
+    assert sender.postmark is not None and sender.postmark_lookups is not None
+    sender.postmark.session.close()
+    sender.postmark_lookups.session.close()
 
 
 def _self_hosted_sender(
@@ -167,6 +230,7 @@ def fake_postmark(tmp_path: Path) -> Iterator[str]:
                 "PYTHONUNBUFFERED": "1",
                 # It binds a free port itself and logs it, so no other
                 # process can take the port between a check and the bind.
+                "SCRIPTED_MODEL_HOST": "127.0.0.1",
                 "SCRIPTED_MODEL_PORT": "0",
                 "SCRIPTED_MODEL_SCRIPTS_DIR": str(tmp_path),
             },

@@ -4,6 +4,11 @@ The blocks' own test_input/test_mock cases mock the API calls away, so
 these drive the real code with a fake Gmail service.
 """
 
+import base64
+import email
+from email import policy
+from unittest.mock import MagicMock
+
 import httplib2
 import pytest
 from googleapiclient.errors import HttpError
@@ -11,9 +16,15 @@ from googleapiclient.errors import HttpError
 from backend.blocks.google._auth import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT
 from backend.blocks.google.gmail import (
     GmailAddLabelBlock,
+    GmailCreateDraftBlock,
+    GmailDraftReplyBlock,
+    GmailForwardBlock,
     GmailGetThreadBlock,
     GmailReadBlock,
     GmailRemoveLabelBlock,
+    GmailReplyBlock,
+    GmailSendBlock,
+    _build_reply_message,
 )
 
 READONLY = "https://www.googleapis.com/auth/gmail.readonly"
@@ -276,4 +287,177 @@ async def test_system_labels_still_need_their_exact_name():
         await GmailAddLabelBlock()._add_label(fake, "m1", "trash")
     removed = await GmailRemoveLabelBlock()._remove_label(fake, "m1", "unread")
     assert removed == {"status": "Label not found", "label_id": ""}
+    assert fake.called("messages.modify") == []
+
+
+_SUBJECT_LIMIT = 998
+
+
+@pytest.mark.parametrize(
+    "block_cls",
+    [
+        GmailSendBlock,
+        GmailCreateDraftBlock,
+        GmailReplyBlock,
+        GmailDraftReplyBlock,
+        GmailForwardBlock,
+    ],
+)
+def test_a_subject_over_the_header_limit_is_refused_before_the_run(block_cls):
+    block = block_cls()
+    data = {**block.test_input, "subject": "a\n" * (_SUBJECT_LIMIT // 2)}
+    assert block.input_schema.validate_data(data) is None
+
+    data["subject"] += "a"
+
+    assert block.input_schema.validate_data(data) == (
+        f"subject: must have at most {_SUBJECT_LIMIT} characters"
+    )
+
+
+_LONG_SUBJECT = "word " * 2000
+
+
+def _sent_subject(raw: str) -> str:
+    message = email.message_from_bytes(
+        base64.urlsafe_b64decode(raw), policy=policy.default
+    )
+    return str(message["Subject"])
+
+
+@pytest.mark.asyncio
+async def test_a_reply_bounds_the_subject_it_takes_from_the_original():
+    """The original's subject was written by its sender, not the workflow."""
+    parent = _message_with_headers(
+        {"From": "ann@example.com", "Subject": _LONG_SUBJECT}
+    )
+    input_data = GmailReplyBlock.Input.model_construct(
+        threadId="t1",
+        parentMessageId="m1",
+        to=[],
+        cc=[],
+        bcc=[],
+        replyAll=False,
+        subject="",
+        body="Thanks",
+        content_type=None,
+        attachments=[],
+    )
+
+    raw, _ = await _build_reply_message(
+        _FakeGmail({"messages.get": parent}), input_data, MagicMock()
+    )
+
+    subject = _sent_subject(raw)
+    assert subject.startswith("Re: word word")
+    assert len(subject) <= _SUBJECT_LIMIT
+
+
+@pytest.mark.asyncio
+async def test_a_forward_bounds_the_subject_it_takes_from_the_original():
+    fake = _FakeGmail(
+        {
+            "messages.get": _message_with_headers(
+                {"From": "ann@example.com", "Subject": _LONG_SUBJECT}
+            ),
+            "messages.send": {"id": "m2", "threadId": "t1"},
+        }
+    )
+    input_data = GmailForwardBlock.Input.model_construct(
+        messageId="m1",
+        to=["bob@example.com"],
+        cc=[],
+        bcc=[],
+        subject="",
+        forwardMessage="",
+        includeAttachments=False,
+        content_type=None,
+    )
+
+    await GmailForwardBlock()._forward_message(fake, input_data, MagicMock())
+
+    (sent,) = fake.called("messages.send")
+    subject = _sent_subject(sent["body"]["raw"])
+    assert subject.startswith("Fwd: word word")
+    assert len(subject) <= _SUBJECT_LIMIT
+
+
+_WITH_FIXED_LABELS = {
+    "labels": [
+        *_LABELS["labels"],
+        {"id": "DRAFT", "name": "DRAFT", "type": "system"},
+        {"id": "SENT", "name": "SENT", "type": "system"},
+    ]
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "label, reason",
+    [("DRAFT", "A draft keeps it"), ("SENT", "every message you send")],
+)
+async def test_remove_label_refuses_a_label_only_gmail_can_remove(
+    monkeypatch: pytest.MonkeyPatch, label: str, reason: str
+):
+    fake = _FakeGmail(
+        {
+            "labels.list": _WITH_FIXED_LABELS,
+            "messages.get": {"id": "m1", "threadId": "t1", "labelIds": [label]},
+            "messages.modify": _http_error(400, f"Invalid label: {label}"),
+        }
+    )
+    block = GmailRemoveLabelBlock()
+    monkeypatch.setattr(block, "_build_service", lambda *args, **kwargs: fake)
+    input_data = GmailRemoveLabelBlock.Input(
+        credentials=TEST_CREDENTIALS_INPUT,  # type: ignore[arg-type]
+        message_id="m1",
+        label_name=label,
+    )
+    # The block runner reports a ValueError to the user as a block execution
+    # error with this message.
+    with pytest.raises(ValueError, match=f'remove the "{label}" label. .*{reason}'):
+        async for _ in block.run(input_data, credentials=TEST_CREDENTIALS):
+            pass
+    assert fake.called("messages.modify") == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("label", ["DRAFT", "SENT"])
+async def test_add_label_refuses_a_label_only_gmail_can_add(label: str):
+    fake = _FakeGmail(
+        {
+            "labels.list": _WITH_FIXED_LABELS,
+            "messages.modify": _http_error(400, f"Invalid label: {label}"),
+        }
+    )
+    with pytest.raises(ValueError, match=f'add or remove the "{label}" label'):
+        await GmailAddLabelBlock()._add_label(fake, "m1", label)
+    assert fake.called("labels.create") == []
+    assert fake.called("messages.modify") == []
+
+
+@pytest.mark.asyncio
+async def test_user_labels_still_change_beside_labels_only_gmail_can_change():
+    fake = _FakeGmail({"labels.list": _WITH_FIXED_LABELS, "messages.modify": _MODIFIED})
+    result = await GmailAddLabelBlock()._add_label(fake, "m1", "Todo")
+    assert result == {"status": "Label added successfully", "label_id": "Label_7"}
+    assert fake.called("labels.create") == []
+    assert fake.called("messages.modify") == [
+        {"userId": "me", "id": "m1", "body": {"addLabelIds": ["Label_7"]}}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_remove_label_still_reports_a_gmail_managed_label_that_is_not_there():
+    fake = _FakeGmail(
+        {
+            "labels.list": _WITH_FIXED_LABELS,
+            "messages.get": {"id": "m1", "threadId": "t1", "labelIds": ["INBOX"]},
+        }
+    )
+    result = await GmailRemoveLabelBlock()._remove_label(fake, "m1", "DRAFT")
+    assert result == {
+        "status": "Label already removed or not applied",
+        "label_id": "DRAFT",
+    }
     assert fake.called("messages.modify") == []

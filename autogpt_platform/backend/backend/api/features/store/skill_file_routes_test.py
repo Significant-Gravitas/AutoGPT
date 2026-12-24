@@ -6,8 +6,6 @@ serves text and refuses everything else, and a submission nobody has approved
 is the submitter's and the reviewer's alone.
 """
 
-from unittest.mock import AsyncMock, patch
-
 import fastapi
 import prisma.models
 import pytest
@@ -283,12 +281,3 @@ def stranger() -> str:
     """Never a row: the check compares the listing's owner to a caller id, so
     a string that owns nothing is exactly the case under test."""
     return "a-user-who-owns-nothing"
-
-
-@pytest.fixture(autouse=True)
-def skills_enabled():
-    with patch(
-        "backend.copilot.tools.skills.is_skills_feature_enabled",
-        new=AsyncMock(return_value=True),
-    ):
-        yield

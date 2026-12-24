@@ -50,7 +50,7 @@ def test_reference_rates_never_select_prompt_tiers(tmp_path, monkeypatch):
     try:
         assert usage_meter._reference_rates() == pytest.approx((3.0, 15.0))
         assert usage_meter.cli_price_ratio("moonshotai/kimi-k2.6") == pytest.approx(
-            15 / 2.8, rel=0.05
+            15 / 5.25, rel=0.05
         )
         assert usage_meter.price_call_usd(
             usage_meter.CallUsage(

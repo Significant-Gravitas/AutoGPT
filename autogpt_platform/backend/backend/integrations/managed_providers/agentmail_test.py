@@ -17,8 +17,10 @@ async def test_provisioned_key_is_marked_platform_funded():
         return_value=SimpleNamespace(api_key="pod-key")
     )
 
+    # Provisioned in the user's personal org, so the pod is the user's own.
+    store = MagicMock(is_personal_scope=AsyncMock(return_value=True))
     with patch("agentmail.AsyncAgentMail", return_value=client):
-        credential = await AgentMailManagedProvider().provision("user-1", MagicMock())
+        credential = await AgentMailManagedProvider().provision("user-1", store)
 
     assert credential.is_managed
     assert credential.provider == "agent_mail"

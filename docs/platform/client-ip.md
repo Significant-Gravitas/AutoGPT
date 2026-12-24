@@ -1,3 +1,10 @@
+---
+description: Set TRUSTED_PROXIES on a self-hosted AutoGPT so per-IP rate limits, sign-in history and IP blocks see each visitor's real address behind a reverse proxy.
+layout:
+  description:
+    visible: false
+---
+
 # Client IP Addresses
 
 ## Overview

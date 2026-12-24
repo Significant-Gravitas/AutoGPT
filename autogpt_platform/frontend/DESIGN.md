@@ -2,15 +2,16 @@
 
 How to build and change UI in `autogpt_platform/frontend`. Read this before you write or edit any component, page or style.
 
-This page says what to reach for. The rules behind it, and the lint rule that enforces each one, are in [`docs/engineering/design-system.md`](../../docs/engineering/design-system.md). When the two disagree, that page and `pnpm lint` win; fix this one in the same pull request. `src/components/__tests__/design-md.test.ts` fails when a name list below no longer matches the source.
+This page says what to reach for. The rules behind it, and the lint rule that enforces each one, are in [`docs/engineering/design-system.md`](../../docs/engineering/design-system.md). When the two disagree, that page and `pnpm lint` win; fix this one in the same pull request. `src/components/__tests__/design-md.test.ts` fails when a name list below no longer matches the source, and `scripts/ds/component-catalog.test.ts` when `COMPONENTS.md` does.
 
 ## Reuse before you build
 
-- Before you write any UI, look for a component that already does the job: `src/components/atoms`, `molecules` and `organisms`, and Storybook (`pnpm storybook`). If one does, use it.
+- Before you write any UI, read [`COMPONENTS.md`](./COMPONENTS.md): every shared component in one line, with its import path, the options of its `variant`, `size`, `shape`, `tone` and `density` props, and when to use it. If one does the job, use it. Its other props are in the source, and Storybook (`pnpm storybook`) shows it rendered.
 - If one almost fits, add a `variant`, `size`, `tone` or prop to it, with static class strings and a name that says its purpose. Do not restyle it at the call site, and do not copy it.
 - Build a new component only when nothing fits. Never make a second version of one that exists: another button, dialog, input, tooltip, avatar or badge.
 - A piece only one feature uses is composed from the primitives and lives in that feature's `components/` folder. When a second feature needs it, move it into `src/components`. File structure is in [`CONTRIBUTING.md`](./CONTRIBUTING.md).
 - Never import from `src/components/__legacy__`, a `legacy/` path or `@/components/ui`.
+- When you add or re-variant a shared component, add or update its note in `scripts/ds/component-notes.json`. When you remove one, delete its note; when you move or rename one, change the note's key. Then run `npx tsx scripts/ds/component-catalog.ts --write`.
 
 ## The one idea
 
@@ -44,7 +45,7 @@ Use a role with any colour utility (`bg-`, `text-`, `border-`, `ring-`, `outline
 | A status: the colour, its hover, its text, its pale surface                         | `error`, `error-hover`, `error-foreground`, `error-surface`, `warning`, `warning-foreground`, `warning-surface`, `warning-border`, `success`, `success-foreground`, `success-surface`, `info`, `info-foreground`, `info-surface` |
 | Status text on an always-dark fill (toast, terminal, tooltip)                       | `error-inverse`, `success-inverse`                                                                                                                                                                                               |
 | A category, meter or data hue that is not a status (a tint is `bg-pink/10`)         | `orange`, `orange-foreground`, `yellow`, `yellow-foreground`, `sky`, `sky-foreground`, `indigo`, `pink`, `pink-foreground`                                                                                                       |
-| The app frame and sidebar (not read yet)                                            | `shell`, `shell-foreground`, `shell-hover`, `shell-active`, `shell-border`                                                                                                                                                       |
+| The sidebar, then roles not read yet                                                | `shell`, `shell-foreground`, `shell-hover`, `shell-active`, `shell-border`                                                                                                                                                       |
 | The flow editor                                                                     | `builder-canvas`, `builder-grid`, `node-surface`, `node-border`, `node-selected`, `edge`, `handle`                                                                                                                               |
 
 `foreground-on-color` is white, so it is too light for the pale fills: on `warning`, `yellow`, `orange` and `sky` it stays under 3:1, and text there is `foreground-base` (6.6:1 or more). On `error`, `success`, `info`, `indigo` and `pink` it reaches only 3.5 to 4.4:1 today, enough for large text and icons; `theme-contrast.test.ts` lists those pairs until design picks new values.
@@ -97,12 +98,14 @@ Outside `Text` (inside a primitive, or where `Text` cannot render the element), 
 
 Use the `Button` atom and choose four things:
 
-- **`variant`**, the role: `primary` (default), `secondary`, `outline`, `ghost`, `destructive`, `link`, `icon`, and the rarer `toggle`, `floating`, `tray`, `brand`, `warning`, `success`.
+- **`variant`**, the role: `primary` (default), `secondary`, `outline`, `ghost`, `destructive`, `link`, `icon`, and the rarer `link-quiet` (a quiet link beside content, underlined only on hover or keyboard focus), `toggle`, `floating`, `tray`, `brand`, `warning`, `success`.
 - **`size`:** `large` (default), `small`, `row` (32px), `xs` (28px), `inline`, `inline-xs` (no box, inside copy), and `icon`, `icon-sm`, `icon-xs`, `icon-2xs` for an icon alone.
 - **`shape`**, the corner: `pill` (default), `rounded`, `soft`, `sharp` (also the default of the toggle and floating variants). Shape is the only place a button gets its radius.
 - **`tone`:** a shared tone, or for a ghost that changes colour on hover `quiet`, `quiet-subtle`, `quiet-danger`, `quiet-warning`, `quiet-info`, `quiet-remove`.
 
 `leadingIcon` takes a Hugeicon and sizes it to the button; `loading` shows a spinner; an icon-only button shows its `aria-label` as a tooltip (`withTooltip={false}` turns it off); `as="NextLink"` with `href` renders a link, except with `variant="link"`, which always renders a `<button>` and drops `href`. For a text link that navigates, use the `Link` atom. `className` on a `Button` is layout only.
+
+`leftIcon` is older: it takes an element you size yourself, and `leadingIcon` wins when both are set. Use `leadingIcon` in new code. An icon after the label has only `rightIcon`, which also takes an element.
 
 The `compact-*` family is older. Do not use it in new code:
 
@@ -175,7 +178,7 @@ Reduced motion is handled once at the app root (`MotionConfig reducedMotion="use
 - If you are about to restyle a primitive with classes, look for a prop first.
 - If the same treatment appears a second time, make it a prop on the primitive. Do not copy a class string between call sites.
 - Never build a class from a variable (`` `bg-${tone}` ``); map the prop to whole class names.
-- Arbitrary values are for layout and transitions only (`w-[320px]`, `top-[7px]`, `transition-[width]`).
+- An arbitrary value is allowed only on a layout property (width, height, `size-`, their min and max, margin, position and inset, flex basis, grid tracks and placement, transforms) and on `transition-[…]`: `w-[320px]`, `max-w-[880px]`, `top-[7px]`, `grid-cols-[1fr_2fr]`, `transition-[width]`. Padding, gap and `space-*` use the spacing scale (`pl-[3.25rem]` fails), as do radius, border and ring widths, opacity, shadows, `duration-`, `delay-` and type.
 - No inline `style` for a fixed value. A value known only at runtime goes through a CSS custom property and a class: ``style={{ "--w": `${width}px` } as React.CSSProperties}`` with `w-(--w)`.
 
 ## Inputs and copy
@@ -196,7 +199,7 @@ Never write a `dark:` or `light:` class; they never render. A theme is a file of
 ## Before you say it is done
 
 1. `pnpm format`, `pnpm lint`, `pnpm types`. The `design-system/*` rules run inside `pnpm lint`, and each error names the token or prop to use.
-2. Never raise a count in `scripts/eslint-rules/design-system-baseline.json`, and never add a suppression to get past a rule. If you removed violations, run `pnpm lint:ds-baseline` and commit the lower counts.
+2. Never raise a count in `scripts/eslint-rules/design-system-baseline.json`. Fix the code rather than suppress a rule; only where the code cannot meet it, suppress that one line and rule with the reason (`// oxlint-disable-next-line design-system/<rule> -- <reason>`), never a colour rule (see [`docs/engineering/design-system.md`](../../docs/engineering/design-system.md), "Escape hatch"). If you removed violations, run `pnpm lint:ds-baseline` and commit the lower counts.
 3. If you touched a token file or a primitive, prove the pipeline still holds: build Storybook, then run `npx tsx scripts/ds/canary-check.ts --storybook-url <url>`. It renders every story in the default and the canary look and lists any colour, radius or font that did not follow the tokens. A run counts only when every target rendered: read the `failed:` lines at the top of `report.txt` (or each target's `error` in `report.json`), not just the leak totals. Your change should add no leaks.
 4. For a change to `src/components/**`, `globals.css` or a token file, attach before and after screenshots at 1440 and 390 px to the pull request, or write "no pixel change" and how you checked.
 

@@ -15,6 +15,8 @@ import {
 import type { ProfileDetails } from "@/app/api/__generated__/models/profileDetails";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
+import { getTeamScopedQueryKey } from "@/components/contextual/TeamPicker/helpers";
 import { useLiveListingCheck } from "./useLiveListingCheck";
 
 const defaultTargetState: PublishState = {
@@ -38,6 +40,8 @@ export interface Props {
   onRequestEdit?: (submission: StoreSubmission) => void;
   preSelectedAgentId?: string;
   preSelectedAgentVersion?: number;
+  preSelectedOrganizationId?: string | null;
+  preSelectedTeamId?: string | null;
   showTrigger?: boolean;
 }
 
@@ -46,6 +50,8 @@ export function usePublishAgentModal({
   onStateChange,
   preSelectedAgentId,
   preSelectedAgentVersion,
+  preSelectedOrganizationId,
+  preSelectedTeamId,
 }: Props) {
   const [currentState, setCurrentState] = useState<PublishState>(
     targetState || defaultTargetState,
@@ -79,9 +85,26 @@ export function usePublishAgentModal({
     number | null
   >(preSelectedAgentVersion || null);
 
+  const [selectedAgentOrganizationId, setSelectedAgentOrganizationId] =
+    useState<string | null>(preSelectedOrganizationId ?? null);
+  const [selectedAgentTeamId, setSelectedAgentTeamId] = useState<string | null>(
+    preSelectedTeamId ?? null,
+  );
+
   const router = useRouter();
   const queryClient = useQueryClient();
   const { isLoggedIn } = useAuth();
+  const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
+  const activeTeamID = useOrgTeamStore((state) => state.activeTeamID);
+  const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
+  const queryOrganizationId =
+    preSelectedAgentId && preSelectedOrganizationId !== undefined
+      ? preSelectedOrganizationId
+      : activeOrgID;
+  const queryTeamId =
+    preSelectedAgentId && preSelectedTeamId !== undefined
+      ? preSelectedTeamId
+      : activeTeamID;
 
   const { data: profile } = useGetV2GetUserProfile({
     query: {
@@ -110,11 +133,13 @@ export function usePublishAgentModal({
   // Reset internal state when modal opens (only on initial open, not on every targetState change)
   const [hasOpened, setHasOpened] = useState(false);
   useEffect(() => {
-    if (!hasTarget) return;
+    if (!hasTarget || !isTenantReady) return;
     if (target.isOpen && !hasOpened) {
       setSelectedAgent(null);
       setSelectedAgentId(preSelectedAgentId || null);
       setSelectedAgentVersion(preSelectedAgentVersion || null);
+      setSelectedAgentOrganizationId(queryOrganizationId);
+      setSelectedAgentTeamId(queryTeamId);
       setInitialData(emptyModalState);
       setLiveSubmission(null);
       setHasOpened(true);
@@ -128,14 +153,17 @@ export function usePublishAgentModal({
     hasTarget,
     target.isOpen,
     target.step,
+    isTenantReady,
     preSelectedAgentId,
     preSelectedAgentVersion,
+    queryOrganizationId,
+    queryTeamId,
   ]);
 
   // A dialog opened pre-scoped to a workflow starts on the listing form; build
   // it once the workflow's live listing is known.
   function checkPreSelectedAgent() {
-    if (!preSelectedAgentId) return;
+    if (!preSelectedAgentId || !isTenantReady) return;
     const agentId = preSelectedAgentId;
     listingCheck.checkPreSelectedAgent(
       agentId,
@@ -144,6 +172,7 @@ export function usePublishAgentModal({
         setLiveSubmission(live);
         setInitialData(buildInitialFormData(agentId, agent, live ?? undefined));
       },
+      { organizationId: queryOrganizationId, teamId: queryTeamId },
     );
   }
 
@@ -153,12 +182,18 @@ export function usePublishAgentModal({
     setSelectedAgent(null);
     setSelectedAgentId(null);
     setSelectedAgentVersion(null);
+    setSelectedAgentOrganizationId(null);
+    setSelectedAgentTeamId(null);
     setInitialData(emptyModalState);
     setLiveSubmission(null);
 
     // Invalidate submissions query to refresh the data after modal closes
     queryClient.invalidateQueries({
-      queryKey: getGetV2ListMySubmissionsQueryKey(),
+      queryKey: getTeamScopedQueryKey(
+        getGetV2ListMySubmissionsQueryKey(),
+        queryOrganizationId,
+        queryTeamId,
+      ),
     });
 
     // Update parent with clean closed state
@@ -180,21 +215,29 @@ export function usePublishAgentModal({
     agentId: string,
     agentVersion: number,
     agentData: AgentFormSource,
+    organizationId: string | null,
+    teamId: string | null,
   ) {
     // The backend files a submission for an already-listed workflow as its
     // listing's next version, so ask for the live one before opening the form.
-    listingCheck.checkPickedAgent(agentId, (live) => {
-      setLiveSubmission(live);
-      setInitialData(
-        buildInitialFormData(agentId, agentData, live ?? undefined),
-      );
-      updateState({ ...currentState, step: "info", submissionData: null });
-      setSelectedAgentId(agentId);
-      setSelectedAgentVersion(agentVersion);
-    });
+    listingCheck.checkPickedAgent(
+      agentId,
+      (live) => {
+        setLiveSubmission(live);
+        setInitialData(
+          buildInitialFormData(agentId, agentData, live ?? undefined),
+        );
+        updateState({ ...currentState, step: "info", submissionData: null });
+        setSelectedAgentId(agentId);
+        setSelectedAgentVersion(agentVersion);
+        setSelectedAgentOrganizationId(organizationId);
+        setSelectedAgentTeamId(teamId);
+      },
+      { organizationId, teamId },
+    );
   }
 
-  function handleSuccessFromInfo(submissionData: any) {
+  function handleSuccessFromInfo(submissionData: StoreSubmission) {
     updateState({
       ...currentState,
       submissionData: submissionData,
@@ -250,6 +293,8 @@ export function usePublishAgentModal({
     initialData,
     selectedAgentId,
     selectedAgentVersion,
+    selectedAgentOrganizationId,
+    selectedAgentTeamId,
     creatorUsername,
     isMarketplaceUpdate: !!liveSubmission,
     // A pre-scoped dialog has no form to show until its check answers.

@@ -1,7 +1,16 @@
+---
+description: Start a workflow when your Telegram bot receives a message or a reaction, with the chat, user, message content and file IDs.
+layout:
+  description:
+    visible: false
+---
+
 # Telegram Triggers
 <!-- MANUAL: file_description -->
 These trigger blocks let your agent receive incoming messages and reactions from Telegram in real time via webhooks. When a user sends a message or reacts to one, the trigger fires and outputs structured data (chat ID, user info, message content, file IDs) that downstream blocks can process.
 <!-- END MANUAL -->
+
+[Telegram on AutoGPT](https://agpt.co/integrations/telegram/)
 
 ## Telegram Message Reaction Trigger
 

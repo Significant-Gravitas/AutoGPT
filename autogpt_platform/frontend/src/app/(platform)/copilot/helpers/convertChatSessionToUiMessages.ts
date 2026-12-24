@@ -27,6 +27,9 @@ export interface TurnStats {
    *  saved. A live turn's bubble is keyed by the turn instead, and a rating
    *  has to name the saved row. */
   savedMessageId?: string | null;
+  /** Who sent a saved user message; null on older rows, which the chat's
+   *  creator wrote. Absent on a message not read back from the server yet. */
+  authorUserId?: string | null;
 }
 
 export type TurnStatsMap = Map<string, TurnStats>;
@@ -41,6 +44,7 @@ interface SessionChatMessage {
   duration_ms: number | null;
   created_at: string | null;
   metadata: Record<string, unknown> | null;
+  author_user_id: string | null;
 }
 
 function coerceSessionChatMessages(
@@ -85,6 +89,8 @@ function coerceSessionChatMessages(
           msg.metadata && typeof msg.metadata === "object"
             ? (msg.metadata as Record<string, unknown>)
             : null,
+        author_user_id:
+          typeof msg.author_user_id === "string" ? msg.author_user_id : null,
       };
     })
     .filter((m): m is SessionChatMessage => m !== null);
@@ -250,6 +256,31 @@ export function extractDbSequence(uiMessage: UIMessage): number | null {
   return match ? Number(match[1]) : null;
 }
 
+// A bubble's id names one of its rows, so the rows it draws are known part by
+// part. Held beside the parts, never in message metadata: any metadata stops
+// two bubbles joining (`concatWithAssistantMerge`). A part keeps its row only
+// while it stays the same object, or through a copy made with
+// `withStoredRowOf`; any other copy reads as streamed.
+const storedRowOfPart = new WeakMap<object, number>();
+
+/** The stored row a hydrated part was drawn from; null for a streamed part. */
+export function storedRowOf(part: object): number | null {
+  return storedRowOfPart.get(part) ?? null;
+}
+
+/** `copy`, drawn from the stored row `part` was drawn from. */
+export function withStoredRowOf<Copy extends object>(
+  part: object,
+  copy: Copy,
+): Copy {
+  recordStoredRow(copy, storedRowOf(part));
+  return copy;
+}
+
+function recordStoredRow(part: object, sequence: number | null) {
+  if (sequence !== null) storedRowOfPart.set(part, sequence);
+}
+
 /**
  * Concatenate two UIMessage arrays, merging consecutive assistant messages
  * at the join point so that reasoning + response parts stay in a single bubble.
@@ -408,8 +439,12 @@ export function convertChatSessionMessagesToUiMessages(
       // chat, so this adds no visible bubble content.
       const orphanPart = orphanTodoWriteResultToPart(msg, consumedToolCallIds);
       if (orphanPart) {
+        recordStoredRow(orphanPart, msg.sequence);
         const prevUI = uiMessages[uiMessages.length - 1];
         if (prevUI && prevUI.role === "assistant") {
+          // The bubble keeps its id, which a rating names the reply by, and
+          // only an assistant or reasoning row can be rated. The part's row
+          // says the bubble now reaches this one.
           prevUI.parts.push(orphanPart);
         } else {
           uiMessages.push({
@@ -450,6 +485,7 @@ export function convertChatSessionMessagesToUiMessages(
       unanswered: options?.isComplete ? "completed" : "input-available",
     });
     if (parts.length === 0) return;
+    for (const part of parts) recordStoredRow(part, msg.sequence);
 
     // Merge consecutive assistant messages (including reasoning rows) into a
     // single UIMessage to avoid split bubbles on page reload.
@@ -537,6 +573,7 @@ export function convertChatSessionMessagesToUiMessages(
       // (ChatMessagesContainer's) concern.
       patch.rawMessageId = msg.id;
       patch.isLatestUserMessage = idx === latestUserMessageIndex;
+      patch.authorUserId = msg.author_user_id;
     }
     if (Object.keys(patch).length > 0) patchStats(msgId, patch);
   });
@@ -891,6 +928,7 @@ function sessionRowOf(row: LogRow): SessionChatMessage {
     duration_ms: null,
     created_at: null,
     metadata: row.metadata,
+    author_user_id: null,
   };
 }
 

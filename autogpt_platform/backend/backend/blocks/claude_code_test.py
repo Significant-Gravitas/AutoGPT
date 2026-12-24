@@ -437,12 +437,8 @@ async def test_the_sandbox_is_killed_released_or_left_running(
     )
 
 
-@pytest.mark.parametrize(
-    "dispose_sandbox, outcome", [(True, "kill"), (False, "release")]
-)
-async def test_output_past_the_limit_still_kills_or_releases_the_sandbox(
-    dispose_sandbox, outcome
-):
+@pytest.mark.parametrize("dispose_sandbox, outcome", [(True, "kill"), (False, "kill")])
+async def test_output_past_the_limit_disposes_the_sandbox(dispose_sandbox, outcome):
     box = _claude_box("sb-new")
     m = "backend.blocks.claude_code"
     with (

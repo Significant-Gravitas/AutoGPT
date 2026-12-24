@@ -51,13 +51,14 @@ import {
 
 // Every page in the app loads cleanly for the person allowed to see it: the
 // server answers it, it ends up where it should, its content shows, no error
-// UI does, and the journey guard sees no failed API call, page error or
-// console.error. At phone width it then fits the screen and shows each of its
-// controls whole (phone-layout.ts). The pages come from src/app
-// (route-table.ts), so a new one is crawled as soon as it exists. Each test
-// reports every page that failed and why, and notes each page it ran out of
-// time for. The full-stack legs' check of the Next.js server log then covers
-// every page too.
+// UI does, its tab has its title once the load has settled (tab-title.ts),
+// and the journey guard sees no failed API call, page error or
+// console.error. At phone width, once it has stopped moving, it then fits the
+// screen and shows each of its controls whole (phone-layout.ts). The pages
+// come from src/app (route-table.ts), so a new one is crawled as soon as it
+// exists. Each test reports every page that failed and why, and notes each
+// page it ran out of time for. The full-stack legs' check of the Next.js
+// server log then covers every page too.
 
 // Pages per test. Two load at a time, in 3 to 12 s each on a CI runner
 // that four workers share with the stack.
@@ -65,6 +66,8 @@ const PAGES_PER_TEST = 8;
 const ISSUES = "https://github.com/Significant-Gravitas/AutoGPT/issues";
 // No setup link looks like this: the page's state for a lapsed one.
 const UNKNOWN_LINK_TOKEN = "route-crawl-unknown-link";
+const UNKNOWN_INVITATION_TOKEN = "route-crawl-unknown-invitation";
+const UNKNOWN_TEAM_ID = "route-crawl-unknown-team";
 
 const ROUTES = listAppRoutes();
 const STATIC_ROUTES = ROUTES.filter((route) => !isDynamic(route));
@@ -243,7 +246,7 @@ test.describe("route crawl journey", () => {
   });
 
   test(
-    "the user's own workflow, hired expert and a lapsed setup link load",
+    "the user's own workflow, hired expert, a lapsed setup link, an unknown invitation link and a team's place load",
     {
       annotation: NO_SAMPLE.map((route) => ({
         type: "unsampled route",
@@ -261,6 +264,7 @@ test.describe("route crawl journey", () => {
             route: "/library/agents/[id]",
             path: `/library/agents/${workflow.libraryAgentID}`,
             shows: workflow.name,
+            title: `${workflow.name} - Library - AutoGPT Platform`,
           },
           expert
             ? {
@@ -284,6 +288,21 @@ test.describe("route crawl journey", () => {
               },
             ],
           },
+          {
+            route: "/org/invite/[token]",
+            path: `/org/invite/${UNKNOWN_INVITATION_TOKEN}`,
+            shows: "This invitation link doesn't work",
+            expectedResponses: [
+              {
+                status: 404,
+                method: "GET",
+                url: `/api/invitations/${UNKNOWN_INVITATION_TOKEN}/details`,
+              },
+            ],
+          },
+          // Organizations are off here, so any team's place is the
+          // not-found page (route-table.ts).
+          { route: "/teams/[teamId]", path: `/teams/${UNKNOWN_TEAM_ID}` },
         ],
         [user],
       );
