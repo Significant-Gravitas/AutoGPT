@@ -92,6 +92,9 @@ def _is_port(port: str | None) -> bool:
 _DEFAULT_PORTS = {"http": ":80", "https": ":443"}
 _HOST_AND_PORT = re.compile(r"(?P<name>.*?)(?P<port>:\d*)?")
 _HOST_LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
+# A top-level domain starts with a letter, so 127.1 or 127.0.0.0x1, which a
+# browser reads as an address, can't pass for a name.
+_TOP_LEVEL_LABEL = re.compile(r"[a-z][a-z0-9-]*")
 _EXACT_URL_PATH = re.compile(r"/[A-Za-z0-9._~/-]*")
 
 
@@ -118,7 +121,7 @@ def exact_https_url_problem(url: str) -> str | None:
         or ".." in segments
         or len(labels) < 2
         or not all(_HOST_LABEL.fullmatch(label) for label in labels)
-        or labels[-1].isdigit()
+        or not _TOP_LEVEL_LABEL.fullmatch(labels[-1])
     ):
         return (
             "must be https://, a lowercase host name and a plain path below "
