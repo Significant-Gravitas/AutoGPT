@@ -178,6 +178,35 @@ describe("A new entry in a dictionary of mixed values", () => {
     ],
     ["at the values' own default", { ...MIXED_VALUES, default: 1 }, 1],
     [
+      "at the first choice when it opens on a list of choices",
+      {
+        anyOf: [{ type: "string", enum: ["low", "high"] }, { type: "integer" }],
+      },
+      "low",
+    ],
+    [
+      "at the minimum when it is above 0",
+      { anyOf: [{ type: "integer", minimum: 2 }, { type: "boolean" }] },
+      2,
+    ],
+    [
+      "above an exclusive minimum of 0",
+      {
+        anyOf: [{ type: "integer", exclusiveMinimum: 0 }, { type: "boolean" }],
+      },
+      1,
+    ],
+    [
+      "at the maximum when it is below 0",
+      { anyOf: [{ type: "number", maximum: -2 }, { type: "boolean" }] },
+      -2,
+    ],
+    [
+      "below an exclusive maximum of 0",
+      { anyOf: [{ type: "number", exclusiveMaximum: 0 }, { type: "boolean" }] },
+      -1,
+    ],
+    [
       "empty, as before, for object values",
       {
         anyOf: [
@@ -229,6 +258,26 @@ describe("A new entry in a dictionary of mixed values", () => {
 
     await waitFor(() => {
       expect(stored()).toEqual({ model_inputs: { newKey: "New Value" } });
+    });
+  });
+
+  it("starts at the option a $ref names when the field opens on it", async () => {
+    render(
+      <Form
+        definitions={{ Level: { type: "string", enum: ["low", "high"] } }}
+        properties={{
+          model_inputs: dictionary({
+            anyOf: [{ $ref: "#/$defs/Level" }, { type: "integer" }],
+          }),
+        }}
+        initial={{ model_inputs: {} }}
+      />,
+    );
+
+    addEntry();
+
+    await waitFor(() => {
+      expect(stored()).toEqual({ model_inputs: { newKey: "low" } });
     });
   });
 

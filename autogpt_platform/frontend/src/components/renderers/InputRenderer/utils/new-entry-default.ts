@@ -18,8 +18,10 @@ import { getDefaultTypeIndex } from "../base/anyof/helpers";
  * shows first, so the field opens on that type with that value. Only
  * `ObjectField` applies it; it says why.
  *
- * Values given as a `$ref` are read through `resolve`, as rjsf reads them
- * when it adds the entry, and the default goes on the definition they name.
+ * Values, or options, given as a `$ref` are read through `resolve`, as rjsf
+ * reads them, and the default goes on the definition the values name. The
+ * value is one the option accepts where that is simple to know: its first
+ * enum member, or a number inside its bounds.
  */
 export function withNewEntryDefault(
   schema: RJSFSchema,
@@ -32,9 +34,10 @@ export function withNewEntryDefault(
   const options = values.anyOf ?? values.oneOf;
   if (!Array.isArray(options) || options.length === 0) return schema;
 
-  const optionSchemas = options.map((option) =>
-    typeof option === "object" ? option : {},
-  );
+  const optionSchemas = options.map((option) => {
+    if (typeof option !== "object") return {};
+    return "$ref" in option ? resolve(option) : option;
+  });
   const value = newEntryValue(
     optionSchemas[getDefaultTypeIndex(optionSchemas)],
   );
@@ -45,19 +48,36 @@ export function withNewEntryDefault(
 function newEntryValue(option: StrictRJSFSchema): RJSFSchema["default"] {
   if ("const" in option) return option.const;
   if ("default" in option) return option.default;
+  if (Array.isArray(option.enum) && option.enum.length > 0) {
+    return option.enum[0];
+  }
   const types = Array.isArray(option.type) ? option.type : [option.type];
   switch (types.find((type) => type !== "null")) {
     case "string":
       return englishStringTranslator(TranslatableString.NewStringDefault);
     case "number":
     case "integer":
-      return 0;
+      return numberWithinBounds(option);
     case "boolean":
       return false;
     case "array":
       return [];
     default:
-      // An object, or an option given only as a `$ref`: rjsf's `{}` fits it.
+      // An object, or an option with no type: rjsf's `{}` fits it.
       return undefined;
   }
+}
+
+/** 0, or the nearest whole number the option's bounds allow. */
+function numberWithinBounds(option: StrictRJSFSchema): number {
+  const { minimum, maximum, exclusiveMinimum, exclusiveMaximum } = option;
+  if (typeof minimum === "number" && minimum > 0) return minimum;
+  if (typeof exclusiveMinimum === "number" && exclusiveMinimum >= 0) {
+    return Math.floor(exclusiveMinimum) + 1;
+  }
+  if (typeof maximum === "number" && maximum < 0) return maximum;
+  if (typeof exclusiveMaximum === "number" && exclusiveMaximum <= 0) {
+    return Math.ceil(exclusiveMaximum) - 1;
+  }
+  return 0;
 }
