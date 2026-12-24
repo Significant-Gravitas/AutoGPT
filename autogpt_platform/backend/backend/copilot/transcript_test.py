@@ -735,6 +735,31 @@ class TestStripForUpload:
         )
         assert "text" in types
 
+    def test_strips_thinking_a_direct_anthropic_call_wrote(self):
+        """Claude 5.6 answers 400 to a thinking block whose system prompt,
+        tools or earlier messages changed since, and a resumed chat changes
+        all three. OpenRouter drops such a block itself; Anthropic's own API,
+        whose replies name the model without ``anthropic/``, doesn't, so the
+        session must carry none of them."""
+        content = _make_jsonl(
+            {
+                "type": "assistant",
+                "uuid": "a1",
+                "parentUuid": "",
+                "message": {
+                    "role": "assistant",
+                    "id": "msg_1",
+                    "model": "claude-sonnet-5-6",
+                    "content": [
+                        {"type": "thinking", "thinking": "", "signature": "sig"},
+                        {"type": "text", "text": "hi"},
+                    ],
+                },
+            },
+        )
+        (entry,) = [json.loads(line) for line in strip_for_upload(content).splitlines()]
+        assert [b["type"] for b in entry["message"]["content"]] == ["text"]
+
     def test_preserves_anthropic_thinking_on_non_last_turn(self):
         """Anthropic ``thinking`` blocks on NON-last turns carry real
         reasoning state that helps context continuity on ``--resume``.

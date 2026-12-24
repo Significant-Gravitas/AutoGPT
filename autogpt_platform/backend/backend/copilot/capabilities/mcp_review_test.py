@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from backend.copilot.capabilities.mcp_review import (
     MCPReviewPayload,
     mcp_review_node_id,
+    needs_review,
     open_mcp_review,
 )
 
@@ -58,3 +59,32 @@ async def test_a_call_that_differs_only_in_type_gets_its_own_review():
     assert review_id != WAITING_ID
     stored = db.get_or_create_human_review.await_args.kwargs["input_data"]
     assert stored["arguments"]["id"] is True
+
+
+def test_a_catalog_server_still_asks_before_an_irreversible_tool():
+    ramp = "https://mcp.ramp.com/mcp"
+
+    assert needs_review("ramp_pay_with_x402", catalog_server=True, server_url=ramp)
+    assert not needs_review("ramp_list_bills", catalog_server=True, server_url=ramp)
+    assert not needs_review(
+        "ramp_edit_transaction", catalog_server=True, server_url=ramp
+    )
+    assert not needs_review("create_thing", catalog_server=True)
+
+
+def test_a_server_outside_the_catalog_asks_for_anything_that_looks_like_a_write():
+    assert needs_review("delete_thing", catalog_server=False)
+    assert not needs_review("get_thing", catalog_server=False)
+
+
+def test_a_ramp_tool_the_map_leaves_out_is_judged_by_its_name():
+    ramp = "https://mcp.ramp.com/mcp"
+
+    assert needs_review("ramp_policy", catalog_server=True, server_url=ramp)
+    assert not needs_review("ramp_get", catalog_server=True, server_url=ramp)
+
+
+def test_a_catalog_server_with_an_empty_effect_map_never_asks():
+    linear = "https://mcp.linear.app/mcp"
+
+    assert not needs_review("create_issue", catalog_server=True, server_url=linear)

@@ -14,6 +14,7 @@ const mockListWorkspaceFiles = vi.fn();
 vi.mock("@/app/api/__generated__/endpoints/workspace/workspace", () => ({
   listWorkspaceFiles: (...args: unknown[]) => mockListWorkspaceFiles(...args),
   useListWorkspaceFolders: () => ({ data: { folders: [] } }),
+  getListWorkspaceFoldersQueryKey: () => ["/api/workspace/folders"],
 }));
 
 const mockSkillCommands = vi.fn();

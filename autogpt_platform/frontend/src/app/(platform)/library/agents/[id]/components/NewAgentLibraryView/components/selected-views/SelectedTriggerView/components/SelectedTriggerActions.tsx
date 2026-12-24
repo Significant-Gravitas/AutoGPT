@@ -7,6 +7,7 @@ import { LoadingSpinner } from "@/components/atoms/LoadingSpinner/LoadingSpinner
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { useToast } from "@/components/molecules/Toast/use-toast";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { refetchPresets } from "../../../../helpers";
@@ -32,14 +33,22 @@ export function SelectedTriggerActions({
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
+  const organizationId = agent.organization_id ?? null;
+  const teamId = agent.team_id ?? null;
 
   const deleteMutation = useDeleteV2DeleteAPreset({
+    request: getTenantRequestInit(organizationId, teamId),
     mutation: {
       onSuccess: async () => {
         toast({
           title: "Trigger deleted",
         });
-        await refetchPresets({ queryClient, graphID: agent.graph_id });
+        await refetchPresets({
+          queryClient,
+          graphID: agent.graph_id,
+          organizationId,
+          teamId,
+        });
 
         setShowDeleteDialog(false);
         // The sidebar then selects the next trigger, or the page leaves the

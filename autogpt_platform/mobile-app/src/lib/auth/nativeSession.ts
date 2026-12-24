@@ -10,7 +10,9 @@ import {
   readUser,
   sessionCookieHeader,
   storageKey,
+  type IdTokenSignIn,
   type SignInFailure,
+  type SocialProvider,
   type StoredSession,
 } from "./sessionHelpers";
 
@@ -54,6 +56,11 @@ export function hasSession() {
   return current !== null;
 }
 
+/** The signed-in user's id, read when called, for code outside React. */
+export function currentUserID() {
+  return current?.user.id ?? null;
+}
+
 /** The signed credential, which names the session: a new sign-in gets a new one. */
 export function sessionToken() {
   return current?.token ?? null;
@@ -69,10 +76,28 @@ export async function signInWithEmail(
   email: string,
   password: string,
 ): Promise<SignInFailure | null> {
-  const response = await send("/sign-in/email", null, {
+  return startSession("/sign-in/email", { email, password });
+}
+
+/**
+ * Signs in with an identity token Apple or Google gave the phone. Resolves
+ * like signInWithEmail.
+ */
+export function signInWithIdToken(
+  provider: SocialProvider,
+  idToken: IdTokenSignIn,
+): Promise<SignInFailure | null> {
+  return startSession("/sign-in/social", { provider, idToken });
+}
+
+async function startSession(
+  path: string,
+  body: object,
+): Promise<SignInFailure | null> {
+  const response = await send(path, null, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify(body),
   });
   if (!response.ok) return readSignInFailure(response);
   const token = response.headers.get("set-auth-token");

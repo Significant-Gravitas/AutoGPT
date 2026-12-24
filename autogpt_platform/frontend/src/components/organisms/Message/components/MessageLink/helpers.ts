@@ -12,9 +12,19 @@ const OPENABLE_PROTOCOLS = ["http:", "https:", "mailto:"];
 
 type LinkKind = "site" | "external" | "inert";
 
-// A path on this site, known without `window`, so server and browser agree.
+// Nobody's site: an address that stays on it is a path of whichever page it's on.
+const ANY_SITE = "https://site.invalid";
+
+// A path on this site, known without `window`, so server and browser agree. Read
+// as the browser reads it, which drops tabs and line breaks and takes "\\" for
+// "/", so an address of another site never looks like a path.
 function isSitePath(href: string) {
-  return /^\/(?![/\\])/.test(href) || /^[#?]/.test(href);
+  if (!/^[/#?]/.test(href)) return false;
+  try {
+    return new URL(href, ANY_SITE).origin === ANY_SITE;
+  } catch {
+    return false;
+  }
 }
 
 // `origin` is null while the page is server-rendered or hydrating; an absolute
@@ -31,6 +41,17 @@ export function kindOfLink(
     return OPENABLE_PROTOCOLS.includes(url.protocol) ? "external" : "inert";
   } catch {
     return "inert";
+  }
+}
+
+// Where a link to another site leads, to be read before following it. One written
+// without its scheme, or with characters the browser drops, is spelled out.
+export function addressToShow(url: string) {
+  if (/^[a-z][a-z0-9+.-]*:/i.test(url)) return url;
+  try {
+    return new URL(url, window.location.origin).href;
+  } catch {
+    return url;
   }
 }
 

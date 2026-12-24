@@ -11,11 +11,19 @@ from pydantic import BaseModel
 
 from backend.data import account_deletion
 from backend.data.db import query_raw_with_schema, transaction
-from backend.data.stripe_client import stripe_call, stripe_list_items
+from backend.data.stripe_client import stripe_call, stripe_dict, stripe_list_items
 from backend.data.subscription_trial import get_subscription_trial
 
 _ENDED_STATUSES = ("canceled", "incomplete_expired")
 _ACCESS_STATUSES = ("active", "trialing")
+# Since Stripe API 2025-09-30.clover a new subscription bills in flexible mode
+# unless it asks for this. Ours rely on classic mode: a switch between monthly
+# and yearly starts a new period today, ending a trial with
+# proration_behavior="none" still invoices its first period, and a cancel in the
+# billing portal sets cancel_at_period_end. A subscription can't go back to it.
+CLASSIC_BILLING_MODE: (
+    stripe.params.checkout.SessionCreateParamsSubscriptionDataBillingMode
+) = {"type": "classic"}
 ANOTHER_PLAN_LIVE = "Another plan is already active. Manage it in billing."
 
 
@@ -136,7 +144,8 @@ async def ensure_no_unconverted_trial(user_id: str, customer_id: str) -> None:
     trial_is_cancel_pending = another_plan_is_live = False
     async for subscription in stripe_list_items(subscriptions):
         live = subscription.status not in _ENDED_STATUSES
-        if (subscription.metadata or {}).get("trial_enrollment_id") != trial.id:
+        metadata = stripe_dict(subscription.metadata)
+        if metadata.get("trial_enrollment_id") != trial.id:
             another_plan_is_live |= live
         elif not _ends_without_converting(subscription):
             raise SubscriptionCheckoutUnavailable(
@@ -157,5 +166,5 @@ def _ends_without_converting(subscription: stripe.Subscription) -> bool:
     if subscription.status in _ENDED_STATUSES:
         return True
     return subscription.status == "trialing" and bool(
-        subscription.get("cancel_at_period_end")
+        stripe_dict(subscription).get("cancel_at_period_end")
     )

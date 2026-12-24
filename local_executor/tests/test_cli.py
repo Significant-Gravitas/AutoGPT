@@ -1120,7 +1120,7 @@ def test_install_names_settings_from_the_environment_the_service_will_not_get(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     install_autostart = _capture_install(tmp_path, monkeypatch)
-    monkeypatch.setenv("AUTOGPT_SHIM_ENABLE_SHELL", "true")
+    monkeypatch.setenv("AUTOGPT_SHIM_ENABLE_CLIPBOARD", "true")
     monkeypatch.setattr(
         sys, "argv", ["autogpt-shim", "--config", str(_empty_config(tmp_path)), "install"]
     )
@@ -1128,7 +1128,87 @@ def test_install_names_settings_from_the_environment_the_service_will_not_get(
     cli.main()
 
     install_autostart.assert_called_once()
-    assert "AUTOGPT_SHIM_ENABLE_SHELL" in capsys.readouterr().out
+    assert "AUTOGPT_SHIM_ENABLE_CLIPBOARD" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("variable", "off", "on"),
+    [
+        ("AUTOGPT_SHIM_ENABLE_SHELL", "--disable-shell", "--enable-shell"),
+        (
+            "AUTOGPT_SHIM_ENABLE_COMPUTER_USE",
+            "--disable-computer-use",
+            "--enable-computer-use",
+        ),
+    ],
+)
+@pytest.mark.parametrize("value", ["false", "true"])
+def test_install_carries_what_the_environment_says_of_commands_and_computer_use(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    variable: str,
+    off: str,
+    on: str,
+    value: str,
+) -> None:
+    """Both are on unless something turns them off, and the service never
+    sees this shell's environment. A shell that turns commands off, left
+    with a note that the setting isn't carried, got a service that ran
+    them. The setting goes into the service's command instead, as the
+    option of `start` that says the same."""
+    install_autostart = _capture_install(tmp_path, monkeypatch)
+    monkeypatch.setenv(variable, value)
+    monkeypatch.setattr(
+        sys, "argv", ["autogpt-shim", "--config", str(_empty_config(tmp_path)), "install"]
+    )
+
+    cli.main()
+
+    carried = install_autostart.call_args.kwargs["start_args"]
+    assert carried == ((off,) if value == "false" else (on,))
+    # Carried, so not said to be left behind.
+    assert variable not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("options", "carried"),
+    [
+        ([], ()),
+        (["--disable-shell"], ("--disable-shell",)),
+        (["--disable-computer-use"], ("--disable-computer-use",)),
+        (
+            ["--disable-computer-use", "--disable-shell"],
+            ("--disable-shell", "--disable-computer-use"),
+        ),
+        (["--enable-shell"], ("--enable-shell",)),
+        # Off wins, as it does for `start`.
+        (["--enable-shell", "--disable-shell"], ("--disable-shell",)),
+    ],
+)
+def test_install_hands_the_service_the_options_it_was_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, options: list[str], carried: tuple[str, ...]
+) -> None:
+    install_autostart = _capture_install(tmp_path, monkeypatch)
+    arguments = ["autogpt-shim", "--config", str(_empty_config(tmp_path)), "install", *options]
+    monkeypatch.setattr(sys, "argv", arguments)
+
+    cli.main()
+
+    assert install_autostart.call_args.kwargs["start_args"] == carried
+
+
+def test_the_option_install_was_given_outranks_the_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_autostart = _capture_install(tmp_path, monkeypatch)
+    monkeypatch.setenv("AUTOGPT_SHIM_ENABLE_SHELL", "true")
+    arguments = ["autogpt-shim", "--config", str(_empty_config(tmp_path)), "install"]
+    monkeypatch.setattr(sys, "argv", [*arguments, "--disable-shell"])
+
+    cli.main()
+
+    assert install_autostart.call_args.kwargs["start_args"] == ("--disable-shell",)
 
 
 def test_a_bad_config_stops_the_launchagent_instead_of_looping(
@@ -1237,6 +1317,9 @@ async def test_sigterm_stops_the_daemon_as_ctrl_c_does(
 
     running = asyncio.Event()
     stopped: list[bool] = []
+    # Whether the daemon was told its run is ending before the task was
+    # cancelled: the cancel is only seen once the session has closed.
+    told_before_the_cancel: list[bool] = []
 
     class FakeDaemon:
         def __init__(self, **_kwargs: object) -> None:
@@ -1245,6 +1328,9 @@ async def test_sigterm_stops_the_daemon_as_ctrl_c_does(
         async def run(self) -> None:
             running.set()
             await asyncio.Event().wait()
+
+        def ending(self) -> None:
+            told_before_the_cancel.append(start.cancelling() == 0)
 
         async def stop(self) -> None:
             stopped.append(True)
@@ -1268,6 +1354,7 @@ async def test_sigterm_stops_the_daemon_as_ctrl_c_does(
     callback(*args)
 
     assert await start == 0
+    assert told_before_the_cancel == [True]
     assert stopped == [True]
     assert signal.SIGTERM not in handlers
     assert "Shim stopped." in capsys.readouterr().out

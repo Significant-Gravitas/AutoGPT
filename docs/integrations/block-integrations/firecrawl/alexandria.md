@@ -1,7 +1,16 @@
+---
+description: Find and run Firecrawl Alexandria's structured-data tools, from people and company search and enrichment to jobs, finance and public records.
+layout:
+  description:
+    visible: false
+---
+
 # Firecrawl Alexandria
 <!-- MANUAL: file_description -->
 Blocks for Firecrawl Alexandria, a catalogue of structured-data providers behind the Firecrawl API key: people and company search and enrichment (Apollo, People Data Labs, FullEnrich, Data Legion), jobs, finance and filings, public records, places, retail and thousands more. Finding tools is free; running one costs the Firecrawl credits listed on it.
 <!-- END MANUAL -->
+
+[Firecrawl on AutoGPT](https://agpt.co/integrations/firecrawl/)
 
 ## Firecrawl Find Data Tools
 
