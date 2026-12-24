@@ -11,9 +11,9 @@ on:
       - 'classic/forge/tests/vcr_cassettes'
       - 'classic/benchmark/reports/**'
   # So that the `dirtyLabel` is removed once an author resolves the conflicts,
-  # and PRs into other branches are checked too. This used to run on
-  # pull_request_target, which GitHub now blocks in public repositories by
-  # default. A timer needs no pull request event, and runs the default
+  # and PRs into other branches are checked too. A timer, not
+  # pull_request_target, which GitHub blocks in public repositories by
+  # default: a timed run needs no pull request event and runs the default
   # branch's code.
   schedule:
     - cron: '11,26,41,56 * * * *'

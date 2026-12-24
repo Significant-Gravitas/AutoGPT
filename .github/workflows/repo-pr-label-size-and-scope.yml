@@ -55,12 +55,20 @@ jobs:
             const { owner, repo } = context.repo;
             const onlyNumber = (process.env.PR_NUMBER_INPUT || '').trim();
             const hours = (process.env.HOURS_INPUT || '').trim();
-            for (const [name, value] of [['pr_number', onlyNumber], ['hours', hours]]) {
-              if (value && !/^[1-9][0-9]*$/.test(value)) {
-                core.setFailed(`${name} takes a positive whole number, not ${JSON.stringify(value)}.`);
-                return;
-              }
+            if (onlyNumber && !/^[1-9][0-9]*$/.test(onlyNumber)) {
+              core.setFailed(`pr_number takes a pull request number, not ${JSON.stringify(onlyNumber)}.`);
+              return;
             }
+            // Five digits at most (over 11 years), so the cutoff is still a valid date.
+            if (hours && !/^[1-9][0-9]{0,4}$/.test(hours)) {
+              core.setFailed(`hours takes a whole number from 1 to 99999, not ${JSON.stringify(hours)}.`);
+              return;
+            }
+
+            // Runs share the repository's hourly REST allowance with every other workflow, and the
+            // labeler's calls come out of it too. Logged so a large run by hand can be sized to it.
+            const { data: rate } = await github.rest.rateLimit.get();
+            core.info(`REST API calls left this hour: ${rate.resources.core.remaining} of ${rate.resources.core.limit}.`);
 
             // Everything the size labels need comes with the listing, so only a label that
             // changes costs another call.
@@ -131,8 +139,9 @@ jobs:
               } while (cursor);
             }
 
-            // The thresholds codelytv/pr-size-labeler had here: a PR gets the last label whose
-            // line count it reaches, counting additions plus deletions.
+            // A PR gets the last label whose line count it reaches, counting additions plus
+            // deletions. These are codelytv/pr-size-labeler's thresholds, which set the size
+            // labels on older PRs, so old and new labels mean the same.
             const sizes = [['size/xs', 0], ['size/s', 2], ['size/m', 10], ['size/l', 100], ['size/xl', 500]];
             const sizeNames = new Set(sizes.map(([name]) => name));
             let resized = 0;
@@ -178,9 +187,9 @@ jobs:
                 (refused ? `, and GitHub refused ${refused}` : '') + '.',
             );
 
-      # The same action and settings as before, so .github/labeler.yml keeps its meaning; it
-      # takes the PRs from the step above instead of from a pull request event. Only its
-      # changed-files rules work here: it reads head-branch and base-branch from the event.
+      # Applies .github/labeler.yml to the PRs picked above; sync-labels takes a scope label off
+      # once a PR no longer touches its files. Only changed-files rules work here: the labeler
+      # reads head-branch and base-branch from a pull request event, which a timer doesn't have.
       - name: Set scope labels
         if: steps.pick.outputs.numbers != ''
         uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
