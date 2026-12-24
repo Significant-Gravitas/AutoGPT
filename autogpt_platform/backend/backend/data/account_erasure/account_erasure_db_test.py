@@ -701,7 +701,7 @@ async def test_a_key_that_finds_nothing_isnt_taken_for_nothing_left(
         stopped = await routine.erase_account(user_id, dry_run=False)
         assert stopped.failed and stopped.steps[-1].name == "computers"
         assert "APP_ENV" in stopped.steps[-1].note
-        assert "have ended already" in stopped.steps[-1].note
+        assert "have ended already or were made with" in stopped.steps[-1].note
         assert set(e2b.boxes) == {"a-box"}
         assert user_id in await request.pending_user_ids()
 

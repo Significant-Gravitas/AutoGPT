@@ -79,8 +79,8 @@ async def end_computers(subject: Subject, *, dry_run: bool) -> StepReport:
             "the account has cloud computers on record, and E2B knows neither them "
             "nor any other chat's or expert's of this deployment. Either the E2B key "
             "(CHAT_E2B_API_KEY or E2B_API_KEY) or APP_ENV isn't the workers', or, if "
-            "both are, the computers have ended already and nothing is left to "
-            "delete (their record expires 30 days after their last use)",
+            "both are, the computers have ended already or were made with an earlier "
+            "key, of another E2B team, which may still have them: look there first",
         )
     return _report(len(found), dry_run=dry_run)
 
