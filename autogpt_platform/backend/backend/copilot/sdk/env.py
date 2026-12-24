@@ -114,6 +114,7 @@ def build_sdk_env(
     stand_in_model_url: str | None = None,
     *,
     enable_computer_use_beta: bool = False,
+    context_window: int | None = None,
 ) -> dict[str, str]:
     """Build env vars for the SDK CLI subprocess.
 
@@ -123,6 +124,8 @@ def build_sdk_env(
 
     Five modes (checked in order):
     1. **Codex gateway** — request-scoped loopback Anthropic compatibility.
+       A registered LLM endpoint's gateway (``llm_endpoint_gateway``) is passed
+       the same way: both are loopback fronts for a model the CLI cannot reach.
     2. **Stand-in model** — a load-test account's turn
        (``backend/copilot/load_test.py``): the CLI talks to the scripted model
        at *stand_in_model_url*, an OpenAI-style base URL ending in ``/v1``,
@@ -146,6 +149,9 @@ def build_sdk_env(
     or ``"anthropic/claude-sonnet-4-6"``).  Used to gate model-specific env
     vars (``CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`` is skipped for Moonshot) and
     the provider restriction, which only applies to Claude-only sessions.
+
+    *context_window* replaces the configured window for a model the config
+    knows nothing about, such as one served by a registered LLM endpoint.
 
     *enable_computer_use_beta* opts the CLI into the Anthropic
     ``computer-use-2025-11-24`` beta header via the ``ANTHROPIC_BETAS``
@@ -338,7 +344,7 @@ def build_sdk_env(
     # the model table, the 1M capability flags and the server-side experiment
     # branches that newer CLIs consult — without it the compaction trigger is
     # an emergent property of whichever bundled CLI we happen to ship.
-    window = _pinned_context_window(model)
+    window = context_window or _pinned_context_window(model)
     env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = str(window)
 
     # The window above is clamped by the model's own window, which this
@@ -354,8 +360,12 @@ def build_sdk_env(
     # ``cache_create=0`` (no cache writes happen, so there's no cost to cap)
     # and an aggressive trigger cascades into 3+ compactions per turn.
     # Operators can also set the config to 0 to disable globally.
+    # An endpoint turn (it passes its own window) skips it too: no Anthropic
+    # cache is written, and a small window times the percentage can land under
+    # the prompt and tools alone, so the CLI would compact before every call.
     if (
-        not is_moonshot_model(model)
+        context_window is None
+        and not is_moonshot_model(model)
         and config.claude_agent_autocompact_pct_override > 0
     ):
         env["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] = str(_autocompact_pct_for_model(model))

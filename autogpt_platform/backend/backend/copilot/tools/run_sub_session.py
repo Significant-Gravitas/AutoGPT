@@ -200,7 +200,9 @@ class RunSubSessionTool(BaseTool):
                     else (
                         "completed"
                         if task.outcome == "completed"
-                        else "cancelled" if task.outcome == "cancelled" else "error"
+                        else "cancelled"
+                        if task.outcome == "cancelled"
+                        else "error"
                     )
                 ),
                 sub_session_id=task.child_session_id,
@@ -313,6 +315,9 @@ class RunSubSessionTool(BaseTool):
                 team_id=session.team_id,
                 llm_auth_provider=session.metadata.llm_auth_provider,
                 llm_credential_id=session.metadata.llm_credential_id,
+                # Runs where its parent runs, on an endpoint chat's server.
+                llm_endpoint_id=session.metadata.llm_endpoint_id,
+                llm_endpoint_model=session.metadata.llm_endpoint_model,
                 expert_id=session.expert_id,
                 # Provenance doubles as the resume capability above and as
                 # the poll capability in get_sub_session_result. It also makes

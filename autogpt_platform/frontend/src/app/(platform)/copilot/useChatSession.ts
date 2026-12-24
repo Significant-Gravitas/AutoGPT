@@ -49,6 +49,7 @@ import {
   useAutopilotModeStore,
 } from "./autopilotModeStore";
 import { useCopilotStreamStore } from "./copilotStreamStore";
+import { useLlmEndpointStore } from "./llmEndpointStore";
 import { latestExpertSessionParams } from "./expertSessionQuery";
 import { decodeBuilderTenantScope } from "@/services/org-team/builder";
 import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
@@ -189,14 +190,20 @@ export function useChatSession({
   const clearNewChatChoice = useAutopilotModeStore(
     (state) => state.clearNewChatChoice,
   );
+  const clearNewChatEndpoint = useLlmEndpointStore(
+    (state) => state.clearNewChatChoice,
+  );
 
   // A mode picked in a new chat belongs to that composer and recipient. Once
   // the user moves on without sending (another new chat, a different expert)
   // the pick must not travel with them, or it would override the next
   // expert's own default.
   useEffect(() => {
-    if (!sessionId) clearNewChatChoice();
-  }, [sessionId, expertId, clearNewChatChoice]);
+    if (!sessionId) {
+      clearNewChatChoice();
+      clearNewChatEndpoint();
+    }
+  }, [sessionId, expertId, clearNewChatChoice, clearNewChatEndpoint]);
 
   const transportsScope = useOrgConnectionScope(
     "transports",
@@ -520,6 +527,7 @@ export function useChatSession({
         .getState()
         .bindPendingFirstSendToSession(newSessionId);
       useAutopilotModeStore.getState().bindNewChatToSession(newSessionId);
+      useLlmEndpointStore.getState().bindNewChatToSession(newSessionId);
       setSessionId(newSessionId);
       // Taken on every new chat, so a source never outlives its send.
       const source = takeExpertThreadSource();

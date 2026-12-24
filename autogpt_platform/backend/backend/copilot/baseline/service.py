@@ -21,7 +21,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
 import orjson
-from openai import APIConnectionError, APIError
+from openai import APIConnectionError, APIError, AsyncOpenAI
 from openai import omit as openai_omit
 from openai.types import CompletionUsage
 from openai.types.chat import ChatCompletionMessageParam, ChatCompletionToolParam
@@ -77,6 +77,12 @@ from backend.copilot.host_fs import save_new_file
 from backend.copilot.learning.capture import capture_chat_turn, find_initiating_user_row
 from backend.copilot.legacy_first_turn_memory import without_stored_first_turn_memory
 from backend.copilot.llm_attribution import openrouter_attribution
+from backend.copilot.llm_endpoints import (
+    ENDPOINT_COST_LOG_PROVIDER,
+    LlmEndpoint,
+    get_llm_endpoint,
+    get_llm_endpoint_client,
+)
 from backend.copilot.local_context_probe import (
     compaction_target_for_window,
     probe_local_context_window,
@@ -600,6 +606,11 @@ class _BaselineStreamState:
     # what already ran; see backend/copilot/segments.py.
     llm_auth_provider: CopilotLlmAuthProvider | None = None
     llm_credential_id: str | None = None
+    # Set when the chat runs on an operator-registered endpoint
+    # (``CHAT_LLM_ENDPOINTS``): the client for that endpoint. It replaces the
+    # deployment's main client and is treated as a self-hosted-style backend,
+    # so no OpenRouter or Anthropic request extensions are sent to it.
+    endpoint_client: AsyncOpenAI | None = None
     # Whose turn this is and in which chat, sent on OpenRouter requests so
     # Broadcast attributes each generation (see ``llm_attribution``).
     user_id: str | None = None
@@ -1025,8 +1036,12 @@ async def _baseline_llm_caller(
     round_text = ""
     try:
         prune_image_context(messages)
-        client = _get_main_client()
-        supports_cache = _supports_prompt_cache_markers(state.model)
+        client = state.endpoint_client or _get_main_client()
+        # An endpoint takes a plain request: no Anthropic cache markers or
+        # beta header, whatever the model's name looks like.
+        supports_cache = state.endpoint_client is None and (
+            _supports_prompt_cache_markers(state.model)
+        )
         if supports_cache:
             # Build cached system message once; splice on each round to avoid O(n) list copy.
             if (
@@ -1065,7 +1080,9 @@ async def _baseline_llm_caller(
         # to an OpenRouter endpoint in subscription mode with OR creds present,
         # where ``transport.name`` is ``"subscription"`` but the baseline client
         # still routes to OpenRouter.
-        baseline_provider = config.baseline_provider
+        baseline_provider = (
+            "local" if state.endpoint_client is not None else config.baseline_provider
+        )
         is_openrouter_transport = baseline_provider == "openrouter"
         extra_body: dict[str, Any] = {}
         if baseline_provider == "local":
@@ -1741,6 +1758,7 @@ def _begin_baseline_tool_round(
 async def _compress_session_messages(
     messages: list[ChatMessage],
     model: str,
+    endpoint: LlmEndpoint | None = None,
 ) -> list[ChatMessage]:
     """Compress session messages if they exceed the model's token limit.
 
@@ -1764,16 +1782,24 @@ async def _compress_session_messages(
     # ~120k and never fire before the (much smaller) local window overflows.
     # Probe the backend for its real window and target compaction at it.
     target_tokens: int | None = None
-    if config.effective_transport == "local" and config.base_url:
+    if endpoint is not None:
+        # With the key: a keyed server answers 401 to the unauthenticated
+        # probe and would fall back to the small default window.
+        window = await probe_local_context_window(
+            endpoint.base_url, model, api_key=endpoint.api_key.get_secret_value()
+        )
+        target_tokens = compaction_target_for_window(window)
+    elif config.effective_transport == "local" and config.base_url:
         window = await probe_local_context_window(config.base_url, model)
         target_tokens = compaction_target_for_window(window)
 
     try:
+        client = get_llm_endpoint_client(endpoint) if endpoint else _get_main_client()
         result = await compress_context(
             messages=messages_dict,
             target_tokens=target_tokens,
             model=model,
-            client=_get_main_client(),
+            client=client,
         )
     except Exception as e:
         logger.warning("[Baseline] Context compression with LLM failed: %s", e)
@@ -1805,13 +1831,18 @@ async def _compress_session_messages(
     return messages
 
 
-def _humanize_baseline_error(e: Exception) -> str:
+def _humanize_baseline_error(e: Exception, endpoint: LlmEndpoint | None = None) -> str:
     """Map a raw streaming exception to a user-facing message.
 
     A connection error under the local transport almost always means the
     operator's LLM backend (Ollama/vLLM/…) isn't running — say so, instead of
     surfacing a bare "Connection error.".
     """
+    if isinstance(e, APIConnectionError) and endpoint is not None:
+        return (
+            f"Can't reach the LLM endpoint '{endpoint.name}'. Make sure its "
+            "server is running, or pick another endpoint for this chat."
+        )
     if isinstance(e, APIConnectionError) and config.effective_transport == "local":
         return (
             f"Can't reach the local LLM backend at {config.base_url}. Make sure "
@@ -2132,6 +2163,25 @@ async def stream_chat_completion_baseline(
         )
         return
 
+    # A chat set to an operator-registered endpoint runs there or nowhere: if
+    # the operator has since removed it, the turn stops instead of quietly
+    # sending the conversation to a different provider.
+    endpoint: LlmEndpoint | None = None
+    if session.metadata.llm_endpoint_id:
+        endpoint = get_llm_endpoint(session.metadata.llm_endpoint_id)
+        if endpoint is None or (
+            session.metadata.llm_endpoint_model not in endpoint.models
+        ):
+            yield StreamError(
+                errorText=(
+                    "The LLM endpoint this chat was set to is no longer "
+                    "available. Pick another one for this chat, or switch it "
+                    "back to the default."
+                ),
+                code="llm_endpoint_unavailable",
+            )
+            return
+
     expert_session_suffix = await build_expert_identity_suffix(
         session.user_id,
         session.expert_id,
@@ -2253,7 +2303,12 @@ async def stream_chat_completion_baseline(
         resolved_model = resolved_route.model
         routing_source = resolved_route.source
         try:
-            active_model = normalize_model_for_transport(resolved_model, config)
+            if endpoint is not None:
+                # The model name is the endpoint's own; no cloud slug rules apply.
+                active_model = session.metadata.llm_endpoint_model or endpoint.models[0]
+                routing_source = "env"
+            else:
+                active_model = normalize_model_for_transport(resolved_model, config)
         except ValueError as exc:
             # Mirror SDK's LD-reject soft-fallback (see ``copilot.sdk.service``):
             # a per-user LD ``copilot-model-routing`` cell can pin a non-Anthropic
@@ -2495,6 +2550,7 @@ async def stream_chat_completion_baseline(
         messages_for_context = await _compress_session_messages(
             prior_context + without_stored_first_turn_memory(session.messages[-1:]),
             model=active_model,
+            endpoint=endpoint,
         )
 
         # Build OpenAI message list from session history.
@@ -2955,7 +3011,7 @@ async def stream_chat_completion_baseline(
     # Applies to Anthropic AND Moonshot routes — OpenAI/Grok/Gemini 400
     # on the unknown ``cache_control`` field inside tool definitions, so
     # the gate stays narrow (see :func:`_supports_prompt_cache_markers`).
-    if _supports_prompt_cache_markers(active_model):
+    if endpoint is None and _supports_prompt_cache_markers(active_model):
         tools = cast(
             list[ChatCompletionToolParam], _mark_tools_with_cache_control(tools)
         )
@@ -3012,6 +3068,7 @@ async def stream_chat_completion_baseline(
         llm_credential_id=(
             session.metadata.llm_credential_id if session is not None else None
         ),
+        endpoint_client=get_llm_endpoint_client(endpoint) if endpoint else None,
         user_id=user_id,
         session_id=session_id,
         # An interview's turns answer at once; its prompt asks for nothing
@@ -3439,13 +3496,15 @@ async def stream_chat_completion_baseline(
             state.assistant_text += fallback_text
     except Exception as e:
         _stream_error = True
-        out_of_credits = _is_platform_out_of_credits(
+        # An endpoint chat runs on the operator's own server, so its 402 is
+        # not the platform's provider running out.
+        out_of_credits = endpoint is None and _is_platform_out_of_credits(
             e, session.metadata.llm_auth_provider if session else None
         )
         error_msg = (
             PROVIDER_UNAVAILABLE_MESSAGE
             if out_of_credits
-            else _humanize_baseline_error(e)
+            else _humanize_baseline_error(e, endpoint)
         )
         logger.error("[Baseline] Streaming error: %s", error_msg, exc_info=True)
         if out_of_credits:
@@ -3559,7 +3618,9 @@ async def stream_chat_completion_baseline(
         # ``persist_and_record_usage`` charges nothing when cost is None).
         # Skip fallback when an error occurred and no output was produced —
         # charging rate-limit tokens for completely failed requests is unfair.
-        baseline_provider = config.baseline_provider
+        baseline_provider = (
+            "local" if state.endpoint_client is not None else config.baseline_provider
+        )
         if (
             baseline_provider != "anthropic"
             and state.turn_prompt_tokens == 0
@@ -3594,12 +3655,25 @@ async def stream_chat_completion_baseline(
             cache_read_tokens=state.turn_cache_read_tokens,
             cache_creation_tokens=state.turn_cache_creation_tokens,
             log_prefix="[Baseline]",
-            cost_usd=state.cost_usd,
+            # An endpoint's turns cost what the operator priced it at, or
+            # nothing when it set no price: whatever cost the stream reports
+            # is not trusted. Tokens are kept either way.
+            cost_usd=(
+                endpoint.turn_cost_usd(
+                    state.turn_prompt_tokens, state.turn_completion_tokens
+                )
+                if endpoint is not None
+                else state.cost_usd
+            ),
             model=active_model,
             provider=(
                 "open_router"
                 if baseline_provider == "openrouter"
-                else config.transport.cost_log_provider
+                else (
+                    ENDPOINT_COST_LOG_PROVIDER
+                    if state.endpoint_client is not None
+                    else config.transport.cost_log_provider
+                )
             ),
             # The platform pays for the onboarding interview, which draws on
             # no plan: its turns are logged and leave the plan alone.

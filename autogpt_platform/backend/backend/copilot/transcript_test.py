@@ -874,9 +874,9 @@ class TestStripForUpload:
         types = [
             b["type"] for b in asst_entry["message"]["content"] if isinstance(b, dict)
         ]
-        assert (
-            "thinking" in types
-        ), "Anthropic-signed thinking on last turn must survive strip"
+        assert "thinking" in types, (
+            "Anthropic-signed thinking on last turn must survive strip"
+        )
         assert "text" in types
 
     def test_empty_content(self):
@@ -1377,12 +1377,12 @@ class TestUploadCliSession:
         # a1 should have its thinking block stripped (it's not the last assistant turn).
         a1_stored = json.loads(stored_lines[1])
         a1_content = a1_stored["message"]["content"]
-        assert all(
-            b["type"] != "thinking" for b in a1_content
-        ), "stale thinking block should be stripped from a1"
-        assert any(
-            b["type"] == "text" for b in a1_content
-        ), "text block should be kept in a1"
+        assert all(b["type"] != "thinking" for b in a1_content), (
+            "stale thinking block should be stripped from a1"
+        )
+        assert any(b["type"] == "text" for b in a1_content), (
+            "text block should be kept in a1"
+        )
 
         # a2 (last turn) should be unchanged.
         a2_stored = json.loads(stored_lines[3])
@@ -2097,3 +2097,36 @@ def test_cli_session_cost_usd_reads_what_the_cli_resumes_from(lines, expected):
         line if isinstance(line, str) else json.dumps(line) for line in lines
     )
     assert cli_session_cost_usd(content, _SID) == expected
+
+
+@pytest.mark.asyncio
+async def test_endpoint_turn_compacts_on_its_own_client_and_window():
+    from unittest.mock import AsyncMock, patch
+
+    from .transcript import (
+        CompactionOverride,
+        _run_compression,
+        set_compaction_override,
+    )
+
+    client = MagicMock()
+    compress = AsyncMock(return_value="compressed")
+    set_compaction_override(
+        CompactionOverride(client=client, model="qwen3", target_tokens=9_000)
+    )
+    try:
+        with (
+            patch("backend.copilot.transcript.compress_context", compress),
+            patch("backend.copilot.transcript.get_openai_client") as platform_client,
+        ):
+            await _run_compression([{"role": "user", "content": "hi"}], "claude", "t")
+            await _run_compression(
+                [{"role": "user", "content": "hi"}], "claude", "t", target_tokens=5_000
+            )
+    finally:
+        set_compaction_override(None)
+    platform_client.assert_not_called()
+    first, second = compress.await_args_list
+    assert first.kwargs["client"] is client and first.kwargs["model"] == "qwen3"
+    assert first.kwargs["target_tokens"] == 9_000
+    assert second.kwargs["target_tokens"] == 5_000

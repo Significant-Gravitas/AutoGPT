@@ -161,6 +161,149 @@ def test_public_session_metadata_carries_the_interview_stage() -> None:
     assert public.onboarding_interview_stage == INTERVIEW_STAGE_CLOSED
 
 
+def test_public_session_metadata_carries_the_llm_endpoint_pair() -> None:
+    metadata = ChatSessionMetadata(llm_endpoint_id="ollama", llm_endpoint_model="qwen3")
+
+    public = PublicChatSessionMetadata.from_internal(metadata)
+
+    assert public.llm_endpoint_id == "ollama"
+    assert public.llm_endpoint_model == "qwen3"
+
+
+@pytest.mark.asyncio
+async def test_stored_metadata_wins_over_a_stale_turn_copys_endpoint(
+    mocker: MockerFixture,
+) -> None:
+    """A cache miss rebuilds the session from the turn's copy, which must not
+    put back an endpoint the user has since changed."""
+    stale = ChatSession.new("user-1", dry_run=False, session_id="session-1")
+    stale.metadata.llm_endpoint_id = "old"
+    stale.metadata.llm_endpoint_model = "old-model"
+    stored = mocker.MagicMock()
+    stored.metadata = ChatSessionMetadata(
+        llm_endpoint_id="ollama", llm_endpoint_model="qwen3"
+    )
+    db = mocker.MagicMock()
+    db.get_chat_session_metadata = mocker.AsyncMock(return_value=stored)
+    mocker.patch("backend.copilot.model.chat_db", return_value=db)
+
+    merged = await chat_model._with_stored_mutable_metadata(stale)
+
+    assert merged is not None
+    assert merged.metadata.llm_endpoint_id == "ollama"
+    assert merged.metadata.llm_endpoint_model == "qwen3"
+    assert stale.metadata.llm_endpoint_id == "old"
+
+
+@pytest.mark.asyncio
+async def test_a_stale_upsert_keeps_the_endpoint_after_a_failed_cache_refresh(
+    mocker: MockerFixture,
+) -> None:
+    """A cache refresh that fails evicts the session. The next upsert of a
+    turn that still holds the old endpoint must not put that endpoint back."""
+
+    @asynccontextmanager
+    async def acquired_lock(_session_id: str):
+        yield True
+
+    stale = ChatSession.new("user-1", dry_run=False, session_id="session-1")
+    stale.metadata.llm_endpoint_id = "old"
+    stale.metadata.llm_endpoint_model = "old-model"
+    stored = mocker.MagicMock()
+    stored.metadata = ChatSessionMetadata(
+        llm_endpoint_id="ollama", llm_endpoint_model="qwen3"
+    )
+    db = mocker.MagicMock()
+    db.get_next_sequence = mocker.AsyncMock(return_value=1)
+    db.get_chat_session_metadata = mocker.AsyncMock(return_value=stored)
+    mocker.patch("backend.copilot.model.chat_db", return_value=db)
+    mocker.patch("backend.copilot.model._get_session_lock", new=acquired_lock)
+    mocker.patch("backend.copilot.model._save_session_to_db", new=mocker.AsyncMock())
+    mocker.patch(
+        "backend.copilot.model._get_session_from_cache",
+        new=mocker.AsyncMock(return_value=None),
+    )
+    written: list[ChatSession] = []
+
+    async def cache_session(session: ChatSession) -> None:
+        written.append(session)
+
+    mocker.patch("backend.copilot.model.cache_chat_session", new=cache_session)
+
+    await upsert_chat_session(stale)
+
+    assert written[0].metadata.llm_endpoint_id == "ollama"
+    assert written[0].metadata.llm_endpoint_model == "qwen3"
+
+
+@pytest.mark.asyncio
+async def test_a_stale_upsert_keeps_a_reset_to_default_after_cache_eviction(
+    mocker: MockerFixture,
+) -> None:
+    @asynccontextmanager
+    async def acquired_lock(_session_id: str):
+        yield True
+
+    stale = ChatSession.new("user-1", dry_run=False, session_id="session-1")
+    stale.metadata.llm_endpoint_id = "ollama"
+    stale.metadata.llm_endpoint_model = "qwen3"
+    stored = mocker.MagicMock()
+    stored.metadata = ChatSessionMetadata(llm_endpoint_id=None, llm_endpoint_model=None)
+    db = mocker.MagicMock()
+    db.get_next_sequence = mocker.AsyncMock(return_value=1)
+    db.get_chat_session_metadata = mocker.AsyncMock(return_value=stored)
+    mocker.patch("backend.copilot.model.chat_db", return_value=db)
+    mocker.patch("backend.copilot.model._get_session_lock", new=acquired_lock)
+    mocker.patch("backend.copilot.model._save_session_to_db", new=mocker.AsyncMock())
+    mocker.patch(
+        "backend.copilot.model._get_session_from_cache",
+        new=mocker.AsyncMock(return_value=None),
+    )
+    written: list[ChatSession] = []
+
+    async def cache_session(session: ChatSession) -> None:
+        written.append(session)
+
+    mocker.patch("backend.copilot.model.cache_chat_session", new=cache_session)
+
+    await upsert_chat_session(stale)
+
+    assert written[0].metadata.llm_endpoint_id is None
+    assert written[0].metadata.llm_endpoint_model is None
+
+
+@pytest.mark.asyncio
+async def test_a_cache_miss_does_not_re_cache_an_endpoint_changed_meanwhile(
+    mocker: MockerFixture,
+) -> None:
+    @asynccontextmanager
+    async def acquired_lock(_session_id: str):
+        yield True
+
+    updated = ChatSession.new("user-1", dry_run=False, session_id="session-1")
+    updated.metadata.llm_endpoint_id = "vllm"
+    updated.metadata.llm_endpoint_model = "mistral"
+    reads = [None, updated]
+
+    async def from_cache(_session_id: str):
+        return reads.pop(0)
+
+    mocker.patch("backend.copilot.model._get_session_lock", new=acquired_lock)
+    mocker.patch("backend.copilot.model._get_session_from_cache", new=from_cache)
+    from_db = mocker.patch(
+        "backend.copilot.model._get_session_from_db", new=mocker.AsyncMock()
+    )
+    cache_write = mocker.patch(
+        "backend.copilot.model.cache_chat_session", new=mocker.AsyncMock()
+    )
+
+    loaded = await get_chat_session("session-1", "user-1")
+
+    assert loaded is updated
+    from_db.assert_not_awaited()
+    cache_write.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_update_session_llm_route_propagates_database_failures(
     mocker: MockerFixture,

@@ -359,3 +359,30 @@ def test_enter_call_satisfies_gate_on_sdk_less_deployment(mocker):
     )
     session = _session_with_messages([_enter_call_message()])
     assert require_guide_read(session, "create_agent") is None
+
+
+def test_enter_call_satisfies_gate_on_a_chat_set_to_an_llm_endpoint(mocker):
+    """An endpoint chat stays on the baseline engine, so the enter tool serves
+    the guide inline and no switch is ever pending."""
+    mocker.patch(
+        "backend.copilot.tools.helpers.chat_config",
+        mocker.MagicMock(transport=mocker.MagicMock(supports_sdk=True)),
+    )
+    session = _session_with_messages([_enter_call_message()])
+    session.metadata.llm_endpoint_id = "ollama"
+    assert require_guide_read(session, "create_agent") is None
+
+
+def test_sdk_endpoint_turn_stays_blocked_until_the_guide_is_loaded(mocker):
+    """A Local PC endpoint chat already on the SDK only requests building
+    mode. A later build tool in that same turn must wait for the guide."""
+    mocker.patch(
+        "backend.copilot.tools.helpers.chat_config",
+        mocker.MagicMock(transport=mocker.MagicMock(supports_sdk=True)),
+    )
+    session = _session_with_messages([_enter_call_message()])
+    session.metadata.llm_endpoint_id = "ollama"
+    session.sdk_turn_active = True
+    result = require_guide_read(session, "create_agent")
+    assert isinstance(result, ErrorResponse)
+    assert "engine switch is pending" in result.message

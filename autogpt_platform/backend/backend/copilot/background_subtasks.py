@@ -100,6 +100,9 @@ async def start_background_subtask(
             delegated_by_expert_id=parent.expert_id,
             llm_auth_provider=parent.metadata.llm_auth_provider,
             llm_credential_id=parent.metadata.llm_credential_id,
+            # Runs where its parent runs, on an endpoint chat's server.
+            llm_endpoint_id=parent.metadata.llm_endpoint_id,
+            llm_endpoint_model=parent.metadata.llm_endpoint_model,
             # It starts in the mode the parent's gate enforces, as a foreground
             # subtask does, so Ask First still asks for what the child calls.
             inherited_autopilot_mode=child_autopilot_mode(parent, None),

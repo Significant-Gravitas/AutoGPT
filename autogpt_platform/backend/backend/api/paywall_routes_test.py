@@ -259,6 +259,7 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/builder/providers",
     "GET /api/builder/suggestions",
     "GET /api/chat/connections",
+    "GET /api/chat/llm-endpoints",
     "GET /api/chat/model-tiers",
     "GET /api/chat/session-groups",
     "GET /api/chat/sessions",

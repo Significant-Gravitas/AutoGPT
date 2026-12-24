@@ -1148,8 +1148,7 @@ def _credential_rejected_response(
         )
     elif status_code is not None:
         refused = (
-            f"{provider_name} rejected the saved credential{named} "
-            f"(HTTP {status_code})"
+            f"{provider_name} rejected the saved credential{named} (HTTP {status_code})"
         )
     elif expired:
         refused = f"The saved {provider_name} credential{named} has expired"
@@ -2120,8 +2119,14 @@ def require_guide_read(session: ChatSession, tool_name: str):
     if session_read_building_guide(session):
         return None
     if session.has_tool_been_called(_ENTER_BUILDING_MODE_TOOL_NAME):
-        if not chat_config.transport.supports_sdk:
-            # SDK-less deployment: the enter tool served the guide inline.
+        inline_guide = not chat_config.transport.supports_sdk or (
+            bool(session.metadata.llm_endpoint_id) and not session.sdk_turn_active
+        )
+        if inline_guide:
+            # SDK-less deployment, or a baseline endpoint chat: the enter
+            # tool served the guide inline. An SDK turn on an endpoint only
+            # requested building mode, so the gate stays closed until the
+            # guide is in the system prompt.
             return None
         return ErrorResponse(
             message=(

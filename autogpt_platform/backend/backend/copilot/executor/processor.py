@@ -1203,6 +1203,24 @@ class CoPilotProcessor:
                     stream_fn = stream_chat_completion_baseline
                     engine = "baseline"
                     log.info("Using baseline service: onboarding interview")
+                elif (
+                    session.metadata.llm_endpoint_id
+                    and session.metadata.execution_target.kind == "local"
+                ):
+                    # A Local PC chat needs the SDK engine, the only one bound
+                    # to the user's machine. It reaches the endpoint through
+                    # the translating gateway, whatever the deployment's own
+                    # transport is.
+                    stream_fn = sdk_service.stream_chat_completion_sdk
+                    engine = "sdk"
+                    log.info("Using SDK service: Local PC chat set to an LLM endpoint")
+                elif session.metadata.llm_endpoint_id:
+                    # Any other chat set to an operator-registered endpoint
+                    # runs on the baseline engine, which speaks the endpoint's
+                    # own protocol.
+                    stream_fn = stream_chat_completion_baseline
+                    engine = "baseline"
+                    log.info("Using baseline service: chat is set to an LLM endpoint")
                 else:
                     use_sdk = resolve_use_sdk(
                         use_claude_code_subscription=(

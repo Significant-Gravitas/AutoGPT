@@ -1,5 +1,7 @@
 import { toast } from "@/components/molecules/Toast/use-toast";
 
+import { describeLlmEndpointRefusal } from "./components/ChatInput/helpers";
+
 import {
   describeProviderFailure,
   parseProviderFailure,
@@ -220,6 +222,17 @@ export function handleStreamError({
     return;
   }
   const errorDetail = extractErrorDetail(error);
+  // A refused model pick has its own wording; it is not a broken request.
+  const endpointRefusal = describeLlmEndpointRefusal(errorDetail);
+  if (endpointRefusal) {
+    toast({
+      title: "Message not sent",
+      description: endpointRefusal,
+      variant: "destructive",
+    });
+    if (status === 409) onConflict?.();
+    return;
+  }
   if (status === 409 && onConflict) {
     toast({
       title: "Message not sent",

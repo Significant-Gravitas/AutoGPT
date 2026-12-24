@@ -5294,6 +5294,30 @@
         "security": [{ "HTTPBearerJWT": [] }]
       }
     },
+    "/api/chat/llm-endpoints": {
+      "get": {
+        "tags": ["v2", "chat", "chat"],
+        "summary": "List Chat Llm Endpoints",
+        "description": "The extra OpenAI-compatible endpoints the operator registered.\n\nOnly labels and model names: base URLs and keys never leave the backend.\nEmpty when the deployment has none, in which case chats use the default\ntransport and the picker stays hidden.",
+        "operationId": "getV2ListChatLlmEndpoints",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LlmEndpointsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      }
+    },
     "/api/chat/model-tiers": {
       "get": {
         "tags": ["v2", "chat", "chat"],
@@ -36175,6 +36199,18 @@
         "title": "LiveStoreSubmission",
         "description": "The version of a listing that the Marketplace shows, with the\nrecommended schedule it carries. An update starts from it."
       },
+      "LlmEndpointsResponse": {
+        "properties": {
+          "endpoints": {
+            "items": { "$ref": "#/components/schemas/PublicLlmEndpoint" },
+            "type": "array",
+            "title": "Endpoints"
+          }
+        },
+        "type": "object",
+        "required": ["endpoints"],
+        "title": "LlmEndpointsResponse"
+      },
       "LocalExecutionTargetRequest": {
         "properties": {
           "kind": {
@@ -40332,6 +40368,14 @@
             "type": "object",
             "title": "Llm Provider Session Ids"
           },
+          "llm_endpoint_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Llm Endpoint Id"
+          },
+          "llm_endpoint_model": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Llm Endpoint Model"
+          },
           "execution_target": {
             "oneOf": [
               {
@@ -40586,6 +40630,21 @@
         ],
         "title": "PublicDreamPassRecord",
         "description": "Admin-visible pass record without the live lock credential."
+      },
+      "PublicLlmEndpoint": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "name": { "type": "string", "title": "Name" },
+          "models": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Models"
+          }
+        },
+        "type": "object",
+        "required": ["id", "name", "models"],
+        "title": "PublicLlmEndpoint",
+        "description": "What the browser may see: a label and the models on offer."
       },
       "PublicLocalExecutionTargetMetadata": {
         "properties": {
@@ -44593,6 +44652,22 @@
             ],
             "title": "Autopilot Mode",
             "description": "The chat's approval mode from this turn on; None keeps the mode it already has."
+          },
+          "llm_endpoint_id": {
+            "anyOf": [
+              { "type": "string", "maxLength": 64 },
+              { "type": "null" }
+            ],
+            "title": "Llm Endpoint Id",
+            "description": "The operator-registered endpoint (see ``GET /llm-endpoints``) this chat runs on from this turn on. Leave it out to keep the chat's current choice; send null to go back to the deployment's default."
+          },
+          "llm_endpoint_model": {
+            "anyOf": [
+              { "type": "string", "maxLength": 200 },
+              { "type": "null" }
+            ],
+            "title": "Llm Endpoint Model",
+            "description": "One of the endpoint's models. Defaults to the endpoint's first."
           }
         },
         "type": "object",

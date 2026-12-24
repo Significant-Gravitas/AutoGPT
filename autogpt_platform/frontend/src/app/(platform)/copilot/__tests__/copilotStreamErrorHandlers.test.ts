@@ -107,6 +107,47 @@ describe("handleStreamError", () => {
     expect(mockToast).not.toHaveBeenCalled();
   });
 
+  it("words a refused model pick plainly instead of as a broken request", () => {
+    const refused = Object.assign(
+      new Error(JSON.stringify({ detail: "llm_endpoint_not_found" })),
+      { status: 422 },
+    );
+    handleStreamError({
+      error: refused,
+      onRateLimit: vi.fn(),
+      onReconnect: vi.fn(),
+      isUserStoppingRef: makeRef(false),
+    });
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Message not sent",
+        description: "That model source is no longer set up",
+      }),
+    );
+
+    mockToast.mockClear();
+    const busy = Object.assign(
+      new Error(
+        JSON.stringify({ detail: "llm_endpoint_change_while_turn_in_flight" }),
+      ),
+      { status: 409 },
+    );
+    const onConflict = vi.fn();
+    handleStreamError({
+      error: busy,
+      onRateLimit: vi.fn(),
+      onReconnect: vi.fn(),
+      onConflict,
+      isUserStoppingRef: makeRef(false),
+    });
+    expect(onConflict).toHaveBeenCalledOnce();
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        description: "The model source can't change while a reply is running",
+      }),
+    );
+  });
+
   it("routes rate-limit messages (case-insensitive 'usage limit') to onRateLimit", () => {
     const onRateLimit = vi.fn();
     const onReconnect = vi.fn();
