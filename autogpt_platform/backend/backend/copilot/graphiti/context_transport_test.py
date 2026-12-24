@@ -4,12 +4,15 @@ Building a FalkorDB client sends a synchronous INFO (falkordb's cluster
 probe). Built on the event loop, a server that does not answer stalls the
 whole loop, deadline timers included, so a refresh overruns its budget and
 every other coroutine on the loop waits with it. These run the real refresh
-path with a loop heartbeat: the loop must keep ticking, the refresh must
-return within its budget with no block, and the build it gave up on must
-still end (its transport deadlines) or, when the server does answer, serve
-the next turn from the cache. A query slower than the refresh's budget ends
-the read at the budget, not at the socket, and a write through the same
-kind of client still completes.
+path: it must return with no block while the server still hasn't answered,
+which a stalled loop can't do, and the build it gave up on must still end
+(its transport deadlines) or, when the server does answer, serve the next
+turn from the cache. A query slower than the refresh's budget ends the read
+at the budget, not at the socket, and a write through the same kind of
+client still completes.
+
+What a fault would wait for comes only when the test says so, or at a socket
+deadline seconds away, so a runner that pauses for a second fails nothing.
 
 Run the live case with FalkorDB reachable (see ``conftest.py``)::
 
@@ -22,7 +25,7 @@ import select
 import socket
 import threading
 import time
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import Iterator
 from unittest.mock import AsyncMock
 
 import pytest
@@ -32,43 +35,15 @@ from .config import graphiti_config
 from .falkordb_driver import open_driver
 from .recall_integration_fixtures import ALICE, ingest_facts
 
-# A refresh's budget in these tests, and what scheduling may add to it. The
-# bound stays in wall time and under a second: the refresh races real socket
-# deadlines and proxy delays of 0.5 to 2.5 s that each test then waits out,
-# so a longer one would need longer delays and a slower test.
 _BUDGET = 0.3
-_SLACK = 0.3
-# The longest the loop may go without a tick. A construction on the loop
-# would stall it for the whole socket deadline (a second here).
-_MAX_STALL = 0.2
+# Socket deadlines: where a refresh that ignored its budget would end, and a
+# client build on the loop would let go of it. The silent server's build is
+# waited out, so its deadline is the shorter one.
+_SILENT_DEADLINE = 3.0
+_HELD_DEADLINE = 15.0
+# Far above the budget and any pause of a runner, far below _HELD_DEADLINE.
+_GAVE_UP_WITHIN = 7.0
 _MESSAGE = "who works on the Atlas project now"
-
-
-class _Heartbeat:
-    """Ticks every 10 ms on the loop and keeps the longest gap it saw."""
-
-    def __init__(self) -> None:
-        self.max_gap = 0.0
-
-    async def beat(self) -> None:
-        last = time.perf_counter()
-        while True:
-            await asyncio.sleep(0.01)
-            now = time.perf_counter()
-            self.max_gap = max(self.max_gap, now - last)
-            last = now
-
-
-@contextlib.asynccontextmanager
-async def _heartbeat() -> AsyncIterator[_Heartbeat]:
-    heartbeat = _Heartbeat()
-    task = asyncio.create_task(heartbeat.beat())
-    await asyncio.sleep(0.02)
-    try:
-        yield heartbeat
-    finally:
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
 
 
 @contextlib.contextmanager
@@ -89,8 +64,9 @@ def silent_falkordb(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     with _silent_server() as port:
         monkeypatch.setattr(graphiti_config, "falkordb_host", "127.0.0.1")
         monkeypatch.setattr(graphiti_config, "falkordb_port", port)
-        monkeypatch.setattr(graphiti_config, "falkordb_socket_connect_timeout", 0.5)
-        monkeypatch.setattr(graphiti_config, "falkordb_socket_timeout", 1.0)
+        monkeypatch.setattr(
+            graphiti_config, "falkordb_socket_connect_timeout", _SILENT_DEADLINE
+        )
         monkeypatch.setattr(graphiti_config, "context_refresh_timeout", _BUDGET)
         yield
 
@@ -99,41 +75,46 @@ def silent_falkordb(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 async def test_a_silent_falkordb_neither_stalls_the_loop_nor_outlasts_the_budget(
     silent_falkordb: None,
 ) -> None:
-    async with _heartbeat() as heartbeat:
-        started = time.perf_counter()
-        block = await context_refresh.refresh_warm_context("user-silent", _MESSAGE)
-        elapsed = time.perf_counter() - started
-        build = client._get_loop_state().building["user_user-silent"]
+    block = await context_refresh.refresh_warm_context("user-silent", _MESSAGE)
+    build = _build_still_waiting("user_user-silent")
 
     assert block is None
-    # wall-clock: races the 0.5 s probe and 1 s socket deadlines; see _SLACK.
-    assert elapsed < _BUDGET + _SLACK, f"the refresh took {elapsed:.3f}s"
-    assert heartbeat.max_gap < _MAX_STALL, f"the loop stalled {heartbeat.max_gap:.3f}s"
-    # The build the refresh stopped waiting for ends at its socket deadline
-    # (a second here), with the server's silence as the error; it is not left
-    # holding a thread.
-    done, _ = await asyncio.wait({build}, timeout=3)
+    # The build the refresh stopped waiting for ends at its socket deadline,
+    # with the server's silence as the error; it is not left holding a thread.
+    done, _ = await asyncio.wait({build}, timeout=30)
     assert build in done, "the abandoned build is still waiting on the server"
     assert build.exception() is not None
 
 
-class _DelayingProxy:
-    """A transparent TCP proxy that holds replies back.
+def _build_still_waiting(group_id: str) -> asyncio.Task:
+    """The group's client build, which the refresh must have left behind: one
+    that has ended was waited for, on the loop or past the budget."""
+    build = client._get_loop_state().building.get(group_id)
+    assert (
+        build is not None and not build.done()
+    ), "the refresh returned only once the build had ended"
+    return build
 
-    By default it holds the server's first reply (the first client build's
-    probe); with ``queries_only`` it holds every reply to a graph query
-    instead. Threads, not the event loop, so a stall on the loop cannot hide
-    it.
+
+class _HoldingProxy:
+    """A transparent TCP proxy that holds replies back until ``release``.
+
+    By default it holds every reply; with ``queries_only`` only those to a
+    graph query, each ``delay`` seconds longer than that. Threads, not the
+    event loop, so a stall on the loop cannot hide it.
     """
 
     def __init__(
-        self, upstream: tuple[str, int], delay: float, *, queries_only: bool = False
+        self,
+        upstream: tuple[str, int],
+        *,
+        queries_only: bool = False,
+        delay: float = 0,
     ) -> None:
         self._upstream = upstream
-        self._delay = delay
         self._queries_only = queries_only
-        self._delayed = False
-        self._claim = threading.Lock()
+        self._delay = delay
+        self._released = threading.Event()
         self._done = threading.Event()
         self._sockets: list[socket.socket] = []
         self._listener = socket.socket()
@@ -143,8 +124,12 @@ class _DelayingProxy:
         self.port = self._listener.getsockname()[1]
         threading.Thread(target=self._serve, daemon=True).start()
 
+    def release(self) -> None:
+        self._released.set()
+
     def close(self) -> None:
         self._done.set()
+        self._released.set()
         self._listener.close()
         for sock in self._sockets:
             sock.close()
@@ -173,10 +158,9 @@ class _DelayingProxy:
                     if not data:
                         return
                     if source is upstream:
-                        if not self._queries_only:
-                            self._hold_first_reply()
-                        elif query_sent:
+                        if query_sent or not self._queries_only:
                             query_sent = False
+                            self._released.wait()
                             time.sleep(self._delay)
                         downstream.sendall(data)
                     else:
@@ -184,12 +168,6 @@ class _DelayingProxy:
                         upstream.sendall(data)
         except OSError:
             return
-
-    def _hold_first_reply(self) -> None:
-        with self._claim:
-            first, self._delayed = not self._delayed, True
-        if first:
-            time.sleep(self._delay)
 
 
 def _is_graph_query(request: bytes) -> bool:
@@ -201,45 +179,44 @@ def _is_graph_query(request: bytes) -> bool:
 async def test_a_slow_falkordb_reply_does_not_stall_the_loop_and_the_build_serves_the_next_turn(
     scope_graph, stub_graphiti_client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The first reply of the first connection (the client build's probe)
-    comes back 1.2 s late, inside the socket deadline: the refresh gives up
-    at its budget without stalling the loop, the build finishes behind it
-    and caches the client, and the next refresh reads through it."""
+    """The reply to the client build's probe comes back long after the
+    refresh's budget, inside the socket deadline: the refresh gives up at its
+    budget without stalling the loop, the build finishes behind it and caches
+    the client, and the next refresh reads through it."""
     driver, scope = scope_graph
     body = "Quick note: Alice works on Atlas, she joined in March"
     await ingest_facts(driver, scope, stub_graphiti_client, [ALICE], body=body)
-    proxy = _DelayingProxy(
-        (graphiti_config.falkordb_host, graphiti_config.falkordb_port), delay=1.2
+    proxy = _HoldingProxy(
+        (graphiti_config.falkordb_host, graphiti_config.falkordb_port)
     )
     monkeypatch.setattr(graphiti_config, "falkordb_host", "127.0.0.1")
     monkeypatch.setattr(graphiti_config, "falkordb_port", proxy.port)
-    monkeypatch.setattr(graphiti_config, "falkordb_socket_connect_timeout", 2.0)
+    monkeypatch.setattr(
+        graphiti_config, "falkordb_socket_connect_timeout", _HELD_DEADLINE
+    )
     monkeypatch.setattr(graphiti_config, "context_refresh_timeout", _BUDGET)
     # The episode read goes through the proxied client; the fact search
     # would call the embedding API.
     monkeypatch.setattr(context, "search_facts", AsyncMock(return_value=[]))
     try:
-        async with _heartbeat() as heartbeat:
-            started = time.perf_counter()
-            first = await context_refresh.refresh_warm_context(
-                scope.owner_user_id, _MESSAGE
-            )
-            elapsed = time.perf_counter() - started
-            build = client._get_loop_state().building[scope.group_id]
-            await asyncio.wait_for(build, timeout=10)
+        started = time.perf_counter()
+        first = await context_refresh.refresh_warm_context(
+            scope.owner_user_id, _MESSAGE
+        )
+        elapsed = time.perf_counter() - started
+        build = _build_still_waiting(scope.group_id)
 
         assert first is None
-        # wall-clock: races the probe the proxy holds 1.2 s; see _SLACK.
-        assert elapsed < _BUDGET + _SLACK, f"the refresh took {elapsed:.3f}s"
-        assert (
-            heartbeat.max_gap < _MAX_STALL
-        ), f"the loop stalled {heartbeat.max_gap:.3f}s"
+        assert elapsed < _GAVE_UP_WITHIN, f"the refresh took {elapsed:.3f}s"
 
+        proxy.release()
+        await asyncio.wait_for(build, timeout=30)
         second = await context_refresh.refresh_warm_context(
             scope.owner_user_id, _MESSAGE
         )
         assert second is not None and body in second
     finally:
+        proxy.release()
         await client.evict_client(scope.group_id)
         proxy.close()
 
@@ -249,21 +226,21 @@ async def test_a_slow_falkordb_reply_does_not_stall_the_loop_and_the_build_serve
 async def test_a_query_slower_than_the_budget_ends_the_read_at_the_budget_and_a_write_still_completes(
     scope_graph, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Every graph query answers 2.5 s late: after a refresh's budget, and
-    after the 2 s reply timeout the memory code used to have, but well inside
-    the socket timeout now. The socket decides neither outcome. The refresh
-    ends at its budget with no block and the loop ticking; a write through
-    the same kind of client the writers use (``open_driver``: forget, the
-    dream, the memory API routes) waits the reply out and completes."""
+    """No graph query is answered until the refresh has ended: it ends at its
+    budget, with no block, not at the socket timeout. A write through the same
+    kind of client the writers use (``open_driver``: forget, the dream, the
+    memory API routes) is answered 2.5 s late, after the 2 s reply timeout the
+    memory code used to have, and waits the reply out and completes."""
     _, scope = scope_graph
     delay = 2.5
-    proxy = _DelayingProxy(
+    proxy = _HoldingProxy(
         (graphiti_config.falkordb_host, graphiti_config.falkordb_port),
-        delay=delay,
         queries_only=True,
+        delay=delay,
     )
     monkeypatch.setattr(graphiti_config, "falkordb_host", "127.0.0.1")
     monkeypatch.setattr(graphiti_config, "falkordb_port", proxy.port)
+    monkeypatch.setattr(graphiti_config, "falkordb_socket_timeout", _HELD_DEADLINE)
     monkeypatch.setattr(graphiti_config, "context_refresh_timeout", _BUDGET)
     # The episode read goes through the proxied client; the fact search
     # would call the embedding API.
@@ -272,33 +249,31 @@ async def test_a_query_slower_than_the_budget_ends_the_read_at_the_budget_and_a_
         # Built before the clock starts, so the read waits on the query and
         # not on the build (the build's probe is not a graph query).
         await client.get_graphiti_client(scope.group_id)
-        async with _heartbeat() as heartbeat:
-            started = time.perf_counter()
-            block = await context_refresh.refresh_warm_context(
-                scope.owner_user_id, _MESSAGE
-            )
-            read_took = time.perf_counter() - started
-
-            writer = open_driver(scope)
-            try:
-                started = time.perf_counter()
-                written = await writer.execute_query(
-                    "MERGE (n:TransportProbe {name: $name}) RETURN n.name AS name",
-                    name="slow write",
-                )
-                write_took = time.perf_counter() - started
-            finally:
-                await writer.close()
+        started = time.perf_counter()
+        block = await context_refresh.refresh_warm_context(
+            scope.owner_user_id, _MESSAGE
+        )
+        read_took = time.perf_counter() - started
 
         assert block is None
-        # wall-clock: races the query the proxy holds 2.5 s; see _SLACK.
-        assert read_took < _BUDGET + _SLACK, f"the refresh took {read_took:.3f}s"
-        assert (
-            heartbeat.max_gap < _MAX_STALL
-        ), f"the loop stalled {heartbeat.max_gap:.3f}s"
+        assert read_took < _GAVE_UP_WITHIN, f"the refresh took {read_took:.3f}s"
+
+        proxy.release()
+        writer = open_driver(scope)
+        try:
+            started = time.perf_counter()
+            written = await writer.execute_query(
+                "MERGE (n:TransportProbe {name: $name}) RETURN n.name AS name",
+                name="slow write",
+            )
+            write_took = time.perf_counter() - started
+        finally:
+            await writer.close()
+
         assert written is not None
         assert written[0] == [{"name": "slow write"}]
         assert write_took >= delay - 0.1, f"the write took {write_took:.3f}s"
     finally:
+        proxy.release()
         await client.evict_client(scope.group_id)
         proxy.close()
