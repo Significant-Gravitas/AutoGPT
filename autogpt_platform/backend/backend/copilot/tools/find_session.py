@@ -8,10 +8,9 @@ invisible instead of merely unlisted.
 """
 
 import logging
-from collections.abc import Callable
 from typing import Any
 
-from backend.copilot.expert_reach import experts_elsewhere
+from backend.copilot.expert_reach import chat_in_reach, experts_elsewhere
 from backend.copilot.model import ChatSession, ChatSessionInfo
 from backend.data.db_accessors import chat_db
 
@@ -86,41 +85,46 @@ class FindSessionTool(BaseTool):
                 message="Authentication required", session_id=session.session_id
             )
 
-        # expert and status filter in the query, so the scan limit bounds the
-        # matches rather than the rows looked at; ``task`` reads ``purpose``
-        # out of the metadata JSON and stays here.
-        one_expert = expert_id.strip() or None
         try:
             elsewhere = await experts_elsewhere(user_id, session)
         except Exception as e:
+            # Its own place needs no expert, so that is still looked through.
             logger.warning(f"find_session roster lookup failed: {e}")
-            return ErrorResponse(
-                message="Could not look up your sessions right now. Try again.",
-                session_id=session.session_id,
-            )
+            elsewhere = {}
+        # expert and status filter in the query, so the scan limit bounds the
+        # matches rather than the rows looked at; ``task`` reads ``purpose``
+        # out of the metadata JSON and stays here.
         matched: list[ChatSessionInfo] = []
-        exhausted = True
-        # Its own place, then the teams its person's experts work in.
-        teams = [
-            team for expert, team in elsewhere.items() if one_expert in (None, expert)
-        ]
-        for team_id in dict.fromkeys([session.team_id, *teams]):
-            rows, whole = await _scan(
-                user_id,
-                session,
-                team_id,
-                expert_id=one_expert,
+        scanned = 0
+        exhausted = False
+        for _ in range(_MAX_SCAN_PAGES):
+            rows = await chat_db().list_recent_chat_sessions(
+                user_id=user_id,
+                organization_id=session.organization_id,
+                team_id=session.team_id,
+                expert_id=expert_id.strip() or None,
                 status=status.strip() or None,
-                # Of another team's, only those with an expert it may work with.
-                keep=lambda row: (
-                    row.team_id == session.team_id
-                    or (row.expert_id in elsewhere and not row.is_multiplayer)
-                )
-                and _matches_task(row, task.strip()),
+                limit=_SCAN_LIMIT,
+                skip=scanned,
+                experts_elsewhere=elsewhere or None,
             )
-            matched += rows
-            exhausted = exhausted and whole
-        matched.sort(key=lambda row: row.updated_at, reverse=True)
+            scanned += len(rows)
+            matched.extend(
+                row
+                for row in rows
+                # The query already scopes to the caller; re-checking here
+                # keeps the invariant with the tool rather than with one call
+                # site.
+                if row.user_id == user_id
+                and chat_in_reach(row, session, elsewhere)
+                and row.session_id != session.session_id
+                and _matches_task(row, task.strip())
+            )
+            if len(rows) < _SCAN_LIMIT:
+                exhausted = True
+                break
+            if len(matched) > MAX_RESULTS:
+                break
         shown = matched[:MAX_RESULTS]
         return SessionListResponse(
             message=_summary(
@@ -140,47 +144,6 @@ class FindSessionTool(BaseTool):
                 for row in shown
             ],
         )
-
-
-async def _scan(
-    user_id: str,
-    session: ChatSession,
-    team_id: str | None,
-    *,
-    expert_id: str | None,
-    status: str | None,
-    keep: Callable[[ChatSessionInfo], bool],
-) -> tuple[list[ChatSessionInfo], bool]:
-    """The user's sessions in one team that *keep* takes, newest first, and
-    whether all of them were looked at."""
-    kept: list[ChatSessionInfo] = []
-    scanned = 0
-    for _ in range(_MAX_SCAN_PAGES):
-        rows = await chat_db().list_recent_chat_sessions(
-            user_id=user_id,
-            organization_id=session.organization_id,
-            team_id=team_id,
-            expert_id=expert_id,
-            status=status,
-            limit=_SCAN_LIMIT,
-            skip=scanned,
-        )
-        scanned += len(rows)
-        kept.extend(
-            row
-            for row in rows
-            # The query already scopes to the caller; re-checking here keeps
-            # the invariant with the tool rather than with one call site.
-            if row.user_id == user_id
-            and (row.organization_id, row.team_id) == (session.organization_id, team_id)
-            and row.session_id != session.session_id
-            and keep(row)
-        )
-        if len(rows) < _SCAN_LIMIT:
-            return kept, True
-        if len(kept) > MAX_RESULTS:
-            break
-    return kept, False
 
 
 def _matches_task(row: ChatSessionInfo, task: str) -> bool:

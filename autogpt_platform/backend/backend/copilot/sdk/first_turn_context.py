@@ -22,6 +22,7 @@ from typing import Any
 
 from backend.copilot.context_blocks import ContextBlock
 from backend.copilot.expert_kickoff import is_expert_kickoff_turn
+from backend.copilot.expert_reach import own_team_only
 from backend.copilot.model import ChatSession
 from backend.copilot.service import (
     fetch_business_understanding,
@@ -172,7 +173,7 @@ async def rebuild_first_turn_context(
             session.messages,
             organization_id=session.organization_id,
             team_id=session.team_id,
-            others_read=session.is_multiplayer,
+            others_read=own_team_only(session),
         ),
     )
     try:

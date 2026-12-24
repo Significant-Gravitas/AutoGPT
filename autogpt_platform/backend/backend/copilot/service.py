@@ -760,6 +760,7 @@ async def inject_user_context(
     message: str,
     session_id: str,
     session_messages: list[ChatMessage],
+    *,
     env_ctx: str = "",
     budget_ctx: str = "",
     session_ctx: str = "",
@@ -768,7 +769,7 @@ async def inject_user_context(
     expert_id: str | None = None,
     organization_id: str | None = None,
     team_id: str | None = None,
-    others_read: bool = False,
+    others_read: bool,
     expert_blocks: list[ContextBlock] | None = None,
 ) -> str | None:
     """Prepend trusted context blocks to the first user message.
@@ -1021,7 +1022,7 @@ async def first_message_expert_context(
     *,
     organization_id: str | None = None,
     team_id: str | None = None,
-    others_read: bool = False,
+    others_read: bool,
 ) -> list[ContextBlock]:
     """The ``<expert_workflows>`` / ``<team_context>`` prefix of a session's
     first user message (``build_expert_context``), read in the session's

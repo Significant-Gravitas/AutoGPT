@@ -186,7 +186,7 @@ async def build_expert_context(
     *,
     organization_id: str | None = None,
     team_id: str | None = None,
-    others_read: bool = False,
+    others_read: bool,
     include_teammates: bool = True,
 ) -> list[ContextBlock]:
     """Build the expert/team context blocks for the first user message.

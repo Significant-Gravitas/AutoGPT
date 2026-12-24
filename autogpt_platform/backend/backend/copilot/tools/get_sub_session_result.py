@@ -27,7 +27,11 @@ from backend.copilot import stream_registry
 from backend.copilot.background_delivery import cancel_background_subtasks
 from backend.copilot.background_task import BackgroundChildResult
 from backend.copilot.executor.utils import enqueue_cancel_task
-from backend.copilot.expert_reach import reaches_chat, reaches_expert
+from backend.copilot.expert_reach import (
+    reaches_chat,
+    reaches_expert,
+    still_reaches,
+)
 from backend.copilot.hidden_rows import visible_to_model
 from backend.copilot.legacy_first_turn_memory import without_stored_first_turn_memory
 from backend.copilot.markers import is_failure_marker
@@ -332,8 +336,7 @@ class GetSubSessionResultTool(BaseTool):
                 stopped = sub if asked.ended and was_stopped(sub) else None
                 outcome, result = _outcome_of(asked, actor)
 
-        # The person can lose their access to the expert's team meanwhile.
-        if waited and not await _in_caller_scope(user_id, sub, session):
+        if waited and not await still_reaches(user_id, inner_session_id, session):
             return _no_sub_session(inner_session_id, session)
 
         elapsed = time.monotonic() - started_at

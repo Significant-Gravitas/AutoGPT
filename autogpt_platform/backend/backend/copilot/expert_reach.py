@@ -1,4 +1,5 @@
-"""Which of a person's own experts a chat may work with.
+"""Which of a person's own experts, and of their chats with them, a chat may work
+with.
 
 A chat is in one place: an organization, and one of its teams or the
 organization's own space, where the app opens. The person's experts are in a team
@@ -8,40 +9,131 @@ expert works in its own team wherever it was asked from, since a chat with an
 expert takes its place from the expert (`model.create_chat_session`).
 
 In a chat with other people, what Otto brings in is read by all of them, so there
-it is only the experts of the chat's own team. An API credential restricted to a
-team reaches only that team's.
+it is only the experts of the chat's own team (`own_team_only`). The same goes for
+an API credential restricted to a team, and for whatever such a chat hands on.
 """
 
+import asyncio
+
 from backend.api.features.experts.models import Expert
+from backend.copilot.context import get_current_envelope, set_current_envelope
+from backend.copilot.db import MAX_LOADED_CHAT_MESSAGES
 from backend.copilot.expert_context import works_in_organization
 from backend.copilot.model import ChatSession, ChatSessionInfo
-from backend.data.db_accessors import credit_db, experts_db
+from backend.copilot.tree import TurnEnvelope
+from backend.data.db_accessors import chat_db, credit_db, experts_db
+
+# On a message one chat sends another: its answer is read by more than the person.
+OWN_TEAM_ONLY_KEY = "own_team_only"
+
+
+def own_team_only(session: ChatSession, envelope: TurnEnvelope | None = None) -> bool:
+    """Whether *session* works with its own team's experts only: other people are
+    in it, its credential is restricted to a team, or it works for a chat like
+    that, however many hand-overs ago.
+
+    A turn a tool starts carries the limit in its envelope, whichever tool that
+    is, and a message to another chat says so itself. Before the turn's context is
+    set, pass its *envelope*."""
+    envelope = envelope or get_current_envelope()
+    return (
+        session.is_multiplayer
+        or session.external_team_id_restriction is not None
+        or (envelope is not None and envelope.own_team_only)
+        or any((m.metadata or {}).get(OWN_TEAM_ONLY_KEY) for m in session.messages)
+    )
+
+
+def carry_own_team_only(session: ChatSession) -> None:
+    """Put the limit of *session* on the running turn, for the turns it starts.
+    Asked before every tool call, as a message can bring it in the middle of one."""
+    envelope = get_current_envelope()
+    if envelope is None or envelope.own_team_only or not own_team_only(session):
+        return
+    set_current_envelope(envelope.model_copy(update={"own_team_only": True}))
 
 
 async def reaches_expert(user_id: str, expert: Expert, session: ChatSession) -> bool:
     """Whether *session*, a chat of *user_id*'s, may work with *expert*, one of
     their own."""
-    return _reaches_team(expert.team_id, session) and await works_in_organization(
-        user_id, expert, session.organization_id
+    if expert.team_id != session.team_id and own_team_only(session):
+        return False
+    return await works_in_organization(user_id, expert, session.organization_id)
+
+
+async def experts_elsewhere(
+    user_id: str, session: ChatSession, *, expert_id: str | None = None
+) -> dict[str, str]:
+    """The experts *session* may work with that are in another team than its own,
+    or the one *expert_id* names, if it is: expert id to team id."""
+    if session.organization_id is None or own_team_only(session):
+        return {}
+    if expert_id is None:
+        experts = await experts_db().list_experts(
+            user_id, with_metrics=False, organization_id=session.organization_id
+        )
+    else:
+        one = await experts_db().get_expert(user_id, expert_id, include_workflows=False)
+        experts = [one] if one else []
+    others = [
+        (expert, expert.team_id)
+        for expert in experts
+        if expert.team_id not in (None, session.team_id)
+    ]
+    reached = await asyncio.gather(
+        *(
+            works_in_organization(user_id, expert, session.organization_id)
+            for expert, _ in others
+        )
+    )
+    return {
+        expert.id: team_id
+        for (expert, team_id), reaches in zip(others, reached)
+        if reaches and team_id is not None
+    }
+
+
+def chat_in_reach(
+    chat: ChatSessionInfo, session: ChatSession, elsewhere: dict[str, str]
+) -> bool:
+    """Whether what *session* does may touch *chat*, another chat of its person's:
+    one in the same place, or one that only they are in, with an expert *elsewhere*
+    (`experts_elsewhere`), in that expert's team."""
+    if chat.organization_id != session.organization_id:
+        return False
+    if chat.team_id == session.team_id:
+        return True
+    return (
+        chat.expert_id is not None
+        and not chat.is_multiplayer
+        and elsewhere.get(chat.expert_id) == chat.team_id
     )
 
 
 async def reaches_chat(
     user_id: str, chat: ChatSessionInfo, session: ChatSession
 ) -> bool:
-    """Whether what *session* does may touch *chat*, another chat of *user_id*'s:
-    one in the same place, or one with an expert *session* may work with, unless
-    others are in it."""
-    if chat.organization_id != session.organization_id:
-        return False
-    if chat.team_id == session.team_id:
+    """`chat_in_reach` for one chat."""
+    if chat_in_reach(chat, session, {}):
         return True
-    if chat.expert_id is None or not _alone_in_both(chat, session):
+    if chat.organization_id != session.organization_id or chat.expert_id is None:
         return False
-    expert = await experts_db().get_expert(
-        user_id, chat.expert_id, include_workflows=False
+    elsewhere = await experts_elsewhere(user_id, session, expert_id=chat.expert_id)
+    return chat_in_reach(chat, session, elsewhere)
+
+
+async def still_reaches(user_id: str, chat_id: str, session: ChatSession) -> bool:
+    """`reaches_chat`, asked again once an answer was waited for: the person can
+    lose the expert's team meanwhile, and others can join *session*."""
+    chat, now = await asyncio.gather(
+        chat_db().get_chat_session_metadata(chat_id),
+        chat_db().get_chat_session_metadata(session.session_id),
     )
-    return expert is not None and await reaches_expert(user_id, expert, session)
+    if chat is None or now is None:
+        return False
+    return await reaches_chat(
+        user_id, chat, session.model_copy(update={"is_multiplayer": now.is_multiplayer})
+    )
 
 
 async def may_answer(user_id: str, chat: ChatSessionInfo, session: ChatSession) -> bool:
@@ -52,45 +144,23 @@ async def may_answer(user_id: str, chat: ChatSessionInfo, session: ChatSession) 
     return (
         chat.organization_id is not None
         and chat.organization_id == session.organization_id
-        and _alone_in_both(chat, session)
-        and any(
-            message.role == "user"
-            and (message.metadata or {}).get("from_session_id") == chat.session_id
-            for message in session.messages
-        )
+        and not chat.is_multiplayer
+        and not own_team_only(session)
+        and await _was_written_to_by(chat, session)
         and await credit_db().has_live_resource_access(
             user_id, chat.organization_id, chat.team_id, "execute"
         )
     )
 
 
-async def experts_elsewhere(user_id: str, session: ChatSession) -> dict[str, str]:
-    """The experts *session* may work with that are in another team than its own:
-    expert id to team id."""
-    if session.organization_id is None or session.is_multiplayer:
-        return {}
-    experts = await experts_db().list_experts(
-        user_id, with_metrics=False, organization_id=session.organization_id
-    )
-    return {
-        expert.id: expert.team_id
-        for expert in experts
-        if expert.team_id is not None
-        and expert.team_id != session.team_id
-        and await reaches_expert(user_id, expert, session)
-    }
-
-
-def _alone_in_both(chat: ChatSessionInfo, session: ChatSession) -> bool:
-    """Nobody but their person reads either, and no credential keeps *session*
-    to a team that isn't *chat*'s."""
-    return not chat.is_multiplayer and _reaches_team(chat.team_id, session)
-
-
-def _reaches_team(team_id: str | None, session: ChatSession) -> bool:
-    if team_id == session.team_id:
+async def _was_written_to_by(chat: ChatSessionInfo, session: ChatSession) -> bool:
+    if any(
+        message.role == "user"
+        and (message.metadata or {}).get("from_session_id") == chat.session_id
+        for message in session.messages
+    ):
         return True
-    return not session.is_multiplayer and session.external_team_id_restriction in (
-        None,
-        team_id,
-    )
+    # A longer chat is loaded from its end, and the message can lie before that.
+    if len(session.messages) < MAX_LOADED_CHAT_MESSAGES:
+        return False
+    return await chat_db().has_message_from_session(session.session_id, chat.session_id)

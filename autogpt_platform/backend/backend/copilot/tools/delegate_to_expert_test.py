@@ -822,7 +822,7 @@ class TestValidation:
         )
 
         assert isinstance(response, ErrorResponse)
-        assert "on this team" in response.message
+        assert "you can work with here" in response.message
         assert mock_sessions == []
         mock_turn.assert_not_awaited()
 

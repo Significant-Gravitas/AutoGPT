@@ -288,8 +288,8 @@ class HandoffToExpertTool(BaseTool):
             )
         if not await reaches_expert(user_id, target, session):
             raise _HandoffRefused(
-                f"No active expert with id {target_id} on this team. Pick an "
-                "active teammate from your team."
+                f"No active expert with id {target_id} you can work with here. "
+                "Pick an active teammate from your team context."
             )
         if target.schedules_paused_at is not None:
             raise _HandoffRefused(

@@ -36,7 +36,7 @@ from backend.api.features.experts.models import Expert
 from backend.copilot.active_turns import spawn_limit_message
 from backend.copilot.budget_signal import build_spawn_state_note
 from backend.copilot.context import get_current_permissions
-from backend.copilot.expert_reach import reaches_expert
+from backend.copilot.expert_reach import reaches_expert, still_reaches
 from backend.copilot.gate import child_autopilot_mode
 from backend.copilot.model import (
     ChatSession,
@@ -236,7 +236,7 @@ class DelegateToExpertTool(BaseTool):
             )
         if not await reaches_expert(user_id, target, session):
             return self._error(
-                f"No active expert with id {target_id} on this team. Pick one "
+                f"No active expert with id {target_id} you can work with here. Pick one "
                 "of the teammates listed in your team context.",
                 session,
             )
@@ -370,6 +370,15 @@ async def run_delegated_turn(
                 if outcome == "rejected_concurrent_turn_cap"
                 else result.refusal or f"{target.name} could not start this task."
             ),
+            session,
+        )
+    if outcome == "completed" and not await still_reaches(
+        user_id, inner_session_id, session
+    ):
+        return _error(
+            f"{target.name} finished, but this chat can't read the answer any "
+            "more. The user finds it in their chat with the expert, if they can "
+            "still open that.",
             session,
         )
     workspace_files = (

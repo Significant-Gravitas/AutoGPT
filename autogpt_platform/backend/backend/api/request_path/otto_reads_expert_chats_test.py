@@ -1,6 +1,7 @@
 """Otto reads a person's chats with their experts, by the real tools and rows."""
 
 import json
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -30,6 +31,12 @@ async def test_otto_reads_the_persons_expert_chats_in_its_organization(
     others = await _expert_chat(other, org_id, general)
     squad = await accounts.team(org_id, person)
     in_squad = await _expert_chat(person, org_id, squad)
+    # The order of the list isn't up to two chats made in one moment.
+    for minutes, chat in enumerate((at_work, in_squad)):
+        await prisma.chatsession.update(
+            where={"id": chat.session_id},
+            data={"updatedAt": datetime(2026, 1, 1, 0, minutes, tzinfo=UTC)},
+        )
     otto_at_work = await create_chat_session(
         person.user_id, dry_run=False, organization_id=org_id, team_id=general
     )

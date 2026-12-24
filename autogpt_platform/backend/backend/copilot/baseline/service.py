@@ -64,6 +64,7 @@ from backend.copilot.expert_kickoff import (
     is_expert_kickoff_turn,
     is_hidden_chat_message,
 )
+from backend.copilot.expert_reach import own_team_only
 from backend.copilot.gate import active_mode
 from backend.copilot.gate.held import resolve_answered
 from backend.copilot.graphiti.context import fetch_warm_context
@@ -2592,7 +2593,7 @@ async def stream_chat_completion_baseline(
                 expert_id=session.expert_id,
                 organization_id=session.organization_id,
                 team_id=session.team_id,
-                others_read=session.is_multiplayer,
+                others_read=own_team_only(session, envelope),
             )
             if prefixed is not None:
                 # Reverse scan so we update the current turn's user message, not
