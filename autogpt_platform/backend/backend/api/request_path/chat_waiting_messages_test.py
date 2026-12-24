@@ -1,0 +1,203 @@
+"""Messages waiting for a chat's next turn belong to that chat, not to its id,
+through the real app: the chat routes, the database and Redis are real.
+"""
+
+import uuid
+from collections.abc import Awaitable, Callable
+from typing import Any
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+
+from backend.api.features.chat import routes as chat_routes
+from backend.api.request_path.conftest import Account, Accounts
+from backend.copilot import db as chat_db
+from backend.copilot import transports
+from backend.copilot.pending_message_helpers import drain_pending_safe
+from backend.copilot.pending_messages import (
+    PendingMessage,
+    drain_pending_for_persist,
+    peek_pending_messages,
+    push_pending_message,
+    stash_pending_for_persist,
+)
+from backend.data.db import prisma
+from backend.util.exceptions import DatabaseError
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+SESSIONS = "/api/chat/sessions"
+OLD = PendingMessage(content="for the first chat")
+OLD_SHOWN = PendingMessage(content="the first chat's turn had read this one")
+NEW = PendingMessage(content="for the second chat")
+
+
+@pytest.fixture(autouse=True)
+def a_model_to_chat_with(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(transports, "is_deployment_chat_available", lambda: True)
+
+
+async def test_a_deleted_chats_messages_go_with_it(
+    api: httpx.AsyncClient, accounts: Accounts
+) -> None:
+    person = await accounts.personal()
+    chat_id = await _chat_with_messages(api, person)
+
+    gone = await api.delete(f"{SESSIONS}/{chat_id}", headers=person.headers())
+
+    assert gone.status_code == 204, gone.text
+    assert await peek_pending_messages(chat_id) == []
+
+
+async def test_a_chat_that_stays_keeps_its_messages(
+    api: httpx.AsyncClient, accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    person = await accounts.personal()
+    chat_id = await _chat_with_messages(api, person)
+
+    async def a_turn_starts() -> None:
+        await prisma.chatsession.update(
+            where={"id": chat_id}, data={"chatStatus": "running"}
+        )
+
+    _around_the_rows_deletion(monkeypatch, before=a_turn_starts)
+    refused = await api.delete(f"{SESSIONS}/{chat_id}", headers=person.headers())
+
+    assert refused.status_code == 409, refused.text
+    assert await peek_pending_messages(chat_id) == [OLD]
+
+
+async def test_a_chat_made_in_the_middle_of_the_delete_sees_only_its_own(
+    api: httpx.AsyncClient, accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = await accounts.personal(), await accounts.personal()
+    chat_id = await _chat_with_messages(api, first)
+
+    async def the_id_is_taken() -> None:
+        assert await _start(api, second, chat_id) == 200
+        assert await _shown(api, second, chat_id) == []
+        await push_pending_message(chat_id, NEW)
+
+    _around_the_rows_deletion(monkeypatch, after=the_id_is_taken)
+    gone = await api.delete(f"{SESSIONS}/{chat_id}", headers=first.headers())
+
+    assert gone.status_code == 204, gone.text
+    assert await _shown(api, second, chat_id) == [NEW.content]
+    assert await _next_turn_reads(chat_id) == [NEW]
+
+
+async def test_a_delete_that_stops_halfway_leaves_nothing_for_the_next_chat(
+    api: httpx.AsyncClient, accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = await accounts.personal(), await accounts.personal()
+    chat_id = await _chat_with_messages(api, first)
+
+    async def the_server_stops() -> None:
+        raise SystemError("the server stopped")
+
+    _around_the_rows_deletion(monkeypatch, after=the_server_stops)
+    with pytest.raises(SystemError):
+        await api.delete(f"{SESSIONS}/{chat_id}", headers=first.headers())
+    # The row is gone and what waited for it isn't, until its id is used again.
+    assert await prisma.chatsession.find_unique(where={"id": chat_id}) is None
+    assert await peek_pending_messages(chat_id) == [OLD]
+
+    assert await _start(api, second, chat_id) == 200
+
+    assert await _shown(api, second, chat_id) == []
+    assert await _next_turn_reads(chat_id) == []
+
+
+async def test_a_chat_row_that_goes_any_other_way_leaves_nothing_either(
+    api: httpx.AsyncClient, accounts: Accounts
+) -> None:
+    first, second = await accounts.personal(), await accounts.personal()
+    chat_id = await _chat_with_messages(api, first)
+    # As when an account is erased and its chats go with it.
+    await prisma.chatsession.delete(where={"id": chat_id})
+
+    assert await _start(api, second, chat_id) == 200
+
+    assert await _shown(api, second, chat_id) == []
+    assert await _next_turn_reads(chat_id) == []
+
+
+async def test_asking_for_an_id_in_use_leaves_its_chats_messages_alone(
+    api: httpx.AsyncClient, accounts: Accounts
+) -> None:
+    owner, other = await accounts.personal(), await accounts.personal()
+    chat_id = await _chat_with_messages(api, owner)
+
+    assert await _start(api, other, chat_id) == 409
+    # The owner's own create, sent again after its answer was lost.
+    assert await _start(api, owner, chat_id) == 200
+
+    assert await _shown(api, owner, chat_id) == [OLD.content]
+
+
+async def test_a_chat_isnt_made_if_old_messages_cant_be_dropped(
+    api: httpx.AsyncClient, accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    person = await accounts.personal()
+    chat_id = str(uuid.uuid4())
+    failing = AsyncMock(side_effect=ConnectionError("Redis is away"))
+    monkeypatch.setattr(chat_db, "empty_for_new_chat", failing)
+
+    with pytest.raises(DatabaseError):
+        await _start(api, person, chat_id)
+
+    assert await prisma.chatsession.find_unique(where={"id": chat_id}) is None
+
+
+async def _chat_with_messages(api: httpx.AsyncClient, person: Account) -> str:
+    """A chat with a message waiting, and one a turn that broke off had read
+    but not yet written to the chat."""
+    chat_id = str(uuid.uuid4())
+    assert await _start(api, person, chat_id) == 200
+    await push_pending_message(chat_id, OLD)
+    await stash_pending_for_persist(chat_id, [OLD_SHOWN])
+    return chat_id
+
+
+async def _start(api: httpx.AsyncClient, person: Account, chat_id: str) -> int:
+    made = await api.post(
+        SESSIONS, json={"session_id": chat_id}, headers=person.headers()
+    )
+    return made.status_code
+
+
+async def _shown(api: httpx.AsyncClient, person: Account, chat_id: str) -> list[str]:
+    shown = await api.get(
+        f"{SESSIONS}/{chat_id}/messages/pending", headers=person.headers()
+    )
+    assert shown.status_code == 200, shown.text
+    assert shown.json()["count"] == len(shown.json()["messages"])
+    return shown.json()["messages"]
+
+
+async def _next_turn_reads(chat_id: str) -> list[PendingMessage]:
+    """What the engines take in at a turn's start and after its first tool."""
+    return [
+        *await drain_pending_safe(chat_id, drain_backlog=True),
+        *await drain_pending_for_persist(chat_id),
+    ]
+
+
+def _around_the_rows_deletion(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    before: Callable[[], Awaitable[None]] | None = None,
+    after: Callable[[], Awaitable[None]] | None = None,
+) -> None:
+    delete_the_row = chat_routes.delete_chat_session
+
+    async def paused(*args: Any, **scope: Any) -> bool:
+        if before:
+            await before()
+        deleted = await delete_the_row(*args, **scope)
+        if after:
+            await after()
+        return deleted
+
+    monkeypatch.setattr(chat_routes, "delete_chat_session", paused)

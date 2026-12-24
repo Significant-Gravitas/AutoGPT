@@ -628,6 +628,19 @@ async def peek_pending_messages(session_id: str) -> list[PendingMessage]:
     return messages
 
 
+async def empty_for_new_chat(session_id: str) -> None:
+    """Drop whatever waits under the id of a chat that is being created.
+
+    An id is free again once its chat is gone, and what waited for that chat
+    must not reach this one. Called inside the transaction that inserts the
+    row, so the old chat is gone by now and nobody can open the new one yet.
+    Raises if it fails, so that the chat isn't created.
+    """
+    redis = await get_redis_async()
+    await redis.delete(_buffer_key(session_id))
+    await redis.delete(_persist_queue_key(session_id))
+
+
 async def note_waiting_messages(session_id: str) -> list[str]:
     """What the buffer holds, for ``drop_noted_messages``. Best effort."""
     try:

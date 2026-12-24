@@ -3,6 +3,7 @@ fake their semantics, so only here do the Lua, the key counts and the
 cluster slots actually run."""
 
 import uuid
+from unittest.mock import patch
 
 import pytest
 
@@ -64,6 +65,31 @@ async def test_only_what_names_a_deleted_chats_box_is_forgotten(
 
         now = [await redis.get(key) for key in keys]
         assert tuple(v.decode() if isinstance(v, bytes) else v for v in now) == left
+    finally:
+        for key in keys:
+            await redis.delete(key)
+
+
+async def test_a_screen_opened_while_the_old_one_is_forgotten_keeps_its_password():
+    owner = SandboxOwner.for_session(f"chat-{uuid.uuid4().hex}")
+    keys = (owner.key(), owner.display_key(), owner.stream_key())
+    redis = await get_redis_async()
+    run = redis.eval
+
+    async def and_the_next_chats_screen_opens(script, count, key, *args):
+        done = await run(script, count, key, *args)
+        if key == owner.display_key():
+            await redis.set(owner.display_key(), "box-2")
+            await redis.set(owner.stream_key(), "its password")
+        return done
+
+    try:
+        for key, value in zip(keys, ("box-1", "box-1", "password")):
+            await redis.set(key, value)
+        with patch.object(redis, "eval", and_the_next_chats_screen_opens):
+            await forget_chat_sandbox(owner.id, "box-1")
+        assert await redis.get(owner.display_key()) in ("box-2", b"box-2")
+        assert await redis.get(owner.stream_key()) in ("its password", b"its password")
     finally:
         for key in keys:
             await redis.delete(key)

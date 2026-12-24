@@ -229,8 +229,8 @@ _ACQUIRE_TURN_SCRIPT = (
     "return n"
 )
 
-# Drop a key that names a box, unless it names another one by now.
-_FORGET_BOX_SCRIPT = (
+# Drop a key, unless it holds something else by now.
+_FORGET_SCRIPT = (
     'if redis.call("get", KEYS[1]) == ARGV[1] then '
     'return redis.call("del", KEYS[1]) end '
     "return 0"
@@ -1466,9 +1466,12 @@ async def forget_chat_sandbox(session_id: str, sandbox_id: str) -> None:
     owner = SandboxOwner(kind="session", id=session_id)
     try:
         redis = await get_redis_async()
-        await redis.eval(_FORGET_BOX_SCRIPT, 1, owner.key(), sandbox_id)
-        if await redis.eval(_FORGET_BOX_SCRIPT, 1, owner.display_key(), sandbox_id):
-            await redis.delete(owner.stream_key())
+        await redis.eval(_FORGET_SCRIPT, 1, owner.key(), sandbox_id)
+        # Read first: a new screen's password is another one, and stays.
+        password = await redis.get(owner.stream_key())
+        shown = await redis.eval(_FORGET_SCRIPT, 1, owner.display_key(), sandbox_id)
+        if shown and password is not None:
+            await redis.eval(_FORGET_SCRIPT, 1, owner.stream_key(), password)
     except Exception:
         logger.warning("[E2B] Could not forget the box of %s", owner, exc_info=True)
 
