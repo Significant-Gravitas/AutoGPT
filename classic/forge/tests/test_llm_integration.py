@@ -209,7 +209,7 @@ class TestAnthropicIntegration:
                 ChatMessage.system("You are helpful."),
                 ChatMessage.user("Reply with exactly: PONG"),
             ],
-            model_name=AnthropicModelName.CLAUDE4_5_HAIKU_v1,
+            model_name=AnthropicModelName.CLAUDE_HAIKU,
             completion_parser=_parse_to_dict,
             max_output_tokens=50,
         )
@@ -226,7 +226,7 @@ class TestAnthropicIntegration:
                 ChatMessage.system("Use the get_weather tool to answer."),
                 ChatMessage.user("What's the weather in Berlin?"),
             ],
-            model_name=AnthropicModelName.CLAUDE4_5_HAIKU_v1,
+            model_name=AnthropicModelName.CLAUDE_HAIKU,
             completion_parser=_parse_to_dict,
             functions=[SIMPLE_FUNCTION],
             max_output_tokens=200,
@@ -243,7 +243,7 @@ class TestAnthropicIntegration:
         from forge.llm.providers.anthropic import AnthropicModelName
         from forge.llm.providers.schema import ToolResultMessage
 
-        model = AnthropicModelName.CLAUDE4_5_HAIKU_v1
+        model = AnthropicModelName.CLAUDE_HAIKU
 
         r1 = await provider.create_chat_completion(
             model_prompt=[
@@ -283,7 +283,7 @@ class TestAnthropicIntegration:
 
         count = provider.count_tokens(
             "This is a test sentence for token counting.",
-            AnthropicModelName.CLAUDE4_5_HAIKU_v1,
+            AnthropicModelName.CLAUDE_HAIKU,
         )
         assert count > 5  # Should be ~9 tokens
 
@@ -323,7 +323,7 @@ class TestMultiProviderIntegration:
                 ChatMessage.system("Be brief."),
                 ChatMessage.user("Reply with: OK"),
             ],
-            model_name=AnthropicModelName.CLAUDE4_5_HAIKU_v1,
+            model_name=AnthropicModelName.CLAUDE_HAIKU,
             completion_parser=_parse_to_dict,
             max_output_tokens=10,
         )

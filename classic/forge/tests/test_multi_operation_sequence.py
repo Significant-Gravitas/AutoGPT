@@ -388,6 +388,7 @@ ANTHROPIC_TEST_MODELS = [
     AnthropicModelName.CLAUDE4_OPUS_v1,
     AnthropicModelName.CLAUDE4_5_OPUS_v1,
     AnthropicModelName.CLAUDE4_6_OPUS_v1,
+    AnthropicModelName.CLAUDE5_6_SONNET_v1,
 ]
 
 

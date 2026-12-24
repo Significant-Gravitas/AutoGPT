@@ -161,8 +161,8 @@ Keep an eye on your API costs on [the Usage page](https://platform.openai.com/ac
    See Anthropic's [models overview](https://platform.claude.com/docs/en/models/overview) for info on the available models.
    Example:
     ```ini
-    SMART_LLM=claude-sonnet-4-6
-    FAST_LLM=claude-haiku-4-5-20251001
+    SMART_LLM=claude-sonnet-5-6
+    FAST_LLM=claude-haiku-5-5
     ```
 
 {% hint style="warning" %}

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import enum
 import logging
+import re
 from typing import TYPE_CHECKING, Any, Callable, Optional, ParamSpec, Sequence, TypeVar
 
 import sentry_sdk
@@ -12,6 +13,7 @@ from pydantic import SecretStr, model_validator
 from pydantic_core import PydanticCustomError
 
 from forge.models.config import UserConfigurable
+from forge.utils.exceptions import InvalidAgentResponseError
 
 from .schema import (
     AssistantChatMessage,
@@ -58,14 +60,37 @@ class AnthropicModelName(str, enum.Enum):
     CLAUDE4_5_OPUS_v1 = "claude-opus-4-5-20251101"
     CLAUDE4_5_HAIKU_v1 = "claude-haiku-4-5-20251001"
 
-    # Claude 4.6 models (current)
+    # Claude 4.6 models
     CLAUDE4_6_SONNET_v1 = "claude-sonnet-4-6"
     CLAUDE4_6_OPUS_v1 = "claude-opus-4-6"
 
+    # Claude 5 models (current)
+    CLAUDE5_5_HAIKU_v1 = "claude-haiku-5-5"
+    CLAUDE5_6_SONNET_v1 = "claude-sonnet-5-6"
+    CLAUDE5_6_OPUS_v1 = "claude-opus-5-6"
+    CLAUDE5_2_FABLE_v1 = "claude-fable-5-2"
+
     # Rolling aliases (point to latest)
-    CLAUDE_SONNET = "claude-sonnet-4-6"
-    CLAUDE_OPUS = "claude-opus-4-6"
-    CLAUDE_HAIKU = "claude-haiku-4-5-20251001"
+    CLAUDE_SONNET = "claude-sonnet-5-6"
+    CLAUDE_OPUS = "claude-opus-5-6"
+    CLAUDE_HAIKU = "claude-haiku-5-5"
+
+
+THINKING_ALLOWANCE = 12_000
+"""Tokens to add to an output limit, because thinking counts towards it"""
+
+
+def _always_thinks(model: str) -> bool:
+    """Whether a model decides for itself how much to think, like all of Claude 5.
+
+    Such models reject a thinking budget and a temperature.
+    """
+    return re.match(r"claude-[a-z]+-5", model) is not None
+
+
+def _supports_prefill(model: str) -> bool:
+    """Whether a model accepts the start of its own answer as part of the prompt"""
+    return not _always_thinks(model) and "-4-6" not in model
 
 
 ANTHROPIC_CHAT_MODELS = {
@@ -168,7 +193,7 @@ ANTHROPIC_CHAT_MODELS = {
             has_function_call_api=True,
             supports_extended_thinking=True,
         ),
-        # Claude 4.6 models (current, 1M context)
+        # Claude 4.6 models (1M context)
         ChatModelInfo(
             name=AnthropicModelName.CLAUDE4_6_OPUS_v1,
             provider_name=ModelProviderName.ANTHROPIC,
@@ -177,6 +202,7 @@ ANTHROPIC_CHAT_MODELS = {
             max_tokens=1000000,
             has_function_call_api=True,
             supports_extended_thinking=True,
+            supports_reasoning_effort=True,
         ),
         ChatModelInfo(
             name=AnthropicModelName.CLAUDE4_6_SONNET_v1,
@@ -186,14 +212,53 @@ ANTHROPIC_CHAT_MODELS = {
             max_tokens=1000000,
             has_function_call_api=True,
             supports_extended_thinking=True,
+            supports_reasoning_effort=True,
+        ),
+        # Claude 5 models (1M context). They count about 40% more tokens than
+        # count_tokens does. Haiku costs 5 times as much for prompts over 100K tokens.
+        ChatModelInfo(
+            name=AnthropicModelName.CLAUDE5_5_HAIKU_v1,
+            provider_name=ModelProviderName.ANTHROPIC,
+            prompt_token_cost=0.10 / 1e6,
+            completion_token_cost=0.50 / 1e6,
+            max_tokens=70000,
+            has_function_call_api=True,
+            supports_reasoning_effort=True,
+        ),
+        ChatModelInfo(
+            name=AnthropicModelName.CLAUDE5_6_SONNET_v1,
+            provider_name=ModelProviderName.ANTHROPIC,
+            prompt_token_cost=2 / 1e6,
+            completion_token_cost=10 / 1e6,
+            max_tokens=700000,
+            has_function_call_api=True,
+            supports_reasoning_effort=True,
+        ),
+        ChatModelInfo(
+            name=AnthropicModelName.CLAUDE5_6_OPUS_v1,
+            provider_name=ModelProviderName.ANTHROPIC,
+            prompt_token_cost=4 / 1e6,
+            completion_token_cost=20 / 1e6,
+            max_tokens=700000,
+            has_function_call_api=True,
+            supports_reasoning_effort=True,
+        ),
+        ChatModelInfo(
+            name=AnthropicModelName.CLAUDE5_2_FABLE_v1,
+            provider_name=ModelProviderName.ANTHROPIC,
+            prompt_token_cost=8 / 1e6,
+            completion_token_cost=40 / 1e6,
+            max_tokens=700000,
+            has_function_call_api=True,
+            supports_reasoning_effort=True,
         ),
     ]
 }
 # Copy entries for aliased models
 chat_model_mapping = {
-    AnthropicModelName.CLAUDE4_6_SONNET_v1: [AnthropicModelName.CLAUDE_SONNET],
-    AnthropicModelName.CLAUDE4_6_OPUS_v1: [AnthropicModelName.CLAUDE_OPUS],
-    AnthropicModelName.CLAUDE4_5_HAIKU_v1: [AnthropicModelName.CLAUDE_HAIKU],
+    AnthropicModelName.CLAUDE5_6_SONNET_v1: [AnthropicModelName.CLAUDE_SONNET],
+    AnthropicModelName.CLAUDE5_6_OPUS_v1: [AnthropicModelName.CLAUDE_OPUS],
+    AnthropicModelName.CLAUDE5_5_HAIKU_v1: [AnthropicModelName.CLAUDE_HAIKU],
 }
 for base, copies in chat_model_mapping.items():
     for copy in copies:
@@ -327,6 +392,17 @@ class AnthropicProvider(BaseChatModelProvider[AnthropicModelName, AnthropicSetti
         **kwargs,
     ) -> ChatModelResponse[_T]:
         """Create a completion using the Anthropic API."""
+        if not _supports_prefill(model_name):
+            prefill_response = ""
+        if _always_thinks(model_name):
+            max_output_tokens = (max_output_tokens or 4096) + THINKING_ALLOWANCE
+            kwargs.pop("thinking_budget_tokens", None)
+            kwargs.pop("temperature", None)
+        if effort := kwargs.pop("reasoning_effort", None):
+            if ANTHROPIC_CHAT_MODELS[model_name].supports_reasoning_effort:
+                # In extra_body because Classic's version of the SDK doesn't know it
+                kwargs["extra_body"] = {"output_config": {"effort": effort}}
+
         anthropic_messages, completion_kwargs = self._get_chat_completion_args(
             prompt_messages=model_prompt,
             functions=functions,
@@ -350,6 +426,8 @@ class AnthropicProvider(BaseChatModelProvider[AnthropicModelName, AnthropicSetti
                 t_output,
             ) = await self._create_chat_completion(model_name, completion_kwargs)
             total_cost += cost
+            if _assistant_msg.stop_reason == "refusal":
+                raise InvalidAgentResponseError("Claude declined to answer")
             self._logger.debug(
                 f"Completion usage: {t_input} input, {t_output} output "
                 f"- ${round(cost, 5)}"
@@ -397,9 +475,16 @@ class AnthropicProvider(BaseChatModelProvider[AnthropicModelName, AnthropicSetti
                     extras={"assistant_msg": _assistant_msg, "i_attempt": attempts},
                 )
                 if attempts < self._configuration.fix_failed_parse_tries:
-                    anthropic_messages.append(
-                        _assistant_msg.model_dump(include={"role", "content"})  # type: ignore # noqa
-                    )
+                    # Leave out thinking blocks: they are optional, and Classic's
+                    # version of the SDK would send them back in a form the API rejects
+                    failed_msg = _assistant_msg.model_dump(include={"role", "content"})
+                    failed_msg["content"] = [
+                        block
+                        for block in failed_msg["content"]
+                        if block["type"] in ("text", "tool_use")
+                    ]
+                    if failed_msg["content"]:
+                        anthropic_messages.append(failed_msg)  # type: ignore
 
                     # Build tool_result blocks for each tool call
                     # (required if last assistant message had tool_use blocks)

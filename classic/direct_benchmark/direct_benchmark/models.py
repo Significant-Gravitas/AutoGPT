@@ -51,28 +51,28 @@ MODEL_PRESETS: dict[str, ModelConfig] = {
     # Claude configurations
     "claude": ModelConfig(
         name="claude",
-        smart_llm="claude-sonnet-4-6",
-        fast_llm="claude-haiku-4-5-20251001",
+        smart_llm="claude-sonnet-5-6",
+        fast_llm="claude-haiku-5-5",
     ),
     "claude-smart": ModelConfig(
         name="claude-smart",
-        smart_llm="claude-sonnet-4-6",
-        fast_llm="claude-sonnet-4-6",
+        smart_llm="claude-sonnet-5-6",
+        fast_llm="claude-sonnet-5-6",
     ),
     "claude-fast": ModelConfig(
         name="claude-fast",
-        smart_llm="claude-haiku-4-5-20251001",
-        fast_llm="claude-haiku-4-5-20251001",
+        smart_llm="claude-haiku-5-5",
+        fast_llm="claude-haiku-5-5",
     ),
     "claude-opus": ModelConfig(
         name="claude-opus",
-        smart_llm="claude-opus-4-6",
-        fast_llm="claude-sonnet-4-6",
+        smart_llm="claude-opus-5-6",
+        fast_llm="claude-sonnet-5-6",
     ),
     "claude-opus-only": ModelConfig(
         name="claude-opus-only",
-        smart_llm="claude-opus-4-6",
-        fast_llm="claude-opus-4-6",
+        smart_llm="claude-opus-5-6",
+        fast_llm="claude-opus-5-6",
     ),
     # OpenAI configurations
     "openai": ModelConfig(
@@ -110,36 +110,30 @@ MODEL_PRESETS: dict[str, ModelConfig] = {
         smart_llm="o1-mini",
         fast_llm="gpt-4o-mini",
     ),
-    # Claude extended thinking configurations
-    "claude-thinking-10k": ModelConfig(
-        name="claude-thinking-10k",
-        smart_llm="claude-sonnet-4-6",
-        fast_llm="claude-haiku-4-5-20251001",
-        thinking_budget_tokens=10000,
+    # Claude effort configurations
+    "claude-low": ModelConfig(
+        name="claude-low",
+        smart_llm="claude-sonnet-5-6",
+        fast_llm="claude-haiku-5-5",
+        reasoning_effort="low",
     ),
-    "claude-thinking-25k": ModelConfig(
-        name="claude-thinking-25k",
-        smart_llm="claude-sonnet-4-6",
-        fast_llm="claude-haiku-4-5-20251001",
-        thinking_budget_tokens=25000,
+    "claude-medium": ModelConfig(
+        name="claude-medium",
+        smart_llm="claude-sonnet-5-6",
+        fast_llm="claude-haiku-5-5",
+        reasoning_effort="medium",
     ),
-    "claude-thinking-50k": ModelConfig(
-        name="claude-thinking-50k",
-        smart_llm="claude-sonnet-4-6",
-        fast_llm="claude-haiku-4-5-20251001",
-        thinking_budget_tokens=50000,
+    "claude-high": ModelConfig(
+        name="claude-high",
+        smart_llm="claude-sonnet-5-6",
+        fast_llm="claude-haiku-5-5",
+        reasoning_effort="high",
     ),
-    "claude-opus-thinking": ModelConfig(
-        name="claude-opus-thinking",
-        smart_llm="claude-opus-4-6",
-        fast_llm="claude-sonnet-4-6",
-        thinking_budget_tokens=25000,
-    ),
-    "claude-opus-thinking-50k": ModelConfig(
-        name="claude-opus-thinking-50k",
-        smart_llm="claude-opus-4-6",
-        fast_llm="claude-sonnet-4-6",
-        thinking_budget_tokens=50000,
+    "claude-opus-high": ModelConfig(
+        name="claude-opus-high",
+        smart_llm="claude-opus-5-6",
+        fast_llm="claude-sonnet-5-6",
+        reasoning_effort="high",
     ),
     # OpenAI reasoning effort configurations
     "o1-low": ModelConfig(
