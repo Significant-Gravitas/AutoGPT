@@ -13,7 +13,7 @@ from typing import Any
 from backend.copilot.expert_kickoff import is_hidden_chat_message
 from backend.copilot.expert_reach import experts_elsewhere, reaches_chat
 from backend.copilot.hidden_rows import visible_to_model
-from backend.copilot.model import ChatMessage, ChatSession
+from backend.copilot.model import ChatMessage, ChatSession, ChatSessionInfo
 from backend.copilot.service import strip_injected_context_for_display
 from backend.data.db_accessors import chat_db, experts_db
 from backend.util.truncate import truncate
@@ -32,6 +32,8 @@ logger = logging.getLogger(__name__)
 
 _MAX_LIMIT = 50
 _DEFAULT_LIMIT = 20
+# Pages looked through for one of chats that can be read.
+_MAX_SCAN_PAGES = 5
 
 # Two budgets, because a single transcript row can be a 95K tool result: the
 # page cap bounds what one call costs the turn, the row cap stops one row
@@ -112,19 +114,8 @@ class ListExpertChatsTool(BaseTool):
         page_size = _clamp(limit, _DEFAULT_LIMIT)
         start = max(0, offset or 0)
         try:
-            elsewhere = await experts_elsewhere(user_id, session)
-            teams = dict.fromkeys([session.team_id, *elsewhere.values()])
-            # One row past the page, so a full page can say whether it is the
-            # last one rather than costing a call to find out.
-            chats = await chat_db().get_user_chat_sessions(
-                user_id,
-                page_size + 1,
-                start,
-                organization_id=session.organization_id,
-                team_ids=[team for team in teams if team is not None],
-                expert_id=one_expert,
-                # Mutually exclusive with expert_id, which already implies it.
-                experts_only=one_expert is None,
+            chats, next_offset = await _reachable_chats(
+                user_id, session, one_expert, start=start, size=page_size
             )
         except Exception as e:
             logger.warning(f"list_expert_chats lookup failed: {e}")
@@ -133,16 +124,7 @@ class ListExpertChatsTool(BaseTool):
                 session_id=session.session_id,
             )
 
-        has_more = len(chats) > page_size
-        next_offset = start + page_size if has_more else None
-        # Of another team's, only those with an expert this chat may work with.
-        chats = [
-            chat
-            for chat in chats[:page_size]
-            if chat.team_id == session.team_id
-            or (chat.expert_id in elsewhere and not chat.is_multiplayer)
-        ]
-
+        has_more = next_offset is not None
         names = await _expert_names(user_id, organization_id=session.organization_id)
         if not chats:
             who = names.get(one_expert, one_expert) if one_expert else "any expert"
@@ -150,8 +132,8 @@ class ListExpertChatsTool(BaseTool):
                 message=(
                     f"No chats with {who} yet."
                     if next_offset is None
-                    else f"None you can read on this page. Pass offset {next_offset} "
-                    "for the next one."
+                    else "None you can read among the newest. Pass offset "
+                    f"{next_offset} for older ones."
                 ),
                 session_id=session.session_id,
                 has_more=has_more,
@@ -354,6 +336,48 @@ class ReadExpertChatTool(BaseTool):
             message=_NOT_FOUND.format(session_id=chat_id),
             session_id=session.session_id,
         ).from_outside()
+
+
+async def _reachable_chats(
+    user_id: str,
+    session: ChatSession,
+    expert_id: str | None,
+    *,
+    start: int,
+    size: int,
+) -> tuple[list[ChatSessionInfo], int | None]:
+    """Up to *size* of the user's expert chats *session* may read, from offset
+    *start* on, and the offset of the next one, or None when there is none."""
+    elsewhere = await experts_elsewhere(user_id, session)
+    teams = dict.fromkeys([session.team_id, *elsewhere.values()])
+    found: list[tuple[int, ChatSessionInfo]] = []
+    offset = start
+    for _ in range(_MAX_SCAN_PAGES):
+        # One row past the page, so a full page can say whether it is the last
+        # one rather than costing a call to find out.
+        rows = await chat_db().get_user_chat_sessions(
+            user_id,
+            size + 1,
+            offset,
+            organization_id=session.organization_id,
+            team_ids=[team for team in teams if team is not None],
+            expert_id=expert_id,
+            # Mutually exclusive with expert_id, which already implies it.
+            experts_only=expert_id is None,
+        )
+        found += [
+            (offset + position, chat)
+            for position, chat in enumerate(rows)
+            # Of another team's, only those with an expert it may work with.
+            if chat.team_id == session.team_id
+            or (chat.expert_id in elsewhere and not chat.is_multiplayer)
+        ]
+        if len(found) > size:
+            return [chat for _, chat in found[:size]], found[size][0]
+        if len(rows) <= size:
+            return [chat for _, chat in found], None
+        offset += len(rows)
+    return [chat for _, chat in found], offset
 
 
 def _clamp(value: int | None, default: int) -> int:

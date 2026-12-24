@@ -7,9 +7,10 @@ from collections.abc import AsyncIterator
 from typing import Any, Literal
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 import pytest_asyncio
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, SecretStr
 
 from backend.api.request_path.conftest import Account, Accounts
 from backend.copilot import db as chat_db
@@ -22,7 +23,7 @@ from backend.copilot.model import (
     invalidate_session_cache,
 )
 from backend.copilot.sdk.session_waiter import SessionResult
-from backend.copilot.tools import delegate_to_expert, hire_handoff
+from backend.copilot.tools import delegate_to_expert, hire_handoff, message_session
 from backend.copilot.tools.expert_delegation import resolve_target_expert
 from backend.copilot.tools.models import (
     ExpertChangeAppliedResponse,
@@ -30,6 +31,10 @@ from backend.copilot.tools.models import (
     ExpertSummary,
 )
 from backend.data.db import prisma
+from backend.data.model import OAuth2Credentials
+from backend.integrations.credential_scope import credential_scope
+from backend.integrations.creds_manager import IntegrationCredentialsManager
+from backend.integrations.oauth.microsoft_services import COPILOT_SCOPES
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -64,6 +69,7 @@ async def company(
     monkeypatch: pytest.MonkeyPatch,
     place: Literal["home", "team"],
 ) -> AsyncIterator[Company]:
+    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
     monkeypatch.setattr(gate, "gate_mode", AsyncMock(return_value="off"))
     # The expert's turn itself. Everything before and after it is real.
     turns = AsyncMock(return_value=("running", SessionResult()))
@@ -217,6 +223,144 @@ async def test_otto_reads_and_messages_the_persons_chats_with_them(
     assert (await _tool(shared, "find_session"))["sessions"] == []
     shared_dry = dry.model_copy(update={"is_multiplayer": True})
     assert "No session" in await message(noors, shared_dry)
+
+
+async def test_a_page_promises_only_chats_there_are(company: Company) -> None:
+    person = company.person.user_id
+    former = await _expert(company.person, company.org_id, company.general, "Former")
+    chats = [
+        await create_chat_session(person, dry_run=False, expert_id=expert)
+        for expert in (company.noor, former, company.noor)
+    ]
+    # Newest first, theirs is between Noor's two.
+    await prisma.expert.update(where={"id": former}, data={"isArchived": True})
+
+    async def page(**asked: int) -> tuple[list[str], int | None]:
+        listed = await _tool(company.otto, "list_expert_chats", limit=1, **asked)
+        return [c["session_id"] for c in listed["chats"]], listed.get("next_offset")
+
+    assert await page() == ([chats[2].session_id], 2)
+    assert await page(offset=2) == ([chats[0].session_id], None)
+
+
+async def test_the_expert_answers_on_the_login_the_person_picked(
+    company: Company, api: httpx.AsyncClient
+) -> None:
+    """As when they open the expert's chat themselves: which logins a chat is
+    offered goes by the person and the organization, not by the team."""
+    person = company.person
+    login = OAuth2Credentials(
+        provider="microsoft_365_copilot",
+        access_token=SecretStr("token"),
+        refresh_token=SecretStr("refresh"),
+        scopes=list(COPILOT_SCOPES),
+        title="Work",
+    )
+    with credential_scope(company.org_id):
+        await IntegrationCredentialsManager().create(person.user_id, login)
+    picked = {
+        "llm_auth_provider": "microsoft_365_copilot",
+        "llm_credential_id": login.id,
+    }
+    opened = await api.post(
+        "/api/chat/sessions",
+        json={"expert_id": company.noor, **picked},
+        headers=person.headers(company.org_id, company.general),
+    )
+    assert opened.status_code == 200, opened.text
+
+    company.otto.metadata.llm_auth_provider = "microsoft_365_copilot"
+    company.otto.metadata.llm_credential_id = login.id
+    handed = await _tool(
+        company.otto, "delegate_to_expert", expert_id=company.noor, prompt="Go."
+    )
+
+    for session_id in (opened.json()["id"], handed["sub_session_id"]):
+        thread = await get_chat_session(session_id)
+        assert thread is not None and thread.team_id == company.general
+        assert thread.metadata.llm_auth_provider == "microsoft_365_copilot"
+        assert thread.metadata.llm_credential_id == login.id
+
+
+async def test_a_result_isnt_read_once_the_experts_team_is_closed_to_them(
+    company: Company, accounts: Accounts
+) -> None:
+    person = company.person
+    legal = await accounts.team(company.org_id, person)
+    ada = await _expert(person, company.org_id, legal, "Ada")
+    handed = await _tool(
+        company.otto, "delegate_to_expert", expert_id=ada, prompt="Read the contract."
+    )
+    thread = await get_chat_session(handed["sub_session_id"])
+    assert thread is not None and thread.team_id == legal
+    await _said(thread, "Clause 4 is missing.")
+    asked = {"sub_session_id": thread.session_id, "wait_if_running": 0}
+    known = await _tool(company.otto, "get_sub_session_result", **asked)
+    assert "No sub-session" not in known["message"]
+
+    await prisma.teammember.delete_many(
+        where={"teamId": legal, "userId": person.user_id}
+    )
+
+    refused = await _tool(company.otto, "get_sub_session_result", **asked)
+    assert "No sub-session" in refused["message"]
+    assert "Clause 4" not in json.dumps(refused)
+    read = await _tool(company.otto, "read_expert_chat", session_id=thread.session_id)
+    assert read["type"] == "error"
+    assert await resolve_target_expert(person.user_id, ada, company.otto) is None
+
+
+async def test_an_expert_answers_the_chat_that_wrote_to_it(
+    company: Company, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    person = company.person.user_id
+    noors = await create_chat_session(person, dry_run=False, expert_id=company.noor)
+
+    async def deliver(**turn: Any) -> None:
+        # As the queue stores the message a turn starts with.
+        await chat_db.add_chat_message(
+            session_id=turn["session_id"],
+            role="user",
+            sequence=0,
+            content=turn["message"],
+            metadata=turn["message_metadata"],
+        )
+        await invalidate_session_cache(turn["session_id"])
+
+    woken = AsyncMock(side_effect=deliver)
+    monkeypatch.setattr(message_session, "try_enqueue_turn", woken)
+
+    async def write(sender: ChatSession, to: str) -> dict[str, Any]:
+        return await _tool(sender, "message_session", session_id=to, message="Hello")
+
+    # Not before it was written to.
+    assert "No session" in (await write(noors, company.otto.session_id))["message"]
+    assert (await write(company.otto, noors.session_id))["delivery"] == "woke"
+
+    asked = await get_chat_session(noors.session_id)
+    assert asked is not None
+    another = await create_chat_session(
+        person,
+        dry_run=False,
+        organization_id=company.org_id,
+        team_id=company.otto.team_id,
+    )
+    assert "No session" in (await write(asked, another.session_id))["message"]
+    answered = await write(asked, company.otto.session_id)
+    assert answered["delivery"] == "woke", answered
+    turn = woken.await_args
+    assert turn is not None
+    assert (turn.kwargs["session_id"], turn.kwargs["team_id"]) == (
+        company.otto.session_id,
+        company.otto.team_id,
+    )
+
+    # Others are in the chat by now, and would read the answer.
+    await prisma.chatsession.update(
+        where={"id": company.otto.session_id}, data={"isMultiplayer": True}
+    )
+    await invalidate_session_cache(company.otto.session_id)
+    assert "No session" in (await write(asked, company.otto.session_id))["message"]
 
 
 async def test_who_stays_out_of_reach(company: Company, accounts: Accounts) -> None:

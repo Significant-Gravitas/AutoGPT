@@ -25,7 +25,7 @@ from typing import Any
 from backend.copilot.active_turns import get_inflight_turn_limit
 from backend.copilot.context import get_current_envelope, take_session_message_slot
 from backend.copilot.expert_context import escape_prompt_xml_tags
-from backend.copilot.expert_reach import reaches_chat
+from backend.copilot.expert_reach import may_answer, reaches_chat
 from backend.copilot.limit_tracking import track_turn_cap
 from backend.copilot.model import CHAT_STATUS_IDLE, ChatSession, ChatSessionInfo
 from backend.copilot.onboarding_interview import is_onboarding_interview
@@ -122,7 +122,10 @@ class MessageSessionTool(BaseTool):
         if (
             target is None
             or target.user_id != user_id
-            or not await reaches_chat(user_id, target, session)
+            or not (
+                await reaches_chat(user_id, target, session)
+                or await may_answer(user_id, target, session)
+            )
         ):
             return self._error(
                 f"No session {target_id} of yours. Use tool:find_session.", session

@@ -15,7 +15,7 @@ team reaches only that team's.
 from backend.api.features.experts.models import Expert
 from backend.copilot.expert_context import works_in_organization
 from backend.copilot.model import ChatSession, ChatSessionInfo
-from backend.data.db_accessors import experts_db
+from backend.data.db_accessors import credit_db, experts_db
 
 
 async def reaches_expert(user_id: str, expert: Expert, session: ChatSession) -> bool:
@@ -36,14 +36,32 @@ async def reaches_chat(
         return False
     if chat.team_id == session.team_id:
         return True
-    if chat.expert_id is None or chat.is_multiplayer:
-        return False
-    if not _reaches_team(chat.team_id, session):
+    if chat.expert_id is None or not _alone_in_both(chat, session):
         return False
     expert = await experts_db().get_expert(
         user_id, chat.expert_id, include_workflows=False
     )
     return expert is not None and await reaches_expert(user_id, expert, session)
+
+
+async def may_answer(user_id: str, chat: ChatSessionInfo, session: ChatSession) -> bool:
+    """Whether *session* may write back to *chat*, which it could not reach by
+    itself: Otto's in another place, say, that asked an expert something. Only the
+    chat a message *session* received came from, by the server's stamp on it, and
+    only while the person can still work where that chat is."""
+    return (
+        chat.organization_id is not None
+        and chat.organization_id == session.organization_id
+        and _alone_in_both(chat, session)
+        and any(
+            message.role == "user"
+            and (message.metadata or {}).get("from_session_id") == chat.session_id
+            for message in session.messages
+        )
+        and await credit_db().has_live_resource_access(
+            user_id, chat.organization_id, chat.team_id, "execute"
+        )
+    )
 
 
 async def experts_elsewhere(user_id: str, session: ChatSession) -> dict[str, str]:
@@ -61,6 +79,12 @@ async def experts_elsewhere(user_id: str, session: ChatSession) -> dict[str, str
         and expert.team_id != session.team_id
         and await reaches_expert(user_id, expert, session)
     }
+
+
+def _alone_in_both(chat: ChatSessionInfo, session: ChatSession) -> bool:
+    """Nobody but their person reads either, and no credential keeps *session*
+    to a team that isn't *chat*'s."""
+    return not chat.is_multiplayer and _reaches_team(chat.team_id, session)
 
 
 def _reaches_team(team_id: str | None, session: ChatSession) -> bool:
