@@ -32,10 +32,11 @@ MAX_SCRIPTS_READ = 50
 # No more of them are looked for after this long, in a sandbox that is slow to answer.
 # Finding them in the command first has a limit of its own.
 SCRIPTS_READ_SECONDS = 10.0
-# The files that those run in turn are read for this long, from the start: in shadow
-# mode all of a call's inputs have 1.5 seconds. And only while the command and all its
-# files come to no more than this, a third of what the supervisor takes whole.
-FURTHER_SECONDS = 1.0
+# The files that those run in turn are read for this long, from the start: half of what
+# all of a call's inputs have in shadow mode, where a call that takes longer is not
+# judged. And only while the command and all its files come to no more than this, a
+# third of what the supervisor takes whole.
+FURTHER_SECONDS = 0.75
 FURTHER_CHARS = 12_000
 # How many times over a file is read on: `npm run a` runs `npm run b`, which runs a
 # script, which runs another.
