@@ -1,7 +1,16 @@
+---
+description: Create, submit and list GitHub pull request reviews, get review comments and resolve review discussions.
+layout:
+  description:
+    visible: false
+---
+
 # GitHub Reviews
 <!-- MANUAL: file_description -->
 Blocks for creating and managing GitHub pull request reviews and review comments.
 <!-- END MANUAL -->
+
+[GitHub on AutoGPT](https://agpt.co/integrations/github/)
 
 ## Github Create Comment Object
 

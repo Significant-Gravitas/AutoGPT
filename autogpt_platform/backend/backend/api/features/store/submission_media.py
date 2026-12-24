@@ -21,36 +21,75 @@ PRIVATE_MEDIA_SIGNED_URL_TTL_SECONDS = 60
 _STREAM_TIMEOUT = aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=60)
 
 
-async def can_read(user: User, owner_user_id: str) -> bool:
+async def can_read(
+    user: User, owner_user_id: str, media_type: str, filename: str
+) -> bool:
     """
-    Whether `user` may read media stored under `owner_user_id`: their own, an
-    admin, or someone sharing an active organization with the owner whose role
-    there covers its workflows, as listing its submissions requires. Leaving the
-    organization ends access.
+    Whether `user` may read this file of `owner_user_id`'s: their own, an admin,
+    or a member of an organization that both owns a submission showing the file
+    and counts the file's owner among its active members, whose role there
+    covers that organization's workflows, as listing its submissions requires.
+    Leaving the organization ends access.
     """
     if user.user_id == owner_user_id or user.role == "admin":
         return True
-    shared_memberships = await prisma.models.OrgMember.prisma().find_many(
+    try:
+        media_url = url(owner_user_id, media_type, filename)
+    except ValueError:
+        return False
+    org_ids = await _orgs_whose_resources_user_may_view(user.user_id)
+    if not org_ids:
+        return False
+    return await _submission_shows_media(media_url, owner_user_id, org_ids)
+
+
+async def _orgs_whose_resources_user_may_view(user_id: str) -> list[str]:
+    memberships = await prisma.models.OrgMember.prisma().find_many(
         where={
-            "userId": user.user_id,
+            "userId": user_id,
             "status": prisma.enums.OrgMemberStatus.ACTIVE,
-            "Org": {
+            "Org": {"is": {"deletedAt": None}},
+        }
+    )
+    return [
+        member.orgId
+        for member in memberships
+        if check_org_permission(_org_home_context(member), OrgAction.VIEW_RESOURCES)
+    ]
+
+
+async def _submission_shows_media(
+    media_url: str, owner_user_id: str, viewer_org_ids: list[str]
+) -> bool:
+    """The owner's membership is what keeps a listing from granting its own
+    organization a file belonging to someone outside it."""
+    listing = await prisma.models.StoreListing.prisma().find_first(
+        where={
+            "isDeleted": False,
+            "owningOrgId": {"in": viewer_org_ids},
+            "OwningOrg": {
                 "is": {
-                    "deletedAt": None,
                     "Members": {
                         "some": {
                             "userId": owner_user_id,
                             "status": prisma.enums.OrgMemberStatus.ACTIVE,
                         }
-                    },
+                    }
+                }
+            },
+            "Versions": {
+                "some": {
+                    "isDeleted": False,
+                    "OR": [
+                        {"imageUrls": {"has": media_url}},
+                        {"videoUrl": media_url},
+                        {"agentOutputDemoUrl": media_url},
+                    ],
                 }
             },
         }
     )
-    return any(
-        check_org_permission(_org_home_context(member), OrgAction.VIEW_RESOURCES)
-        for member in shared_memberships
-    )
+    return listing is not None
 
 
 def _org_home_context(member: prisma.models.OrgMember) -> RequestContext:
@@ -82,14 +121,9 @@ async def metadata(
     if not bucket_name:
         return await local_media.media_metadata(user_id, media_type, filename)
 
-    storage_path = object_path(user_id, media_type, filename)
-    try:
-        async with async_storage.Storage() as async_client:
-            return await async_client.download_metadata(bucket_name, storage_path)
-    except Exception as error:
-        if is_not_found_error(error):
-            raise FileNotFoundError("Private media not found") from error
-        raise
+    return await object_metadata(
+        bucket_name, object_path(user_id, media_type, filename)
+    )
 
 
 async def stream(
@@ -106,7 +140,29 @@ async def stream(
             yield chunk
         return
 
-    storage_path = object_path(user_id, media_type, filename)
+    async for chunk in stream_object(
+        bucket_name, object_path(user_id, media_type, filename), byte_range
+    ):
+        yield chunk
+
+
+async def object_metadata(bucket_name: str, storage_path: str) -> Mapping[str, object]:
+    """A private object's metadata; `FileNotFoundError` when there is none.
+    Organization avatars are read through this too."""
+    try:
+        async with async_storage.Storage() as async_client:
+            return await async_client.download_metadata(bucket_name, storage_path)
+    except Exception as error:
+        if is_not_found_error(error):
+            raise FileNotFoundError("Private media not found") from error
+        raise
+
+
+async def stream_object(
+    bucket_name: str,
+    storage_path: str,
+    byte_range: tuple[int, int] | None = None,
+) -> AsyncIterator[bytes]:
     headers = None
     if byte_range is not None:
         start, end = byte_range

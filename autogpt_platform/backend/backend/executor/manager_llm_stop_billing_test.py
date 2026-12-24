@@ -44,8 +44,14 @@ PRE_FLIGHT = 5
 # A token-priced model, and an OpenRouter one priced by provider cost.
 PRICED_MODELS = [
     pytest.param(LLMModel.CLAUDE_4_5_HAIKU, anthropic_credentials, id="tokens"),
-    pytest.param(LLMModel("x-ai/grok-4"), open_router_credentials, id="cost-usd"),
+    pytest.param(LLMModel.KIMI_K3, open_router_credentials, id="cost-usd"),
 ]
+
+
+@pytest.fixture(autouse=True)
+def _credits_enabled(monkeypatch):
+    """With credits off a node settles nothing (``billing_disabled_test``)."""
+    monkeypatch.setattr(billing.settings.config, "enable_credit", True)
 
 
 class _Run:
@@ -76,6 +82,9 @@ class _Run:
             get_node=AsyncMock(return_value=self.node),
             upsert_execution_output=AsyncMock(),
             get_node_execution=AsyncMock(return_value=None),
+            # The node runs, and writes its outputs, under live access to the
+            # run's workspace.
+            has_live_resource_access=AsyncMock(return_value=True),
         )
         wallet = MagicMock(spend_credits=AsyncMock(side_effect=self.spend))
         return [

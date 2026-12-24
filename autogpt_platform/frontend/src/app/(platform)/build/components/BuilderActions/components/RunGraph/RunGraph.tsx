@@ -17,7 +17,20 @@ import {
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 
-export const RunGraph = ({ flowID }: { flowID: string | null }) => {
+interface Props {
+  flowID: string | null;
+  // Why the workflow can't run (its organization's plan has ended), or null.
+  // A run already going can still be stopped.
+  blockedReason?: string | null;
+  // Runs the saved workflow as it is, for someone who can't save it.
+  isShared?: boolean;
+}
+
+export const RunGraph = ({
+  flowID,
+  blockedReason = null,
+  isShared = false,
+}: Props) => {
   const {
     handleRunGraph,
     handleStopGraph,
@@ -27,12 +40,19 @@ export const RunGraph = ({ flowID }: { flowID: string | null }) => {
     isTerminatingGraph,
     isSaving,
     runTarget,
-  } = useRunGraph();
+  } = useRunGraph({ isShared });
   const isGraphRunning = useGraphStore(
     useShallow((state) => state.isGraphRunning),
   );
 
   const isLoading = isExecutingGraph || isTerminatingGraph || isSaving;
+  const isBlocked = blockedReason !== null && !isGraphRunning;
+  const simulateLabel = "Simulate workflow";
+  const runLabel = isLoading
+    ? "Processing..."
+    : isGraphRunning
+      ? "Stop workflow"
+      : "Run workflow";
 
   // Determine which icon to show with proper animation
   const renderIcon = () => {
@@ -59,9 +79,11 @@ export const RunGraph = ({ flowID }: { flowID: string | null }) => {
               size="icon"
               variant="ghost"
               tone="quiet-warning"
+              aria-label={simulateLabel}
+              withTooltip={false}
               data-id="simulate-graph-button"
               onClick={() => void handleRunGraph({ dryRun: true })}
-              disabled={!flowID || isLoading}
+              disabled={!flowID || isLoading || isBlocked}
               className="group"
             >
               <Icon
@@ -72,7 +94,7 @@ export const RunGraph = ({ flowID }: { flowID: string | null }) => {
             </Button>
           </TooltipTrigger>
           <TooltipContent>
-            Simulate workflow (no real execution — LLM-generated outputs)
+            {simulateLabel} (no real execution — LLM-generated outputs)
           </TooltipContent>
         </Tooltip>
       )}
@@ -83,23 +105,19 @@ export const RunGraph = ({ flowID }: { flowID: string | null }) => {
           <Button
             size="icon"
             variant={isGraphRunning ? "destructive" : "primary"}
+            aria-label={runLabel}
+            withTooltip={false}
             data-id={isGraphRunning ? "stop-graph-button" : "run-graph-button"}
             onClick={
               isGraphRunning ? handleStopGraph : () => void handleRunGraph()
             }
-            disabled={!flowID || isLoading}
+            disabled={!flowID || isLoading || isBlocked}
             className="group"
           >
             {renderIcon()}
           </Button>
         </TooltipTrigger>
-        <TooltipContent>
-          {isLoading
-            ? "Processing..."
-            : isGraphRunning
-              ? "Stop workflow"
-              : "Run workflow"}
-        </TooltipContent>
+        <TooltipContent>{runLabel}</TooltipContent>
       </Tooltip>
       <RunInputDialog
         isOpen={openRunInputDialog}

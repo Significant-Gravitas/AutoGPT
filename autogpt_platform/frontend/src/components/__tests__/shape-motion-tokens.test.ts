@@ -143,13 +143,16 @@ describe("shape and motion tokens", () => {
         ([, name, value]) => [name, value.trim()],
       ),
     );
-    // The widths the sidebar had before it read them, kept to the pixel.
+    // The shell widths, pinned so a change to one is deliberate.
     expect(shell).toMatchObject({
-      "--shell-sidebar-width": "18.25rem",
+      "--shell-sidebar-width": "14.5rem",
       "--shell-sidebar-width-tour": "19rem",
       "--shell-sidebar-width-default": "20rem",
       "--shell-sidebar-width-mobile": "20rem",
       "--shell-sidebar-width-collapsed": "3rem",
+      "--shell-sidebar-width-min": "10rem",
+      "--shell-sidebar-width-labels": "14rem",
+      "--shell-sidebar-width-max": "26rem",
     });
     const readers = [
       "src/components/molecules/Sidebar/Sidebar.tsx",

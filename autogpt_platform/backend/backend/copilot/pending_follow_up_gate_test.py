@@ -20,6 +20,7 @@ from backend.copilot.pending_messages import (
     push_pending_message_if_session_running,
     reopen_follow_ups,
 )
+from backend.data.redis_helpers import RedisHashNotTheSenders
 
 SESSION = "gate-session"
 META = stream_registry.get_session_meta_key(SESSION)
@@ -46,7 +47,9 @@ async def _start_turn(turn_id: str) -> None:
     )
 
 
-async def _push(text: str, *, message_id: str | None = None) -> int | None:
+async def _push(
+    text: str, *, message_id: str | None = None, sender_id: str | None = None
+) -> int | None:
     message = PendingMessage(content=text)
     if message_id is not None:
         message.id = message_id
@@ -54,7 +57,9 @@ async def _push(text: str, *, message_id: str | None = None) -> int | None:
         SESSION,
         message,
         session_meta_key=META,
+        hold_field=stream_registry.STOP_HOLD_FIELD,
         deduplicate=message_id is not None,
+        sender_id=sender_id,
     )
 
 
@@ -97,6 +102,25 @@ async def test_a_last_look_that_finds_only_unreadable_entries_still_closes_it(
     assert await _last_look() == []
     assert await _push("too late") is None
     assert await peek_pending_messages(SESSION) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "actor, sender, other",
+    [("member", "member", "creator"), (None, "creator", "member")],
+)
+async def test_a_turn_takes_follow_ups_only_from_who_it_runs_as(
+    redis, actor, sender, other
+):
+    """In a multiplayer chat that can be someone other than its creator."""
+    await stream_registry.create_session(
+        SESSION, "creator", "chat_stream", "chat", turn_id="turn-1", actor_user_id=actor
+    )
+
+    assert await _push("mine", sender_id=sender) == 1
+    with pytest.raises(RedisHashNotTheSenders):
+        await _push("not mine", sender_id=other)
+    assert [m.content for m in await peek_pending_messages(SESSION)] == ["mine"]
 
 
 @pytest.mark.asyncio

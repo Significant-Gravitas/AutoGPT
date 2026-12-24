@@ -16,7 +16,6 @@ import {
   PlusSignIcon,
   SparklesIcon,
 } from "@hugeicons/core-free-icons";
-import { creditsToUsdLabel } from "@/lib/credits";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import Link from "next/link";
 import { MouseEvent } from "react";
@@ -30,6 +29,7 @@ import {
   getExpertCover,
   getExpertRosterStatus,
   getWeeklySpend,
+  getWeeklySpendLabel,
 } from "../../helpers";
 import { CardStat, CardStats } from "../CardStats";
 import { FireExpertDialog } from "../FireExpertDialog/FireExpertDialog";
@@ -126,9 +126,7 @@ export function ExpertTeamCard({
                 Budget
               </Text>
               <Text variant="small" weight="medium" tone="secondary">
-                {weeklySpend
-                  ? `${creditsToUsdLabel(weeklySpend.spent)} / ${creditsToUsdLabel(weeklySpend.budget)}`
-                  : "No budget"}
+                {getWeeklySpendLabel(expert)}
               </Text>
             </div>
             <SpendMeter

@@ -79,6 +79,8 @@ def parse_email_recipients(header_value: str) -> list[str]:
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 # RFC 5321's limit on an address; checked before the pattern runs.
 _MAX_EMAIL_LENGTH = 254
+# RFC 5322's limit on a line, for a subject before it is folded.
+_MAX_SUBJECT_LENGTH = 998
 
 
 def validate_email_recipients(recipients: list[str], field_name: str = "to") -> None:
@@ -438,6 +440,23 @@ class GmailBase(Block, ABC):
         return None
 
 
+# The system labels Gmail's labels guide marks "can't be manually applied":
+# only Gmail puts them on or takes them off, and a modify call naming one
+# fails with "Invalid label".
+_LABELS_GMAIL_MANAGES = {
+    "DRAFT": "A draft keeps it until it is sent or deleted.",
+    "SENT": "Gmail puts it on every message you send.",
+}
+
+
+def _ensure_label_can_change(label_id: str) -> None:
+    reason = _LABELS_GMAIL_MANAGES.get(label_id)
+    if reason:
+        raise ValueError(
+            f'Gmail doesn\'t let you add or remove the "{label_id}" label. {reason}'
+        )
+
+
 class GmailReadBlock(GmailBase):
     class Input(BlockSchemaInput):
         credentials: GoogleCredentialsInput = GoogleCredentialsField(
@@ -637,7 +656,7 @@ class GmailSendBlock(GmailBase):
             description="Recipient email addresses",
         )
         subject: str = SchemaField(
-            description="Email subject",
+            description="Email subject", max_length=_MAX_SUBJECT_LENGTH
         )
         body: str = SchemaField(
             description="Email body (plain text or HTML)",
@@ -682,7 +701,6 @@ class GmailSendBlock(GmailBase):
             test_mock={
                 "_send_email": lambda *args, **kwargs: {"id": "1", "status": "sent"},
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
         )
 
@@ -739,7 +757,7 @@ class GmailCreateDraftBlock(GmailBase):
             description="Recipient email addresses",
         )
         subject: str = SchemaField(
-            description="Email subject",
+            description="Email subject", max_length=_MAX_SUBJECT_LENGTH
         )
         body: str = SchemaField(
             description="Email body (plain text or HTML)",
@@ -951,6 +969,7 @@ class GmailAddLabelBlock(GmailBase):
 
     async def _add_label(self, service, message_id: str, label_name: str) -> dict:
         label_id = await self._get_or_create_label(service, label_name)
+        _ensure_label_can_change(label_id)
         result = await asyncio.to_thread(
             lambda: service.users()
             .messages()
@@ -1067,6 +1086,7 @@ class GmailRemoveLabelBlock(GmailBase):
                 "status": "Label already removed or not applied",
                 "label_id": label_id,
             }
+        _ensure_label_can_change(label_id)
         await asyncio.to_thread(
             lambda: service.users()
             .messages()
@@ -1304,7 +1324,8 @@ async def _build_reply_message(
         msg["Cc"] = serialize_email_recipients(input_data.cc)
     if input_data.bcc:
         msg["Bcc"] = serialize_email_recipients(input_data.bcc)
-    msg["Subject"] = subject
+    # The default comes from the original message, which the workflow did not write.
+    msg["Subject"] = subject[:_MAX_SUBJECT_LENGTH]
     if headers.get("message-id"):
         msg["In-Reply-To"] = headers["message-id"]
     if references:
@@ -1369,7 +1390,9 @@ class GmailReplyBlock(GmailBase):
         replyAll: bool = SchemaField(
             description="Reply to all original recipients", default=False
         )
-        subject: str = SchemaField(description="Email subject", default="")
+        subject: str = SchemaField(
+            description="Email subject", default="", max_length=_MAX_SUBJECT_LENGTH
+        )
         body: str = SchemaField(description="Email body (plain text or HTML)")
         content_type: Optional[Literal["auto", "plain", "html"]] = SchemaField(
             description="Content type: 'auto' (default - detects HTML), 'plain', or 'html'",
@@ -1433,7 +1456,6 @@ class GmailReplyBlock(GmailBase):
                     "threadId": "t1",
                 }
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
         )
 
@@ -1518,7 +1540,9 @@ class GmailDraftReplyBlock(GmailBase):
         replyAll: bool = SchemaField(
             description="Reply to all original recipients", default=False
         )
-        subject: str = SchemaField(description="Email subject", default="")
+        subject: str = SchemaField(
+            description="Email subject", default="", max_length=_MAX_SUBJECT_LENGTH
+        )
         body: str = SchemaField(description="Email body (plain text or HTML)")
         content_type: Optional[Literal["auto", "plain", "html"]] = SchemaField(
             description="Content type: 'auto' (default - detects HTML), 'plain', or 'html'",
@@ -1700,6 +1724,7 @@ class GmailForwardBlock(GmailBase):
         subject: str = SchemaField(
             description="Optional custom subject (defaults to 'Fwd: [original subject]')",
             default="",
+            max_length=_MAX_SUBJECT_LENGTH,
         )
         forwardMessage: str = SchemaField(
             description="Optional message to include before the forwarded content",
@@ -1751,7 +1776,6 @@ class GmailForwardBlock(GmailBase):
                     "threadId": "t1",
                 },
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
         )
 
@@ -1834,7 +1858,7 @@ To: {original_to}
             msg["Cc"] = serialize_email_recipients(input_data.cc)
         if input_data.bcc:
             msg["Bcc"] = serialize_email_recipients(input_data.bcc)
-        msg["Subject"] = subject
+        msg["Subject"] = subject[:_MAX_SUBJECT_LENGTH]
 
         # Add body with proper content type
         msg.attach(_make_mime_text(body, input_data.content_type))

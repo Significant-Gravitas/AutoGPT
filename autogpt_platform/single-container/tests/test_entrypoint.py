@@ -9,13 +9,13 @@ import sys
 import unittest
 from pathlib import Path
 
-
 ASSET_DIR = Path(__file__).resolve().parents[1]
 COMMON_PATH = ASSET_DIR / "common.sh"
 ENTRYPOINT_PATH = ASSET_DIR / "entrypoint.sh"
 HEALTHCHECK_PATH = ASSET_DIR / "healthcheck.sh"
 RUN_SERVICE_PATH = ASSET_DIR / "run-service.sh"
 DOCKERFILE_PATH = ASSET_DIR / "Dockerfile"
+BAKE_PATH = ASSET_DIR / "docker-bake.hcl"
 SUPERVISOR_PATH = ASSET_DIR / "supervisor" / "supervisord.conf"
 NGINX_CONF_PATH = ASSET_DIR / "nginx" / "nginx.conf"
 BACKEND_SERVICE_PATH = ASSET_DIR.parent / "backend" / "backend" / "util" / "service.py"
@@ -86,6 +86,47 @@ class InternalServiceTopologyTest(unittest.TestCase):
         )
 
 
+class FrontendBuildConfigurationTest(unittest.TestCase):
+    def test_the_image_forces_no_feature_on(self) -> None:
+        # The web app reads its flags from the backend, so the image builds in
+        # none; the flags retired in #15799 would configure nothing.
+        for path in (DOCKERFILE_PATH, BAKE_PATH):
+            text = path.read_text(encoding="utf-8")
+            for flag in (
+                "HIRE_EXPERTS",
+                "GRAPHITI_MEMORY",
+                "ARTIFACTS",
+                "ARTIFACTS_PAGE",
+                "CHAT_WORKSPACE_FILES",
+                "CHAT_SHARING",
+                "CHAT_SEARCH",
+            ):
+                with self.subTest(path=path.name, flag=flag):
+                    self.assertNotIn(f"FORCE_FLAG_{flag}", text)
+
+    def test_org_override_is_unset_by_default(self) -> None:
+        name = "NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS"
+        dockerfile = DOCKERFILE_PATH.read_text(encoding="utf-8")
+        self.assertEqual(dockerfile.count(f'ARG {name}=""'), 2)
+        self.assertIn(f"{name}=${{{name}}}", dockerfile)
+        self.assertIn(f"FORCE_FLAG_SHOW_ORG_SETTINGS=${{{name}}}", dockerfile)
+        self.assertNotIn(f"{name}=true", dockerfile)
+        self.assertNotIn(f"{name}=false", dockerfile)
+
+        bake = BAKE_PATH.read_text(encoding="utf-8")
+        self.assertIn(f'variable "{name}" {{\n  default = ""\n}}', bake)
+        self.assertIn(f"{name} = {name}", bake)
+
+    def test_launchdarkly_is_gone_from_both_image_paths(self) -> None:
+        # Flags are read from PostHog since #15853; a leftover LaunchDarkly
+        # build argument would configure nothing.
+        for path in (DOCKERFILE_PATH, BAKE_PATH):
+            with self.subTest(path=path.name):
+                self.assertNotIn(
+                    "LAUNCHDARKLY", path.read_text(encoding="utf-8").upper()
+                )
+
+
 class AccountRegistrationTest(unittest.TestCase):
     def test_defaults_open_for_all_origins(self) -> None:
         for public_url in (
@@ -118,8 +159,70 @@ class AccountRegistrationTest(unittest.TestCase):
         self.assertIn("account registration is closed", result.stdout)
         self.assertTrue(result.stdout.endswith("false\n"))
 
+    def test_allowlist_limits_signup(self) -> None:
+        result = self._configure(
+            "https://autogpt.example.com",
+            signup_allowlist="owner@example.com",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("account registration is limited", result.stdout)
+        self.assertNotIn("open account registration is enabled", result.stdout)
+        self.assertTrue(result.stdout.endswith("true\n"))
+
+    def test_blank_allowlist_leaves_signup_open(self) -> None:
+        for signup_allowlist in (" , ", "\t,\n,\r\v\f"):
+            with self.subTest(signup_allowlist=signup_allowlist):
+                result = self._configure(
+                    "https://autogpt.example.com",
+                    signup_allowlist=signup_allowlist,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("open account registration is enabled", result.stdout)
+                self.assertNotIn("account registration is limited", result.stdout)
+                self.assertTrue(result.stdout.endswith("true\n"))
+
+    def test_unicode_whitespace_allowlist_leaves_signup_open(self) -> None:
+        # The frontend trims entries with JavaScript's trim(), which also strips
+        # no-break spaces and the byte-order mark.
+        for locale in (None, "C.UTF-8"):
+            with self.subTest(locale=locale):
+                result = self._configure(
+                    "https://autogpt.example.com",
+                    signup_allowlist="\ufeff,\u00a0 ,\u3000",
+                    locale=locale,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("open account registration is enabled", result.stdout)
+                self.assertNotIn("account registration is limited", result.stdout)
+                self.assertTrue(result.stdout.endswith("true\n"))
+
+    def test_padded_allowlist_entry_limits_signup(self) -> None:
+        result = self._configure(
+            "https://autogpt.example.com",
+            signup_allowlist="\u00a0owner@example.com\ufeff",
+            locale="C.UTF-8",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("account registration is limited", result.stdout)
+        self.assertNotIn("open account registration is enabled", result.stdout)
+        self.assertTrue(result.stdout.endswith("true\n"))
+
+    def test_closed_signup_ignores_allowlist(self) -> None:
+        result = self._configure(
+            "http://localhost:3000",
+            allow_new_accounts="false",
+            signup_allowlist="owner@example.com",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("account registration is closed", result.stdout)
+        self.assertTrue(result.stdout.endswith("false\n"))
+
     def _configure(
-        self, public_url: str, allow_new_accounts: str | None = None
+        self,
+        public_url: str,
+        allow_new_accounts: str | None = None,
+        signup_allowlist: str | None = None,
+        locale: str | None = None,
     ) -> subprocess.CompletedProcess[str]:
         environment = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -128,6 +231,10 @@ class AccountRegistrationTest(unittest.TestCase):
         }
         if allow_new_accounts is not None:
             environment["AUTH_ALLOW_NEW_ACCOUNTS"] = allow_new_accounts
+        if signup_allowlist is not None:
+            environment["AUTH_SIGNUP_ALLOWLIST"] = signup_allowlist
+        if locale is not None:
+            environment["LC_ALL"] = locale
         return subprocess.run(
             [
                 "bash",
@@ -238,17 +345,29 @@ class NormalizationTest(unittest.TestCase):
     def test_rejects_invalid_integer_values(self) -> None:
         for value, error in (
             ("not-a-number", "must be an integer"),
-            ("0", "must be between 1 and 5"),
-            ("6", "must be between 1 and 5"),
+            ("0", "must be between 2 and 5"),
+            ("1", "must be between 2 and 5"),
+            ("6", "must be between 2 and 5"),
         ):
             with self.subTest(value=value):
                 result = self._run(
                     'DB_CONNECTION_LIMIT="$2"; '
-                    "normalize_integer DB_CONNECTION_LIMIT 5 1 5",
+                    "normalize_integer DB_CONNECTION_LIMIT 5 2 5",
                     value,
                 )
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(error, result.stderr)
+
+    def test_raises_a_connection_limit_of_one_to_two(self) -> None:
+        result = self._run(
+            'DB_CONNECTION_LIMIT="$2"; raise_db_connection_limit_floor; '
+            "normalize_integer DB_CONNECTION_LIMIT 5 2 5; "
+            'printf "limit=%s" "$DB_CONNECTION_LIMIT"',
+            "1",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("limit=2", result.stdout)
+        self.assertIn("below the minimum of 2", result.stdout)
 
     def test_rejects_invalid_toggle(self) -> None:
         invalid = self._run(
@@ -358,9 +477,9 @@ class ProxyIsolationTest(unittest.TestCase):
         passes = [line for line in directives if line.startswith("proxy_pass ")]
         forwarded = [line for line in directives if "X-Forwarded-For" in line]
 
-        self.assertEqual(len(passes), 4)
+        self.assertEqual(len(passes), 6)
         self.assertEqual(
-            forwarded, ["proxy_set_header X-Forwarded-For $remote_addr;"] * 4
+            forwarded, ["proxy_set_header X-Forwarded-For $remote_addr;"] * 6
         )
         self.assertIn("include /run/autogpt/nginx/real-ip.conf;", server)
         self.assertIn("export TRUSTED_PROXIES=127.0.0.1,::1\n", entrypoint)

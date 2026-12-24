@@ -18,5 +18,16 @@ const ROLE_LABELS: Record<string, string> = {
 };
 
 export function getExpertRoleLabel(role: string): string {
-  return ROLE_LABELS[role] ?? role;
+  return Object.hasOwn(ROLE_LABELS, role) ? ROLE_LABELS[role] : role;
+}
+
+/** What an expert is called under their name: their job title, else their
+ *  role's label, else nothing. */
+export function getExpertTitle(
+  jobTitle: string | null | undefined,
+  role: string | null | undefined,
+): string | null {
+  const title = jobTitle?.trim();
+  if (title) return title;
+  return role?.trim() ? getExpertRoleLabel(role) : null;
 }

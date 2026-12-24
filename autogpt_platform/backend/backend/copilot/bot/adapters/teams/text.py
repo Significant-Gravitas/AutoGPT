@@ -13,7 +13,7 @@ import re
 from typing import Any
 
 _FENCE_RE = re.compile(r"```.*?```", re.DOTALL)
-_HEADING_RE = re.compile(r"^[ \t]{0,3}#{1,6}[ \t]+(.+?)[ \t]*#*$", re.MULTILINE)
+_HEADING_RE = re.compile(r"^[ \t]{0,3}#{1,6}[ \t]+(.+)$", re.MULTILINE)
 _RULE_RE = re.compile(r"^[ \t]{0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$", re.MULTILINE)
 _IMAGE_RE = re.compile(r"!\[([^\]]*)\]\(([^)]+)\)")
 _TABLE_ROW_RE = re.compile(r"^[ \t]*\|.*\|[ \t]*$")
@@ -37,7 +37,7 @@ def to_teams_markdown(text: str) -> str:
 
     # Headings render as literal '#' in Teams — bold is the closest thing that
     # survives on every client.
-    text = _HEADING_RE.sub(lambda m: f"**{m.group(1).strip()}**", text)
+    text = _HEADING_RE.sub(lambda m: f"**{_heading_title(m.group(1))}**", text)
     # Horizontal rules render as literal dashes.
     text = _RULE_RE.sub("", text)
     # Inline images are not rendered in message text; keep them reachable.
@@ -47,6 +47,11 @@ def to_teams_markdown(text: str) -> str:
     for index, original in enumerate(stashed):
         text = text.replace(_STASH.format(index), original)
     return text
+
+
+def _heading_title(rest: str) -> str:
+    # A closing run of '#' is not part of the title; a title of only '#' keeps one.
+    return (rest.rstrip("#").rstrip(" \t") or rest[:1]).strip()
 
 
 def _fence_tables(text: str) -> str:

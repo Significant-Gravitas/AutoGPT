@@ -1,6 +1,7 @@
 "use client";
 
 import { Button } from "@/components/atoms/Button/Button";
+import { Select } from "@/components/atoms/Select/Select";
 import { Text } from "@/components/atoms/Text/Text";
 import type { AccessConnectProps } from "../../accessProviders";
 import { GoogleLookupFailed } from "./components/GoogleLookupFailed";
@@ -29,11 +30,26 @@ export function GoogleAccess({ onDone, onSkip }: AccessConnectProps) {
 
   return (
     <div className="flex flex-col gap-4">
-      {credential && (
-        <Text variant="body" weight="medium">
-          {credential.username || credential.title || "Google account"}
-        </Text>
-      )}
+      {credential &&
+        (access.credentials.length > 1 ? (
+          <Select
+            id="google-account"
+            label="Google account"
+            hideLabel
+            size="small"
+            wrapperClassName="mb-0"
+            value={credential.id}
+            onValueChange={access.select}
+            options={access.credentials.map((item) => ({
+              value: item.id,
+              label: item.username || item.title || "Google account",
+            }))}
+          />
+        ) : (
+          <Text variant="body" weight="medium">
+            {credential.username || credential.title || "Google account"}
+          </Text>
+        ))}
       <GoogleServiceList
         credential={credential}
         pending={access.isPending}
@@ -60,12 +76,22 @@ export function GoogleAccess({ onDone, onSkip }: AccessConnectProps) {
         </Button>
       )}
       {credential ? (
-        <Button
-          variant={missing.length > 1 ? "secondary" : "primary"}
-          onClick={onDone}
-        >
-          Continue
-        </Button>
+        <>
+          <Button
+            variant={missing.length > 1 ? "secondary" : "primary"}
+            onClick={onDone}
+          >
+            Continue
+          </Button>
+          <Button
+            variant="ghost"
+            size="small"
+            disabled={access.isPending}
+            onClick={access.connect}
+          >
+            Connect another account
+          </Button>
+        </>
       ) : (
         <Button variant="ghost" onClick={onSkip}>
           Not now

@@ -18,7 +18,7 @@ from backend.copilot.transcript import cli_session_cost_usd, cli_session_path
 
 from .cli_openrouter_compat_test import _resolve_cli_path
 
-_MODEL = "claude-sonnet-5-5"
+_MODEL = "claude-sonnet-5-6"
 _CALL_USAGE = {
     "input_tokens": 1000,
     "output_tokens": 100,

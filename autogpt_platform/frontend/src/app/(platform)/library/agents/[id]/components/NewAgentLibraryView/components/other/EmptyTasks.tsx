@@ -23,7 +23,11 @@ import { useState } from "react";
 import { RunAgentModal } from "../modals/RunAgentModal/RunAgentModal";
 import { RunDetailCard } from "../selected-views/RunDetailCard/RunDetailCard";
 import { EmptyTasksIllustration } from "./EmptyTasksIllustration";
-import { getBuilderHref } from "@/app/(platform)/build/helpers/builderHref";
+import { getBuilderHref } from "@/services/org-team/builder";
+import {
+  getTeamScopedQueryKey,
+  getTenantRequestInit,
+} from "@/components/contextual/TeamPicker/helpers";
 
 type Props = {
   agent: LibraryAgent;
@@ -44,7 +48,13 @@ export function EmptyTasks({
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const [isDeletingAgent, setIsDeletingAgent] = useState(false);
 
-  const { mutateAsync: deleteAgent } = useDeleteV2DeleteLibraryAgent();
+  const scopeRequest = getTenantRequestInit(
+    agent.organization_id,
+    agent.team_id,
+  );
+  const { mutateAsync: deleteAgent } = useDeleteV2DeleteLibraryAgent({
+    request: scopeRequest,
+  });
 
   async function handleDeleteAgent() {
     if (!agent.id) return;
@@ -55,7 +65,11 @@ export function EmptyTasks({
       await deleteAgent({ libraryAgentId: agent.id });
 
       await queryClient.refetchQueries({
-        queryKey: getGetV2ListLibraryAgentsQueryKey(),
+        queryKey: getTeamScopedQueryKey(
+          getGetV2ListLibraryAgentsQueryKey(),
+          agent.organization_id,
+          agent.team_id,
+        ),
       });
 
       toast({ title: "Workflow deleted" });
@@ -81,18 +95,19 @@ export function EmptyTasks({
         agent.graph_id,
         agent.graph_version,
         { for_export: true },
+        scopeRequest,
       );
       if (res.status === 200) {
         const filename = `${agent.name}_v${agent.graph_version}.json`;
-        exportAsJSONFile(res.data as any, filename);
+        exportAsJSONFile(res.data, filename);
         toast({ title: "Workflow exported" });
       } else {
         toast({ title: "Failed to export workflow", variant: "destructive" });
       }
-    } catch (e: any) {
+    } catch (error: unknown) {
       toast({
         title: "Failed to export workflow",
-        description: e?.message,
+        description: error instanceof Error ? error.message : undefined,
         variant: "destructive",
       });
     }
@@ -124,7 +139,7 @@ export function EmptyTasks({
                 <Button
                   variant="primary"
                   size="large"
-                  className="inline-flex w-[19.75rem]"
+                  className="inline-flex w-full max-w-[19.75rem]"
                 >
                   Setup your task
                 </Button>
@@ -160,7 +175,7 @@ export function EmptyTasks({
             `This workflow is not yet published. Once it is published, You can publish your workflow by clicking the "Publish" button in the workflow editor.`}
         </ShowMoreText>
         <div className="flex flex-col gap-4">
-          <div className="flex items-center gap-20">
+          <div className="flex flex-wrap items-center gap-x-20 gap-y-4">
             <div className="flex flex-col gap-0">
               <Text variant="body" weight="medium">
                 Workflow created on
@@ -180,22 +195,32 @@ export function EmptyTasks({
               </div>
             ) : null}
           </div>
-          <div className="mt-4 flex items-center gap-2">
+          <div className="mt-4 flex flex-wrap items-center gap-2 lg:flex-nowrap">
             <Button variant="secondary" size="small" asChild>
-              <Link href={getBuilderHref(agent.graph_id)} target="_blank">
+              <Link
+                href={getBuilderHref({
+                  graphId: agent.graph_id,
+
+                  organizationId: agent.organization_id ?? null,
+                  teamId: agent.team_id ?? null,
+                })}
+                target="_blank"
+              >
                 Edit workflow
               </Link>
             </Button>
             <Button variant="secondary" size="small" onClick={handleExport}>
               Export workflow to file
             </Button>
-            <Button
-              variant="secondary"
-              size="small"
-              onClick={() => setShowDeleteDialog(true)}
-            >
-              Delete workflow
-            </Button>
+            {agent.can_delete !== false ? (
+              <Button
+                variant="secondary"
+                size="small"
+                onClick={() => setShowDeleteDialog(true)}
+              >
+                Delete workflow
+              </Button>
+            ) : null}
           </div>
         </div>
       </div>

@@ -244,8 +244,11 @@ def test_a_rename_is_held_to_the_storage_budget(
     full_scheduler: Scheduler, monkeypatch: pytest.MonkeyPatch
 ):
     _store(full_scheduler, "big", "u1", "", "x" * 100_000)
+    # Measured as the check measures it: the skipped-runs notice, empty here,
+    # is the scheduler's state and isn't counted.
     stored = sum(
-        scheduler_module._stored_size(job.kwargs) for job in _held(full_scheduler)
+        scheduler_module._stored_size(scheduler_module._without_notice(job.kwargs))
+        for job in _held(full_scheduler)
     )
     monkeypatch.setattr(
         scheduler_module.config, "max_schedule_storage_bytes", stored + 100

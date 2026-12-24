@@ -18,6 +18,13 @@ from backend.copilot.model import ChatSession
 
 from .base import BaseTool
 from .chat_platform_hint import POST_TOOL, ChatPlatformLinks, chat_platform_links
+from .interview_lookups import (
+    INTERVIEW_CAPABILITY_MATCHES,
+    INTERVIEW_CAPABILITY_QUERY_CHARS,
+    is_interview,
+    lookup_refused,
+    take_interview_lookup,
+)
 from .models import (
     CapabilityListResponse,
     ErrorResponse,
@@ -40,6 +47,9 @@ _KIND_ARG: dict[str, CapabilityKindName] = {
 
 
 NEEDS_EXPERT_GRANT = "needs_expert_grant"
+
+# What an interview asks about: the services the platform connects to.
+_INTEGRATION_KINDS = ("block", "mcp_server")
 
 
 class FindCapabilityTool(BaseTool):
@@ -107,6 +117,12 @@ class FindCapabilityTool(BaseTool):
     ) -> ToolResponseBase:
         """Search the session's catalog, skills, and stored custom MCP endpoints."""
         query = (query or "").strip()
+        interview = is_interview(session)
+        if interview:
+            # It asks only whether a service connects, so it searches the
+            # whole catalog and keeps the integrations afterwards.
+            query = query[:INTERVIEW_CAPABILITY_QUERY_CHARS].strip()
+            context, kind = "direct", None
         session_id = session.session_id
         if not query:
             return ErrorResponse(
@@ -123,6 +139,8 @@ class FindCapabilityTool(BaseTool):
             return ErrorResponse(
                 message="Authentication required", session_id=session_id
             )
+        if interview and not await take_interview_lookup(session, self.name):
+            return lookup_refused(session)
 
         connections, index = await asyncio.gather(
             load_connection_state(user_id, session.expert_id),
@@ -137,6 +155,8 @@ class FindCapabilityTool(BaseTool):
             permissions=get_current_permissions(),
             prefer_mcp=session.expert_id is not None and context != "graph",
         )
+        if interview:
+            return _interview_answer(query, result.service, result.hits, session_id)
         if not result.hits and not result.fallback and not result.other_kinds:
             return NoResultsResponse(
                 message=f"No capability found for '{query}'",
@@ -182,6 +202,38 @@ class FindCapabilityTool(BaseTool):
             service=result.service,
             session_id=session_id,
         )
+
+
+def _interview_answer(
+    query: str, service: str | None, hits: list[SearchHit], session_id: str
+) -> ToolResponseBase:
+    """Whether the platform connects to *query*, as an interview needs it:
+    the names and kinds of the closest integrations, and nothing that invites
+    running one."""
+    hits = [hit for hit in hits if hit.entry.kind in _INTEGRATION_KINDS]
+    if not hits:
+        return NoResultsResponse(
+            message=f"Nothing on the platform connects to '{query}'.",
+            suggestions=[],
+            session_id=session_id,
+        )
+    matches = [
+        {"name": hit.entry.name, "kind": hit.entry.kind}
+        for hit in hits[:INTERVIEW_CAPABILITY_MATCHES]
+    ]
+    message = (
+        f"The platform connects to {service}."
+        if service
+        else f"Closest matches for '{query}'; none is named for it."
+    )
+    return CapabilityListResponse(
+        message=message,
+        query=query,
+        capabilities=matches,
+        count=len(matches),
+        service=service,
+        session_id=session_id,
+    )
 
 
 def _no_result_suggestions(kind: str | None) -> list[str]:

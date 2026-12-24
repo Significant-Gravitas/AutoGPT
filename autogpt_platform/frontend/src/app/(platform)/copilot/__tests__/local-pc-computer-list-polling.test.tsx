@@ -5,6 +5,7 @@ import {
   getGetHomeDashboardResponseMock200,
 } from "@/app/api/__generated__/endpoints/home/home.msw";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { Key, storage } from "@/services/storage/local-storage";
 import {
   assistantTextChunks,
@@ -25,8 +26,10 @@ import {
   TEST_SESSION_ID,
 } from "./sse-helpers";
 
-// The new chat page asks which computers are connected every 3 s. These count
-// those requests on the real page, under a clock the test advances.
+// The new chat page asks which computers are connected every 3 s while the
+// person is looking at them: the Run on menu, the folder dialog or the setup
+// steps. These count those requests on the real page, under a clock the test
+// advances.
 
 const PROXY = "http://localhost:3000/api/proxy/api";
 const EXECUTORS_URL = `${PROXY}/copilot/executors`;
@@ -149,16 +152,16 @@ type User = ReturnType<typeof newUser>;
 
 function folderDialog() {
   return screen.findByRole("dialog", {
-    name: /^Choose a Folder on Your Local PC$/i,
+    name: "Choose a Folder on Workstation",
   });
 }
 
 async function chooseLocalPC(user: User) {
   await user.click(
-    await screen.findByRole("button", { name: "Execution target: Cloud" }),
+    await screen.findByRole("button", { name: "Run on: Cloud" }),
   );
   await user.click(
-    await screen.findByRole("menuitemradio", { name: /^Local PC/i }),
+    await screen.findByRole("menuitemradio", { name: "Workstation, Windows" }),
   );
   return folderDialog();
 }
@@ -170,6 +173,11 @@ async function chooseTheProjectsFolder(user: User) {
     await screen.findByRole("button", { name: "Use This Folder" }),
   );
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+}
+
+async function closeTheMenu(user: User) {
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
 }
 
 async function closeTheFolderDialog(user: User) {
@@ -193,6 +201,8 @@ beforeEach(() => {
   useCopilotStreamStore.getState().resetAll();
   sessionStorage.clear();
   resetTarget();
+  // A new chat waits for a loaded organization to start in.
+  useOrgTeamStore.setState({ activeOrgID: "org-1", isLoaded: true });
   storage.set(Key.COPILOT_LOCAL_PC_WARNING_ACKED, "user-1");
   server.use(
     ...budgetHandlers({ usage: ROOM_LEFT }),
@@ -244,11 +254,21 @@ afterEach(() => {
 });
 
 describe("the computer list on the new chat page", () => {
-  test("is asked for only while the folder dialog is open", async () => {
+  test("is asked for only while the menu or the folder dialog is open", async () => {
     const user = newUser();
     renderPage();
-    await screen.findByRole("button", { name: "Execution target: Cloud" });
+    const trigger = await screen.findByRole("button", {
+      name: "Run on: Cloud",
+    });
 
+    expect(await requestsOverHalfAMinute()).toBe(0);
+
+    await user.click(trigger);
+    await screen.findByRole("menuitemradio", { name: "Workstation, Windows" });
+    expect(await requestsOverHalfAMinute()).toBeGreaterThanOrEqual(
+      POLLED_THROUGHOUT,
+    );
+    await closeTheMenu(user);
     expect(await requestsOverHalfAMinute()).toBe(0);
 
     await chooseLocalPC(user);
@@ -256,7 +276,7 @@ describe("the computer list on the new chat page", () => {
       POLLED_THROUGHOUT,
     );
 
-    // Local PC stays selected, with no folder: nobody is choosing or waiting.
+    // The computer stays chosen, with no folder: nobody is choosing or waiting.
     await closeTheFolderDialog(user);
     expect(await requestsOverHalfAMinute()).toBe(0);
   });
@@ -269,7 +289,7 @@ describe("the computer list on the new chat page", () => {
     expect(await requestsOverHalfAMinute()).toBe(0);
 
     await user.click(
-      screen.getByRole("button", { name: /^Local folder: .*Change folder$/ }),
+      screen.getByRole("button", { name: /^Folder: .*Change folder$/ }),
     );
     await folderDialog();
     expect(await requestsOverHalfAMinute()).toBeGreaterThanOrEqual(
@@ -277,12 +297,17 @@ describe("the computer list on the new chat page", () => {
     );
   });
 
-  test("keeps being asked for while the dialog waits for a computer to connect", async () => {
+  test("keeps being asked for while the setup steps wait for a computer to connect", async () => {
     connected = [];
     const user = newUser();
     renderPage();
 
-    await chooseLocalPC(user);
+    await user.click(
+      await screen.findByRole("button", { name: "Run on: Cloud" }),
+    );
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Connect a computer" }),
+    );
     await screen.findByText("Waiting for a signed-in executor…");
 
     expect(await requestsOverHalfAMinute()).toBeGreaterThanOrEqual(
@@ -297,12 +322,12 @@ describe("the computer list on the new chat page", () => {
     await chooseLocalPC(user);
     await closeTheFolderDialog(user);
     await user.click(
-      screen.getByRole("button", { name: "Execution target: Local PC" }),
+      screen.getByRole("button", { name: "Run on: Workstation" }),
     );
     await user.click(
-      await screen.findByRole("menuitemradio", { name: /^Cloud/i }),
+      await screen.findByRole("menuitemradio", { name: "Cloud" }),
     );
-    await screen.findByRole("button", { name: "Execution target: Cloud" });
+    await screen.findByRole("button", { name: "Run on: Cloud" });
 
     expect(await requestsOverHalfAMinute()).toBe(0);
   });
@@ -330,7 +355,7 @@ describe("the computer list on the new chat page", () => {
     await folderDialog();
     expect(
       await screen.findByText(
-        "Your Local PC reconnected. Choose the folder again.",
+        "Workstation reconnected. Choose the folder again.",
       ),
     ).toBeDefined();
     expect(sent).toHaveBeenCalledOnce();

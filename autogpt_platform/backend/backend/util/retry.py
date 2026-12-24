@@ -3,17 +3,20 @@ import inspect
 import logging
 import os
 import threading
-import time
 from collections.abc import Callable
 from functools import wraps
+from time import time
+from typing import NoReturn
 from uuid import uuid4
 
 from tenacity import (
     RetryCallState,
+    RetryError,
     retry,
     retry_if_exception,
     retry_if_not_exception_type,
     stop_after_attempt,
+    stop_never,
     wait_exponential_jitter,
 )
 from tenacity.retry import retry_base
@@ -57,17 +60,52 @@ ALERT_RATE_LIMIT_SECONDS = 300  # 5 minutes between same alerts
 def should_send_alert(func_name: str, exception: Exception, context: str = "") -> bool:
     """Check if we should send an alert based on rate limiting."""
     # Create a unique key for this function+error+context combination
-    error_signature = (
+    return alert_due(
         f"{context}:{func_name}:{type(exception).__name__}:{str(exception)[:100]}"
     )
-    current_time = time.time()
+
+
+def alert_due(signature: str) -> bool:
+    """Whether an alert for *signature* may go out now: at most one every
+    ``ALERT_RATE_LIMIT_SECONDS`` for each signature, in this process."""
+    current_time = time()
 
     with _rate_limiter_lock:
-        last_alert_time = _alert_rate_limiter.get(error_signature, 0)
+        last_alert_time = _alert_rate_limiter.get(signature, 0)
         if current_time - last_alert_time >= ALERT_RATE_LIMIT_SECONDS:
-            _alert_rate_limiter[error_signature] = current_time
+            _alert_rate_limiter[signature] = current_time
             return True
         return False
+
+
+def send_critical_alert_in_background(message: str) -> threading.Thread:
+    """Post *message* to the platform's Discord alert channel from a thread of
+    its own, so a slow or unreachable notification service never holds the
+    code that raised the alert. Returns the thread.
+
+    The thread's notification client, its own (`thread_cached`), is closed
+    as the thread ends, with its connections."""
+
+    def send() -> None:
+        notifications = None
+        try:
+            # Imported here, as `send_rate_limited_discord_alert` does: the
+            # clients import `backend.util.cache_redis` (through
+            # `backend.util.cache`), which imports this module.
+            from backend.util.clients import get_notification_manager_client
+            from backend.util.metrics import DiscordChannel
+
+            notifications = get_notification_manager_client()
+            notifications.discord_system_alert(message, DiscordChannel.PLATFORM)
+        except Exception as alert_error:
+            logger.warning(f"Failed to send Discord alert: {alert_error}")
+        finally:
+            if notifications is not None:
+                notifications.close()
+
+    thread = threading.Thread(target=send, name="critical-alert", daemon=True)
+    thread.start()
+    return thread
 
 
 def send_rate_limited_discord_alert(
@@ -148,7 +186,7 @@ def _create_retry_callback(context: str = ""):
 
 
 def create_retry_decorator(
-    max_attempts: int = 5,
+    max_attempts: int | None = 5,
     exclude_exceptions: tuple[type[BaseException], ...] = (),
     max_wait: float = 30.0,
     context: str = "",
@@ -156,6 +194,7 @@ def create_retry_decorator(
     retry_if: Callable[[BaseException], bool] | None = None,
     also_stop: stop_base | None = None,
     wait: Callable[[RetryCallState], float] | None = None,
+    gave_up: Callable[[RetryCallState], None] | None = None,
 ):
     """
     Create a preconfigured retry decorator with sensible defaults.
@@ -163,7 +202,8 @@ def create_retry_decorator(
     Uses exponential backoff with jitter by default.
 
     Args:
-        max_attempts: Maximum number of attempts (default: 5)
+        max_attempts: Maximum number of attempts (default: 5); None for no
+            limit, when another stop (also_stop) ends the retries
         exclude_exceptions: Tuple of exception types to not retry on
         max_wait: Maximum wait time in seconds (default: 30)
         context: Optional context string for log messages
@@ -171,11 +211,15 @@ def create_retry_decorator(
         retry_if: Retries only an exception this accepts, in place of exclude_exceptions
         also_stop: Another stop condition, ending the retries when either does
         wait: The seconds to wait before each retry, in place of the backoff up to max_wait
+        gave_up: Called when a stop ends the retries of an error that would
+            have been retried, before that error is raised
 
     Returns:
         Configured retry decorator
     """
-    stop: stop_base = stop_after_attempt(max_attempts) | _StopOnShutdown()
+    stop: stop_base = (
+        stop_after_attempt(max_attempts) if max_attempts is not None else stop_never
+    ) | _StopOnShutdown()
     if also_stop is not None:
         stop = stop | also_stop
     if wait is None:
@@ -186,6 +230,9 @@ def create_retry_decorator(
     )
     if retry_if is not None:
         retry_on = retry_if_exception(retry_if)
+    retry_error_callback = None
+    if gave_up is not None:
+        retry_error_callback = _raising_after(gave_up, reraise)
 
     def decorator(func):
         # Pick the interruptible sleep matching the wrapped function so a
@@ -203,6 +250,7 @@ def create_retry_decorator(
                 before_sleep=before_sleep,
                 reraise=reraise,
                 retry=retry_on,
+                retry_error_callback=retry_error_callback,
             )(func)
         return retry(
             sleep=sleep,
@@ -210,9 +258,34 @@ def create_retry_decorator(
             wait=wait,
             before_sleep=before_sleep,
             reraise=reraise,
+            retry_error_callback=retry_error_callback,
         )(func)
 
     return decorator
+
+
+def _raising_after(
+    gave_up: Callable[[RetryCallState], None], reraise: bool
+) -> Callable[[RetryCallState], NoReturn]:
+    """Tenacity's callback for retries a stop ended: *gave_up*, then what
+    tenacity raises without the callback: the last attempt's error, or, with
+    *reraise* off, a ``RetryError`` holding it. A failure of *gave_up* is
+    logged and never replaces it."""
+
+    def callback(retry_state: RetryCallState) -> NoReturn:
+        try:
+            gave_up(retry_state)
+        except Exception as error:
+            logger.warning(f"Reporting a retry that gave up failed: {error}")
+        outcome = retry_state.outcome
+        last = outcome.exception() if outcome is not None else None
+        if outcome is None or not outcome.failed or last is None:
+            raise RuntimeError("A retry ended by its stop left no error to raise")
+        if reraise:
+            raise last
+        raise RetryError(outcome) from last
+
+    return callback
 
 
 def _log_prefix(resource_name: str, conn_id: str):

@@ -3,7 +3,12 @@ import type {
   ConsoleMessage,
   Page,
   Response,
+  TestInfo,
 } from "@playwright/test";
+import { noteIntermittentBug } from "./intermittent-bugs";
+
+/** Where the guard notes the known bugs it sees: the test's annotations. */
+type Notes = TestInfo["annotations"];
 
 /**
  * A response a journey provokes on purpose, e.g. the 401 a signed-out
@@ -26,9 +31,13 @@ interface KnownNoise {
   message?: RegExp;
 }
 
-// Reviewed, app-wide noise that is NOT a bug. Every entry needs a reason a
-// reviewer can check. A real defect never goes here: fix it, or pin the
-// journey to its issue with pinKnownFailure() (known-failure.ts).
+// Reviewed, app-wide noise that is NOT a bug, dropped without a trace. Every
+// entry needs a reason a reviewer can check. A real defect never goes here:
+// fix it, or pin the journey to its issue with pinKnownFailure()
+// (known-failure.ts). One that shows only now and then, which no test can
+// pin, goes in INTERMITTENT_BUGS (intermittent-bugs.ts): on the pages it has
+// been seen on, the guard notes its errors, naming the issue, instead of
+// failing on them.
 const KNOWN_BENIGN: KnownNoise[] = [
   {
     kind: "console",
@@ -45,14 +54,27 @@ const BODY_SNIPPET_LENGTH = 300;
  * Watches every page in a journey's browser context and collects what a user
  * would never want to see: a 4xx/5xx from the API, an uncaught page error, or
  * a console.error. The journey fails at teardown if anything was collected.
+ * A page error or console.error from an open intermittent bug
+ * (INTERMITTENT_BUGS), on a page that bug has been seen on, isn't collected:
+ * it is noted in `notes`, the test's annotations, as a "known bug seen"
+ * naming its issue and the page's path. On any other page, or one the guard
+ * can't name, it is collected like any error.
+ *
+ * The guard notes reports, not occurrences: each page error or console.error
+ * makes its own note, whichever tab it came from. One occurrence that the
+ * browser reported both ways would make two. A hydration error reaches it as
+ * a page error alone, since Next's production build hands it to reportError.
  */
 export function watchForUnexpectedErrors(
   context: BrowserContext,
   expected: ExpectedResponse[],
+  notes: Notes,
 ) {
-  const watch = startWatching(expected);
+  const watch = startWatching(expected, notes);
   context.on("response", watch.onResponse);
-  context.on("console", watch.onConsole);
+  context.on("console", (message) =>
+    watch.onConsole(message, message.page()?.url()),
+  );
   context.on("weberror", (webError) =>
     watch.onPageError(webError.error(), webError.page()?.url()),
   );
@@ -66,16 +88,28 @@ export function watchForUnexpectedErrors(
 export function watchPageForUnexpectedErrors(
   page: Page,
   expected: ExpectedResponse[],
+  notes: Notes,
 ) {
-  const watch = startWatching(expected);
+  const watch = startWatching(expected, notes);
   page.on("response", watch.onResponse);
-  page.on("console", watch.onConsole);
+  page.on("console", (message) => watch.onConsole(message, page.url()));
   page.on("pageerror", (error) => watch.onPageError(error, page.url()));
   return { collect: watch.collect };
 }
 
-function startWatching(expected: ExpectedResponse[]) {
+function startWatching(expected: ExpectedResponse[], notes: Notes) {
   const pending: Promise<string | null>[] = [];
+  // `problem` is how the report words the error. An intermittent bug's, on a
+  // page it has been seen on, is noted instead, with `message` and the path.
+  function collectOrNote(
+    problem: string,
+    message: string,
+    url: string | undefined,
+  ) {
+    const note = url ? noteIntermittentBug(problem, url, message) : undefined;
+    if (note) notes.push(note);
+    else pending.push(Promise.resolve(problem));
+  }
   return {
     onResponse(response: Response) {
       if (!isApiResponse(response) || response.status() < 400) return;
@@ -87,18 +121,19 @@ function startWatching(expected: ExpectedResponse[]) {
         ),
       );
     },
-    onConsole(message: ConsoleMessage) {
+    onConsole(message: ConsoleMessage, url: string | undefined) {
       if (message.type() !== "error") return;
-      if (isKnownNoise({ kind: "console", text: message.text() })) return;
-      pending.push(Promise.resolve(describeConsole(message)));
+      const text = message.text();
+      if (isKnownNoise({ kind: "console", text })) return;
+      collectOrNote(describeConsole(message), text, url);
     },
     onPageError(error: Error, url: string | undefined) {
       if (isKnownNoise({ kind: "pageerror", text: error.message })) return;
-      pending.push(
-        Promise.resolve(
-          `pageerror on ${url ?? "unknown page"}: ` +
-            `${error.message}\n${error.stack ?? ""}`.trim(),
-        ),
+      collectOrNote(
+        `pageerror on ${url ?? "unknown page"}: ` +
+          `${error.message}\n${error.stack ?? ""}`.trim(),
+        error.message,
+        url,
       );
     },
     // Until nothing is left pending (an error can arrive while an earlier one

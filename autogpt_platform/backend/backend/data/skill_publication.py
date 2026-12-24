@@ -23,6 +23,7 @@ from backend.data.skill_content_approvals import (
     content_approvals_json,
 )
 from backend.data.skill_learning import LearningSourceRecord, canonical_revision
+from backend.data.skill_owner_keys import canonical_owner_key_sql
 from backend.data.skill_publication_settlement import settle_publication
 from backend.data.skill_reviews import (
     TERMINAL_REVIEW_DISPOSITIONS,
@@ -104,6 +105,10 @@ async def commit_version(
     carries ``applied_pending`` and the version stays ``pending_write`` so a
     crash is recoverable without a second model call.
     """
+    if head.user_id != user_id or (
+        review is not None and review.source.owner_key != head.owner_key
+    ):
+        return CommitResult(committed=False, reason="publication scope changed")
     async with transaction() as tx:
         if review is not None:
             await _require_committable_source(tx, user_id, review)
@@ -114,6 +119,7 @@ async def commit_version(
                 data={
                     "userId": user_id,
                     "expertId": head.expert_id,
+                    "organizationId": head.organization_id,
                     "ownerKey": head.owner_key,
                     "skillName": head.skill_name,
                     "headId": head.id,
@@ -317,11 +323,13 @@ async def abandon_publication(
 async def get_pending_publication_for_skill(
     user_id: str, owner_key: str, skill_name: str
 ) -> SkillVersionRecord | None:
+    # Either form of the head's key (`backend.data.skill_owner_keys`).
     rows = await query_raw_with_schema(
-        """SELECT v.* FROM {schema_prefix}"SkillVersion" v
-        JOIN {schema_prefix}"SkillHead" h ON h."currentVersionId" = v."id"
+        f"""SELECT v.* FROM {{schema_prefix}}"SkillVersion" v
+        JOIN {{schema_prefix}}"SkillHead" h ON h."currentVersionId" = v."id"
              AND h."id" = v."headId"
-        WHERE h."userId" = $1 AND v."userId" = $1 AND h."ownerKey" = $2
+        WHERE h."userId" = $1 AND v."userId" = $1
+              AND {canonical_owner_key_sql("h")} = $2
               AND h."skillName" = $3 AND h."usePausedAt" IS NULL
               AND v."state" = 'pending_write' """,
         user_id,

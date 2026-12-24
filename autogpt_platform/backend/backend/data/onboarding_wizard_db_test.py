@@ -316,3 +316,29 @@ async def save(
 
 async def read_row(user_id: str) -> UserOnboarding:
     return await UserOnboarding.prisma().find_unique_or_raise(where={"userId": user_id})
+
+
+async def test_the_first_reply_step_saved_is_the_one_kept(users_with_drafts):
+    user_id, other_user_id = users_with_drafts
+
+    await save(user_id, DRAFT_REVISION, currentStep="painPoints")
+    first = await read_row(user_id)
+    await save(user_id, DRAFT_REVISION + 1, currentStep="interview")
+
+    row = await read_row(user_id)
+    assert first.replyStepShown == "brain_dump"
+    assert first.replyStepShownAt is not None
+    assert (row.replyStepShown, row.replyStepShownAt) == (
+        "brain_dump",
+        first.replyStepShownAt,
+    )
+    assert (await read_row(other_user_id)).replyStepShown is None
+
+
+async def test_a_save_before_the_reply_step_records_none(users_with_drafts):
+    user_id, _ = users_with_drafts
+
+    await save(user_id, DRAFT_REVISION, currentStep="role")
+
+    row = await read_row(user_id)
+    assert (row.replyStepShown, row.replyStepShownAt) == (None, None)
