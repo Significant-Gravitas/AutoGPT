@@ -118,7 +118,12 @@ async def _before_graph_activate(graph: "GraphModel", user_id: str) -> "GraphMod
     cred_by_id: dict[str, "Credentials | None | BaseException"] = dict(
         zip(unique_ids, results)
     )
-    missing = [cid for cid, found in cred_by_id.items() if found is None]
+    # Only for the refusal's words: an optional one is cleared either way.
+    missing = [
+        meta["id"]
+        for node, field, meta, schema in refs
+        if cred_by_id[meta["id"]] is None and not _may_be_empty(node, field, schema)
+    ]
     elsewhere = await connected_credential_ids(user_id, missing) if missing else set()
 
     for new_node, creds_field_name, creds_meta, block_input_schema in refs:
@@ -197,11 +202,10 @@ def _apply_credential_result(
     # node metadata marks it optional), clear the stale reference instead
     # of blocking the save. An infra failure says nothing about the
     # credential, so keep the reference and fail below instead.
-    creds_field_optional = (
-        new_node.credentials_optional
-        or creds_field_name not in block_input_schema.get_required_fields()
-    )
-    if creds_field_optional and not unavailable:
+    if (
+        _may_be_empty(new_node, creds_field_name, block_input_schema)
+        and not unavailable
+    ):
         # A stored node says "not configured" by leaving the key out, as the
         # builder does; an id-less object fails the field's credentials
         # schema anywhere it isn't cleared first.
@@ -245,6 +249,15 @@ def _apply_credential_result(
     raise GraphActivationError(
         f"{credential_ref} no longer exists. Please pick a different "
         "credential and try again."
+    )
+
+
+def _may_be_empty(
+    node: "Node | NodeModel", creds_field_name: str, block_input_schema: BlockSchema
+) -> bool:
+    return (
+        node.credentials_optional
+        or creds_field_name not in block_input_schema.get_required_fields()
     )
 
 
