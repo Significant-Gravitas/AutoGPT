@@ -5,16 +5,21 @@ import {
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { parseAsInteger, parseAsString, useQueryStates } from "nuqs";
 import { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutionMeta";
-import { trackAgentRunGoal } from "@/services/analytics/activation-goals";
 import { useGraphStore } from "@/app/(platform)/build/stores/graphStore";
 import { useShallow } from "zustand/react/shallow";
 import { useEffect, useState } from "react";
 import { useSaveGraph } from "@/app/(platform)/build/hooks/useSaveGraph";
+import { getLoadedGraph } from "@/app/(platform)/build/helpers/waitForLoadedGraph";
 import { useNodeStore } from "@/app/(platform)/build/stores/nodeStore";
 import { ApiError } from "@/lib/autogpt-server-api/helpers"; // Check if this exists
 import { useTutorialStore } from "@/app/(platform)/build/stores/tutorialStore";
+import { useBuilderTenantScope } from "@/app/(platform)/build/hooks/useBuilderTenantScope";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 
-export const useRunGraph = () => {
+export const useRunGraph = ({
+  isShared = false,
+}: { isShared?: boolean } = {}) => {
+  const tenantScope = useBuilderTenantScope();
   const { saveGraph, isSaving } = useSaveGraph({
     showToast: false,
   });
@@ -78,17 +83,12 @@ export const useRunGraph = () => {
   const { mutateAsync: executeGraph, isPending: isExecutingGraph } =
     usePostV1ExecuteGraphAgent({
       mutation: {
-        onSuccess: (response, variables) => {
+        onSuccess: (response) => {
           clearAllNodeErrors();
-          const { id, graph_id } = response.data as GraphExecutionMeta;
+          const { id } = response.data as GraphExecutionMeta;
           setQueryStates({
             flowExecutionID: id,
           });
-          // Simulate goes through the same mutation as Run; only a real run
-          // is an activation.
-          if (!variables.data.dry_run) {
-            trackAgentRunGoal({ id: graph_id }, "builder");
-          }
         },
         onError: (error: any) => {
           setIsGraphRunning(false);
@@ -114,7 +114,7 @@ export const useRunGraph = () => {
             }
 
             toast({
-              title: errorData?.message || "Graph validation failed",
+              title: errorData?.message || "Workflow validation failed",
               description:
                 "Please fix the validation errors on the highlighted nodes and try again.",
               variant: "destructive",
@@ -129,6 +129,11 @@ export const useRunGraph = () => {
           }
         },
       },
+      request: getTenantRequestInit(
+        tenantScope.organizationId,
+        tenantScope.teamId,
+        tenantScope.isReady,
+      ),
     });
 
   const { mutateAsync: stopGraph, isPending: isTerminatingGraph } =
@@ -143,6 +148,11 @@ export const useRunGraph = () => {
           });
         },
       },
+      request: getTenantRequestInit(
+        tenantScope.organizationId,
+        tenantScope.teamId,
+        tenantScope.isReady,
+      ),
     });
 
   const handleRunGraph = async ({
@@ -151,7 +161,11 @@ export const useRunGraph = () => {
     // Use the version returned by the save, not the one captured in this
     // closure — saving creates a new graph version and the stale closure value
     // would run the previous (pre-edit) version. See the delete-node-then-run bug.
-    const savedGraph = await saveGraph(undefined);
+    // A shared workflow isn't theirs to save: the version on the canvas runs.
+    const savedGraph =
+      isShared && flowID
+        ? getLoadedGraph(flowID, flowVersion)
+        : await saveGraph(undefined);
     if (!savedGraph) return;
 
     if (!dryRun && (hasInputs() || hasCredentials())) {

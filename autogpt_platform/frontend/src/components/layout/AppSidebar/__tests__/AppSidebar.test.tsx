@@ -1,4 +1,4 @@
-import { getGetV2ListSessionsMockHandler200 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
+import { getGetV2ListSessionGroupsMockHandler200 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
 import {
   getGetHomeDashboardMockHandler200,
   getGetHomeDashboardResponseMock200,
@@ -7,7 +7,7 @@ import type { HomeAgentStatus } from "@/app/api/__generated__/models/homeAgentSt
 import type { HomeDashboardResponse } from "@/app/api/__generated__/models/homeDashboardResponse";
 import { server } from "@/mocks/mock-server";
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
-import { SidebarProvider } from "@/components/ui/sidebar";
+import { SidebarProvider } from "@/components/molecules/Sidebar/Sidebar";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -61,7 +61,11 @@ vi.mock("next/navigation", async (importOriginal) => {
   const actual = await importOriginal<typeof import("next/navigation")>();
   return {
     ...actual,
-    useRouter: () => ({ push: routerPush, prefetch: vi.fn() }),
+    useRouter: () => ({
+      push: routerPush,
+      replace: vi.fn(),
+      prefetch: vi.fn(),
+    }),
     usePathname: () => "/marketplace",
     useSearchParams: () => new URLSearchParams(),
   };
@@ -93,7 +97,9 @@ function renderSidebar() {
 beforeEach(() => {
   routerPush.mockClear();
   useGetFlagMock.mockReturnValue(false);
-  server.use(getGetV2ListSessionsMockHandler200({ sessions: [], total: 0 }));
+  server.use(
+    getGetV2ListSessionGroupsMockHandler200({ groups: [], pinned: [] }),
+  );
 });
 
 afterEach(() => {
@@ -101,6 +107,17 @@ afterEach(() => {
 });
 
 describe("AppSidebar", () => {
+  it("marks chats, Team, Files and the Workspace group for the first-run walkthrough", () => {
+    const { container } = renderSidebar();
+    const target = (name: string) =>
+      container.querySelector(`[data-tour-target="${name}"]`);
+
+    expect(target("chats")?.textContent).toContain("Recent chats");
+    expect(target("team")?.textContent).toContain("Team");
+    expect(target("files")?.textContent).toContain("Files");
+    expect(target("workspace")?.textContent).toContain("Workspace");
+  });
+
   it("ignores a keydown with no key and preserves the new-task shortcut", () => {
     renderSidebar();
     const event = new KeyboardEvent("keydown", {
@@ -120,22 +137,52 @@ describe("AppSidebar", () => {
 
   it("renders the primary navigation links", () => {
     renderSidebar();
-    expect(screen.getByText("Agents")).toBeDefined();
+    expect(screen.queryByText("Workflows")).toBeNull();
     expect(screen.getByText("Marketplace")).toBeDefined();
     expect(screen.getByText("Build")).toBeDefined();
-    expect(screen.queryByText("Files")).toBeNull();
+    expect(screen.getByRole("link", { name: /files/i })).toBeDefined();
     expect(screen.getByText("Home")).toBeDefined();
   });
 
-  it("shows Team instead of Agents when the hire-experts flag is on", () => {
+  it("lists Workflows beside the experts link where organizations are on", () => {
     useGetFlagMock.mockReturnValue(true);
     renderSidebar();
-    const teamLink = screen.getByRole("link", { name: /team/i });
-    expect(teamLink.getAttribute("href")).toBe("/team");
-    expect(screen.queryByText("Agents")).toBeNull();
+    const expertsLink = screen.getByRole("link", { name: "Experts" });
+    expect(expertsLink.getAttribute("href")).toBe("/team");
+    const workflowsLink = screen.getByRole("link", { name: "Workflows" });
+    expect(workflowsLink.getAttribute("href")).toBe("/library");
   });
 
-  it("keeps a Home link when the hire-experts flag is on", () => {
+  it("leaves Workflows out while organizations are off", () => {
+    useGetFlagMock.mockImplementation(
+      (flag) => flag !== Flag.SHOW_ORG_SETTINGS,
+    );
+    renderSidebar();
+    expect(screen.getByRole("link", { name: "Team" })).toBeDefined();
+    expect(screen.queryByText("Workflows")).toBeNull();
+  });
+
+  it("calls the experts link Team while organizations are off", () => {
+    useGetFlagMock.mockImplementation(
+      (flag) => flag !== Flag.SHOW_ORG_SETTINGS,
+    );
+    renderSidebar();
+    const teamLink = screen.getByRole("link", { name: "Team" });
+    expect(teamLink.getAttribute("href")).toBe("/team");
+    expect(screen.queryByRole("link", { name: "Experts" })).toBeNull();
+  });
+
+  it("calls the experts link Experts where organizations are on", () => {
+    useGetFlagMock.mockImplementation(
+      (flag) => flag === Flag.SHOW_ORG_SETTINGS,
+    );
+    renderSidebar();
+    const expertsLink = screen.getByRole("link", { name: "Experts" });
+    expect(expertsLink.getAttribute("href")).toBe("/team");
+    expect(screen.queryByRole("link", { name: "Team" })).toBeNull();
+  });
+
+  it("keeps a Home link for every signed-in user", () => {
     useGetFlagMock.mockReturnValue(true);
     renderSidebar();
     const homeLink = screen.getByRole("link", { name: /home/i });
@@ -156,27 +203,12 @@ describe("AppSidebar", () => {
     expect(screen.getByText("Recent chats")).toBeDefined();
   });
 
-  it.each([
-    [false, false],
-    [false, true],
-    [true, false],
-    [true, true],
-  ])(
-    "shows Workspace only for available destinations (Experts %s, Files %s)",
-    (experts, files) => {
-      useGetFlagMock.mockImplementation((flag) =>
-        flag === Flag.HIRE_EXPERTS
-          ? experts
-          : flag === Flag.ARTIFACTS_PAGE
-            ? files
-            : false,
-      );
-      renderSidebar();
-      expect(!!screen.queryByText("Workspace")).toBe(experts || files);
-      expect(!!screen.queryByRole("link", { name: /files/i })).toBe(files);
-      expect(screen.getByText("Recent chats")).toBeDefined();
-    },
-  );
+  it("always shows Team and Files when the flag provider returns false", () => {
+    renderSidebar();
+    expect(screen.getByText("Workspace")).toBeDefined();
+    expect(screen.getByRole("link", { name: /team/i })).toBeDefined();
+    expect(screen.getByRole("link", { name: /files/i })).toBeDefined();
+  });
 
   it("marks the active link based on the current pathname", () => {
     // global next/navigation mock resolves usePathname() to "/marketplace"
@@ -190,7 +222,7 @@ describe("AppSidebar", () => {
     expect(await screen.findByText(/no conversations yet/i)).toBeDefined();
   });
 
-  it("does not nest the team roster under Team", async () => {
+  it("does not nest the experts under their link", async () => {
     useGetFlagMock.mockReturnValue(true);
     server.use(
       getGetHomeDashboardMockHandler200(
@@ -199,7 +231,7 @@ describe("AppSidebar", () => {
     );
     renderSidebar();
 
-    expect(await screen.findByRole("link", { name: /team/i })).toBeDefined();
+    expect(await screen.findByRole("link", { name: "Experts" })).toBeDefined();
     await waitFor(() =>
       expect(screen.queryByRole("link", { name: /Maria/i })).toBeNull(),
     );

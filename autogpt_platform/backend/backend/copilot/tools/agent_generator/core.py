@@ -4,7 +4,7 @@ import logging
 import re
 import uuid
 from collections.abc import Sequence
-from typing import Any, NotRequired, TypedDict
+from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 
 from backend.data.db_accessors import graph_db, library_db, store_db
 from backend.data.graph import Graph, Link, Node
@@ -12,7 +12,14 @@ from backend.util.exceptions import DatabaseError, NotFoundError
 
 from .helpers import UUID_RE_STR
 
+if TYPE_CHECKING:
+    from backend.api.features.library.model import LibraryAgent
+
+
 logger = logging.getLogger(__name__)
+
+# As many as the generator gathers by search when it is given none.
+MAX_LIBRARY_AGENT_IDS = 15
 
 
 class ExecutionSummary(TypedDict):
@@ -69,7 +76,7 @@ class DecompositionResult(TypedDict, total=False):
     error_type: str
 
 
-AgentSummary = LibraryAgentSummary | MarketplaceAgentSummary | dict[str, Any]
+AgentSummary = LibraryAgentSummary | MarketplaceAgentSummary
 
 
 _UUID_PATTERN = re.compile(UUID_RE_STR, re.IGNORECASE)
@@ -89,7 +96,10 @@ def extract_uuids_from_text(text: str) -> list[str]:
 
 
 async def get_library_agent_by_id(
-    user_id: str, agent_id: str
+    user_id: str,
+    agent_id: str,
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> LibraryAgentSummary | None:
     """Fetch a specific library agent by its ID (library agent ID or graph_id).
 
@@ -110,7 +120,13 @@ async def get_library_agent_by_id(
     """
     db = library_db()
     try:
-        agent = await db.get_library_agent_by_graph_id(user_id, agent_id)
+        agent = await db.get_library_agent_by_graph_id(
+            user_id,
+            agent_id,
+            organization_id=organization_id,
+            team_id_restriction=team_id,
+            exact_scope=True,
+        )
         if agent:
             logger.debug(f"Found library agent by graph_id: {agent.name}")
             return LibraryAgentSummary(
@@ -127,7 +143,13 @@ async def get_library_agent_by_id(
         logger.debug(f"Could not fetch library agent by graph_id {agent_id}: {e}")
 
     try:
-        agent = await db.get_library_agent(agent_id, user_id)
+        agent = await db.get_library_agent(
+            agent_id,
+            user_id,
+            organization_id=organization_id,
+            team_id_restriction=team_id,
+            exact_scope=True,
+        )
         if agent:
             logger.debug(f"Found library agent by library_id: {agent.name}")
             return LibraryAgentSummary(
@@ -157,8 +179,11 @@ get_library_agent_by_graph_id = get_library_agent_by_id
 async def get_library_agents_by_ids(
     user_id: str,
     agent_ids: list[str],
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> list[LibraryAgentSummary]:
-    """Fetch multiple library agents by their IDs.
+    """Fetch multiple library agents by their IDs, the first
+    ``MAX_LIBRARY_AGENT_IDS`` distinct ones.
 
     Args:
         user_id: The user ID
@@ -167,10 +192,21 @@ async def get_library_agents_by_ids(
     Returns:
         List of LibraryAgentSummary for found agents (silently skips not found)
     """
+    unique_ids = list(dict.fromkeys(agent_ids))
+    if len(unique_ids) > MAX_LIBRARY_AGENT_IDS:
+        logger.warning(
+            f"Fetching the first {MAX_LIBRARY_AGENT_IDS} of {len(unique_ids)} "
+            "library agents"
+        )
     agents: list[LibraryAgentSummary] = []
-    for agent_id in agent_ids:
+    for agent_id in unique_ids[:MAX_LIBRARY_AGENT_IDS]:
         try:
-            agent = await get_library_agent_by_id(user_id, agent_id)
+            agent = await get_library_agent_by_id(
+                user_id,
+                agent_id,
+                organization_id,
+                team_id,
+            )
             if agent:
                 agents.append(agent)
                 logger.debug(f"Fetched library agent by ID: {agent['name']}")
@@ -391,7 +427,7 @@ async def get_all_relevant_agents_for_generation(
 
 
 def extract_search_terms_from_steps(
-    decomposition_result: DecompositionResult | dict[str, Any],
+    decomposition_result: DecompositionResult,
 ) -> list[str]:
     """Extract search terms from decomposed instruction steps.
 
@@ -434,12 +470,12 @@ def extract_search_terms_from_steps(
 
 async def enrich_library_agents_from_steps(
     user_id: str,
-    decomposition_result: DecompositionResult | dict[str, Any],
-    existing_agents: Sequence[AgentSummary] | Sequence[dict[str, Any]],
+    decomposition_result: DecompositionResult,
+    existing_agents: Sequence[AgentSummary],
     exclude_graph_id: str | None = None,
     include_marketplace: bool = True,
     max_additional_results: int = 10,
-) -> list[AgentSummary] | list[dict[str, Any]]:
+) -> list[AgentSummary]:
     """Enrich library agents list with additional searches based on decomposed steps.
 
     This implements two-phase search: after decomposition, we search for additional
@@ -472,7 +508,7 @@ async def enrich_library_agents_from_steps(
         if graph_id and isinstance(graph_id, str):
             existing_ids.add(graph_id)
 
-    all_agents: list[AgentSummary] | list[dict[str, Any]] = list(existing_agents)
+    all_agents: list[AgentSummary] = list(existing_agents)
 
     for term in search_terms[:3]:
         try:
@@ -590,7 +626,7 @@ def json_to_graph(agent_json: dict[str, Any]) -> Graph:
         id=agent_json.get("id", str(uuid.uuid4())),
         version=agent_json.get("version", 1),
         is_active=agent_json.get("is_active", True),
-        name=agent_json.get("name", "Generated Agent"),
+        name=agent_json.get("name", "Generated Workflow"),
         description=agent_json.get("description", ""),
         nodes=nodes,
         links=links,
@@ -603,7 +639,10 @@ async def save_agent_to_library(
     is_update: bool = False,
     folder_id: str | None = None,
     is_hidden: bool = False,
-) -> tuple[Graph, Any]:
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    move_webhook_presets: bool = True,
+) -> tuple[Graph, "LibraryAgent"]:
     """Save agent to database and user's library.
 
     Args:
@@ -612,16 +651,36 @@ async def save_agent_to_library(
         is_update: Whether this is an update to an existing agent
         folder_id: Optional folder ID to place the agent in
         is_hidden: Whether the agent should be hidden from library listing
+        organization_id, team_id: Tenancy for the new graph or version; None
+            keeps the defaults
+        move_webhook_presets: On an update, move the agent's webhook presets
+            onto the new version
 
     Returns:
         Tuple of (created Graph, LibraryAgent)
     """
     graph = json_to_graph(agent_json)
     db = library_db()
+    # Minted once per save, so a resend after a lost answer finds what this
+    # call saved: the new version, or the new workflow, instead of another.
+    key = str(uuid.uuid4())
     if is_update:
-        return await db.update_graph_in_library(graph, user_id)
+        return await db.update_graph_in_library(
+            graph,
+            user_id,
+            organization_id=organization_id,
+            team_id=team_id,
+            move_webhook_presets=move_webhook_presets,
+            save_key=key,
+        )
     return await db.create_graph_in_library(
-        graph, user_id, folder_id=folder_id, is_hidden=is_hidden
+        graph,
+        user_id,
+        folder_id=folder_id,
+        is_hidden=is_hidden,
+        organization_id=organization_id,
+        team_id=team_id,
+        new_graph_id=key,
     )
 
 
@@ -671,7 +730,11 @@ def graph_to_json(graph: Graph) -> dict[str, Any]:
 
 
 async def get_agent_as_json(
-    agent_id: str, user_id: str | None
+    agent_id: str,
+    user_id: str | None,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    exact_scope: bool = False,
 ) -> dict[str, Any] | None:
     """Fetch an agent and convert to JSON format for editing.
 
@@ -684,13 +747,53 @@ async def get_agent_as_json(
     """
     db = graph_db()
 
-    graph = await db.get_graph(agent_id, version=None, user_id=user_id)
+    graph = await db.get_graph(
+        agent_id,
+        version=None,
+        user_id=user_id,
+        organization_id=organization_id,
+        team_id=team_id,
+    )
+
+    if (
+        graph
+        and exact_scope
+        and (
+            graph.organization_id,
+            graph.team_id,
+        )
+        != (organization_id, team_id)
+    ):
+        graph = None
 
     if not graph and user_id:
         try:
-            library_agent = await library_db().get_library_agent(agent_id, user_id)
+            library_agent = await library_db().get_library_agent_by_graph_id(
+                user_id,
+                agent_id,
+                organization_id=organization_id,
+                team_id_restriction=team_id,
+                exact_scope=exact_scope,
+            )
+            if library_agent is None:
+                library_agent = await library_db().get_library_agent(
+                    agent_id,
+                    user_id,
+                    organization_id=organization_id,
+                    team_id_restriction=team_id,
+                    exact_scope=exact_scope,
+                )
+            if exact_scope and (
+                library_agent.organization_id,
+                library_agent.team_id,
+            ) != (organization_id, team_id):
+                return None
             graph = await db.get_graph(
-                library_agent.graph_id, version=None, user_id=user_id
+                library_agent.graph_id,
+                version=None,
+                user_id=user_id,
+                organization_id=organization_id,
+                team_id=team_id,
             )
         except NotFoundError:
             pass
@@ -698,4 +801,11 @@ async def get_agent_as_json(
     if not graph:
         return None
 
+    if user_id is None or not await db.reads_as_owner(
+        user_id, graph.owner_type, graph.user_id, graph.organization_id, graph.team_id
+    ):
+        # A library copy of someone else's workflow: the file the caller gets
+        # mustn't carry the owner's stored secrets or references. A team's
+        # workflow reads whole to its members there.
+        graph = graph.shared_copy()
     return graph_to_json(graph)

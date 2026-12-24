@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
-import { render, screen } from "@/tests/integrations/test-utils";
+import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import {
   getGetV2ListLibraryAgentsMockHandler,
   getGetV2ListLibraryAgentsResponseMock,
@@ -75,17 +76,17 @@ describe("LibraryPage empty state", () => {
 
     expect(await screen.findByText("Your library is empty")).toBeDefined();
     expect(
-      screen.getByText(/build your own agent from scratch/i),
+      screen.getByText(/build your own workflow from scratch/i),
     ).toBeDefined();
   });
 
-  test("renders Build an agent CTA pointing to /build", async () => {
+  test("renders Build a workflow CTA pointing to /build", async () => {
     setupHandlers();
 
     render(<LibraryPage />);
 
     const buildLink = await screen.findByRole("link", {
-      name: /build an agent/i,
+      name: /build a workflow/i,
     });
     expect(buildLink.getAttribute("href")).toBe("/build");
   });
@@ -134,5 +135,25 @@ describe("LibraryPage empty state", () => {
 
     expect(await screen.findByText("My Folder")).toBeDefined();
     expect(screen.queryByText("Your library is empty")).toBeNull();
+  });
+
+  // The page renders before the workspace has loaded, and the list waits for
+  // it: until then it is loading, not empty.
+  test("does not call the library empty while the workspace is still loading", async () => {
+    setupHandlers();
+    useOrgTeamStore.setState({ isLoaded: false });
+
+    render(<LibraryPage />);
+    await waitFor(() =>
+      expect(
+        document.querySelector('[data-slot="loading-spinner"]'),
+      ).not.toBeNull(),
+    );
+
+    expect(screen.queryByText("Your library is empty")).toBeNull();
+
+    act(() => useOrgTeamStore.setState({ isLoaded: true }));
+
+    expect(await screen.findByText("Your library is empty")).toBeDefined();
   });
 });

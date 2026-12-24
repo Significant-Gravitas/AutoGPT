@@ -1,5 +1,6 @@
 """Tests for the execution routes."""
 
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, Mock
 
@@ -7,6 +8,9 @@ import fastapi
 import fastapi.testclient
 import pytest
 import pytest_mock
+from autogpt_libs.auth.dependencies import get_request_context
+from autogpt_libs.auth.models import RequestContext
+from autogpt_libs.auth.permissions import OrgAction, TeamAction
 from fastapi.routing import APIRoute
 
 from backend.api.features.graph_executions.routes import router
@@ -46,6 +50,47 @@ def setup_app_auth(mock_jwt_user, test_user_id):
     app.dependency_overrides[get_request_context] = _fake_request_context
     yield
     app.dependency_overrides.clear()
+
+
+@pytest.fixture(autouse=True)
+def allow_live_scope(mocker: pytest_mock.MockFixture):
+    """The live tenancy barriers read memberships from the database; these
+    tests pin the routes, not the barrier, so the scope is held open."""
+
+    @asynccontextmanager
+    async def allowed(*_args, **_kwargs):
+        yield True
+
+    @asynccontextmanager
+    async def a_member(*_args, **_kwargs):
+        yield Mock()
+
+    mocker.patch("backend.api.live_auth.live_resource_permission_barrier", allowed)
+    mocker.patch(
+        "backend.api.features.graph_executions.routes"
+        ".live_resource_permission_barrier",
+        allowed,
+    )
+    mocker.patch(
+        "backend.api.features.graph_executions.routes.live_org_context_barrier",
+        a_member,
+    )
+
+
+def _own_run(mocker: pytest_mock.MockFixture, **fields) -> Mock:
+    """The caller's run, found by the scoped lookup and again in its exact
+    workspace under the live barrier."""
+    run = Mock(graph_id="graph-1", team_id=None, outputs={}, **fields)
+    mocker.patch(
+        "backend.api.features.graph_executions.routes.execution_db.get_graph_execution",
+        AsyncMock(return_value=run),
+    )
+    mocker.patch(
+        "backend.api.features.graph_executions.routes.execution_db"
+        ".get_graph_execution_exact_scope",
+        AsyncMock(return_value=run),
+    )
+    return run
 
 
 # The ten operations this module owns, with the tag list and auth posture each
@@ -311,25 +356,22 @@ def _paginated(*executions):
     )
 
 
-def test_list_all_executions_applies_the_activity_gate(
-    mocker: pytest_mock.MockFixture,
-) -> None:
-    """The gate is what keeps flag-disabled activity summaries out of the
-    response; bypassing it leaks them to every caller."""
-    mocker.patch(
-        "backend.api.features.graph_executions.routes.execution_db"
-        ".get_graph_executions_paginated",
-        AsyncMock(return_value=_paginated()),
+def test_list_all_executions_preserves_activity_and_owner_scope(mocker, test_user_id):
+    execution = execution_db.GraphExecutionMeta.model_construct(
+        id="exec-1",
+        stats=execution_db.GraphExecutionStats(
+            activity_status="Finished the report", correctness_score=0.9
+        ),
     )
-    gate = mocker.patch(
-        "backend.api.features.graph_executions.routes.hide_activity_summaries_if_disabled",
-        AsyncMock(return_value=[]),
+    query = mocker.patch(
+        "backend.api.features.graph_executions.routes.execution_db.get_graph_executions_paginated",
+        AsyncMock(return_value=_paginated(execution)),
     )
-
     response = client.get("/executions")
-
     assert response.status_code == 200
-    gate.assert_awaited_once()
+    assert response.json()[0]["stats"]["activity_status"] == "Finished the report"
+    assert query.await_args.kwargs["user_id"] == test_user_id
+    assert query.await_args.kwargs["organization_id"] == "test-org"
 
 
 def test_list_all_executions_is_not_scoped_to_a_graph(
@@ -341,10 +383,6 @@ def test_list_all_executions_is_not_scoped_to_a_graph(
         "backend.api.features.graph_executions.routes.execution_db"
         ".get_graph_executions_paginated",
         AsyncMock(return_value=_paginated()),
-    )
-    mocker.patch(
-        "backend.api.features.graph_executions.routes.hide_activity_summaries_if_disabled",
-        AsyncMock(return_value=[]),
     )
 
     client.get("/executions")
@@ -359,10 +397,6 @@ def test_list_graph_executions_forwards_pagination(
         "backend.api.features.graph_executions.routes.execution_db"
         ".get_graph_executions_paginated",
         AsyncMock(return_value=_paginated()),
-    )
-    mocker.patch(
-        "backend.api.features.graph_executions.routes.hide_activity_summaries_if_disabled",
-        AsyncMock(return_value=[]),
     )
     mocker.patch(
         "backend.api.features.graph_executions.routes.get_user_onboarding",
@@ -381,8 +415,14 @@ def test_list_graph_executions_forwards_pagination(
 
 
 def test_delete_execution_returns_204(mocker: pytest_mock.MockFixture) -> None:
+    _own_run(mocker)
     deleted = mocker.patch(
         "backend.api.features.graph_executions.routes.execution_db.delete_graph_execution",
+        AsyncMock(),
+    )
+    mocker.patch(
+        "backend.api.features.graph_executions.routes.execution_db"
+        ".delete_shared_execution_files",
         AsyncMock(),
     )
 
@@ -390,6 +430,30 @@ def test_delete_execution_returns_204(mocker: pytest_mock.MockFixture) -> None:
 
     assert response.status_code == 204
     assert deleted.await_args.kwargs["graph_exec_id"] == "exec-1"
+    # Only the run in the workspace the request was checked against.
+    assert deleted.await_args.kwargs["organization_id"] == "test-org"
+    assert deleted.await_args.kwargs["exact_scope"] is True
+
+
+def test_deleting_an_execution_revokes_its_shared_file_downloads(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """The public file download checks only the allowlist, so it has to go
+    with the run; the shared page already hides deleted runs."""
+    _own_run(mocker)
+    mocker.patch(
+        "backend.api.features.graph_executions.routes.execution_db.delete_graph_execution",
+        AsyncMock(),
+    )
+    delete_files = mocker.patch(
+        "backend.api.features.graph_executions.routes.execution_db"
+        ".delete_shared_execution_files",
+        AsyncMock(),
+    )
+
+    client.delete("/executions/exec-1")
+
+    delete_files.assert_awaited_once_with(execution_id="exec-1")
 
 
 def test_get_shared_execution_returns_404_for_an_unknown_token(
@@ -433,33 +497,24 @@ def test_get_graph_execution_rejects_a_graph_id_mismatch(
 def test_enable_sharing_clears_stale_allowlist_before_issuing_a_token(
     mocker: pytest_mock.MockFixture,
 ) -> None:
-    """Order matters: leaving old file records in place while a new token is
-    written would expose files the previous share allowed."""
-    calls: list[str] = []
-    mocker.patch(
-        "backend.api.features.graph_executions.routes.execution_db.get_graph_execution",
-        AsyncMock(return_value=Mock(outputs={})),
-    )
-    mocker.patch(
+    """Leaving old file records in place while a new token is written would
+    expose files the previous share allowed, so one transaction replaces the
+    allowlist, the token and the share state together, in the run's exact
+    workspace."""
+    _own_run(mocker)
+    replace = mocker.patch(
         "backend.api.features.graph_executions.routes.execution_db"
-        ".delete_shared_execution_files",
-        AsyncMock(side_effect=lambda **_: calls.append("delete")),
-    )
-    mocker.patch(
-        "backend.api.features.graph_executions.routes.execution_db"
-        ".update_graph_execution_share_status",
-        AsyncMock(side_effect=lambda **_: calls.append("update")),
-    )
-    mocker.patch(
-        "backend.api.features.graph_executions.routes.execution_db"
-        ".create_shared_execution_files",
-        AsyncMock(side_effect=lambda **_: calls.append("create")),
+        ".replace_execution_share",
+        AsyncMock(),
     )
 
     response = client.post("/graphs/graph-1/executions/exec-1/share")
 
     assert response.status_code == 200
-    assert calls == ["delete", "update", "create"]
+    kwargs = replace.await_args.kwargs
+    assert kwargs["is_shared"] is True
+    assert kwargs["share_token"] == response.json()["share_token"]
+    assert (kwargs["organization_id"], kwargs["team_id"]) == ("test-org", None)
     assert response.json()["share_url"].endswith(response.json()["share_token"])
 
 
@@ -468,18 +523,10 @@ def test_enable_sharing_maps_a_lost_execution_to_404(
 ) -> None:
     """The write enforces (id, user_id) at the DB layer, so a delete racing the
     pre-check must surface as 404 rather than a silent no-op."""
-    mocker.patch(
-        "backend.api.features.graph_executions.routes.execution_db.get_graph_execution",
-        AsyncMock(return_value=Mock(outputs={})),
-    )
+    _own_run(mocker)
     mocker.patch(
         "backend.api.features.graph_executions.routes.execution_db"
-        ".delete_shared_execution_files",
-        AsyncMock(),
-    )
-    mocker.patch(
-        "backend.api.features.graph_executions.routes.execution_db"
-        ".update_graph_execution_share_status",
+        ".replace_execution_share",
         AsyncMock(side_effect=NotFoundError("gone")),
     )
 
@@ -505,24 +552,171 @@ def test_disable_sharing_revokes_the_token_and_the_file_allowlist(
     mocker: pytest_mock.MockFixture,
 ) -> None:
     """Revoking the token without clearing the allowlist would leave the files
-    reachable to anyone who kept the old link."""
-    mocker.patch(
-        "backend.api.features.graph_executions.routes.execution_db.get_graph_execution",
-        AsyncMock(return_value=Mock()),
-    )
-    delete_files = mocker.patch(
+    reachable to anyone who kept the old link; the one write that clears the
+    token clears the allowlist with it."""
+    _own_run(mocker)
+    replace = mocker.patch(
         "backend.api.features.graph_executions.routes.execution_db"
-        ".delete_shared_execution_files",
-        AsyncMock(),
-    )
-    update = mocker.patch(
-        "backend.api.features.graph_executions.routes.execution_db"
-        ".update_graph_execution_share_status",
+        ".replace_execution_share",
         AsyncMock(),
     )
 
     response = client.delete("/graphs/graph-1/executions/exec-1/share")
 
     assert response.status_code == 204
-    delete_files.assert_awaited_once()
-    assert update.await_args.kwargs["is_shared"] is False
+    kwargs = replace.await_args.kwargs
+    assert (kwargs["is_shared"], kwargs["share_token"]) == (False, None)
+
+
+def _as_team_viewer() -> None:
+    """Act as someone who may only look at team-1, an org admin outside it:
+    their one role there is the viewer's, whatever flags the context
+    carries."""
+
+    async def viewer():
+        return RequestContext(
+            user_id="viewer",
+            org_id="test-org",
+            team_id="team-1",
+            is_org_owner=False,
+            is_org_admin=True,
+            is_org_billing_manager=True,
+            is_team_admin=False,
+            is_team_billing_manager=True,
+            seat_status="ACTIVE",
+            team_view_only=True,
+        )
+
+    app.dependency_overrides[get_request_context] = viewer
+
+
+RUN_ROUTE_CALLS = [
+    ("get", "/executions"),
+    ("get", "/graphs/graph-1/executions"),
+    ("get", "/graphs/graph-1/executions/exec-1"),
+    ("delete", "/executions/exec-1"),
+    ("post", "/graphs/graph-1/executions/exec-1/share"),
+]
+
+
+@pytest.mark.parametrize(
+    "method,path", RUN_ROUTE_CALLS, ids=[f"{m} {p}" for m, p in RUN_ROUTE_CALLS]
+)
+def test_someone_who_only_views_the_team_reads_changes_or_shares_none_of_its_runs(
+    mocker: pytest_mock.MockFixture, method: str, path: str
+) -> None:
+    """A billing manager is a member like any other there (`resource_roles_db_test.py`)."""
+    _as_team_viewer()
+    reads = [
+        mocker.patch.object(execution_db, name)
+        for name in (
+            "get_graph_executions_paginated",
+            "get_graph_execution",
+            "delete_graph_execution",
+            "update_graph_execution_share_status",
+        )
+    ]
+
+    response = client.request(method, path)
+
+    assert response.status_code == 403, response.text
+    for read in reads:
+        read.assert_not_called()
+
+
+def _refused_where_the_run_lives(mocker: pytest_mock.MockFixture) -> Mock:
+    """The live role check in the run's own team, refusing; the returned mock
+    records the scope and actions it was asked about."""
+    asked = Mock()
+
+    @asynccontextmanager
+    async def refused(*args, **_kwargs):
+        asked(*args)
+        yield False
+
+    mocker.patch(
+        "backend.api.features.graph_executions.routes"
+        ".live_resource_permission_barrier",
+        refused,
+    )
+    return asked
+
+
+def test_withdrawing_a_share_stays_open_to_the_runs_owner(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """It only takes exposure away, so it is open even to a role there that
+    may not read the team's runs."""
+    _as_team_viewer()
+    _own_run(mocker).team_id = "team-1"
+    replace = mocker.patch.object(execution_db, "replace_execution_share", AsyncMock())
+
+    response = client.delete("/graphs/graph-1/executions/exec-1/share")
+
+    assert response.status_code == 204
+    assert replace.await_args.kwargs["is_shared"] is False
+
+
+def test_withdrawing_a_share_needs_a_member_of_the_runs_org(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    _own_run(mocker)
+
+    @asynccontextmanager
+    async def not_a_member(*_args, **_kwargs):
+        yield None
+
+    mocker.patch(
+        "backend.api.features.graph_executions.routes.live_org_context_barrier",
+        not_a_member,
+    )
+    replace = mocker.patch.object(execution_db, "replace_execution_share", AsyncMock())
+
+    response = client.delete("/graphs/graph-1/executions/exec-1/share")
+
+    assert response.status_code == 403
+    replace.assert_not_awaited()
+
+
+def test_sharing_a_run_checks_the_role_where_the_run_lives(
+    mocker: pytest_mock.MockFixture, test_user_id: str
+) -> None:
+    """The run can live in a team the request doesn't name, so leaving the
+    team header off must not get a share past the role there."""
+    _own_run(mocker).team_id = "team-1"
+    asked = _refused_where_the_run_lives(mocker)
+    replace = mocker.patch.object(execution_db, "replace_execution_share", AsyncMock())
+
+    response = client.post("/graphs/graph-1/executions/exec-1/share")
+
+    assert response.status_code == 403
+    asked.assert_called_once_with(
+        test_user_id,
+        "test-org",
+        "team-1",
+        OrgAction.CREATE_RESOURCES,
+        TeamAction.CREATE_AGENTS,
+    )
+    replace.assert_not_awaited()
+
+
+def test_deleting_a_run_checks_the_role_where_the_run_lives(
+    mocker: pytest_mock.MockFixture, test_user_id: str
+) -> None:
+    """Deleting a run in a team takes a team admin there, whatever team the
+    request names."""
+    _own_run(mocker).team_id = "team-1"
+    asked = _refused_where_the_run_lives(mocker)
+    delete = mocker.patch.object(execution_db, "delete_graph_execution", AsyncMock())
+
+    response = client.delete("/executions/exec-1")
+
+    assert response.status_code == 403
+    asked.assert_called_once_with(
+        test_user_id,
+        "test-org",
+        "team-1",
+        OrgAction.CREATE_RESOURCES,
+        TeamAction.DELETE_AGENTS,
+    )
+    delete.assert_not_awaited()

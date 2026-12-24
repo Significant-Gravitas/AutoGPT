@@ -14,7 +14,9 @@ from backend.blocks.http import (
 )
 from backend.data.execution import ExecutionContext
 from backend.data.model import HostScopedCredentials
+from backend.util.file import MediaFileType
 from backend.util.request import Response
+from backend.util.type import MAX_JSON_VALUES
 
 
 def make_test_context(
@@ -54,6 +56,7 @@ async def test_http_block_parses_structured_json_response(
         '{"type":"https://example.com/problems/invalid-request",'
         '"title":"Invalid request"}'
     )
+    response.content = response.text.return_value.encode()
     mock_requests = AsyncMock()
     mock_requests.request.return_value = response
     mock_requests_class.return_value = mock_requests
@@ -203,6 +206,68 @@ async def test_http_response_body_contract(
     assert outputs == [(output_name, expected)]
 
 
+@pytest.mark.asyncio
+@patch("backend.blocks.http.Requests")
+async def test_http_block_parses_json_only_within_the_value_limit(
+    mock_requests_class,
+):
+    def response_of(values: int) -> Response:
+        raw_response = MagicMock(
+            status=200, headers={"content-type": "application/json"}
+        )
+        body = b"[" + b",".join([b"0"] * values) + b"]"
+        return Response(response=raw_response, url="https://api.example.com", body=body)
+
+    async def outputs(response: Response) -> list:
+        mock_requests_class.return_value = AsyncMock(
+            request=AsyncMock(return_value=response)
+        )
+        block = SendWebRequestBlock()
+        input_data = SendWebRequestBlock.Input(url=response.url, method=HttpMethod.GET)
+        return [
+            o
+            async for o in block.run(input_data, execution_context=make_test_context())
+        ]
+
+    assert await outputs(response_of(MAX_JSON_VALUES - 1)) == [
+        ("response", [0] * (MAX_JSON_VALUES - 1))
+    ]
+    with (
+        patch("backend.util.request.loads") as loads,
+        pytest.raises(ValueError, match="more than 500,000 values"),
+    ):
+        await outputs(response_of(MAX_JSON_VALUES))
+    loads.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_prepare_files_limits_total_size(tmp_path):
+    (tmp_path / "pad.bin").write_bytes(b"x" * 40)
+
+    with (
+        patch(
+            "backend.blocks.http.store_media_file",
+            new=AsyncMock(return_value="pad.bin"),
+        ) as mock_store,
+        patch(
+            "backend.blocks.http.get_exec_file_path",
+            side_effect=lambda _, path: str(tmp_path / path),
+        ),
+        patch("backend.util.file.MAX_TOTAL_FILE_SIZE_BYTES", 100),
+    ):
+        payload = await SendWebRequestBlock._prepare_files(
+            make_test_context(), "file", [MediaFileType("pad.bin")] * 2
+        )
+        assert [handle.getvalue() for _, (_, handle, _) in payload] == [b"x" * 40] * 2
+
+        mock_store.reset_mock()
+        with pytest.raises(ValueError, match="Files too large"):
+            await SendWebRequestBlock._prepare_files(
+                make_test_context(), "file", [MediaFileType("pad.bin")] * 50
+            )
+        assert mock_store.await_count == 3
+
+
 class TestHttpBlockWithHostScopedCredentials:
     """Test suite for HTTP block integration with HostScopedCredentials."""
 
@@ -218,6 +283,7 @@ class TestHttpBlockWithHostScopedCredentials:
         response.status = 200
         response.headers = {"content-type": "application/json"}
         response.json.return_value = {"success": True, "data": "test"}
+        response.content = b'{"success": true, "data": "test"}'
         return response
 
     @pytest.fixture
@@ -306,6 +372,10 @@ class TestHttpBlockWithHostScopedCredentials:
             "User-Agent": "test-agent",
         }
         assert call_args.kwargs["headers"] == expected_headers
+        # The credential's header names, so a cross-origin redirect drops them.
+        assert mock_requests_class.call_args.kwargs["sensitive_headers"] == set(
+            exact_match_credentials.headers
+        )
 
         # Verify response handling
         assert len(result) == 1

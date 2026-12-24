@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { SandboxedHtmlFrame } from "@/components/contextual/SandboxedHtmlFrame/SandboxedHtmlFrame";
 import { ArtifactSkeleton } from "./ArtifactSkeleton";
 import {
   buildReactArtifactSrcDoc,
@@ -47,10 +48,10 @@ export function ArtifactReactPreview({ source, title }: Props) {
   if (error) {
     return (
       <div className="flex flex-col gap-2 p-4">
-        <p className="text-sm font-medium text-red-600">
+        <p className="text-body font-medium text-error-foreground">
           Failed to render React preview
         </p>
-        <pre className="whitespace-pre-wrap break-words rounded-md bg-red-50 p-3 font-mono text-xs text-red-900">
+        <pre className="rounded-md bg-error-surface p-3 font-mono text-caption break-words whitespace-pre-wrap text-error-foreground">
           {error}
         </pre>
       </div>
@@ -62,9 +63,8 @@ export function ArtifactReactPreview({ source, title }: Props) {
   }
 
   return (
-    <iframe
-      sandbox="allow-scripts"
-      srcDoc={srcDoc}
+    <SandboxedHtmlFrame
+      html={srcDoc}
       className="h-full w-full border-0"
       title={`${title} preview`}
     />

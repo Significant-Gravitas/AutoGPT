@@ -6,14 +6,19 @@ the test user owns; the route must serve exactly its committed frames.
 
 import json
 import uuid
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock
 
 import fastapi
 import pytest
+from autogpt_libs.auth.dependencies import get_request_context
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from httpx import ASGITransport, AsyncClient
 
 from backend.api.features.chat import routes as chat_routes
 from backend.copilot import stream_registry
+from backend.copilot.model import ChatSessionInfo, ChatSessionMetadata
 from backend.copilot.stream_drift.recording import RecordedTurn, load_fixture
 from backend.data import redis_client
 from backend.util.testing import is_tcp_port_reachable
@@ -33,8 +38,52 @@ app.include_router(chat_routes.router)
 @pytest.fixture(autouse=True)
 def auth(mock_jwt_user):
     app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
+    # The request comes from the chat's workspace, as the chat page sends it.
+    app.dependency_overrides[get_request_context] = mock_jwt_user["get_request_context"]
     yield
     app.dependency_overrides.clear()
+
+
+@pytest.fixture(autouse=True)
+def reader_keeps_access(mocker, chat_access_holds):
+    """Each read re-checks live, against the membership tables, that the
+    reader may still see the chat in its workspace; that access holds here."""
+
+    @asynccontextmanager
+    async def held(*_args, **_kwargs):
+        yield
+
+    @asynccontextmanager
+    async def granted(*_args, **_kwargs):
+        yield True
+
+    mocker.patch("backend.api.live_auth.live_resource_permission_barrier", granted)
+    mocker.patch.object(
+        chat_routes, "has_live_resource_access", AsyncMock(return_value=True)
+    )
+    mocker.patch.object(chat_routes, "_live_chat_session_action", held)
+
+
+@pytest.fixture(autouse=True)
+def chat(mock_jwt_user, test_user_id, monkeypatch):
+    """The stored session's chat row, still open; a test archives it. It lives
+    in the workspace the requests come from."""
+    now = datetime.now(UTC)
+    context = mock_jwt_user["get_request_context"]()
+    chat = ChatSessionInfo(
+        session_id="resume",
+        user_id=test_user_id,
+        usage=[],
+        started_at=now,
+        updated_at=now,
+        metadata=ChatSessionMetadata(),
+        organization_id=context.org_id,
+        team_id=context.team_id,
+    )
+    monkeypatch.setattr(
+        chat_routes, "get_chat_session_metadata", AsyncMock(return_value=chat)
+    )
+    return chat
 
 
 @pytest.fixture
@@ -109,6 +158,21 @@ async def test_a_stream_that_is_gone_is_answered_410(stored):
 
     assert response.status_code == 410
     assert response.json() == {"reason": "expired", "checkpoint": None}
+
+
+async def test_a_finished_turn_of_a_removed_chat_is_not_replayed(stored, chat):
+    session_id, turn_id = await stored(load_fixture("dummy-text-turn"))
+    chat.archived_at = datetime.now(UTC)
+
+    response = await _get_stream(session_id, turn=turn_id, after="0-0")
+
+    assert response.status_code == 410
+    assert response.json()["detail"] == {
+        "type": "chat_removed",
+        "expert_id": None,
+        "expert_name": None,
+        "message": "This chat was removed when its expert was reset.",
+    }
 
 
 async def _get_stream(session_id: str, **params: str):

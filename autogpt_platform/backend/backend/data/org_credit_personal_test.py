@@ -8,16 +8,18 @@ would drift the ledgers: a paying user's runs would fail on a stale org
 balance no payment can replenish.
 """
 
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from backend.data import org_credit
+from backend.data import credit, org_credit
 from backend.data.org_credit import (
     get_org_credits,
     spend_org_credits,
     top_up_org_credits,
 )
+from backend.util.exceptions import InsufficientBalanceError
 
 ORG_PERSONAL = "org-personal"
 ORG_TEAM = "org-team"
@@ -29,6 +31,12 @@ def clear_owner_cache():
     org_credit._personal_org_owner.cache_clear()
     yield
     org_credit._personal_org_owner.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def credits_enabled(mocker):
+    """These guard who pays when credits are on; with them off nothing is billed."""
+    mocker.patch.object(org_credit.settings.config, "enable_credit", True)
 
 
 @pytest.fixture
@@ -68,9 +76,14 @@ def mock_user_credit(mocker):
 async def test_personal_org_spend_debits_owner_wallet(mock_prisma, mock_user_credit):
     """The critical guard: a run in a personal org (i.e. every run after
     the silent migration) must debit the SAME user wallet it did before
-    orgs existed — not the OrgBalance copy."""
+    orgs existed — not the OrgBalance copy. The charge's key goes with it, so
+    a resend is debited once there too."""
     remaining = await spend_org_credits(
-        ORG_PERSONAL, OWNER, 50, metadata={"reason": "block run"}
+        ORG_PERSONAL,
+        OWNER,
+        50,
+        metadata={"reason": "block run"},
+        transaction_key="k-1",
     )
 
     assert remaining == 1234
@@ -78,9 +91,40 @@ async def test_personal_org_spend_debits_owner_wallet(mock_prisma, mock_user_cre
     kwargs = mock_user_credit.spend_credits.await_args.kwargs
     assert kwargs["user_id"] == OWNER
     assert kwargs["cost"] == 50
+    assert kwargs["transaction_key"] == "k-1"
     # OrgBalance untouched
     mock_prisma.query_raw.assert_not_called()
     mock_prisma.orgcredittransaction.create.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail_insufficient_credits", [True, False])
+async def test_a_personal_org_pays_for_its_owner_only(
+    mock_prisma, mock_user_credit, fail_insufficient_credits
+):
+    """A personal org's wallet pays only for its owner's usage."""
+    with pytest.raises(InsufficientBalanceError):
+        await spend_org_credits(
+            ORG_PERSONAL,
+            "another-user",
+            50,
+            fail_insufficient_credits=fail_insufficient_credits,
+        )
+
+    mock_user_credit.spend_credits.assert_not_awaited()
+    mock_prisma.query_raw.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_forgotten_owner_is_read_again_from_the_database(mock_prisma):
+    assert await org_credit.get_personal_org_owner(ORG_PERSONAL) == OWNER
+    mock_prisma.organization.find_unique.side_effect = None
+    mock_prisma.organization.find_unique.return_value = MagicMock(isPersonal=False)
+    assert await org_credit.get_personal_org_owner(ORG_PERSONAL) == OWNER  # cached
+
+    org_credit.forget_personal_org_owner(ORG_PERSONAL)
+
+    assert await org_credit.get_personal_org_owner(ORG_PERSONAL) is None
 
 
 @pytest.mark.asyncio
@@ -89,8 +133,9 @@ async def test_team_org_spend_debits_org_balance(mock_prisma, mock_user_credit):
 
     assert remaining == 400
     mock_user_credit.spend_credits.assert_not_called()
+    # The ledger row is written in the debit's own statement.
     mock_prisma.query_raw.assert_called_once()
-    mock_prisma.orgcredittransaction.create.assert_called_once()
+    mock_prisma.orgcredittransaction.create.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -138,3 +183,15 @@ async def test_personal_org_missing_owner_falls_back_to_org_ledger(
     assert remaining == 400
     mock_user_credit.spend_credits.assert_not_called()
     mock_prisma.query_raw.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_personal_org_credit_model_binds_member_calls_to_owner(
+    mocker, mock_prisma
+):
+    mocker.patch.object(credit.settings.config, "enable_credit", True)
+    model = await credit.get_credit_model("member-user", ORG_PERSONAL)
+    model._get_credits = AsyncMock(return_value=(321, datetime.now(timezone.utc)))
+
+    assert await model.get_credits("member-user") == 321
+    model._get_credits.assert_awaited_once_with(OWNER)

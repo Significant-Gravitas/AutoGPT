@@ -1,4 +1,4 @@
-import { type ToolCategory, truncate } from "../../tools/GenericTool/helpers";
+import { type ToolCategory, truncate } from "../GenericTool/helpers";
 
 export type ChainCategory =
   | ToolCategory
@@ -33,6 +33,8 @@ export interface ToolMeta {
   category: ChainCategory;
   running: string;
   done: string;
+  /** Appended to the done label when a lookup finds nothing ("none yet"). */
+  empty?: string;
   subject?: (input: ToolInput, context: ToolDisplayContext) => string | null;
 }
 

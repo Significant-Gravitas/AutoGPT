@@ -1,11 +1,15 @@
-import { AlertDiamondIcon, CheckListIcon } from "@hugeicons/core-free-icons";
 import Link from "next/link";
 import type { HomeBriefingOutcome } from "@/app/api/__generated__/models/homeBriefingOutcome";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
 import { trackFunnel } from "@/services/experts/experts-analytics";
-import { formatWorkTime, getRunTriggerLabel } from "../helpers";
+import {
+  formatWorkTime,
+  getOutcomeLook,
+  getOutcomeNote,
+  getRunTriggerLabel,
+} from "../helpers";
 
 interface Props {
   outcome: HomeBriefingOutcome;
@@ -17,30 +21,29 @@ interface Props {
 
 const ROW_CLASS = "flex items-center gap-2 py-2";
 const LINK_CLASS =
-  "-mx-1 rounded px-1 outline-none transition-colors hover:bg-zinc-50 focus-visible:bg-zinc-50";
+  "-mx-1 rounded px-1 outline-none transition-colors hover:bg-surface-muted focus-visible:bg-surface-muted";
 
 /** One line per run: what it did, then how and when it ran. The AI summary
  *  only shows on hover; the row itself opens the run. */
 export function OutcomeRow({ outcome, timezone, showAgentName }: Props) {
-  const failed = outcome.status === "failed";
+  const look = getOutcomeLook(outcome.status);
   const content = (
     <>
       <span
+        role={look.label ? "img" : undefined}
+        aria-label={look.label}
         className={cn(
           "flex size-[18px] shrink-0 items-center justify-center rounded-md",
-          failed ? "bg-rose-50 text-rose-600" : "bg-zinc-100 text-zinc-500",
+          look.markClassName,
         )}
       >
-        <Icon
-          icon={failed ? AlertDiamondIcon : CheckListIcon}
-          size={11}
-          aria-hidden="true"
-        />
+        <Icon icon={look.icon} size={11} aria-hidden="true" />
       </span>
       <Text
         variant="body"
+        leading="5"
         tone="secondary"
-        className="min-w-0 flex-1 truncate leading-5"
+        className="min-w-0 flex-1 truncate"
       >
         {outcome.title}
       </Text>
@@ -48,6 +51,7 @@ export function OutcomeRow({ outcome, timezone, showAgentName }: Props) {
         outcome={outcome}
         timezone={timezone}
         showAgentName={showAgentName}
+        noteClassName={look.noteClassName}
       />
     </>
   );
@@ -73,15 +77,28 @@ export function OutcomeRow({ outcome, timezone, showAgentName }: Props) {
   );
 }
 
-function RunMeta({ outcome, timezone, showAgentName }: Props) {
+interface RunMetaProps extends Props {
+  noteClassName: string;
+}
+
+function RunMeta({
+  outcome,
+  timezone,
+  showAgentName,
+  noteClassName,
+}: RunMetaProps) {
+  const note = getOutcomeNote(outcome);
   const parts = [
-    outcome.status === "failed" ? (
-      <span key="status" className="font-medium text-rose-600">
-        Failed
+    note ? (
+      <span key="status" className={cn("font-medium", noteClassName)}>
+        {note}
       </span>
     ) : null,
     showAgentName ? (
-      <span key="agent" className="max-w-40 truncate font-medium text-zinc-500">
+      <span
+        key="agent"
+        className="max-w-40 truncate font-medium text-foreground-tertiary"
+      >
         {outcome.agent_name}
       </span>
     ) : null,

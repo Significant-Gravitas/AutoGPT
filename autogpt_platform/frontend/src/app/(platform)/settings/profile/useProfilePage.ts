@@ -1,5 +1,6 @@
 "use client";
 
+import { toastIfPlanRequired } from "@/components/contextual/PaywallToast/helpers";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 
@@ -17,6 +18,7 @@ import {
 } from "@/lib/direct-upload";
 import { ApiError, isLogoutInProgress } from "@/lib/autogpt-server-api/helpers";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
+import { getActiveTenantScope } from "@/services/org-team/active-scope";
 
 import {
   isFormDirty,
@@ -162,11 +164,15 @@ export function useProfilePage() {
 
     setIsUploadingAvatar(true);
     try {
-      const url = (await uploadSubmissionMediaDirect(file)).trim();
+      const url = (
+        await uploadSubmissionMediaDirect(file, getActiveTenantScope())
+      ).trim();
       if (!url) return null;
       patchField("avatar_url", url);
       return url;
     } catch (err) {
+      if (toastIfPlanRequired(err, "Uploading a photo needs an active plan"))
+        return null;
       toast({
         title: "Failed to upload photo",
         description: err instanceof Error ? err.message : undefined,

@@ -26,8 +26,11 @@ export function LoadMoreSentinel({
     const el = sentinelRef.current;
     if (!el || !hasMore || isLoading) return;
     const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (entry.isIntersecting) onLoadMoreRef.current();
+      // A busy page can hand over several queued reports in one call,
+      // oldest first, and no later report repeats them while the sentinel
+      // stays put, so only the newest says where the list is now.
+      (entries) => {
+        if (entries.at(-1)?.isIntersecting) onLoadMoreRef.current();
       },
       { rootMargin: "400px 0px 400px 0px" },
     );
@@ -41,7 +44,7 @@ export function LoadMoreSentinel({
     return (
       <div
         ref={sentinelRef}
-        className="divide-y divide-zinc-100 border-t border-zinc-100"
+        className="divide-y divide-separator border-t border-separator"
         data-testid="artifacts-load-more-sentinel"
       >
         {isLoading

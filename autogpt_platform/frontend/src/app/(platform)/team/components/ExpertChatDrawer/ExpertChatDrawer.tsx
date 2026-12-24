@@ -3,12 +3,13 @@
 import { getExpertRoleLabel } from "@/services/experts/expert-role-label";
 
 import { ChatInput } from "@/app/(platform)/copilot/components/ChatInput/ChatInput";
-import { NewChatOnboarding } from "@/app/(platform)/copilot/components/ExpertOnboardingCard/NewChatOnboarding";
-import { PendingAnswerContexts } from "@/app/(platform)/copilot/components/ChatContainer/components/PendingAnswerContexts";
 import { ChatMessagesContainer } from "@/app/(platform)/copilot/components/ChatMessagesContainer/ChatMessagesContainer";
+import { ChatUsageOrganizationContext } from "@/app/(platform)/copilot/ChatUsageOrganizationContext";
+import { CopilotTenantScopeProvider } from "@/app/(platform)/copilot/CopilotTenantScopeContext";
 import { CopilotChatActionsProvider } from "@/app/(platform)/copilot/components/CopilotChatActionsProvider/CopilotChatActionsProvider";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
+import { getCopilotHref } from "@/services/org-team/builder";
 import { ArrowExpandIcon, NoteEditIcon } from "@hugeicons/core-free-icons";
 import { ExpertSidePanel } from "../ExpertSidePanel/ExpertSidePanel";
 import {
@@ -44,7 +45,11 @@ export function ExpertChatDrawer({
     seedPrompt,
   });
   const copilotHref = chat.sessionId
-    ? `/copilot?sessionId=${encodeURIComponent(chat.sessionId)}`
+    ? getCopilotHref(
+        chat.sessionId,
+        chat.chatScope.organizationId,
+        chat.chatScope.teamId,
+      )
     : target?.expertId
       ? `/copilot?expertId=${target.expertId}&new=1`
       : "/copilot";
@@ -71,6 +76,7 @@ export function ExpertChatDrawer({
             type="button"
             variant="ghost"
             size="icon-xs"
+            shape="sharp"
             leadingIcon={NoteEditIcon}
             aria-label="New task"
             disabled={!chat.sessionId}
@@ -81,8 +87,9 @@ export function ExpertChatDrawer({
             href={copilotHref}
             variant="ghost"
             size="icon-xs"
+            shape="sharp"
             leadingIcon={ArrowExpandIcon}
-            aria-label="Open in Copilot"
+            aria-label="Open in Chat"
           />
         </>
       }
@@ -90,12 +97,16 @@ export function ExpertChatDrawer({
       onClose={onClose}
     >
       {identity && target ? (
-        <ChatPanelBody
-          key={threadKey}
-          target={target}
-          identity={identity}
-          chat={chat}
-        />
+        <ChatUsageOrganizationContext value={chat.chatScope.organizationId}>
+          <CopilotTenantScopeProvider {...chat.chatScope}>
+            <ChatPanelBody
+              key={threadKey}
+              target={target}
+              identity={identity}
+              chat={chat}
+            />
+          </CopilotTenantScopeProvider>
+        </ChatUsageOrganizationContext>
       ) : null}
     </ExpertSidePanel>
   );
@@ -118,15 +129,17 @@ function ChatPanelBody({ target, identity, chat }: BodyProps) {
     onActionSend,
     queuedMessages,
     isResolvingSession,
-    isLoadingSession,
     isCreating,
-    suppressOnboarding,
+    pendingSend,
   } = chat;
 
   const isStreaming = status === "streaming" || status === "submitted";
 
   return (
-    <CopilotChatActionsProvider onSend={onActionSend}>
+    <CopilotChatActionsProvider
+      onSend={onActionSend}
+      onBackendTurn={chat.followBackendTurn}
+    >
       <div className="flex min-h-0 flex-1 flex-col">
         {isResolvingSession ? (
           <div className="flex flex-1 items-center justify-center px-4 py-6">
@@ -134,64 +147,56 @@ function ChatPanelBody({ target, identity, chat }: BodyProps) {
               Opening chat…
             </Text>
           </div>
-        ) : sessionId ? (
+        ) : sessionId || pendingSend ? (
           <div className="flex min-h-0 flex-1 flex-col">
-            <PendingAnswerContexts messages={messages}>
-              <NewChatOnboarding
-                expertId={target.expertId}
-                enabled={
-                  messages.length === 0 &&
-                  !isLoadingSession &&
-                  !suppressOnboarding &&
-                  !isStreaming
-                }
-              >
-                <ChatMessagesContainer
-                  messages={messages}
-                  status={status}
-                  error={error}
-                  isLoading={false}
-                  sessionID={sessionId}
-                  queuedMessages={queuedMessages}
-                  variant="compact"
-                  showThreadHeader={false}
-                />
-              </NewChatOnboarding>
-            </PendingAnswerContexts>
+            <ChatMessagesContainer
+              messages={messages}
+              status={status}
+              error={error}
+              isLoading={false}
+              sessionID={sessionId}
+              queuedMessages={queuedMessages}
+              pendingSend={pendingSend}
+              turnStats={chat.turnStats}
+              isTurnSettling={chat.isTurnSettling}
+              variant="compact"
+              showThreadHeader={false}
+            />
           </div>
         ) : (
-          <NewChatOnboarding
-            expertId={target.expertId}
-            enabled={!suppressOnboarding}
-          >
-            <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-6 text-center">
-              <IdentityAvatar
-                identity={identity}
-                className="h-24 w-24"
-                imageSize={192}
-              />
-              <div className="space-y-0.5">
-                <Text variant="body-medium" tone="primary">
-                  What can I do for you?
-                </Text>
-                <Text variant="small" tone="muted">
-                  {target.name} · {getExpertRoleLabel(target.role)}
-                </Text>
-              </div>
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-6 text-center">
+            <IdentityAvatar
+              identity={identity}
+              className="h-24 w-24"
+              imageSize={192}
+            />
+            <div className="space-y-0.5">
+              <Text variant="body" weight="medium" tone="primary">
+                What can I do for you?
+              </Text>
+              <Text variant="small" tone="muted">
+                {target.name} · {getExpertRoleLabel(target.role)}
+              </Text>
             </div>
-          </NewChatOnboarding>
+          </div>
         )}
-        <div className="shrink-0 px-3 pb-5 pt-2">
+        <div className="shrink-0 px-3 pt-2 pb-5">
           <ChatInput
             inputId="expert-chat-input"
             variant="compact"
             onSend={onSend}
             disabled={isResolvingSession || isCreating}
+            isUploadingFiles={!!pendingSend}
             isStreaming={isStreaming}
+            isTurnStarting={status === "submitted"}
             onStop={stop}
             onEnqueue={onSend}
+            canAttachWhileStreaming
             placeholder={`Message ${target.name}…`}
             hasSession={!!sessionId}
+            expertId={target.expertId}
+            expertName={target.name}
+            assistantName={target.name}
           />
         </div>
       </div>

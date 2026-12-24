@@ -13,6 +13,7 @@ from .db import confirm_server_link, confirm_user_link
 from .manager import PlatformLinkingManager, PlatformLinkingManagerClient
 from .models import (
     BotChatRequest,
+    BotExpert,
     CreateLinkTokenRequest,
     CreateUserLinkTokenRequest,
     LinkType,
@@ -43,6 +44,7 @@ class TestManagerWiring:
             "start_chat_turn",
             "list_user_server_ids",
             "get_user_dm_id",
+            "list_user_experts",
         }
         for name in expected:
             assert hasattr(
@@ -125,6 +127,52 @@ class TestManagerWiring:
             assert await manager.get_user_dm_id(Platform.DISCORD, "u1") == "dc-7"
             assert await manager.get_user_dm_id(Platform.SLACK, "u1") is None
         db_mock.list_user_links.assert_awaited_with("u1")
+
+    @pytest.mark.asyncio
+    async def test_a_linked_server_stays_live_for_anyone_in_it(self):
+        """Each streamed chunk checks the server's link, not who sent the
+        message, so a teammate's turn keeps running as the linking account."""
+        manager = PlatformLinkingManager()
+        db_mock = MagicMock()
+        db_mock.find_server_link_owner = AsyncMock(return_value="linking-account")
+        with patch(
+            "backend.platform_linking.manager.platform_linking_db",
+            return_value=db_mock,
+        ):
+            assert await manager.is_platform_link_owner(
+                Platform.DISCORD, "server-1", "a-teammate", "linking-account"
+            )
+            assert not await manager.is_platform_link_owner(
+                Platform.DISCORD, "server-1", "a-teammate", "another-account"
+            )
+        db_mock.find_server_link_owner.assert_awaited_with(
+            "DISCORD", "server-1", open_only=True
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("server", ["server-1", None], ids=["server", "dm"])
+    async def test_a_closed_accounts_link_is_no_longer_its_owners(
+        self, server: str | None
+    ):
+        """The bot's guard asks this, and it reads the owner as
+        `resolve_owner` does: an account that was closed no longer owns its
+        link, so the bot stops what it does for that account."""
+        manager = PlatformLinkingManager()
+
+        async def owner(*_args, open_only: bool = False) -> str | None:
+            return None if open_only else "closed-account"
+
+        db_mock = MagicMock(
+            find_server_link_owner=AsyncMock(side_effect=owner),
+            find_user_link_owner=AsyncMock(side_effect=owner),
+        )
+        with patch(
+            "backend.platform_linking.manager.platform_linking_db",
+            return_value=db_mock,
+        ):
+            assert not await manager.is_platform_link_owner(
+                Platform.DISCORD, server, "pu-1", "closed-account"
+            )
 
     @pytest.mark.asyncio
     async def test_create_server_link_token_delegates(self):
@@ -395,3 +443,17 @@ class TestAdversarialConfirmRace:
         losses = [r for r in results if isinstance(r, LinkTokenExpiredError)]
         assert len(successes) == 1
         assert len(losses) == 1
+
+
+class TestListUserExpertsRpc:
+    @pytest.mark.asyncio
+    async def test_delegates_to_chat(self):
+        manager = PlatformLinkingManager()
+        experts = [BotExpert(id="e1", name="Bolt", role="Builder")]
+        with patch(
+            "backend.platform_linking.manager.list_user_experts",
+            new=AsyncMock(return_value=experts),
+        ) as listed:
+            result = await manager.list_user_experts(Platform.DISCORD, "u1", None)
+        assert result == experts
+        listed.assert_awaited_once_with(Platform.DISCORD, "u1", None)

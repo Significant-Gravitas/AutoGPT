@@ -1,6 +1,7 @@
 """Graphiti client management with per-group_id isolation and LRU caching."""
 
 import asyncio
+import functools
 import hashlib
 import logging
 import re
@@ -20,17 +21,19 @@ _MAX_GROUP_ID_LEN = 128
 # pinned to the event loop they were first used on. The CoPilot executor runs
 # one asyncio loop per worker thread, so a process-wide client cache would
 # hand a loop-1-bound connection to a task running on loop 2 → RuntimeError
-# "got Future attached to a different loop". Scope the cache (and its lock)
-# per running loop so each loop gets its own clients.
+# "got Future attached to a different loop". Scope the cache, and the
+# builds in flight, per running loop so each loop gets its own clients.
 class _LoopState:
-    __slots__ = ("cache", "lock", "indexed")
+    __slots__ = ("cache", "building", "indexed")
 
     def __init__(self) -> None:
         self.cache: TTLCache = _EvictingTTLCache(
             maxsize=graphiti_config.client_cache_maxsize,
             ttl=graphiti_config.client_cache_ttl,
         )
-        self.lock = asyncio.Lock()
+        # The client being built for each group_id that missed the cache, so
+        # concurrent callers share one build (see ``get_graphiti_client``).
+        self.building: dict[str, asyncio.Task] = {}
         # group_ids whose indices this loop has already ensured. Unbounded
         # but one short string per group actually *written* to, which is a
         # far smaller set than the user base — see ``ensure_indices_once``.
@@ -51,45 +54,73 @@ def _get_loop_state() -> _LoopState:
     return state
 
 
-def derive_group_id(user_id: str) -> str:
-    """Derive a deterministic, injection-safe group_id from a user_id.
+def _derive_prefixed_group_id(raw_id: str, *, prefix: str, id_label: str) -> str:
+    """Derive a deterministic, injection-safe group_id from an entity id.
 
-    Strips to ``[a-zA-Z0-9_-]``, enforces max length, and prefixes with
-    ``user_``.  Raises if sanitization changed the input.
+    Strips to ``[a-zA-Z0-9_-]``, enforces max length, and applies the
+    tier ``prefix`` (``user_`` / ``team_`` / ``org_``). Raises if
+    sanitization changed the input so a tenant id can never silently
+    collapse into a different tenant's namespace.
     """
-    if not user_id:
-        raise ValueError("user_id must be non-empty to derive group_id")
+    if not raw_id:
+        raise ValueError(f"{id_label} must be non-empty to derive group_id")
 
-    safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", user_id)[:_MAX_GROUP_ID_LEN]
+    safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", raw_id)[:_MAX_GROUP_ID_LEN]
     if not safe_id:
         raise ValueError(
-            f"user_id '{user_id[:32]}...' yields empty group_id after sanitization"
+            f"{id_label} '{raw_id[:32]}...' yields empty group_id after sanitization"
         )
 
-    if safe_id != user_id:
+    if safe_id != raw_id:
         raise ValueError(
-            f"user_id contains invalid characters for group_id derivation "
-            f"(original length={len(user_id)}, sanitized='{safe_id[:32]}'). "
+            f"{id_label} contains invalid characters for group_id derivation "
+            f"(original length={len(raw_id)}, sanitized='{safe_id[:32]}'). "
             f"Only [a-zA-Z0-9_-] are allowed."
         )
 
-    group_id = f"user_{safe_id}"
+    group_id = f"{prefix}{safe_id}"
     if not _GROUP_ID_PATTERN.match(group_id):
         raise ValueError(f"Generated group_id '{group_id}' fails validation")
 
     return group_id
 
 
-def derive_memory_group_id(user_id: str, expert_id: str | None = None) -> str:
+def derive_group_id(user_id: str) -> str:
+    """Derive the personal-tier group_id (``user_<id>``) for a user.
+
+    THE chokepoint for personal memory isolation — FalkorDB database
+    name + Redisearch tag filter both key off this value.
+    """
+    return _derive_prefixed_group_id(user_id, prefix="user_", id_label="user_id")
+
+
+def derive_team_group_id(team_id: str) -> str:
+    """Derive the team-tier group_id (``team_<id>``) for a team."""
+    return _derive_prefixed_group_id(team_id, prefix="team_", id_label="team_id")
+
+
+def derive_org_group_id(org_id: str) -> str:
+    """Derive the org-tier group_id (``org_<id>``) for an organization."""
+    return _derive_prefixed_group_id(org_id, prefix="org_", id_label="org_id")
+
+
+def derive_memory_group_id(
+    user_id: str, expert_id: str | None = None, organization_id: str | None = None
+) -> str:
     """Derive the Graphiti namespace for an Otto or expert session.
 
-    Plain Otto sessions retain the exact legacy ``user_<user_id>``
-    namespace so all existing user memories remain available. Expert sessions
-    use a fixed-length digest of the globally unique Expert ID, so memory stays
-    with the expert if authorized ownership changes later. Access remains a
-    separate server-side authorization concern; experts are owner-only today.
+    Explicit organization scopes include owner, organization and optional expert.
+    The canonical None organization preserves the original personal namespaces:
+    user_<user_id> and the existing digest of a globally unique expert ID.
+    Runtime boundaries normalize saved organization IDs before deriving a group.
     """
     user_group_id = derive_group_id(user_id)
+    if organization_id is not None:
+        derive_org_group_id(organization_id)
+        if expert_id is not None:
+            derive_memory_group_id(user_id, expert_id)
+        identity = repr((user_id, organization_id, expert_id)).encode()
+        return f"private_{hashlib.sha256(identity).hexdigest()}"
     if expert_id is None:
         return user_group_id
     if not expert_id:
@@ -112,17 +143,19 @@ def derive_memory_group_id(user_id: str, expert_id: str | None = None) -> str:
     return f"expert_{scope_digest}"
 
 
-def derive_memory_scope_key(user_id: str, expert_id: str | None = None) -> str:
+def derive_memory_scope_key(
+    user_id: str, expert_id: str | None = None, organization_id: str | None = None
+) -> str:
     """Stable internal key for queues, locks, and background markers.
 
     Otto keeps the legacy raw user key where existing Redis contracts use
     it. Expert scopes use the same opaque ID as their Graphiti namespace.
     """
-    if expert_id is None:
+    if expert_id is None and organization_id is None:
         # Validate the opaque user ID while preserving the legacy raw Redis key.
         derive_group_id(user_id)
         return user_id
-    return derive_memory_group_id(user_id, expert_id)
+    return derive_memory_group_id(user_id, expert_id, organization_id)
 
 
 def _close_client_driver(client) -> None:
@@ -187,29 +220,33 @@ def _build_graphiti(
     group_id: str,
     llm_client,
     *,
+    graph_driver,
     embedder=None,
     cross_encoder=None,
-    graph_driver=None,
 ):
-    """Construct a ``Graphiti`` instance bound to a per-group FalkorDB.
+    """Construct a ``Graphiti`` instance on ``graph_driver``, the group's graph.
 
-    Pure factory: no caching. Callers decide whether to memoize.
+    Pure factory: no caching, no I/O. Callers decide whether to memoize.
     ``llm_client`` lets the caller pick the LLM-tier behavior (sync vs
     flex) without disturbing the embedder + cross-encoder defaults.
+    ``graph_driver`` is required: building its client does network I/O, so
+    production callers build it off the event loop
+    (``falkordb_driver.connect_driver``) before calling this.
 
-    The keyword overrides exist so integration tests can substitute
-    individual boundaries (a stub embedder / cross-encoder, a driver bound
-    to a scratch database) while still building the client through THIS
-    function. One construction site means a kwarg added here reaches the
-    tests too, instead of silently drifting from a hand-mirrored copy.
-    Production passes none of them; each defaults to the real component.
-    ``group_id`` is only consulted when ``graph_driver`` is not supplied.
+    The embedder / cross-encoder overrides exist so integration tests can
+    substitute individual boundaries (and pass a driver bound to a scratch
+    database) while still building the client through THIS function. One
+    construction site means a kwarg added here reaches the tests too,
+    instead of silently drifting from a hand-mirrored copy. Production passes
+    neither; each defaults to the real component. ``group_id`` is not
+    consulted (the driver names the graph); ``llm_client`` is wrapped in
+    ``recall_ingest.ForgetAwareLLMClient``.
     """
     from graphiti_core import Graphiti
     from graphiti_core.embedder import OpenAIEmbedder, OpenAIEmbedderConfig
     from graphiti_core.llm_client import LLMConfig
 
-    from .falkordb_driver import AutoGPTFalkorDriver
+    from .recall_ingest import ForgetAwareLLMClient
     from .reranker import CompatOpenAIRerankerClient
 
     if embedder is None:
@@ -222,28 +259,22 @@ def _build_graphiti(
 
     # P-1.4: cross-encoder reranker for warm-context retrieval.
     # Runs concurrent boolean-classifier prompts (one per candidate
-    # edge) and uses log-probabilities to rank. Cheap because the
-    # reranker model defaults to gpt-4.1-nano — the cost is one batch
-    # of small calls per session-start search. The Compat subclass
-    # fixes the stock client's max_tokens=1, which OpenAI-compatible
+    # edge) and uses log-probabilities to rank. Costs one small call per
+    # candidate (up to 2 * context_max_facts) on the reranker model
+    # (gpt-6-luna by default) per session-start search; through OpenRouter
+    # the model is sent as a variant (``resolve_reranker_model``). The Compat
+    # subclass fixes the stock client's max_tokens=1, which OpenAI-compatible
     # upstreams now reject with a 400 (minimum is 16).
     if cross_encoder is None:
         reranker_config = LLMConfig(
             api_key=graphiti_config.resolve_llm_api_key(),
-            model=graphiti_config.reranker_model,
+            model=graphiti_config.resolve_reranker_model(),
             base_url=graphiti_config.resolve_llm_base_url(),
         )
         cross_encoder = CompatOpenAIRerankerClient(config=reranker_config)
 
-    if graph_driver is None:
-        graph_driver = AutoGPTFalkorDriver(
-            host=graphiti_config.falkordb_host,
-            port=graphiti_config.falkordb_port,
-            password=graphiti_config.falkordb_password or None,
-            database=group_id,
-        )
     return Graphiti(
-        llm_client=llm_client,
+        llm_client=ForgetAwareLLMClient(llm_client),
         embedder=embedder,
         cross_encoder=cross_encoder,
         graph_driver=graph_driver,
@@ -259,21 +290,63 @@ async def get_graphiti_client(group_id: str):
     accessed concurrently.  Instances are cached with a TTL to bound
     memory usage.
 
+    A miss builds the client in a task of its own that every concurrent
+    caller for the group awaits, so a group is built once. The build runs
+    off the event loop (``_new_graphiti_client``), which keeps a slow or
+    unreachable server from stalling the loop, and nothing is locked across
+    groups meanwhile. A caller that stops waiting (a cancelled warm context
+    refresh) leaves the build running: it caches the client when it
+    finishes, or fails at the short probe deadline
+    (``falkordb_socket_connect_timeout``), and the next call starts afresh.
+
     Returns a ``graphiti_core.Graphiti`` instance.
     """
-    from graphiti_core.llm_client import OpenAIClient
-
     state = _get_loop_state()
-    cache = state.cache
-
-    async with state.lock:
-        if group_id in cache:
-            return cache[group_id]
-
-        llm_client = OpenAIClient(config=_build_llm_config())
-        client = _build_graphiti(group_id, llm_client)
-        cache[group_id] = client
+    client = state.cache.get(group_id)
+    if client is not None:
         return client
+    building = state.building.get(group_id)
+    if building is None:
+        building = asyncio.create_task(
+            _build_cached_client(state, group_id),
+            name=f"graphiti-client-{group_id[:16]}",
+        )
+        state.building[group_id] = building
+        building.add_done_callback(functools.partial(_built, state, group_id))
+    return await asyncio.shield(building)
+
+
+async def _build_cached_client(state: _LoopState, group_id: str):
+    from .falkordb_connect import build_off_loop
+
+    client = await build_off_loop(functools.partial(_new_graphiti_client, group_id))
+    state.cache[group_id] = client
+    return client
+
+
+def _new_graphiti_client(group_id: str):
+    """The group's client on the default LLM tier, built on the calling
+    thread. Blocking: its FalkorDB client probes the server
+    (``falkordb_connect.new_falkordb_client``) and each OpenAI client loads
+    its TLS roots, hundreds of milliseconds between them. Made off the loop,
+    the driver schedules no index build, which its default skips anyway."""
+    from .falkordb_connect import new_falkordb_client
+    from .falkordb_driver import AutoGPTFalkorDriver
+    from .llm_client import GraphitiOpenAIClient
+
+    driver = AutoGPTFalkorDriver(falkor_db=new_falkordb_client(), database=group_id)
+    return _build_graphiti(
+        group_id, GraphitiOpenAIClient(config=_build_llm_config()), graph_driver=driver
+    )
+
+
+def _built(state: _LoopState, group_id: str, task: asyncio.Task) -> None:
+    """Forget a finished build. A failure was raised to every caller still
+    waiting; reading it here keeps asyncio from reporting it again when no
+    caller was left."""
+    state.building.pop(group_id, None)
+    if not task.cancelled() and task.exception() is not None:
+        logger.debug("Graphiti client build failed for %s", group_id[:16])
 
 
 async def ensure_indices_once(group_id: str, client) -> None:
@@ -334,20 +407,23 @@ async def make_flex_graphiti_client(group_id: str):
     """
     from backend.copilot.sdk.env import config as chat_cfg
 
+    from .falkordb_driver import connect_driver
     from .flex_client import FlexOpenAIClient
 
     if not chat_cfg.transport.supports_flex_tier:
-        from graphiti_core.llm_client import OpenAIClient
+        from .llm_client import GraphitiOpenAIClient
 
         logger.info(
             "Graphiti community rebuild: flex tier not available on "
             "transport=%s; falling back to sync OpenAIClient.",
             chat_cfg.transport.name,
         )
-        llm_client = OpenAIClient(config=_build_llm_config())
+        llm_client = GraphitiOpenAIClient(config=_build_llm_config())
     else:
         llm_client = FlexOpenAIClient(config=_build_llm_config())
-    return _build_graphiti(group_id, llm_client)
+    return _build_graphiti(
+        group_id, llm_client, graph_driver=await connect_driver(group_id)
+    )
 
 
 async def close_graphiti_client(client) -> None:

@@ -1,11 +1,13 @@
 import { useDeleteV1DeleteExecutionSchedule } from "@/app/api/__generated__/endpoints/schedules/schedules";
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
+import { useRelativeTime } from "@/components/atoms/RelativeTime/useRelativeTime";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { safeHumanizeCronExpression } from "@/lib/cron-expression-utils";
 import { invalidateAllScheduleQueries } from "@/services/schedules/invalidate-schedules";
 import { useQueryClient } from "@tanstack/react-query";
-import { formatDistanceToNow } from "date-fns";
 import { useState } from "react";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
+import { getBuilderHref } from "@/services/org-team/builder";
 
 interface Args {
   schedule: GraphExecutionJobInfo;
@@ -18,15 +20,14 @@ export function useGraphScheduleListItem({ schedule }: Args) {
   const [isViewOpen, setIsViewOpen] = useState(false);
 
   const { mutateAsync: deleteSchedule, isPending: isDeleting } =
-    useDeleteV1DeleteExecutionSchedule();
+    useDeleteV1DeleteExecutionSchedule({
+      request: getTenantRequestInit(schedule.organization_id, schedule.team_id),
+    });
 
   const nextRunDate = schedule.next_run_time
     ? new Date(schedule.next_run_time)
     : null;
-  const nextRunRelative =
-    nextRunDate && !Number.isNaN(nextRunDate.valueOf())
-      ? formatDistanceToNow(nextRunDate, { addSuffix: true })
-      : null;
+  const nextRunRelative = useRelativeTime(nextRunDate);
   // One source of truth: the row prefixes it, the View dialog shows it bare.
   const nextRunValue = nextRunRelative
     ? nextRunRelative
@@ -36,14 +37,24 @@ export function useGraphScheduleListItem({ schedule }: Args) {
   const nextRunLabel = nextRunRelative
     ? `Next ${nextRunRelative}`
     : nextRunValue;
-  const nextRunTitle = nextRunDate ? nextRunDate.toString() : undefined;
+  const nextRunTitle = nextRunDate
+    ? nextRunDate.toString()
+    : schedule.cron
+      ? "Ask Otto to resume this schedule in chat."
+      : undefined;
 
   const recurrenceLabel = schedule.cron
     ? safeHumanizeCronExpression(schedule.cron)
     : "Runs once";
 
-  const agentLabel = schedule.agent_name || schedule.name || "Scheduled agent";
-  const agentHref = `/build?flowID=${schedule.graph_id}&flowVersion=${schedule.graph_version}`;
+  const agentLabel =
+    schedule.agent_name || schedule.name || "Scheduled workflow";
+  const agentHref = getBuilderHref({
+    graphId: schedule.graph_id,
+    graphVersion: schedule.graph_version,
+    organizationId: schedule.organization_id ?? null,
+    teamId: schedule.team_id ?? null,
+  });
 
   function openDelete() {
     setIsDeleteOpen(true);

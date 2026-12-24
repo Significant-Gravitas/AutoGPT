@@ -1,7 +1,16 @@
+---
+description: Discover a website's URL structure with Tavily, without extracting content.
+layout:
+  description:
+    visible: false
+---
+
 # Tavily Map
 <!-- MANUAL: file_description -->
 Blocks for discovering a website's URL structure with Tavily.
 <!-- END MANUAL -->
+
+[Tavily on AutoGPT](https://agpt.co/integrations/tavily/)
 
 ## Tavily Map
 

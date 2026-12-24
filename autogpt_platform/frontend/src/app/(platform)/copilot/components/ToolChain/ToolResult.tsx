@@ -4,10 +4,12 @@ import type { SetupRequirementsResponse } from "@/app/api/__generated__/models/s
 import { HeldCallDetail } from "./HeldCallRowParts";
 import { heldShowsOwnCall } from "./heldRow";
 import { useContext } from "react";
+import { getLibraryAgentHref } from "@/services/org-team/builder";
+import { useCopilotTenantScope } from "../../CopilotTenantScopeContext";
 import { PendingQuestionsContext } from "../QuestionDock/PendingQuestionsContext";
 import { QuestionsForm } from "../QuestionDock/QuestionDock";
 import { SetupRequirementsCard } from "../SetupRequirementsCard/SetupRequirementsCard";
-import { MCPSetupCard } from "../../tools/RunMCPTool/components/MCPSetupCard/MCPSetupCard";
+import { MCPSetupCard } from "../MCPSetupCard/MCPSetupCard";
 import { desktopStreamRenderer } from "@/components/contextual/OutputRenderers/renderers/DesktopStreamRenderer";
 import { DesktopStreamCard } from "./DesktopStreamCard";
 import {
@@ -21,6 +23,7 @@ import { capabilityTargetRow } from "./capabilityRow";
 import { ConsultVerdictCard } from "./ConsultCard";
 import { ExecutionCard } from "./ExecutionCard";
 import { FileDiff } from "./FileDiff";
+import { SkillLoadedCard } from "./SkillLoadedCard";
 import { isDiffText } from "./fileDiffHelpers";
 import type { ChainRow } from "./helpers";
 import {
@@ -32,7 +35,7 @@ import {
   TriggerSetupCard,
   ValidationCard,
 } from "./InfoCards";
-import { extractClarifyingQuestions } from "../../tools/clarifying-questions";
+import { extractClarifyingQuestions } from "../../helpers/clarifying-questions";
 import {
   DocsList,
   FeatureRequestList,
@@ -51,11 +54,17 @@ import {
   StatusPill,
 } from "./ResultCards";
 import {
+  appLink,
   asItems,
   asObject,
   dictToOutputItems,
   humanizeKey,
+  isBlankOutput,
+  isEmptyResult,
   isWebhookIngressUrl,
+  NOTHING_FOUND,
+  scheduleDetail,
+  scheduleFromRunOutput,
   str,
   stripBaseFields,
 } from "./resultHelpers";
@@ -68,6 +77,7 @@ import {
   Terminal,
   TodoList,
 } from "./ToolResultViews";
+import { Text } from "@/components/atoms/Text/Text";
 
 const BOOLEAN_LABELS: Record<string, string> = {
   ok: "Done",
@@ -97,7 +107,9 @@ function shapeCard(obj: Record<string, unknown>) {
   if (key === "status" && typeof value === "string")
     return (
       <div className={`${CARD} ${HALF} flex items-center gap-2 p-2.5`}>
-        <span className="text-xs text-zinc-400">Status</span>
+        <Text variant="small" leading="4" as="span" tone="subtle">
+          Status
+        </Text>
         <span className="ml-auto">
           <StatusPill status={value} />
         </span>
@@ -247,10 +259,77 @@ function setupRequirementsCard(row: ChainRow, output: Record<string, unknown>) {
   );
 }
 
+/** Every tool with a card of its own. toolCard's switch is typed against
+ *  this list, so a new case cannot land without joining it — and the
+ *  chat-surface parity test renders each entry on every chat, not just the
+ *  main one. */
+export const TOOL_CARD_TOOLS = [
+  "run_agent",
+  "schedule_agent",
+  "view_agent_output",
+  "create_agent",
+  "customize_agent",
+  "edit_agent",
+  "run_sub_session",
+  "get_sub_session_result",
+  "delegate_to_expert",
+  "handoff_to_expert",
+  "consult_teammate",
+  "find_agent",
+  "find_library_agent",
+  "find_block",
+  "find_capability",
+  "run_block",
+  "continue_run_block",
+  "describe_capability",
+  "run_capability",
+  "resume_capability",
+  "connect_integration",
+  "decompose_goal",
+  "validate_agent_graph",
+  "fix_agent_graph",
+  "ask_question",
+  "list_schedules",
+  "schedule_followup",
+  "list_folders",
+  "create_folder",
+  "update_folder",
+  "move_folder",
+  "list_workspace_files",
+  "search_docs",
+  "get_doc_page",
+  "setup_agent_webhook_trigger",
+  "search_feature_requests",
+  "create_feature_request",
+  "run_mcp_tool",
+  "store_skill",
+  "read_skill",
+  "delete_skill",
+  "list_skills",
+  "list_chat_platform_channels",
+  "web_search",
+  "bash_exec",
+  "start_desktop",
+  "TodoWrite",
+  "read_workspace_file",
+  "write_workspace_file",
+  "delete_workspace_file",
+  "Read",
+  "Write",
+] as const;
+
+type ToolCardTool = (typeof TOOL_CARD_TOOLS)[number];
+
+function cardTool(tool: string | undefined): ToolCardTool | undefined {
+  return TOOL_CARD_TOOLS.find((name) => name === tool);
+}
+
 function toolCard(
   row: ChainRow,
   output: Record<string, unknown> | null,
   readOnly: boolean,
+  organizationId: string | null,
+  teamId: string | null,
 ) {
   const input = asObject(row.input);
 
@@ -261,9 +340,21 @@ function toolCard(
     if (questions) return <QuestionsCard questions={questions} />;
   }
 
-  switch (row.tool) {
+  switch (cardTool(row.tool)) {
     case "run_agent":
     case "schedule_agent": {
+      const schedule = output && scheduleFromRunOutput(output, input);
+      if (schedule) {
+        return (
+          <ScheduleCreatedCard
+            title={schedule.name}
+            detail={scheduleDetail(schedule)}
+            nextRunTime={schedule.nextRunTime}
+            recurring
+            href={schedule.href}
+          />
+        );
+      }
       const name =
         (output && str(output, "graph_name", "agent_name")) ??
         (input ? str(input, "username_agent_slug", "agent_name") : null);
@@ -274,10 +365,21 @@ function toolCard(
           <ExecutionCard
             name={name}
             status={str(output, "status") ?? undefined}
+            run={
+              row.tool === "run_agent" && graphID && executionID
+                ? { graphID, executionID }
+                : undefined
+            }
             href={
-              str(output, "library_agent_link") ??
+              appLink(str(output, "library_agent_link")) ??
               (graphID && executionID
-                ? `/library/agents/${graphID}?activeTab=runs&activeItem=${executionID}`
+                ? getLibraryAgentHref(
+                    graphID,
+                    organizationId,
+                    teamId,
+                    executionID,
+                    "runs",
+                  )
                 : undefined)
             }
           />
@@ -396,7 +498,11 @@ function toolCard(
     }
     case "schedule_followup":
       return output && str(output, "next_run_time") ? (
-        <ScheduleCreatedCard output={output} />
+        <ScheduleCreatedCard
+          title="Follow-up scheduled"
+          nextRunTime={str(output, "next_run_time")}
+          recurring={output.is_recurring === true}
+        />
       ) : null;
     case "list_folders": {
       const folders = output && asItems(output.folders);
@@ -438,8 +544,12 @@ function toolCard(
       return output && "result" in output ? (
         <KeyValueList value={output.result} />
       ) : null;
-    case "store_skill":
     case "read_skill":
+      if (output && typeof output.version === "number") {
+        return <SkillLoadedCard output={output} />;
+      }
+      return output ? <SkillCard output={output} /> : null;
+    case "store_skill":
     case "delete_skill":
       return output ? <SkillCard output={output} /> : null;
     case "list_skills": {
@@ -484,10 +594,12 @@ export function ToolResult({ row, readOnly = false }: Props) {
   const output = asObject(row.output);
   const pendingQuestions = useContext(PendingQuestionsContext);
 
-  // The latest unanswered clarifying questions render as an interactive
-  // answer form right on their chain row (older ones keep the read-only
-  // card from toolCard).
-  if (pendingQuestions?.callIds.includes(row.key)) {
+  // The latest unanswered clarifying questions are one card, so one form
+  // hosts them: on the lifted copy of the first asking row, the one the chain
+  // keeps mounted for its action card. Any other copy (a running row animating
+  // out as its output lands, or a later ask_question in the same message)
+  // keeps the read-only card from toolCard.
+  if (row.lifted && pendingQuestions?.callIds[0] === row.key) {
     return (
       <QuestionsForm
         key={pendingQuestions.dockId}
@@ -527,13 +639,21 @@ export function ToolResult({ row, readOnly = false }: Props) {
 }
 
 function ToolOutput({ row, readOnly }: Required<Props>) {
+  const scope = useCopilotTenantScope();
   const output = asObject(row.output);
   const target = capabilityTargetRow(row);
   const card =
-    toolCard(target, output, readOnly) ??
-    (target === row ? null : toolCard(row, output, readOnly));
+    toolCard(target, output, readOnly, scope.organizationId, scope.teamId) ??
+    (target === row
+      ? null
+      : toolCard(row, output, readOnly, scope.organizationId, scope.teamId));
   if (card) return card;
 
+  if (isBlankOutput(row.output)) return <KeyValueList value={NOTHING_FOUND} />;
+  // An empty list can be the point of a change (the last grant revoked), so
+  // what the tool said comes first.
+  if (output && isEmptyResult(output))
+    return <KeyValueList value={str(output, "message") ?? NOTHING_FOUND} />;
   if (!output) return <KeyValueList value={row.output} />;
 
   const data = stripBaseFields(output);

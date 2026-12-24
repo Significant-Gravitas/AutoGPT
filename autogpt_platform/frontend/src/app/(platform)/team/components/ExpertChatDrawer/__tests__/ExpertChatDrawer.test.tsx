@@ -28,6 +28,8 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse, ws } from "msw";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { onboardingCard, onboardingTurn } from "./onboardingFixtures";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import { ExpertChatDrawer } from "../ExpertChatDrawer";
 
 const USER_ID = "user-1";
@@ -36,6 +38,10 @@ const SESSION_ID = "session-zara";
 const FRESH_SESSION_ID = "session-zara-fresh";
 const RETRY_SESSION_ID = "session-zara-retry";
 const ERROR_SESSION_ID = "session-zara-error";
+const SETUP_SESSION_ID = "session-zara-setup";
+const NEW_TASK_SESSION_ID = "session-zara-new-task";
+const MOVED_SESSION_ID = "session-zara-moved";
+const WAIT_MS = 3_000;
 
 function deferred() {
   let resolve!: () => void;
@@ -121,7 +127,10 @@ beforeEach(() => {
   });
 });
 
+const orgTeamState = useOrgTeamStore.getState();
+
 afterEach(() => {
+  useOrgTeamStore.setState(orgTeamState, true);
   useAuthStore.setState({ user: null, hasLoadedUser: false });
 });
 
@@ -155,6 +164,155 @@ describe("ExpertChatDrawer", () => {
     sessionsRequest.resolve();
     await waitFor(() => expect(createBodies.length).toBe(1));
     expect(await screen.findByText("Hi, I'm Zara.")).toBeDefined();
+  });
+
+  test.each([
+    ["resumes", true, "Welcome back."],
+    ["doesn't onboard the expert again over", false, "What can I do for you?"],
+  ])(
+    "%s the chat in the expert's organization while another one is open",
+    async (_does, resumeLatest, shown) => {
+      useOrgTeamStore.setState({
+        activeOrgID: PERSONAL.id,
+        activeTeamID: null,
+        isLoaded: true,
+      });
+      const createBodies: unknown[] = [];
+      server.use(
+        // As the server does, each organization lists its own chats only.
+        http.get("*/api/chat/sessions", ({ request }) => {
+          const isAcme = request.headers.get("X-Org-Id") === ACME.id;
+          const chat = {
+            id: SESSION_ID,
+            created_at: "2026-09-27T18:00:00Z",
+            updated_at: "2026-09-27T18:01:00Z",
+            is_processing: false,
+            expert_id: EXPERT_ID,
+          };
+          return HttpResponse.json(
+            isAcme
+              ? { sessions: [chat], total: 1 }
+              : { sessions: [], total: 0 },
+          );
+        }),
+        getPostV2CreateSessionMockHandler200(async (info) => {
+          createBodies.push(await info.request.clone().json());
+          return getPostV2CreateSessionResponseMock200({ id: SESSION_ID });
+        }),
+        getGetV2GetSessionMockHandler200(
+          getGetV2GetSessionResponseMock200({
+            id: SESSION_ID,
+            organization_id: ACME.id,
+            team_id: null,
+            expert_id: EXPERT_ID,
+            messages: [
+              {
+                id: "row-1",
+                role: "assistant",
+                content: "Welcome back.",
+                sequence: 1,
+              },
+            ],
+            active_stream: null,
+          }),
+        ),
+      );
+
+      render(
+        <ExpertChatDrawer
+          target={{ ...ZARA, organizationId: ACME.id, teamId: null }}
+          onClose={() => {}}
+          resumeLatest={resumeLatest}
+        />,
+      );
+
+      expect(await screen.findByText(shown)).toBeDefined();
+      await waitFor(() =>
+        expect(getKickoffStatus(USER_ID, EXPERT_ID)).toBe("done"),
+      );
+      expect(createBodies).toEqual([]);
+    },
+  );
+
+  test("follows a chat with open setup questions out of a team it isn't in", async () => {
+    // Hired without a team, then again with one open: the expert is in the
+    // team, and its chat stays where it was until its next turn moves it.
+    let chatTeam: string | null = null;
+    const rows = [
+      {
+        id: "row-1",
+        role: "assistant",
+        content: "Before the move.",
+        sequence: 1,
+      },
+    ];
+    const cardsReadIn: (string | null)[] = [];
+    let refused = 0;
+    function inChat(request: Request, answer: () => Response) {
+      const team = request.headers.get("X-Team-Id");
+      if (
+        request.headers.get("X-Org-Id") === ACME.id &&
+        (team === null || team === chatTeam)
+      )
+        return answer();
+      refused += 1;
+      return HttpResponse.json({ detail: "not found" }, { status: 404 });
+    }
+    markKickoffDone(USER_ID, EXPERT_ID, markKickoffPending(USER_ID, EXPERT_ID));
+    server.use(
+      http.get("*/api/experts/:expertId/onboarding", () =>
+        HttpResponse.json({ session_id: MOVED_SESSION_ID }),
+      ),
+      http.get(`*/api/chat/sessions/${MOVED_SESSION_ID}`, ({ request }) =>
+        inChat(request, () =>
+          HttpResponse.json(
+            getGetV2GetSessionResponseMock200({
+              id: MOVED_SESSION_ID,
+              organization_id: ACME.id,
+              team_id: chatTeam,
+              expert_id: EXPERT_ID,
+              messages: rows,
+              active_stream: null,
+            }),
+          ),
+        ),
+      ),
+      http.get(`*/api/review/session/${MOVED_SESSION_ID}/answered`, () =>
+        HttpResponse.json([]),
+      ),
+      http.get(`*/api/review/session/${MOVED_SESSION_ID}`, ({ request }) =>
+        inChat(request, () => {
+          cardsReadIn.push(request.headers.get("X-Team-Id"));
+          return HttpResponse.json([]);
+        }),
+      ),
+    );
+
+    render(
+      <ExpertChatDrawer
+        target={{ ...ZARA, organizationId: ACME.id, teamId: "team-sales" }}
+        onClose={() => {}}
+        resumeLatest={false}
+      />,
+    );
+    expect(await screen.findByText("Before the move.")).toBeDefined();
+    await waitFor(() => expect(cardsReadIn).toContain(null));
+
+    chatTeam = "team-sales";
+    rows.push(
+      { id: "row-2", role: "user", content: "Go on.", sequence: 2 },
+      {
+        id: "row-3",
+        role: "assistant",
+        content: "After the move.",
+        sequence: 3,
+      },
+    );
+    fireEvent(window, new Event("visibilitychange"));
+
+    expect(await screen.findByText("After the move.")).toBeDefined();
+    await waitFor(() => expect(cardsReadIn).toContain("team-sales"));
+    expect(refused).toBe(0);
   });
 
   test("waits for a fresh session list before starting onboarding", async () => {
@@ -472,16 +630,24 @@ describe("ExpertChatDrawer", () => {
     expect(createBodies).toEqual([]);
   });
 
-  test("keeps answers if creating the new chat fails", async () => {
+  test("sends setup answers to the chat whose card asked them", async () => {
     markKickoffDone(USER_ID, EXPERT_ID, markKickoffPending(USER_ID, EXPERT_ID));
     const createSession = vi.fn(() =>
-      HttpResponse.json({ detail: "Unavailable" }, { status: 503 }),
+      HttpResponse.json(getPostV2CreateSessionResponseMock200()),
     );
+    const streamBodies: string[] = [];
     server.use(
-      http.get("/api/proxy/api/experts/:expertId/onboarding", () =>
-        HttpResponse.json(onboardingCard()),
-      ),
+      ...pendingSetupHandlers(SETUP_SESSION_ID),
       http.post("/api/proxy/api/chat/sessions", createSession),
+      http.post(
+        `${TEST_BACKEND_BASE_URL}/api/chat/sessions/${SETUP_SESSION_ID}/stream`,
+        async ({ request }) => {
+          streamBodies.push(await request.clone().text());
+          return streamSseResponse(assistantTextChunks("Thanks!"), {
+            abortSignal: request.signal,
+          });
+        },
+      ),
     );
     render(
       <ExpertChatDrawer
@@ -491,22 +657,24 @@ describe("ExpertChatDrawer", () => {
       />,
     );
     fireEvent.click(await screen.findByRole("radio", { name: "Pricing" }));
-    fireEvent.click(screen.getByRole("button", { name: "Send answers" }));
-    await waitFor(() => expect(createSession).toHaveBeenCalled());
-    await waitFor(() =>
-      expect(
-        (
-          screen.getByRole("button", {
-            name: "Send answers",
-          }) as HTMLButtonElement
-        ).disabled,
-      ).toBe(false),
+    // The review, and its Send, follows the pick after a short timed beat.
+    fireEvent.click(
+      await screen.findByRole(
+        "button",
+        { name: "Send answers" },
+        { timeout: WAIT_MS },
+      ),
     );
+    await waitFor(() => expect(streamBodies.length).toBe(1), {
+      timeout: WAIT_MS,
+    });
+    expect(JSON.parse(streamBodies[0]).message).toBe(
+      "**Here are my answers:**\n\n> Which outcome should I start with?\n\nPricing\n\nPlease proceed.",
+    );
+    expect(createSession).not.toHaveBeenCalled();
     expect(
-      screen
-        .getByRole("radio", { name: "Pricing" })
-        .getAttribute("aria-checked"),
-    ).toBe("true");
+      await screen.findByText("Thanks!", {}, { timeout: WAIT_MS }),
+    ).toBeDefined();
   });
 
   test("keeps settled setup out of new chats", async () => {
@@ -524,7 +692,7 @@ describe("ExpertChatDrawer", () => {
     );
     await waitFor(() => expect(request).toHaveBeenCalled());
     expect(screen.getByText("What can I do for you?")).toBeDefined();
-    expect(screen.queryByRole("button", { name: "Skip" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Skip questions" })).toBeNull();
   });
 
   test("does not request setup when the new chat has a prompt", async () => {
@@ -545,13 +713,78 @@ describe("ExpertChatDrawer", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
-  test("shows unanswered setup questions in a new chat", async () => {
+  test.each([
+    ["settled", () => HttpResponse.json(null)],
+    ["failed", () => HttpResponse.json({ detail: "down" }, { status: 500 })],
+  ])(
+    "a new task after setup is answered stays in a new thread (refetch %s)",
+    async (_, refetchResponse) => {
+      markKickoffDone(
+        USER_ID,
+        EXPERT_ID,
+        markKickoffPending(USER_ID, EXPERT_ID),
+      );
+      let answered = false;
+      let refetchAnswered = false;
+      server.use(
+        // Answering settles setup; the slow refetch leaves the cached chat id
+        // in place while "New task" is already showing an empty thread.
+        http.get("/api/proxy/api/experts/:expertId/onboarding", async () => {
+          if (!answered)
+            return HttpResponse.json({ session_id: NEW_TASK_SESSION_ID });
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          refetchAnswered = true;
+          return refetchResponse();
+        }),
+        ...pendingSetupHandlers(NEW_TASK_SESSION_ID),
+        http.post(
+          `${TEST_BACKEND_BASE_URL}/api/chat/sessions/${NEW_TASK_SESSION_ID}/stream`,
+          async ({ request }) => {
+            answered = true;
+            return streamSseResponse(assistantTextChunks("Thanks!"), {
+              abortSignal: request.signal,
+            });
+          },
+        ),
+      );
+      render(
+        <ExpertChatDrawer
+          target={ZARA}
+          resumeLatest={false}
+          onClose={() => {}}
+        />,
+      );
+      fireEvent.click(await screen.findByRole("radio", { name: "Pricing" }));
+      fireEvent.click(
+        await screen.findByRole(
+          "button",
+          { name: "Send answers" },
+          { timeout: WAIT_MS },
+        ),
+      );
+      expect(
+        await screen.findByText("Thanks!", {}, { timeout: WAIT_MS }),
+      ).toBeDefined();
+      fireEvent.click(screen.getByRole("button", { name: "New task" }));
+      await waitFor(() => expect(refetchAnswered).toBe(true), {
+        timeout: WAIT_MS,
+      });
+      expect(
+        await screen.findByText(
+          "What can I do for you?",
+          {},
+          { timeout: WAIT_MS },
+        ),
+      ).toBeDefined();
+      expect(
+        screen.getByRole("link", { name: "Open in Chat" }).getAttribute("href"),
+      ).toBe(`/copilot?expertId=${EXPERT_ID}&new=1`);
+    },
+  );
+
+  test("opens the chat whose setup questions still wait", async () => {
     markKickoffDone(USER_ID, EXPERT_ID, markKickoffPending(USER_ID, EXPERT_ID));
-    server.use(
-      http.get("/api/proxy/api/experts/:expertId/onboarding", () =>
-        HttpResponse.json(onboardingCard()),
-      ),
-    );
+    server.use(...pendingSetupHandlers());
     render(
       <ExpertChatDrawer
         target={ZARA}
@@ -562,7 +795,14 @@ describe("ExpertChatDrawer", () => {
     expect(
       await screen.findByText("Which outcome should I start with?"),
     ).toBeDefined();
-    expect(screen.getByRole("button", { name: "Skip" })).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "Skip questions" }),
+    ).toBeDefined();
+    expect(
+      screen.getByRole("link", { name: "Open in Chat" }).getAttribute("href"),
+    ).toBe(
+      `/copilot?sessionId=${SESSION_ID}&organizationId=__personal__&teamId=__org_home__`,
+    );
   });
 
   test("a hire's onboarding card is a live form, not a settled row", async () => {
@@ -594,7 +834,26 @@ describe("ExpertChatDrawer", () => {
     expect(
       await screen.findByText("Which outcome should I start with?"),
     ).toBeDefined();
-    expect(screen.getByRole("button", { name: "Skip" })).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "Skip questions" }),
+    ).toBeDefined();
     expect(screen.queryByText(/Setup questions from/)).toBeNull();
   });
 });
+
+function pendingSetupHandlers(sessionId = SESSION_ID) {
+  return [
+    http.get("/api/proxy/api/experts/:expertId/onboarding", () =>
+      HttpResponse.json({ session_id: sessionId }),
+    ),
+    getGetV2GetSessionMockHandler200({
+      id: sessionId,
+      created_at: "2026-09-27T18:00:00Z",
+      updated_at: "2026-09-27T18:01:00Z",
+      user_id: USER_ID,
+      expert_id: EXPERT_ID,
+      messages: onboardingTurn(),
+      active_stream: null,
+    }),
+  ];
+}

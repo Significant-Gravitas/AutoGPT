@@ -24,15 +24,20 @@ from typing import Any
 
 from backend.copilot.active_turns import get_inflight_turn_limit
 from backend.copilot.context import get_current_envelope, take_session_message_slot
-from backend.copilot.db import get_chat_session_metadata, get_chat_session_status
 from backend.copilot.expert_context import escape_prompt_xml_tags
+from backend.copilot.expert_reach import may_answer, reaches_chat
+from backend.copilot.limit_tracking import track_turn_cap
 from backend.copilot.model import CHAT_STATUS_IDLE, ChatSession, ChatSessionInfo
+from backend.copilot.onboarding_interview import is_onboarding_interview
 from backend.copilot.pending_message_helpers import queue_user_message
+from backend.copilot.pending_messages import PENDING_BUFFER_FULL_REFUSAL
 from backend.copilot.session_permissions import resolve_session_permissions
 from backend.copilot.turn_queue import InflightCapExceeded, try_enqueue_turn
+from backend.data.db_accessors import chat_db
+from backend.data.redis_helpers import RedisListCapacityExceeded
 
 from .base import BaseTool
-from .expert_delegation import sent_from_metadata
+from .expert_delegation import SESSION_MESSAGE_OPENING, sent_from_metadata
 from .models import ErrorResponse, SessionMessageResponse, ToolResponseBase
 
 logger = logging.getLogger(__name__)
@@ -113,8 +118,21 @@ class MessageSessionTool(BaseTool):
 
         # Ownership before anything else, and not-found rather than forbidden:
         # a distinct refusal would let this tool probe for session ids.
-        target = await get_chat_session_metadata(target_id)
-        if target is None or target.user_id != user_id:
+        target = await chat_db().get_chat_session_metadata(target_id)
+        if (
+            target is None
+            or target.user_id != user_id
+            or not (
+                await reaches_chat(user_id, target, session)
+                or await may_answer(user_id, target, session)
+            )
+        ):
+            return self._error(
+                f"No session {target_id} of yours. Use tool:find_session.", session
+            )
+        # An onboarding interview takes only its owner's own messages, and is
+        # answered like any session that is not there.
+        if is_onboarding_interview(target):
             return self._error(
                 f"No session {target_id} of yours. Use tool:find_session.", session
             )
@@ -134,33 +152,45 @@ class MessageSessionTool(BaseTool):
         # Every delivery path stamps the sender: the row this message becomes
         # is what the target's thread renders as "Sent from".
         provenance = sent_from_metadata(session)
-        queued = await queue_user_message(
-            session_id=target_id,
-            message=payload,
-            require_turn_in_flight=True,
-            metadata=provenance,
-        )
-        if queued.turn_in_flight:
-            return SessionMessageResponse(
-                message=f"Delivered to session {target_id}, which is mid-turn.",
-                delivery="injected",
-                target_session_id=target_id,
+        try:
+            queued = await queue_user_message(
+                session_id=target_id,
+                user_id=user_id,
+                organization_id=target.organization_id,
+                team_id=target.team_id,
+                message=payload,
+                require_turn_in_flight=True,
+                metadata=provenance,
             )
+            if queued.turn_in_flight:
+                return SessionMessageResponse(
+                    message=f"Delivered to session {target_id}, which is mid-turn.",
+                    delivery="injected",
+                    target_session_id=target_id,
+                )
 
-        # A queued target already has a turn coming, and that turn drains the
-        # pending buffer. Enqueueing a second one instead would append a newer
-        # user row, and the dispatcher replays the queued turn from the LATEST
-        # such row — so the user's own submit-time payload (their attachments,
-        # page context and model choice) would be replaced by this message's.
-        if await get_chat_session_status(target.session_id) != CHAT_STATUS_IDLE:
-            await queue_user_message(
-                session_id=target.session_id, message=payload, metadata=provenance
-            )
-            return SessionMessageResponse(
-                message=f"Queued for session {target.session_id}'s next turn.",
-                delivery="queued",
-                target_session_id=target.session_id,
-            )
+            # A queued target already has a turn coming, and that turn drains the
+            # pending buffer. Enqueueing a second one instead would append a newer
+            # user row, and the dispatcher replays the queued turn from the LATEST
+            # such row — so the user's own submit-time payload (their attachments,
+            # page context and model choice) would be replaced by this message's.
+            status = await chat_db().get_chat_session_status(target.session_id)
+            if status != CHAT_STATUS_IDLE:
+                await queue_user_message(
+                    session_id=target.session_id,
+                    user_id=user_id,
+                    organization_id=target.organization_id,
+                    team_id=target.team_id,
+                    message=payload,
+                    metadata=provenance,
+                )
+                return SessionMessageResponse(
+                    message=f"Queued for session {target.session_id}'s next turn.",
+                    delivery="queued",
+                    target_session_id=target.session_id,
+                )
+        except RedisListCapacityExceeded:
+            return self._error(PENDING_BUFFER_FULL_REFUSAL, session)
 
         return await self._wake(user_id, session, target, payload, provenance)
 
@@ -192,13 +222,16 @@ class MessageSessionTool(BaseTool):
                 session_id=target_id,
                 message=payload,
                 message_metadata=provenance,
+                organization_id=target.organization_id,
+                team_id=target.team_id,
                 llm_auth_provider=target.metadata.llm_auth_provider,
                 llm_credential_id=target.metadata.llm_credential_id,
                 permissions=(
                     permissions.model_dump(exclude_none=True) if permissions else None
                 ),
             )
-        except InflightCapExceeded:
+        except InflightCapExceeded as exc:
+            track_turn_cap(user_id, exc, surface="background", outcome="refused")
             return self._error(
                 "That session is not running and you are at your limit of "
                 "turns in flight. Try again once one finishes.",
@@ -225,7 +258,7 @@ def _render(sender: ChatSession, body: str) -> str:
         else ""
     )
     return (
-        f'<session_message from_session_id="{sender.session_id}">\n'
+        f'{SESSION_MESSAGE_OPENING}"{sender.session_id}">\n'
         f"{escape_prompt_xml_tags(body)}\n"
         f"</session_message>\n"
         f'Reply with tool:message_session (session_id="{sender.session_id}") '

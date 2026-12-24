@@ -2,13 +2,9 @@
 
 import type { WorkspaceFileItem } from "@/app/api/__generated__/models/workspaceFileItem";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { getWorkspacePreviewHref } from "@/services/org-team/workspace";
 import { useState } from "react";
-import {
-  getFilePreviewUrl,
-  getFileTypeIcon,
-  getPreviewKind,
-  hasImageThumbnail,
-} from "../helpers";
+import { getFileTypeIcon, getPreviewKind, hasImageThumbnail } from "../helpers";
 
 interface Props {
   file: WorkspaceFileItem;
@@ -23,24 +19,22 @@ export function FileThumbnail({ file }: Props) {
 
   return (
     <div
-      className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-zinc-200 bg-white"
+      className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-border-base bg-surface"
       data-testid="artifacts-thumbnail"
     >
       {showImage ? (
-        // eslint-disable-next-line @next/next/no-img-element
+        // eslint-disable-next-line @next/next/no-img-element -- the preview endpoint already sizes the thumbnail
         <img
-          src={getFilePreviewUrl(file.id, { width: THUMBNAIL_WIDTH })}
+          src={getWorkspacePreviewHref(file, THUMBNAIL_WIDTH)}
           alt=""
           loading="lazy"
           onError={() => setHasError(true)}
           className="h-full w-full object-cover"
         />
       ) : (
-        <Icon
-          icon={getFileTypeIcon(file.mime_type, file.name)}
-          size={18}
-          className="text-zinc-500"
-        />
+        <span className="flex text-foreground-tertiary">
+          <Icon icon={getFileTypeIcon(file.mime_type, file.name)} size={18} />
+        </span>
       )}
     </div>
   );

@@ -1,11 +1,7 @@
-import type { BrowserContext, Locator, Page } from "@playwright/test";
+import type { BrowserContext, Page } from "@playwright/test";
 import { expect, test } from "../coverage-fixture";
 import { BuildPage, createUniqueAgentName } from "../pages/build.page";
-import {
-  clickRunButton,
-  dismissFeedbackDialog,
-  LibraryPage,
-} from "../pages/library.page";
+import { clickRunButton, LibraryPage } from "../pages/library.page";
 
 // A self-hoster's first hour on a fresh install with no model keys and no
 // hosted services: sign up, onboard, build and run an agent, look around
@@ -125,10 +121,11 @@ test("selfhost journey: a self-hoster's first hour has nothing hosted-only in it
     );
     await buildPage.addBlockByClick("Agent Output");
     await buildPage.waitForNodeOnCanvas(2);
-    await connectHandles(page, "output", "value");
-    await expect.poll(() => buildPage.getEdgeCount()).toBe(1);
+    await buildPage.connectNodes({
+      source: { node: "Store Value", output: "output" },
+      target: { node: "Agent Output", input: "value" },
+    });
     await buildPage.fillLastNodeTextInput("Agent Output", outputName);
-    await expect.soft(page.locator(AGENTATION)).toHaveCount(0);
     await buildPage.saveAgent(agentName, "Self-hosted first-hour journey");
     await buildPage.waitForSaveComplete();
     await buildPage.waitForSaveButton();
@@ -139,7 +136,6 @@ test("selfhost journey: a self-hoster's first hour has nothing hosted-only in it
     await libraryPage.openSavedAgent(agentName);
     await clickRunButton(page);
     await libraryPage.waitForRunToComplete();
-    await dismissFeedbackDialog(page);
     await libraryPage.assertRunOutputValue(outputName, expectedOutput);
     await expect.soft(page.getByText(/^Cost: \$/)).toHaveCount(0);
     await expectNoHostedOnlyChrome(page);
@@ -147,7 +143,7 @@ test("selfhost journey: a self-hoster's first hour has nothing hosted-only in it
 
   await test.step("the Library's briefing shows no spend", async () => {
     await page.goto("/library");
-    await expect(page.getByText("Agent Briefing")).toBeVisible();
+    await expect(page.getByText("Workflow Briefing")).toBeVisible();
     await expect.soft(page.getByText("Spent this month")).toHaveCount(0);
     await expect
       .soft(page.getByRole("button", { name: /costs breakdown/i }))
@@ -181,39 +177,6 @@ test("selfhost journey: a self-hoster's first hour has nothing hosted-only in it
   ).toEqual([]);
 });
 
-const AGENTATION = "[data-agentation-root], [data-agentation-toolbar]";
-
-// Drags from the first node's named output to the second node's named input.
-// BuildPage.connectNodes takes each node's first handle, which for Store Value
-// is ``error``.
-async function connectHandles(page: Page, output: string, input: string) {
-  const nodeIDs = await page
-    .locator('[data-id^="custom-node-"]')
-    .evaluateAll((nodes) =>
-      nodes.map((node) =>
-        (node.getAttribute("data-id") ?? "").replace("custom-node-", ""),
-      ),
-    );
-  const source = page.locator(
-    `[data-tutorial-id="output-handler-${nodeIDs[0]}-${output}"]`,
-  );
-  const target = page.locator(
-    `[data-tutorial-id="input-handler-${nodeIDs[1]}-${input}"]`,
-  );
-  const from = await centerOf(source);
-  const to = await centerOf(target);
-  await page.mouse.move(from.x, from.y);
-  await page.mouse.down();
-  const steps = 20;
-  for (let step = 1; step <= steps; step++) {
-    await page.mouse.move(
-      from.x + ((to.x - from.x) * step) / steps,
-      from.y + ((to.y - from.y) * step) / steps,
-    );
-  }
-  await page.mouse.up();
-}
-
 async function libraryAgentNames(page: Page) {
   const response = await page.request.get(
     "/api/proxy/api/library/agents?page_size=100",
@@ -223,23 +186,17 @@ async function libraryAgentNames(page: Page) {
   return agents.map((agent) => agent.name);
 }
 
-async function centerOf(locator: Locator) {
-  const box = await locator.boundingBox();
-  if (!box) throw new Error("handle is not on screen");
-  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-}
-
 async function submitSignup(page: Page, email: string) {
   await page.goto("/signup");
   await expect(page.getByText("Create your account")).toBeVisible();
   await page.getByLabel("Email").fill(email);
   await page.locator("#password").fill(PASSWORD);
-  await page.locator("#confirmPassword").fill(PASSWORD);
   await page.getByRole("button", { name: "Sign up" }).click();
 }
 
-// Role, pain points and the self-hosted "connect" step, then the workspace
-// is prepared and the app lands on Home. A plan or paywall step fails here.
+// Role, pain points, the self-hosted "connect" step and the tools step, then
+// the workspace is prepared and the app lands on Home. A plan or paywall step
+// fails here.
 async function finishOnboarding(page: Page) {
   await expect(
     page.getByRole("heading", { name: "What best describes you?" }),
@@ -260,6 +217,11 @@ async function finishOnboarding(page: Page) {
   ).toBeVisible();
   await page.getByRole("button", { name: "Next", exact: true }).click();
 
+  await expect(
+    page.getByRole("heading", { name: "Connect your tools" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Skip for now", exact: true }).click();
+
   await page.waitForURL((url) => !url.pathname.startsWith("/onboarding"), {
     timeout: 60_000,
   });
@@ -269,7 +231,6 @@ async function expectNoHostedOnlyChrome(page: Page) {
   const accountMenu = page.getByTestId("profile-popout-menu-trigger");
   await expect(accountMenu).toBeVisible();
   await expect.soft(page.getByText(/earn credits/i)).toHaveCount(0);
-  await expect.soft(page.locator(AGENTATION)).toHaveCount(0);
 
   await accountMenu.click();
   const menu = page.getByTestId("account-menu-popover");

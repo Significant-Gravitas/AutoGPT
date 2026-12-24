@@ -1,7 +1,6 @@
 import {
   buildKickoffMessage,
   clearKickoffPending,
-  type ExpertKickoffMetadata,
   getKickoffStatus,
   type KickoffAttemptToken,
   markKickoffDone,
@@ -9,24 +8,40 @@ import {
   withKickoffLock,
 } from "@/app/(platform)/copilot/expertKickoff";
 import { describeChatError } from "@/app/(platform)/copilot/chatErrorGuidance";
-import { convertChatSessionMessagesToUiMessages } from "@/app/(platform)/copilot/helpers/convertChatSessionToUiMessages";
+import { useHydratedChatSession } from "@/hooks/useHydratedChatSession";
 import { queueFollowUpMessage } from "@/app/(platform)/copilot/helpers/queueFollowUpMessage";
+import {
+  hasAttachments,
+  validateAttachments,
+  type OutgoingMessage,
+} from "@/app/(platform)/copilot/helpers/sendWithAttachments";
+import {
+  buildStoredAttachmentParts,
+  type WorkspaceAttachment,
+} from "@/app/(platform)/copilot/helpers/workspaceAttachments";
 import { latestExpertSessionParams } from "@/app/(platform)/copilot/expertSessionQuery";
+import { usePendingOnboardingSession } from "@/app/(platform)/copilot/components/ExpertOnboardingCard/usePendingOnboardingSession";
 import { useCopilotPendingChips } from "@/app/(platform)/copilot/useCopilotPendingChips";
 import { useCopilotStream } from "@/app/(platform)/copilot/useCopilotStream";
+import { useCopilotTenantScope } from "@/app/(platform)/copilot/CopilotTenantScopeContext";
 import {
+  getGetV2GetSessionQueryKey,
+  getGetV2ListSessionsQueryKey,
   useGetV2GetSession,
   useGetV2ListSessions,
   usePostV2CreateSession,
 } from "@/app/api/__generated__/endpoints/chat/chat";
+import {
+  getTeamScopedQueryKey,
+  getTenantRequestInit,
+} from "@/components/contextual/TeamPicker/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import * as Sentry from "@sentry/nextjs";
-import type { UIDataTypes, UIMessage, UITools } from "ai";
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { ChatTarget } from "./helpers";
-
-type UiMessages = UIMessage<unknown, UIDataTypes, UITools>[];
+import { useEffect, useRef, useState } from "react";
+import { textMessage, type ChatTarget } from "./helpers";
+import { recoverUnsentMessage, useExpertChatSend } from "./useExpertChatSend";
+import type { UploadTenantScope } from "@/lib/direct-upload";
 
 class SessionStartingError extends Error {}
 
@@ -40,11 +55,6 @@ function notifyStartFailed(error: unknown) {
   });
 }
 
-interface PendingSend {
-  text: string;
-  metadata?: ExpertKickoffMetadata;
-}
-
 interface KickoffAttempt {
   userId: string;
   expertId: string;
@@ -55,7 +65,7 @@ interface KickoffAttempt {
  *  once the prompt went out, so a failed kickoff hands the failure back to
  *  the composer or card that sent it instead of dropping the words. */
 interface QueuedSend {
-  text: string;
+  message: OutgoingMessage;
   resolve: () => void;
   reject: (err: unknown) => void;
 }
@@ -82,13 +92,14 @@ export function useExpertChatDrawer({
   const expertId = target?.expertId ?? null;
   const userId = useAuthStore((state) => state.user?.id) ?? null;
   const [sessionId, setSessionId] = useState<string | null>(null);
+  const sessionScopes = useRef(new Map<string, UploadTenantScope>());
   const [isCreating, setIsCreating] = useState(false);
   const [skipLatest, setSkipLatest] = useState(false);
   const [suppressOnboarding, setSuppressOnboarding] = useState(!!seedPrompt);
   const [kickoffCheckedFor, setKickoffCheckedFor] = useState<string | null>(
     null,
   );
-  const pendingPromptRef = useRef<PendingSend | null>(null);
+  const pendingPromptRef = useRef<OutgoingMessage | null>(null);
   const queuedBehindKickoffRef = useRef<QueuedSend | null>(null);
   const kickoffAttemptRef = useRef<KickoffAttempt | null>(null);
   // Every thread reset bumps the generation; a session create that resolves
@@ -99,14 +110,40 @@ export function useExpertChatDrawer({
 
   const { mutateAsync: createSession } = usePostV2CreateSession();
 
+  // The server finds a chat only in its own organization, which is the
+  // expert's, whichever one is open. An Otto chat starts in the open one.
+  const openScope = useCopilotTenantScope();
+  const newChatScope = target?.organizationId
+    ? {
+        organizationId: target.organizationId,
+        teamId: target.teamId ?? null,
+      }
+    : openScope;
+  const chatScope =
+    (sessionId ? sessionScopes.current.get(sessionId) : undefined) ??
+    (sessionId ? { ...newChatScope, teamId: null } : newChatScope);
+  // Chats are looked up in the organization alone. Naming a team hides those
+  // from before the expert joined it, and one that has moved out of it since.
+  const latestParams = latestExpertSessionParams(expertId);
+  const latestQueryKey = getTeamScopedQueryKey(
+    getGetV2ListSessionsQueryKey(latestParams),
+    newChatScope.organizationId,
+    null,
+  );
+  const latestRequest = getTenantRequestInit(newChatScope.organizationId, null);
+
   // Otto threads carry no expert id to look up by, so they always
   // start fresh; expert threads resume the latest one.
   const wantsLatest =
     isOpen && resumeLatest && !!expertId && !sessionId && !skipLatest;
-  const latestQuery = useGetV2ListSessions(
-    latestExpertSessionParams(expertId),
-    { query: { enabled: wantsLatest, refetchOnWindowFocus: false } },
-  );
+  const latestQuery = useGetV2ListSessions(latestParams, {
+    query: {
+      enabled: wantsLatest,
+      queryKey: latestQueryKey,
+      refetchOnWindowFocus: false,
+    },
+    request: latestRequest,
+  });
 
   useEffect(() => {
     if (!wantsLatest || latestQuery.data?.status !== 200) return;
@@ -125,10 +162,14 @@ export function useExpertChatDrawer({
     !isCreating &&
     kickoffCheckedFor !== expertId &&
     getKickoffStatus(userId, expertId) === "idle";
-  const kickoffCheckQuery = useGetV2ListSessions(
-    latestExpertSessionParams(expertId),
-    { query: { enabled: wantsKickoff, refetchOnWindowFocus: false } },
-  );
+  const kickoffCheckQuery = useGetV2ListSessions(latestParams, {
+    query: {
+      enabled: wantsKickoff,
+      queryKey: latestQueryKey,
+      refetchOnWindowFocus: false,
+    },
+    request: latestRequest,
+  });
 
   const startKickoffRef = useRef(startKickoff);
   startKickoffRef.current = startKickoff;
@@ -174,43 +215,80 @@ export function useExpertChatDrawer({
   ]);
 
   const sessionQuery = useGetV2GetSession(sessionId ?? "", undefined, {
+    request: getTenantRequestInit(chatScope.organizationId, null),
     query: {
       enabled: !!sessionId,
-      staleTime: Infinity,
-      refetchOnWindowFocus: false,
-      refetchOnMount: true,
+      queryKey: getTeamScopedQueryKey(
+        getGetV2GetSessionQueryKey(sessionId ?? ""),
+        chatScope.organizationId,
+        null,
+      ),
+      // Another tab (or a turn that finished while this chat was closed) may
+      // have saved messages this cache has never seen, so a cached thread is
+      // never trusted: it shows at once, then catches up on open, on regaining
+      // focus and on reconnecting.
+      staleTime: 0,
+      refetchOnMount: "always",
+      refetchOnWindowFocus: true,
+      refetchOnReconnect: true,
     },
   });
-  const hasActiveStream =
-    sessionQuery.data?.status === 200
-      ? !!sessionQuery.data.data.active_stream
-      : false;
-
-  const hydratedMessages = useMemo<UiMessages | undefined>(() => {
-    if (sessionQuery.data?.status !== 200 || !sessionId) return undefined;
-    return convertChatSessionMessagesToUiMessages(
-      sessionId,
-      sessionQuery.data.data.messages ?? [],
-      { isComplete: !hasActiveStream },
-    ).messages as UiMessages;
-  }, [sessionQuery.data, sessionId, hasActiveStream]);
-
-  const { messages, setMessages, sendMessage, stop, status, error } =
-    useCopilotStream({
-      userId,
-      sessionId,
-      hydratedMessages,
-      hasActiveStream,
-      refetchSession: sessionQuery.refetch,
-      copilotModel: undefined,
+  // The stats carry each saved turn's own duration, so a turn this tab did
+  // not stream is not labelled with the time of the last one it did.
+  const { hydration, stats } = useHydratedChatSession(
+    sessionQuery.data,
+    sessionId,
+  );
+  const { hasActiveStream } = hydration;
+  // A chat never changes organization, so the first one recorded is kept. Its
+  // team can change: a turn moves it to where its expert is now.
+  if (sessionQuery.data?.status === 200 && sessionId) {
+    const known = sessionScopes.current.get(sessionId);
+    sessionScopes.current.set(sessionId, {
+      organizationId: known
+        ? known.organizationId
+        : (sessionQuery.data.data.organization_id ?? null),
+      teamId: sessionQuery.data.data.team_id ?? null,
     });
+  }
+
+  const {
+    messages,
+    setMessages,
+    sendMessage,
+    stop: stopStream,
+    status,
+    error,
+    isReconnecting,
+    isFinishProbing,
+    followBackendTurn,
+  } = useCopilotStream({
+    sessionTenantScope: sessionId
+      ? sessionScopes.current.get(sessionId)
+      : undefined,
+    userId,
+    sessionId,
+    ...hydration,
+    refetchSession: sessionQuery.refetch,
+    copilotModel: undefined,
+  });
+  const { pendingSend, hold, release, send, stop } = useExpertChatSend({
+    sessionId,
+    status,
+    isReconnecting,
+    isFinishProbing,
+    sendMessage,
+    stop: stopStream,
+    getScope: (id) => sessionScopes.current.get(id),
+  });
 
   const hasAssistantReply = messages.some(
     (message) => message.role === "assistant",
   );
   useEffect(() => {
     const attempt = kickoffAttemptRef.current;
-    if (!attempt || status !== "ready" || !hasAssistantReply) return;
+    if (!attempt || !sessionId || status !== "ready" || !hasAssistantReply)
+      return;
     kickoffAttemptRef.current = null;
     void withKickoffLock(attempt.userId, attempt.expertId, async () => {
       markKickoffDone(attempt.userId, attempt.expertId, attempt.token);
@@ -220,13 +298,13 @@ export function useExpertChatDrawer({
         const queued = takeQueued();
         if (!queued) return;
         try {
-          await sendMessage({ text: queued.text });
+          await send(sessionId, queued.message);
           queued.resolve();
         } catch (err) {
           queued.reject(err);
         }
       });
-  }, [hasAssistantReply, sendMessage, status]);
+  }, [hasAssistantReply, send, sessionId, status]);
 
   useEffect(() => {
     const attempt = kickoffAttemptRef.current;
@@ -238,7 +316,31 @@ export function useExpertChatDrawer({
     }).catch(() => undefined);
   }, [error]);
 
+  // An empty thread opens the chat whose setup questions still wait, so the
+  // answers reach the expert that asked them and its card settles there.
+  const isEmptyThread =
+    !sessionId ||
+    (sessionQuery.data?.status === 200 &&
+      messages.length === 0 &&
+      status === "ready");
+  const pendingOnboarding = usePendingOnboardingSession(
+    expertId,
+    isOpen &&
+      isEmptyThread &&
+      !suppressOnboarding &&
+      !isCreating &&
+      !pendingSend,
+  );
+  useEffect(() => {
+    const pending = pendingOnboarding.sessionId;
+    if (!pending || pending === sessionId) return;
+    setSessionId(pending);
+  }, [pendingOnboarding.sessionId, sessionId]);
+
   const { queuedMessages, queueMessage } = useCopilotPendingChips({
+    sessionTenantScope: sessionId
+      ? sessionScopes.current.get(sessionId)
+      : undefined,
     sessionId,
     status,
     messages,
@@ -259,23 +361,28 @@ export function useExpertChatDrawer({
     setKickoffCheckedFor(null);
     pendingPromptRef.current = null;
     takeQueued()?.reject(new Error("The chat was reset"));
+    release();
     kickoffAttemptRef.current = null;
     setSeedToSend(seedPrompt);
     setSuppressOnboarding(!!seedPrompt);
-  }, [threadKey, seedPrompt, setMessages]);
+  }, [threadKey, seedPrompt, setMessages, release]);
 
   useEffect(() => {
     if (!seedToSend) return;
     setSeedToSend(null);
-    void startSessionRef.current({ text: seedToSend }).catch(notifyStartFailed);
+    void startSessionRef
+      .current(textMessage(seedToSend))
+      .catch(notifyStartFailed);
   }, [seedToSend]);
 
   useEffect(() => {
     if (!sessionId || !pendingPromptRef.current) return;
     const pending = pendingPromptRef.current;
     pendingPromptRef.current = null;
-    sendMessage({ text: pending.text, metadata: pending.metadata });
-  }, [sessionId, sendMessage]);
+    void send(sessionId, pending).catch((err: unknown) =>
+      recoverUnsentMessage(pending, err),
+    );
+  }, [sessionId, send]);
 
   function startNewThread() {
     setSuppressOnboarding(false);
@@ -288,13 +395,14 @@ export function useExpertChatDrawer({
     setKickoffCheckedFor(null);
     pendingPromptRef.current = null;
     takeQueued()?.reject(new Error("The chat was reset"));
+    release();
     kickoffAttemptRef.current = null;
   }
 
-  function queueBehindKickoff(text: string): Promise<void> {
+  function queueBehindKickoff(message: OutgoingMessage): Promise<void> {
     if (queuedBehindKickoffRef.current) throw new SessionStartingError();
     const settled = new Promise<void>((resolve, reject) => {
-      queuedBehindKickoffRef.current = { text, resolve, reject };
+      queuedBehindKickoffRef.current = { message, resolve, reject };
     });
     // The sender awaits `settled`; this handler only keeps a rejection that
     // lands before it does from surfacing as unhandled.
@@ -312,7 +420,7 @@ export function useExpertChatDrawer({
     const queued = takeQueued();
     if (!queued) return;
     try {
-      const started = await startSession({ text: queued.text });
+      const started = await startSession(queued.message);
       if (started) queued.resolve();
       else queued.reject(new Error("The chat was reset"));
     } catch (err) {
@@ -340,7 +448,8 @@ export function useExpertChatDrawer({
           await sendMessage(buildKickoffMessage(id, token));
           return true;
         }
-        return startSession(buildKickoffMessage(id, token), {
+        const kickoff = buildKickoffMessage(id, token);
+        return startSession(textMessage(kickoff.text, kickoff.metadata), {
           expertKickoff: true,
         });
       });
@@ -361,7 +470,7 @@ export function useExpertChatDrawer({
   }
 
   async function startSession(
-    firstMessage: PendingSend,
+    firstMessage: OutgoingMessage,
     options?: { expertKickoff?: boolean },
   ): Promise<boolean> {
     const generation = generationRef.current;
@@ -388,6 +497,10 @@ export function useExpertChatDrawer({
       if (response.status !== 200) {
         throw new Error("Failed to create expert chat session");
       }
+      sessionScopes.current.set(response.data.id, {
+        organizationId: response.data.organization_id ?? null,
+        teamId: response.data.team_id ?? null,
+      });
       pendingPromptRef.current = firstMessage;
       setSuppressOnboarding(true);
       setSessionId(response.data.id);
@@ -405,39 +518,50 @@ export function useExpertChatDrawer({
     }
   }
 
-  async function onSend(message: string) {
-    const trimmed = message.trim();
-    if (!trimmed) return;
-    if (!sessionId && isCheckingKickoff) {
-      await queueBehindKickoff(trimmed);
+  async function onSend(
+    text: string,
+    files?: File[],
+    workspaceFiles?: WorkspaceAttachment[],
+  ) {
+    const message: OutgoingMessage = {
+      text: text.trim(),
+      files: files ?? [],
+      parts: buildStoredAttachmentParts(workspaceFiles ?? []),
+    };
+    if (!message.text && !hasAttachments(message)) return;
+    if (!validateAttachments(message)) return;
+    if (!sessionId || needsKickoff()) {
+      // Nothing else draws the message until a session exists to send it to.
+      hold(message);
+      try {
+        await sendBeforeSession(message);
+      } catch (err) {
+        release(message);
+        throw err;
+      }
       return;
     }
-    if (
-      userId &&
-      expertId &&
-      kickoffCheckedFor === expertId &&
-      getKickoffStatus(userId, expertId) === "idle"
-    ) {
-      const sent = queueBehindKickoff(trimmed);
-      await startKickoff(userId, expertId);
-      await sent;
-      return;
-    }
-    if (!sessionId) {
-      await startSession({ text: trimmed });
+    if (hasAttachments(message)) {
+      void send(sessionId, message).catch((err: unknown) =>
+        recoverUnsentMessage(message, err),
+      );
       return;
     }
     const isInFlight = status === "streaming" || status === "submitted";
     if (isInFlight) {
       try {
-        await queueFollowUpMessage(sessionId, trimmed);
-        queueMessage(trimmed);
+        const scope = sessionScopes.current.get(sessionId);
+        if (!scope) throw new Error("Conversation scope is not ready");
+        await queueFollowUpMessage(sessionId, message.text, scope);
+        queueMessage(message.text);
       } catch (err) {
         if (
           err instanceof Error &&
           err.name === "QueueFollowUpNotActiveError"
         ) {
-          sendMessage({ text: trimmed });
+          void send(sessionId, message).catch((sendErr: unknown) =>
+            recoverUnsentMessage(message, sendErr),
+          );
           return;
         }
         Sentry.captureException(err);
@@ -446,7 +570,32 @@ export function useExpertChatDrawer({
       }
       return;
     }
-    sendMessage({ text: trimmed });
+    void send(sessionId, message).catch((err: unknown) =>
+      recoverUnsentMessage(message, err),
+    );
+  }
+
+  function needsKickoff() {
+    return (
+      !!userId &&
+      !!expertId &&
+      kickoffCheckedFor === expertId &&
+      getKickoffStatus(userId, expertId) === "idle"
+    );
+  }
+
+  async function sendBeforeSession(message: OutgoingMessage) {
+    if (!sessionId && isCheckingKickoff) {
+      await queueBehindKickoff(message);
+      return;
+    }
+    if (needsKickoff() && userId && expertId) {
+      const sent = queueBehindKickoff(message);
+      await startKickoff(userId, expertId);
+      await sent;
+      return;
+    }
+    await startSession(message);
   }
 
   // Cards fail quietly and keep their form, so this path owns the toast; the
@@ -465,21 +614,26 @@ export function useExpertChatDrawer({
     (kickoffCheckQuery.isFetching ||
       (!kickoffCheckQuery.isError && !kickoffCheckQuery.data));
   const isResolvingSession =
-    (!sessionId && wantsLatest && latestQuery.isLoading) || isCheckingKickoff;
+    (!sessionId && wantsLatest && latestQuery.isLoading) ||
+    isCheckingKickoff ||
+    (!sessionId && pendingOnboarding.isChecking);
 
   return {
     sessionId,
+    chatScope,
     startNewThread,
     messages,
+    turnStats: stats,
     status,
     error,
     stop,
     onSend,
     onActionSend,
+    followBackendTurn,
     queuedMessages,
     isResolvingSession,
-    isLoadingSession: !!sessionId && sessionQuery.isLoading,
     isCreating,
-    suppressOnboarding,
+    pendingSend,
+    isTurnSettling: isReconnecting || isFinishProbing || hasActiveStream,
   };
 }

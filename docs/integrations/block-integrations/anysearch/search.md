@@ -1,7 +1,16 @@
+---
+description: Search the web with AnySearch, covering general queries and 16 vertical domains such as finance, academic, health and legal.
+layout:
+  description:
+    visible: false
+---
+
 # AnySearch Search
 <!-- MANUAL: file_description -->
 Blocks for web search with AnySearch, an AI-native search API covering general and vertical search (17 domains). All blocks can call AnySearch anonymously (lower rate limit) or with an `ANYSEARCH_API_KEY` credential; the AnySearch Domains block discovers the live domain and sub-domain catalog at runtime.
 <!-- END MANUAL -->
+
+[AnySearch on AutoGPT](https://agpt.co/integrations/anysearch/)
 
 ## AnySearch
 

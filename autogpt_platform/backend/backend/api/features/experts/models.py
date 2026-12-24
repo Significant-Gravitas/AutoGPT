@@ -1,11 +1,12 @@
 import json
 from datetime import date, datetime
 from typing import Annotated, Literal
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
 
 from pydantic import (
     BaseModel,
     Field,
+    PrivateAttr,
     TypeAdapter,
     ValidationError,
     field_validator,
@@ -13,6 +14,11 @@ from pydantic import (
 )
 
 from backend.api.features.experts.avatar_catalog import resolve_avatar_url
+from backend.api.features.experts.avatar_sources import (
+    is_known_picture,
+    is_own_host,
+)
+from backend.copilot.autopilot_mode import AutopilotMode
 from backend.copilot.credential_selection import CredentialPins
 from backend.data.expert_run_output import OutputType
 from backend.data.skill_capacity import MAX_SKILLS_PER_EXPERT, skill_name_key
@@ -28,9 +34,8 @@ ExpertRunStatus = Literal[
 ]
 
 AI_DISCLOSURE_RULE = "The expert discloses that it is AI when acting externally."
-# Only some outward calls are actually gated for approval — is_irreversible_action
-# (backend/blocks/_base.py) marks only the irreversible blocks — so this is
-# phrased as expert behaviour, not a platform guarantee.
+# The platform gates outward calls only through the chat's approval gate, when
+# it is on, so this is phrased as expert behaviour, not a platform guarantee.
 EXTERNAL_ACTION_APPROVAL_RULE = "The expert asks for approval before acting externally."
 # Dual-audience: this tuple is both Soul-drawer UI copy and injected LLM
 # instruction text. Reword for one audience without silently breaking the other.
@@ -42,19 +47,23 @@ EXPERT_IDENTITY_MAX_LENGTH = 10_000
 _EXPERT_SOUL_TEXT_MAX_LENGTH = 4_000
 EXPERT_COLOR_MAX_LENGTH = 32
 EXPERT_AVATAR_URL_MAX_LENGTH = 2_000
+# Each repeat time of a routine is one scheduler job.
+MAX_ROUTINE_CRONS = 24
 
-# Avatars come from our own upload (an absolute https URL) or ship with a
-# roster template (a path under /public). Anything else — notably data:,
-# javascript: and plaintext http: — is refused so a stored value can never
-# carry script or be fetched unencrypted.
+# An avatar ships with the app (a path under /public), is one of our uploads (a
+# path or full address of this site or, with a single bucket, an https URL) or is
+# kept on another site, over https. Anything else — notably data:, javascript:,
+# plaintext http: on another site and any other address of this one — is refused.
 # Backslashes and tab/CR/LF are refused outright: browsers strip the control
 # characters and treat "\" as "/" for special schemes, so "/\evil.example/a.png"
 # would resolve to a third-party origin despite looking site-relative.
 _AVATAR_URL_FORBIDDEN_CHARS = ("\\", "\t", "\r", "\n")
+_NOT_A_PICTURE = "Avatar URL must be one of this site's pictures"
+_NOT_AN_ADDRESS = "Avatar URL must be an https URL or a relative path"
 
 
 def validate_avatar_url(value: str | None) -> str | None:
-    """Accept an absolute https URL or a site-relative path, else reject."""
+    """Accept a picture this site keeps, or an https URL on another, else reject."""
     if value is None:
         return None
     stripped = value.strip()
@@ -67,10 +76,20 @@ def validate_avatar_url(value: str | None) -> str | None:
     if stripped.startswith("//"):
         raise ValueError("Avatar URL must not be protocol-relative")
     if stripped.startswith("/"):
+        if not is_known_picture(stripped):
+            raise ValueError(_NOT_A_PICTURE)
         return stripped
-    parsed = urlparse(stripped)
-    if parsed.scheme != "https" or not parsed.netloc:
-        raise ValueError("Avatar URL must be an https URL or a relative path")
+    parsed = urlsplit(stripped)
+    if parsed.scheme not in ("https", "http") or not parsed.hostname:
+        raise ValueError(_NOT_AN_ADDRESS)
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("Avatar URL must not contain a username or password")
+    if is_own_host(parsed.hostname):
+        if not is_known_picture(stripped):
+            raise ValueError(_NOT_A_PICTURE)
+        return stripped
+    if parsed.scheme != "https":
+        raise ValueError(_NOT_AN_ADDRESS)
     return stripped
 
 
@@ -147,6 +166,12 @@ class ExpertIdentity(BaseModel):
     role: str
     job_title: str | None = None
     is_archived: bool
+    # The approval mode a new web chat with this expert starts on.
+    autopilot_mode: AutopilotMode | None = None
+    # When the expert joined the team: the sidebar lists a new expert before
+    # their first chat. ``None`` only where a caller builds the identity by
+    # hand without it.
+    created_at: datetime | None = None
 
     @field_validator("avatar_url")
     @classmethod
@@ -228,6 +253,9 @@ _DAY_ONE_ITEMS: TypeAdapter[list[ExpertDayOneItem]] = TypeAdapter(
 
 
 class ExpertRoutine(BaseModel):
+    user_id: str | None = None
+    organization_id: str | None = None
+    team_id: str | None = None
     """Standing work done unattended, as the API and the fire path see it.
 
     A template's row is a proposal; a hire's row is that proposal until
@@ -299,6 +327,10 @@ class Expert(BaseModel):
     boundaries: str
     protected_soul_rules: list[str]
     is_template: bool
+    # Roster templates only (``experts.visibility``): a draft is shown only to
+    # staff, and an access flag only to the users that PostHog flag is on for.
+    is_draft: bool = False
+    access_flag: str | None = None
     source_template_id: str | None
     is_archived: bool
     workflows: list[ExpertWorkflowRef]
@@ -314,9 +346,25 @@ class Expert(BaseModel):
     # and the pause flag set on budget breach or archive.
     weekly_budget: int | None = None
     weekly_spend: int = 0
+    # Optional shorter caps (None = no limit) with their current-window
+    # spend, and when each window next starts from zero on its own.
+    daily_budget: int | None = None
+    daily_spend: int = 0
+    daily_resets_at: datetime | None = None
+    five_hour_budget: int | None = None
+    five_hour_spend: int = 0
+    five_hour_resets_at: datetime | None = None
     schedules_paused_at: datetime | None = None
+    # Set while the owner has paused nightly skill learning for this expert.
+    # Existing skills stay usable; only future automated learning stops.
+    learning_paused_at: datetime | None = None
+    # Approval mode every new web chat with this expert starts on; None =
+    # platform default. Hire-only, never set on templates.
+    autopilot_mode: AutopilotMode | None = None
     # Owner-scoped grouping. None = ungrouped ("unpodded").
     pod_id: str | None = None
+    organization_id: str | None = None
+    team_id: str | None = None
     # A hire's workflows, skills and routines land after it is returned.
     setup_status: ExpertSetupStatus = "ready"
     # What setup could not install; re-hiring the template retries it.
@@ -342,6 +390,22 @@ class ExpertTemplate(Expert):
 
     # What a hire gets installed, in roster order; a template's `skills` is unused.
     bundled_skills: list[ExpertBundledSkill] = Field(default_factory=list)
+
+
+class CheckedExpert(BaseModel):
+    """An owner's active PRIVATE expert, with the owner's personal
+    organization and team that the expert's work belongs to.
+
+    Only the expert's own columns are loaded. Roster enrichments such as
+    workflows, credential counts/providers, latest run and weekly spend
+    retain their model defaults; those values are not authoritative. Use
+    the roster's get_expert or list_experts paths when those fields are needed.
+    """
+
+    # The expert's own columns only: no workflows, latest run or spend.
+    expert: Expert
+    organization_id: str
+    team_id: str | None
 
 
 # Membership is deliberately not embedded: clients already hold the expert
@@ -375,6 +439,8 @@ class ExpertRun(BaseModel):
     started_at: datetime | None
     ended_at: datetime | None
     link: str | None
+    organization_id: str | None = None
+    team_id: str | None = None
 
 
 class ExpertActivityDay(BaseModel):
@@ -404,10 +470,26 @@ class ExpertDetachPreview(BaseModel):
 
 class HireResult(BaseModel):
     expert: Expert
+    # False when the expert was already on the team and nothing changed. Kept
+    # out of the response, which stays the expert.
+    _joined: bool = PrivateAttr(default=True)
+
+    @classmethod
+    def of(cls, expert: Expert, joined: bool) -> "HireResult":
+        result = cls(expert=expert)
+        result._joined = joined
+        return result
+
+    @property
+    def joined(self) -> bool:
+        return self._joined
 
 
 # Where a hire was made, for the ``expert_hired`` analytics event.
 HireSurface = Literal["onboarding", "expert_page", "copilot"]
+# What made it, when that is more than a person picking one expert: "plan" is
+# the onboarding plan's team hired once the trial starts.
+HireVia = Literal["plan"]
 
 
 RaiseAttachmentKind = Literal["workflow", "skill"]
@@ -537,12 +619,35 @@ class ExpertSoulUpdate(BaseModel):
 
 
 class ExpertBudgetUpdate(BaseModel):
-    """Set an expert's weekly spend cap in credits (100 = $1).
+    """Set an expert's spend caps in credits (100 = $1).
 
-    ``None`` falls back to the platform default; ``0`` disables the cap.
+    Only the fields in the request change; omitted ones keep their value.
+    ``weekly_budget``: ``None`` falls back to the platform default, ``0``
+    disables the cap. ``daily_budget`` and ``five_hour_budget`` are optional
+    extra caps: ``None`` or ``0`` removes them.
     """
 
     weekly_budget: int | None = Field(default=None, ge=0, le=WEEKLY_BUDGET_MAX_CREDITS)
+    daily_budget: int | None = Field(default=None, ge=0, le=WEEKLY_BUDGET_MAX_CREDITS)
+    five_hour_budget: int | None = Field(
+        default=None, ge=0, le=WEEKLY_BUDGET_MAX_CREDITS
+    )
+
+
+class ExpertBudgetReset(BaseModel):
+    """Restart one spend window's counter. Billing is unaffected."""
+
+    window: Literal["week", "day", "fivehour"]
+
+
+class ExpertModeUpdate(BaseModel):
+    """Set the approval mode new web chats with an expert start on.
+
+    ``None`` clears it back to the platform default. The field is required,
+    so an empty body cannot clear it by accident.
+    """
+
+    autopilot_mode: AutopilotMode | None
 
 
 class ExpertAvatarUpdate(BaseModel):

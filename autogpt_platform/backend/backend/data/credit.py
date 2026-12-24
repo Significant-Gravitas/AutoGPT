@@ -3,7 +3,9 @@ import logging
 import time
 from abc import ABC, abstractmethod
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast, get_args
+from urllib.parse import urlsplit, urlunsplit
+from uuid import uuid4
 
 import stripe
 from prisma.enums import (
@@ -12,8 +14,13 @@ from prisma.enums import (
     NotificationType,
     SubscriptionTier,
 )
-from prisma.errors import PrismaError, UniqueViolationError
-from prisma.models import CreditRefundRequest, CreditTransaction, User, UserBalance
+from prisma.errors import DataError, PrismaError, UniqueViolationError
+from prisma.models import (
+    CreditRefundRequest,
+    CreditTransaction,
+    User,
+    UserBalance,
+)
 from prisma.types import (
     CreditRefundRequestCreateInput,
     CreditTransactionWhereInput,
@@ -22,9 +29,18 @@ from prisma.types import (
 from pydantic import BaseModel
 
 from backend.api.features.admin.model import UserHistoryResponse
+from backend.data import subscription_activation, subscription_trial_stripe
+from backend.data.account_deletion import refuse_closed_account
 from backend.data.block_cost_config import BLOCK_COSTS
+from backend.data.checked_calls import after_the_check
+from backend.data.credit_admin_lookup import search_history_keys, user_emails
 from backend.data.credit_history import get_credit_history
-from backend.data.db import query_raw_with_schema
+from backend.data.db import query_raw_with_schema, transaction
+from backend.data.db_errors import (
+    UNIQUE_VIOLATION,
+    database_out_of_reach,
+    sqlstate,
+)
 from backend.data.includes import MAX_CREDIT_REFUND_REQUESTS_FETCH
 from backend.data.model import (
     AutoTopUpConfig,
@@ -33,12 +49,29 @@ from backend.data.model import (
     TransactionHistory,
 )
 from backend.data.model import User as AppUser
-from backend.data.model import UserTransaction
-from backend.data.notifications import NotificationEventModel, OpsData
+from backend.data.model import UserCreditTransactionAdminView
+from backend.data.notifications import (
+    NotificationEventModel,
+    NotificationResult,
+    OpsData,
+)
 from backend.data.posthog_lifecycle_sync import schedule_posthog_lifecycle_sync
-from backend.data.stripe_client import stripe_call, stripe_list_items
+from backend.data.refund_notice import notice_sent, remember_notice
+from backend.data.spend_view import SpendView
+from backend.data.stripe_authentication import requires_authentication
+from backend.data.stripe_billing_period import billing_period
+from backend.data.stripe_client import (
+    api_base_override,
+    stripe_call,
+    stripe_dict,
+    stripe_list_items,
+)
+from backend.data.stripe_invoice_payments import paid_outside_stripe
 from backend.data.subscription_checkout import (
+    CLASSIC_BILLING_MODE,
     ensure_no_unconverted_trial,
+    expire_all_open_checkouts,
+    expire_if_account_closed,
     expire_other_subscription_checkouts,
     subscription_checkout_lock,
 )
@@ -52,18 +85,44 @@ from backend.data.subscription_pending_cache import (
     PendingChange,
     invalidate_pending_subscription_change,
 )
-from backend.data.subscription_trial_stripe import reconcile_trial_subscription
+from backend.data.subscription_trial import get_subscription_trial
+from backend.data.subscription_upgrade_cache import discard_subscription_upgrade_preview
+from backend.data.subscription_upgrade_models import (
+    StoredUpgradePreview,
+    UpgradePreviewUnavailable,
+)
+from backend.data.top_up_ledger import (
+    close_unactivated_top_up,
+    closed_without_credits,
+    mark_not_charged,
+)
+from backend.data.top_up_payment import (
+    ATTEMPT_ID_METADATA,
+    DisputeRule,
+    accept_open_dispute,
+    alert_activation_not_confirmed,
+    current_dispute,
+    dispute_rule,
+    top_up_payment_metadata,
+    unactivated_top_up,
+)
 from backend.data.user import get_user_by_id, get_user_email_by_id
+from backend.data.wallet_payment_state import invoice_paid_from_wallet
 from backend.notifications.queue import queue_notification_async
 from backend.util import posthog_client
 from backend.util.cache import cached
-from backend.util.exceptions import InsufficientBalanceError
+from backend.util.exceptions import (
+    InsufficientBalanceError,
+    NotAuthorizedError,
+    NotFoundError,
+    TopUpActivationUnconfirmedError,
+)
 from backend.util.feature_flag import Flag, get_feature_flag_value
 from backend.util.json import SafeJson, dumps
 from backend.util.metrics import DiscordChannel, discord_send_alert
 from backend.util.models import Pagination
 from backend.util.posthog_events import PostHogEvent
-from backend.util.retry import func_retry
+from backend.util.retry import create_retry_decorator
 from backend.util.settings import Settings
 
 if TYPE_CHECKING:
@@ -72,7 +131,34 @@ if TYPE_CHECKING:
 
 settings = Settings()
 stripe.api_key = settings.secrets.stripe_api_key
+if api_base := api_base_override(
+    settings.config.stripe_api_base, settings.secrets.stripe_api_key
+):
+    stripe.api_base = api_base
 logger = logging.getLogger(__name__)
+# Enabling a credit transaction is safe to repeat: it enables only an inactive
+# transaction, so one an earlier try enabled is left as it is. A top-up enables
+# its transaction after its payment is taken, so it is tried again while the
+# database is out of reach (`database_out_of_reach`): its connection lost, or
+# no pooled connection free, whether answered busy or, after its call's
+# earlier writes, as Prisma's own error. Anything else it raises is its answer.
+# It takes at most `ENABLE_TRANSACTION_ATTEMPTS` tries, each waiting at most
+# its process's pool wait for a connection, with at most
+# `ENABLE_TRANSACTION_MAX_WAIT_SECONDS` between them: in the database manager,
+# whose pool wait is 10 s, 66 s besides the queries' own time, well inside its
+# clients' 300 s call timeout, so none of them sends the call again on top
+# (`credit_enable_retry_test` keeps it inside).
+# Out of tries, it raises `TopUpActivationUnconfirmedError`, which no client
+# sends again: a try whose connection was lost may have made the transaction
+# active all the same, so whether it is active is left to whoever settles it.
+ENABLE_TRANSACTION_ATTEMPTS = 5
+ENABLE_TRANSACTION_MAX_WAIT_SECONDS = 4.0
+_tried_while_the_database_is_out_of_reach = create_retry_decorator(
+    max_attempts=ENABLE_TRANSACTION_ATTEMPTS,
+    max_wait=ENABLE_TRANSACTION_MAX_WAIT_SECONDS,
+    context="Enabling a credit transaction",
+    retry_if=database_out_of_reach,
+)
 base_url = settings.config.frontend_base_url or settings.config.platform_base_url
 
 # Constants for test compatibility
@@ -124,6 +210,38 @@ class InvoiceListItem(BaseModel):
 # client-controlled header, so we validate them to keep attribution strictly
 # best-effort: a malformed ID must never break Checkout.
 _STRIPE_METADATA_VALUE_MAX_LEN = 500
+
+# Stripe fills this in the URL it redirects to, never in the success_url we keep.
+CHECKOUT_SESSION_ID_PLACEHOLDER = "{CHECKOUT_SESSION_ID}"
+
+# Stripe caps a USD charge at 8 digits, $999,999.99 (https://stripe.com/docs/currencies).
+MAX_TOP_UP_AMOUNT = 99_999_900
+
+
+class LedgerRow(Protocol):
+    """What either credit ledger's row says of a charge: the user's
+    (`CreditTransaction`) or an organization's (`OrgCreditTransaction`)."""
+
+    @property
+    def type(self) -> CreditTransactionType: ...
+
+    @property
+    def amount(self) -> int: ...
+
+    @property
+    def isActive(self) -> bool: ...
+
+
+def repeats_the_charge(spent: LedgerRow, cost: int) -> bool:
+    """Whether *spent*, the ledger's row under a spend's key, is the charge a
+    resend of that spend repeats: a usage row for the same amount, still
+    active. The org ledger also asks for the same member and team
+    (`backend.data.org_credit`)."""
+    return (
+        spent.type == CreditTransactionType.USAGE
+        and spent.amount == -cost
+        and spent.isActive
+    )
 
 
 def _sanitize_datafast_id(value: str | None) -> str | None:
@@ -183,6 +301,7 @@ class UserCreditBase(ABC):
         transaction_type: str | None = None,
         cursor: str | None = None,
         viewer_organization_id: str | None = None,
+        spend_view: SpendView | None = None,
     ) -> TransactionHistory:
         """
         Get the credit transactions for the user.
@@ -192,6 +311,8 @@ class UserCreditBase(ABC):
             transaction_count_limit (int): The transaction count limit.
             transaction_time_ceiling (datetime): The upper bound of the transaction time.
             transaction_type (str): The transaction type filter.
+            spend_view (SpendView): Which of an organization's charges the
+                reader sees; an organization's wallet needs it.
 
         Returns:
             TransactionHistory: The credit transactions for the user.
@@ -218,6 +339,7 @@ class UserCreditBase(ABC):
         cost: int,
         metadata: UsageTransactionMetadata,
         fail_insufficient_credits: bool = True,
+        transaction_key: str | None = None,
     ) -> int:
         """
         Spend the credits for the user based on the cost.
@@ -232,6 +354,12 @@ class UserCreditBase(ABC):
                 balance may go negative — used by post-flight reconciliation
                 so a delta charge that exceeds the wallet is captured as
                 debt instead of silently leaking.
+            transaction_key (str | None): A key the caller mints once per
+                charge, and sends again with it when the charge is sent
+                again, as the database manager's client does when an answer
+                is lost. A spend whose key is already in the ledger was made:
+                it debits nothing again and returns the balance it left. None
+                makes each call a spend of its own.
 
         Returns:
             int: The remaining balance.
@@ -377,8 +505,7 @@ class UserCreditBase(ABC):
         """
         pass
 
-    @staticmethod
-    async def create_billing_portal_session(user_id: str) -> str | None:
+    async def create_billing_portal_session(self, user_id: str) -> str | None:
         """Return a Stripe billing-portal URL, or None when there is nothing
         to manage.
 
@@ -410,6 +537,26 @@ class UserCreditBase(ABC):
         are disabled.
         """
         return []
+
+    async def activate_paid_top_up(
+        self, user_id: str, transaction_key: str, payment_intent: stripe.PaymentIntent
+    ) -> int | None:
+        """Activate the inactive top-up *payment_intent* paid for, as the
+        top-up itself does once its charge succeeds: its credits added, keyed
+        by the payment, the payment stored. Only the row of the attempt the
+        payment names is activated, so a later top-up that reused
+        *transaction_key* is never touched. The balance; None when nothing of
+        that attempt was left inactive under *transaction_key*."""
+        attempt_id = stripe_dict(payment_intent.metadata).get(ATTEMPT_ID_METADATA)
+        if not attempt_id:
+            return None
+        return await self._enable_transaction(
+            transaction_key=transaction_key,
+            user_id=user_id,
+            metadata=SafeJson({"payment_intent": payment_intent}),
+            new_transaction_key=str(payment_intent.id),
+            attempt_id=attempt_id,
+        )
 
     @staticmethod
     def time_now() -> datetime:
@@ -444,13 +591,52 @@ class UserCreditBase(ABC):
 
         return snapshot_balance, snapshot_time
 
-    @func_retry
     async def _enable_transaction(
         self,
         transaction_key: str,
         user_id: str,
         metadata: SafeJson,
         new_transaction_key: str | None = None,
+        attempt_id: str | None = None,
+    ):
+        """Make an inactive transaction active, its amount added to the
+        balance; None when it is missing or already active, or, given
+        *attempt_id*, when the row under the key was written by another
+        top-up attempt. Tried again while the database is out of reach
+        (`_tried_while_the_database_is_out_of_reach`), then
+        `TopUpActivationUnconfirmedError`, naming the payment and the
+        transaction."""
+        try:
+            return await self._enable_inactive_transaction(
+                transaction_key,
+                user_id,
+                metadata,
+                new_transaction_key,
+                attempt_id=attempt_id,
+            )
+        except Exception as error:
+            if not database_out_of_reach(error):
+                raise
+            payment = (
+                f"Payment {new_transaction_key}"
+                if new_transaction_key
+                else "The payment"
+            )
+            raise TopUpActivationUnconfirmedError(
+                f"{payment} went through, but the activation of credit "
+                f"transaction {transaction_key} of user {user_id} could not be "
+                f"confirmed: the database stayed out of reach for "
+                f"{ENABLE_TRANSACTION_ATTEMPTS} tries ({error})"
+            ) from error
+
+    @_tried_while_the_database_is_out_of_reach
+    async def _enable_inactive_transaction(
+        self,
+        transaction_key: str,
+        user_id: str,
+        metadata: SafeJson,
+        new_transaction_key: str | None,
+        attempt_id: str | None = None,
     ):
         # First check if transaction exists and is inactive (safety check)
         transaction = await CreditTransaction.prisma().find_first(
@@ -464,7 +650,10 @@ class UserCreditBase(ABC):
             # Transaction doesn't exist or is already active, return early
             return None
 
-        # Atomic operation to enable transaction and update user balance using UserBalance
+        # Atomic operation to enable transaction and update user balance using
+        # UserBalance. Both rows are locked: the balance so the add is serial,
+        # and the transaction so a second fulfilment of the same payment, which
+        # passed the check above before the first committed, adds nothing.
         result = await query_raw_with_schema(
             """
             WITH user_balance_lock AS (
@@ -484,8 +673,16 @@ class UserCreditBase(ABC):
                     ) as balance
             ),
             transaction_check AS (
-                SELECT * FROM {schema_prefix}"CreditTransaction" 
+                -- Locked, so of several fulfilments racing for one payment only
+                -- the first sees the row inactive: the others wait, re-check the
+                -- row as the first left it (active, re-keyed) and select nothing,
+                -- which makes the rest of this statement a no-op for them. Given
+                -- an attempt ($5), only that top-up attempt's row: a later top-up
+                -- that reused the key is never selected.
+                SELECT * FROM {schema_prefix}"CreditTransaction"
                 WHERE "transactionKey" = $1 AND "userId" = $2 AND "isActive" = false
+                  AND ($5::text IS NULL OR "metadata"->>'top_up_attempt_id' = $5)
+                FOR UPDATE
             ),
             balance_update AS (
                 INSERT INTO {schema_prefix}"UserBalance" ("userId", "balance", "updatedAt")
@@ -517,6 +714,7 @@ class UserCreditBase(ABC):
             user_id,  # $2
             dumps(metadata.data),  # $3 - use pre-serialized JSON string for JSONB
             new_transaction_key,  # $4
+            attempt_id,  # $5
         )
 
         if result:
@@ -545,6 +743,7 @@ class UserCreditBase(ABC):
         transaction_key: str | None = None,
         ceiling_balance: int | None = None,
         fail_insufficient_credits: bool = True,
+        floor_balance: int = 0,
         metadata: SafeJson = SafeJson({}),
     ) -> tuple[int, str]:
         """
@@ -601,6 +800,7 @@ class UserCreditBase(ABC):
             transaction_key (str | None): The transaction key. Avoids adding transaction if the key already exists.
             ceiling_balance (int | None): The ceiling balance. Avoids adding more credits if the balance is already above the ceiling.
             fail_insufficient_credits (bool): Whether to fail if the user has insufficient credits.
+            floor_balance (int): The lowest balance a deduction may leave when insufficient credits fail it.
             metadata (Json): The metadata of the transaction.
 
         Returns:
@@ -656,7 +856,7 @@ class UserCreditBase(ABC):
                         $5::boolean = false OR  -- Allow inactive transactions
                         $2 >= 0 OR              -- Allow positive amounts (top-ups, grants)
                         $8::boolean = false OR  -- Allow when insufficient balance check is disabled
-                        user_balance_lock.balance + $2 >= 0  -- Allow spending only when sufficient balance
+                        user_balance_lock.balance + $2 >= $11::int  -- Allow spending only when sufficient balance
                     )
                     ON CONFLICT ("userId") DO UPDATE SET
                         "balance" = EXCLUDED."balance",
@@ -687,7 +887,7 @@ class UserCreditBase(ABC):
                         $5::boolean = false OR  -- Allow inactive transactions
                         $2 >= 0 OR              -- Allow positive amounts (top-ups, grants)
                         $8::boolean = false OR  -- Allow when insufficient balance check is disabled
-                        user_balance_lock.balance + $2 >= 0  -- Allow spending only when sufficient balance
+                        user_balance_lock.balance + $2 >= $11::int  -- Allow spending only when sufficient balance
                     )
                     RETURNING "runningBalance", "transactionKey"
                 )
@@ -703,22 +903,17 @@ class UserCreditBase(ABC):
                 fail_insufficient_credits,  # $8 - check balance for spending
                 transaction_key,  # $9 - transaction key (nullable)
                 POSTGRES_INT_MIN,  # $10 - underflow protection
+                floor_balance,  # $11 - lowest balance a checked deduction may leave
             )
-        except Exception as e:
-            # Convert raw SQL unique constraint violations to UniqueViolationError
-            # for consistent exception handling throughout the codebase
-            error_str = str(e).lower()
-            if (
-                "already exists" in error_str
-                or "duplicate key" in error_str
-                or "unique constraint" in error_str
-            ):
-                # Extract table and constraint info for better error messages
-                # Re-raise as a UniqueViolationError but with proper format
-                # Create a minimal data structure that the error constructor expects
-                raise UniqueViolationError({"error": str(e), "user_facing_error": {}})
-            # For any other error, re-raise as-is
-            raise
+        except DataError as e:
+            # A key already in the ledger, raised as the UniqueViolationError
+            # its callers handle. Told by its SQLSTATE: the message is in the
+            # server's language, and can quote the row's own values.
+            if sqlstate(e) != UNIQUE_VIOLATION:
+                raise
+            raise UniqueViolationError(
+                {"error": str(e), "user_facing_error": {}}
+            ) from e
 
         if result:
             new_balance, tx_key = result[0]["balance"], result[0]["transactionKey"]
@@ -761,6 +956,15 @@ class UserCreditBase(ABC):
 
 
 class UserCredit(UserCreditBase):
+    def __init__(self, billing_user_id: str | None = None):
+        self.billing_user_id = billing_user_id
+
+    def _billing_user(self, user_id: str) -> str:
+        return self.billing_user_id or user_id
+
+    async def create_billing_portal_session(self, user_id: str) -> str | None:
+        return await super().create_billing_portal_session(self._billing_user(user_id))
+
     async def _send_refund_notification(
         self,
         kind: Literal["request", "processed"],
@@ -770,13 +974,14 @@ class UserCredit(UserCreditBase):
         reason: str,
         amount_cents: int,
         balance_cents: int,
-    ) -> None:
+    ) -> NotificationResult:
         """Internal mail to the refunds team. The amount leads, because it is
         what the person on call triages by, and every timestamp is absolute —
-        the email is read hours later."""
+        the email is read hours later. Whether the queue took it; a refused
+        one is reported in the result, not raised."""
         now = datetime.now(tz=timezone.utc)
         stamp = f"{now.day} {now.strftime('%b %Y')} at {now.strftime('%H:%M')} UTC"
-        await queue_notification_async(
+        return await queue_notification_async(
             NotificationEventModel[OpsData](
                 user_id=user.id,
                 type=NotificationType.OPS,
@@ -811,19 +1016,85 @@ class UserCredit(UserCreditBase):
         cost: int,
         metadata: UsageTransactionMetadata,
         fail_insufficient_credits: bool = True,
+        transaction_key: str | None = None,
     ) -> int:
+        user_id = self._billing_user(user_id)
         if cost == 0:
             return 0
 
-        balance, _ = await self._add_transaction(
-            user_id=user_id,
-            amount=-cost,
-            transaction_type=CreditTransactionType.USAGE,
-            metadata=SafeJson(metadata.model_dump()),
-            fail_insufficient_credits=fail_insufficient_credits,
-        )
+        try:
+            balance, _ = await self._add_transaction(
+                user_id=user_id,
+                amount=-cost,
+                transaction_type=CreditTransactionType.USAGE,
+                metadata=SafeJson(metadata.model_dump()),
+                fail_insufficient_credits=fail_insufficient_credits,
+                transaction_key=transaction_key,
+            )
+        except (UniqueViolationError, InsufficientBalanceError):
+            # The debit and its row are one statement, so a key already in
+            # the ledger rolls this one back. A balance the first send spent
+            # down refuses this one instead.
+            spent = await self._balance_left_by(user_id, transaction_key, cost)
+            if spent is None:
+                raise
+            # An earlier send of this spend made it, and its answer was lost:
+            # it isn't debited, or topped up, again.
+            return spent
 
-        # Auto top-up if balance is below threshold.
+        # The debit is committed, so nothing after it may fail the call: the
+        # database manager's client retries a failed spend, debiting it again.
+        async def top_up() -> None:
+            try:
+                await self._auto_top_up_after_spend(user_id, balance, metadata)
+            except Exception:
+                logger.exception(
+                    f"Auto top-up check failed for user {user_id}, balance: {balance}"
+                )
+
+        # A top-up can charge a card: in a checked write it waits until the
+        # write's barrier has let go, so its bounds never cut it off.
+        await after_the_check(top_up)
+        return balance
+
+    async def _balance_left_by(
+        self, user_id: str, transaction_key: str | None, cost: int
+    ) -> int | None:
+        """The balance the spend of *cost* keyed *transaction_key* left, when
+        the ledger has it; None when it doesn't, or for no key.
+
+        Raises:
+            ValueError: the ledger's row under the key is another charge: a
+                resend must match the charge it repeats, so this one is
+                neither answered as made nor made.
+        """
+        if transaction_key is None:
+            return None
+        spent = await CreditTransaction.prisma().find_unique(
+            where={
+                "creditTransactionIdentifier": {
+                    "transactionKey": transaction_key,
+                    "userId": user_id,
+                }
+            }
+        )
+        if spent is None:
+            return None
+        if not repeats_the_charge(spent, cost):
+            raise ValueError(
+                f"Spend key {transaction_key} already names another charge on "
+                f"user {user_id}'s ledger"
+            )
+        if spent.runningBalance is None:
+            # Defensive: the statement that writes a keyed spend's row
+            # records its balance, so none is expected without one.
+            return (await self._get_credits(user_id))[0]
+        return spent.runningBalance
+
+    async def _auto_top_up_after_spend(
+        self, user_id: str, balance: int, metadata: UsageTransactionMetadata
+    ) -> None:
+        """Top the user up if the spend left *balance* below their threshold."""
         auto_top_up = await get_auto_top_up(user_id)
         if (
             auto_top_up.threshold
@@ -844,8 +1115,6 @@ class UserCredit(UserCreditBase):
                     f"Auto top-up failed for user {user_id}, balance: {balance}, amount: {auto_top_up.amount}, error: {e}"
                 )
 
-        return balance
-
     async def top_up_credits(
         self,
         user_id: str,
@@ -853,6 +1122,7 @@ class UserCredit(UserCreditBase):
         organization_id: str | None = None,
         top_up_type: TopUpType = TopUpType.UNCATEGORIZED,
     ):
+        user_id = self._billing_user(user_id)
         await self._top_up_credits(
             user_id=user_id, amount=amount, top_up_type=top_up_type
         )
@@ -864,6 +1134,7 @@ class UserCredit(UserCreditBase):
         reason: str,
         transaction_key: str | None = None,
     ) -> int:
+        user_id = self._billing_user(user_id)
         if amount < 0:
             raise ValueError(f"Grant amount must not be negative: {amount}")
         try:
@@ -883,6 +1154,7 @@ class UserCredit(UserCreditBase):
     async def onboarding_reward(
         self, user_id: str, credits: int, step: "OnboardingStep"
     ):
+        user_id = self._billing_user(user_id)
         try:
             await self._add_transaction(
                 user_id=user_id,
@@ -901,7 +1173,8 @@ class UserCredit(UserCreditBase):
     async def top_up_refund(
         self, user_id: str, transaction_key: str, metadata: dict[str, str]
     ) -> int:
-        transaction = await CreditTransaction.prisma().find_first_or_raise(
+        user_id = self._billing_user(user_id)
+        transaction = await CreditTransaction.prisma().find_first(
             where={
                 "transactionKey": transaction_key,
                 "userId": user_id,
@@ -909,7 +1182,8 @@ class UserCredit(UserCreditBase):
                 "type": CreditTransactionType.TOP_UP,
             }
         )
-        balance = await self.get_credits(user_id)
+        if transaction is None:
+            raise NotFoundError(f"Top-up {transaction_key} not found")
         amount = transaction.amount
         refund_key_format = settings.config.refund_request_time_key_format
         refund_key = f"{transaction.createdAt.strftime(refund_key_format)}-{user_id}"
@@ -931,7 +1205,18 @@ class UserCredit(UserCreditBase):
                 "Unable to request a refund for this transaction, the request of the top-up transaction within the same week has already been made."
             )
 
-        if amount - balance > settings.config.refund_credit_tolerance_threshold:
+        # One locked step approves and deducts; the webhook only names the refund.
+        hold_key = _refund_hold_key(transaction_key)
+        try:
+            await self._add_transaction(
+                user_id=user_id,
+                amount=-amount,
+                transaction_type=CreditTransactionType.REFUND,
+                transaction_key=hold_key,
+                floor_balance=-settings.config.refund_credit_tolerance_threshold,
+                metadata=SafeJson({"refund_request_id": refund_request.id}),
+            )
+        except InsufficientBalanceError as e:
             user_data = await get_user_by_id(user_id)
             await self._send_refund_notification(
                 kind="request",
@@ -940,16 +1225,32 @@ class UserCredit(UserCreditBase):
                 refund_request_id=refund_request.id,
                 reason=refund_request.reason,
                 amount_cents=amount,
-                balance_cents=balance,
+                balance_cents=int(e.balance),
             )
             return 0  # Register the refund request for manual approval.
 
-        # Auto refund the top-up.
-        refund = await stripe_call(
-            stripe.Refund.create_async,
-            payment_intent=transaction_key,
-            metadata=metadata,
-        )
+        try:
+            refund = await stripe_call(
+                stripe.Refund.create_async,
+                payment_intent=transaction_key,
+                metadata=metadata,
+            )
+        except Exception:
+            # No money went back, unless the webhook has already settled the hold.
+            if await self._settle_refund_hold(
+                user_id,
+                transaction_key,
+                f"{hold_key}-FAILED",
+                SafeJson({"refund_request_id": refund_request.id}),
+            ):
+                await self._add_transaction(
+                    user_id=user_id,
+                    amount=amount,
+                    transaction_type=CreditTransactionType.REFUND,
+                    transaction_key=f"{hold_key}-RETURNED",
+                    metadata=SafeJson({"reason": "Refund failed, credits returned."}),
+                )
+            raise
         return refund.amount
 
     async def deduct_credits(self, request: stripe.Refund | stripe.Dispute):
@@ -960,31 +1261,50 @@ class UserCredit(UserCreditBase):
             return
 
         if isinstance(request, stripe.Dispute) and request.status != "lost":
+            # Nothing to take, but a paid top-up never activated is now owed.
+            if request.payment_intent:
+                await self._settle_unactivated_top_up(request)
+            await _report_won_after_its_take(request)
             logger.warning(
                 f"Skip processing dispute #{request.id} with status {request.status}"
             )
             return
 
-        transaction = await CreditTransaction.prisma().find_first_or_raise(
-            where={
-                "transactionKey": str(request.payment_intent),
-                "isActive": True,
-                "type": CreditTransactionType.TOP_UP,
-            }
-        )
-        if request.amount <= 0 or request.amount > transaction.amount:
+        transaction = await self._find_top_up(request)
+        if not transaction or await _top_up_of_an_erased_account(transaction, request):
+            return
+        # Stripe counts cents of the charge, which can differ from the credits granted.
+        credits = _top_up_credits_for_cents(transaction, request.amount)
+        if request.amount <= 0 or credits > transaction.amount:
             raise AssertionError(
                 f"Invalid amount to deduct ${request.amount / 100} from ${transaction.amount / 100} top-up"
             )
 
-        balance, _ = await self._add_transaction(
-            user_id=transaction.userId,
-            amount=-request.amount,
-            transaction_type=CreditTransactionType.REFUND,
-            transaction_key=request.id,
-            metadata=SafeJson(request),
-            fail_insufficient_credits=False,
-        )
+        if isinstance(request, stripe.Refund) and await self._settle_refund_hold(
+            transaction.userId,
+            transaction.transactionKey,
+            request.id,
+            SafeJson(request),
+        ):
+            await self._return_unheld(transaction, request.id, credits)
+            balance = await self.get_credits(transaction.userId)
+        else:
+            try:
+                balance, _ = await self._add_transaction(
+                    user_id=transaction.userId,
+                    amount=-credits,
+                    transaction_type=CreditTransactionType.REFUND,
+                    transaction_key=request.id,
+                    metadata=SafeJson(request),
+                    fail_insufficient_credits=False,
+                )
+            except UniqueViolationError:
+                # Taken already: on approval, when a chargeback opened, or by an
+                # earlier delivery, which may have settled a hold without
+                # returning its surplus.
+                if isinstance(request, stripe.Refund):
+                    await self._return_unheld(transaction, request.id, credits)
+                balance = await self.get_credits(transaction.userId)
 
         # Update the result of the refund request if it exists.
         await CreditRefundRequest.prisma().update_many(
@@ -993,14 +1313,18 @@ class UserCredit(UserCreditBase):
                 "transactionKey": transaction.transactionKey,
             },
             data={
-                "amount": request.amount,
+                "amount": credits,
                 "status": CreditRefundRequestStatus.APPROVED,
                 "result": "The refund request has been approved, the amount will be credited back to your account.",
             },
         )
-
+        # One notice a refund or dispute, marked only once the queue took it:
+        # a refused one fails this delivery, so the next sends it; a stop
+        # after the send only repeats it.
+        if await notice_sent(request.id):
+            return
         user_data = await get_user_by_id(transaction.userId)
-        await self._send_refund_notification(
+        queued = await self._send_refund_notification(
             kind="processed",
             user=user_data,
             transaction_id=transaction.transactionKey,
@@ -1009,21 +1333,60 @@ class UserCredit(UserCreditBase):
             amount_cents=transaction.amount,
             balance_cents=balance,
         )
+        if not queued.success:
+            raise RuntimeError(f"Refund notice for {request.id} was not queued")
+        await remember_notice(request.id)
 
     async def handle_dispute(self, dispute: stripe.Dispute):
-        transaction = await CreditTransaction.prisma().find_first_or_raise(
-            where={
-                "transactionKey": str(dispute.payment_intent),
-                "isActive": True,
-                "type": CreditTransactionType.TOP_UP,
-            }
-        )
+        transaction = await self._find_top_up(dispute)
+        if not transaction or await _top_up_of_an_erased_account(transaction, dispute):
+            return
+        # Read after the lookup, which may have settled the top-up on its own
+        # read: this one is never the older of the two.
+        dispute = await current_dispute(dispute)
+        if not str(dispute.status).endswith("needs_response"):
+            # No longer ours to answer; its closing event settles the credits.
+            # A take this delivery made after a won close ran is reported here:
+            # that close saw no take to report.
+            await _report_won_after_its_take(dispute)
+            logger.warning(
+                f"Not answering dispute {dispute.id} ({dispute.status}): it no"
+                " longer waits for a response"
+            )
+            return
         user_id = transaction.userId
         amount = dispute.amount
-        balance = await self.get_credits(user_id)
+        credits = _top_up_credits_for_cents(transaction, amount)
+        floor = settings.config.refund_credit_tolerance_threshold
 
-        # If the user has enough balance, just let them win the dispute.
-        if balance - amount >= settings.config.refund_credit_tolerance_threshold:
+        # If the user has enough balance, let them win the dispute. A chargeback's
+        # credits are taken now: `deduct_credits` only runs once it has closed.
+        if dispute.status.startswith("warning_"):
+            # An inquiry is not a chargeback; its credits go only if it is lost.
+            accepted = await self.get_credits(user_id) - credits >= floor
+        else:
+            try:
+                await self._add_transaction(
+                    user_id=user_id,
+                    amount=-credits,
+                    transaction_type=CreditTransactionType.REFUND,
+                    transaction_key=dispute.id,
+                    floor_balance=floor,
+                    metadata=SafeJson(dispute),
+                )
+            except InsufficientBalanceError:
+                # A repeat delivery finds its own take, at any balance.
+                accepted = (
+                    await CreditTransaction.prisma().find_first(
+                        where={"transactionKey": dispute.id, "userId": user_id}
+                    )
+                    is not None
+                )
+            except UniqueViolationError:
+                accepted = True  # A repeat delivery: the credits are taken already.
+            else:
+                accepted = True
+        if accepted:
             logger.warning(f"Accepting dispute from {user_id} for ${amount / 100}")
             dispute.close()
             return
@@ -1066,12 +1429,182 @@ class UserCredit(UserCreditBase):
             "\nThis evidence demonstrates that the transaction was authorized and that the charged amount was used to render the service as agreed."
             "\nAdditionally, we provide an automated refund functionality, so the user could have used it if they were not satisfied with the service. "
         )
-        evidence: stripe.Dispute.ModifyParamsEvidence = {
+        evidence: stripe.params.DisputeModifyParamsEvidence = {
             "product_description": "AutoGPT Platform Credits",
             "customer_email_address": user.email,
             "uncategorized_text": evidence_text[:20000],
         }
         await stripe_call(stripe.Dispute.modify_async, dispute.id, evidence=evidence)
+
+    async def _settle_refund_hold(
+        self,
+        user_id: str,
+        payment_intent: str,
+        new_transaction_key: str,
+        metadata: SafeJson,
+    ) -> bool:
+        """Rename the credits `top_up_refund` holds for a refund of `payment_intent`.
+        Matched by payment intent alone: a refund's cents need not equal the credits."""
+        renamed = await CreditTransaction.prisma().update_many(
+            where={
+                "transactionKey": _refund_hold_key(payment_intent),
+                "userId": user_id,
+            },
+            data={"transactionKey": new_transaction_key, "metadata": metadata},
+        )
+        return renamed > 0
+
+    async def _return_unheld(
+        self, top_up: CreditTransaction, refund_id: str, credits: int
+    ) -> None:
+        """Give back, once, what a settled hold took beyond its refund's credits."""
+        if credits >= top_up.amount:
+            return
+        settled = await CreditTransaction.prisma().find_first(
+            where={"transactionKey": refund_id, "userId": top_up.userId}
+        )
+        if settled is None or settled.amount != -top_up.amount:
+            return  # Deducted directly at the refund's own size: nothing was held.
+        try:
+            await self._add_transaction(
+                user_id=top_up.userId,
+                amount=top_up.amount - credits,
+                transaction_type=CreditTransactionType.REFUND,
+                transaction_key=f"{refund_id}-UNHELD",
+                metadata=SafeJson({"reason": "Held more than this refund paid back."}),
+            )
+        except UniqueViolationError:
+            pass
+
+    async def _find_top_up(
+        self, request: stripe.Refund | stripe.Dispute
+    ) -> CreditTransaction | None:
+        active_top_up: CreditTransactionWhereInput = {
+            "transactionKey": str(request.payment_intent),
+            "isActive": True,
+            "type": CreditTransactionType.TOP_UP,
+        }
+        transaction = await CreditTransaction.prisma().find_first(where=active_top_up)
+        if transaction:
+            return transaction
+        if request.payment_intent and await self._settle_unactivated_top_up(request):
+            # None when the top-up was closed without credits.
+            return await CreditTransaction.prisma().find_first(where=active_top_up)
+        # A Checkout top-up stays keyed by its session until fulfilled, so a miss
+        # raises (Stripe retries) unless the payment cannot have bought credits.
+        if not request.payment_intent or not await self._paid_invoice_without_credits(
+            str(request.payment_intent)
+        ):
+            raise RuntimeError(
+                f"No active top-up matches {request.id} (payment intent "
+                f"{request.payment_intent}); retrying until one is fulfilled"
+            )
+        # A dispute is a chargeback someone must answer in Stripe; only ERROR reaches Sentry.
+        log = logger.error if isinstance(request, stripe.Dispute) else logger.warning
+        log(
+            f"Ignoring {request.id} (${request.amount / 100:.2f}): payment intent "
+            f"{request.payment_intent} paid a subscription invoice, which grants no credits"
+        )
+        return None
+
+    async def _settle_unactivated_top_up(
+        self, request: stripe.Refund | stripe.Dispute
+    ) -> bool:
+        """Settle *request* against a paid top-up whose credits were never
+        activated. Its credits follow the money (`dispute_rule`): a refund, an
+        inquiry or a won chargeback activates it, then the existing handling
+        runs as for any top-up; a chargeback for part of the payment also takes
+        that part; one for all of it closes the top-up without credits and is
+        accepted. A dispute is ruled on as Stripe has it now. True when the
+        payment was such a top-up."""
+        payment_intent_id = str(request.payment_intent)
+        top_up = await unactivated_top_up(payment_intent_id)
+        # Read after the row on purpose: a delivery can arrive after the
+        # dispute moved on, and the row may move while this one is read.
+        current = (
+            await current_dispute(request)
+            if isinstance(request, stripe.Dispute)
+            else request
+        )
+        if top_up is None:
+            return await self._settled_before(current, payment_intent_id)
+        rule = (
+            DisputeRule.ACTIVATE
+            if isinstance(current, stripe.Refund)
+            else dispute_rule(current, top_up.payment_intent.amount)
+        )
+        if top_up.account_erased:
+            rule = DisputeRule.CLOSE  # Nobody is left to credit.
+        if rule == DisputeRule.WAIT:
+            return True
+        if rule == DisputeRule.CLOSE:
+            # False when it was activated first: handled as for any top-up.
+            closed = await close_unactivated_top_up(top_up, current.id)
+            if closed and isinstance(current, stripe.Dispute):
+                await accept_open_dispute(current)
+            return True
+        activated = await self.activate_paid_top_up(
+            top_up.transaction.userId,
+            top_up.transaction.transactionKey,
+            top_up.payment_intent,
+        )
+        if rule == DisputeRule.ACTIVATE_AND_TAKE and isinstance(
+            current, stripe.Dispute
+        ):
+            # Nothing activated and closed without credits: a close won, so
+            # there is nothing to take. Active already: the take is still owed.
+            if activated is None and await self._settled_before(
+                current, payment_intent_id
+            ):
+                return True
+            await self._take_disputed_credits(top_up.transaction.userId, current)
+        return True
+
+    async def _settled_before(
+        self, request: stripe.Refund | stripe.Dispute, payment_intent_id: str
+    ) -> bool:
+        """Whether *payment_intent_id*'s top-up was closed without credits
+        earlier; a dispute still waiting for us is then accepted."""
+        if not await closed_without_credits(payment_intent_id):
+            return False
+        if isinstance(request, stripe.Dispute):
+            if request.status == "won":
+                # Our close is irreversible, so this needs a person.
+                logger.error(
+                    f"Dispute {request.id} of payment {payment_intent_id} was won,"
+                    " but its top-up was closed without credits; settle it by hand"
+                )
+            await accept_open_dispute(request)
+        return True
+
+    async def _take_disputed_credits(self, user_id: str, dispute: stripe.Dispute):
+        """Take, once, the credits a chargeback for part of a top-up took back,
+        under the dispute's id, which the dispute handling then finds as its
+        own and accepts. No floor: the top-up was inactive when the dispute
+        arrived, so that part is conceded whatever the balance."""
+        try:
+            await self._add_transaction(
+                user_id=user_id,
+                amount=-dispute.amount,
+                transaction_type=CreditTransactionType.REFUND,
+                transaction_key=dispute.id,
+                metadata=SafeJson(dispute),
+                fail_insufficient_credits=False,
+            )
+        except UniqueViolationError:
+            pass  # Taken already, by an earlier delivery.
+
+    async def _paid_invoice_without_credits(self, payment_intent_id: str) -> bool:
+        # With the grant on, a paid subscription invoice buys credits too.
+        if settings.config.enable_subscription_credit_grant:
+            return False
+        # Pinned: 2025-03-31.basil dropped PaymentIntent.invoice for InvoicePayment.
+        payment_intent = await stripe_call(
+            stripe.PaymentIntent.retrieve_async,
+            payment_intent_id,
+            stripe_version="2025-02-24.acacia",
+        )
+        return bool(stripe_dict(payment_intent).get("invoice"))
 
     async def _top_up_credits(
         self,
@@ -1096,6 +1629,10 @@ class UserCredit(UserCreditBase):
                     metadata["reason"] = {
                         "reason": f"Top up reason unknown for {user_id}"
                     }
+        # One per top-up, in its transaction and in its charge, so its payment
+        # names it even once a later top-up reuses the key.
+        attempt_id = str(uuid4())
+        metadata[ATTEMPT_ID_METADATA] = attempt_id
 
         if amount < 0:
             raise ValueError(f"Top up amount must not be negative: {amount}")
@@ -1128,62 +1665,118 @@ class UserCredit(UserCreditBase):
             stripe.PaymentMethod.list_async, customer=customer_id, type="card"
         )
         if not payment_methods:
+            await mark_not_charged(transaction_key, user_id, attempt_id)
             raise ValueError("No payment method found, please add it on the platform.")
 
         successful_transaction = None
         new_transaction_key = None
         charged: stripe.PaymentIntent | None = None
+        declined: stripe.CardError | None = None
+        needs_authentication = False
+        # A payment left processing, or waiting for its customer, may still go
+        # through, so the top-up can't be called one that charged nothing.
+        may_still_go_through = False
         for payment_method in payment_methods:
-            if transaction_type == CreditTransactionType.CARD_CHECK:
-                setup_intent = await stripe_call(
-                    stripe.SetupIntent.create_async,
-                    customer=customer_id,
-                    usage="off_session",
-                    confirm=True,
-                    payment_method=payment_method.id,
-                    automatic_payment_methods={
-                        "enabled": True,
-                        "allow_redirects": "never",
-                    },
-                )
-                if setup_intent.status == "succeeded":
-                    successful_transaction = SafeJson({"setup_intent": setup_intent})
-                    new_transaction_key = setup_intent.id
-                    break
-            else:
-                payment_intent = await stripe_call(
-                    stripe.PaymentIntent.create_async,
-                    amount=amount,
-                    currency="usd",
-                    description="AutoGPT Platform Credits",
-                    customer=customer_id,
-                    off_session=True,
-                    confirm=True,
-                    payment_method=payment_method.id,
-                    automatic_payment_methods={
-                        "enabled": True,
-                        "allow_redirects": "never",
-                    },
-                )
-                if payment_intent.status == "succeeded":
-                    successful_transaction = SafeJson(
-                        {"payment_intent": payment_intent}
+            # Stripe raises a decline rather than returning a failed intent, so
+            # catch it here or the first declined card stops the other cards
+            # from being tried.
+            try:
+                if transaction_type == CreditTransactionType.CARD_CHECK:
+                    setup_intent = await stripe_call(
+                        stripe.SetupIntent.create_async,
+                        customer=customer_id,
+                        usage="off_session",
+                        confirm=True,
+                        payment_method=payment_method.id,
+                        automatic_payment_methods={
+                            "enabled": True,
+                            "allow_redirects": "never",
+                        },
                     )
-                    new_transaction_key = payment_intent.id
-                    charged = payment_intent
+                    if setup_intent.status == "succeeded":
+                        successful_transaction = SafeJson(
+                            {"setup_intent": setup_intent}
+                        )
+                        new_transaction_key = setup_intent.id
+                        break
+                    # A card check on a 3D Secure card comes back this way
+                    # instead of raising.
+                    if setup_intent.status == "requires_action":
+                        needs_authentication = True
+                else:
+                    payment_intent = await stripe_call(
+                        stripe.PaymentIntent.create_async,
+                        amount=amount,
+                        currency="usd",
+                        description="AutoGPT Platform Credits",
+                        customer=customer_id,
+                        off_session=True,
+                        confirm=True,
+                        payment_method=payment_method.id,
+                        automatic_payment_methods={
+                            "enabled": True,
+                            "allow_redirects": "never",
+                        },
+                        # What the payment is for, kept by Stripe even if the
+                        # transaction is never activated (top_up_reconciliation).
+                        metadata=top_up_payment_metadata(
+                            transaction_key, user_id, top_up_type, attempt_id
+                        ),
+                    )
+                    if payment_intent.status == "succeeded":
+                        successful_transaction = SafeJson(
+                            {"payment_intent": payment_intent}
+                        )
+                        new_transaction_key = payment_intent.id
+                        charged = payment_intent
+                        break
+                    may_still_go_through = True
+            except stripe.CardError as e:
+                logger.warning(
+                    f"Card {payment_method.id} declined on top-up for user "
+                    f"{user_id}: code={e.code}, "
+                    f"decline_code={e.error.decline_code if e.error else None}"
+                )
+                declined = e
+                # An automatic top-up runs with nobody there and nothing
+                # backing off, so trying every card would multiply declined
+                # off-session charges, which issuers and Radar hold against us.
+                if top_up_type == TopUpType.AUTO:
                     break
 
         if not successful_transaction:
+            if not may_still_go_through:
+                # Every card declined, so nothing was charged.
+                await mark_not_charged(transaction_key, user_id, attempt_id)
+            if declined is not None:
+                raise CardDeclinedError(
+                    declined.user_message or "Your card was declined.",
+                    needs_authentication=requires_authentication(declined),
+                )
+            if needs_authentication:
+                raise CardDeclinedError(
+                    "Your card was declined.", needs_authentication=True
+                )
             raise ValueError(
                 f"Out of {len(payment_methods)} payment methods tried, none is supported"
             )
 
-        activation = await self._enable_transaction(
-            transaction_key=transaction_key,
-            new_transaction_key=new_transaction_key,
-            user_id=user_id,
-            metadata=successful_transaction,
-        )
+        try:
+            activation = await self._enable_transaction(
+                transaction_key=transaction_key,
+                new_transaction_key=new_transaction_key,
+                user_id=user_id,
+                metadata=successful_transaction,
+                attempt_id=attempt_id,
+            )
+        except Exception as error:
+            # The card was charged, so the credits are owed: reported once,
+            # for the reconciliation job to finish. A card check charged nothing.
+            if charged is not None:
+                await alert_activation_not_confirmed(
+                    transaction_key, str(charged.id), amount, top_up_type, error
+                )
+            raise
         # ``_enable_transaction`` returns None when the transaction is missing
         # or already active — skip the conversion event in that no-op case so
         # webhook/retry replays don't double-emit.
@@ -1206,10 +1799,19 @@ class UserCredit(UserCreditBase):
         datafast_visitor_id: str | None = None,
         datafast_session_id: str | None = None,
     ) -> str:
+        user_id = self._billing_user(user_id)
         if amount < 500 or amount % 100 != 0:
             raise ValueError(
                 f"Top up amount must be at least 500 credits and multiple of 100 but is {amount}"
             )
+        if amount > MAX_TOP_UP_AMOUNT:
+            raise ValueError(
+                f"Top up amount must be at most ${MAX_TOP_UP_AMOUNT // 100:,} but is ${amount // 100:,}"
+            )
+
+        # Past the auth cache, before a Stripe customer is made: closing
+        # expires the open Checkouts, and a closed account must get none.
+        await refuse_closed_account(user_id)
 
         # Resolve the Stripe Product ID from LD; when unset (default), keep the
         # legacy inline product_data path (Stripe creates an ephemeral product
@@ -1219,7 +1821,7 @@ class UserCredit(UserCreditBase):
         topup_product_id = await get_feature_flag_value(
             Flag.STRIPE_PRODUCT_ID_TOPUP.value, user_id, default=None
         )
-        line_items: list[stripe.checkout.Session.CreateParamsLineItem] = (
+        line_items: list[stripe.params.checkout.SessionCreateParamsLineItem] = (
             [
                 {
                     "price_data": {
@@ -1252,7 +1854,7 @@ class UserCredit(UserCreditBase):
             customer=await get_stripe_customer_id(user_id),
             line_items=line_items,
             mode="payment",
-            ui_mode="hosted",
+            ui_mode="hosted_page",
             payment_intent_data={"setup_future_usage": "off_session"},
             saved_payment_method_options={"payment_method_save": "enabled"},
             # {CHECKOUT_SESSION_ID} is filled by Stripe; the return page uses
@@ -1266,6 +1868,7 @@ class UserCredit(UserCreditBase):
             customer_update={"address": "auto"},
             metadata=_datafast_metadata(datafast_visitor_id, datafast_session_id),
         )
+        await expire_if_account_closed(user_id, checkout_session.id)
 
         await self._add_transaction(
             user_id=user_id,
@@ -1282,6 +1885,8 @@ class UserCredit(UserCreditBase):
     async def fulfill_checkout(
         self, *, session_id: str | None = None, user_id: str | None = None
     ):
+        if user_id is not None:
+            user_id = self._billing_user(user_id)
         if (not session_id and not user_id) or (session_id and user_id):
             raise ValueError("Either session_id or user_id must be provided")
 
@@ -1347,6 +1952,7 @@ class UserCredit(UserCreditBase):
     async def get_credits(
         self, user_id: str, organization_id: str | None = None
     ) -> int:
+        user_id = self._billing_user(user_id)
         balance, _ = await self._get_credits(user_id)
         return balance
 
@@ -1358,9 +1964,17 @@ class UserCredit(UserCreditBase):
         transaction_type: str | None = None,
         cursor: str | None = None,
         viewer_organization_id: str | None = None,
+        spend_view: SpendView | None = None,
     ) -> TransactionHistory:
+        # A personal wallet is its owner's alone: no view applies to it, and no
+        # one else reads it, whatever an organization's membership says or
+        # however long ago the cached owner lookup ran.
+        owner = self._billing_user(user_id)
+        reader = spend_view.user_id if spend_view is not None else user_id
+        if user_id != owner or reader != owner:
+            raise NotAuthorizedError("Only its owner reads a personal wallet's history")
         return await get_credit_history(
-            user_id=user_id,
+            user_id=owner,
             transaction_count_limit=transaction_count_limit,
             transaction_time_ceiling=transaction_time_ceiling,
             transaction_type=transaction_type,
@@ -1371,6 +1985,7 @@ class UserCredit(UserCreditBase):
     async def get_refund_requests(
         self, user_id: str, limit: int = MAX_CREDIT_REFUND_REQUESTS_FETCH
     ) -> list[RefundRequest]:
+        user_id = self._billing_user(user_id)
         return [
             RefundRequest(
                 id=r.id,
@@ -1393,6 +2008,7 @@ class UserCredit(UserCreditBase):
     async def list_invoices(
         self, user_id: str, limit: int = 24
     ) -> list[InvoiceListItem]:
+        user_id = self._billing_user(user_id)
         # Skip the Stripe call entirely for users that have never been
         # provisioned a customer — listing invoices must NOT have the side
         # effect of creating a Stripe Customer record (would orphan billable
@@ -1431,6 +2047,55 @@ class UserCredit(UserCreditBase):
             )
             for invoice in invoices.data
         ]
+
+
+def _refund_hold_key(payment_intent: str) -> str:
+    """The credits of an auto-approved refund until Stripe names the refund."""
+    return f"REFUND-HOLD-{payment_intent}"
+
+
+async def _top_up_of_an_erased_account(
+    transaction: CreditTransaction, request: stripe.Refund | stripe.Dispute
+) -> bool:
+    """The top-up's account was erased (SECRT-2854): its ledger stays for tax,
+    but there is no User row left to credit, debit or name in evidence, so the
+    refund or dispute is logged and left alone instead of failing every
+    delivery. A dispute still needs answering in Stripe, by hand."""
+    if await User.prisma().find_unique(where={"id": transaction.userId}):
+        return False
+    log = logger.error if isinstance(request, stripe.Dispute) else logger.warning
+    log(
+        f"Ignoring {request.id} (${request.amount / 100:.2f}): its top-up "
+        f"{transaction.transactionKey} belongs to an erased account"
+    )
+    return True
+
+
+async def _report_won_after_its_take(dispute: stripe.Dispute) -> None:
+    """A dispute won after its credits were taken when it opened: the money
+    stayed and nothing returns the credits, so a person must. ERROR reaches
+    Sentry; a redelivery logs it again, which Sentry groups."""
+    if dispute.status != "won":
+        return
+    taken = await CreditTransaction.prisma().find_first(
+        where={"transactionKey": dispute.id, "type": CreditTransactionType.REFUND}
+    )
+    if taken:
+        logger.error(
+            f"Dispute {dispute.id} was won, but its credits were taken when it"
+            " opened; return them by hand"
+        )
+
+
+def _top_up_credits_for_cents(top_up: CreditTransaction, cents: int) -> int:
+    """Credits of a top-up that `cents` of its charge paid for, rounded up. The
+    charge is the PaymentIntent stored on activation; without one, cents are credits."""
+    metadata = top_up.metadata if isinstance(top_up.metadata, dict) else {}
+    payment_intent = metadata.get("payment_intent")
+    charged = payment_intent.get("amount") if isinstance(payment_intent, dict) else 0
+    if not charged or charged == top_up.amount:
+        return cents
+    return -(-top_up.amount * cents // charged)
 
 
 def _auto_top_up_key(user_id: str, metadata: UsageTransactionMetadata) -> str:
@@ -1513,7 +2178,8 @@ async def get_credit_model(
 
     When a non-personal ``organization_id`` is supplied, billing operations
     are routed to the org-level credit tables via ``OrgCreditModel``.
-    Personal orgs (and no org context) use the standard per-user model.
+    Personal orgs use the standard per-user model bound to the org owner's
+    wallet. No-org requests use the caller's user wallet.
     """
     if not settings.config.enable_credit:
         return DisabledUserCredit()
@@ -1527,8 +2193,10 @@ async def get_credit_model(
         # TODO(org-billing): route personal orgs through OrgCreditModel once
         # org-level Stripe (top_up_intent/fulfill_checkout/top_up_refund)
         # rolls out.
-        if await get_personal_org_owner(organization_id) is None:
+        personal_owner_id = await get_personal_org_owner(organization_id)
+        if personal_owner_id is None:
             return OrgCreditModel(organization_id)
+        return UserCredit(billing_user_id=personal_owner_id)
     return UserCredit()
 
 
@@ -1575,16 +2243,31 @@ async def set_auto_top_up(user_id: str, config: AutoTopUpConfig):
 
 
 async def set_subscription_tier(
-    user_id: str,
-    tier: SubscriptionTier,
-    *,
-    track_lifecycle: bool = True,
+    user_id: str, tier: SubscriptionTier, *, track_lifecycle: bool = True
 ) -> None:
-    """Set the user's subscription tier."""
+    """Set the user's subscription tier, then sync the PostHog person in the
+    background, since it carries the tier. ``track_lifecycle=False`` is for
+    ``sync_subscription_from_stripe``, which decides that itself, and for the
+    periodic tier sweep, whose users the daily lifecycle sweep covers.
+
+    A drop from a plan or trial to NO_TIER stamps ``subscriptionEndedAt``, which
+    keeps product mail going for the win-back window; any other tier clears it."""
     data: UserUpdateInput = {
         "subscriptionTier": tier,
     }
-    await User.prisma().update(where={"id": user_id}, data=data)
+    if tier == SubscriptionTier.NO_TIER:
+        # One conditional write, so the tier and the stamp change together and
+        # a repeated NO_TIER write doesn't restart the window.
+        await User.prisma().update_many(
+            where={
+                "id": user_id,
+                "subscriptionTier": {"not": SubscriptionTier.NO_TIER},
+            },
+            data={**data, "subscriptionEndedAt": datetime.now(timezone.utc)},
+        )
+    else:
+        data["subscriptionEndedAt"] = None
+        await User.prisma().update(where={"id": user_id}, data=data)
     invalidate_subscription_caches(user_id)
     if track_lifecycle:
         schedule_posthog_lifecycle_sync(user_id)
@@ -1614,11 +2297,63 @@ def invalidate_subscription_caches(user_id: str) -> None:
     # (including the payment-failure cancel) calls invalidate_billing_lookups.
 
 
-# Stripe stamps ``cancellation_details.reason = "cancellation_requested"`` on
-# any cancel made through the API, including ours after a failed renewal the
-# balance could not cover. This comment on that cancel is what lets the
-# ``customer.subscription.deleted`` handler report it as involuntary churn.
-PAYMENT_FAILURE_CANCELLATION_COMMENT = "autogpt:payment_failed"
+# Set as ``cancellation_details.comment`` when a failed renewal finds that the
+# customer replaced that subscription with another plan. The deletion webhook
+# reads it so that cancel is not reported as the customer leaving.
+REPLACED_PLAN_CANCELLATION_COMMENT = "autogpt:replaced_by_another_plan"
+# On a trial without a chargeable card, ended so Checkout can sell the plan the
+# person just chose. Its deletion webhook still takes them out of the trial
+# group but sends no "trial ended" notice: they are paying for a plan.
+TRIAL_ENDED_FOR_CHECKOUT_CANCELLATION_COMMENT = "autogpt:trial_ended_for_checkout"
+# On the immediate cancel made when the user deletes their account. The webhooks
+# it sets off still sync the tier, but skip the ended emails, the MailerLite
+# moves and the person-level analytics: the account sends its own confirmation
+# and its PostHog person is erased.
+ACCOUNT_DELETION_CANCELLATION_COMMENT = "autogpt:account_deleted"
+
+# Every status Stripe can still cancel. ``incomplete_expired`` and ``canceled``
+# are terminal: Stripe refuses to cancel them, so they are never listed.
+CancellableSubscriptionStatus = Literal[
+    "active", "trialing", "past_due", "unpaid", "paused", "incomplete"
+]
+# A deleted account ends all of them, unpaid ones included: cancelling stops
+# Stripe collecting their open invoices, so what is still owed is written off.
+_ACCOUNT_DELETION_STATUSES: tuple[CancellableSubscriptionStatus, ...] = get_args(
+    CancellableSubscriptionStatus
+)
+
+
+def is_account_deletion_cancellation(subscription: dict) -> bool:
+    """Whether this subscription was ended because its account was deleted."""
+    details = subscription.get("cancellation_details") or {}
+    return details.get("comment") == ACCOUNT_DELETION_CANCELLATION_COMMENT
+
+
+async def cancel_all_subscriptions_now(user_id: str) -> int:
+    """End every subscription Stripe can still cancel now, for a deleted account:
+    trials, paid plans, and past-due, unpaid, paused or incomplete ones.
+
+    No invoice, no proration and no refund; Stripe stops collecting the open
+    invoices of what it cancels. The customer's open Checkouts expire first, so
+    one finished later in another tab can't subscribe or charge the closed
+    account, and one that completes meanwhile is listed and cancelled below.
+    Returns how many subscriptions were cancelled: 0 for a user without a
+    Stripe customer, which this never creates. Raises stripe.StripeError so
+    the caller can stop before closing the account.
+    """
+    # Read past the five-minute user cache, so a customer saved since it was
+    # filled can't be missed and its plan left running.
+    get_user_by_id.cache_delete(user_id)
+    user = await get_user_by_id(user_id)
+    if not user.stripe_customer_id:
+        return 0
+    await expire_all_open_checkouts(user.stripe_customer_id)
+    return await _cancel_customer_subscriptions(
+        user.stripe_customer_id,
+        at_period_end=False,
+        cancellation_comment=ACCOUNT_DELETION_CANCELLATION_COMMENT,
+        statuses=_ACCOUNT_DELETION_STATUSES,
+    )
 
 
 async def _cancel_customer_subscriptions(
@@ -1626,6 +2361,7 @@ async def _cancel_customer_subscriptions(
     exclude_sub_id: str | None = None,
     at_period_end: bool = False,
     cancellation_comment: str | None = None,
+    statuses: tuple[CancellableSubscriptionStatus, ...] = ("active", "trialing"),
 ) -> int:
     """Cancel all billable Stripe subscriptions for a customer, optionally excluding one.
 
@@ -1642,15 +2378,23 @@ async def _cancel_customer_subscriptions(
     ``cancellation_comment`` is set as ``cancellation_details.comment`` on an
     immediate cancel, where the subscription's deletion webhook can read it.
 
+    ``statuses`` are the ones listed and cancelled; widen them only for an
+    immediate cancel. Every status but ``trialing`` takes the paid road.
+
     Returns the number of subscriptions cancelled/scheduled for cancellation.
     """
-    # Query active and trialing separately; Stripe's list API accepts a single status
-    # filter at a time (no OR), and we explicitly want to skip canceled/incomplete/
+    # Query each status separately; Stripe's list API accepts a single status
+    # filter at a time (no OR), and by default we skip canceled/incomplete/
     # past_due subs rather than filter them out client-side via status="all".
     seen_ids: set[str] = set()
     try:
         await _cancel_listed_subscriptions(
-            customer_id, seen_ids, exclude_sub_id, at_period_end, cancellation_comment
+            customer_id,
+            seen_ids,
+            exclude_sub_id,
+            at_period_end,
+            cancellation_comment,
+            statuses,
         )
     finally:
         if seen_ids:
@@ -1664,8 +2408,9 @@ async def _cancel_listed_subscriptions(
     exclude_sub_id: str | None,
     at_period_end: bool,
     cancellation_comment: str | None,
+    statuses: tuple[CancellableSubscriptionStatus, ...],
 ) -> None:
-    for status in ("active", "trialing"):
+    for status in statuses:
         subscriptions = await stripe_call(
             stripe.Subscription.list_async,
             customer=customer_id,
@@ -1704,8 +2449,8 @@ async def _cancel_listed_subscriptions(
                     sub_id,
                     **_cancel_params(cancellation_comment, trial=True),
                 )
-                if (sub.get("metadata") or {}).get("trial_enrollment_id"):
-                    await sync_subscription_from_stripe(dict(canceled))
+                if (stripe_dict(sub).get("metadata") or {}).get("trial_enrollment_id"):
+                    await sync_subscription_from_stripe(stripe_dict(canceled))
             else:
                 await stripe_call(
                     stripe.Subscription.cancel_async,
@@ -1716,10 +2461,10 @@ async def _cancel_listed_subscriptions(
 
 def _cancel_params(
     cancellation_comment: str | None, *, trial: bool
-) -> stripe.Subscription.CancelParams:
+) -> stripe.params.SubscriptionCancelParams:
     """A trial ends without an invoice or proration; a comment, when given,
     becomes ``cancellation_details.comment``."""
-    params: stripe.Subscription.CancelParams = {}
+    params: stripe.params.SubscriptionCancelParams = {}
     if trial:
         params["invoice_now"] = False
         params["prorate"] = False
@@ -1839,8 +2584,18 @@ def is_tier_downgrade(current: SubscriptionTier, target: SubscriptionTier) -> bo
     return _tier_rank(target) < _tier_rank(current)
 
 
+class CardDeclinedError(Exception):
+    """Every saved card was declined, or the first one on an automatic top-up.
+    The message is Stripe's own reason, which is written for the cardholder and
+    carries no request id."""
+
+    def __init__(self, message: str, needs_authentication: bool = False):
+        super().__init__(message)
+        self.needs_authentication = needs_authentication
+
+
 class PendingChangeUnknown(Exception):
-    """Raised when pending-change state cannot be determined (e.g. LaunchDarkly
+    """Raised when pending-change state cannot be determined (e.g. PostHog
     price-id lookup failed). Propagates past the pending-change cache so the next
     request retries instead of serving a stale `None` for the TTL window."""
 
@@ -1886,7 +2641,7 @@ async def get_user_billing_cycle(user_id: str) -> BillingCycle | None:
     """Return the billing cycle ("monthly"/"yearly") of the user's active sub.
 
     Resolves cycle by matching the active subscription's price ID against the
-    LaunchDarkly-configured monthly/yearly price IDs for the user's current
+    PostHog-configured monthly/yearly price IDs for the user's current
     tier, falling back to scanning every priceable tier (handles the brief
     window during a tier change where DB tier and Stripe price disagree).
     Returns None when there's no Stripe customer, no active sub, or the price
@@ -2029,15 +2784,13 @@ async def _schedule_downgrade_at_period_end(
     known-clean state for the subsequent create.
     """
     sub_id = sub.id
-    # ``sub["items"]`` (dict-item) rather than ``sub.items`` because the latter
-    # is shadowed by Python's dict.items() method on StripeObject.
-    items = sub["items"].data
+    items = sub.items.data
     if not items:
         raise ValueError(f"Subscription {sub_id} has no items; cannot schedule")
     price = items[0].price
     current_price_id = price if isinstance(price, str) else price.id
-    period_start: int = sub["current_period_start"]
-    period_end: int = sub["current_period_end"]
+    period_start = items[0].current_period_start
+    period_end = items[0].current_period_end
 
     if sub.cancel_at_period_end:
         await stripe_call(
@@ -2118,11 +2871,14 @@ async def modify_stripe_subscription_for_tier(
     user_id: str,
     tier: SubscriptionTier,
     billing_cycle: BillingCycle = "monthly",
+    *,
+    proration_date: int | None = None,
+    upgrade_preview: StoredUpgradePreview | None = None,
 ) -> bool:
     """Change a Stripe subscription to a new paid tier.
 
     Upgrades (e.g. PRO→BUSINESS) apply immediately via ``stripe.Subscription.modify``
-    with ``proration_behavior="create_prorations"``: Stripe credits unused time on
+    with ``proration_behavior="always_invoice"``: Stripe credits unused time on
     the old plan and charges the pro-rated amount for the new plan in the same
     billing cycle.
 
@@ -2152,14 +2908,27 @@ async def modify_stripe_subscription_for_tier(
     sub = await _get_active_subscription(user.stripe_customer_id)
     if sub is None:
         return False
-    if (sub.get("metadata") or {}).get("trial_enrollment_id"):
-        if sub.get("status") == "trialing":
+    fields = stripe_dict(sub)
+    if (fields.get("metadata") or {}).get("trial_enrollment_id"):
+        if fields.get("status") == "trialing":
             raise ValueError("Manage your accepted trial plan in billing")
         await ensure_no_unconverted_trial(user_id, user.stripe_customer_id)
-    items = sub["items"].data
+    items = sub.items.data
     if not items:
         return False
     sub_id = sub.id
+    if upgrade_preview and (
+        upgrade_preview.user_id != user_id
+        or upgrade_preview.subscription_id != sub_id
+        or upgrade_preview.target_price_id != price_id
+        or upgrade_preview.item_id != items[0].id
+        or upgrade_preview.current_price_id != items[0].price.id
+        or upgrade_preview.quantity != items[0].quantity
+        or upgrade_preview.preview.proration_date != proration_date
+    ):
+        raise UpgradePreviewUnavailable(
+            "Your subscription changed. Review the upgrade again."
+        )
 
     # Invalidate the cache unconditionally on exit (success OR failure): any
     # Stripe mutation below — clearing cancel_at_period_end, releasing an old
@@ -2219,10 +2988,32 @@ async def modify_stripe_subscription_for_tier(
                 "billing_cycle": billing_cycle,
             },
         }
+        if proration_date is not None:
+            modify_kwargs["proration_date"] = proration_date
+        if upgrade_preview is not None:
+            modify_kwargs["items"][0]["quantity"] = upgrade_preview.quantity
+            modify_kwargs["idempotency_key"] = (
+                f"subscription-upgrade:{upgrade_preview.preview.preview_id}"
+            )
         if sub.cancel_at_period_end:
             modify_kwargs["cancel_at_period_end"] = False
 
-        await stripe_call(stripe.Subscription.modify_async, sub_id, **modify_kwargs)
+        # Retire definitive failures cached by Stripe. Connection errors and
+        # 5xx may have charged, so they must retain the same idempotency key.
+        try:
+            await stripe_call(stripe.Subscription.modify_async, sub_id, **modify_kwargs)
+        except stripe.CardError:
+            if upgrade_preview is not None:
+                await discard_subscription_upgrade_preview(
+                    user_id, upgrade_preview.preview.preview_id
+                )
+            raise
+        except stripe.InvalidRequestError as exc:
+            if upgrade_preview is not None and exc.http_status in {400, 402}:
+                await discard_subscription_upgrade_preview(
+                    user_id, upgrade_preview.preview.preview_id
+                )
+            raise
         # Flip the DB tier immediately. The customer.subscription.updated webhook
         # will also fire and set it again — idempotent. Without this synchronous
         # update, the UI refetches before the webhook lands and shows the old
@@ -2428,7 +3219,7 @@ async def _fetch_pending_subscription_change(customer_id: str) -> PendingChange 
     if not price_to_tier:
         logger.warning(
             "get_pending_subscription_change: no Stripe price IDs resolvable for"
-            " BASIC/PRO/MAX/BUSINESS (LaunchDarkly fetch failed?); raising to bypass"
+            " BASIC/PRO/MAX/BUSINESS (PostHog fetch failed?); raising to bypass"
             " the None cache so the next request retries fresh"
         )
         raise PendingChangeUnknown(
@@ -2438,13 +3229,14 @@ async def _fetch_pending_subscription_change(customer_id: str) -> PendingChange 
     sub = await _get_active_subscription(customer_id)
     if sub is None:
         return None
-    if sub.get("status") == "trialing" and (sub.get("metadata") or {}).get(
+    fields = stripe_dict(sub)
+    if fields.get("status") == "trialing" and (fields.get("metadata") or {}).get(
         "trial_enrollment_id"
     ):
         # A cancel-pending trial is not a paid plan with a downgrade queued.
         return None
-    period_end = sub.current_period_end
-    if not isinstance(period_end, int):
+    period_end = billing_period(fields).end
+    if period_end is None:
         return None
     effective_at = datetime.fromtimestamp(period_end, tz=timezone.utc)
     if sub.cancel_at_period_end:
@@ -2482,8 +3274,7 @@ def _next_phase_tier_and_start(
     for phase in schedule.phases or []:
         if not isinstance(phase.start_date, int) or phase.start_date <= now:
             continue
-        # ``phase["items"]`` because ``phase.items`` is shadowed by dict.items().
-        items = phase["items"] or []
+        items = phase.items or []
         if not items:
             continue
         price = items[0].price
@@ -2540,7 +3331,7 @@ async def _resolve_cycle_for_price_id(price_id: str | None) -> BillingCycle | No
 
 
 def _ld_price_key(tier: SubscriptionTier, billing_cycle: BillingCycle) -> str:
-    """Compose the LaunchDarkly key for a tier+cycle.
+    """Compose the feature flag key for a tier+cycle.
 
     Monthly keeps the legacy ``<TIER>`` key (so a flag value flipped from
     monthly-only to also-yearly never breaks an older deploy that still reads
@@ -2555,7 +3346,7 @@ def _ld_price_key(tier: SubscriptionTier, billing_cycle: BillingCycle) -> str:
 async def get_subscription_price_id(
     tier: SubscriptionTier, billing_cycle: BillingCycle = "monthly"
 ) -> str | None:
-    """Return Stripe Price ID for a tier+cycle from LaunchDarkly, cached 60s.
+    """Return Stripe Price ID for a tier+cycle from PostHog, cached 60s.
 
     Reads the ``copilot-tier-stripe-prices`` JSON flag and looks up:
 
@@ -2659,7 +3450,7 @@ async def reconcile_stripe_tier_for_user(user_id: str) -> bool:
         return False
     current_tier = user.subscription_tier or SubscriptionTier.NO_TIER
     if sub is not None:
-        await sync_subscription_from_stripe(dict(sub))
+        await sync_subscription_from_stripe(stripe_dict(sub))
         new_tier = (
             await get_user_by_id(user_id)
         ).subscription_tier or SubscriptionTier.NO_TIER
@@ -2703,7 +3494,7 @@ async def sync_tier_from_checkout_session(data_object: dict) -> None:
     if not sub_id:
         return
     sub = await stripe_call(stripe.Subscription.retrieve_async, sub_id)
-    await sync_subscription_from_stripe(dict(sub))
+    await sync_subscription_from_stripe(stripe_dict(sub))
 
 
 async def create_subscription_checkout(
@@ -2737,6 +3528,9 @@ async def _create_subscription_checkout(
     datafast_visitor_id: str | None,
     datafast_session_id: str | None,
 ) -> str:
+    # Past the auth cache, before a Stripe customer is made: closing expires
+    # the open Checkouts, and a closed account must get none.
+    await refuse_closed_account(user_id)
     price_id = await get_subscription_price_id(tier, billing_cycle)
     if not price_id:
         raise ValueError(f"Subscription not available for tier {tier.value}")
@@ -2744,6 +3538,10 @@ async def _create_subscription_checkout(
     await _expire_open_subscription_sessions(customer_id)
     await ensure_no_unconverted_trial(user_id, customer_id)
     datafast = _datafast_metadata(datafast_visitor_id, datafast_session_id)
+    destination = urlsplit(success_url)
+    return_to = urlunsplit(
+        ("", "", destination.path or "/", destination.query, destination.fragment)
+    )
     session = await stripe_call(
         stripe.checkout.Session.create_async,
         customer=customer_id,
@@ -2756,8 +3554,15 @@ async def _create_subscription_checkout(
                 "user_id": user_id,
                 "tier": tier.value,
                 "billing_cycle": billing_cycle,
+                **(
+                    {"pro_activation_return_to": return_to}
+                    if len(return_to) <= 500
+                    and CHECKOUT_SESSION_ID_PLACEHOLDER not in return_to
+                    else {}
+                ),
                 **datafast,
-            }
+            },
+            "billing_mode": CLASSIC_BILLING_MODE,
         },
         allow_promotion_codes=True,
         automatic_tax={"enabled": True},
@@ -2772,6 +3577,7 @@ async def _create_subscription_checkout(
         },
         metadata=datafast,
     )
+    await expire_if_account_closed(user_id, session.id)
     if not session.url:
         # An empty checkout URL for a paid upgrade is always an error; surfacing it
         # as ValueError means the API handler returns 422 instead of silently
@@ -2810,6 +3616,34 @@ async def _cleanup_stale_subscriptions(customer_id: str, new_sub_id: str) -> Non
         )
 
 
+async def replaced_by_newer_plan(customer_id: str, subscription: dict) -> bool:
+    """Whether the customer has an active or trialing plan created after this one.
+
+    An older plan never replaces a newer one, even when a failed cleanup left
+    it active. A trial cancelled to end at ``trial_end`` does not count: it
+    ends without an invoice and never becomes a plan. Without a ``created``,
+    nothing is treated as newer.
+    """
+    created = subscription.get("created")
+    if not created:
+        return False
+    for status in ("active", "trialing"):
+        subscriptions = await stripe_call(
+            stripe.Subscription.list_async,
+            customer=customer_id,
+            status=status,
+            limit=10,
+        )
+        async for other in stripe_list_items(subscriptions):
+            if other["id"] == subscription["id"]:
+                continue
+            if status == "trialing" and stripe_dict(other).get("cancel_at_period_end"):
+                continue
+            if (stripe_dict(other).get("created") or 0) > created:
+                return True
+    return False
+
+
 async def sync_subscription_from_stripe(
     stripe_subscription: dict, *, track_lifecycle: bool = True
 ) -> None:
@@ -2826,7 +3660,9 @@ async def sync_subscription_from_stripe(
     refreshed (in the background, from the customer's current state).
     ``track_lifecycle=False`` is for the periodic tier sweep, which would
     otherwise fan out one Stripe call per trial; the daily lifecycle sweep
-    covers those users.
+    covers those users, the tier included. Nor is it refreshed for a cancel
+    made by an account deletion: that would only update the PostHog person
+    the erasure deletes.
 
     The payload is Stripe's latest word on the subscription, so afterwards
     the cached lookups the billing page reads (the active subscription and
@@ -2841,7 +3677,7 @@ async def sync_subscription_from_stripe(
     finally:
         if isinstance(customer_id, str) and customer_id:
             await invalidate_billing_lookups(customer_id)
-    if track_lifecycle:
+    if track_lifecycle and not is_account_deletion_cancellation(stripe_subscription):
         schedule_posthog_lifecycle_sync(
             stripe_customer_id=stripe_subscription.get("customer")
         )
@@ -2897,10 +3733,29 @@ async def _sync_subscription_tier_from_stripe(stripe_subscription: dict) -> None
             stripe_subscription.get("status", ""),
         )
         return
-    status = stripe_subscription.get("status", "")
     new_sub_id = stripe_subscription.get("id", "")
-    if metadata.get("trial_enrollment_id") and new_sub_id:
-        trial_result = await reconcile_trial_subscription(user.id, new_sub_id)
+    if not new_sub_id:
+        return
+    # Webhook payloads can be stale. Only current Stripe state changes access.
+    stripe_subscription = stripe_dict(
+        await stripe_call(stripe.Subscription.retrieve_async, new_sub_id)
+    )
+    subscription_activation.verify_subscription_owner(user, stripe_subscription)
+    metadata = stripe_subscription.get("metadata") or {}
+    status = stripe_subscription.get("status", "")
+    enrollment = await get_subscription_trial(user.id)
+    owns_trial = enrollment is not None and (
+        enrollment.subscription_id == new_sub_id
+        or (
+            not enrollment.subscription_id
+            and enrollment.converted_at is None
+            and stripe_subscription.get("trial_end") is not None
+        )
+    )
+    if metadata.get("trial_enrollment_id") or owns_trial:
+        trial_result = await subscription_trial_stripe.reconcile_trial_subscription(
+            user.id, new_sub_id
+        )
         if trial_result is None:
             raise ValueError("Stripe trial is missing its matching enrollment")
         stripe_subscription, trial_tier = trial_result
@@ -2908,6 +3763,18 @@ async def _sync_subscription_tier_from_stripe(stripe_subscription: dict) -> None
         if trial_tier is not None:
             invalidate_subscription_caches(user.id)
             return
+    price_id = ""
+    if status == "active" and await replaced_by_newer_plan(
+        customer_id, stripe_subscription
+    ):
+        # Paying an old past-due plan revives it next to the plan that
+        # replaced it. Keep the newer plan and its tier; end this one.
+        from backend.data.subscription_payment_failure import (  # local import avoids circular
+            end_revived_plan,
+        )
+
+        await end_revived_plan(new_sub_id)
+        return
     if status in ("active", "trialing"):
         price_id = ""
         items = stripe_subscription.get("items", {}).get("data", [])
@@ -2915,6 +3782,18 @@ async def _sync_subscription_tier_from_stripe(stripe_subscription: dict) -> None
             price_id = items[0].get("price", {}).get("id", "")
         price_to_tier = await build_price_to_tier_map()
         matched = price_to_tier.get(price_id) if price_id else None
+        if (
+            matched is None
+            and enrollment is not None
+            and enrollment.converted_at is not None
+            and enrollment.subscription_id == new_sub_id
+        ):
+            async with transaction() as tx:
+                target = await subscription_activation.accepted_conversion_target(
+                    enrollment, stripe_subscription, tx
+                )
+            if target:
+                matched = target[0]
         if matched is not None:
             tier = matched
         else:
@@ -2986,6 +3865,51 @@ async def _sync_subscription_tier_from_stripe(stripe_subscription: dict) -> None
             )
             return
         tier = SubscriptionTier.NO_TIER
+    if tier in subscription_activation.PAID_CONVERSION_TIERS:
+        if status != "active":
+            return
+        async with transaction() as tx:
+            locked_user = await subscription_activation.lock_activation_user(
+                user.id, tx
+            )
+            if locked_user.subscriptionTier == SubscriptionTier.ENTERPRISE:
+                return
+            # Refetch after acquiring the lock so competing deliveries cannot
+            # publish an older snapshot over a newer reconciliation.
+            current = stripe_dict(
+                await stripe_call(stripe.Subscription.retrieve_async, new_sub_id)
+            )
+            if (
+                current.get("items", {}).get("data", [{}])[0].get("price", {}).get("id")
+                != price_id
+            ):
+                raise ValueError(
+                    "Subscription changed during activation reconciliation"
+                )
+            if not await subscription_activation.publish_initial_pro_activation(
+                locked_user, current, price_id, tx
+            ):
+                return
+            if locked_user.subscriptionTier != tier:
+                await tx.user.update(
+                    where={"id": user.id},
+                    data={"subscriptionTier": tier, "subscriptionEndedAt": None},
+                )
+        invalidate_subscription_caches(user.id)
+        if locked_user.subscriptionTier != tier:
+            await _cleanup_stale_subscriptions(customer_id, new_sub_id)
+            if is_tier_upgrade(SubscriptionTier(locked_user.subscriptionTier), tier):
+                _track_billing_event(
+                    PostHogEvent.SUBSCRIPTION_CHANGED,
+                    user.id,
+                    {
+                        "change_type": "upgrade",
+                        "previous_subscription_tier": locked_user.subscriptionTier,
+                        "subscription_tier": tier.value,
+                        "billing_cycle": metadata.get("billing_cycle"),
+                    },
+                )
+        return
     # Idempotency: Stripe retries webhooks on delivery failure, and several event
     # types map to the same final tier. Skip the DB write + cache invalidation
     # when the tier is already correct to avoid redundant writes on replay.
@@ -3012,8 +3936,6 @@ async def _sync_subscription_tier_from_stripe(stripe_subscription: dict) -> None
         # A future improvement would be to write the new tier first, then
         # cancel the old sub.
         await _cleanup_stale_subscriptions(customer_id, new_sub_id)
-    # The wrapper schedules the lifecycle sync (or, for the tier sweep, doesn't),
-    # so the tier write mustn't schedule a second one.
     await set_subscription_tier(user.id, tier, track_lifecycle=False)
     if is_tier_upgrade(current_tier, tier):
         billing_cycle = (
@@ -3069,7 +3991,7 @@ async def sync_subscription_schedule_from_stripe(stripe_schedule: dict) -> None:
             sub_id,
         )
         return
-    await sync_subscription_from_stripe(dict(sub))
+    await sync_subscription_from_stripe(stripe_dict(sub))
 
 
 def _invoice_subscription_id(invoice: dict) -> str:
@@ -3216,180 +4138,6 @@ def _invoice_subscription_metadata(invoice: dict) -> dict:
     return metadata if isinstance(metadata, dict) else {}
 
 
-async def handle_subscription_payment_failure(invoice: dict) -> None:
-    """Handle a failed Stripe subscription payment.
-
-    Tries to cover the invoice amount from the user's credit balance.
-
-    - Balance sufficient  → deduct from balance, then pay the Stripe invoice so
-      Stripe stops retrying it. The sub stays intact and the user keeps their tier.
-    - Balance insufficient → cancel Stripe sub immediately, downgrade to BASIC.
-      Cancelling here avoids further Stripe retries on an invoice we cannot cover.
-    """
-    customer_id = invoice.get("customer")
-    if not customer_id:
-        logger.warning(
-            "handle_subscription_payment_failure: missing customer in invoice; skipping"
-        )
-        return
-
-    user = await User.prisma().find_first(where={"stripeCustomerId": customer_id})
-    if not user:
-        logger.warning(
-            "handle_subscription_payment_failure: no user found for customer %s",
-            customer_id,
-        )
-        return
-
-    current_tier = user.subscriptionTier or SubscriptionTier.NO_TIER
-    if current_tier == SubscriptionTier.ENTERPRISE:
-        logger.warning(
-            "handle_subscription_payment_failure: skipping ENTERPRISE user %s"
-            " (customer %s) — tier is admin-managed",
-            user.id,
-            customer_id,
-        )
-        return
-
-    amount_due: int = invoice.get("amount_due", 0)
-    sub_id = _invoice_subscription_id(invoice)
-    invoice_id: str = invoice.get("id", "")
-
-    if invoice.get("billing_reason") == "subscription_create":
-        # A new plan's first payment failed inside Checkout, which lets the
-        # customer retry; no plan lapsed.
-        logger.info(
-            "handle_subscription_payment_failure: first payment of new sub %s"
-            " failed for user %s; leaving it to Checkout",
-            sub_id,
-            user.id,
-        )
-        return
-
-    if amount_due <= 0:
-        logger.info(
-            "handle_subscription_payment_failure: amount_due=%d for user %s;"
-            " nothing to deduct",
-            amount_due,
-            user.id,
-        )
-        return
-
-    if (
-        sub_id
-        and invoice_id
-        # A pending update waits on the invoice its own change made, never on
-        # a renewal, so the common failure skips the Stripe lookup.
-        and invoice.get("billing_reason") != "subscription_cycle"
-        and await _nothing_left_to_cover(invoice_id)
-    ):
-        # Stripe applies a pending update only once its invoice is paid, and
-        # voids the invoice when the update lapses: nothing has changed. A
-        # trial converting early waits like this for the bank to confirm.
-        logger.info(
-            "handle_subscription_payment_failure: invoice %s on sub %s for user"
-            " %s waits on a pending update or is already settled; nothing to"
-            " cover",
-            invoice_id,
-            sub_id,
-            user.id,
-        )
-        return
-
-    credit_model = UserCredit()
-    try:
-        await credit_model._add_transaction(
-            user_id=user.id,
-            amount=-amount_due,
-            transaction_type=CreditTransactionType.SUBSCRIPTION,
-            fail_insufficient_credits=True,
-            # Use invoice_id as the idempotency key so that Stripe webhook retries
-            # (e.g. on a transient stripe.Invoice.pay failure) do not double-charge.
-            transaction_key=invoice_id or None,
-            metadata=SafeJson(
-                {
-                    "stripe_customer_id": customer_id,
-                    "stripe_subscription_id": sub_id,
-                    "reason": "subscription_payment_failure_covered_by_balance",
-                }
-            ),
-        )
-        # Balance covered the invoice. Pay the Stripe invoice with
-        # ``paid_out_of_band=True`` so Stripe marks the invoice paid without
-        # retrying the card charge — the card already failed and the user is
-        # paying via their AutoGPT balance, so a card retry here would
-        # double-bill the user (card charge + balance debit). Stripe still
-        # fires ``invoice.payment_succeeded`` on the transition; the success
-        # handler reads ``paid_out_of_band`` and skips its grant path so the
-        # balance debit isn't reversed if the credit-grant flag is on.
-        if invoice_id:
-            try:
-                await stripe_call(
-                    stripe.Invoice.pay_async, invoice_id, paid_out_of_band=True
-                )
-            except stripe.StripeError:
-                logger.warning(
-                    "handle_subscription_payment_failure: balance deducted for user"
-                    " %s but failed to mark invoice %s as paid; Stripe may retry",
-                    user.id,
-                    invoice_id,
-                )
-            finally:
-                # A past-due subscription is active again, also when the call
-                # timed out after Stripe applied it.
-                await invalidate_billing_lookups(customer_id)
-        logger.info(
-            "handle_subscription_payment_failure: deducted %d cents from balance"
-            " for user %s; Stripe invoice %s paid, sub %s intact, tier preserved",
-            amount_due,
-            user.id,
-            invoice_id,
-            sub_id,
-        )
-    except InsufficientBalanceError:
-        # Balance insufficient — cancel Stripe subscription first, then downgrade DB.
-        # Order matters: if we downgrade the DB first and the Stripe cancel fails, the
-        # user is permanently stuck on BASIC while Stripe continues billing them.
-        # Cancelling Stripe first is safe: if the DB write then fails, the webhook
-        # customer.subscription.deleted will fire and correct the tier eventually.
-        logger.info(
-            "handle_subscription_payment_failure: insufficient balance for user %s;"
-            " cancelling Stripe sub %s then downgrading to BASIC",
-            user.id,
-            sub_id,
-        )
-        try:
-            await _cancel_customer_subscriptions(
-                customer_id, cancellation_comment=PAYMENT_FAILURE_CANCELLATION_COMMENT
-            )
-        except stripe.StripeError:
-            logger.warning(
-                "handle_subscription_payment_failure: failed to cancel Stripe sub %s"
-                " for user %s (customer %s); skipping tier downgrade to avoid"
-                " inconsistency — Stripe may continue retrying the invoice",
-                sub_id,
-                user.id,
-                customer_id,
-            )
-            return
-        await set_subscription_tier(user.id, SubscriptionTier.NO_TIER)
-
-
-async def _nothing_left_to_cover(invoice_id: str) -> bool:
-    """Whether a pending update still waits on this invoice, or Stripe has
-    settled it since: paid once the bank confirmed, or voided when the update
-    lapsed. The failure event can be delivered after either."""
-    invoice = await stripe_call(
-        stripe.Invoice.retrieve_async, invoice_id, expand=["subscription"]
-    )
-    if invoice.get("status") in ("paid", "void"):
-        return True
-    subscription = invoice.get("subscription") or {}
-    return bool(subscription.get("pending_update")) and (
-        subscription.get("latest_invoice") == invoice_id
-    )
-
-
 async def handle_subscription_payment_success(invoice: dict) -> None:
     """Optionally grant AutoGPT credits equal to the paid Stripe invoice amount.
 
@@ -3413,7 +4161,7 @@ async def handle_subscription_payment_success(invoice: dict) -> None:
     - Non-subscription invoices (no ``subscription`` field).
     - Zero-amount invoices (e.g. card-validation checks, $0 trials).
     - ENTERPRISE users (admin-managed; they don't pay via self-service).
-    - Invoices already covered from balance via ``paid_out_of_band``.
+    - Invoices covered from balance by the failure handler.
     """
     customer_id = invoice.get("customer")
     if not customer_id:
@@ -3448,6 +4196,9 @@ async def handle_subscription_payment_success(invoice: dict) -> None:
         )
         return
 
+    current_subscription = await stripe_call(stripe.Subscription.retrieve_async, sub_id)
+    await sync_subscription_from_stripe(stripe_dict(current_subscription))
+
     amount_paid: int = invoice.get("amount_paid", 0)
     invoice_id: str = invoice.get("id", "")
     if amount_paid <= 0 or not invoice_id:
@@ -3457,12 +4208,15 @@ async def handle_subscription_payment_success(invoice: dict) -> None:
     # invoice from the user's balance and marked it paid out of band — the
     # balance was debited there, granting matching credits here would reverse
     # the debit and give the user a free billing period.
-    if invoice.get("paid_out_of_band"):
+    # Before Stripe API 2025-03-31.basil the invoice says so itself, as our
+    # webhook endpoint's do; from basil on only its expanded payments do.
+    # Where it says nothing, the wallet record decides.
+    if paid_outside_stripe(invoice) or await invoice_paid_from_wallet(
+        user.id, invoice_id
+    ):
         logger.info(
-            "handle_subscription_payment_success: skipping invoice %s for user %s"
-            " (paid_out_of_band — covered by balance in failure handler)",
-            invoice_id,
-            user.id,
+            f"handle_subscription_payment_success: skipping invoice {invoice_id}"
+            f" for user {user.id} (covered by balance in failure handler)"
         )
         return
 
@@ -3526,20 +4280,26 @@ async def admin_get_user_history(
     if transaction_filter:
         where_clause["type"] = transaction_filter
     if search:
-        where_clause["OR"] = [
-            {"userId": {"contains": search, "mode": "insensitive"}},
-            {"User": {"is": {"email": {"contains": search, "mode": "insensitive"}}}},
-            {"User": {"is": {"name": {"contains": search, "mode": "insensitive"}}}},
-        ]
-    transactions = await CreditTransaction.prisma().find_many(
-        where=where_clause,
-        skip=(page - 1) * page_size,
-        take=page_size,
-        include={"User": True},
-        order={"createdAt": "desc"},
-    )
-    total = await CreditTransaction.prisma().count(where=where_clause)
+        # Matched in SQL: the ledger has no relation to User to filter through.
+        keys, total = await search_history_keys(
+            search,
+            include_inactive=include_inactive,
+            transaction_filter=transaction_filter,
+            skip=(page - 1) * page_size,
+            take=page_size,
+        )
+        transactions = await _transactions_by_key(keys)
+    else:
+        transactions = await CreditTransaction.prisma().find_many(
+            where=where_clause,
+            skip=(page - 1) * page_size,
+            take=page_size,
+            order={"createdAt": "desc"},
+        )
+        total = await CreditTransaction.prisma().count(where=where_clause)
     total_pages = (total + page_size - 1) // page_size
+    # None for an account that was deleted: its ledger rows stay.
+    emails = await user_emails(tx.userId for tx in transactions)
 
     history = []
     for tx in transactions:
@@ -3567,7 +4327,7 @@ async def admin_get_user_history(
         balance, _ = await user_credit_model._get_credits(tx.userId)
 
         history.append(
-            UserTransaction(
+            UserCreditTransactionAdminView(
                 transaction_key=tx.transactionKey,
                 transaction_time=tx.createdAt,
                 transaction_type=tx.type,
@@ -3575,11 +4335,7 @@ async def admin_get_user_history(
                 current_balance=balance,
                 running_balance=tx.runningBalance or 0,
                 user_id=tx.userId,
-                user_email=(
-                    tx.User.email
-                    if tx.User
-                    else (await get_user_by_id(tx.userId)).email
-                ),
+                user_email=emails.get(tx.userId),
                 reason=reason,
                 admin_email=admin_email,
                 extra_data=str(metadata),
@@ -3596,6 +4352,19 @@ async def admin_get_user_history(
     )
 
 
+async def _transactions_by_key(
+    keys: list[tuple[str, str]],
+) -> list[CreditTransaction]:
+    """The rows for (transaction key, user ID) pairs, in the pairs' order."""
+    if not keys:
+        return []
+    rows = await CreditTransaction.prisma().find_many(
+        where={"OR": [{"transactionKey": key, "userId": uid} for key, uid in keys]}
+    )
+    by_key = {(row.transactionKey, row.userId): row for row in rows}
+    return [by_key[key] for key in keys if key in by_key]
+
+
 # Limits for credit-transaction CSV export. Window cap matches a typical
 # finance-month query; row cap protects the API from accidental wide pulls
 # (one big tenant can easily exceed 100k rows in 90 days).
@@ -3609,7 +4378,7 @@ async def admin_export_user_history(
     transaction_type: CreditTransactionType | None = None,
     user_id: str | None = None,
     include_inactive: bool = False,
-) -> list[UserTransaction]:
+) -> list[UserCreditTransactionAdminView]:
     """Return all CreditTransactions in the [start, end] window for export.
 
     Caps the window at CREDIT_EXPORT_MAX_DAYS and the row count at
@@ -3652,7 +4421,6 @@ async def admin_export_user_history(
     # count() + take=cap pair would have if rows land between the two queries.
     transactions = await CreditTransaction.prisma().find_many(
         where=where,
-        include={"User": True},
         order={"createdAt": "desc"},
         take=CREDIT_EXPORT_MAX_ROWS + 1,
     )
@@ -3662,6 +4430,8 @@ async def admin_export_user_history(
             "narrow the window or add filters."
         )
 
+    # None for an account that was deleted: its ledger rows stay.
+    emails = await user_emails(tx.userId for tx in transactions)
     admin_id_to_email: dict[str, str] = {}
 
     async def _resolve_admin_email(admin_id: str) -> str:
@@ -3671,7 +4441,7 @@ async def admin_export_user_history(
         admin_id_to_email[admin_id] = email
         return email
 
-    history: list[UserTransaction] = []
+    history: list[UserCreditTransactionAdminView] = []
     for tx in transactions:
         metadata: dict = cast(dict, tx.metadata) or {}
         admin_id = metadata.get("admin_id") or ""
@@ -3683,14 +4453,14 @@ async def admin_export_user_history(
             raw_reason = raw_reason.get("reason", "")
         reason = str(raw_reason) if raw_reason is not None else ""
         history.append(
-            UserTransaction(
+            UserCreditTransactionAdminView(
                 transaction_key=tx.transactionKey,
                 transaction_time=tx.createdAt,
                 transaction_type=tx.type,
                 amount=tx.amount,
                 running_balance=tx.runningBalance or 0,
                 user_id=tx.userId,
-                user_email=tx.User.email if tx.User else None,
+                user_email=emails.get(tx.userId),
                 reason=reason,
                 admin_email=admin_email,
             )

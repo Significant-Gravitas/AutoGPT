@@ -17,7 +17,7 @@ Subscribers:
 import asyncio
 import logging
 import time
-from collections.abc import AsyncGenerator, Iterable, Mapping
+from collections.abc import AsyncGenerator, Coroutine, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Literal
@@ -27,18 +27,29 @@ from pydantic import BaseModel, ValidationError
 from redis.exceptions import RedisError, ResponseError
 
 from backend.api.model import CopilotCompletionPayload
+from backend.copilot import after_turn
 from backend.copilot.active_turns import release_turn_slot
+from backend.copilot.stream_terminal import (
+    TurnTerminal,
+    recover_terminal_error,
+    terminal_key,
+)
 from backend.copilot.turn_queue import dispatch_next_for_user
 from backend.data.db_accessors import chat_db
 from backend.data.notification_bus import (
     AsyncRedisNotificationEventBus,
     NotificationEvent,
 )
-from backend.data.redis_client import get_redis_async
-from backend.data.redis_helpers import as_str, hash_compare_and_set
+from backend.data.redis_client import AsyncRedisClient, get_redis_async
+from backend.data.redis_helpers import (
+    as_str,
+    hash_compare_and_delete,
+    hash_compare_and_set,
+)
+from backend.util import tracing
 
 from .config import ChatConfig
-from .constants import STREAM_LOCK_PREFIX
+from .constants import CANCELLED_MESSAGE, STREAM_LOCK_PREFIX
 from .dream_events import StreamDreamOperations
 from .executor.utils import COPILOT_CONSUMER_TIMEOUT_SECONDS, get_session_lock_key
 from .response_model import (
@@ -57,6 +68,7 @@ from .response_model import (
     StreamReasoningDelta,
     StreamReasoningEnd,
     StreamReasoningStart,
+    StreamRecoveredError,
     StreamStart,
     StreamStartStep,
     StreamStatus,
@@ -67,13 +79,20 @@ from .response_model import (
     StreamToolInputAvailable,
     StreamToolInputStart,
     StreamToolOutputAvailable,
+    StreamTurnPaused,
     StreamUsage,
 )
 
 logger = logging.getLogger(__name__)
 
-# The error a turn ends with when the user stopped it.
-CANCELLED_MESSAGE = "Operation cancelled"
+# Set on a running turn's meta by the user's Stop to a unix time: until then the
+# pending-message gate refuses its follow-ups, so a message sent after Stop
+# starts the next turn.
+STOP_HOLD_FIELD = "stop_held_until"
+# A turn that ends sooner than this after it started is never trimmed: a reader
+# that subscribes as the turn starts (the send's own response, a bot, a parent
+# waiting on a subtask) can get there after a quick turn has already ended.
+WHOLE_STREAM_SECONDS = 60
 config = ChatConfig()
 _notification_bus = AsyncRedisNotificationEventBus()
 
@@ -157,9 +176,17 @@ class ActiveSession:
     turn_id: str = ""
     blocking: bool = False  # If True, HTTP request is waiting for completion
     status: Literal["running", "completed", "failed"] = "running"
+    stop_held_until: float = 0.0
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
-    asyncio_task: asyncio.Task | None = None
     checkpoint: TurnCheckpoint | None = None
+    # Who sent the turn's message, when that isn't ``user_id``: in a
+    # multiplayer chat the turn runs as its sender while ``user_id`` stays
+    # the creator whose running slot it holds.
+    actor_user_id: str | None = None
+
+    @property
+    def sender_id(self) -> str | None:
+        return self.actor_user_id or self.user_id
 
 
 def _get_session_meta_key(session_id: str) -> str:
@@ -181,6 +208,10 @@ def get_session_meta_key(session_id: str) -> str:
 def _get_turn_stream_key(turn_id: str) -> str:
     """Get Redis key for turn message stream (keyed by turn_id for per-turn isolation)."""
     return f"{config.turn_stream_prefix}{turn_id}"
+
+
+def _get_turn_terminal_key(session_id: str, turn_id: str) -> str:
+    return terminal_key(_get_session_meta_key(session_id), turn_id)
 
 
 def _get_turn_meta_key(turn_id: str) -> str:
@@ -215,6 +246,8 @@ def _parse_session_meta(meta: dict[Any, Any], session_id: str = "") -> ActiveSes
         turn_id=meta.get("turn_id", "") or session_id,
         blocking=meta.get("blocking") == "1",
         status=meta.get("status", "running"),  # type: ignore[arg-type]
+        stop_held_until=float(meta.get(STOP_HOLD_FIELD) or 0),
+        actor_user_id=meta.get("actor_user_id", "") or None,
         created_at=created_at,
     )
 
@@ -226,6 +259,7 @@ async def create_session(
     tool_name: str,
     turn_id: str = "",
     blocking: bool = False,
+    actor_user_id: str | None = None,
 ) -> ActiveSession:
     """Create a new streaming session in Redis (keyed by session_id).
 
@@ -263,6 +297,7 @@ async def create_session(
         tool_name=tool_name,
         turn_id=turn_id,
         blocking=blocking,
+        actor_user_id=actor_user_id,
     )
 
     # Store metadata in Redis
@@ -283,11 +318,15 @@ async def create_session(
         mapping={
             "session_id": session_id,
             "user_id": user_id or "",
+            "actor_user_id": actor_user_id or "",
             "tool_call_id": tool_call_id,
             "tool_name": tool_name,
             "turn_id": turn_id,
             "blocking": "1" if blocking else "0",
             "status": session.status,
+            STOP_HOLD_FIELD: "",
+            "error_message": "",
+            "error_code": "",
             "created_at": session.created_at.isoformat(),
         },
     )
@@ -320,19 +359,22 @@ Used by `publish_chunk` to avoid refreshing on every single chunk
 _META_TTL_REFRESH_INTERVAL = 60  # seconds
 
 
-async def delete_session_meta(session_id: str) -> None:
+async def delete_session_meta(session_id: str, *, turn_id: str) -> None:
     """Delete a session's Redis meta entry — used by the dispatcher's
     rollback path when ``create_session`` succeeded but the subsequent
     RabbitMQ enqueue failed.  Without this, the session sits with
     ``status='running'`` in Redis until TTL and ``is_turn_in_flight``
     keeps reporting True even though no executor will pick the turn up.
+    The turn-ID fence preserves a successor that registered during rollback.
 
     Best-effort: a Redis error here only delays the cleanup to TTL
     expiry, which is the same window we had before this helper existed.
     """
     try:
         redis = await get_redis_async()
-        await redis.delete(_get_session_meta_key(session_id))
+        await hash_compare_and_delete(
+            redis, _get_session_meta_key(session_id), "turn_id", expected=turn_id
+        )
     except RedisError as exc:
         logger.warning(
             "delete_session_meta: redis cleanup failed for session=%s: %s",
@@ -351,6 +393,10 @@ async def publish_chunk(
 
     All delivery is via Redis Streams - no in-memory state.
 
+    A turn publishes every chunk it streams, so these Redis calls are kept
+    off the turn's Sentry transaction, which would otherwise outgrow the
+    SDK's span limit.
+
     Args:
         turn_id: Turn ID (per-turn UUID) identifying the stream
         chunk: The stream response chunk to publish
@@ -361,6 +407,16 @@ async def publish_chunk(
     Returns:
         The Redis Stream message ID
     """
+    with tracing.suppress_child_spans():
+        return await _publish_chunk(turn_id, chunk, session_id=session_id)
+
+
+async def _publish_chunk(
+    turn_id: str,
+    chunk: StreamBaseResponse,
+    *,
+    session_id: str | None,
+) -> str:
     start_time = time.perf_counter()
     chunk_type = type(chunk).__name__
     chunk_json = chunk.model_dump_json()
@@ -516,13 +572,17 @@ async def subscribe_to_session(
     session_id: str,
     user_id: str | None,
     last_message_id: str = "0-0",
+    *,
+    include_suppressed_errors: bool = False,
+    shared: bool = False,
 ) -> asyncio.Queue[StreamEntry] | None:
     """Subscribe to the session's current turn, replaying every stored entry
     after ``last_message_id`` and then following the live ones.
 
     Returns None if the session is not found or the user does not own it. A
     turn that is no longer running ends with a made-up ``StreamFinish`` unless
-    its stored tail holds the real one.
+    its stored tail holds the real one. Internal outcome waiters can opt into
+    suppressed failures; public subscribers keep explicit Stop quiet.
     """
     start_time = time.perf_counter()
     log_meta = {"component": "StreamRegistry", "session_id": session_id}
@@ -531,15 +591,40 @@ async def subscribe_to_session(
 
     redis = await get_redis_async()
     meta = await _read_meta_with_retry(redis, session_id, log_meta)
-    if not meta or not _owned_by(meta, user_id, log_meta):
+    if not meta or not _owned_by(meta, user_id, log_meta, shared):
         return None
 
     session = _parse_session_meta(meta, session_id)
     queue: asyncio.Queue[StreamEntry] = asyncio.Queue()
-    last_id, finished = await _replay(redis, session.turn_id, last_message_id, queue)
-    if session.status == "running":
-        _start_listener(session_id, queue, last_id, log_meta, session.turn_id)
+    last_id, finished, error_delivered = await _replay(
+        redis,
+        session.turn_id,
+        last_message_id,
+        queue,
+        session_id=session_id,
+        include_suppressed_errors=include_suppressed_errors,
+    )
+    if session.status == "running" and not finished:
+        _start_listener(
+            session_id,
+            queue,
+            last_id,
+            log_meta,
+            session.turn_id,
+            error_delivered=error_delivered,
+            include_suppressed_errors=include_suppressed_errors,
+        )
     elif not finished:
+        if not error_delivered and (
+            error := await _recover_terminal_error(
+                redis,
+                session_id,
+                session.turn_id,
+                last_message_id,
+                include_suppressed_errors=include_suppressed_errors,
+            )
+        ):
+            queue.put_nowait((None, error))
         queue.put_nowait((None, StreamFinish()))
 
     total_time = (time.perf_counter() - start_time) * 1000
@@ -557,18 +642,20 @@ async def subscribe_to_turn(
     user_id: str | None,
     turn_id: str,
     after: str,
+    *,
+    shared: bool = False,
 ) -> asyncio.Queue[StreamEntry]:
     """Every stored entry of ``turn_id`` after the cursor ``after``, then its
     live ones while it runs.
 
-    Nothing is made up: when the stream stops without the turn's real finish
-    the queue ends with ``(None, StreamFinish())``, an end marker only.
+    Missing terminal errors are recovered without a cursor, before the finish.
+    A missing finish is replaced by ``(None, StreamFinish())``, an end marker.
     Raises ``TurnStreamGone`` or ``TurnStreamTrimmed``.
     """
     log_meta = {"component": "StreamRegistry", "session_id": session_id}
     redis: Any = await get_redis_async()
     meta = await redis.hgetall(_get_session_meta_key(session_id))
-    if not meta or not _owned_by(meta, user_id, log_meta):
+    if not meta or not _owned_by(meta, user_id, log_meta, shared):
         raise TurnStreamGone()
     active = _parse_session_meta(meta, session_id)
     if active.turn_id != turn_id:
@@ -591,10 +678,19 @@ async def subscribe_to_turn(
             raise TurnStreamTrimmed(_as_checkpoint(first_id, first_fields))
 
     queue: asyncio.Queue[StreamEntry] = asyncio.Queue()
-    last_id, finished = await _replay(redis, turn_id, after, queue)
+    last_id, finished, error_delivered = await _replay(
+        redis, turn_id, after, queue, session_id=session_id
+    )
     if not finished:
         # Also for a turn already marked done: its finish lands just after.
-        _start_listener(session_id, queue, last_id, log_meta, turn_id)
+        _start_listener(
+            session_id,
+            queue,
+            last_id,
+            log_meta,
+            turn_id,
+            error_delivered=error_delivered,
+        )
     return queue
 
 
@@ -638,8 +734,16 @@ async def _read_meta_with_retry(
 
 
 def _owned_by(
-    meta: dict[Any, Any], user_id: str | None, log_meta: dict[str, Any]
+    meta: dict[Any, Any],
+    user_id: str | None,
+    log_meta: dict[str, Any],
+    shared: bool = False,
 ) -> bool:
+    """Whether *user_id* may follow the session's turn. ``shared`` is the
+    caller's word that it already checked this person is in the multiplayer
+    chat, whose turns run as whichever of its people sent them."""
+    if shared:
+        return True
     owner = meta.get("user_id", "") or None
     if owner and owner != user_id:
         logger.warning(
@@ -651,13 +755,19 @@ def _owned_by(
 
 
 async def _replay(
-    redis: Any, turn_id: str, after: str, queue: asyncio.Queue[StreamEntry]
-) -> tuple[str, bool]:
+    redis: Any,
+    turn_id: str,
+    after: str,
+    queue: asyncio.Queue[StreamEntry],
+    *,
+    session_id: str = "",
+    include_suppressed_errors: bool = False,
+) -> tuple[str, bool, bool]:
     """Queue every stored entry after ``after``, in batches of
     ``stream_replay_count``; returns the last id and whether the turn's
-    finish was among them."""
+    finish and error were among them."""
     stream_key = _get_turn_stream_key(turn_id)
-    last_id, finished = after, False
+    last_id, finished, error_delivered = after, False, False
     while True:
         batch = [
             entry
@@ -672,10 +782,26 @@ async def _replay(
             last_id = entry_id
             chunk = _chunk_from_fields(fields)
             if chunk is not None:
+                if (
+                    session_id
+                    and isinstance(chunk, StreamFinish)
+                    and not error_delivered
+                ) and (
+                    error := await _recover_terminal_error(
+                        redis,
+                        session_id,
+                        turn_id,
+                        after,
+                        include_suppressed_errors=include_suppressed_errors,
+                    )
+                ):
+                    queue.put_nowait((None, error))
+                    error_delivered = True
                 queue.put_nowait((f"{turn_id}:{entry_id}", chunk))
+                error_delivered |= isinstance(chunk, StreamError)
                 finished = finished or isinstance(chunk, StreamFinish)
         if len(batch) < config.stream_replay_count:
-            return last_id, finished
+            return last_id, finished, error_delivered
 
 
 def _start_listener(
@@ -684,11 +810,32 @@ def _start_listener(
     last_id: str,
     log_meta: dict[str, Any],
     turn_id: str,
+    *,
+    error_delivered: bool = False,
+    include_suppressed_errors: bool = False,
 ) -> None:
     listener_task = asyncio.create_task(
-        _stream_listener(session_id, queue, last_id, log_meta, turn_id)
+        _without_child_spans(
+            _stream_listener(
+                session_id,
+                queue,
+                last_id,
+                log_meta,
+                turn_id,
+                error_delivered=error_delivered,
+                include_suppressed_errors=include_suppressed_errors,
+            )
+        )
     )
     _listener_sessions[id(queue)] = (session_id, listener_task)
+
+
+async def _without_child_spans(listener: Coroutine[Any, Any, None]) -> None:
+    """Run a listener off its subscriber's Sentry transaction. It polls Redis
+    for as long as the turn streams, which would outgrow the SDK's span limit
+    on the ``/stream`` request relaying a long turn."""
+    with tracing.suppress_child_spans():
+        await listener
 
 
 def _chunk_from_fields(fields: dict[str, str]) -> StreamBaseResponse | None:
@@ -713,12 +860,35 @@ def _stream_id(entry_id: str) -> tuple[int, int]:
     return int(ms), int(seq or 0)
 
 
+async def _recover_terminal_error(
+    redis: AsyncRedisClient,
+    session_id: str,
+    turn_id: str,
+    after: str,
+    *,
+    include_suppressed_errors: bool = False,
+) -> StreamRecoveredError | None:
+    return await recover_terminal_error(
+        redis,
+        _get_session_meta_key(session_id),
+        _get_turn_stream_key(turn_id),
+        turn_id,
+        after,
+        replay_count=config.stream_replay_count,
+        parse_chunk=_chunk_from_fields,
+        include_suppressed_errors=include_suppressed_errors,
+    )
+
+
 async def _stream_listener(
     session_id: str,
     subscriber_queue: asyncio.Queue[StreamEntry],
     last_replayed_id: str,
     log_meta: dict | None = None,
     turn_id: str = "",
+    *,
+    error_delivered: bool = False,
+    include_suppressed_errors: bool = False,
 ) -> None:
     """Listen to Redis Stream for new messages using blocking XREAD.
 
@@ -796,12 +966,25 @@ async def _stream_listener(
             if not entries:
                 # Timeout - stop once the meta is gone (TTL), not running, or
                 # names a later turn.
-                meta_key = _get_session_meta_key(session_id)
                 status, meta_turn_id = await redis.hmget(
-                    meta_key, ["status", "turn_id"]
+                    _get_session_meta_key(session_id), ["status", "turn_id"]
                 )
+                status, meta_turn_id = _as_text(status), _as_text(meta_turn_id)
                 if status != "running" or (meta_turn_id and meta_turn_id != turn_id):
                     try:
+                        if not error_delivered and (
+                            error := await _recover_terminal_error(
+                                redis,
+                                session_id,
+                                turn_id,
+                                last_replayed_id,
+                                include_suppressed_errors=include_suppressed_errors,
+                            )
+                        ):
+                            await asyncio.wait_for(
+                                subscriber_queue.put((None, error)),
+                                timeout=QUEUE_PUT_TIMEOUT,
+                            )
                         await asyncio.wait_for(
                             subscriber_queue.put((None, StreamFinish())),
                             timeout=QUEUE_PUT_TIMEOUT,
@@ -832,6 +1015,23 @@ async def _stream_listener(
                         chunk = _chunk_from_fields(msg_data)
                         if chunk:
                             try:
+                                if (
+                                    isinstance(chunk, StreamFinish)
+                                    and not error_delivered
+                                ) and (
+                                    error := await _recover_terminal_error(
+                                        redis,
+                                        session_id,
+                                        turn_id,
+                                        last_replayed_id,
+                                        include_suppressed_errors=include_suppressed_errors,
+                                    )
+                                ):
+                                    await asyncio.wait_for(
+                                        subscriber_queue.put((None, error)),
+                                        timeout=QUEUE_PUT_TIMEOUT,
+                                    )
+                                    error_delivered = True
                                 await asyncio.wait_for(
                                     subscriber_queue.put(
                                         (f"{turn_id}:{msg_id}", chunk)
@@ -840,6 +1040,7 @@ async def _stream_listener(
                                 )
                                 # Update last delivered ID on successful delivery
                                 last_delivered_id = current_id
+                                error_delivered |= isinstance(chunk, StreamError)
                                 messages_delivered += 1
                                 if first_message_time is None:
                                     first_message_time = time.perf_counter()
@@ -956,8 +1157,10 @@ async def mark_session_completed(
     session_id: str,
     error_message: str | None = None,
     *,
+    error_code: str | None = None,
     skip_error_publish: bool = False,
     turn_id: str = "",
+    turn_origin: str | None = None,
 ) -> bool:
     """Mark a session as completed, then publish StreamFinish.
 
@@ -973,6 +1176,9 @@ async def mark_session_completed(
         session_id: Session ID to mark as completed
         error_message: If provided, marks as "failed" and publishes a
             StreamError before StreamFinish. Otherwise marks as "completed".
+        error_code: The machine-readable code of that error. Republished
+            with it so the client can tell, say, a usage limit from a crash
+            without matching on the message text.
         skip_error_publish: If True, still marks the session as "failed" but
             does NOT publish a StreamError event. Use this for a user-initiated
             cancel, which the frontend would otherwise render as "the assistant
@@ -980,6 +1186,8 @@ async def mark_session_completed(
             published to the stream (e.g. via stream_and_publish).
         turn_id: The finishing turn. When given, a session whose meta already
             belongs to a later turn is left alone.
+        turn_origin: What started the turn, passed on with the completion
+            notification so a phone push can skip turns nobody sent.
 
     Returns:
         True if session was newly marked completed, False if already completed/failed
@@ -996,8 +1204,29 @@ async def mark_session_completed(
 
     # Atomic compare-and-swap: only update if status is "running". A turn's end
     # can wake the next one, so its late safety-net call must not close that.
+    terminal_error = error_message if error_message and not skip_error_publish else ""
+    terminal = TurnTerminal(
+        turn_id=turn_id,
+        status=status,
+        error_message=terminal_error,
+        error_code=error_code if terminal_error and error_code else "",
+    )
     swapped = await hash_compare_and_set(
-        redis, meta_key, "status", expected="running", new=status, guard=guard
+        redis,
+        meta_key,
+        "status",
+        expected="running",
+        new=status,
+        guard=guard,
+        updates={
+            "error_message": terminal.error_message,
+            "error_code": terminal.error_code,
+        },
+        record=(
+            _get_turn_terminal_key(session_id, turn_id),
+            terminal.model_dump_json(),
+            config.stream_ttl,
+        ),
     )
 
     # Clean up the in-memory TTL refresh tracker to prevent unbounded growth.
@@ -1006,16 +1235,6 @@ async def mark_session_completed(
     if not swapped:
         logger.debug(f"Session {session_id} already completed/failed, skipping")
         return False
-
-    # Release the per-user concurrent-turn slot now that this turn is no
-    # longer in flight. ``meta`` may be an empty dict if the session's
-    # Redis key expired between the ``hgetall`` above and the CAS that
-    # just succeeded — read ``user_id`` directly so we don't skip the
-    # release on an empty-but-not-None payload. ``user_id`` is empty for
-    # anonymous sessions; ``release_turn_slot`` is a no-op then.
-    user_id = meta.get("user_id") or ""
-    if user_id:
-        await release_turn_slot(user_id, session_id)
 
     # Force-release the executor's cluster lock so the next enqueued turn can
     # acquire it immediately. The lock holder's on_run_done will also release
@@ -1035,6 +1254,18 @@ async def mark_session_completed(
     except RedisError as e:
         logger.warning(f"Failed to release stream lock for session {session_id}: {e}")
 
+    # Release the per-user concurrent-turn slot now that this turn is no
+    # longer in flight, and only after its locks: a turn admitted before then
+    # meets this one's cluster lock on another pod, which drops it unrun.
+    # ``meta`` may be an empty dict if the session's Redis key expired
+    # between the ``hgetall`` above and the CAS that just succeeded — read
+    # ``user_id`` directly so we don't skip the release on an
+    # empty-but-not-None payload. ``user_id`` is empty for anonymous
+    # sessions; ``release_turn_slot`` is a no-op then.
+    user_id = meta.get("user_id") or ""
+    if user_id:
+        await release_turn_slot(user_id, session_id)
+
     # Promote the user's oldest queued turn (if any) AFTER the executor
     # cluster lock and SDK stream lock are cleared — otherwise the
     # promoted turn races against the just-finished turn's stale locks
@@ -1053,15 +1284,20 @@ async def mark_session_completed(
 
     # A card answered while this turn ran has nobody to start its turn but us,
     # an error included; only the user's own Stop leaves it for their next turn.
+    # Not before this turn has left its executor, which would drop it unrun.
     if user_id and error_message != CANCELLED_MESSAGE:
         # Deferred: the gate reaches back here through pending_messages.
         from backend.copilot.gate.held import wake as wake_for_held_calls
 
-        await wake_for_held_calls(user_id, session_id)
+        await after_turn.run_after_turn(
+            turn_id, lambda: wake_for_held_calls(user_id, session_id)
+        )
 
     if error_message and not skip_error_publish:
         try:
-            await publish_chunk(turn_id, StreamError(errorText=error_message))
+            await publish_chunk(
+                turn_id, StreamError(errorText=error_message, code=error_code)
+            )
         except Exception as e:
             logger.warning(
                 f"Failed to publish error event for session {session_id}: {e}"
@@ -1107,7 +1343,9 @@ async def mark_session_completed(
             f"Failed to publish StreamFinish for session {session_id}: {e}. "
             "The _stream_listener will detect completion via status polling."
         )
-    await _trim_to_last_checkpoint(redis, turn_id)
+    await _trim_to_last_checkpoint(
+        redis, turn_id, _parse_session_meta(meta, session_id).created_at
+    )
 
     # Clean up local session reference if exists
     _local_sessions.pop(session_id, None)
@@ -1125,6 +1363,8 @@ async def mark_session_completed(
                             event="session_completed",
                             session_id=session_id,
                             status=status,
+                            cancelled=error_message == CANCELLED_MESSAGE,
+                            turn_origin=turn_origin,
                         ),
                     )
                 )
@@ -1137,14 +1377,20 @@ async def mark_session_completed(
     return True
 
 
-async def _trim_to_last_checkpoint(redis: Any, turn_id: str) -> None:
+async def _trim_to_last_checkpoint(
+    redis: Any, turn_id: str, started_at: datetime
+) -> None:
     """Drop a finished turn's entries before its last checkpoint.
 
     The tail from a checkpoint is self-contained, so a late resume either
-    finds its cursor or gets that checkpoint to seed from.
+    finds its cursor or gets that checkpoint to seed from. A turn that just
+    started keeps them all (``WHOLE_STREAM_SECONDS``) until the stream expires.
     """
+    age = datetime.now(timezone.utc) - started_at
     try:
         await redis.expire(_get_turn_meta_key(turn_id), config.stream_ttl)
+        if age.total_seconds() < WHOLE_STREAM_SECONDS:
+            return
         checkpoint = await _read_checkpoint(redis, turn_id)
         if checkpoint is not None:
             await redis.xtrim(
@@ -1186,42 +1432,11 @@ async def get_session(session_id: str) -> ActiveSession | None:
     return _parse_session_meta(meta, session_id)
 
 
-async def get_session_with_expiry_info(
-    session_id: str,
-) -> tuple[ActiveSession | None, str | None]:
-    """Get a session by its ID with expiration detection.
-
-    Returns (session, error_code) where error_code is:
-    - None if session found
-    - "SESSION_EXPIRED" if stream exists but metadata is gone (TTL expired)
-    - "SESSION_NOT_FOUND" if neither exists
-
-    Args:
-        session_id: Session ID to look up
-
-    Returns:
-        Tuple of (ActiveSession or None, error_code or None)
-    """
-    redis = await get_redis_async()
-    meta_key = _get_session_meta_key(session_id)
-
-    meta: dict[Any, Any] = await redis.hgetall(meta_key)  # type: ignore[misc]
-
-    if not meta:
-        # Metadata expired — we can't resolve turn_id, so check using
-        # session_id as a best-effort fallback for the stream key.
-        stream_key = _get_turn_stream_key(session_id)
-        stream_len = await redis.xlen(stream_key)
-        if stream_len > 0:
-            return None, "SESSION_EXPIRED"
-        return None, "SESSION_NOT_FOUND"
-
-    return _parse_session_meta(meta, session_id), None
-
-
 async def get_active_session(
     session_id: str,
     user_id: str | None = None,
+    *,
+    shared: bool = False,
 ) -> tuple[ActiveSession | None, str]:
     """Get the active (running) session, if any.
 
@@ -1249,7 +1464,7 @@ async def get_active_session(
         return None, "0-0"
 
     # Validate ownership - if session has an owner, requester must match
-    if session_user_id and user_id != session_user_id:
+    if not shared and session_user_id and user_id != session_user_id:
         return None, "0-0"
 
     # Check if session is stale (running beyond tool timeout + buffer).
@@ -1324,6 +1539,7 @@ CHUNK_TYPE_TO_CLASS: dict[str, type[StreamBaseResponse]] = {
     ResponseType.FOLLOW_UP_QUEUED.value: StreamFollowUpQueued,
     ResponseType.MODE_CHANGED.value: StreamModeChanged,
     ResponseType.PROVIDER_FAILURE.value: StreamProviderFailure,
+    ResponseType.TURN_PAUSED.value: StreamTurnPaused,
     ResponseType.COMPACTION.value: StreamCompactionProgress,
     ResponseType.CHECKPOINT.value: StreamCheckpoint,
 }

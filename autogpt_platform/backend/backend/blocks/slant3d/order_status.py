@@ -98,6 +98,7 @@ class Slant3DTrackingBlock(Slant3DBlockBase):
                     "data": {"order": {"status": "PAID", "fulfillment": None}}
                 }
             },
+            effect=BlockEffect.READ,
         )
 
     async def run(
@@ -141,7 +142,6 @@ class Slant3DCancelOrderBlock(Slant3DBlockBase):
                     "message": "Order cancelled",
                 }
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
         )
 
@@ -187,7 +187,6 @@ class Slant3DProcessOrderBlock(Slant3DBlockBase):
                     "data": {"publicId": "SLANT_1234567890"}
                 }
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
         )
 

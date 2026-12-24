@@ -13,12 +13,25 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 
 type Props = {
   sessionId: string;
+  organizationId?: string | null;
+  teamId?: string | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 };
 
-export function ShareChatDialog({ sessionId, open, onOpenChange }: Props) {
-  const state = useShareChatDialog({ sessionId, open });
+export function ShareChatDialog({
+  sessionId,
+  organizationId = null,
+  teamId = null,
+  open,
+  onOpenChange,
+}: Props) {
+  const state = useShareChatDialog({
+    sessionId,
+    organizationId,
+    teamId,
+    open,
+  });
 
   return (
     <Dialog
@@ -27,14 +40,14 @@ export function ShareChatDialog({ sessionId, open, onOpenChange }: Props) {
     >
       <Dialog.Content>
         <div className="space-y-4">
-          <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50 p-3">
-            <Text variant="small" className="text-amber-900">
+          <div className="space-y-2 rounded-md border border-warning-border bg-warning-surface p-3">
+            <Text tone="warning" variant="small">
               Anyone with the link will see this conversation. Don&apos;t share
               if it contains secrets you pasted, personal details, or
               credentials you wouldn&apos;t want public.
             </Text>
-            <Text variant="small" className="text-amber-900">
-              Sharing is <strong>live</strong>: new messages, agent runs, and
+            <Text tone="warning" variant="small">
+              Sharing is <strong>live</strong>: new messages, workflow runs, and
               files added after you enable sharing become visible too. Stop
               sharing to revoke access.
             </Text>
@@ -46,18 +59,18 @@ export function ShareChatDialog({ sessionId, open, onOpenChange }: Props) {
             // owner knows what they're about to expose) and after
             // enable (so they can audit what the public viewer sees
             // right now).
-            <div className="rounded-md border border-zinc-200 bg-zinc-50 p-3">
-              <Text variant="small" className="font-medium text-zinc-900">
+            <div className="rounded-md border border-border-base bg-surface-muted p-3">
+              <Text variant="small" weight="medium" tone="primary">
                 {state.isShared ? "Currently sharing" : "About to share"}
               </Text>
-              <ul className="mt-1 list-disc pl-5 text-xs text-zinc-700">
+              <ul className="mt-1 list-disc pl-5 text-caption text-foreground-body">
                 <li>
                   {state.messageCount}{" "}
                   {state.messageCount === 1 ? "message" : "messages"}
                 </li>
                 {state.autoShareExecutions && (
                   <li>
-                    {state.linkedRunCount} agent{" "}
+                    {state.linkedRunCount} workflow{" "}
                     {state.linkedRunCount === 1 ? "run" : "runs"}
                   </li>
                 )}
@@ -73,12 +86,12 @@ export function ShareChatDialog({ sessionId, open, onOpenChange }: Props) {
               run in this chat — past and future — is included in the
               share automatically.  Locked while shared so the toggle
               state always matches what the viewer sees. */}
-          <div className="flex items-center justify-between gap-3 rounded border border-zinc-200 px-3 py-2.5">
+          <div className="flex items-center justify-between gap-3 rounded border border-border-base px-3 py-2.5">
             <div className="min-w-0">
-              <Text variant="body" className="font-medium">
-                Share agent runs in this chat
+              <Text variant="body" weight="medium">
+                Share workflow runs in this chat
               </Text>
-              <Text variant="small" className="text-zinc-500">
+              <Text variant="small" tone="muted">
                 Includes every run from this conversation, including ones that
                 happen after you share.
               </Text>
@@ -87,20 +100,20 @@ export function ShareChatDialog({ sessionId, open, onOpenChange }: Props) {
               checked={state.autoShareExecutions}
               onCheckedChange={state.setAutoShareExecutions}
               disabled={state.isShared || state.isLoadingState}
-              aria-label="Share agent runs from this chat"
+              aria-label="Share workflow runs from this chat"
             />
           </div>
 
           {state.isShared && state.shareUrl && (
             <div className="space-y-2">
-              <Text variant="small" className="font-medium">
+              <Text variant="small" weight="medium">
                 Share link
               </Text>
               <div className="flex items-center gap-2">
                 <input
                   readOnly
                   value={state.shareUrl}
-                  className="flex-1 rounded border border-zinc-200 bg-zinc-50 px-2 py-1.5 font-mono text-xs"
+                  className="flex-1 rounded border border-border-base bg-surface-muted px-2 py-1.5 font-mono text-caption"
                 />
                 <Button
                   size="small"
@@ -120,8 +133,22 @@ export function ShareChatDialog({ sessionId, open, onOpenChange }: Props) {
             </div>
           )}
         </div>
+        {state.isShared && state.hasReadFailed && (
+          <Text variant="small" tone="muted" role="status" className="mt-4">
+            We couldn&apos;t check this chat&apos;s sharing. Try again to stop
+            it.
+          </Text>
+        )}
         <Dialog.Footer>
-          {state.isShared ? (
+          {state.isShared && state.hasReadFailed ? (
+            <Button
+              variant="secondary"
+              onClick={state.readAgain}
+              loading={state.isReading}
+            >
+              Try again
+            </Button>
+          ) : state.isShared ? (
             // Two-step destructive confirmation.  First click flips
             // confirmingStop so the button copy reads "Confirm stop";
             // second click fires the DELETE.  A "Cancel" affordance
@@ -136,6 +163,7 @@ export function ShareChatDialog({ sessionId, open, onOpenChange }: Props) {
                 variant="destructive"
                 onClick={state.requestStop}
                 loading={state.isDisabling}
+                disabled={!state.canStop}
               >
                 {state.confirmingStop ? "Confirm stop sharing" : "Stop sharing"}
               </Button>

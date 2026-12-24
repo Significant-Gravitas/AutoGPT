@@ -1,5 +1,6 @@
 "use client";
 
+import { toastIfPlanRequired } from "@/components/contextual/PaywallToast/helpers";
 import { useState } from "react";
 import {
   useGetOauthListMyOauthApps,
@@ -14,6 +15,7 @@ import {
   uploadOAuthAppLogoDirect,
 } from "@/lib/direct-upload";
 import { getQueryClient } from "@/lib/react-query/queryClient";
+import { getActiveTenantScope } from "@/services/org-team/active-scope";
 
 export const useOAuthApps = () => {
   const queryClient = getQueryClient();
@@ -68,12 +70,14 @@ export const useOAuthApps = () => {
 
     try {
       setUploadingAppId(appId);
-      await uploadOAuthAppLogoDirect(appId, file);
+      await uploadOAuthAppLogoDirect(appId, file, getActiveTenantScope());
       toast({
         title: "Success",
         description: "Logo uploaded successfully",
       });
     } catch (error) {
+      if (toastIfPlanRequired(error, "Uploading a logo needs an active plan"))
+        return;
       console.error("Failed to upload logo:", error);
       const errorMessage =
         error instanceof Error ? error.message : "Failed to upload logo";

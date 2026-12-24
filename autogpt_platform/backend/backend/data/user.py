@@ -1,26 +1,44 @@
 import asyncio
 import base64
+import contextvars
 import hashlib
 import hmac
 import logging
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Optional, cast
+from time import time
+from typing import TYPE_CHECKING, Literal, Optional, cast
 from urllib.parse import quote_plus
 
 from autogpt_libs.auth.models import DEFAULT_USER_ID
 from fastapi import HTTPException
 from prisma import Prisma
-from prisma.enums import BriefingFrequency, SubscriptionTier
+from prisma.enums import BriefingFrequency, CredentialOwnerType, SubscriptionTier
 from prisma.errors import RecordNotFoundError, UniqueViolationError
 from prisma.models import AuthAccount, AuthUser
 from prisma.models import User as PrismaUser
-from prisma.types import JsonFilter, UserCreateInput, UserUpdateInput, UserWhereInput
+from prisma.types import (
+    IntegrationCredentialCreateInput,
+    JsonFilter,
+    UserCreateInput,
+    UserUpdateInput,
+    UserWhereInput,
+)
 from pydantic import BaseModel, ConfigDict
 
+from backend.data.account_deletion import is_account_closed
+from backend.data.auth.ban import is_ban_active
+from backend.data.cookie_consent import (
+    CookieConsentReport,
+    get_cookie_marketing_consent,
+    record_cookie_consent,
+)
 from backend.data.db import prisma, query_raw_with_schema, transaction
+from backend.data.db_accessors import user_db
 from backend.data.model import (
     CREDENTIALS_ADAPTER,
     Credentials,
+    OAuth2Credentials,
     User,
     UserIntegrations,
     UserMetadata,
@@ -32,9 +50,12 @@ from backend.data.notifications import (
 )
 from backend.data.org_migration import ensure_personal_org
 from backend.data.posthog_lifecycle_sync import schedule_posthog_lifecycle_sync
+from backend.data.product_mail_audience import product_mail_audience_where
 from backend.data.profile import ensure_profile
 from backend.data.subscription_trial import get_subscription_trial
+from backend.data.tenancy import has_live_resource_access
 from backend.notifications.audience_enrichment import points_at_excluded_country
+from backend.notifications.posthog_audience import set_account_properties
 from backend.notifications.queue import queue_audience_change
 from backend.notifications.subscriber_fields import audience_event
 from backend.util.cache import cached
@@ -43,6 +64,7 @@ from backend.util.exceptions import DatabaseError, NotFoundError
 from backend.util.json import SafeJson
 from backend.util.product_analytics import track_signup_completed
 from backend.util.settings import Settings
+from backend.util.sql import escape_like
 
 if TYPE_CHECKING:
     from backend.integrations.credentials_store import IntegrationCredentialsStore
@@ -52,17 +74,25 @@ settings = Settings()
 
 # Cache decorator alias for consistent user lookup caching
 cache_user_lookup = cached(maxsize=1000, ttl_seconds=300, shared_cache=True)
+_USER_CACHE_CLEAR_EXECUTOR = ThreadPoolExecutor(
+    max_workers=1, thread_name_prefix="user-cache-clear"
+)
+_INVALID_UNSUBSCRIBE_TOKEN = "Invalid unsubscribe token"
 
 
 class UserCreationResult(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     user: User
-    # True for the one call that set the account up: it created the ``User``
-    # row, or bootstrapped the personal org for a row the auth hook inserted
-    # bare at sign-up. Drives the sign-up conversion (via the route's
-    # ``X-AutoGPT-User-Created`` header) and the PostHog lifecycle sync.
+    # True for the call that set the account up: it created the ``User`` row,
+    # or bootstrapped the personal org for a row the auth hook inserted bare
+    # at sign-up. The self-heal and the orphaned-identity sweep read it.
     was_created: bool
+    # True for the one call that reported the account's sign-up
+    # (``signup_completed``, its PostHog properties, its lifecycle sync; see
+    # ``User.signupReported``). Drives the sign-up conversion through the
+    # route's ``X-AutoGPT-User-Created`` header.
+    signup_reported: bool
 
 
 @cache_user_lookup
@@ -70,11 +100,27 @@ async def get_or_create_user(user_data: dict) -> User:
     return (await _get_or_create_user(user_data)).user
 
 
-async def get_or_create_user_with_status(user_data: dict) -> UserCreationResult:
-    return await _get_or_create_user(user_data)
+async def get_or_create_user_with_status(
+    user_data: dict,
+    cookie_consent: CookieConsentReport | None = None,
+    *,
+    reports_signup: bool = False,
+) -> UserCreationResult:
+    """``cookie_consent`` is the signing-in browser's Cookiebot answer, which a
+    new account records before ``signup_completed`` carries it.
+    ``reports_signup`` is for ``POST /api/auth/user`` alone: the one call that
+    may claim the sign-up report a new account owes."""
+    return await _get_or_create_user(
+        user_data, cookie_consent, reports_signup=reports_signup
+    )
 
 
-async def _get_or_create_user(user_data: dict) -> UserCreationResult:
+async def _get_or_create_user(
+    user_data: dict,
+    cookie_consent: CookieConsentReport | None = None,
+    *,
+    reports_signup: bool = False,
+) -> UserCreationResult:
     try:
         user_id = user_data.get("sub")
         if not user_id:
@@ -124,17 +170,40 @@ async def _get_or_create_user(user_data: dict) -> UserCreationResult:
         # race-safe (see ensure_personal_org).
         org_created = await ensure_personal_org(user.id)
 
-        # The auth hook inserts a bare row the moment the identity is created
-        # (see provision-platform-user.ts), so the row alone does not mark a
-        # new account: the personal org this call bootstraps does.
         was_created = row_created or org_created
-        if was_created:
+        signup_reported = await _reports_signup(user, was_created, reports_signup)
+        if signup_reported:
+            signup_method = await _signup_method(user.id, user_data)
             track_signup_completed(
-                user_id=user.id, signup_method=await _signup_method(user.id, user_data)
+                user_id=user.id,
+                signup_method=signup_method,
+                marketing_consent=await _signup_marketing_consent(
+                    user.id, cookie_consent
+                ),
+            )
+            set_account_properties(
+                user.id, user.email, signup_method, user_data.get("role")
             )
             schedule_posthog_lifecycle_sync(user.id)
 
-        return UserCreationResult(user=User.from_db(user), was_created=was_created)
+        # Every sign-in comes through here, including the one a verify or
+        # reset link ends in. Better Auth marks the identity verified in the
+        # frontend, which can't reach this cache, so drop it here.
+        try:
+            forget_user_email_verification(user.id)
+        except Exception:
+            # Mail eligibility only, and the entry expires on its own.
+            logger.warning(
+                "Failed to drop the cached email verification of %s",
+                user.id,
+                exc_info=True,
+            )
+
+        return UserCreationResult(
+            user=User.from_db(user),
+            was_created=was_created,
+            signup_reported=signup_reported,
+        )
     except Exception as e:
         # Identify by subject only. `user_data` is the decoded JWT (email,
         # name, role); this error is logged with exc_info on the auth
@@ -143,6 +212,42 @@ async def _get_or_create_user(user_data: dict) -> UserCreationResult:
         raise DatabaseError(
             f"Failed to get or create user {user_data.get('sub')}: {e}"
         ) from e
+
+
+async def _reports_signup(
+    user: PrismaUser, was_created: bool, reports_signup: bool
+) -> bool:
+    """Whether this call reports the account's sign-up.
+
+    A row from before ``signupReported`` (``NULL``) keeps the rule it had: the
+    call that made the row or its personal org reports. Otherwise only
+    ``POST /api/auth/user`` reports, by claiming the report the account owes
+    (``false``), whichever request set the account up first: that call alone
+    holds the signing-up browser's Cookiebot answer and the response the
+    browser counts its sign-up by."""
+    if user.signupReported is None:
+        return was_created
+    if not reports_signup:
+        return False
+    return await _claim_signup_report(user.id)
+
+
+async def _claim_signup_report(user_id: str) -> bool:
+    """Claim the report *user_id* owes. One claimant wins, whatever the
+    order of the requests and however many tabs sign in. Written before the
+    events are sent, so a crash between the two loses the report rather than
+    sending it twice."""
+    claimed = await prisma.user.update_many(
+        where={"id": user_id, "signupReported": False},
+        data={"signupReported": True},
+    )
+    return claimed == 1
+
+
+async def mark_signup_reported(user_id: str) -> None:
+    """Record that *user_id*'s sign-up needs no report: a seeded account,
+    made outside a sign-up, whose first sign-in must not count as one."""
+    await prisma.user.update_many(where={"id": user_id}, data={"signupReported": True})
 
 
 # Better Auth's providerId for an email + password account.
@@ -170,6 +275,24 @@ async def _signup_method(user_id: str, user_data: dict) -> str | None:
             return "email"
         return account.providerId
     return _legacy_signup_method(user_data)
+
+
+async def _signup_marketing_consent(
+    user_id: str, report: CookieConsentReport | None
+) -> bool | None:
+    """The marketing answer ``signup_completed`` carries: the signup browser's,
+    settled against one a page of the new session may have reported first.
+    Analytics only: a failed write must not fail the signup, and the event
+    then carries none."""
+    try:
+        if report is None:
+            return await get_cookie_marketing_consent(user_id)
+        return (await record_cookie_consent(user_id, report)).value
+    except Exception:
+        logger.warning(
+            "Failed to record the signup cookie answer of %s", user_id, exc_info=True
+        )
+        return None
 
 
 def _legacy_signup_method(user_data: dict) -> str | None:
@@ -211,9 +334,9 @@ async def get_user_email_by_id(user_id: str) -> Optional[str]:
 
 
 class AuthUserFlagFields(BaseModel):
-    """Minimal AuthUser attributes used to build a LaunchDarkly context.
+    """Minimal AuthUser attributes used to build a feature flag context.
 
-    A plain serializable shape (not an ``ldclient.Context``) so it can cross
+    A plain serializable shape (not the flag module's context) so it can cross
     the DatabaseManager RPC boundary — feature-flag evaluation runs in
     Prisma-less workers (scheduler, copilot-executor) that reach the auth
     table via the RPC client rather than a locally-connected Prisma engine.
@@ -225,7 +348,7 @@ class AuthUserFlagFields(BaseModel):
 
 
 async def get_auth_user_flag_fields(user_id: str) -> Optional[AuthUserFlagFields]:
-    """Fetch the AuthUser fields used for LaunchDarkly targeting.
+    """Fetch the AuthUser fields used for feature flag targeting.
 
     Returns ``None`` when no auth row exists (e.g. mid auth-migration bridge
     window) so the caller can avoid caching a not-found as an anonymous
@@ -239,6 +362,93 @@ async def get_auth_user_flag_fields(user_id: str) -> Optional[AuthUserFlagFields
         email=user.email,
         created_at=user.createdAt,
     )
+
+
+# Every message a WebSocket handles checks its account, and while Redis can't be
+# reached every check misses. Under the shared cache's default cap on misses, a
+# busy process's checks would queue behind each other past their 5 s bound, and
+# every socket would close with 1013. These are cheap primary-key lookups, and
+# one user's concurrent checks already share one, so they get room for all.
+_ACCOUNT_LOOKUP_MISSES = 1000
+
+
+@cached(
+    maxsize=1000,
+    ttl_seconds=30,
+    shared_cache=True,
+    max_concurrent_misses=_ACCOUNT_LOOKUP_MISSES,
+)
+async def is_user_banned(user_id: str) -> bool:
+    """Whether an admin ban (Better Auth's ``banned``/``banExpires``) holds now.
+
+    Works in any process; the cache is read before the DatabaseManager is.
+    Lookup errors propagate, and ``@cached`` stores no call that raised.
+    """
+    return await user_db().is_auth_user_banned(user_id)
+
+
+@cached(
+    maxsize=1000,
+    ttl_seconds=30,
+    shared_cache=True,
+    max_concurrent_misses=_ACCOUNT_LOOKUP_MISSES,
+)
+async def is_user_account_closed(user_id: str) -> bool:
+    """Whether the owner asked to delete the account (an AccountDeletionRequest
+    exists), from any process. Lookup errors propagate, as for the ban."""
+    return await user_db().is_account_closed(user_id)
+
+
+AccountRefusal = Literal["banned", "closed"]
+
+
+async def account_refusal(user_id: str) -> AccountRefusal | None:
+    """Why no work may run for this account, if so: ``banned`` (the ban wins)
+    or ``closed``. For a caller that tells the two apart, as
+    ``is_user_refused`` does not. Lookup errors propagate."""
+    if await is_user_banned(user_id):
+        return "banned"
+    if await is_user_account_closed(user_id):
+        return "closed"
+    return None
+
+
+async def is_user_refused(user_id: str) -> bool:
+    """No work of any kind may run for this account: an admin banned it, or
+    its owner closed it (account deletion, for the 14 days they can still keep
+    it and after). The gate for background work (schedules, webhooks, runs,
+    AutoPilot turns, memory and skill-learning crons, the Briefing). Closing
+    an account does not ban it, so the ban alone no longer covers it.
+
+    Each answer is cached for 30 s across processes; closing and keeping an
+    account drop it (``forget_refusal``). Lookup errors propagate.
+    """
+    return await account_refusal(user_id) is not None
+
+
+def forget_refusal(user_id: str) -> None:
+    """Drop the cached closed answer for *user_id*, best effort, so work
+    stops (or resumes) at the next check: within 30 s at worst, when the drop
+    fails and the cached answer has to run out."""
+    try:
+        is_user_account_closed.cache_delete(user_id)
+    except Exception:
+        logger.warning(f"Could not drop the cached closed state of user {user_id}")
+
+
+async def is_auth_user_banned(user_id: str) -> bool:
+    """The uncached read behind :func:`is_user_banned`. A lapsed temporary ban
+    and a missing auth row are not bans."""
+    user = await AuthUser.prisma().find_unique(where={"id": user_id})
+    if user is None:
+        return False
+    return is_ban_active(user.banned, user.banExpires, datetime.now(timezone.utc))
+
+
+async def get_account_created_at(user_ids: list[str]) -> dict[str, datetime]:
+    """When each account signed up, read from its auth identity."""
+    users = await AuthUser.prisma().find_many(where={"id": {"in": user_ids}})
+    return {user.id: user.createdAt for user in users}
 
 
 class OrphanedAuthIdentity(BaseModel):
@@ -351,7 +561,8 @@ async def get_user_by_email(email: str) -> Optional[User]:
         user = await prisma.user.find_unique(where={"email": email})
         return User.from_db(user) if user else None
     except Exception as e:
-        raise DatabaseError(f"Failed to get user by email {email}: {e}") from e
+        # Not the address: this message reaches logs and Sentry.
+        raise DatabaseError(f"Failed to get user by email: {e}") from e
 
 
 async def search_users(query: str, limit: int = 20) -> list[tuple[str, str | None]]:
@@ -363,36 +574,19 @@ async def search_users(query: str, limit: int = 20) -> list[tuple[str, str | Non
     query = query.strip()
     if not query or len(query) < 3:
         return []
+    # `contains` is an unescaped ILIKE: match `_` and `%` literally.
+    pattern = escape_like(query)
     users = await prisma.user.find_many(
         where={
             "OR": [
-                {"email": {"contains": query, "mode": "insensitive"}},
-                {"name": {"contains": query, "mode": "insensitive"}},
+                {"email": {"contains": pattern, "mode": "insensitive"}},
+                {"name": {"contains": pattern, "mode": "insensitive"}},
             ],
         },
         take=limit,
         order={"email": "asc"},
     )
     return [(u.id, u.email) for u in users]
-
-
-async def update_user_email(user_id: str, email: str):
-    try:
-        # Get old email first for cache invalidation
-        old_user = await prisma.user.find_unique(where={"id": user_id})
-        old_email = old_user.email if old_user else None
-
-        await prisma.user.update(where={"id": user_id}, data={"email": email})
-
-        # Selectively invalidate only the specific user entries
-        get_user_by_id.cache_delete(user_id)
-        if old_email:
-            get_user_by_email.cache_delete(old_email)
-        get_user_by_email.cache_delete(email)
-    except Exception as e:
-        raise DatabaseError(
-            f"Failed to update user email for user {user_id}: {e}"
-        ) from e
 
 
 async def create_default_user() -> Optional[User]:
@@ -403,8 +597,13 @@ async def create_default_user() -> Optional[User]:
                 id=DEFAULT_USER_ID,
                 email="default@example.com",
                 name="Default User",
+                # Not a sign-up: never reported.
+                signupReported=True,
             )
         )
+    # Like every account (see _get_or_create_user), the default user owns a
+    # personal org and default team: org-scoped calls fail without one.
+    await ensure_personal_org(user.id)
     return User.from_db(user)
 
 
@@ -432,16 +631,18 @@ async def update_user_integrations(user_id: str, data: UserIntegrations):
     get_user_by_id.cache_delete(user_id)
 
 
-async def get_user_credentials(user_id: str) -> list[Credentials]:
-    """Read the user's credentials from the IntegrationCredential table.
-
-    Source of truth post blob→table migration (the UserIntegrations blob
-    is retained only as a rollback artifact). Returns USER-scoped active
-    rows; TEAM/ORG-scoped credentials are resolved separately via
-    ``backend.integrations.scoped_credentials``.
-    """
+async def get_user_credentials(
+    user_id: str, organization_id: str | None = None
+) -> list[Credentials]:
+    """Read private connections in one org; legacy callers use the personal org."""
+    org_id = organization_id or await _personal_org_id(prisma, user_id)
     rows = await prisma.integrationcredential.find_many(
-        where={"ownerType": "USER", "ownerId": user_id, "status": "active"},
+        where={
+            "ownerType": CredentialOwnerType.USER,
+            "ownerId": user_id,
+            "organizationId": org_id,
+            "status": "active",
+        },
         order={"createdAt": "asc"},
     )
     cryptor = JSONCryptor()
@@ -461,8 +662,58 @@ async def get_user_credentials(user_id: str) -> list[Credentials]:
     return credentials
 
 
-async def set_user_credentials(user_id: str, credentials: list[Credentials]) -> None:
-    """Full-list replace of the user's USER-scoped credential rows.
+async def get_near_expiry_oauth_credentials(
+    refresh_before: int,
+) -> list[tuple[str, str, OAuth2Credentials]]:
+    """Return refreshable user OAuth credentials expired at or before the cutoff.
+
+    This cross-user query is for trusted system callers such as the scheduler,
+    never user-scoped requests. Access-token expiry does not invalidate a refresh grant.
+    """
+    rows = await prisma.integrationcredential.find_many(
+        where={"ownerType": "USER", "status": "active", "credentialType": "oauth2"}
+    )
+    now = int(time())
+    cryptor = JSONCryptor()
+    candidates: list[tuple[str, str, OAuth2Credentials]] = []
+
+    for row in rows:
+        try:
+            credential = CREDENTIALS_ADAPTER.validate_python(
+                cryptor.decrypt(row.encryptedPayload)
+            )
+        except Exception:
+            logger.error(
+                f"Corrupt credential row {row.id} for user {row.ownerId}; skipping"
+            )
+            continue
+
+        if credential.type != "oauth2":
+            continue
+        if (
+            credential.refresh_strategy == "oauth_handler"
+            and not credential.is_managed
+            and credential.refresh_token is not None
+            and credential.access_token_expires_at is not None
+            and credential.access_token_expires_at <= refresh_before
+            and (
+                credential.refresh_token_expires_at is None
+                or credential.refresh_token_expires_at > now
+            )
+        ) and await has_live_resource_access(
+            row.ownerId, row.organizationId, None, "execute"
+        ):
+            candidates.append((row.ownerId, row.organizationId, credential))
+
+    return candidates
+
+
+async def set_user_credentials(
+    user_id: str,
+    credentials: list[Credentials],
+    organization_id: str | None = None,
+) -> None:
+    """Full-list replace of one owner's private connections in one org.
 
     Mirrors the old blob replace semantics the credential store is built
     around: rows missing from ``credentials`` are revoked (soft delete),
@@ -477,13 +728,17 @@ async def set_user_credentials(user_id: str, credentials: list[Credentials]) -> 
     cryptor = JSONCryptor()
     incoming_ids = {c.id for c in credentials}
     async with transaction() as tx:
-        await _lock_user_credentials(tx, user_id)
+        await lock_user_credentials(tx, user_id)
+        org_id = organization_id or await _personal_org_id(tx, user_id)
         existing_rows = await tx.integrationcredential.find_many(
-            where={"ownerType": "USER", "ownerId": user_id},
+            where={
+                "ownerType": CredentialOwnerType.USER,
+                "ownerId": user_id,
+                "organizationId": org_id,
+            },
         )
         existing_ids = {row.id for row in existing_rows}
 
-        org_id: str | None = None
         for cred in credentials:
             encrypted = cryptor.encrypt(cred.model_dump())
             if cred.id in existing_ids:
@@ -496,21 +751,18 @@ async def set_user_credentials(user_id: str, credentials: list[Credentials]) -> 
                     },
                 )
                 continue
-            if org_id is None:
-                org_id = await _personal_org_id(tx, user_id)
-            await tx.integrationcredential.create(
-                data={
-                    "id": cred.id,
-                    "organizationId": org_id,
-                    "ownerType": "USER",
-                    "ownerId": user_id,
-                    "provider": cred.provider,
-                    "credentialType": cred.type,
-                    "displayName": cred.title or cred.provider,
-                    "encryptedPayload": encrypted,
-                    "createdByUserId": user_id,
-                }
+            create_data = IntegrationCredentialCreateInput(
+                id=cred.id,
+                organizationId=org_id,
+                ownerType=CredentialOwnerType.USER,
+                ownerId=user_id,
+                provider=cred.provider,
+                credentialType=cred.type,
+                displayName=cred.title or cred.provider,
+                encryptedPayload=encrypted,
+                createdByUserId=user_id,
             )
+            await tx.integrationcredential.create(data=create_data)
 
         for row in existing_rows:
             if row.id not in incoming_ids and row.status == "active":
@@ -520,11 +772,13 @@ async def set_user_credentials(user_id: str, credentials: list[Credentials]) -> 
                 )
 
 
-async def _lock_user_credentials(tx: Prisma, user_id: str) -> None:
+async def lock_user_credentials(tx: Prisma, user_id: str) -> None:
     """Serialize full-list replaces for one user until the transaction ends.
 
     The credential store's Redis lock already does this; this keeps two
     replaces from interleaving row locks, and deadlocking, if that lock lapses.
+    Giving a connection to a team takes it too, so a replace never writes
+    back a row that has just stopped being the user's.
 
     execute_raw, not query_raw: pg_advisory_xact_lock returns void, which
     Prisma cannot deserialize as a result column.
@@ -533,6 +787,10 @@ async def _lock_user_credentials(tx: Prisma, user_id: str) -> None:
         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
         f"integration-credentials:{user_id}",
     )
+
+
+async def get_user_personal_organization_id(user_id: str) -> str:
+    return await _personal_org_id(prisma, user_id)
 
 
 async def _personal_org_id(tx: Prisma, user_id: str) -> str:
@@ -616,20 +874,14 @@ async def get_active_user_ids_in_timerange(start_time: str, end_time: str) -> li
         ) from e
 
 
-async def get_active_users_ids() -> list[str]:
-    user_ids = await get_active_user_ids_in_timerange(
-        (datetime.now() - timedelta(days=30)).isoformat(),
-        datetime.now().isoformat(),
-    )
-    return user_ids
-
-
 async def get_user_notification_preference(user_id: str) -> NotificationPreference:
     """The volume knob: a Briefing frequency plus two switches. Billing and
     account messages are service mail and are not gated by any of it."""
     try:
         user = await PrismaUser.prisma().find_unique_or_raise(where={"id": user_id})
         return _preference_from_user(user)
+    except RecordNotFoundError as e:
+        raise NotFoundError(f"User not found with ID: {user_id}") from e
     except Exception as e:
         raise DatabaseError(
             f"Failed to get user notification preference for user {user_id}: {e}"
@@ -645,8 +897,12 @@ async def update_user_notification_preference(
             "alertsEnabled": data.alerts_enabled,
             "notifyOnStoreVerdict": data.store_verdicts_enabled,
         }
-        if data.email:
-            update_data["email"] = data.email
+        # `data.email` is deliberately not written: nothing here proves the
+        # caller owns that address. Writing it let any signed-in user point
+        # their account at someone else's address, learn from the unique
+        # index whether it was registered, and accept that person's
+        # organization invitations, which bind to User.email. The verified
+        # change-email flow is the only path that moves an account's address.
         # `is not None`, not truthiness: 0 is the documented "send nothing"
         # value that one-click unsubscribe writes, and a falsy check silently
         # kept the previous limit instead.
@@ -655,12 +911,14 @@ async def update_user_notification_preference(
 
         user = await PrismaUser.prisma().update(where={"id": user_id}, data=update_data)
         if not user:
-            raise ValueError(f"User not found with ID: {user_id}")
+            raise NotFoundError(f"User not found with ID: {user_id}")
 
         # Invalidate cache for this user since notification preferences are
         # part of user data
         get_user_by_id.cache_delete(user_id)
         return _preference_from_user(user)
+    except NotFoundError:
+        raise
     except Exception as e:
         raise DatabaseError(
             f"Failed to update user notification preference for user {user_id}: {e}"
@@ -696,21 +954,25 @@ async def set_user_email_verification(user_id: str, verified: bool) -> None:
         ) from e
 
 
-async def disable_all_user_notifications(user_id: str) -> None:
+async def disable_all_user_notifications(
+    user_id: str, *, zero_daily_limit: bool = False
+) -> None:
     """Turn the volume knob all the way down.
 
     Used when a user's email bounces or is marked inactive, so we stop trying
-    to reach an address that cannot receive mail.
+    to reach an address that cannot receive mail. `zero_daily_limit` also sets
+    the daily ceiling to zero, as a one-click unsubscribe does, for an address
+    whose owner asked not to be mailed.
     """
+    data: UserUpdateInput = {
+        "briefingFrequency": BriefingFrequency.OFF,
+        "alertsEnabled": False,
+        "notifyOnStoreVerdict": False,
+    }
+    if zero_daily_limit:
+        data["maxEmailsPerDay"] = 0
     try:
-        await PrismaUser.prisma().update(
-            where={"id": user_id},
-            data={
-                "briefingFrequency": BriefingFrequency.OFF,
-                "alertsEnabled": False,
-                "notifyOnStoreVerdict": False,
-            },
-        )
+        await PrismaUser.prisma().update(where={"id": user_id}, data=data)
         # Invalidate cache for this user
         get_user_by_id.cache_delete(user_id)
         logger.info(f"Disabled all notification preferences for user {user_id}")
@@ -720,13 +982,52 @@ async def disable_all_user_notifications(user_id: str) -> None:
         ) from e
 
 
+# Better Auth's providerId for a Google sign-in.
+_GOOGLE_PROVIDER = "google"
+
+
 async def get_user_email_verification(user_id: str) -> bool:
-    """Get the email verification status for a user."""
+    """Whether product and service mail may go to this account's address.
+
+    ``User.emailVerified`` alone can't answer that: it defaults to true and
+    only a hard bounce clears it. Proof that the address is the account's own
+    is on its auth identity, which Better Auth marks verified when the emailed
+    link is opened; a Google sign-in counts as proof by itself. An account
+    with no identity (the no-auth default user) has none.
+    """
     try:
         user = await PrismaUser.prisma().find_unique_or_raise(
             where={"id": user_id},
         )
-        return user.emailVerified
+    except Exception as e:
+        raise DatabaseError(
+            f"Failed to get email verification status for user {user_id}: {e}"
+        ) from e
+    # Read on every call, never cached: a lookup already in flight when a
+    # bounce lands would otherwise cache the old answer past the bounce.
+    if not user.emailVerified:
+        return False
+    return await _user_proved_email(user_id)
+
+
+def forget_user_email_verification(user_id: str) -> None:
+    """Drop the cached proof behind ``get_user_email_verification``."""
+    _user_proved_email.cache_delete(user_id)
+
+
+@cache_user_lookup
+async def _user_proved_email(user_id: str) -> bool:
+    """A verified auth identity, or a Google sign-in."""
+    try:
+        identity = await AuthUser.prisma().find_unique(where={"id": user_id})
+        if identity is None:
+            return False
+        if identity.emailVerified:
+            return True
+        google = await AuthAccount.prisma().find_first(
+            where={"userId": user_id, "providerId": _GOOGLE_PROVIDER}
+        )
+        return google is not None
     except Exception as e:
         raise DatabaseError(
             f"Failed to get email verification status for user {user_id}: {e}"
@@ -753,36 +1054,49 @@ def generate_unsubscribe_link(user_id: str) -> str:
 
 async def unsubscribe_user_by_token(token: str) -> None:
     """Unsubscribe a user from all notifications using the token"""
+    user_id = verify_unsubscribe_token(token)
+    # A deleted user's token gets a forged token's answer, which names no user.
+    email = await get_user_email_by_id(user_id)
+    if email is None:
+        raise ValueError(_INVALID_UNSUBSCRIBE_TOKEN)
     try:
-        # Decode the token
-        decoded = base64.urlsafe_b64decode(token).decode("utf-8")
-        user_id, received_signature_hex = decoded.split(":", 1)
-
-        # Verify the signature
-        secret_key = settings.secrets.unsubscribe_secret_key
-        expected_signature = hmac.new(
-            secret_key.encode("utf-8"), user_id.encode("utf-8"), hashlib.sha256
-        ).digest()
-
-        if not hmac.compare_digest(expected_signature.hex(), received_signature_hex):
-            raise ValueError("Invalid token signature")
-
-        user = await get_user_by_id(user_id)
         # One-click unsubscribe turns everything off, including store
         # verdicts — this is the trapdoor, and the volume knob in the Briefing
         # footer is what most people should be using instead.
         await update_user_notification_preference(
-            user.id,
+            user_id,
             NotificationPreferenceDTO(
-                email=user.email,
+                email=email,
                 briefing_frequency=BriefingFrequency.OFF,
                 alerts_enabled=False,
                 store_verdicts_enabled=False,
                 daily_limit=0,
             ),
         )
-    except Exception as e:
-        raise DatabaseError(f"Failed to unsubscribe user by token: {e}") from e
+    except NotFoundError as e:
+        raise ValueError(_INVALID_UNSUBSCRIBE_TOKEN) from e
+
+
+def verify_unsubscribe_token(token: str) -> str:
+    """Return the token's user id; a token we did not issue is a ValueError
+    whose message leaves the token out, because the token never expires."""
+    try:
+        decoded = base64.urlsafe_b64decode(token).decode("utf-8")
+        user_id, received_signature_hex = decoded.split(":", 1)
+    except ValueError as e:
+        raise ValueError(_INVALID_UNSUBSCRIBE_TOKEN) from e
+
+    secret_key = settings.secrets.unsubscribe_secret_key
+    expected_signature_hex = hmac.new(
+        secret_key.encode("utf-8"), user_id.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+    # Bytes, because compare_digest raises TypeError on a non-ASCII str.
+    if not hmac.compare_digest(
+        expected_signature_hex.encode("utf-8"),
+        received_signature_hex.encode("utf-8"),
+    ):
+        raise ValueError(_INVALID_UNSUBSCRIBE_TOKEN)
+    return user_id
 
 
 async def cleanup_user_managed_credentials(
@@ -803,7 +1117,15 @@ async def cleanup_user_managed_credentials(
 
     if store is None:
         store = IntegrationCredentialsStore()
-    await cleanup_managed_credentials(user_id, store)
+    rows = await prisma.integrationcredential.find_many(
+        where={
+            "ownerType": CredentialOwnerType.USER,
+            "ownerId": user_id,
+            "status": "active",
+        }
+    )
+    for organization_id in {row.organizationId for row in rows}:
+        await cleanup_managed_credentials(user_id, store.scoped(organization_id))
 
 
 # Strong refs to fire-and-forget tasks — the event loop only keeps weak
@@ -833,27 +1155,21 @@ async def update_user_timezone(user_id: str, timezone: str) -> User:
             raise ValueError(f"User not found with ID: {user_id}")
 
         # Invalidate user caches so subsequent reads see the new timezone.
-        # get_user_by_id and get_user_by_email are keyed by a single value
-        # and can be deleted surgically; get_or_create_user is keyed by the
-        # JWT-payload dict so we can't delete a single entry — clear it
-        # entirely.
-        get_user_by_id.cache_delete(user_id)
-        if user.email:
-            get_user_by_email.cache_delete(user.email)
-        get_or_create_user.cache_clear()
+        await _invalidate_user_caches(user_id, user.email)
 
         # Dream-system schedules are bound to the timezone at job-creation
         # time; without an eager re-register they'd keep firing at the old
-        # local time. Fire-and-forget so this profile update returns
-        # immediately — the helper's lazy drift-detection path (via the
-        # Redis dedup key value) is the durable backstop if this
-        # fails or the user doesn't trigger a memory write within the
-        # 7-day key TTL.
+        # local time. Every memory scope of the user (the account and each
+        # scheduled expert) is re-registered. Fire-and-forget so this
+        # profile update returns immediately. If it fails, the registry's
+        # timezone check on the scope's next registration (a returning
+        # ingest queue, a lifecycle change, the backfill) is the backstop,
+        # not necessarily the next memory write.
         try:
-            from backend.copilot.dream.scheduling import ensure_dream_system_scheduled
+            from backend.copilot.dream.registry import reregister_user
 
             task = asyncio.create_task(
-                ensure_dream_system_scheduled(user_id, force_refresh=True),
+                reregister_user(user_id),
                 name=f"tz-reregister-{user_id[:12]}",
             )
             _background_tasks.add(task)
@@ -946,9 +1262,9 @@ async def record_signup_consent(
             # Same invalidation as update_user_timezone: the MailerLite gate
             # reads the opt-out through get_user_by_id, so a stale cached user
             # would let a checkout opened right after signup through.
-            _invalidate_user_caches(user_id, current.email)
+            await _invalidate_user_caches(user_id, current.email)
         if opted_out and current.email:
-            await _unsubscribe_from_marketing(user_id, current.email)
+            await unsubscribe_from_marketing(user_id, current.email)
 
         user = await PrismaUser.prisma().find_unique(where={"id": user_id})
         if user is None:
@@ -999,7 +1315,7 @@ async def _write_signup_consent(
     return terms_stamped, opted_out
 
 
-async def _unsubscribe_from_marketing(user_id: str, email: str) -> None:
+async def unsubscribe_from_marketing(user_id: str, email: str) -> None:
     """Queue the change that marks an existing MailerLite subscriber
     unsubscribed (it never creates one). The refusal is already stored, so a
     failure here is logged rather than raised: the consumer re-reads it before
@@ -1020,11 +1336,6 @@ async def _unsubscribe_from_marketing(user_id: str, email: str) -> None:
         )
 
 
-def _escape_like(value: str) -> str:
-    """`value` as a literal LIKE/ILIKE pattern (backslash is the default escape)."""
-    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
 async def record_marketing_opt_out_by_email(email: str, source: str) -> str | None:
     """Record that the account at `email` refused marketing, from `source`.
 
@@ -1041,7 +1352,7 @@ async def record_marketing_opt_out_by_email(email: str, source: str) -> str | No
             # and `%` are wildcards: escape them so only this address matches,
             # and act only when exactly one account does.
             matches = await PrismaUser.prisma().find_many(
-                where={"email": {"equals": _escape_like(email), "mode": "insensitive"}},
+                where={"email": {"equals": escape_like(email), "mode": "insensitive"}},
                 take=2,
             )
             row = matches[0] if len(matches) == 1 else None
@@ -1056,7 +1367,7 @@ async def record_marketing_opt_out_by_email(email: str, source: str) -> str | No
         )
         if not written:
             return None
-        _invalidate_user_caches(row.id, row.email)
+        await _invalidate_user_caches(row.id, row.email)
         return row.id
     except Exception as e:
         # The address stays out of the message: it would reach the logs.
@@ -1097,11 +1408,43 @@ async def record_excluded_country(user_id: str, country: str) -> None:
     )
 
 
-def _invalidate_user_caches(user_id: str, email: str | None) -> None:
+async def _invalidate_user_caches(user_id: str, email: str | None) -> None:
+    # get_user_by_id and get_user_by_email are keyed by a single value and can
+    # be deleted surgically; get_or_create_user is keyed by the JWT-payload
+    # dict, so it can only be cleared whole. That clear SCANs every shard with
+    # the shared cache's synchronous Redis client, seconds on prod's keyspace,
+    # so it runs in a thread rather than stalling every request on this
+    # event loop.
     get_user_by_id.cache_delete(user_id)
     if email:
         get_user_by_email.cache_delete(email)
-    get_or_create_user.cache_clear()
+    await _clear_get_or_create_user_cache()
+
+
+async def _clear_get_or_create_user_cache() -> None:
+    """Serialize whole-cache clears without retaining cancelled callers."""
+    context = contextvars.copy_context()
+    clear = _USER_CACHE_CLEAR_EXECUTOR.submit(
+        context.run, get_or_create_user.cache_clear
+    )
+    awaiting_clear = asyncio.wrap_future(clear)
+    try:
+        await asyncio.shield(awaiting_clear)
+    except asyncio.CancelledError:
+        awaiting_clear.add_done_callback(
+            lambda done: None if done.cancelled() else done.exception()
+        )
+        clear.add_done_callback(
+            lambda done: context.run(_log_cancelled_cache_clear_error, done)
+        )
+        raise
+
+
+def _log_cancelled_cache_clear_error(clear: Future[None]) -> None:
+    try:
+        clear.result()
+    except Exception:
+        logger.exception("User cache clear failed after request cancellation")
 
 
 class BriefingCandidate(BaseModel):
@@ -1134,6 +1477,11 @@ async def get_briefing_candidates(
             "briefingFrequency": {"not": BriefingFrequency.OFF},
             "timezone": {"in": timezones},
         }
+        # The consumer drops a briefing for anyone outside the audience, so
+        # don't queue the work for them.
+        audience = product_mail_audience_where(datetime.now(timezone.utc))
+        if audience is not None:
+            where["AND"] = [audience]
         if after_id:
             where["id"] = {"gt": after_id}
         rows = await prisma.user.find_many(where=where, take=limit, order={"id": "asc"})
@@ -1175,18 +1523,6 @@ async def get_briefing_candidate(user_id: str) -> BriefingCandidate | None:
         raise DatabaseError(f"Failed to load briefing candidate {user_id}: {e}") from e
 
 
-async def set_last_briefing_at(user_id: str, sent_at: datetime) -> None:
-    """Advance the cadence clock, once the briefing is safely on the queue."""
-    try:
-        await prisma.user.update(
-            where={"id": user_id}, data={"lastBriefingAt": sent_at}
-        )
-    except Exception as e:
-        raise DatabaseError(
-            f"Failed to record briefing time for user {user_id}: {e}"
-        ) from e
-
-
 class BillingEmailRecipient(BaseModel):
     """The fields the billing emails need about a customer.
 
@@ -1212,12 +1548,14 @@ async def get_billing_email_recipient(
     stripe_customer_id: str,
 ) -> BillingEmailRecipient | None:
     """The account behind a Stripe customer, or None for a deleted or unknown
-    one — better to skip than to email into the void."""
+    one — better to skip than to email into the void. A closed account counts
+    as deleted: its row stays until the erasure, but only the deletion
+    confirmation may reach it."""
     try:
         row = await prisma.user.find_first(
             where={"stripeCustomerId": stripe_customer_id}
         )
-        if row is None:
+        if row is None or await is_account_closed(row.id):
             return None
         return BillingEmailRecipient(
             id=row.id,
@@ -1384,10 +1722,7 @@ async def set_user_default_chat_route(
 
         # Same cache invalidation as update_user_timezone — the route is read
         # through the cached full-user lookup on every unrouted session create.
-        get_user_by_id.cache_delete(user_id)
-        if user.email:
-            get_user_by_email.cache_delete(user.email)
-        get_or_create_user.cache_clear()
+        await _invalidate_user_caches(user_id, user.email)
     except NotFoundError:
         raise
     except Exception as e:

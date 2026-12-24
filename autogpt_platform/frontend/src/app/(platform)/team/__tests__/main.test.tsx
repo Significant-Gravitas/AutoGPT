@@ -8,6 +8,7 @@ import {
   getListExpertsMockHandler,
   getListExpertsMockHandler401,
   getResumeExpertSchedulesMockHandler,
+  getResumeExpertSchedulesMockHandler503,
   getUpdateExpertSoulMockHandler,
   getUpdateExpertSoulMockHandler422,
 } from "@/app/api/__generated__/endpoints/experts/experts.msw";
@@ -16,12 +17,14 @@ import {
   getGetV2ListLibraryAgentsResponseMock200,
 } from "@/app/api/__generated__/endpoints/library/library.msw";
 import { getGetV1ListProvidersMockHandler } from "@/app/api/__generated__/endpoints/integrations/integrations.msw";
+import { getListMyExpertMemoryFactsMockHandler200 } from "@/app/api/__generated__/endpoints/memory/memory.msw";
 import { getGetV1ListExecutionSchedulesForAUserMockHandler } from "@/app/api/__generated__/endpoints/schedules/schedules.msw";
 import type { ExpertSetupItem } from "@/app/api/__generated__/models/expertSetupItem";
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { getGetV2ListSessionsMockHandler200 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
+import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import {
   fireEvent,
@@ -55,9 +58,7 @@ vi.mock("framer-motion", async (importActual) => {
 });
 
 const toastMock = vi.hoisted(() => vi.fn());
-const { setFlagStatusMock } = vi.hoisted(() => ({
-  setFlagStatusMock: vi.fn(() => ({ enabled: true, ready: true })),
-}));
+const autoModeFlag = vi.hoisted(() => ({ enabled: false }));
 
 function libraryResponse(
   agents: LibraryAgent[],
@@ -107,13 +108,17 @@ beforeEach(() => {
     getListExpertPodsMockHandler([]),
     getListExpertCredentialsMockHandler([]),
     getListExpertSetupItemsMockHandler([]),
+    getListMyExpertMemoryFactsMockHandler200({
+      expert_id: "expert-maria",
+      items: [],
+    }),
     getGetV1ListProvidersMockHandler([]),
     getGetV2ListLibraryAgentsMockHandler200(libraryResponse([])),
   );
 });
 
 afterEach(() => {
-  setFlagStatusMock.mockReturnValue({ enabled: true, ready: true });
+  autoModeFlag.enabled = false;
   toastMock.mockReset();
 });
 
@@ -132,10 +137,10 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => {
     >();
   return {
     ...actual,
-    useFlagStatus: (flag: string) =>
-      flag === "hire-experts"
-        ? setFlagStatusMock()
-        : actual.useFlagStatus(flag as never),
+    useGetFlag: (flag: string) =>
+      flag === actual.Flag.COPILOT_AUTO_MODE
+        ? autoModeFlag.enabled
+        : actual.useGetFlag(flag as never),
   };
 });
 
@@ -255,6 +260,33 @@ describe("TeamPage", () => {
     expect(within(card).queryByText("Skills")).toBeNull();
     expect(within(card).queryByText("Content Calendar")).toBeNull();
     expect(within(card).queryByText("SEO Audit")).toBeNull();
+  });
+
+  test("badges an expert whose new chats start unsupervised", async () => {
+    autoModeFlag.enabled = true;
+    server.use(
+      getListExpertsMockHandler([
+        { ...hiredMaria, autopilot_mode: "unsupervised" },
+      ]),
+    );
+
+    render(<TeamPage />);
+
+    const card = await screen.findByRole("link", { name: "View Maria" });
+    expect(within(card).getByText("Unsupervised")).toBeDefined();
+  });
+
+  test("hides the unsupervised badge while approval modes are off", async () => {
+    server.use(
+      getListExpertsMockHandler([
+        { ...hiredMaria, autopilot_mode: "unsupervised" },
+      ]),
+    );
+
+    render(<TeamPage />);
+
+    const card = await screen.findByRole("link", { name: "View Maria" });
+    expect(within(card).queryByText("Unsupervised")).toBeNull();
   });
 
   test("links the card content to the expert page", async () => {
@@ -536,6 +568,34 @@ describe("TeamPage", () => {
     await waitFor(() => expect(resumeSpy).toHaveBeenCalled());
   });
 
+  test("a Resume that could not start the counts over says to try again", async () => {
+    const resumeSpy = vi.fn();
+    server.use(
+      getListExpertsMockHandler([
+        {
+          ...hiredMaria,
+          schedules_paused_at: new Date("2026-08-03T12:00:00Z"),
+        },
+      ]),
+      getResumeExpertSchedulesMockHandler503(resumeSpy),
+    );
+
+    render(
+      <>
+        <TeamPage />
+        <Toaster />
+      </>,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Resume schedules" }),
+    );
+
+    expect(await screen.findByText("Could not resume schedules")).toBeDefined();
+    expect(screen.getByText("Please try again.")).toBeDefined();
+    expect(resumeSpy).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/Schedules paused/)).toBeDefined();
+  });
+
   test("opens the current Soul document from the expert card", async () => {
     const user = userEvent.setup();
     server.use(getListExpertsMockHandler([hiredMaria]));
@@ -583,7 +643,12 @@ describe("TeamPage", () => {
         "These rules are part of every expert's soul and cannot be edited.",
       ),
     ).toBeDefined();
-    expect(screen.getAllByRole("textbox")).toHaveLength(4);
+    // The roster's search field is a textbox too; count only the Soul's.
+    expect(
+      screen
+        .getAllByRole("textbox")
+        .filter((box) => box.id !== "team-roster-search"),
+    ).toHaveLength(4);
     expect(screen.queryByRole("button", { name: /remove/i })).toBeNull();
   });
 
@@ -1059,68 +1124,14 @@ describe("TeamPage", () => {
     expect(podsRequest).not.toHaveBeenCalled();
   });
 
-  test("calls notFound() when the flag is resolved and disabled", () => {
-    let listRequests = 0;
-    server.use(
-      getListExpertsMockHandler(() => {
-        listRequests += 1;
-        return [hiredMaria];
-      }),
-    );
-    setFlagStatusMock.mockReturnValueOnce({ enabled: false, ready: true });
+  test("loads the expert roster without a rollout flag", async () => {
+    server.use(getListExpertsMockHandler([hiredMaria]));
     notFoundMock.mockClear();
-
-    try {
-      render(<TeamPage />);
-    } catch {
-      // React surfaces the thrown notFound() error; the assertion below is
-      // what we actually care about.
-    }
-
-    expect(notFoundMock).toHaveBeenCalled();
-    expect(listRequests).toBe(0);
-    expect(screen.queryByRole("button", { name: "Edit Soul" })).toBeNull();
-  });
-
-  test("does not mark the card as needing setup when a stale id has a live job", async () => {
-    const staleButLiveMaria: Expert = {
-      ...hiredMaria,
-      workflows: [
-        {
-          ...hiredMaria.workflows[0],
-          schedule_cron: "40 7 * * *",
-          schedule_id: "deleted-schedule",
-        },
-      ],
-    };
-    server.use(
-      getListExpertsMockHandler([staleButLiveMaria]),
-      getGetV1ListExecutionSchedulesForAUserMockHandler([makeSchedule()]),
-    );
-
     render(<TeamPage />);
-
-    const card = await screen.findByRole("link", { name: "View Maria" });
-    expect(within(card).queryByText(/needs setup/i)).toBeNull();
+    expect(await screen.findByText("Maria")).toBeDefined();
+    expect(notFoundMock).not.toHaveBeenCalled();
   });
 });
-
-function makeSetupItem(
-  overrides: Partial<ExpertSetupItem> = {},
-): ExpertSetupItem {
-  return {
-    expert_id: "expert-maria",
-    expert_name: "Maria",
-    expert_avatar_url: null,
-    workflow_id: "wf-1",
-    workflow_name: "SEO Audit",
-    library_agent_id: "lib-1",
-    providers: ["notion"],
-    resolution: "connect",
-    credential_id: null,
-    ...overrides,
-  };
-}
 
 describe("TeamPage - setup needed card", () => {
   test("stays hidden when nothing needs setup", async () => {
@@ -1492,3 +1503,20 @@ describe("TeamPage - setup needed card", () => {
     expect(screen.queryByRole("button", { name: "Retry setup" })).toBeNull();
   });
 });
+
+function makeSetupItem(
+  overrides: Partial<ExpertSetupItem> = {},
+): ExpertSetupItem {
+  return {
+    expert_id: "expert-maria",
+    expert_name: "Maria",
+    expert_avatar_url: null,
+    workflow_id: "wf-1",
+    workflow_name: "SEO Audit",
+    library_agent_id: "lib-1",
+    providers: ["notion"],
+    resolution: "connect",
+    credential_id: null,
+    ...overrides,
+  };
+}

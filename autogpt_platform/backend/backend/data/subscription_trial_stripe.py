@@ -6,8 +6,10 @@ import stripe
 from prisma import Prisma
 from prisma.enums import SubscriptionTier
 
+from backend.data import subscription_activation
 from backend.data.db import query_raw_with_schema, transaction
-from backend.data.stripe_client import stripe_call, stripe_list_items
+from backend.data.stripe_client import stripe_call, stripe_dict, stripe_list_items
+from backend.data.subscription_activation_target import record_checkout_consumption
 from backend.data.subscription_checkout import other_plan_has_access
 from backend.data.subscription_trial import TrialState, get_subscription_trial
 from backend.data.subscription_trial_claims import claim_trial_identities
@@ -30,6 +32,7 @@ async def reconcile_trial_subscription(
     if trial is None:
         return None
     async with transaction() as tx:
+        await subscription_activation.lock_activation_user(user_id, tx)
         await query_raw_with_schema(
             'SELECT "id" FROM {schema_prefix}"SubscriptionTrial" '
             'WHERE "userId" = $1 FOR UPDATE',
@@ -43,10 +46,13 @@ async def reconcile_trial_subscription(
 async def _reconcile_locked(
     trial: TrialState, subscription_id: str, tx: Prisma
 ) -> tuple[dict, SubscriptionTier | None] | None:
-    raw = await stripe_call(
-        stripe.Subscription.retrieve_async,
-        subscription_id,
-        expand=["default_payment_method", "latest_invoice"],
+    previously_converted = trial.converted_at is not None
+    raw = stripe_dict(
+        await stripe_call(
+            stripe.Subscription.retrieve_async,
+            subscription_id,
+            expand=["default_payment_method", "latest_invoice"],
+        )
     )
     snapshot = SubscriptionSnapshot.model_validate(raw)
     if snapshot.metadata.get("trial_enrollment_id") != trial.id:
@@ -58,7 +64,7 @@ async def _reconcile_locked(
         raise ValueError("Stripe trial ownership does not match the enrollment")
     if snapshot.metadata.get("trial_checkout_attempt") != str(trial.checkout_attempt):
         user = await tx.user.find_unique_or_raise(where={"id": trial.user_id})
-        return dict(raw), user.subscriptionTier
+        return raw, user.subscriptionTier
     if trial.subscription_id and trial.subscription_id != snapshot.id:
         raise ValueError("A different subscription already consumed this trial")
     if snapshot.default_payment_method is None and snapshot.default_source is None:
@@ -90,7 +96,7 @@ async def _reconcile_locked(
             elif not await claim_trial_identities(trial, fingerprint, tx):
                 rejection_reason = TrialRejectionReason.INTRO_OFFER_ALREADY_USED
         if rejection_reason or await _ends_scheduled_cancellation_now(trial, snapshot):
-            cancel_params: stripe.Subscription.CancelParams = {
+            cancel_params: stripe.params.SubscriptionCancelParams = {
                 "invoice_now": False,
                 "prorate": False,
                 "expand": ["default_payment_method", "latest_invoice"],
@@ -99,35 +105,65 @@ async def _reconcile_locked(
                 cancel_params["cancellation_details"] = {
                     "comment": rejection_reason.stripe_comment
                 }
-            raw = await stripe_call(
-                stripe.Subscription.cancel_async,
-                snapshot.id,
-                **cancel_params,
+            raw = stripe_dict(
+                await stripe_call(
+                    stripe.Subscription.cancel_async,
+                    snapshot.id,
+                    **cancel_params,
+                )
             )
             snapshot = SubscriptionSnapshot.model_validate(raw)
             if snapshot.id != subscription_id or snapshot.status != "canceled":
                 raise ValueError("Stripe did not confirm trial cancellation")
-    # The one other price a trial may end on is the plan the customer chose
-    # to start in its place, once that switch has gone through.
-    if (
-        trial.converted_at is None
-        and snapshot.status in ("active", "trialing")
-        and not snapshot.has_accepted_price(trial.offer)
-        and not (snapshot.status == "active" and snapshot.chosen_plan())
-    ):
-        raise ValueError(
-            "Stripe items do not match the accepted trial price and quantity"
-        )
+    target = None
+    if trial.converted_at is None and snapshot.status in ("active", "trialing"):
+        if snapshot.status == "active":
+            target = await subscription_activation.accepted_conversion_target(
+                trial, raw, tx
+            )
+        if (
+            not snapshot.has_accepted_price(trial.offer)
+            and target is None
+            and not (snapshot.status == "active" and snapshot.chosen_plan())
+        ):
+            raise ValueError(
+                "Stripe items do not match the accepted trial price and quantity"
+            )
     tier = (
         trial_subscription_tier(trial, snapshot, now)
         if checkout_complete
         else SubscriptionTier.NO_TIER
     )
+    if target is not None and tier not in (
+        SubscriptionTier.NO_TIER,
+        SubscriptionTier.TRIAL,
+    ):
+        tier = target[0]
+    if (
+        tier in subscription_activation.PAID_CONVERSION_TIERS
+        and not previously_converted
+    ):
+        assert target is not None
+        tier, price_id = target
+        await record_checkout_consumption(trial, snapshot.id, now, tx)
+        user = await tx.user.find_unique_or_raise(where={"id": trial.user_id})
+        if not await subscription_activation.publish_initial_pro_activation(
+            user, raw, price_id, tx, trial
+        ):
+            tier = SubscriptionTier.NO_TIER
+        # Preserve the activation's first invoice, even if a later renewal is
+        # already latest_invoice when the delayed event is reconciled.
+        refreshed = await tx.subscriptiontrial.find_unique_or_raise(
+            where={"userId": trial.user_id}
+        )
+        if refreshed.convertedAt:
+            trial.converted_at = refreshed.convertedAt
+            trial.conversion_invoice_id = refreshed.stripeConversionInvoiceId
     await _save_snapshot(
         trial, snapshot, tier, now, tx, checkout_complete, rejection_reason
     )
-    if trial.converted_at:
-        return dict(raw), None
+    if previously_converted:
+        return raw, None
     if tier == SubscriptionTier.NO_TIER:
         for status in ("active", "trialing"):
             others = await stripe_call(
@@ -138,15 +174,28 @@ async def _reconcile_locked(
             )
             async for other in stripe_list_items(others):
                 if other.id != snapshot.id:
-                    return dict(raw), None
-    await tx.user.update_many(
-        where={
-            "id": trial.user_id,
-            "subscriptionTier": {"not": SubscriptionTier.ENTERPRISE},
-        },
-        data={"subscriptionTier": tier},
-    )
-    return dict(raw), tier
+                    return raw, None
+    if tier == SubscriptionTier.NO_TIER:
+        # The trial ended: stamp the drop for the product-mail win-back
+        # window, unless the account was already on NO_TIER.
+        await tx.user.update_many(
+            where={
+                "id": trial.user_id,
+                "subscriptionTier": {
+                    "not_in": [SubscriptionTier.ENTERPRISE, SubscriptionTier.NO_TIER]
+                },
+            },
+            data={"subscriptionTier": tier, "subscriptionEndedAt": now},
+        )
+    else:
+        await tx.user.update_many(
+            where={
+                "id": trial.user_id,
+                "subscriptionTier": {"not": SubscriptionTier.ENTERPRISE},
+            },
+            data={"subscriptionTier": tier, "subscriptionEndedAt": None},
+        )
+    return raw, tier
 
 
 async def _ends_scheduled_cancellation_now(
@@ -176,9 +225,9 @@ async def _completed_card_checkout(
         stripe.checkout.Session.list_async, customer=trial.customer_id, limit=100
     )
     async for session in stripe_list_items(sessions):
-        if (session.metadata or {}).get("trial_enrollment_id") != trial.id:
+        if stripe_dict(session.metadata).get("trial_enrollment_id") != trial.id:
             continue
-        if (session.metadata or {}).get("trial_checkout_attempt") != str(
+        if stripe_dict(session.metadata).get("trial_checkout_attempt") != str(
             trial.checkout_attempt
         ):
             continue
@@ -195,7 +244,7 @@ def _checkout_proves_card_collection(
 ) -> bool:
     if session.status != "complete":
         return False
-    metadata = session.metadata or {}
+    metadata = stripe_dict(session.metadata)
     if (
         session.mode != "subscription"
         or session.customer != trial.customer_id

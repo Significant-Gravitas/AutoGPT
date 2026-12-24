@@ -2,7 +2,7 @@
 
 import { Text } from "@/components/atoms/Text/Text";
 import Image from "next/image";
-import { isLocalStoreMediaUrl } from "@/lib/store-media";
+import { stashCopilotPrompt } from "@/services/copilot/prompt-handoff";
 import NextLink from "next/link";
 import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
@@ -12,6 +12,7 @@ import { cn } from "@/lib/utils";
 import { AgentCardMenu } from "./components/AgentCardMenu";
 import { FavoriteButton } from "./components/FavoriteButton";
 import { useImageFallback } from "@/hooks/useImageFallback";
+import { isInAPersonsLibrary } from "./helpers";
 import { useLibraryAgentCard } from "./useLibraryAgentCard";
 import { useFavoriteAnimation } from "../../context/FavoriteAnimationContext";
 import { StatusBadge } from "../StatusBadge/StatusBadge";
@@ -21,9 +22,24 @@ import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
-} from "@/components/ui/tooltip";
+  TooltipPortal,
+} from "@/components/atoms/Tooltip/BaseTooltip";
 import { Chatting01Icon, EyeIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import {
+  getCopilotStartHref,
+  getLibraryAgentHref,
+} from "@/services/org-team/builder";
+import { shouldBypassImageOptimization } from "@/lib/utils/image";
+import { spring } from "@/components/styles/motion";
+
+const PLACEHOLDER_GRADIENTS = [
+  "bg-gradient-to-r from-success/45 to-info/30",
+  "bg-gradient-to-r from-pink/45 to-brand/30",
+  "bg-gradient-to-r from-warning-border to-orange/45",
+  "bg-gradient-to-r from-info/30 to-sky/30",
+  "bg-gradient-to-r from-indigo/30 to-brand/30",
+];
 
 interface Props {
   agent: LibraryAgent;
@@ -37,6 +53,11 @@ export function LibraryAgentCard({
   draggable = true,
 }: Props) {
   const { id, name, image_url } = agent;
+  const agentHref = getLibraryAgentHref(
+    id,
+    agent.organization_id ?? null,
+    agent.team_id ?? null,
+  );
   const { showImage, handleImageError } = useImageFallback(image_url);
   const router = useRouter();
   const { triggerFavoriteAnimation } = useFavoriteAnimation();
@@ -52,91 +73,92 @@ export function LibraryAgentCard({
   });
 
   const hasError = statusInfo.status === "error";
+  // A card is dragged into a folder, so one that can't go in any stays put.
+  const isDraggable = draggable && isInAPersonsLibrary(agent);
 
   const card = (
     <div
-      draggable={draggable}
+      draggable={isDraggable}
       onDragStart={handleDragStart}
-      className="[@media(pointer:fine)]:cursor-grab [@media(pointer:fine)]:active:cursor-grabbing"
+      className={
+        isDraggable
+          ? "[@media(pointer:fine)]:cursor-grab [@media(pointer:fine)]:active:cursor-grabbing"
+          : undefined
+      }
     >
       <motion.div
         layoutId={`agent-card-${id}`}
         data-testid="library-agent-card"
         data-agent-id={id}
         className={cn(
-          "group relative inline-flex h-auto min-h-[10.625rem] w-full max-w-[25rem] flex-col items-start justify-start gap-2.5 rounded-medium border bg-white hover:shadow-md",
-          hasError ? "border-red-400" : "border-zinc-100",
+          "group relative inline-flex h-auto min-h-[10.625rem] w-full max-w-[25rem] flex-col items-start justify-start gap-2.5 rounded-medium border bg-surface will-change-transform hover:shadow-md",
+          hasError ? "border-error" : "border-separator",
         )}
         transition={{
           type: "spring",
-          damping: 25,
-          stiffness: 300,
+          ...spring.gentle,
         }}
-        style={{ willChange: "transform" }}
       >
-        <NextLink href={`/library/agents/${id}`} className="flex-shrink-0">
-          <div className="relative flex items-center gap-3 pl-2 pr-4 pt-3">
-            <StatusBadge status={statusInfo.status} />
-            <Text variant="small" className="text-zinc-400">
-              {statusInfo.totalRuns} tasks
+        <NextLink href={agentHref} className="flex-shrink-0">
+          <div
+            className={cn(
+              "relative flex items-center gap-3 pt-3 pr-4",
+              statusInfo.scheduleUnknown ? "pl-4" : "pl-2",
+            )}
+          >
+            {!statusInfo.scheduleUnknown && (
+              <StatusBadge status={statusInfo.status} />
+            )}
+            <Text variant="small" tone="subtle">
+              {`${statusInfo.totalRuns} ${statusInfo.totalRuns === 1 ? "task" : "tasks"}`}
             </Text>
           </div>
         </NextLink>
         <FavoriteButton
           isFavorite={isFavorite}
           onClick={handleToggleFavorite}
-          className="absolute right-10 top-0"
+          className="absolute top-0 right-10"
         />
         <AgentCardMenu agent={agent} />
 
         <div className="flex w-full flex-1 flex-col px-4 pb-2">
           <NextLink
-            href={`/library/agents/${id}`}
-            className="flex w-full items-start justify-between gap-2 no-underline hover:no-underline focus:ring-0"
+            href={agentHref}
+            className="flex w-full items-start justify-between gap-2 hyphens-auto no-underline hover:no-underline focus:ring-0"
           >
             <Text
               variant="h5"
               data-testid="library-agent-card-name"
-              className="line-clamp-3 hyphens-auto break-words no-underline hover:no-underline"
+              className="line-clamp-3 break-words"
             >
               {name}
             </Text>
 
             {!showImage || !image_url ? (
               <div
-                className={`h-[3.64rem] w-[6.70rem] flex-shrink-0 rounded-small ${
-                  [
-                    "bg-gradient-to-r from-green-200 to-blue-200",
-                    "bg-gradient-to-r from-pink-200 to-purple-200",
-                    "bg-gradient-to-r from-yellow-200 to-orange-200",
-                    "bg-gradient-to-r from-blue-200 to-cyan-200",
-                    "bg-gradient-to-r from-indigo-200 to-purple-200",
-                  ][parseInt(id.slice(0, 8), 16) % 5]
+                className={`h-[3.64rem] w-[6.70rem] flex-shrink-0 rounded-small [background-size:200%_200%] ${
+                  PLACEHOLDER_GRADIENTS[parseInt(id.slice(0, 8), 16) % 5]
                 }`}
-                style={{
-                  backgroundSize: "200% 200%",
-                  animation: "gradient 15s ease infinite",
-                }}
               />
             ) : (
               <Image
                 src={image_url}
-                unoptimized={isLocalStoreMediaUrl(image_url)}
                 alt={`${name} preview image`}
                 width={107}
                 height={58}
+                unoptimized={shouldBypassImageOptimization(image_url)}
                 className="flex-shrink-0 rounded-small object-cover"
                 onError={handleImageError}
               />
             )}
           </NextLink>
 
-          <div className="mt-4 flex w-full items-center justify-end gap-1 border-t border-zinc-100 pb-0 pt-2">
+          <div className="mt-4 flex w-full items-center justify-end gap-1 border-t border-separator pt-2 pb-0">
             <button
               type="button"
-              onClick={() => router.push(`/library/agents/${id}`)}
+              onClick={() => router.push(agentHref)}
               data-testid="library-agent-card-see-runs-link"
-              className="inline-flex items-center gap-1 whitespace-nowrap rounded-md px-2 py-1.5 text-[13px] font-medium text-zinc-600 transition-colors hover:bg-zinc-50 hover:text-zinc-800"
+              className="inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-body-sm leading-inherit font-medium whitespace-nowrap text-foreground-secondary transition-colors hover:bg-surface-muted hover:text-foreground-emphasis"
             >
               <Icon icon={EyeIcon} size={14} className="shrink-0" />
               See tasks
@@ -145,16 +167,24 @@ export function LibraryAgentCard({
               status={statusInfo.status}
               agentID={id}
               executionID={statusInfo.activeExecutionID ?? undefined}
+              organizationID={agent.organization_id ?? null}
+              teamID={agent.team_id ?? null}
             />
             <button
               type="button"
               onClick={() => {
-                const prompt = encodeURIComponent(
-                  `Tell me about my agent "${name}" (library agent ID: ${id}). Use find_library_agent with this exact agent_id to look it up, then summarize its current status, recent runs, and how I can get the most out of it.`,
+                stashCopilotPrompt({
+                  prompt: `Tell me about my workflow with library workflow ID ${id}. Use find_library_agent with this exact agent_id to look it up, then summarize its current status, recent runs, and how I can get the most out of it.`,
+                  autosubmit: true,
+                });
+                router.push(
+                  getCopilotStartHref(
+                    agent.organization_id ?? null,
+                    agent.team_id ?? null,
+                  ),
                 );
-                router.push(`/home?autosubmit=true#prompt=${prompt}`);
               }}
-              className="inline-flex items-center gap-1 whitespace-nowrap rounded-md px-2 py-1.5 text-[13px] font-medium text-zinc-600 transition-colors hover:bg-zinc-50 hover:text-zinc-800"
+              className="inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-body-sm leading-inherit font-medium whitespace-nowrap text-foreground-secondary transition-colors hover:bg-surface-muted hover:text-foreground-emphasis"
             >
               <Icon icon={Chatting01Icon} size={14} className="shrink-0" />
               Chat
@@ -167,11 +197,16 @@ export function LibraryAgentCard({
 
   if (hasError && statusInfo.lastError) {
     return (
-      <Tooltip>
+      <Tooltip inheritDelay>
         <TooltipTrigger asChild>{card}</TooltipTrigger>
-        <TooltipContent className="max-w-xs text-red-600">
-          {statusInfo.lastError}
-        </TooltipContent>
+        <TooltipPortal>
+          <TooltipContent
+            // oxlint-disable-next-line design-system/no-restyle -- Text has no tone for the dark tooltip (deferred)
+            className="max-w-xs text-error-inverse"
+          >
+            {statusInfo.lastError}
+          </TooltipContent>
+        </TooltipPortal>
       </Tooltip>
     );
   }

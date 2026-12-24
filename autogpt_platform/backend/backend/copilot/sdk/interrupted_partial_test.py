@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
+import pytest
+
 from backend.copilot.constants import (
     COPILOT_ERROR_PREFIX,
     COPILOT_RETRYABLE_ERROR_PREFIX,
@@ -65,6 +67,21 @@ def _builder_stub() -> MagicMock:
 
 
 class TestInterruptedAttemptCapture:
+    def test_the_rollback_reaches_a_copy_that_shares_the_messages(self):
+        """The executor's session, once a save handed the turn a copy of it."""
+        executors = _make_session(
+            [
+                ChatMessage(role="user", content="hi"),
+                ChatMessage(role="assistant", content="part-1"),
+            ]
+        )
+        session = executors.model_copy()
+        _InterruptedAttempt().capture(
+            session, _builder_stub(), object(), pre_attempt_msg_count=1
+        )
+        session.messages.append(ChatMessage(role="user", content="and Friday"))
+        assert [m.content for m in executors.messages] == ["hi", "and Friday"]
+
     def test_keeps_partial_when_no_marker_present(self):
         session = _make_session(
             [
@@ -76,6 +93,26 @@ class TestInterruptedAttemptCapture:
         attempt.capture(session, _builder_stub(), object(), pre_attempt_msg_count=1)
         assert [m.content for m in attempt.partial] == ["part-1"]
         assert [m.content for m in session.messages] == ["hi"]
+
+    @pytest.mark.parametrize("retry_added", [False, True])
+    def test_put_back_undoes_the_rollback_until_the_retry_adds_a_row(
+        self, retry_added: bool
+    ):
+        session = _make_session(
+            [
+                ChatMessage(role="user", content="hi"),
+                ChatMessage(role="user", content="and Friday"),
+            ]
+        )
+        attempt = _InterruptedAttempt()
+        attempt.capture(session, _builder_stub(), object(), pre_attempt_msg_count=1)
+        if retry_added:
+            session.messages.append(ChatMessage(role="assistant", content="Sure"))
+
+        attempt.put_back(session)
+
+        last = "Sure" if retry_added else "and Friday"
+        assert [m.content for m in session.messages] == ["hi", last]
 
     def test_strips_trailing_error_marker(self):
         # _run_stream_attempt may append a marker (idle timeout, circuit
@@ -281,38 +318,32 @@ class TestClassifyFinalFailure:
             retryable=False,
         )
 
-    def test_attempts_exhausted(self):
+    @pytest.mark.parametrize(
+        "attempts_exhausted, transient_exhausted, code, retryable",
+        [
+            pytest.param(
+                True, False, "all_attempts_exhausted", False, id="attempts_exhausted"
+            ),
+            pytest.param(
+                False, True, "transient_api_error", True, id="transient_exhausted"
+            ),
+            pytest.param(
+                False, False, "sdk_stream_error", False, id="stream_err_fallback"
+            ),
+        ],
+    )
+    def test_exhaustion_and_stream_error_codes(
+        self, attempts_exhausted, transient_exhausted, code, retryable
+    ):
         result = _classify_final_failure(
             _InterruptedAttempt(),
-            attempts_exhausted=True,
-            transient_exhausted=False,
-            stream_err=RuntimeError("x"),
-        )
-        assert result is not None
-        assert result.code == "all_attempts_exhausted"
-        assert result.retryable is False
-
-    def test_transient_exhausted(self):
-        result = _classify_final_failure(
-            _InterruptedAttempt(),
-            attempts_exhausted=False,
-            transient_exhausted=True,
-            stream_err=RuntimeError("x"),
-        )
-        assert result is not None
-        assert result.code == "transient_api_error"
-        assert result.retryable is True
-
-    def test_stream_err_fallback(self):
-        result = _classify_final_failure(
-            _InterruptedAttempt(),
-            attempts_exhausted=False,
-            transient_exhausted=False,
+            attempts_exhausted=attempts_exhausted,
+            transient_exhausted=transient_exhausted,
             stream_err=RuntimeError("some sdk error"),
         )
         assert result is not None
-        assert result.code == "sdk_stream_error"
-        assert result.retryable is False
+        assert result.code == code
+        assert result.retryable is retryable
 
     def test_returns_none_when_no_failure_recorded(self):
         assert (

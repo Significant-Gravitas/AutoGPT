@@ -4,17 +4,31 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
+from backend.util.text_limits import (
+    MAX_DESCRIPTION_LENGTH,
+    MAX_ID_LENGTH,
+    MAX_NAME_LENGTH,
+)
+
 
 class CreateTeamRequest(BaseModel):
-    name: str = Field(..., min_length=1, max_length=100)
-    description: str | None = None
-    join_policy: str = "OPEN"  # OPEN or PRIVATE
+    name: str = Field(..., min_length=1, max_length=MAX_NAME_LENGTH)
+    description: str | None = Field(default=None, max_length=MAX_DESCRIPTION_LENGTH)
+    join_policy: str = Field("OPEN", max_length=MAX_NAME_LENGTH)  # OPEN or PRIVATE
 
 
 class UpdateTeamRequest(BaseModel):
-    name: str | None = None
-    description: str | None = None
-    join_policy: str | None = None  # OPEN or PRIVATE
+    name: str | None = Field(default=None, min_length=1, max_length=MAX_NAME_LENGTH)
+    description: str | None = Field(default=None, max_length=MAX_DESCRIPTION_LENGTH)
+    join_policy: str | None = Field(
+        default=None, max_length=MAX_NAME_LENGTH
+    )  # OPEN or PRIVATE
+
+
+class TeamAdminResponse(BaseModel):
+    user_id: str
+    name: str | None
+    email: str
 
 
 class TeamResponse(BaseModel):
@@ -26,20 +40,55 @@ class TeamResponse(BaseModel):
     join_policy: str
     org_id: str
     member_count: int
+    is_member: bool
     created_at: datetime
+    is_team_admin: bool = Field(
+        default=False, description="Whether the caller is one of the team's admins."
+    )
+    last_used_at: datetime | None = Field(
+        default=None,
+        description=(
+            "When the caller last used the team, else when they joined it; "
+            "null unless they are an active member."
+        ),
+    )
+    workflow_count: int | None = Field(
+        default=None,
+        description=(
+            "With detail=full: how many workflows the team has; null for a team "
+            "whose workflows the caller may not view."
+        ),
+    )
+    admins: list[TeamAdminResponse] | None = Field(
+        default=None,
+        description="With detail=full, for organization owners and admins only.",
+    )
 
     @staticmethod
-    def from_db(ws, member_count: int = 0) -> "TeamResponse":
+    def from_db(
+        ws,
+        member_count: int = 0,
+        is_member: bool = False,
+        redact_description: bool = False,
+        is_team_admin: bool = False,
+        last_used_at: datetime | None = None,
+    ) -> "TeamResponse":
+        # redact_description hides the description of PRIVATE teams an org admin
+        # can see for governance but isn't a member of ("governance without
+        # surveillance"); name/member_count/join_policy stay visible.
         return TeamResponse(
             id=ws.id,
             name=ws.name,
             slug=ws.slug,
-            description=ws.description,
+            description=None if redact_description else ws.description,
             is_default=ws.isDefault,
             join_policy=ws.joinPolicy,
             org_id=ws.orgId,
             member_count=member_count,
+            is_member=is_member,
             created_at=ws.createdAt,
+            is_team_admin=is_team_admin,
+            last_used_at=last_used_at,
         )
 
 
@@ -66,7 +115,7 @@ class TeamMemberResponse(BaseModel):
 
 
 class AddTeamMemberRequest(BaseModel):
-    user_id: str
+    user_id: str = Field(..., max_length=MAX_ID_LENGTH)
     is_admin: bool = False
     is_billing_manager: bool = False
 

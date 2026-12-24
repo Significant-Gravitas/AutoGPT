@@ -8,7 +8,7 @@ import fastapi.testclient
 import pytest
 import pytest_mock
 
-from backend.data.experiments import ExperimentAssignment
+from backend.data.experiments import Experiment, ExperimentAssignment
 
 from .experiments import router as experiments_router
 
@@ -27,53 +27,44 @@ def setup_app_auth(mock_jwt_user):
     app.dependency_overrides.clear()
 
 
-def _assignment(variant: str = "yearly-pro") -> ExperimentAssignment:
+def _assignment(variant: str = "no-charge-copy") -> ExperimentAssignment:
     return ExperimentAssignment(
-        experiment_key="subscription-pricing-page-initial-state",
+        experiment_key="trial-checkout-no-charge-copy",
         variant=variant,
         source="posthog",
         assigned_at=datetime(2026, 9, 2, tzinfo=UTC),
     )
 
 
-def test_record_assignment(mocker: pytest_mock.MockFixture, test_user_id: str) -> None:
-    record = mocker.patch(
-        "backend.api.features.experiments.experiments_db.record_assignment",
+def test_get_assignment_assigns_for_the_caller(
+    mocker: pytest_mock.MockFixture, test_user_id: str
+) -> None:
+    assign = mocker.patch(
+        "backend.api.features.experiments.experiments_db.assign",
         new_callable=AsyncMock,
         return_value=_assignment(),
     )
 
-    response = client.post(
-        "/assignments",
-        json={
-            "experiment_key": "subscription-pricing-page-initial-state",
-            "variant": "yearly-pro",
-        },
-    )
+    response = client.get("/assignments/trial-checkout-no-charge-copy")
 
     assert response.status_code == 200, response.text
-    body = response.json()
-    assert body["variant"] == "yearly-pro"
-    assert body["experiment_key"] == "subscription-pricing-page-initial-state"
-    record.assert_awaited_once_with(
-        user_id=test_user_id,
-        experiment_key="subscription-pricing-page-initial-state",
-        variant="yearly-pro",
-        source="posthog",
+    assert response.json()["variant"] == "no-charge-copy"
+    assign.assert_awaited_once_with(
+        test_user_id, Experiment.TRIAL_CHECKOUT_NO_CHARGE_COPY
     )
 
 
-def test_record_assignment_rejects_unknown_source() -> None:
-    response = client.post(
-        "/assignments",
-        json={"experiment_key": "k", "variant": "v", "source": "guess"},
+def test_get_assignment_refuses_a_flag_that_is_not_a_declared_experiment(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    assign = mocker.patch(
+        "backend.api.features.experiments.experiments_db.assign", new_callable=AsyncMock
     )
-    assert response.status_code == 422
 
+    response = client.get("/assignments/copilot-model-routing")
 
-def test_record_assignment_rejects_empty_variant() -> None:
-    response = client.post("/assignments", json={"experiment_key": "k", "variant": ""})
     assert response.status_code == 422
+    assign.assert_not_awaited()
 
 
 def test_list_assignments(mocker: pytest_mock.MockFixture, test_user_id: str) -> None:

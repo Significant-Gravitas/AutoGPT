@@ -28,18 +28,52 @@ import logging
 import posixpath
 import re
 import uuid
-from collections.abc import Iterable, Mapping
+from asyncio import sleep
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn, TypeVar, cast
 
 import yaml
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
 from backend.api.features.store.exceptions import VirusDetectedError, VirusScanError
+from backend.copilot.context_blocks import ContextBlock
+from backend.copilot.learning.content_approvals import current_content_approvals
+from backend.copilot.learning.content_checks import (
+    ContentCheckFailure,
+    check_skill_bundle,
+    collect_content_approvals,
+)
+from backend.copilot.learning.fingerprint import (
+    behavior_fingerprint,
+    behavior_tokens,
+    evidence_fingerprint,
+)
+from backend.copilot.learning.history import record_registry_write
+from backend.copilot.learning.retrieval import (
+    mark_index_revision_seen,
+    origin_label,
+    paused_skill_names,
+    read_seen_index_revision,
+    record_skill_loaded,
+    resolve_current_version,
+)
 from backend.copilot.model import ChatSession
-from backend.copilot.service import SKILLS_UPDATE_TAG, strip_server_injected_tags
-from backend.data.db_accessors import experts_db, skill_db, workspace_db
+from backend.copilot.service import (
+    SKILLS_CONTEXT_TAG,
+    SKILLS_UPDATE_TAG,
+    strip_server_injected_tags,
+)
+from backend.data.db_accessors import (
+    experts_db,
+    skill_db,
+    skill_deletion_db,
+    skill_learning_db,
+    skill_versions_db,
+    workspace_db,
+    workspace_skill_db,
+)
 from backend.data.redis_client import get_redis_async
 from backend.data.skill_capacity import MAX_SKILLS_PER_EXPERT
 from backend.data.skill_capacity import SKILL_ORIGIN_LABELS as _ORIGIN_LABELS
@@ -50,12 +84,22 @@ from backend.data.skill_capacity import SKILL_ORIGINS as _SKILL_ORIGINS
 from backend.data.skill_capacity import SkillLimitError, SkillOwnedError
 from backend.data.skill_capacity import normalize_skill_origin as _normalize_origin
 from backend.data.skill_capacity import skill_name_key
+from backend.data.skill_content_approvals import SkillContentApproval
+from backend.data.skill_deletion import DeletedBehavior
+from backend.data.skill_learning import owner_key_for
 from backend.data.skill_package import (
     SKILL_MD,
+    MergeBudget,
     MergedPackage,
     PackageFile,
     merge_packages,
     package_tree_sha256,
+)
+from backend.data.skill_version_files import SkillVersionFile
+from backend.data.skill_versions import (
+    SkillHeadRecord,
+    SkillVersionRecord,
+    content_hash,
 )
 from backend.data.workspace_scope import (
     EXPERT_SKILL_SCOPE_DENIED,
@@ -65,8 +109,8 @@ from backend.data.workspace_scope import (
 )
 from backend.executor.cluster_lock import AsyncClusterLock
 from backend.util.exceptions import ConflictError
-from backend.util.feature_flag import Flag, is_feature_enabled
-from backend.util.workspace import WorkspaceManager
+from backend.util.settings import Config
+from backend.util.workspace import SkillPackageFile, WorkspaceManager
 from backend.util.workspace_storage import compute_file_checksum
 
 if TYPE_CHECKING:
@@ -78,6 +122,11 @@ if TYPE_CHECKING:
 
 from .base import BaseTool
 from .models import ErrorResponse, ResponseType, ToolResponseBase
+from .skill_frontmatter import (
+    SkillFrontmatterError,
+    dump_skill_frontmatter,
+    load_skill_frontmatter,
+)
 from .skill_merge import merge_skill_markdown
 from .workdir import (
     read_workdir_bytes,
@@ -95,7 +144,7 @@ logger = logging.getLogger(__name__)
 # does not strain Anthropic prompt caches and does not crowd out the user's
 # turn budget.  A typical user skill line lands around 150-200 chars
 # (~50 tok), so 150 entries ≈ 7.5k tokens.  Filling every description and
-# trigger to the per-field caps below is roughly 66k tokens under the same
+# trigger display to the index caps below is roughly 66k tokens under the same
 # estimate; actual token cost varies by content and tokenizer.
 # The cap is per owner folder and per origin: what the owner saves and what
 # the platform installs (a hire's bundle, a marketplace install) each get
@@ -109,11 +158,10 @@ MAX_DESCRIPTION_CHARS = 1024
 # skill-creator's 33 KB SKILL.md, the package authors are told to copy.
 MAX_BODY_CHARS = 50_000
 # Triggers appear inline in the per-turn ``<available_skills>`` index,
-# so an unbounded list (or one huge trigger) would balloon the prefix
-# the model parses every turn.  Cap both the count and the per-entry
-# length so a misbehaving caller cannot blow the token budget.
+# so rendering bounds the combined hint separately from the saved phrases.
 MAX_TRIGGERS = 10
-MAX_TRIGGER_CHARS = 64
+MAX_TRIGGER_CHARS = 512
+MAX_INDEX_TRIGGER_CHARS = 640
 # Files a skill may carry beside its SKILL.md.  The largest package in the
 # public ``anthropics/skills`` set is 83 files, so 100 clears the ecosystem
 # with room to spare while keeping one activation's copy into the sandbox
@@ -144,20 +192,39 @@ def skill_folder(expert_id: str | None) -> str:
     return SKILL_FOLDER if expert_id is None else expert_skills_folder(expert_id)
 
 
-# Redis-cached index TTL.  Skill content changes only on store/delete so a
-# 60s TTL with explicit invalidation gives near-zero index latency on warm
-# turns without unbounded staleness for cross-instance edits.
-SKILLS_INDEX_CACHE_TTL_S = 60
+# Writes that change an owner's folder drop the entry best-effort, so the TTL
+# mainly bounds marketplace publishes reaching the owner's copies.
+SKILLS_INDEX_CACHE_TTL_S = 15 * 60
+# A rebuild claims its entry with this marker before it reads the folder and
+# writes its result only while the marker is still there. A write that lands
+# meanwhile drops the marker with the entry, so the rebuild cannot put back
+# the older view it read. The marker is not JSON, so every reader, this
+# version's or the one before, takes it for a miss. A rebuild that fails
+# releases it; it expires on its own if the process dies.
+_REBUILDING_MARKER = "rebuilding:"
+_REBUILD_CLAIM_TTL_S = 60
+# KEYS: index. ARGV: claim, index, TTL.
+_WRITE_IF_CLAIMED = (
+    'if redis.call("get", KEYS[1]) == ARGV[1] then '
+    'return redis.call("set", KEYS[1], ARGV[2], "EX", ARGV[3]) else return 0 end'
+)
+# KEYS: index. ARGV: claim.
+_RELEASE_IF_CLAIMED = (
+    'if redis.call("get", KEYS[1]) == ARGV[1] then '
+    'return redis.call("del", KEYS[1]) else return 0 end'
+)
 # Versioned: an entry cached before origins were recorded would count every
 # installed skill as the owner's for a TTL after deploy.
-SKILLS_INDEX_CACHE_KEY = "copilot:skills_index:v2:{user_id}"
+SKILLS_INDEX_CACHE_KEY = "copilot:skills_index:v3:{user_id}:{organization_id}"
 
 # A skill name on an expert's row that resolves to no folder in Otto's
 # library — a marketplace attachment, or a skill deleted after assignment —
 # can never be copied, so the heal below remembers it and stops re-scanning.
 # The TTL bounds how long a name that becomes copyable waits for its backfill.
 SKILLS_HEAL_BACKOFF_TTL_S = 600
-SKILLS_HEAL_BACKOFF_KEY = "copilot:skills_heal_backoff:{user_id}:expert:{expert_id}"
+SKILLS_HEAL_BACKOFF_KEY = (
+    "copilot:skills_heal_backoff:v2:{user_id}:{organization_id}:expert:{expert_id}"
+)
 
 # WorkspaceFile.metadata keys for the skill index fast path — avoids the
 # storage read when the metadata was written at store time (anything
@@ -183,6 +250,10 @@ _META_PACKAGE_SHA256 = "package_sha256"
 # both sides had changed and the owner's side was kept.
 _META_MERGED_FROM = "merged_from"
 _META_MERGE_CONFLICTS = "merge_conflicts"
+# The slash-command frontmatter the chat's "/" picker lists: see
+# :data:`INVOCATION_FRONTMATTER_KEYS`.
+_META_INVOCATION = "invocation"
+_META_ALIASES = "aliases"
 
 # What the index says about a marketplace copy relative to the marketplace.
 UPDATE_AVAILABLE = "available"
@@ -191,7 +262,7 @@ UPDATE_RETIRED = "retired"
 
 # Slugs a reconcile rewrote since the owner's last turn, so the next turn can
 # tell the model the bodies it may have read are stale.
-SKILLS_UPDATED_KEY = "copilot:skills_updated:{user_id}:{owner}"
+SKILLS_UPDATED_KEY = "copilot:skills_updated:v2:{user_id}:{organization_id}:{owner}"
 SKILLS_UPDATED_TTL_S = 7 * 24 * 3600
 # Names one notice carries; the rest wait for the next. More than the
 # owner's skill cap, so in practice one pop takes them all.
@@ -202,7 +273,9 @@ _RECONCILE_WRITE_BUDGET = 5
 # Copies that could not take the version they were last tried against, so a
 # cold turn does not fetch the same package and fail on it again: slug → the
 # version id it failed to take. A newer publish retries at once.
-SKILLS_UPDATE_BACKOFF_KEY = "copilot:skills_update_backoff:{user_id}:{owner}"
+SKILLS_UPDATE_BACKOFF_KEY = (
+    "copilot:skills_update_backoff:v2:{user_id}:{organization_id}:{owner}"
+)
 SKILLS_UPDATE_BACKOFF_TTL_S = 6 * 3600
 
 
@@ -279,7 +352,33 @@ _CARRIED_FRONTMATTER_KEYS = (
     "metadata",
     "source",
     "source_url",
+    "arguments",
+    "argument-hint",
+    "user-invocable",
+    "disable-model-invocation",
 )
+
+# The frontmatter a skill index entry keeps so the chat can list slash
+# commands without reading every SKILL.md: the argument hint the "/" picker
+# shows, and whether the skill may be run as a command at all.
+INVOCATION_FRONTMATTER_KEYS = ("argument-hint", "user-invocable")
+
+
+def invocation_frontmatter(extra: Mapping[str, Any]) -> dict[str, Any]:
+    """The slash-command subset of a skill's frontmatter, normalised.
+
+    An unquoted ``argument-hint: [issue-number]`` parses as a YAML list, so a
+    list is rendered back into the bracketed form the author wrote.
+    """
+    subset: dict[str, Any] = {}
+    hint = extra.get("argument-hint")
+    if isinstance(hint, (list, tuple)):
+        hint = " ".join(f"[{item}]" for item in hint if str(item).strip())
+    if isinstance(hint, str) and hint.strip():
+        subset["argument-hint"] = hint.strip()
+    if extra.get("user-invocable") is False:
+        subset["user-invocable"] = False
+    return subset
 
 
 class SkillBaseline(NamedTuple):
@@ -318,12 +417,48 @@ class ParsedSkill:
     # Derived at index time, never stored: one of the ``UPDATE_*`` states, or
     # None when the copy is current or is not a marketplace copy.
     update: str | None = None
+    aliases: tuple[str, ...] = ()
+
+
+def skill_aliases(skill: ParsedSkill) -> set[str]:
+    """Other names a vendored skill answers to, from its ``metadata``.
+
+    A skill packaged from a Claude Code plugin keeps the name its own text
+    uses, e.g. ``original-name: incident-response``, and the plugin it came
+    from, e.g. ``source: .../commercial-legal/skills/amendment-history``. So
+    ``/incident-response`` and ``/commercial-legal:amendment-history`` reach
+    it without editing the published skill.
+    """
+    metadata = skill.extra.get("metadata")
+    if not isinstance(metadata, Mapping):
+        return set()
+    original = metadata.get("original-name")
+    if not isinstance(original, str) or not original.strip():
+        return set()
+    original = original.strip().lower()
+    aliases = {original}
+    source = metadata.get("source")
+    if isinstance(source, str):
+        parts = [part for part in source.strip("/").lower().split("/") if part]
+        if "skills" in parts:
+            skills_at = len(parts) - 1 - parts[::-1].index("skills")
+            if skills_at >= 1:
+                aliases.add(f"{parts[skills_at - 1]}:{original}")
+    return aliases
 
 
 def budget_origin(skill: ParsedSkill) -> str:
     """The budget a stored skill fills: its recorded origin, or the owner's
     for a row that has none."""
     return skill.origin or SKILL_ORIGIN_USER
+
+
+def _keeps_install(origin: str | None, baseline: SkillBaseline | None) -> bool:
+    """An installed copy that records its install stays installed when its
+    owner edits it: the write keeps its marketplace origin and the baseline a
+    later update merges into. :func:`_write_skill` and
+    :func:`saved_skill_limit_reached` both decide by this."""
+    return origin == SKILL_ORIGIN_MARKETPLACE and baseline is not None
 
 
 def parse_skill_markdown(text: str, fallback_name: str = "") -> ParsedSkill | None:
@@ -338,8 +473,8 @@ def parse_skill_markdown(text: str, fallback_name: str = "") -> ParsedSkill | No
         return None
     raw_meta, body = match.group(1), match.group(2)
     try:
-        meta = yaml.safe_load(raw_meta) or {}
-    except yaml.YAMLError:
+        meta = load_skill_frontmatter(raw_meta) or {}
+    except (yaml.YAMLError, ValueError):
         return None
     if not isinstance(meta, dict):
         return None
@@ -364,6 +499,21 @@ def parse_skill_markdown(text: str, fallback_name: str = "") -> ParsedSkill | No
     )
 
 
+def skill_markdown_error(text: str) -> str | None:
+    """Why :func:`parse_skill_markdown` refused ``text`` when its frontmatter
+    broke a parsing limit, or None when it was refused for any other reason."""
+    match = _FRONTMATTER_RE.match(text.replace("\r\n", "\n").replace("\r", "\n"))
+    if not match:
+        return None
+    try:
+        load_skill_frontmatter(match.group(1))
+    except SkillFrontmatterError as exc:
+        return str(exc)
+    except (yaml.YAMLError, ValueError):
+        return None
+    return None
+
+
 def render_skill_markdown(skill: ParsedSkill) -> str:
     """Render a :class:`ParsedSkill` to canonical ``SKILL.md`` text.
 
@@ -379,12 +529,37 @@ def render_skill_markdown(skill: ParsedSkill) -> str:
         meta["triggers"] = list(skill.triggers)
     if skill.version:
         meta["version"] = skill.version
-    frontmatter = yaml.safe_dump(meta, sort_keys=False).strip()
+    frontmatter = dump_skill_frontmatter(meta)
     return f"---\n{frontmatter}\n---\n\n{skill.body.rstrip()}\n"
 
 
 def is_skill_slug(name: str) -> bool:
     return bool(_NAME_RE.fullmatch(name))
+
+
+def canonicalize_skill(skill: ParsedSkill) -> ParsedSkill:
+    """The one normalisation every write path applies before rendering.
+
+    ``store_user_skill`` strips server-injected tags and surrounding
+    whitespace and lower-cases the slug; the learning engine renders a
+    version's content with the same function so the bytes it hashes are
+    exactly the bytes the registry writes. The authored ``version``
+    frontmatter is preserved verbatim — internal version numbers never
+    change a file's content.
+    """
+    triggers = tuple(
+        t
+        for t in (strip_server_injected_tags(str(x).strip()) for x in skill.triggers)
+        if t
+    )
+    return replace(
+        skill,
+        name=skill.name.strip().lower(),
+        description=strip_server_injected_tags(skill.description.strip()),
+        body=strip_server_injected_tags(skill.body.strip()),
+        triggers=triggers,
+        version=skill.version,
+    )
 
 
 def _validate_name(name: str) -> str | None:
@@ -399,34 +574,73 @@ def _validate_name(name: str) -> str | None:
 
 
 def validate_skill_content(
-    description: str, body: str, triggers: Iterable[str]
+    description: str,
+    body: str,
+    triggers: Iterable[str],
+    *,
+    name: str | None = None,
+    user_id: str | None = None,
 ) -> None:
+    if name is not None:
+        name_error = _validate_name(name)
+        if name_error:
+            raise ValueError(name_error)
     trigger_list = list(triggers)
     if not description:
         raise ValueError("description is required")
     if len(description) > MAX_DESCRIPTION_CHARS:
-        raise ValueError(
+        _refuse_oversized(
+            "description_chars",
+            len(description),
+            MAX_DESCRIPTION_CHARS,
             f"description is {len(description)}/{MAX_DESCRIPTION_CHARS} chars "
             f"— trim {len(description) - MAX_DESCRIPTION_CHARS} "
-            "(it appears in every turn's skills index)"
+            "(it appears in every turn's skills index)",
+            user_id=user_id,
         )
     if not body:
         raise ValueError("body is required")
     if len(body) > MAX_BODY_CHARS:
-        raise ValueError(f"body must be ≤{MAX_BODY_CHARS} chars")
+        _refuse_oversized(
+            "body_chars",
+            len(body),
+            MAX_BODY_CHARS,
+            f"body must be ≤{MAX_BODY_CHARS} chars",
+            user_id=user_id,
+        )
     if len(trigger_list) > MAX_TRIGGERS:
-        raise ValueError(
+        _refuse_oversized(
+            "triggers",
+            len(trigger_list),
+            MAX_TRIGGERS,
             f"triggers must be ≤{MAX_TRIGGERS} entries "
-            "(they are inlined in <available_skills> every turn)"
+            "(they are inlined in <available_skills> every turn)",
+            user_id=user_id,
         )
     oversized_trigger = next(
         (trigger for trigger in trigger_list if len(trigger) > MAX_TRIGGER_CHARS),
         None,
     )
     if oversized_trigger is not None:
-        raise ValueError(
-            f"trigger '{oversized_trigger[:32]}…' exceeds {MAX_TRIGGER_CHARS} chars"
+        _refuse_oversized(
+            "trigger_chars",
+            len(oversized_trigger),
+            MAX_TRIGGER_CHARS,
+            f"trigger '{oversized_trigger[:32]}…' exceeds {MAX_TRIGGER_CHARS} chars",
+            user_id=user_id,
         )
+
+
+def _refuse_oversized(
+    limit: str, measured: int, cap: int, message: str, *, user_id: str | None
+) -> NoReturn:
+    """A user hitting a cap must not go unnoticed: ERROR is the only level the
+    backend's Sentry LoggingIntegration turns into an event."""
+    logger.error(
+        "Skill content limit reached",
+        extra={"user_id": user_id, "limit": limit, "measured": measured, "cap": cap},
+    )
+    raise ValueError(message)
 
 
 # ---------------------------------------------------------------------------
@@ -439,14 +653,27 @@ def validate_skill_content(
 
 
 async def _get_user_skill_manager(
-    user_id: str, scope: WorkspaceScope | None = None
+    user_id: str,
+    scope: WorkspaceScope | None = None,
+    *,
+    organization_id: str | None = None,
 ) -> WorkspaceManager:
+    registry = await skill_learning_db().resolve_skill_registry_scope(
+        user_id, scope.expert_id if scope else None, organization_id
+    )
     workspace = await workspace_db().get_or_create_workspace(user_id)
-    return WorkspaceManager(user_id, workspace.id, session_id=None, scope=scope)
+    return WorkspaceManager(
+        user_id,
+        workspace.id,
+        session_id=None,
+        organization_id=registry.organization_id,
+        team_id=registry.team_id,
+        scope=scope,
+    )
 
 
 async def resolve_skill_scope(
-    user_id: str | None, expert_id: str | None
+    user_id: str | None, expert_id: str | None, *, organization_id: str | None = None
 ) -> WorkspaceScope | None:
     """Workspace grants for an expert session's skill folder.
 
@@ -468,7 +695,11 @@ class SkillOwner(BaseModel):
 
 
 async def resolve_skill_owner(
-    user_id: str, session: ChatSession, requested_expert_id: str | None
+    user_id: str,
+    session: ChatSession,
+    requested_expert_id: str | None,
+    *,
+    organization_id: str | None = None,
 ) -> SkillOwner | str:
     """Decide the skill owner for a tool call, or return a denial message.
 
@@ -477,19 +708,24 @@ async def resolve_skill_owner(
     default and may name one of the owner's active experts to manage that
     expert's skills.
     """
+    registry = await skill_learning_db().resolve_skill_registry_scope(
+        user_id, session.expert_id, session.organization_id
+    )
     if session.expert_id is not None:
         if requested_expert_id and requested_expert_id != session.expert_id:
             return EXPERT_SKILL_SCOPE_DENIED
         return SkillOwner(
             expert_id=session.expert_id,
-            scope=await resolve_skill_scope(user_id, session.expert_id),
+            scope=await resolve_skill_scope(
+                user_id, session.expert_id, organization_id=session.organization_id
+            ),
         )
     if not requested_expert_id:
         return SkillOwner(expert_id=None, scope=None)
     expert = await experts_db().get_expert(
         user_id, requested_expert_id, include_workflows=False
     )
-    if expert is None:
+    if expert is None or expert.organization_id != registry.organization_id:
         return f"Expert '{requested_expert_id}' was not found on this account."
     return SkillOwner(expert_id=expert.id, scope=None)
 
@@ -670,27 +906,76 @@ async def delete_user_skill(
     *,
     expert_id: str | None = None,
     scope: WorkspaceScope | None = None,
+    organization_id: str | None = None,
 ) -> str:
     """Delete a user-distilled skill folder by slug from *expert_id*'s folder
     (personal Otto's when ``None``).
 
     The whole tree goes, however many files it holds — a package written
-    before the cap existed still has to be removable.  Returns the normalised
-    slug on success so callers can echo it back.
+    before the cap existed still has to be removable.  Before any file goes,
+    and under the per-owner write lock, the skill's version history is ended
+    and the deleted behaviour suppressed (:func:`_record_deletion`), so
+    neither a source revocation nor overnight learning brings it back.
+    Returns the normalised slug on success so callers can echo it back.
     Raises :class:`BuiltInSkillError` for default skills,
-    :class:`SkillNotFoundError` if the skill does not exist, and
-    ``ValueError`` if ``name`` is blank.  Sibling-file cleanup is
-    best-effort — a transient delete failure on a non-SKILL.md file logs
-    but does not abort the overall delete (the SKILL.md removal is what
-    makes the skill disappear from ``<available_skills>``).
+    :class:`SkillNotFoundError` if the skill does not exist, ``ValueError``
+    if ``name`` is blank, and :class:`SkillWriteLockError` or
+    :class:`SkillVersionConflictError` when the delete could not be ordered
+    with other writes to the owner's skills; nothing was deleted then.
+    Sibling-file cleanup is best-effort — a transient delete failure on a
+    non-SKILL.md file logs but does not abort the overall delete (the
+    SKILL.md removal is what makes the skill disappear from
+    ``<available_skills>``).
     """
+    if user_id:
+        organization_id = (
+            await skill_learning_db().resolve_skill_registry_scope(
+                user_id, expert_id, organization_id
+            )
+        ).organization_id
     slug = name.strip().lower()
     if not slug:
         raise ValueError("name is required")
     if slug in _DEFAULT_SKILLS_BY_NAME:
         raise BuiltInSkillError(f"'{slug}' is a built-in skill and cannot be deleted")
 
-    manager = await _get_user_skill_manager(user_id, scope)
+    manager = await _get_user_skill_manager(
+        user_id, scope, organization_id=organization_id
+    )
+    lock = await _acquire_skill_write_lock(
+        user_id, expert_id, organization_id=organization_id
+    )
+    if lock is None:
+        raise SkillWriteLockError(
+            "could not order the delete with other changes to these skills; "
+            "try again"
+        )
+    try:
+        await _delete_skill_files(
+            user_id, slug, expert_id, manager, lock, organization_id=organization_id
+        )
+        if expert_id is not None:
+            await experts_db().remove_expert_skill_name(user_id, expert_id, slug)
+        return slug
+    finally:
+        try:
+            await invalidate_skills_index_cache(
+                user_id, expert_id, organization_id=organization_id
+            )
+        finally:
+            await _release_skill_write_lock(lock, user_id)
+
+
+async def _delete_skill_files(
+    user_id: str,
+    slug: str,
+    expert_id: str | None,
+    manager: WorkspaceManager,
+    lock: AsyncClusterLock,
+    *,
+    organization_id: str | None = None,
+) -> None:
+    """The delete itself; the caller holds the write lock."""
     info = await manager.get_file_info_by_path(_skill_md_path(slug, expert_id))
     if info is None:
         if expert_id is not None:
@@ -701,29 +986,21 @@ async def delete_user_skill(
 
     # Audit-log the delete BEFORE the workspace mutation runs so the
     # log row is present even if the delete itself raises mid-cleanup.
-    # Decode best-effort: a malformed body is fine for the audit trail —
-    # the slug + truncated description is what an operator needs to
-    # correlate later support requests.
-    description_for_log = ""
-    try:
-        raw = await manager.read_file(_skill_md_path(slug, expert_id))
-        try:
-            text = raw.decode("utf-8")
-        except UnicodeDecodeError:
-            text = ""
-        if text:
-            parsed = parse_skill_markdown(text, fallback_name=slug)
-            if parsed is not None:
-                description_for_log = parsed.description
-    except Exception:
-        # Audit-log enrichment is best-effort; failure must not block the
-        # delete the user requested.
-        pass
+    # The description is best-effort — the slug + truncated description is
+    # what an operator needs to correlate later support requests.
+    parsed = await _read_deleted_skill(manager, slug, expert_id)
     logger.info(
         "[skills] user %s… deleting skill %s: %s",
         user_id[:8],
         slug,
-        description_for_log[:60],
+        (parsed.description if parsed else "")[:60],
+    )
+    await _record_deletion(
+        user_id,
+        expert_id,
+        slug,
+        await _package_behavior(manager, expert_id, slug, parsed),
+        organization_id=organization_id,
     )
 
     await manager.delete_file(info.id)
@@ -734,6 +1011,16 @@ async def delete_user_skill(
     # it rather than spinning it.
     attempted: set[str] = set()
     while True:
+        if not await lock.refresh():
+            # A writer that took the lock over may have just stored a package
+            # in this folder; leftover files are the lesser harm.
+            logger.warning(
+                "[skills] lost the write lock deleting %s for user %s — "
+                "leaving any remaining files",
+                slug,
+                user_id[:8],
+            )
+            break
         try:
             siblings = await _list_package_files(manager, skill_folder(expert_id), slug)
         except Exception:
@@ -751,10 +1038,192 @@ async def delete_user_skill(
                     sibling.path,
                     exc_info=True,
                 )
-    await invalidate_skills_index_cache(user_id, expert_id)
-    if expert_id is not None:
-        await experts_db().remove_expert_skill_name(user_id, expert_id, slug)
-    return slug
+
+
+async def _read_deleted_skill(
+    manager: WorkspaceManager, slug: str, expert_id: str | None
+) -> ParsedSkill | None:
+    try:
+        raw = await manager.read_file(_skill_md_path(slug, expert_id))
+        return parse_skill_markdown(raw.decode("utf-8"), fallback_name=slug)
+    except Exception:
+        # Reading is best-effort; failure must not block the delete the
+        # user requested.
+        return None
+
+
+async def _record_deletion(
+    user_id: str,
+    expert_id: str | None,
+    slug: str,
+    deleted: DeletedBehavior | None,
+    *,
+    organization_id: str | None = None,
+) -> None:
+    """End *slug*'s version history and suppress what is being deleted.
+
+    Both the package as it stands and the version the head names are
+    suppressed: learning never reapplies either, a near copy becomes a
+    decision for the owner, and a different skill may still be learned
+    under the name. Phase 1 of a publication takes no write lock, so the
+    head can move between this read and the transaction; it is read again
+    a few times before the delete gives up.
+    """
+    versions = skill_versions_db()
+    current_id: str | None = None
+    for _ in range(3):
+        head = await versions.get_head(
+            user_id, owner_key_for(expert_id, organization_id=organization_id), slug
+        )
+        current_id = head.current_version_id if head is not None else None
+        current = (
+            await versions.get_version(user_id, current_id) if current_id else None
+        )
+        behaviors = {
+            b.behavior_fingerprint: b
+            for b in (deleted, _version_behavior(current))
+            if b is not None
+        }
+        result = await skill_deletion_db().record_skill_deletion(
+            user_id,
+            expert_id=expert_id,
+            skill_name=slug,
+            expected_current_version_id=current_id,
+            behaviors=list(behaviors.values()),
+            actor_user_id=user_id,
+            organization_id=organization_id,
+        )
+        if result.committed:
+            return
+    raise SkillVersionConflictError(current_id, None)
+
+
+async def _package_behavior(
+    manager: WorkspaceManager,
+    expert_id: str | None,
+    slug: str,
+    parsed: ParsedSkill | None,
+) -> DeletedBehavior | None:
+    """The behaviour of the package being deleted, as learning would
+    fingerprint a proposal of it."""
+    if parsed is None:
+        return None
+    try:
+        files = await _read_package_files(
+            manager, skill_folder(expert_id), slug, complete=True
+        )
+    except Exception:
+        # Over the files cap, or a file that cannot be read. The body alone
+        # still catches the procedure: an exact copy then becomes a decision
+        # for the owner instead of being suppressed outright. Refusing the
+        # delete instead would leave a package with a lost file undeletable.
+        logger.warning(
+            "[skills] could not read the files of %s to record its deletion",
+            slug,
+            exc_info=True,
+        )
+        files = []
+    return _deleted_behavior(
+        slug,
+        parsed.body,
+        [
+            SkillVersionFile.from_content(f.relative_path, f.content, f.is_executable)
+            for f in files
+        ],
+    )
+
+
+def _version_behavior(version: SkillVersionRecord | None) -> DeletedBehavior | None:
+    if version is None or not version.content:
+        return None
+    parsed = parse_skill_markdown(version.content, fallback_name=version.skill_name)
+    if parsed is None:
+        return None
+    return _deleted_behavior(
+        version.skill_name,
+        parsed.body,
+        version.files,
+        [str(e.get("ref", "")) for e in version.evidence],
+    )
+
+
+def _deleted_behavior(
+    skill_name: str,
+    body: str,
+    files: list[SkillVersionFile] | None,
+    evidence_refs: list[str] | None = None,
+) -> DeletedBehavior:
+    return DeletedBehavior(
+        behavior_fingerprint=behavior_fingerprint(skill_name, body, files),
+        behavior_tokens=behavior_tokens(body),
+        evidence_fingerprints=(
+            [evidence_fingerprint(evidence_refs)] if evidence_refs else []
+        ),
+    )
+
+
+class SkillContentBlockedError(ValueError):
+    """Raised by :func:`store_user_skill` when a content check fails.
+
+    Carries the pattern class and ordinal location only — never the
+    matched value — so the message is safe to show and to persist.
+    """
+
+    def __init__(self, failure: ContentCheckFailure) -> None:
+        super().__init__(failure.describe())
+        self.failure = failure
+
+
+class SkillUsePausedError(Exception):
+    """Raised when a skill the owner stopped using is loaded."""
+
+
+class ExpectedHead(BaseModel):
+    """The tracked version a versioned write expects to still be current.
+
+    ``version_id`` is ``None`` for a skill that has no tracked current
+    version yet (never written since history began). The check runs inside
+    the per-owner write lock, after the lock is held, so a writer that was
+    delayed past a newer write (an overnight publication resumed after a
+    human correction, or an editor submitting a stale base) can never put
+    older bytes on top of a newer version.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    version_id: str | None
+
+
+class SkillVersionConflictError(Exception):
+    """Raised by :func:`store_user_skill` when ``expected_head`` no longer
+    matches the skill's current version. Nothing was written."""
+
+    def __init__(self, expected: str | None, actual: str | None) -> None:
+        super().__init__("the skill changed since this write was prepared")
+        self.expected = expected
+        self.actual = actual
+
+
+class SkillWriteLockError(Exception):
+    """Raised when a versioned write cannot take the per-owner write lock.
+
+    An ordinary ``store_skill`` falls back to a best-effort unlocked write;
+    a write that carries ``expected_head`` must not, because only the lock
+    makes the version check and the write one step.
+    """
+
+
+class SkillWritePolicy(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    version_origin: str | None = "saved_during_work"
+    actor_user_id: str | None = None
+    summary: str = ""
+    keep_auto_improve: bool | None = None
+    allowed_pattern_classes: list[str] = Field(default_factory=list)
+    content_approvals: list[SkillContentApproval] = Field(default_factory=list)
+    seeded_secret_values: list[str] = Field(default_factory=list)
+    expected_head: ExpectedHead | None = None
 
 
 async def store_user_skill(
@@ -772,6 +1241,15 @@ async def store_user_skill(
     origin: str = SKILL_ORIGIN_USER,
     skill_markdown: str | None = None,
     baseline: SkillBaseline | None = None,
+    version_origin: str | None = "saved_during_work",
+    actor_user_id: str | None = None,
+    summary: str = "",
+    keep_auto_improve: bool | None = None,
+    allowed_pattern_classes: list[str] | None = None,
+    content_approvals: list[SkillContentApproval] | None = None,
+    seeded_secret_values: list[str] | None = None,
+    expected_head: ExpectedHead | None = None,
+    organization_id: str | None = None,
 ) -> ParsedSkill:
     """Validate + persist a user-distilled skill, returning the stored skill.
 
@@ -795,6 +1273,12 @@ async def store_user_skill(
     model's own ``store_skill`` from wiping a package it only rewrote the
     body of.
     """
+    if user_id:
+        organization_id = (
+            await skill_learning_db().resolve_skill_registry_scope(
+                user_id, expert_id, organization_id
+            )
+        ).organization_id
     [outcome] = await store_user_skills(
         user_id,
         [
@@ -808,11 +1292,22 @@ async def store_user_skill(
                 files=files,
                 skill_markdown=skill_markdown,
                 baseline=baseline,
+                learning=SkillWritePolicy(
+                    version_origin=version_origin,
+                    actor_user_id=actor_user_id,
+                    summary=summary,
+                    keep_auto_improve=keep_auto_improve,
+                    allowed_pattern_classes=allowed_pattern_classes or [],
+                    content_approvals=content_approvals or [],
+                    seeded_secret_values=seeded_secret_values or [],
+                    expected_head=expected_head,
+                ),
             )
         ],
         expert_id=expert_id,
         scope=scope,
         origin=origin,
+        organization_id=organization_id,
     )
     if isinstance(outcome, Exception):
         raise outcome
@@ -839,6 +1334,7 @@ class SkillWrite(NamedTuple):
     # For a reconcile: the hash the folder had when this write was decided.
     # The write is refused if the folder has moved since (an edit landed).
     expected_package_sha256: str | None = None
+    learning: SkillWritePolicy = SkillWritePolicy()
 
 
 class StoredSkill(NamedTuple):
@@ -856,15 +1352,26 @@ async def store_user_skills(
     expert_id: str | None = None,
     scope: WorkspaceScope | None = None,
     origin: str = SKILL_ORIGIN_USER,
+    notify_updates: bool = True,
+    organization_id: str | None = None,
 ) -> list[StoredSkill | Exception]:
     """:func:`store_user_skill` for several skills under one write lock and
     one listing of the owner's folder; returns each write's outcome in order,
-    so one bad skill fails alone."""
+    so one bad skill fails alone. File/storage configuration is read once
+    per batch; each package still checks the current storage quota."""
+    if user_id:
+        organization_id = (
+            await skill_learning_db().resolve_skill_registry_scope(
+                user_id, expert_id, organization_id
+            )
+        ).organization_id
     outcomes: list[StoredSkill | Exception | None] = []
     prepared: list[tuple[int, _PreparedSkill]] = []
     for write in writes:
         try:
-            prepared.append((len(outcomes), _prepare_skill(write, origin)))
+            prepared.append(
+                (len(outcomes), _prepare_skill(write, origin, user_id=user_id))
+            )
             outcomes.append(None)
         except Exception as e:
             outcomes.append(e)
@@ -872,38 +1379,29 @@ async def store_user_skills(
         return cast(list[StoredSkill | Exception], outcomes)
 
     # Coordinate ordinary package writes; the database owns the hard cap.
-    lock: AsyncClusterLock | None = None
-    lock_held = False
+    # Without the lock they fall back to a best-effort unlocked write.
+    lock = await _acquire_skill_write_lock(
+        user_id, expert_id, organization_id=organization_id
+    )
+    lock_held = lock is not None
+    index_changed = False
+
+    def mark_index_changed() -> None:
+        nonlocal index_changed
+        index_changed = True
+
     try:
-        lock = AsyncClusterLock(
-            redis=await get_redis_async(),
-            key=f"{_SKILL_WRITE_LOCK_KEY_PREFIX}{user_id}:{expert_id or 'autopilot'}",
-            owner_id=uuid.uuid4().hex,
-            timeout=_SKILL_WRITE_LOCK_TTL_SECONDS,
+        manager = await _get_user_skill_manager(
+            user_id, scope, organization_id=organization_id
         )
-        for _ in range(10):
-            if (await lock.try_acquire()) == lock.owner_id:
-                lock_held = True
-                break
-            await asyncio.sleep(0.1)
-    except Exception:
-        logger.warning(
-            "[skills] failed to acquire write lock for user %s — "
-            "falling back to unlocked best-effort write",
-            user_id,
-            exc_info=True,
+        existing = await _list_user_skills_from_workspace(
+            user_id, expert_id, scope, organization_id=organization_id
         )
-    try:
-        manager = await _get_user_skill_manager(user_id, scope)
-        existing = await _list_user_skills_from_workspace(user_id, expert_id, scope)
         same_origin = {s.name for s in existing if budget_origin(s) == origin}
         owners = {s.name for s in existing if s.origin == SKILL_ORIGIN_USER}
-        copies = {
-            s.name: s
-            for s in existing
-            if s.origin == SKILL_ORIGIN_MARKETPLACE and s.baseline is not None
-        }
+        copies = {s.name: s for s in existing if _keeps_install(s.origin, s.baseline)}
         stored: list[tuple[int, str]] = []
+        config: Config | None = None
         for index, skill in prepared:
             # A batch outlasts one lease, so renew it before each skill. Once
             # it is lost another writer may hold the key: finish best-effort,
@@ -916,31 +1414,136 @@ async def store_user_skills(
                     user_id,
                 )
             try:
+                if skill.learning.expected_head is not None:
+                    if not lock_held:
+                        raise SkillWriteLockError(
+                            "could not serialize the versioned write; try again"
+                        )
+                    await _require_current_head(
+                        user_id,
+                        expert_id,
+                        skill.parsed.name,
+                        skill.learning.expected_head,
+                        organization_id=organization_id,
+                    )
+                if origin == SKILL_ORIGIN_USER:
+                    approvals = await _check_prepared_content(
+                        user_id,
+                        expert_id,
+                        scope,
+                        manager,
+                        skill,
+                        organization_id=organization_id,
+                    )
+                    skill = skill._replace(
+                        learning=skill.learning.model_copy(
+                            update={"content_approvals": approvals}
+                        )
+                    )
                 is_new = skill.parsed.name not in same_origin
+                if config is None:
+                    config = Config()
                 checksums = await _write_skill(
-                    manager, skill, expert_id, origin, same_origin, owners, copies
+                    manager,
+                    skill,
+                    expert_id,
+                    origin,
+                    same_origin,
+                    owners,
+                    copies,
+                    config,
+                    on_change=mark_index_changed,
                 )
             except Exception as e:
                 outcomes[index] = e
                 continue
+            if skill.learning.version_origin is not None:
+                await _record_package_history(
+                    user_id,
+                    expert_id,
+                    manager,
+                    skill,
+                    origin,
+                    organization_id=organization_id,
+                )
             same_origin.add(skill.parsed.name)
             stored.append((index, skill.parsed.name))
             outcomes[index] = StoredSkill(skill.parsed, is_new, checksums)
         if stored:
-            await invalidate_skills_index_cache(user_id, expert_id)
+            if notify_updates:
+                await _remember_updated(
+                    user_id,
+                    expert_id,
+                    [name for _, name in stored],
+                    organization_id=organization_id,
+                )
         if expert_id is not None and stored:
             await _record_skill_names(user_id, expert_id, stored, outcomes)
         return cast(list[StoredSkill | Exception], outcomes)
     finally:
-        if lock is not None and lock_held:
-            try:
-                await lock.release()
-            except Exception:
-                logger.warning(
-                    "[skills] failed to release write lock for user %s",
-                    user_id,
-                    exc_info=True,
+        try:
+            if index_changed:
+                await invalidate_skills_index_cache(
+                    user_id, expert_id, organization_id=organization_id
                 )
+        finally:
+            if lock is not None and lock_held:
+                await _release_skill_write_lock(lock, user_id)
+
+
+async def _acquire_skill_write_lock(
+    user_id: str, expert_id: str | None, *, organization_id: str | None = None
+) -> AsyncClusterLock | None:
+    """Take the owner's skill write lock, or ``None`` when it stays held
+    elsewhere for about a second or Redis cannot be reached."""
+    try:
+        lock = AsyncClusterLock(
+            redis=await get_redis_async(),
+            key=f"{_SKILL_WRITE_LOCK_KEY_PREFIX}{user_id}:{organization_id}:{expert_id or 'autopilot'}",
+            owner_id=uuid.uuid4().hex,
+            timeout=_SKILL_WRITE_LOCK_TTL_SECONDS,
+        )
+        for _ in range(10):
+            if (await lock.try_acquire()) == lock.owner_id:
+                return lock
+            await sleep(0.1)
+    except Exception:
+        logger.warning(
+            "[skills] failed to acquire write lock for user %s",
+            user_id,
+            exc_info=True,
+        )
+    return None
+
+
+async def _release_skill_write_lock(lock: AsyncClusterLock, user_id: str) -> None:
+    try:
+        await lock.release()
+    except Exception:
+        logger.warning(
+            "[skills] failed to release write lock for user %s",
+            user_id,
+            exc_info=True,
+        )
+
+
+async def _require_current_head(
+    user_id: str,
+    expert_id: str | None,
+    name: str,
+    expected: ExpectedHead,
+    *,
+    organization_id: str | None = None,
+) -> None:
+    """The version check of a versioned write. Runs with the write lock held
+    so no other registry write (which records its version inside the same
+    lock) can land between this read and the file write."""
+    head = await skill_versions_db().get_head(
+        user_id, owner_key_for(expert_id, organization_id=organization_id), name
+    )
+    actual = head.current_version_id if head is not None else None
+    if actual != expected.version_id:
+        raise SkillVersionConflictError(expected.version_id, actual)
 
 
 async def _record_skill_names(
@@ -985,32 +1588,89 @@ class _PreparedSkill(NamedTuple):
     scanned_checksums: frozenset[str]
     baseline: SkillBaseline | None = None
     expected_package_sha256: str | None = None
+    learning: SkillWritePolicy = SkillWritePolicy()
 
 
-def _prepare_skill(write: SkillWrite, origin: str) -> _PreparedSkill:
+async def _record_package_history(
+    user_id: str,
+    expert_id: str | None,
+    manager: WorkspaceManager,
+    skill: _PreparedSkill,
+    origin: str,
+    *,
+    organization_id: str | None = None,
+) -> None:
+    try:
+        files = await _read_package_files(
+            manager, skill_folder(expert_id), skill.parsed.name, complete=True
+        )
+        bundle = {
+            f.relative_path: f.content.decode("utf-8", errors="replace") for f in files
+        }
+        bundle["SKILL.md"] = skill.rendered
+        failure = await asyncio.to_thread(
+            check_skill_bundle,
+            bundle,
+            approved_matches=skill.learning.content_approvals,
+            seeded_values=skill.learning.seeded_secret_values,
+        )
+        if failure is not None:
+            raise SkillContentBlockedError(failure)
+        await record_registry_write(
+            user_id,
+            expert_id=expert_id,
+            skill_name=skill.parsed.name,
+            rendered=skill.rendered,
+            description=skill.parsed.description,
+            triggers=list(skill.parsed.triggers),
+            origin=(
+                "imported"
+                if origin == SKILL_ORIGIN_MARKETPLACE
+                else skill.learning.version_origin or "saved_during_work"
+            ),
+            actor_user_id=skill.learning.actor_user_id,
+            summary=skill.learning.summary,
+            keep_auto_improve=skill.learning.keep_auto_improve,
+            content_approvals=skill.learning.content_approvals,
+            files=[
+                SkillVersionFile.from_content(
+                    f.relative_path, f.content, f.is_executable
+                )
+                for f in files
+            ],
+            organization_id=organization_id,
+        )
+    except Exception:
+        logger.warning("[skills] package history could not be recorded", exc_info=True)
+
+
+def _prepare_skill(
+    write: SkillWrite, origin: str, *, user_id: str | None = None
+) -> _PreparedSkill:
     """Normalise and validate one write before anything is locked or stored."""
     if write.skill_markdown is not None:
-        return _prepare_exact_package(write, origin)
+        return _prepare_exact_package(write, origin, user_id=user_id)
     name = write.name.strip().lower()
-    # Strip any server-injected XML tags (``<available_skills>``,
-    # ``<env_context>``, etc.) from the persisted fields *before* storage —
-    # when the skill is later loaded that text lands in conversation history
-    # and could otherwise appear alongside the real server-injected versions.
-    description = strip_server_injected_tags(write.description.strip())
-    body = strip_server_injected_tags(write.body.strip())
-    triggers = [
-        strip_server_injected_tags(t.strip())
-        for t in (write.triggers or [])
-        if str(t).strip()
-    ]
-    triggers = [t for t in triggers if t]
+    description = write.description.strip()
+    body = write.body.strip()
+    triggers = [t.strip() for t in (write.triggers or []) if str(t).strip()]
 
     name_err = _validate_name(name)
     if name_err:
         raise ValueError(name_err)
     if origin not in _SKILL_ORIGINS:
         raise ValueError(f"origin must be one of {', '.join(sorted(_SKILL_ORIGINS))}")
-    validate_skill_content(description, body, triggers)
+    # The caps first: the strip below costs time in proportion to its input.
+    validate_skill_content(description, body, triggers, user_id=user_id)
+
+    # Strip any server-injected XML tags (``<available_skills>``,
+    # ``<env_context>``, etc.) from the persisted fields *before* storage —
+    # when the skill is later loaded that text lands in conversation history
+    # and could otherwise appear alongside the real server-injected versions.
+    description = strip_server_injected_tags(description)
+    body = strip_server_injected_tags(body)
+    triggers = [t for t in (strip_server_injected_tags(t) for t in triggers) if t]
+    validate_skill_content(description, body, triggers, user_id=user_id)
 
     parsed = ParsedSkill(
         name=name,
@@ -1022,16 +1682,29 @@ def _prepare_skill(write: SkillWrite, origin: str) -> _PreparedSkill:
         origin=origin,
     )
     rendered = render_skill_markdown(parsed)
+    if parse_skill_markdown(rendered) is None:
+        raise ValueError(
+            skill_markdown_error(rendered)
+            or "The skill could not be written as a valid SKILL.md."
+        )
     if write.files is not None:
         # Whole-package validation before the first write, so a package that
         # breaks a cap leaves the stored skill exactly as it was.
         validate_package(SkillPackage(skill_md=rendered, files=write.files))
     return _PreparedSkill(
-        parsed, rendered, write.files, write.scanned_checksums, write.baseline
+        parsed,
+        rendered,
+        write.files,
+        write.scanned_checksums,
+        write.baseline,
+        write.expected_package_sha256,
+        write.learning,
     )
 
 
-def _prepare_exact_package(write: SkillWrite, origin: str) -> _PreparedSkill:
+def _prepare_exact_package(
+    write: SkillWrite, origin: str, *, user_id: str | None = None
+) -> _PreparedSkill:
     """A marketplace package written byte-for-byte: the published SKILL.md
     text is stored as is (frontmatter the runtime does not know included),
     so the copy's checksum equals the catalog's and a later publish can tell
@@ -1046,9 +1719,11 @@ def _prepare_exact_package(write: SkillWrite, origin: str) -> _PreparedSkill:
     name_error = _validate_name(parsed.name)
     if name_error:
         raise ValueError(name_error)
+    validate_skill_content(
+        parsed.description, parsed.body, list(parsed.triggers), user_id=user_id
+    )
     if strip_server_injected_tags(text) != text:
         raise ValueError("Published package contains reserved server tags")
-    validate_skill_content(parsed.description, parsed.body, list(parsed.triggers))
     validate_package(SkillPackage(skill_md=text, files=write.files or []))
     return _PreparedSkill(
         replace(parsed, origin=origin, baseline=write.baseline),
@@ -1057,6 +1732,65 @@ def _prepare_exact_package(write: SkillWrite, origin: str) -> _PreparedSkill:
         write.scanned_checksums,
         write.baseline,
         write.expected_package_sha256,
+        write.learning,
+    )
+
+
+async def _check_prepared_content(
+    user_id: str,
+    expert_id: str | None,
+    scope: WorkspaceScope | None,
+    manager: WorkspaceManager,
+    skill: _PreparedSkill,
+    *,
+    organization_id: str | None = None,
+) -> list[SkillContentApproval]:
+    bundle = (
+        await read_skill_bundle_files(
+            user_id,
+            skill.parsed.name,
+            expert_id=expert_id,
+            scope=scope,
+            manager=manager,
+            organization_id=organization_id,
+        )
+        if skill.files is None
+        else {}
+    )
+    for entry in skill.files or []:
+        try:
+            bundle[entry.relative_path] = entry.content.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+    bundle["SKILL.md"] = skill.rendered
+    approvals = skill.learning.content_approvals
+    # Up to 20 MB of text, so the CPU-bound checks run off the event loop.
+    failure = await asyncio.to_thread(
+        check_skill_bundle,
+        bundle,
+        seeded_values=skill.learning.seeded_secret_values,
+        allowed_pattern_classes=skill.learning.allowed_pattern_classes,
+        approved_matches=approvals,
+    )
+    if failure is not None and not approvals:
+        approvals = await current_content_approvals(
+            user_id, expert_id, skill.parsed.name, organization_id=organization_id
+        )
+        failure = await asyncio.to_thread(
+            check_skill_bundle,
+            bundle,
+            seeded_values=skill.learning.seeded_secret_values,
+            allowed_pattern_classes=skill.learning.allowed_pattern_classes,
+            approved_matches=approvals,
+        )
+    if failure is not None:
+        raise SkillContentBlockedError(failure)
+    return await asyncio.to_thread(
+        collect_content_approvals,
+        bundle,
+        approved_by_user_id=user_id,
+        allowed_pattern_classes=skill.learning.allowed_pattern_classes,
+        approved_matches=approvals,
     )
 
 
@@ -1068,6 +1802,9 @@ async def _write_skill(
     same_origin: set[str],
     owners: set[str],
     copies: Mapping[str, ParsedSkill],
+    config: Config,
+    *,
+    on_change: Callable[[], None] | None = None,
 ) -> frozenset[str]:
     """Write one prepared package; return the SHA-256 of every file written.
 
@@ -1100,62 +1837,53 @@ async def _write_skill(
     }
     if skill.parsed.version:
         metadata[_META_VERSION] = skill.parsed.version
+    metadata[_META_INVOCATION] = invocation_frontmatter(skill.parsed.extra)
+    metadata[_META_ALIASES] = sorted(skill_aliases(skill.parsed))
     if baseline is not None:
         metadata.update(_baseline_metadata(baseline))
     folder = skill_folder(expert_id)
     stale = await _stale_files(manager, folder, name, skill)
-    # The root is what indexes the skill, so it goes last: a new skill
-    # that fails part-way is never indexed.  An upsert cannot be made
-    # atomic here — the old bytes are gone once overwritten.  Serial
-    # because ``write_file``'s quota check is read-then-write.
-    existing_paths = {f.path for f in stale}
     current = {f.path: f for f in stale}
     written: set[str] = set()
     checksums: set[str] = set()
-    try:
-        for entry in skill.files or []:
-            path = f"{folder}/{name}/{entry.relative_path}"
-            written.add(path)
-            digest = compute_file_checksum(entry.content)
-            kept = current.get(path)
-            if (
-                kept is not None
-                and kept.checksum == digest
-                and kept.is_executable == entry.is_executable
-            ):
-                # Same bytes already there: a delta write leaves it alone.
-                checksums.add(digest)
-                continue
-            await manager.write_file(
-                content=entry.content,
-                filename=entry.relative_path.rsplit("/", 1)[-1],
+    changed: list[SkillPackageFile] = []
+    for entry in skill.files or []:
+        path = f"{folder}/{name}/{entry.relative_path}"
+        written.add(path)
+        digest = compute_file_checksum(entry.content)
+        checksums.add(digest)
+        kept = current.get(path)
+        if (
+            kept is not None
+            and kept.checksum == digest
+            and kept.is_executable == entry.is_executable
+        ):
+            # Same bytes already there: a delta write leaves it alone.
+            continue
+        changed.append(
+            SkillPackageFile(
                 path=path,
-                mime_type=None,
-                overwrite=True,
-                metadata=({_META_EXECUTABLE: True} if entry.is_executable else None),
-                scanned_checksums=skill.scanned_checksums,
+                content=entry.content,
+                metadata={_META_EXECUTABLE: True} if entry.is_executable else None,
             )
-            checksums.add(digest)
-        skill_md = skill.rendered.encode("utf-8")
-        await manager.write_file(
-            content=skill_md,
-            filename="SKILL.md",
-            path=_skill_md_path(name, expert_id),
-            mime_type="text/markdown",
-            overwrite=True,
-            metadata=metadata,
-            scanned_checksums=skill.scanned_checksums,
         )
-        checksums.add(compute_file_checksum(skill_md))
-    except Exception:
-        # Not a rollback: a file already here keeps the new bytes, so an
-        # upsert can fail mixed. Undo only what this call created — deleting
-        # the rest would turn a failed write into a lost file.
-        await _delete_paths(manager, written - existing_paths)
-        raise
-    await _delete_paths(
-        manager, {f.path for f in stale if f.path not in written}, stale
+    skill_md = skill.rendered.encode("utf-8")
+    # One change for the whole package: a failure leaves the previous
+    # package as it was, never new files beside an old SKILL.md.
+    await manager.write_skill_package(
+        root=SkillPackageFile(
+            path=_skill_md_path(name, expert_id),
+            content=skill_md,
+            mime_type="text/markdown",
+            metadata=metadata,
+        ),
+        files=changed,
+        removed_paths=sorted(f.path for f in stale if f.path not in written),
+        scanned_checksums=skill.scanned_checksums,
+        config=config,
+        on_change=on_change,
     )
+    checksums.add(compute_file_checksum(skill_md))
     return frozenset(checksums)
 
 
@@ -1183,28 +1911,6 @@ async def _stale_files(
     return [info for path, info in listed.items() if path != SKILL_MD]
 
 
-async def _delete_paths(
-    manager: WorkspaceManager,
-    paths: set[str],
-    known: list[SkillFileInfo] | None = None,
-) -> None:
-    """Delete workspace files by path, best-effort: a file that will not go
-    is logged, never raised, because every caller here has already done the
-    thing the user asked for."""
-    ids = {f.path: f.file_id for f in known or []}
-    for path in paths:
-        try:
-            file_id = ids.get(path)
-            if file_id is None:
-                info = await manager.get_file_info_by_path(path)
-                if info is None:
-                    continue
-                file_id = info.id
-            await manager.delete_file(file_id)
-        except Exception:
-            logger.warning("[skills] failed to delete %s", path, exc_info=True)
-
-
 async def _parse_skill_from_workspace(
     manager: WorkspaceManager, file_path: str
 ) -> ParsedSkill | None:
@@ -1227,10 +1933,11 @@ async def _parse_skill_from_workspace(
 
 
 def _index_entry_from_metadata(slug: str, meta: dict) -> ParsedSkill | None:
-    """Build a body-less :class:`ParsedSkill` from ``WorkspaceFile.metadata``
-    written at store time.  Returns ``None`` when the metadata is missing
-    a description (older SKILL.md predating the metadata-cache change) so
-    the caller falls back to reading the file.
+    """Build a body-less entry from skill metadata.
+
+    Return None when the skill kind or description is missing/invalid, or
+    invocation is absent or not a dict, or aliases is absent/invalid. The
+    caller then reads SKILL.md for legacy aliases and user-invocable: false.
     """
     if meta.get(_META_KIND) != _META_KIND_VALUE:
         return None
@@ -1242,12 +1949,22 @@ def _index_entry_from_metadata(slug: str, meta: dict) -> ParsedSkill | None:
         raw_triggers = ()
     triggers = tuple(str(t) for t in raw_triggers if isinstance(t, str) and t)
     version = meta.get(_META_VERSION)
+    invocation = meta.get(_META_INVOCATION)
+    aliases = meta.get(_META_ALIASES)
+    if (
+        not isinstance(invocation, dict)
+        or not isinstance(aliases, list)
+        or any(not isinstance(alias, str) for alias in aliases)
+    ):
+        return None
     return ParsedSkill(
         name=slug,
         description=description,
         body="",
         triggers=triggers,
         version=str(version) if version else None,
+        extra=invocation_frontmatter(invocation),
+        aliases=tuple(aliases),
         origin=_skill_origin(meta),
         baseline=_baseline_from_metadata(meta),
     )
@@ -1302,6 +2019,8 @@ async def _list_user_skills_from_workspace(
     user_id: str,
     expert_id: str | None = None,
     scope: WorkspaceScope | None = None,
+    *,
+    organization_id: str | None = None,
 ) -> list[ParsedSkill]:
     """Workspace-side listing — no caching.  Body fields are always empty
     because the index never needs them; :func:`read_user_skill_with_body`
@@ -1316,7 +2035,9 @@ async def _list_user_skills_from_workspace(
     is ordered newest-first and capped, so filtering client-side let one
     package's files push older skills out of the index entirely.
     """
-    manager = await _get_user_skill_manager(user_id, scope)
+    manager = await _get_user_skill_manager(
+        user_id, scope, organization_id=organization_id
+    )
     folder = skill_folder(expert_id)
 
     skills: list[ParsedSkill] = []
@@ -1333,21 +2054,31 @@ async def _list_user_skills_from_workspace(
         parsed = await asyncio.gather(
             *(_parse_skill_from_workspace(manager, f.path) for f, _ in needs_read),
         )
-        for (_, meta), p in zip(needs_read, parsed):
+        for (file, meta), p in zip(needs_read, parsed):
             if p is None:
                 continue
             # Index never needs the body — drop it so the cache payload
             # stays small (defaults are already body-less, fast-path
             # entries are body-less, keep the contract uniform).  The
             # origin is the row's, whatever the file says.
+            invocation = invocation_frontmatter(p.extra)
+            aliases = sorted(skill_aliases(p))
+            entry = _index_entry_from_metadata(
+                file.path.rsplit("/", 2)[-2],
+                {**meta, _META_INVOCATION: invocation, _META_ALIASES: aliases},
+            )
             skills.append(
-                ParsedSkill(
+                entry
+                or ParsedSkill(
                     name=p.name,
                     description=p.description,
                     body="",
                     triggers=p.triggers,
                     version=p.version,
+                    extra=invocation,
+                    aliases=tuple(aliases),
                     origin=_skill_origin(meta),
+                    baseline=_baseline_from_metadata(meta),
                 )
             )
 
@@ -1355,17 +2086,23 @@ async def _list_user_skills_from_workspace(
     return skills
 
 
-def _skills_cache_key(user_id: str, expert_id: str | None = None) -> str:
-    base = SKILLS_INDEX_CACHE_KEY.format(user_id=user_id)
+def _skills_cache_key(
+    user_id: str, expert_id: str | None = None, *, organization_id: str | None = None
+) -> str:
+    base = SKILLS_INDEX_CACHE_KEY.format(
+        user_id=user_id, organization_id=organization_id
+    )
     return base if expert_id is None else f"{base}:expert:{expert_id}"
 
 
 async def _read_skills_cache(
-    user_id: str, expert_id: str | None = None
+    user_id: str, expert_id: str | None = None, *, organization_id: str | None = None
 ) -> list[ParsedSkill] | None:
     try:
         redis = await get_redis_async()
-        raw = await redis.get(_skills_cache_key(user_id, expert_id))
+        raw = await redis.get(
+            _skills_cache_key(user_id, expert_id, organization_id=organization_id)
+        )
     except Exception:
         # Cache is best-effort — a redis blip must not break the turn.
         return None
@@ -1373,7 +2110,12 @@ async def _read_skills_cache(
         return None
     try:
         payload = json.loads(raw)
-        if not isinstance(payload, list):
+        if not isinstance(payload, list) or any(
+            not isinstance(item, dict)
+            or not isinstance(item.get("aliases"), list)
+            or any(not isinstance(alias, str) for alias in item["aliases"])
+            for item in payload
+        ):
             return None
         return [
             ParsedSkill(
@@ -1382,6 +2124,8 @@ async def _read_skills_cache(
                 body="",
                 triggers=tuple(str(t) for t in item.get("triggers", [])),
                 version=item.get("version"),
+                extra=invocation_frontmatter(item.get("invocation") or {}),
+                aliases=tuple(item["aliases"]),
                 origin=_normalize_origin(item.get("origin")),
                 baseline=_baseline_from_metadata(item.get("baseline") or {}),
                 update=_normalize_update(item.get("update")),
@@ -1394,9 +2138,60 @@ async def _read_skills_cache(
         return None
 
 
-async def _write_skills_cache(
-    user_id: str, skills: list[ParsedSkill], expert_id: str | None = None
+async def _claim_skills_cache(
+    user_id: str, expert_id: str | None = None, *, organization_id: str | None = None
+) -> str | None:
+    """Mark the owner's entry as being rebuilt, if nothing holds it. Returns the
+    claim to write the result under, or None when nothing will be written:
+    the entry holds an index another rebuild finished, or that rebuild's
+    claim, and both stay; or Redis can't take it."""
+    claim = f"{_REBUILDING_MARKER}{uuid.uuid4().hex}"
+    try:
+        redis = await get_redis_async()
+        claimed = await redis.set(
+            _skills_cache_key(user_id, expert_id, organization_id=organization_id),
+            claim,
+            ex=_REBUILD_CLAIM_TTL_S,
+            nx=True,
+        )
+    except Exception:
+        return None
+    return claim if claimed else None
+
+
+async def _release_skills_cache_claim(
+    user_id: str,
+    expert_id: str | None,
+    claim: str,
+    *,
+    organization_id: str | None = None,
 ) -> None:
+    """Drop *claim* if the owner's entry still holds it; an index or another
+    rebuild's claim stays."""
+    try:
+        redis = await get_redis_async()
+        await redis.eval(
+            _RELEASE_IF_CLAIMED,
+            1,
+            _skills_cache_key(user_id, expert_id, organization_id=organization_id),
+            claim,
+        )
+    except Exception:
+        # Best-effort: an unreleased claim expires on its own.
+        pass
+
+
+async def _write_skills_cache(
+    user_id: str,
+    skills: list[ParsedSkill],
+    expert_id: str | None = None,
+    *,
+    claim: str,
+    organization_id: str | None = None,
+) -> None:
+    """Store a rebuilt index, unless a write has dropped *claim* since the
+    rebuild took it: the folder has changed under it, and the next turn reads
+    it afresh."""
     try:
         redis = await get_redis_async()
         payload = json.dumps(
@@ -1406,6 +2201,8 @@ async def _write_skills_cache(
                     "description": s.description,
                     "triggers": list(s.triggers),
                     "version": s.version,
+                    "invocation": invocation_frontmatter(s.extra),
+                    "aliases": list(s.aliases),
                     "origin": s.origin,
                     "baseline": (
                         _baseline_metadata(s.baseline) if s.baseline else None
@@ -1415,10 +2212,13 @@ async def _write_skills_cache(
                 for s in skills
             ]
         )
-        await redis.set(
-            _skills_cache_key(user_id, expert_id),
+        await redis.eval(
+            _WRITE_IF_CLAIMED,
+            1,
+            _skills_cache_key(user_id, expert_id, organization_id=organization_id),
+            claim,
             payload,
-            ex=SKILLS_INDEX_CACHE_TTL_S,
+            SKILLS_INDEX_CACHE_TTL_S,
         )
     except Exception:
         # Cache write is best-effort.
@@ -1426,18 +2226,27 @@ async def _write_skills_cache(
 
 
 async def invalidate_skills_index_cache(
-    user_id: str, expert_id: str | None = None
+    user_id: str, expert_id: str | None = None, *, organization_id: str | None = None
 ) -> None:
     """Drop the cached per-user skill index so the next turn rebuilds it.
-    Called by ``store_skill`` / ``delete_user_skill`` so an edit shows up
-    immediately rather than after the 60s TTL.
+    Called by every write that changes an owner's folder or the skill names
+    an expert's row lists, so the change shows on the next turn rather than
+    after the TTL; a rebuild in flight loses its claim with the entry.
 
     Also drops the expert's heal backoff: the folder just changed, so a name
     that resolved to nothing before may resolve now.
     """
-    keys = [_skills_cache_key(user_id, expert_id)]
+    if user_id:
+        organization_id = (
+            await skill_learning_db().resolve_skill_registry_scope(
+                user_id, expert_id, organization_id
+            )
+        ).organization_id
+    keys = [_skills_cache_key(user_id, expert_id, organization_id=organization_id)]
     if expert_id is not None:
-        keys.append(_heal_backoff_key(user_id, expert_id))
+        keys.append(
+            _heal_backoff_key(user_id, expert_id, organization_id=organization_id)
+        )
     try:
         redis = await get_redis_async()
         await redis.delete(*keys)
@@ -1447,39 +2256,138 @@ async def invalidate_skills_index_cache(
         pass
 
 
+async def invalidate_skills_index_for_path(
+    user_id: str, path: str, *, organization_id: str | None = None
+) -> None:
+    """Drop the index of the owner whose skill folder *path* lies in, if it
+    lies in one. For writes that reach a skill folder as plain files, such as
+    the workspace routes' rename and delete."""
+    match = _OWNER_FOLDER.match(path)
+    if match is not None:
+        await invalidate_skills_index_cache(
+            user_id, match.group(1), organization_id=organization_id
+        )
+
+
+_OWNER_FOLDER = re.compile(r"^/(?:experts/([^/]+)/)?skills/")
+
+
+async def saved_skill_limit_reached(
+    user_id: str,
+    expert_id: str | None,
+    name: str,
+    *,
+    organization_id: str | None = None,
+) -> bool:
+    """Whether saving ``name`` as the owner's skill would need a saved-skill
+    slot the owner no longer has, by the same count of live roots the
+    workspace enforces. A marketplace copy that records its install stays
+    installed when edited (:func:`_keeps_install`) and needs no saved slot;
+    any other root moves into, or already fills, the saved budget."""
+    if user_id:
+        organization_id = (
+            await skill_learning_db().resolve_skill_registry_scope(
+                user_id, expert_id, organization_id
+            )
+        ).organization_id
+    workspace = await workspace_db().get_or_create_workspace(user_id)
+    registry = await skill_learning_db().resolve_skill_registry_scope(
+        user_id, expert_id, organization_id
+    )
+    path = _skill_md_path(name, expert_id)
+    root = await workspace_db().get_workspace_file_by_path(
+        workspace.id,
+        path,
+        organization_id=registry.organization_id,
+        team_id=registry.team_id,
+    )
+    meta = root.metadata if root is not None and root.metadata else {}
+    origin = (
+        SKILL_ORIGIN_MARKETPLACE
+        if _keeps_install(_skill_origin(meta), _baseline_from_metadata(meta))
+        else SKILL_ORIGIN_USER
+    )
+    return not await workspace_skill_db().skill_root_has_room(
+        workspace.id,
+        path,
+        origin,
+        organization_id=registry.organization_id,
+        team_id=registry.team_id,
+    )
+
+
 async def list_user_skills(
     user_id: str,
     expert_id: str | None = None,
     scope: WorkspaceScope | None = None,
     *,
     heal_missing: bool = True,
+    organization_id: str | None = None,
 ) -> list[ParsedSkill]:
     """Return the skills owned by *expert_id* (personal Otto when ``None``).
 
-    Two-level fast path: a 60s Redis cache covers warm turns, the
+    Two-level fast path: a Redis cache covers warm turns, the
     ``WorkspaceFile.metadata`` index covers cold turns without any storage
     reads, and a parallelised body parse covers any skills written before
     the metadata-cache change shipped.  Skips files whose contents do not
     parse as valid SKILL.md so a stray file in ``/skills/`` cannot break
     the index.
     """
-    cached = await _read_skills_cache(user_id, expert_id)
+    if user_id:
+        organization_id = (
+            await skill_learning_db().resolve_skill_registry_scope(
+                user_id, expert_id, organization_id
+            )
+        ).organization_id
+    cached = await _read_skills_cache(
+        user_id, expert_id, organization_id=organization_id
+    )
     if cached is not None:
         return cached
-    skills = await _list_user_skills_from_workspace(user_id, expert_id, scope)
-    if (
-        heal_missing
-        and expert_id is not None
-        and await _copy_assigned_skills_not_yet_owned(user_id, expert_id, skills)
-    ):
-        skills = await _list_user_skills_from_workspace(user_id, expert_id, scope)
-    skills = await _reconcile_marketplace_copies(user_id, expert_id, skills, scope)
-    await _write_skills_cache(user_id, skills, expert_id)
+    # Before the folder is read, so a write landing from here on drops it.
+    claim = await _claim_skills_cache(
+        user_id, expert_id, organization_id=organization_id
+    )
+    try:
+        skills = await _list_user_skills_from_workspace(
+            user_id, expert_id, scope, organization_id=organization_id
+        )
+        if (
+            heal_missing
+            and expert_id is not None
+            and await _copy_assigned_skills_not_yet_owned(
+                user_id, expert_id, skills, organization_id=organization_id
+            )
+        ):
+            skills = await _list_user_skills_from_workspace(
+                user_id, expert_id, scope, organization_id=organization_id
+            )
+        skills = await _reconcile_marketplace_copies(
+            user_id, expert_id, skills, scope, organization_id=organization_id
+        )
+    except BaseException:
+        if claim is not None:
+            # Free the entry for the next turn's rebuild, which could otherwise
+            # neither read nor cache an index until the claim expired.
+            await _release_skills_cache_claim(
+                user_id, expert_id, claim, organization_id=organization_id
+            )
+        raise
+    if claim is not None:
+        # A heal or reconcile that wrote dropped the claim itself, so the next
+        # turn reads again and a large bundle keeps catching up turn by turn.
+        await _write_skills_cache(
+            user_id, skills, expert_id, claim=claim, organization_id=organization_id
+        )
     return skills
 
 
 async def _copy_assigned_skills_not_yet_owned(
-    user_id: str, expert_id: str, owned: list[ParsedSkill]
+    user_id: str,
+    expert_id: str,
+    owned: list[ParsedSkill],
+    *,
+    organization_id: str | None = None,
 ) -> bool:
     """Give the expert a copy of every skill its row lists but its folder
     lacks, and report whether anything landed.
@@ -1503,9 +2411,13 @@ async def _copy_assigned_skills_not_yet_owned(
         and skill_name_key(name) not in have
         and name.strip().lower() not in _DEFAULT_SKILLS_BY_NAME
     ]
-    if not missing or await _heal_backoff_covers(user_id, expert_id, missing):
+    if not missing or await _heal_backoff_covers(
+        user_id, expert_id, missing, organization_id=organization_id
+    ):
         return False
-    folders = await find_user_skill_slugs(user_id, missing)
+    folders = await find_user_skill_slugs(
+        user_id, missing, organization_id=organization_id
+    )
     copied = False
     unresolved: list[str] = []
     for name in missing:
@@ -1514,7 +2426,9 @@ async def _copy_assigned_skills_not_yet_owned(
             unresolved.append(name.strip().lower())
             continue
         try:
-            if await copy_skill_to_expert(user_id, expert_id, folder):
+            if await copy_skill_to_expert(
+                user_id, expert_id, folder, organization_id=organization_id
+            ):
                 copied = True
         except Exception:
             logger.exception(
@@ -1523,23 +2437,35 @@ async def _copy_assigned_skills_not_yet_owned(
                 expert_id,
             )
     # After the copies, so a copy's own cache invalidation cannot drop it.
-    await _set_heal_backoff(user_id, expert_id, unresolved)
+    await _set_heal_backoff(
+        user_id, expert_id, unresolved, organization_id=organization_id
+    )
     return copied
 
 
-def _heal_backoff_key(user_id: str, expert_id: str) -> str:
-    return SKILLS_HEAL_BACKOFF_KEY.format(user_id=user_id, expert_id=expert_id)
+def _heal_backoff_key(
+    user_id: str, expert_id: str, *, organization_id: str | None = None
+) -> str:
+    return SKILLS_HEAL_BACKOFF_KEY.format(
+        user_id=user_id, expert_id=expert_id, organization_id=organization_id
+    )
 
 
 async def _heal_backoff_covers(
-    user_id: str, expert_id: str, missing: list[str]
+    user_id: str,
+    expert_id: str,
+    missing: list[str],
+    *,
+    organization_id: str | None = None,
 ) -> bool:
     """True when every still-missing name was already proved uncopyable, so
     the scan can be skipped. A name outside the marker retries immediately —
     including one whose copy failed transiently."""
     try:
         redis = await get_redis_async()
-        raw = await redis.get(_heal_backoff_key(user_id, expert_id))
+        raw = await redis.get(
+            _heal_backoff_key(user_id, expert_id, organization_id=organization_id)
+        )
         known = set(json.loads(raw)) if raw else set()
     except Exception:
         # Losing the marker costs one repeat scan, never correctness.
@@ -1547,10 +2473,16 @@ async def _heal_backoff_covers(
     return all(name.strip().lower() in known for name in missing)
 
 
-async def _set_heal_backoff(user_id: str, expert_id: str, names: list[str]) -> None:
+async def _set_heal_backoff(
+    user_id: str,
+    expert_id: str,
+    names: list[str],
+    *,
+    organization_id: str | None = None,
+) -> None:
     """Record the names that resolved to nothing, or clear the marker when
     none did."""
-    key = _heal_backoff_key(user_id, expert_id)
+    key = _heal_backoff_key(user_id, expert_id, organization_id=organization_id)
     try:
         redis = await get_redis_async()
         if not names:
@@ -1573,6 +2505,8 @@ async def _reconcile_marketplace_copies(
     expert_id: str | None,
     skills: list[ParsedSkill],
     scope: WorkspaceScope | None,
+    *,
+    organization_id: str | None = None,
 ) -> list[ParsedSkill]:
     """Bring the owner's marketplace copies up to the listings' active
     versions, and flag the ones that could not be brought up.
@@ -1593,8 +2527,12 @@ async def _reconcile_marketplace_copies(
             "[skills] could not read active marketplace versions", exc_info=True
         )
         return skills
-    manager = await _get_user_skill_manager(user_id, scope)
-    backoff = await _read_update_backoff(user_id, expert_id)
+    backoff = await _read_update_backoff(
+        user_id, expert_id, organization_id=organization_id
+    )
+    # Looked up for the first copy that is actually updated: on most cold
+    # turns every copy is current, and the lookup is a database round trip.
+    manager: WorkspaceManager | None = None
     flags: dict[str, str] = {}
     rewritten: list[str] = []
     failed: dict[str, str] = {}
@@ -1618,12 +2556,30 @@ async def _reconcile_marketplace_copies(
             # of attempts is spent: the copy waits, and the index says so.
             flags[skill.name] = UPDATE_AVAILABLE
             continue
+        if manager is None:
+            manager = await _get_user_skill_manager(user_id, scope)
+        updating = (user_id, expert_id, skill.name)
+        if updating in _UPDATING:
+            # Another request of this process is updating it: the copy waits.
+            flags[skill.name] = UPDATE_AVAILABLE
+            continue
         # An attempt spends budget whether or not it lands, so copies that
         # cannot be updated bound the turn like the ones that can.
         budget -= 1
+        if manager is None:
+            manager = await _get_user_skill_manager(
+                user_id, scope, organization_id=organization_id
+            )
+        _UPDATING.add(updating)
         try:
             outcome = await _update_copy(
-                manager, user_id, expert_id, scope, skill, current
+                manager,
+                user_id,
+                expert_id,
+                scope,
+                skill,
+                current,
+                organization_id=organization_id,
             )
         except SkillChangedError:
             # Written under the update; the next cold turn compares again.
@@ -1633,6 +2589,8 @@ async def _reconcile_marketplace_copies(
             logger.exception("[skills] could not update copy %r", skill.name)
             flags[skill.name] = UPDATE_AVAILABLE
             continue
+        finally:
+            _UPDATING.discard(updating)
         if outcome is None:
             failed[skill.name] = current.version_id
             flags[skill.name] = UPDATE_AVAILABLE
@@ -1643,16 +2601,25 @@ async def _reconcile_marketplace_copies(
         if outcome == UPDATE_MERGED:
             flags[skill.name] = UPDATE_MERGED
     if failed:
-        await _set_update_backoff(user_id, expert_id, {**backoff, **failed})
+        await _set_update_backoff(
+            user_id, expert_id, {**backoff, **failed}, organization_id=organization_id
+        )
     if rewritten:
-        await _remember_updated(user_id, expert_id, rewritten)
+        await _remember_updated(
+            user_id, expert_id, rewritten, organization_id=organization_id
+        )
     if relist:
-        skills = await _list_user_skills_from_workspace(user_id, expert_id, scope)
+        skills = await _list_user_skills_from_workspace(
+            user_id, expert_id, scope, organization_id=organization_id
+        )
     return [replace(s, update=flags[s.name]) if s.name in flags else s for s in skills]
 
 
 _FAST_FORWARDED = "fast-forwarded"
 _STAMPED = "stamped"
+# Copies this process is updating now, as (user, expert, slug): until the write
+# lands every cold turn finds the copy behind and would merge it again.
+_UPDATING: set[tuple[str, str | None, str]] = set()
 
 
 async def _update_copy(
@@ -1662,6 +2629,8 @@ async def _update_copy(
     scope: WorkspaceScope | None,
     skill: ParsedSkill,
     current: "ActiveSkillVersion",
+    *,
+    organization_id: str | None = None,
 ) -> str | None:
     """Move one copy to the listing's active version. Returns what happened,
     or None when the copy has to be left alone: edited with no version to
@@ -1691,7 +2660,14 @@ async def _update_copy(
         if baseline.version_id == current.version_id:
             ours = await _read_working_package(manager, folder, skill.name)
             await _write_copy(
-                user_id, expert_id, scope, skill.name, ours, baseline, working_hash
+                user_id,
+                expert_id,
+                scope,
+                skill.name,
+                ours,
+                baseline,
+                working_hash,
+                organization_id=organization_id,
             )
             return _STAMPED
     wanted = [current.version_id]
@@ -1714,6 +2690,7 @@ async def _update_copy(
             fresh,
             working_hash,
             target.scanned_checksums,
+            organization_id=organization_id,
         )
         return _FAST_FORWARDED
     base = packages.get(baseline.version_id)
@@ -1735,6 +2712,7 @@ async def _update_copy(
         stamped,
         working_hash,
         target.scanned_checksums,
+        organization_id=organization_id,
     )
     return UPDATE_MERGED
 
@@ -1768,9 +2746,13 @@ def _merge_copy(
 ) -> MergedPackage:
     """The siblings merge file by file; the SKILL.md merges frontmatter by
     field and body by line (:mod:`skill_merge`), so a frontmatter the runtime
-    re-rendered on an edit never masks a catalog change to a field."""
-    merged = merge_packages(_siblings(base), _siblings(ours), _siblings(theirs))
-    root = merge_skill_markdown(_root_text(base), _root_text(ours), _root_text(theirs))
+    re-rendered on an edit never masks a catalog change to a field. All of
+    them share one :class:`MergeBudget`."""
+    budget = MergeBudget()
+    merged = merge_packages(_siblings(base), _siblings(ours), _siblings(theirs), budget)
+    root = merge_skill_markdown(
+        _root_text(base), _root_text(ours), _root_text(theirs), budget
+    )
     merged.files[SKILL_MD] = PackageFile(content=root.text.encode("utf-8"))
     if root.conflicted:
         merged.conflicts = sorted([*merged.conflicts, SKILL_MD])
@@ -1835,10 +2817,13 @@ async def _write_copy(
     baseline: SkillBaseline,
     expected_package_sha256: str,
     scanned_checksums: list[str] | None = None,
+    *,
+    organization_id: str | None = None,
 ) -> None:
     """Write a whole package over the copy through the ordinary install path,
     so it is validated, capped, locked and delta-written like any install,
-    and only if the copy still hashes to what the decision was made on."""
+    and only if the copy still hashes to what the decision was made on.
+    Reconciliation owns change notices so baseline-only stamps stay silent."""
     [outcome] = await store_user_skills(
         user_id,
         [
@@ -1864,22 +2849,32 @@ async def _write_copy(
         expert_id=expert_id,
         scope=scope,
         origin=SKILL_ORIGIN_MARKETPLACE,
+        notify_updates=False,
+        organization_id=organization_id,
     )
     if isinstance(outcome, Exception):
         raise outcome
 
 
-def _updated_key(user_id: str, expert_id: str | None) -> str:
-    return SKILLS_UPDATED_KEY.format(user_id=user_id, owner=expert_id or "autopilot")
+def _updated_key(
+    user_id: str, expert_id: str | None, *, organization_id: str | None = None
+) -> str:
+    return SKILLS_UPDATED_KEY.format(
+        user_id=user_id, owner=expert_id or "autopilot", organization_id=organization_id
+    )
 
 
 async def _remember_updated(
-    user_id: str, expert_id: str | None, names: list[str]
+    user_id: str,
+    expert_id: str | None,
+    names: list[str],
+    *,
+    organization_id: str | None = None,
 ) -> None:
     """Note the copies a reconcile rewrote, for the next turn's notice."""
     try:
         redis = await get_redis_async()
-        key = _updated_key(user_id, expert_id)
+        key = _updated_key(user_id, expert_id, organization_id=organization_id)
         await redis.sadd(key, *names)
         await redis.expire(key, SKILLS_UPDATED_TTL_S)
     except Exception:
@@ -1887,10 +2882,12 @@ async def _remember_updated(
         pass
 
 
-async def _consume_updated(user_id: str, expert_id: str | None) -> list[str]:
+async def _consume_updated(
+    user_id: str, expert_id: str | None, *, organization_id: str | None = None
+) -> list[str]:
     try:
         redis = await get_redis_async()
-        key = _updated_key(user_id, expert_id)
+        key = _updated_key(user_id, expert_id, organization_id=organization_id)
         # One atomic pop, so a name noted between a read and a delete is
         # never lost; anything past the count is picked up next turn.
         names = await redis.spop(key, _UPDATED_NOTICE_MAX) or []
@@ -1901,18 +2898,24 @@ async def _consume_updated(user_id: str, expert_id: str | None) -> list[str]:
         return []
 
 
-def _update_backoff_key(user_id: str, expert_id: str | None) -> str:
+def _update_backoff_key(
+    user_id: str, expert_id: str | None, *, organization_id: str | None = None
+) -> str:
     return SKILLS_UPDATE_BACKOFF_KEY.format(
-        user_id=user_id, owner=expert_id or "autopilot"
+        user_id=user_id, owner=expert_id or "autopilot", organization_id=organization_id
     )
 
 
-async def _read_update_backoff(user_id: str, expert_id: str | None) -> dict[str, str]:
+async def _read_update_backoff(
+    user_id: str, expert_id: str | None, *, organization_id: str | None = None
+) -> dict[str, str]:
     """Copies that could not take the version they were last tried against,
     slug → version id. Empty when Redis is away: the cost is a retry."""
     try:
         redis = await get_redis_async()
-        raw = await redis.get(_update_backoff_key(user_id, expert_id))
+        raw = await redis.get(
+            _update_backoff_key(user_id, expert_id, organization_id=organization_id)
+        )
         loaded = json.loads(raw) if raw else {}
     except Exception:
         return {}
@@ -1926,12 +2929,16 @@ async def _read_update_backoff(user_id: str, expert_id: str | None) -> dict[str,
 
 
 async def _set_update_backoff(
-    user_id: str, expert_id: str | None, entries: dict[str, str]
+    user_id: str,
+    expert_id: str | None,
+    entries: dict[str, str],
+    *,
+    organization_id: str | None = None,
 ) -> None:
     try:
         redis = await get_redis_async()
         await redis.set(
-            _update_backoff_key(user_id, expert_id),
+            _update_backoff_key(user_id, expert_id, organization_id=organization_id),
             json.dumps(entries),
             ex=SKILLS_UPDATE_BACKOFF_TTL_S,
         )
@@ -1945,6 +2952,7 @@ async def read_user_skill_with_body(
     *,
     expert_id: str | None = None,
     scope: WorkspaceScope | None = None,
+    organization_id: str | None = None,
 ) -> ParsedSkill | None:
     """Return a single skill owned by *expert_id* (personal Otto when
     ``None``) with its body populated.
@@ -1954,11 +2962,52 @@ async def read_user_skill_with_body(
     ``None`` when no SKILL.md exists at the slug — callers translate that
     into a 404 / structured error response.
     """
+    if user_id:
+        organization_id = (
+            await skill_learning_db().resolve_skill_registry_scope(
+                user_id, expert_id, organization_id
+            )
+        ).organization_id
     slug = name.strip().lower()
     if not slug:
         return None
-    manager = await _get_user_skill_manager(user_id, scope)
+    manager = await _get_user_skill_manager(
+        user_id, scope, organization_id=organization_id
+    )
     return await _parse_skill_from_workspace(manager, _skill_md_path(slug, expert_id))
+
+
+async def read_user_skill_markdown(
+    user_id: str,
+    name: str,
+    *,
+    expert_id: str | None = None,
+    scope: WorkspaceScope | None = None,
+    strict: bool = False,
+    organization_id: str | None = None,
+) -> str | None:
+    """Raw ``SKILL.md`` text as stored — the bytes a version hash refers to."""
+    if user_id:
+        organization_id = (
+            await skill_learning_db().resolve_skill_registry_scope(
+                user_id, expert_id, organization_id
+            )
+        ).organization_id
+    slug = name.strip().lower()
+    if not slug:
+        return None
+    manager = await _get_user_skill_manager(
+        user_id, scope, organization_id=organization_id
+    )
+    try:
+        raw = await manager.read_file(_skill_md_path(slug, expert_id))
+        return raw.decode("utf-8")
+    except FileNotFoundError:
+        return None
+    except UnicodeDecodeError:
+        if strict:
+            raise
+        return None
 
 
 async def read_user_skill_package(
@@ -1967,6 +3016,7 @@ async def read_user_skill_package(
     *,
     expert_id: str | None = None,
     scope: WorkspaceScope | None = None,
+    organization_id: str | None = None,
 ) -> SkillPackage | None:
     """The whole stored skill — the ``SKILL.md`` exactly as stored plus every
     sibling — or ``None`` when the slug has no ``SKILL.md``.
@@ -1984,10 +3034,18 @@ async def read_user_skill_package(
     ``SKILL.md`` with another's files. Exhausting the attempts raises rather
     than serving a package that may be mixed.
     """
+    if user_id:
+        organization_id = (
+            await skill_learning_db().resolve_skill_registry_scope(
+                user_id, expert_id, organization_id
+            )
+        ).organization_id
     slug = name.strip().lower()
     if not slug:
         return None
-    manager = await _get_user_skill_manager(user_id, scope)
+    manager = await _get_user_skill_manager(
+        user_id, scope, organization_id=organization_id
+    )
     folder = skill_folder(expert_id)
     root_path = _skill_md_path(slug, expert_id)
     for _ in range(_PACKAGE_READ_ATTEMPTS):
@@ -2031,6 +3089,7 @@ async def list_user_skill_files(
     *,
     expert_id: str | None = None,
     scope: WorkspaceScope | None = None,
+    organization_id: str | None = None,
 ) -> list[SkillFileInfo]:
     """Every file beside a stored skill's ``SKILL.md`` — ``references/``,
     ``scripts/``, ``assets/``, or anything the model stashed there — with the
@@ -2039,11 +3098,19 @@ async def list_user_skill_files(
     Returns ``[]`` on any error: listing decorates the read it accompanies and
     must not fail it.
     """
+    if user_id:
+        organization_id = (
+            await skill_learning_db().resolve_skill_registry_scope(
+                user_id, expert_id, organization_id
+            )
+        ).organization_id
     slug = name.strip().lower()
     if not slug:
         return []
     try:
-        manager = await _get_user_skill_manager(user_id, scope)
+        manager = await _get_user_skill_manager(
+            user_id, scope, organization_id=organization_id
+        )
         return await _list_package_files(manager, skill_folder(expert_id), slug)
     except Exception:
         logger.warning(
@@ -2052,12 +3119,82 @@ async def list_user_skill_files(
         return []
 
 
-async def find_user_skill_slug(user_id: str, name: str) -> str | None:
-    """Folder slug of personal Otto's skill called *name*."""
-    return (await find_user_skill_slugs(user_id, [name])).get(name.strip().lower())
+MAX_BUNDLE_FILE_BYTES = 256 * 1024
 
 
-async def find_user_skill_slugs(user_id: str, names: list[str]) -> dict[str, str]:
+async def read_user_skill_files(
+    user_id: str,
+    name: str,
+    *,
+    expert_id: str | None = None,
+    scope: WorkspaceScope | None = None,
+    manager: WorkspaceManager | None = None,
+    organization_id: str | None = None,
+) -> list[SkillFile]:
+    if user_id:
+        organization_id = (
+            await skill_learning_db().resolve_skill_registry_scope(
+                user_id, expert_id, organization_id
+            )
+        ).organization_id
+    manager = manager or await _get_user_skill_manager(
+        user_id, scope, organization_id=organization_id
+    )
+    return await _read_package_files(
+        manager, skill_folder(expert_id), name, complete=True
+    )
+
+
+async def read_skill_bundle_files(
+    user_id: str,
+    name: str,
+    *,
+    expert_id: str | None = None,
+    scope: WorkspaceScope | None = None,
+    manager: WorkspaceManager | None = None,
+    organization_id: str | None = None,
+) -> dict[str, str]:
+    """Text of every sibling file in a skill folder, keyed by relative path.
+
+    Used by the content checks so references and snippets are validated
+    with the main body. Binary or oversized files are skipped; a listing
+    failure yields ``{}`` (the SKILL.md itself is always checked).
+    """
+    if user_id:
+        organization_id = (
+            await skill_learning_db().resolve_skill_registry_scope(
+                user_id, expert_id, organization_id
+            )
+        ).organization_id
+    slug = name.strip().lower()
+    if not slug:
+        return {}
+    try:
+        manager = manager or await _get_user_skill_manager(
+            user_id, scope, organization_id=organization_id
+        )
+        files = await _list_package_files(
+            manager, skill_folder(expert_id), slug, cap=None
+        )
+    except Exception:
+        logger.warning("[skills] failed to list bundle for %s", slug, exc_info=True)
+        return {}
+    prefix = f"{skill_folder(expert_id)}/{slug}/"
+    out: dict[str, str] = {}
+    for f in files:
+        if f.path.endswith("/SKILL.md") or f.size_bytes > MAX_BUNDLE_FILE_BYTES:
+            continue
+        try:
+            raw = await manager.read_file(f.path)
+            out[f.path[len(prefix) :]] = raw.decode("utf-8")
+        except (UnicodeDecodeError, Exception):
+            continue
+    return out
+
+
+async def find_user_skill_slugs(
+    user_id: str, names: list[str], *, organization_id: str | None = None
+) -> dict[str, str]:
     """Folder slug per requested name, keyed by the lowercased name.
 
     Matches the folder first, then the frontmatter name — a skill written by
@@ -2065,10 +3202,16 @@ async def find_user_skill_slugs(user_id: str, names: list[str]) -> dict[str, str
     covers the whole batch, and a folder carrying store-time metadata is
     matched without reading it, so only hand-written skills cost a fetch.
     """
+    if user_id:
+        organization_id = (
+            await skill_learning_db().resolve_skill_registry_scope(
+                user_id, None, organization_id
+            )
+        ).organization_id
     wanted = {n.strip().lower() for n in names if n.strip()}
     if not wanted:
         return {}
-    manager = await _get_user_skill_manager(user_id)
+    manager = await _get_user_skill_manager(user_id, organization_id=organization_id)
     found: dict[str, str] = {}
     unnamed: list[Any] = []
     for f, slug in await _list_skill_roots(manager, SKILL_FOLDER):
@@ -2093,7 +3236,9 @@ async def find_user_skill_slugs(user_id: str, names: list[str]) -> dict[str, str
     return found
 
 
-async def copy_skill_to_expert(user_id: str, expert_id: str, name: str) -> str | None:
+async def copy_skill_to_expert(
+    user_id: str, expert_id: str, name: str, *, organization_id: str | None = None
+) -> str | None:
     """Give *expert_id* its own copy of one of personal Otto's skills.
 
     Returns the stored slug, or ``None`` when Otto has no such skill, and
@@ -2103,15 +3248,23 @@ async def copy_skill_to_expert(user_id: str, expert_id: str, name: str) -> str |
     whole package goes through :func:`store_user_skill`, so the copy is
     validated, capped and written siblings-first exactly like any other.
     """
+    if user_id:
+        organization_id = (
+            await skill_learning_db().resolve_skill_registry_scope(
+                user_id, expert_id, organization_id
+            )
+        ).organization_id
     slug = name.strip().lower()
     if not slug:
         return None
-    manager = await _get_user_skill_manager(user_id)
+    manager = await _get_user_skill_manager(user_id, organization_id=organization_id)
     if await manager.get_file_info_by_path(_skill_md_path(slug, expert_id)):
         # Reconcile a copy whose row update failed earlier; idempotent.
         await experts_db().add_expert_skill_name(user_id, expert_id, slug)
         return slug
-    source = await read_user_skill_with_body(user_id, slug)
+    source = await read_user_skill_with_body(
+        user_id, slug, organization_id=organization_id
+    )
     if source is None:
         return None
     # The origin lives on the row, not in the file the parse above read; a
@@ -2136,6 +3289,10 @@ async def copy_skill_to_expert(user_id: str, expert_id: str, name: str) -> str |
         origin=origin,
         skill_markdown=verbatim,
         baseline=_baseline_from_metadata(meta),
+        version_origin="imported",
+        actor_user_id=user_id,
+        summary="Copied from the personal skill library",
+        organization_id=organization_id,
     )
     return stored.name
 
@@ -2249,6 +3406,9 @@ async def list_all_skills(
     user_id: str | None,
     expert_id: str | None = None,
     scope: WorkspaceScope | None = None,
+    *,
+    require_complete: bool = False,
+    organization_id: str | None = None,
 ) -> list[ParsedSkill]:
     """Default seeded skills first, then the owner's own skills.
 
@@ -2260,10 +3420,28 @@ async def list_all_skills(
     *expert_id* selects whose skills follow the defaults: an expert's own
     folder, or personal Otto's when ``None``. Neither ever sees the
     other's skills.
+
+    ``require_complete`` rejects an unavailable registry so callers cannot
+    mistake a partial index for a confirmed removal of owner skills.
     """
+    if user_id:
+        organization_id = (
+            await skill_learning_db().resolve_skill_registry_scope(
+                user_id, expert_id, organization_id
+            )
+        ).organization_id
     skills = get_default_skills_for_index()
     if user_id:
-        skills.extend(await list_user_skills(user_id, expert_id, scope))
+        owned = await list_user_skills(
+            user_id, expert_id, scope, organization_id=organization_id
+        )
+        paused = await paused_skill_names(
+            user_id, expert_id, organization_id=organization_id
+        )
+        if paused is None and require_complete:
+            raise RuntimeError("Skill registry availability could not be verified")
+        if paused is not None:
+            skills.extend(s for s in owned if s.name not in paused)
     return skills
 
 
@@ -2278,16 +3456,22 @@ def render_skills_index(skills: list[ParsedSkill]) -> str:
     plain substring scan of the directive line covers both the slug and
     its triggers.
     """
-    if not skills:
-        return ""
+    return "\n".join(skills_index_entries(skills))
+
+
+def skills_index_entries(skills: list[ParsedSkill]) -> list[str]:
+    """The index lines of :func:`render_skills_index`, one per skill."""
     lines = []
     for s in skills:
-        trigger_hint = f" — triggers: {', '.join(s.triggers)}" if s.triggers else ""
+        trigger_text = ", ".join(s.triggers)
+        if len(trigger_text) > MAX_INDEX_TRIGGER_CHARS:
+            trigger_text = trigger_text[:MAX_INDEX_TRIGGER_CHARS].rstrip() + "…"
+        trigger_hint = f" — triggers: {trigger_text}" if trigger_text else ""
         update_hint = (
             f" — note: {_UPDATE_HINTS[s.update]}" if s.update in _UPDATE_HINTS else ""
         )
         lines.append(f"- name: {s.name} — {s.description}{trigger_hint}{update_hint}")
-    return "\n".join(lines)
+    return lines
 
 
 _UPDATE_HINTS = {
@@ -2300,48 +3484,56 @@ _UPDATE_HINTS = {
 }
 
 
-async def is_skills_feature_enabled(user_id: str | None) -> bool:
-    """Per-user kill-switch for the skills feature (``COPILOT_SKILLS``
-    LaunchDarkly flag).  Default-on; the flag exists only so we can
-    disable the feature without a redeploy.  Anonymous calls
-    (no ``user_id``) treat as enabled so unauthenticated paths don't
-    surprise-break.
-    """
-    if not user_id:
-        return True
-    return await is_feature_enabled(Flag.COPILOT_SKILLS, user_id, default=True)
-
-
-async def build_skills_context(
-    user_id: str | None, expert_id: str | None = None
-) -> str:
-    """Build the body of the ``<available_skills>`` block injected into
-    the first user message.  Returns ``""`` if there are no skills to
-    show — :func:`inject_user_context` then omits the block entirely so
+async def skills_context_block(
+    user_id: str | None,
+    expert_id: str | None = None,
+    *,
+    organization_id: str | None = None,
+) -> ContextBlock | None:
+    """The ``<available_skills>`` block for the first user message, one
+    item per skill.  ``None`` when there are no skills to show, so
     sessions with no skill state don't pay the tag overhead.
-
-    Also returns ``""`` when the ``COPILOT_SKILLS`` LD flag is off for
-    this user, so the kill-switch fully suppresses the per-turn index
-    cost (no list query, no Redis hit, nothing to cache).
 
     ``expert_id`` is the session's persisted expert attribution; the index
     then holds platform defaults plus that expert's own skills.
     """
-    if not await is_skills_feature_enabled(user_id):
-        return ""
-    skills = await list_all_skills(user_id, expert_id)
-    index = render_skills_index(skills)
-    if not index:
-        return ""
-    return (
-        "Skills are reusable procedures loaded with "
-        '`run_capability(id="tool:read_skill", input={"name": ...})`. '
-        "Match the user's request to a skill's triggers (substring or "
-        "close paraphrase) and load the "
-        "full body before acting; distill a new one with `tool:store_skill` "
-        "after you complete a non-trivial procedure worth reusing.\n"
-        f"{index}"
+    if user_id:
+        organization_id = (
+            await skill_learning_db().resolve_skill_registry_scope(
+                user_id, expert_id, organization_id
+            )
+        ).organization_id
+    entries = skills_index_entries(
+        await list_all_skills(user_id, expert_id, organization_id=organization_id)
     )
+    if not entries:
+        return None
+    return ContextBlock(
+        tag=SKILLS_CONTEXT_TAG,
+        head=(
+            "Skills are reusable procedures loaded with "
+            '`run_capability(id="tool:read_skill", input={"name": ...})`. '
+            "Match the user's request to a skill's triggers (substring or "
+            "close paraphrase) and load the "
+            "full body before acting; distill a new one with `tool:store_skill` "
+            "after you complete a non-trivial procedure worth reusing."
+        ),
+        items=tuple(entries),
+    )
+
+
+async def build_skills_context(
+    user_id: str | None,
+    expert_id: str | None = None,
+    *,
+    organization_id: str | None = None,
+) -> str:
+    """The body of :func:`skills_context_block`, ``""`` without one: the
+    baseline engine wraps it in the tags itself."""
+    block = await skills_context_block(
+        user_id, expert_id, organization_id=organization_id
+    )
+    return block.body if block is not None else ""
 
 
 # Non-greedy: history holds at most one ``<available_skills>`` block (the
@@ -2376,6 +3568,9 @@ async def build_skills_update_notice(
     user_id: str | None,
     expert_id: str | None = None,
     prior_contents: Iterable[str] = (),
+    *,
+    session_id: str | None = None,
+    organization_id: str | None = None,
 ) -> str:
     """Per-turn ``<skills_update>`` notice, or ``""`` when nothing drifted.
 
@@ -2387,15 +3582,21 @@ async def build_skills_update_notice(
     context the engines prepend to the current turn's model input without
     persisting, mirroring the builder-context pattern.
 
-    Never raises: a registry or flag lookup failure degrades to ``""`` so
-    a skills hiccup can't block the turn.
+    Never raises: a registry lookup failure degrades to ``""`` so a skills
+    hiccup can't block the turn.
     """
+    if user_id:
+        organization_id = (
+            await skill_learning_db().resolve_skill_registry_scope(
+                user_id, expert_id, organization_id
+            )
+        ).organization_id
     if not user_id:
         return ""
     try:
-        if not await is_skills_feature_enabled(user_id):
-            return ""
-        current = await list_all_skills(user_id, expert_id)
+        current = await list_all_skills(
+            user_id, expert_id, require_complete=True, organization_id=organization_id
+        )
     except Exception:
         logger.exception("[skills] failed to diff skills for update notice")
         return ""
@@ -2403,11 +3604,43 @@ async def build_skills_update_notice(
     seen = previously_seen_skill_slugs(prior_contents)
     added = sorted(slug for slug in current_slugs if slug not in seen)
     removed = sorted(slug for slug in seen if slug not in current_slugs)
-    updated = [
-        slug
-        for slug in await _consume_updated(user_id, expert_id)
-        if slug in current_slugs and slug not in added
-    ]
+    # Both wait for the registry read: a cold one can update a marketplace
+    # copy, which queues its name and records its new version.
+    queued, session_versions = await _side_by_side(
+        _consume_updated(user_id, expert_id, organization_id=organization_id),
+        _session_skill_versions(
+            user_id, expert_id, session_id, organization_id=organization_id
+        ),
+    )
+    updated = [slug for slug in queued if slug in current_slugs and slug not in added]
+    if session_id and session_versions is not None:
+        heads, previous = session_versions
+        try:
+            current_versions = {
+                h.skill_name: h.current_version_id
+                for h in heads
+                if h.skill_name in current_slugs
+            }
+            try:
+                previous_versions = json.loads(previous) if previous else {}
+            except ValueError:
+                previous_versions = {}
+            if isinstance(previous_versions, dict):
+                updated = sorted(
+                    set(updated)
+                    | {
+                        name
+                        for name, version in current_versions.items()
+                        if name in seen
+                        and name in previous_versions
+                        and previous_versions[name] != version
+                    }
+                )
+            await mark_index_revision_seen(session_id, json.dumps(current_versions))
+        except Exception:
+            logger.warning(
+                "[skills] could not check session skill versions", exc_info=True
+            )
     if not added and not removed and not updated:
         return ""
 
@@ -2437,6 +3670,52 @@ async def build_skills_update_notice(
     return (
         f"<{SKILLS_UPDATE_TAG}>\n" + "\n".join(lines) + f"\n</{SKILLS_UPDATE_TAG}>\n\n"
     )
+
+
+async def _session_skill_versions(
+    user_id: str,
+    expert_id: str | None,
+    session_id: str | None,
+    *,
+    organization_id: str | None = None,
+) -> tuple[list[SkillHeadRecord], str | None] | None:
+    """The owner's skill heads and the versions this chat last saw, or
+    ``None`` without a session or when either can't be read.
+
+    Only after the registry read: heads read while it updates a copy would
+    mark the old version seen, and the next turn would repeat the update.
+    """
+    if not session_id:
+        return None
+    try:
+        return await _side_by_side(
+            skill_versions_db().list_heads(
+                user_id, owner_key_for(expert_id, organization_id=organization_id)
+            ),
+            read_seen_index_revision(session_id),
+        )
+    except Exception:
+        logger.warning("[skills] could not check session skill versions", exc_info=True)
+        return None
+
+
+_First = TypeVar("_First")
+_Second = TypeVar("_Second")
+
+
+async def _side_by_side(
+    first: Awaitable[_First], second: Awaitable[_Second]
+) -> tuple[_First, _Second]:
+    """Await both at once and return only once both have ended (a cancelled
+    caller cancels both and waits for them too), so neither runs on behind
+    the caller. Then the first one's failure is raised, else the second's:
+    the error the caller got when they ran one after another."""
+    one, two = await asyncio.gather(first, second, return_exceptions=True)
+    if isinstance(one, BaseException):
+        raise one
+    if isinstance(two, BaseException):
+        raise two
+    return one, two
 
 
 # ---------------------------------------------------------------------------
@@ -2472,6 +3751,11 @@ class SkillFileInfo(BaseModel):
 
 
 class ReadSkillResponse(ToolResponseBase):
+    version: int | None = None
+    version_id: str | None = None
+    origin: str | None = None
+    origin_label: str | None = None
+
     type: ResponseType = ResponseType.SKILL_LOADED
     name: str
     description: str
@@ -2506,6 +3790,10 @@ class StoreSkillTool(BaseTool):
     recipe).  Skills follow the canonical SKILL.md frontmatter format
     (name, description, optional triggers) plus a markdown body.
     """
+
+    # Updates the skill index, which ``list_skills`` reads back.  Run on its own
+    # so a ``list_skills`` call in the same message sees the update.
+    writes_files = True
 
     @property
     def name(self) -> str:
@@ -2568,21 +3856,12 @@ class StoreSkillTool(BaseTool):
             return ErrorResponse(
                 message="Authentication required", session_id=session_id
             )
-        owner = await resolve_skill_owner(user_id, session, expert_id)
+        owner = await resolve_skill_owner(
+            user_id, session, expert_id, organization_id=session.organization_id
+        )
         if isinstance(owner, str):
             return ErrorResponse(
                 message=owner, error="access_denied", session_id=session_id
-            )
-        if not await is_skills_feature_enabled(user_id):
-            return ErrorResponse(
-                message=(
-                    "Skill registry is currently disabled for this user. "
-                    "Re-enable the ``copilot-skills`` LaunchDarkly flag to "
-                    "use ``store_skill`` / ``read_skill`` / ``delete_skill`` "
-                    "/ ``list_skills``."
-                ),
-                error="feature_disabled",
-                session_id=session_id,
             )
 
         try:
@@ -2594,6 +3873,7 @@ class StoreSkillTool(BaseTool):
                 triggers=triggers,
                 expert_id=owner.expert_id,
                 scope=owner.scope,
+                organization_id=session.organization_id,
             )
         except (VirusDetectedError, VirusScanError) as exc:
             logger.warning("[skills] virus scan failed for %s: %s", name, exc)
@@ -2630,9 +3910,182 @@ def _owner_label(expert_id: str | None) -> str:
     return "personal Otto" if expert_id is None else f"expert {expert_id}"
 
 
+class LoadedSkillVersion(BaseModel):
+    """Which learned version a ``read_skill`` call handed to the model."""
+
+    version: int | None = None
+    version_id: str | None = None
+    origin: str | None = None
+    origin_label: str | None = None
+    files: list[SkillVersionFile] | None = None
+
+    def message(self, name: str) -> str:
+        if self.version is None:
+            return f"Loaded skill '{name}'."
+        return (
+            f"Loaded skill '{name}' v{self.version} ({self.origin_label}). "
+            "Loading is not a success record; report the real outcome."
+        )
+
+
+async def resolve_loaded_skill_version(
+    user_id: str,
+    expert_id: str | None,
+    name: str,
+    text: str,
+    *,
+    manager: WorkspaceManager | None = None,
+    organization_id: str | None = None,
+) -> LoadedSkillVersion:
+    """Pin the loaded content to its exact version, refusing paused skills.
+
+    Raises :class:`SkillUsePausedError` when the owner stopped this skill
+    and propagates registry errors so the caller fails closed. A body whose
+    hash differs from the head's ready version (a write that bypassed
+    version tracking) is reported unversioned. Unsettled versions are refused.
+    """
+    resolved = await resolve_current_version(
+        user_id, expert_id, name, organization_id=organization_id
+    )
+    if resolved is None:
+        return LoadedSkillVersion()
+    head, current = resolved
+    if head.use_paused_at is not None:
+        raise SkillUsePausedError(name)
+    if head.current_version_id is not None and (
+        current is None or current.state != "ready"
+    ):
+        raise SkillWriteLockError("the skill version is not ready to load")
+    if current is None or current.content_hash != content_hash(text):
+        return LoadedSkillVersion()
+    if current.files is not None:
+        manager = manager or await _get_user_skill_manager(
+            user_id, organization_id=organization_id
+        )
+        listed = await _list_package_files(manager, skill_folder(expert_id), name)
+        if not _matches_version_files(
+            listed, current.files, f"{skill_folder(expert_id)}/{name}/"
+        ):
+            return LoadedSkillVersion()
+    return LoadedSkillVersion(
+        version=current.version,
+        version_id=current.id,
+        origin=current.origin,
+        origin_label=origin_label(current.origin),
+        files=current.files,
+    )
+
+
+async def read_skill_for_load(
+    user_id: str,
+    expert_id: str | None,
+    name: str,
+    scope: WorkspaceScope | None,
+    *,
+    organization_id: str | None = None,
+) -> tuple[WorkspaceManager, bytes]:
+    from backend.copilot.learning.publish import reconcile_skill_for_read
+
+    manager = await _get_user_skill_manager(
+        user_id, scope, organization_id=organization_id
+    )
+    await reconcile_skill_for_read(
+        user_id, expert_id, name, organization_id=organization_id
+    )
+    return manager, await manager.read_file(_skill_md_path(name, expert_id))
+
+
+class LoadedSkillPackage(BaseModel):
+    """A user skill's package files, as one load copied them into the turn's
+    working directory."""
+
+    files: list[SkillFileInfo]
+    # Where the copies are; None when the skill has no files or none copied.
+    package_dir: str | None
+    # What the model is told about the copy, ending with where the files are.
+    notes: list[str]
+
+
+class SkillPackageLoadError(Exception):
+    """The package cannot go with this load: ``error`` is the tool's error
+    code and ``message`` what the model is told."""
+
+    def __init__(self, error: str, message: str) -> None:
+        super().__init__(message)
+        self.error = error
+        self.message = message
+
+
+async def materialise_skill_package(
+    manager: WorkspaceManager,
+    *,
+    expert_id: str | None,
+    name: str,
+    session_id: str,
+    version_files: list[SkillVersionFile] | None,
+) -> LoadedSkillPackage:
+    """List a user skill's package, check it against the loaded version and
+    copy it into the turn's working directory: what ``read_skill`` and a
+    ``/name`` command both hand the model along with the skill's body."""
+    folder = skill_folder(expert_id)
+    listed = True
+    try:
+        package_files = await _list_package_files(manager, folder, name)
+    except Exception:
+        logger.warning(
+            "[skills] failed to list package files for %s", name, exc_info=True
+        )
+        if version_files is not None:
+            raise SkillPackageLoadError(
+                "skill_package_unavailable",
+                "The skill package is unavailable; retry tool:read_skill.",
+            )
+        package_files = []
+        listed = False
+
+    if version_files is not None and not _matches_version_files(
+        package_files, version_files, f"{folder}/{name}/"
+    ):
+        raise SkillPackageLoadError(
+            "skill_changed",
+            "The skill package changed while loading; retry tool:read_skill.",
+        )
+
+    notes: list[str] = []
+    # A listing that failed is not an empty package: treating it as one
+    # would prune every file the last activation wrote.
+    complete = listed and len(package_files) <= MAX_PACKAGE_FILES
+    if listed and not complete:
+        package_files = package_files[:MAX_PACKAGE_FILES]
+        notes.append(f"Only the first {MAX_PACKAGE_FILES} package files are listed.")
+
+    # Runs even for a skill with no files: a package deleted and re-stored
+    # under the same slug leaves its old files in the working directory.
+    package_dir, warning = await _sync_skill_package(
+        manager,
+        package_files,
+        folder=folder,
+        slug=name,
+        session_id=session_id,
+        complete=complete,
+        version_files=version_files,
+    )
+    if warning:
+        notes.append(warning)
+    if package_dir:
+        notes.append(
+            f"Package files are at {package_dir}; relative paths in the "
+            "body resolve there. Run scripts with bash_exec from that "
+            "directory."
+        )
+    return LoadedSkillPackage(files=package_files, package_dir=package_dir, notes=notes)
+
+
 class ReadSkillTool(BaseTool):
     """Load a skill by name: its body, its package listing, and a copy of
     that package in the working directory the model's shell runs in."""
+
+    writes_files = True
 
     @property
     def name(self) -> str:
@@ -2672,12 +4125,6 @@ class ReadSkillTool(BaseTool):
         **kwargs,
     ) -> ToolResponseBase:
         session_id = session.session_id
-        if not await is_skills_feature_enabled(user_id):
-            return ErrorResponse(
-                message="Skill registry is currently disabled for this user.",
-                error="feature_disabled",
-                session_id=session_id,
-            )
         name = name.strip().lower()
         if not name:
             return ErrorResponse(message="name is required", session_id=session_id)
@@ -2709,15 +4156,22 @@ class ReadSkillTool(BaseTool):
                 session_id=session_id,
             )
 
-        owner = await resolve_skill_owner(user_id, session, expert_id)
+        owner = await resolve_skill_owner(
+            user_id, session, expert_id, organization_id=session.organization_id
+        )
         if isinstance(owner, str):
             return ErrorResponse(
                 message=owner, error="access_denied", session_id=session_id
             )
 
         try:
-            manager = await _get_user_skill_manager(user_id, owner.scope)
-            raw = await manager.read_file(_skill_md_path(name, owner.expert_id))
+            manager, raw = await read_skill_for_load(
+                user_id,
+                owner.expert_id,
+                name,
+                owner.scope,
+                organization_id=session.organization_id,
+            )
         except WorkspaceAccessDeniedError:
             return ErrorResponse(
                 message=EXPERT_SKILL_SCOPE_DENIED,
@@ -2760,65 +4214,81 @@ class ReadSkillTool(BaseTool):
                 session_id=session_id,
             )
 
-        # List the package files (references/, scripts/, assets/, ...) so
-        # the model knows what else lives in the bundle.
-        folder = skill_folder(owner.expert_id)
-        listed = True
         try:
-            package_files = await _list_package_files(manager, folder, name)
+            loaded = await resolve_loaded_skill_version(
+                user_id,
+                owner.expert_id,
+                name,
+                text,
+                manager=manager,
+                organization_id=session.organization_id,
+            )
+        except SkillUsePausedError:
+            return ErrorResponse(
+                message=(
+                    f"Skill '{name}' was stopped by its owner and is not "
+                    "available. Continue with your normal tools."
+                ),
+                error="skill_use_paused",
+                session_id=session_id,
+            )
         except Exception:
-            logger.warning(
-                "[skills] failed to list package files for %s", name, exc_info=True
+            return ErrorResponse(
+                message=(
+                    f"Skill '{name}' cannot be checked against the skill "
+                    "registry right now; continue with your normal tools."
+                ),
+                error="skill_registry_unavailable",
+                session_id=session_id,
             )
-            package_files = []
-            listed = False
-
-        notes: list[str] = []
-        # A listing that failed is not an empty package: treating it as one
-        # would prune every file the last activation wrote.
-        complete = listed and len(package_files) <= MAX_PACKAGE_FILES
-        if listed and not complete:
-            package_files = package_files[:MAX_PACKAGE_FILES]
-            notes.append(
-                f"Only the first {MAX_PACKAGE_FILES} package files are listed."
+        # The package files (references/, scripts/, assets/, ...) go to the
+        # model as a listing and as copies in its working directory.
+        try:
+            package = await materialise_skill_package(
+                manager,
+                expert_id=owner.expert_id,
+                name=name,
+                session_id=session_id,
+                version_files=loaded.files,
+            )
+        except SkillPackageLoadError as exc:
+            return ErrorResponse(
+                message=exc.message, error=exc.error, session_id=session_id
             )
 
-        # Runs even for a skill with no files: a package deleted and re-stored
-        # under the same slug leaves its old files in the working directory.
-        package_dir, warning = await _sync_skill_package(
-            manager,
-            package_files,
-            folder=folder,
-            slug=name,
+        await record_skill_loaded(
+            user_id,
+            owner.expert_id,
+            name,
+            version_id=loaded.version_id,
             session_id=session_id,
-            complete=complete,
+            organization_id=session.organization_id,
         )
-        if warning:
-            notes.append(warning)
-        if package_dir:
-            notes.append(
-                f"Package files are at {package_dir}; relative paths in the "
-                "body resolve there. Run scripts with bash_exec from that "
-                "directory."
-            )
-
         return ReadSkillResponse(
             name=parsed.name,
             description=parsed.description,
             body=parsed.body,
             triggers=list(parsed.triggers),
-            sibling_files=[f.path for f in package_files],
-            files=package_files,
-            package_dir=package_dir,
+            sibling_files=[f.path for f in package.files],
+            files=package.files,
+            package_dir=package.package_dir,
             is_default=False,
             expert_id=owner.expert_id,
-            message=" ".join([f"Loaded skill '{name}'.", *notes]),
+            version=loaded.version,
+            version_id=loaded.version_id,
+            origin=loaded.origin,
+            origin_label=loaded.origin_label,
+            message=" ".join([loaded.message(name), *package.notes]),
             session_id=session_id,
         )
 
 
 class DeleteSkillTool(BaseTool):
     """Remove a user-created skill (cannot delete built-in defaults)."""
+
+    # Removes from the skill index, which ``list_skills`` reads back.  Run on its
+    # own so a ``list_skills`` call in the same message sees the removal.
+    writes_files = True
 
     @property
     def name(self) -> str:
@@ -2856,20 +4326,20 @@ class DeleteSkillTool(BaseTool):
             return ErrorResponse(
                 message="Authentication required", session_id=session_id
             )
-        owner = await resolve_skill_owner(user_id, session, expert_id)
+        owner = await resolve_skill_owner(
+            user_id, session, expert_id, organization_id=session.organization_id
+        )
         if isinstance(owner, str):
             return ErrorResponse(
                 message=owner, error="access_denied", session_id=session_id
             )
-        if not await is_skills_feature_enabled(user_id):
-            return ErrorResponse(
-                message="Skill registry is currently disabled for this user.",
-                error="feature_disabled",
-                session_id=session_id,
-            )
         try:
             slug = await delete_user_skill(
-                user_id, name, expert_id=owner.expert_id, scope=owner.scope
+                user_id,
+                name,
+                expert_id=owner.expert_id,
+                scope=owner.scope,
+                organization_id=session.organization_id,
             )
         except WorkspaceAccessDeniedError:
             return ErrorResponse(
@@ -2883,7 +4353,7 @@ class DeleteSkillTool(BaseTool):
             return ErrorResponse(message=str(exc), session_id=session_id)
         except SkillNotFoundError as exc:
             return ErrorResponse(message=str(exc), session_id=session_id)
-        except ConflictError as exc:
+        except (ConflictError, SkillWriteLockError, SkillVersionConflictError) as exc:
             return ErrorResponse(message=str(exc), session_id=session_id)
         except Exception as exc:
             logger.exception("[skills] delete failed for %s", name)
@@ -2933,23 +4403,21 @@ class ListSkillsTool(BaseTool):
         expert_id: str | None = None,
         **kwargs,
     ) -> ToolResponseBase:
-        if not await is_skills_feature_enabled(user_id):
-            return ErrorResponse(
-                message="Skill registry is currently disabled for this user.",
-                error="feature_disabled",
-                session_id=session.session_id,
-            )
         owner_id: str | None = None
         owner_scope: WorkspaceScope | None = None
         if user_id:
-            owner = await resolve_skill_owner(user_id, session, expert_id)
+            owner = await resolve_skill_owner(
+                user_id, session, expert_id, organization_id=session.organization_id
+            )
             if isinstance(owner, str):
                 return ErrorResponse(
                     message=owner, error="access_denied", session_id=session.session_id
                 )
             owner_id = owner.expert_id
             owner_scope = owner.scope
-        skills = await list_all_skills(user_id, owner_id, owner_scope)
+        skills = await list_all_skills(
+            user_id, owner_id, owner_scope, organization_id=session.organization_id
+        )
         payload = [
             {
                 "name": s.name,
@@ -3105,6 +4573,18 @@ class _CopiedFile(NamedTuple):
 _COPY_CONCURRENCY = 16
 
 
+def _matches_version_files(
+    files: list[SkillFileInfo], snapshot: list[SkillVersionFile], prefix: str
+) -> bool:
+    actual = {f.path: (f.checksum, f.is_executable) for f in files}
+    expected = {
+        prefix
+        + f.relative_path: (hashlib.sha256(f.content).hexdigest(), f.is_executable)
+        for f in snapshot
+    }
+    return actual == expected
+
+
 async def _sync_skill_package(
     manager: WorkspaceManager,
     files: list[SkillFileInfo],
@@ -3113,6 +4593,7 @@ async def _sync_skill_package(
     slug: str,
     session_id: str,
     complete: bool,
+    version_files: list[SkillVersionFile] | None = None,
 ) -> tuple[str | None, str | None]:
     """Make the turn's working directory match the skill's package.
 
@@ -3128,6 +4609,11 @@ async def _sync_skill_package(
     package_dir = f"{workdir}/skills/{slug}"
     manifest_path = f"{workdir}/{_MANIFEST_DIR}/{slug}.json"
     prefix = f"{folder}/{slug}/"
+    frozen = (
+        {f.relative_path: f.content for f in version_files}
+        if version_files is not None
+        else None
+    )
     manifest = await _read_package_manifest(manifest_path, session_id)
     limit = asyncio.Semaphore(_COPY_CONCURRENCY)
 
@@ -3147,7 +4633,11 @@ async def _sync_skill_package(
             return _CopiedFile(relative, info.checksum, executable, None)
         async with limit:
             try:
-                content = await manager.read_file(info.path)
+                content = (
+                    frozen[relative]
+                    if frozen is not None
+                    else await manager.read_file(info.path)
+                )
             except Exception:
                 logger.warning("[skills] failed to read %s", info.path, exc_info=True)
                 return None

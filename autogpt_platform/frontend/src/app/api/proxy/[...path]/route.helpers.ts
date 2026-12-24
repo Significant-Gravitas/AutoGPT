@@ -1,3 +1,5 @@
+import { NextResponse } from "next/server";
+
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SAFE_MEDIA_PATH_COMPONENT_RE = /^(?!\.{1,2}$)[A-Za-z0-9_.-]+$/;
@@ -18,6 +20,18 @@ export function isPrivateStoreMediaRequest(path: string[]): boolean {
     SAFE_MEDIA_PATH_COMPONENT_RE.test(path[4]) &&
     (path[5] === "images" || path[5] === "videos") &&
     SAFE_MEDIA_PATH_COMPONENT_RE.test(path[6])
+  );
+}
+
+// The store searches the backend limits per visitor, by the signed client IP.
+export function isStoreSearchRequest(
+  path: string[],
+  params: URLSearchParams,
+): boolean {
+  const route = path.join("/");
+  if (route === "api/store/search") return true;
+  return (
+    route === "api/store/agents" && Boolean(params.get("search_query")?.trim())
   );
 }
 
@@ -110,6 +124,14 @@ export function getSafeDownloadContentDisposition(
     : `attachment${contentDisposition.slice(parametersStart)}`;
 }
 
+// Every answer to a workspace download: a person's file, or why they can't
+// have it, is kept by no cache.
+const WORKSPACE_DOWNLOAD_CACHE_CONTROL = "private, no-store";
+
+export function isWorkspaceFileId(value: string): boolean {
+  return UUID_RE.test(value);
+}
+
 export function buildSafeWorkspaceDownloadHeaders(
   contentType: string | null,
   contentDisposition: string | null,
@@ -122,7 +144,49 @@ export function buildSafeWorkspaceDownloadHeaders(
       getSafeDownloadContentDisposition(contentDisposition),
     "Content-Security-Policy": "sandbox",
     "X-Content-Type-Options": "nosniff",
+    "Cache-Control": WORKSPACE_DOWNLOAD_CACHE_CONTROL,
   };
+}
+
+// Only the backend's device-login page may render as a page; any other page
+// type downloads.
+export function hardenRelayedResponseHeaders(
+  path: string[],
+  headers: Headers,
+): void {
+  headers.set("X-Content-Type-Options", "nosniff");
+  if (
+    !isDocumentContentType(headers.get("content-type")) ||
+    isCodexDeviceLoginPage(path)
+  ) {
+    return;
+  }
+  headers.set(
+    "Content-Disposition",
+    getSafeDownloadContentDisposition(headers.get("content-disposition")),
+  );
+}
+
+const DOCUMENT_CONTENT_TYPES = new Set([
+  "text/html",
+  "text/xsl",
+  "multipart/x-mixed-replace",
+]);
+
+function isDocumentContentType(contentType: string | null): boolean {
+  const type = contentType?.split(";")[0].trim().toLowerCase() ?? "";
+  return (
+    DOCUMENT_CONTENT_TYPES.has(type) ||
+    type.endsWith("/xml") ||
+    type.endsWith("+xml")
+  );
+}
+
+function isCodexDeviceLoginPage(path: string[]): boolean {
+  return (
+    path.length === 5 &&
+    path.slice(0, 4).join("/") === "api/integrations/codex/device-login"
+  );
 }
 
 export function isRedirectStatus(status: number): boolean {
@@ -139,7 +203,7 @@ export function sleep(ms: number): Promise<void> {
 
 export async function fetchWorkspaceDownloadOnce(
   backendUrl: string,
-  headers: Record<string, string>,
+  headers: HeadersInit,
 ): Promise<Response> {
   const backendResponse = await fetch(backendUrl, {
     method: "GET",
@@ -162,7 +226,7 @@ export async function fetchWorkspaceDownloadOnce(
 
 export async function fetchWorkspaceDownloadWithRetry(
   backendUrl: string,
-  headers: Record<string, string>,
+  headers: HeadersInit,
   maxRetries: number,
   retryDelayMs: number,
 ): Promise<Response> {
@@ -224,12 +288,93 @@ export function getWorkspaceDownloadErrorMessage(body: unknown): string | null {
   return null;
 }
 
+// Statuses a response can't carry a body with; passed on as they came.
+const NULL_BODY_STATUSES = new Set([204, 205, 304]);
+
+/** What the browser gets for a workspace download the backend answered: the
+ * file read whole and always served as a download, a refusal as readable
+ * JSON with its status, and a status that carries no body as it came. */
+export async function relayWorkspaceDownload(
+  response: Response,
+): Promise<NextResponse> {
+  if (NULL_BODY_STATUSES.has(response.status)) {
+    return new NextResponse(null, {
+      status: response.status,
+      headers: { "Cache-Control": WORKSPACE_DOWNLOAD_CACHE_CONTROL },
+    });
+  }
+  if (!response.ok) return await createWorkspaceDownloadErrorResponse(response);
+
+  // Fully buffer the response before forwarding. Passing response.body as a
+  // ReadableStream causes silent truncation in Next.js / Vercel — the last
+  // ~10 KB of larger files are dropped, corrupting PNGs and truncating CSVs.
+  const body = await response.arrayBuffer();
+
+  return new NextResponse(body, {
+    status: 200,
+    headers: buildSafeWorkspaceDownloadHeaders(
+      response.headers.get("Content-Type"),
+      response.headers.get("Content-Disposition"),
+      body.byteLength,
+    ),
+  });
+}
+
+/** A workspace download that can't be served, answered as readable JSON with
+ * its status rather than as a file. */
+export function workspaceDownloadRefusal(
+  detail: string,
+  status: number,
+): NextResponse {
+  return NextResponse.json(
+    { detail },
+    {
+      status,
+      headers: { "Cache-Control": WORKSPACE_DOWNLOAD_CACHE_CONTROL },
+    },
+  );
+}
+
+async function createWorkspaceDownloadErrorResponse(
+  response: Response,
+): Promise<NextResponse> {
+  const contentType = response.headers.get("Content-Type")?.toLowerCase() ?? "";
+
+  try {
+    if (contentType.includes("application/json")) {
+      const body = await response.json();
+      return NextResponse.json(body, {
+        status: response.status,
+        headers: { "Cache-Control": WORKSPACE_DOWNLOAD_CACHE_CONTROL },
+      });
+    }
+
+    const text = await response.text();
+    const detail =
+      getWorkspaceDownloadErrorMessage(text) ||
+      response.statusText ||
+      "Failed to download file";
+
+    return workspaceDownloadRefusal(detail, response.status);
+  } catch {
+    return workspaceDownloadRefusal(
+      response.statusText || "Failed to download file",
+      response.status,
+    );
+  }
+}
+
 // A backend that stays silent this long AFTER receiving the full request is
 // stalled — legitimate work answers with headers well within this, while
 // legitimately slow transfers (big uploads) spend their time in the upload
 // phase, which this timeout deliberately excludes.
 export const RESPONSE_START_TIMEOUT_MS = 30_000;
 export const CODEX_LOGIN_RESPONSE_START_TIMEOUT_MS = 120_000;
+// Account deletion cancels Stripe, revokes every connected app and stops the
+// user's work in one request: about 120 s when every bounded step hits its
+// cap, plus the Stripe calls. Giving up earlier shows an error for an account
+// the backend still closes.
+export const ACCOUNT_DELETION_RESPONSE_START_TIMEOUT_MS = 180_000;
 
 export function getResponseStartTimeoutMs(
   path: string[],
@@ -247,6 +392,9 @@ export function getResponseStartTimeoutMs(
     isCodexCredentialControl
   ) {
     return CODEX_LOGIN_RESPONSE_START_TIMEOUT_MS;
+  }
+  if (method === "POST" && path.join("/") === "api/account/deletion") {
+    return ACCOUNT_DELETION_RESPONSE_START_TIMEOUT_MS;
   }
   return RESPONSE_START_TIMEOUT_MS;
 }

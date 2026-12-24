@@ -1,6 +1,7 @@
-import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import userEvent from "@testing-library/user-event";
-import { http } from "msw";
+import { http, HttpResponse } from "msw";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { resetCopilotChatRegistry } from "@/app/(platform)/copilot/copilotChatRegistry";
@@ -53,17 +54,14 @@ vi.mock("@/app/(platform)/copilot/helpers", async (importActual) => {
 
 vi.mock("@/services/feature-flags/use-get-flag", () => ({
   Flag: {
-    GRAPHITI_MEMORY: "graphiti-memory",
-    HIRE_EXPERTS: "hire-experts",
+    DREAM_SKILL_LEARNING_ENABLED: "dream-skill-learning-enabled",
     CHAT_MODE_OPTION: "chat-mode-option",
-    ENABLE_PLATFORM_PAYMENT: "enable-platform-payment",
   },
-  useGetFlag: (flag: string) =>
-    flag === "graphiti-memory" || flag === "hire-experts",
-}));
-
-vi.mock("@/services/feature-flags/with-feature-flag", () => ({
-  withFeatureFlag: (Component: React.ComponentType) => Component,
+  useGetFlag: () => false,
+  useFlagStatus: () => ({
+    enabled: false,
+    answered: true,
+  }),
 }));
 
 import SettingsMemoryPage from "../page";
@@ -111,6 +109,39 @@ beforeEach(() => {
 });
 
 describe("Settings memory page", () => {
+  it("isolates memory cache and pending responses when switching organizations", async () => {
+    mockHappyPath();
+    let releaseOld!: () => void;
+    const oldResponse = new Promise<void>((resolve) => {
+      releaseOld = resolve;
+    });
+    const seen: string[] = [];
+    server.use(
+      getListMyMemoryFactsMockHandler200(async ({ request }) => {
+        const org = request.headers.get("X-Org-Id") ?? "missing";
+        seen.push(org);
+        if (org === "org-a") await oldResponse;
+        return {
+          expert_id: null,
+          items: [{ ...FACTS.items[0], fact: `${org} private business` }],
+        };
+      }),
+    );
+    useOrgTeamStore.setState({ activeOrgID: "org-a", isLoaded: true });
+    render(<SettingsMemoryPage />);
+    await waitFor(() => expect(seen).toContain("org-a"));
+    act(() => useOrgTeamStore.setState({ activeOrgID: "org-b" }));
+    expect(await screen.findByText("org-b private business")).toBeDefined();
+    await act(async () => {
+      releaseOld();
+      await oldResponse;
+    });
+    expect(screen.queryByText("org-a private business")).toBeNull();
+    act(() => useOrgTeamStore.setState({ activeOrgID: "org-a" }));
+    expect(await screen.findByText("org-a private business")).toBeDefined();
+    expect(screen.queryByText("org-b private business")).toBeNull();
+  });
+
   it("renders recent memories for the Otto scope", async () => {
     mockHappyPath();
     render(<SettingsMemoryPage />);
@@ -308,6 +339,13 @@ describe("Settings memory page", () => {
     "falls back to AutoPilot when ?expert= is %s",
     async (_case, expertParam) => {
       mockHappyPath();
+      server.use(
+        http.get(
+          /\/api\/proxy\/api\/memory\/experts\/expert-gone\/(?:facts|overview)/,
+          () =>
+            HttpResponse.json({ detail: "Expert not found" }, { status: 404 }),
+        ),
+      );
       window.history.replaceState(
         {},
         "",

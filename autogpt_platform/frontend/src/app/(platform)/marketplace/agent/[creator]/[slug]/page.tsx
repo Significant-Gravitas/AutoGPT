@@ -8,10 +8,17 @@ import {
 } from "@/app/api/__generated__/endpoints/store/store";
 import { StoreAgentDetails } from "@/app/api/__generated__/models/storeAgentDetails";
 import { getQueryClient } from "@/lib/react-query/queryClient";
+import { getClientIPToken } from "@/lib/auth/client-ip-token";
 import { getServerUser } from "@/lib/auth/server/getServerUser";
+import { CLIENT_IP_TOKEN_HEADER_NAME } from "@/lib/constants";
 import { buildPageMetadata } from "@/lib/metadata";
+import {
+  buildSoftwareApplication,
+  serializeStructuredData,
+} from "@/lib/structured-data";
 import { dehydrate, HydrationBoundary } from "@tanstack/react-query";
 import { Metadata } from "next";
+import { headers } from "next/headers";
 import { MainAgentPage } from "../../../components/MainAgentPage/MainAgentPage";
 
 export const dynamic = "force-dynamic";
@@ -29,8 +36,8 @@ export async function generateMetadata({
 
   return buildPageMetadata({
     title: `${agent.agent_name} - AutoGPT Marketplace`,
-    description: agent.description,
-    path: `/marketplace/agent/${params.creator}/${params.slug}`,
+    description: agent.sub_heading?.trim() || agent.agent_name,
+    path: agentPagePath(params),
     images: agent.agent_image?.slice(0, 1),
     type: "article",
   });
@@ -45,17 +52,15 @@ export default async function MarketplaceAgentPage({
 
   const params = await _params;
   const creator_lower = params.creator.toLowerCase();
-  await Promise.all([
+  const [{ user }] = await Promise.all([
+    getServerUser(),
     prefetchGetV2GetSpecificAgentQuery(queryClient, creator_lower, params.slug),
     prefetchGetV2ListStoreAgentsQuery(queryClient, {
       creator: creator_lower,
     }),
-    prefetchGetV2ListStoreAgentsQuery(queryClient, {
-      search_query: params.slug.replace(/-/g, " "),
-    }),
+    prefetchSimilarAgents(queryClient, params.slug),
   ]);
 
-  const { user } = await getServerUser();
   const { data: creator_agent, status } = await getAgentOrNotFound(
     creator_lower,
     params.slug,
@@ -73,10 +78,26 @@ export default async function MarketplaceAgentPage({
   }
 
   return (
-    <HydrationBoundary state={dehydrate(queryClient)}>
-      <MainAgentPage params={params} />
-    </HydrationBoundary>
+    <>
+      {status === 200 ? (
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{
+            __html: serializeStructuredData(
+              buildSoftwareApplication(creator_agent, agentPagePath(params)),
+            ),
+          }}
+        />
+      ) : null}
+      <HydrationBoundary state={dehydrate(queryClient)}>
+        <MainAgentPage params={params} />
+      </HydrationBoundary>
+    </>
   );
+}
+
+function agentPagePath({ creator, slug }: MarketplaceAgentPageParams) {
+  return `/marketplace/agent/${creator}/${slug}`;
 }
 
 async function getAgentOrNotFound(creator: string, slug: string) {
@@ -88,4 +109,23 @@ async function getAgentOrNotFound(creator: string, slug: string) {
     }
     throw error;
   }
+}
+
+// The backend limits searches per visitor, so this one carries the visitor's IP.
+async function prefetchSimilarAgents(
+  queryClient: ReturnType<typeof getQueryClient>,
+  slug: string,
+) {
+  const clientIPToken = await getClientIPToken(await headers());
+  return prefetchGetV2ListStoreAgentsQuery(
+    queryClient,
+    { search_query: slug.replace(/-/g, " ") },
+    clientIPToken
+      ? {
+          request: {
+            headers: { [CLIENT_IP_TOKEN_HEADER_NAME]: clientIPToken },
+          },
+        }
+      : undefined,
+  );
 }

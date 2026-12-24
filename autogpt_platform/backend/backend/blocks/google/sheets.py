@@ -224,11 +224,6 @@ class ValueInputOption(str, Enum):
     USER_ENTERED = "USER_ENTERED"
 
 
-class InsertDataOption(str, Enum):
-    OVERWRITE = "OVERWRITE"
-    INSERT_ROWS = "INSERT_ROWS"
-
-
 class BatchOperationType(str, Enum):
     UPDATE = "update"
     CLEAR = "clear"
@@ -454,6 +449,7 @@ class GoogleSheetsWriteBlock(Block):
                     "updatedRows": 2,
                 },
             },
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     async def run(
@@ -587,6 +583,7 @@ class GoogleSheetsAppendRowBlock(Block):
                     "updatedRows": 1,
                 },
             },
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     async def run(
@@ -721,6 +718,7 @@ class GoogleSheetsClearBlock(Block):
                     "clearedRange": "Sheet1!A1:B2"
                 },
             },
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     async def run(
@@ -832,6 +830,7 @@ class GoogleSheetsMetadataBlock(Block):
                     "sheets": [{"title": "Sheet1", "sheetId": 0}],
                 },
             },
+            effect=BlockEffect.READ,
         )
 
     async def run(
@@ -958,6 +957,7 @@ class GoogleSheetsManageSheetBlock(Block):
                     "sheetId": 123,
                 }
             },
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     async def run(
@@ -1118,6 +1118,7 @@ class GoogleSheetsBatchOperationsBlock(Block):
                     "replies": [],
                 },
             },
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     async def run(
@@ -1279,6 +1280,7 @@ class GoogleSheetsFindReplaceBlock(Block):
             test_mock={
                 "_find_replace": lambda *args, **kwargs: {"occurrencesChanged": 5},
             },
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     async def run(
@@ -1724,6 +1726,7 @@ class GoogleSheetsFormatBlock(Block):
                 ),
             ],
             test_mock={"_format_cells": lambda *args, **kwargs: {"success": True}},
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     async def run(
@@ -1910,6 +1913,7 @@ class GoogleSheetsCreateSpreadsheetBlock(Block):
                     "title": "Test Spreadsheet",
                 },
             },
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     async def run(
@@ -2088,6 +2092,7 @@ class GoogleSheetsUpdateCellBlock(Block):
                     "updatedRows": 1,
                 },
             },
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     async def run(
@@ -2797,6 +2802,7 @@ class GoogleSheetsDeleteRowsBlock(Block):
                     "deleted_count": 2,
                 },
             },
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     async def run(
@@ -3154,6 +3160,7 @@ class GoogleSheetsSortBlock(Block):
             test_mock={
                 "_sort_sheet": lambda *args, **kwargs: {"success": True},
             },
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     async def run(
@@ -3597,6 +3604,7 @@ class GoogleSheetsInsertRowBlock(Block):
             test_mock={
                 "_insert_row": lambda *args, **kwargs: {"success": True},
             },
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     async def run(
@@ -3772,6 +3780,7 @@ class GoogleSheetsAddColumnBlock(Block):
                     "column_index": 3,
                 },
             },
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     async def run(
@@ -4156,6 +4165,7 @@ class GoogleSheetsRemoveDuplicatesBlock(Block):
                     "remaining_rows": 95,
                 },
             },
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     async def run(
@@ -4404,6 +4414,7 @@ class GoogleSheetsUpdateRowBlock(Block):
                     "updatedCells": 2,
                 },
             },
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     async def run(
@@ -4472,48 +4483,21 @@ class GoogleSheetsUpdateRowBlock(Block):
                 else []
             )
 
-            # Get current row values
-            row_range = f"{formatted_sheet}!{row_index}:{row_index}"
-            current_result = (
-                service.spreadsheets()
-                .values()
-                .get(spreadsheetId=spreadsheet_id, range=row_range)
-                .execute()
-            )
-            current_row = (
-                current_result.get("values", [[]])[0]
-                if current_result.get("values")
-                else []
-            )
-
-            # Extend current row to match header length
-            while len(current_row) < len(header):
-                current_row.append("")
-
-            # Update specific columns from dict - validate all column names first
-            for col_name in dict_values.keys():
-                found = False
-                for h in header:
-                    if h.lower() == col_name.lower():
-                        found = True
+            # Sheets skips null cells during a values update.
+            row_values: list[str | None] = [None] * len(header)
+            for col_name, value in dict_values.items():
+                for index, column in enumerate(header):
+                    if column.lower() == col_name.lower():
+                        row_values[index] = value
                         break
-                if not found:
+                else:
                     raise ValueError(
                         f"Column '{col_name}' not found in sheet. "
                         f"Available columns: {', '.join(header)}"
                     )
-
-            # Now apply updates
-            updated_count = 0
-            for col_name, value in dict_values.items():
-                for idx, h in enumerate(header):
-                    if h.lower() == col_name.lower():
-                        current_row[idx] = value
-                        updated_count += 1
-                        break
-
-            values = current_row
+            updated_count = len(dict_values)
         else:
+            row_values = list(values)
             updated_count = len(values)
 
         # Write the row
@@ -4522,7 +4506,7 @@ class GoogleSheetsUpdateRowBlock(Block):
             spreadsheetId=spreadsheet_id,
             range=write_range,
             valueInputOption="USER_ENTERED",
-            body={"values": [values]},
+            body={"values": [row_values]},
         ).execute()
 
         return {"success": True, "updatedCells": updated_count}
@@ -4738,6 +4722,7 @@ class GoogleSheetsDeleteColumnBlock(Block):
             test_mock={
                 "_delete_column": lambda *args, **kwargs: {"success": True},
             },
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     async def run(
@@ -4914,6 +4899,7 @@ class GoogleSheetsCreateNamedRangeBlock(Block):
                     "named_range_id": "nr_12345",
                 },
             },
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     async def run(
@@ -5243,6 +5229,7 @@ class GoogleSheetsAddDropdownBlock(Block):
             test_mock={
                 "_add_dropdown": lambda *args, **kwargs: {"success": True},
             },
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     async def run(
@@ -5420,6 +5407,7 @@ class GoogleSheetsCopyToSpreadsheetBlock(Block):
                     "new_sheet_name": "Copy of Sheet1",
                 },
             },
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     async def run(
@@ -5571,6 +5559,7 @@ class GoogleSheetsProtectRangeBlock(Block):
                     "protection_id": 12345,
                 },
             },
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     async def run(
@@ -5737,6 +5726,7 @@ class GoogleSheetsExportCsvBlock(Block):
                     "row_count": 2,
                 },
             },
+            effect=BlockEffect.READ,
         )
 
     async def run(
@@ -5878,6 +5868,7 @@ class GoogleSheetsImportCsvBlock(Block):
                     "rows_imported": 2,
                 },
             },
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     async def run(
@@ -6017,6 +6008,7 @@ class GoogleSheetsAddNoteBlock(Block):
             test_mock={
                 "_add_note": lambda *args, **kwargs: {"success": True},
             },
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     async def run(
@@ -6331,7 +6323,6 @@ class GoogleSheetsShareSpreadsheetBlock(Block):
                     "share_link": "https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit",
                 },
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
         )
 
@@ -6479,7 +6470,6 @@ class GoogleSheetsSetPublicAccessBlock(Block):
                     "share_link": "https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit?usp=sharing",
                 },
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
         )
 

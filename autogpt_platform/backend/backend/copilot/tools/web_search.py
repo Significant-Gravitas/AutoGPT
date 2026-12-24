@@ -34,10 +34,12 @@ from openai.types import CompletionUsage
 from openai.types.chat import ChatCompletion
 
 from backend.copilot.config import ChatConfig
+from backend.copilot.credit_billing import tool_spend_refusal
 from backend.copilot.model import ChatSession
 from backend.copilot.token_tracking import persist_and_record_usage
 
 from .base import BaseTool
+from .external_scope import error_detail
 from .models import ErrorResponse, ToolResponseBase, WebSearchResponse, WebSearchResult
 
 logger = logging.getLogger(__name__)
@@ -73,6 +75,10 @@ class WebSearchTool(BaseTool):
     @property
     def name(self) -> str:
         return "web_search"
+
+    @property
+    def spends_platform_money(self) -> bool:
+        return True
 
     @property
     def description(self) -> str:
@@ -164,6 +170,14 @@ class WebSearchTool(BaseTool):
                 session_id=session_id,
             ).from_outside()
 
+        # Billed to the platform's key whoever pays for the turn's model.
+        if refusal := await tool_spend_refusal(user_id, session.organization_id):
+            return ErrorResponse(
+                message=f"Web search is unavailable: {refusal}",
+                error="usage_limit",
+                session_id=session_id,
+            ).from_outside()
+
         client = AsyncOpenAI(
             api_key=_chat_config.api_key, base_url=_chat_config.base_url
         )
@@ -184,11 +198,12 @@ class WebSearchTool(BaseTool):
                 query,
                 exc,
             )
+            detail = error_detail(exc, session)
             return ErrorResponse(
-                message=f"Web search failed: {exc}",
+                message=f"Web search failed: {detail}",
                 error="web_search_failed",
                 session_id=session_id,
-            ).from_outside(str(exc))
+            ).from_outside(detail)
 
         answer = _extract_answer(resp)
         results = _extract_results(resp, limit=max_results)

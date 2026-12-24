@@ -87,7 +87,6 @@ def _scope_sweep_to(mocker: pytest_mock.MockFixture, user_id: str) -> AsyncMock:
 async def test_admin_grant_survives_opening_billing_and_the_sweep(
     server, mocker: pytest_mock.MockFixture, comped_user_id: str
 ) -> None:
-    mocker.patch("backend.copilot.rate_limit.schedule_posthog_lifecycle_sync")
     mocker.patch(
         "backend.copilot.rate_limit._drift_check_background", new_callable=AsyncMock
     )
@@ -109,7 +108,7 @@ async def test_admin_grant_survives_opening_billing_and_the_sweep(
     assert await get_user_tier(comped_user_id) == SubscriptionTier.PRO
 
     # 2. The user opens Settings > Billing, which requests a portal link.
-    assert await UserCredit.create_billing_portal_session(comped_user_id) is None
+    assert await UserCredit().create_billing_portal_session(comped_user_id) is None
     customer_create.assert_not_awaited()
     portal_create.assert_not_awaited()
     user = await get_user_by_id(comped_user_id)

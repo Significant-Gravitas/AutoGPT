@@ -8,6 +8,7 @@ is.
 
 import asyncio
 import logging
+from asyncio import sleep
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from datetime import date, datetime, timezone
@@ -30,27 +31,36 @@ from backend.data.notifications import (
     TrialUpdateData,
     get_notif_data_type,
 )
+from backend.data.product_mail_audience import (
+    PRODUCT_MAIL_LAPSE_WINDOW,
+    is_product_mail_recipient,
+    product_mail_allowlist,
+)
 from backend.data.user import (
     FOOTER_CHOICES,
     generate_preference_link,
     generate_unsubscribe_link,
 )
-from backend.notifications import briefing_runner, mailerlite
+from backend.notifications import briefing_runner, mailerlite, owner_email
 from backend.notifications.consent import log_kept_out_skip
-from backend.notifications.dedupe import claim_daily_send
-from backend.notifications.email import EmailSender
+from backend.notifications.dedupe import claim_daily_send, release_daily_send
+from backend.notifications.email import AUTH_EMAIL_TAG, EmailSender
+from backend.notifications.owner_email_body import BodyFormat, InlineImage
 from backend.notifications.preferences import SERVICE_MESSAGES, wants_notification
 from backend.notifications.queue import (
     AUDIENCE_QUEUE,
     OPS_NOTIFICATIONS_QUEUE,
     PASS_WORK_QUEUE,
     USER_NOTIFICATIONS_QUEUE,
+    RunAgain,
     create_notification_config,
     queue_notification_async,
 )
 from backend.notifications.recipient import greeting_name
+from backend.notifications.tenancy import authorized_notification_scopes, scope_keys
 from backend.notifications.trial import trial_notice_disposition
 from backend.util.clients import get_database_manager_async_client
+from backend.util.exceptions import EmailUndeliverableError
 from backend.util.logging import TruncatedLogger
 from backend.util.metrics import DiscordChannel, discord_send_alert
 from backend.util.retry import continuous_retry
@@ -58,6 +68,7 @@ from backend.util.service import (
     AppService,
     AppServiceClient,
     UnhealthyServiceError,
+    endpoint_to_async,
     endpoint_to_sync,
     expose,
 )
@@ -73,6 +84,27 @@ def _utc_today() -> date:
     """The cap resets at UTC midnight, matching the Alert engine's own daily
     cap. Both are documented as a follow-up to move to the user's local day."""
     return datetime.now(tz=timezone.utc).date()
+
+
+async def _in_product_audience(user_id: str, kind: NotificationType) -> bool:
+    """USER_NOTIFICATIONS_AUDIENCE and USER_NOTIFICATIONS_ALLOWLIST, logging
+    why when the answer is no."""
+    standing = await get_database_manager_async_client(
+        should_retry=False
+    ).get_product_mail_standing(user_id)
+    if standing and is_product_mail_recipient(standing, datetime.now(timezone.utc)):
+        return True
+    if standing is None:
+        reason = "the account no longer exists"
+    elif product_mail_allowlist() is not None:
+        reason = "not on USER_NOTIFICATIONS_ALLOWLIST"
+    else:
+        reason = (
+            "no plan or trial, and none ended in the last "
+            f"{PRODUCT_MAIL_LAPSE_WINDOW.days} days"
+        )
+    logger.info(f"Skipping {kind} for user {user_id}: {reason}")
+    return False
 
 
 async def _kept_out_since_queued(event: AudienceEventModel) -> bool:
@@ -141,6 +173,9 @@ HANDLER_SHUTDOWN_GRACE_SECONDS = 5
 # request (bad address), 406 an inactive recipient (hard bounce, spam
 # complaint or suppression). Retrying only delays the dead-letter by seconds.
 PERMANENT_POSTMARK_ERROR_CODES = frozenset({300, 406})
+# Only 406 is about the recipient alone; a 300 also covers a missing body or a
+# header limit, which an auth email must fail loudly on rather than skip.
+INACTIVE_RECIPIENT_ERROR_CODE = 406
 SHUTDOWN_TIMEOUT_SECONDS = 10
 CLEANUP_TIMEOUT_SECONDS = SHUTDOWN_TIMEOUT_SECONDS * 2 + 5
 
@@ -275,13 +310,57 @@ class NotificationManager(AppService):
 
     @expose
     async def send_email_or_raise(
-        self, to: str, subject: str, body: str, text_body: str | None = None
+        self,
+        to: str,
+        subject: str,
+        body: str,
+        text_body: str | None = None,
+        reply_to: str | None = None,
+        tag: str = AUTH_EMAIL_TAG,
     ):
         """One-off transactional email (e.g. Better Auth password-reset links
-        forwarded by the REST API). Deliberately not wrapped in try/except: a
-        delivery failure must reach the RPC caller."""
-        await asyncio.to_thread(
-            self.email_sender.send_email_or_raise, to, subject, body, text_body
+        forwarded by the REST API, or an organization invitation). A delivery
+        failure reaches the RPC caller; a recipient Postmark has marked
+        inactive arrives as EmailUndeliverableError."""
+        try:
+            await asyncio.to_thread(
+                self.email_sender.send_email_or_raise,
+                to,
+                subject,
+                body,
+                text_body,
+                reply_to,
+                tag=tag,
+            )
+        except ClientError as e:
+            if e.error_code != INACTIVE_RECIPIENT_ERROR_CODE:
+                raise
+            # Postmark's message names the address; keep it out of our logs.
+            raise EmailUndeliverableError(
+                f"Postmark refused the recipient (error {e.error_code})"
+            ) from None
+
+    @expose
+    async def is_email_suppressed(self, to: str) -> bool:
+        return await asyncio.to_thread(self.email_sender.is_suppressed, to)
+
+    @expose
+    async def send_owner_email(
+        self,
+        user_id: str,
+        subject: str,
+        body: str,
+        link: str | None = None,
+        body_format: BodyFormat = BodyFormat.MARKDOWN,
+        images: list[InlineImage] | None = None,
+    ) -> None:
+        """Email a message one of the user's own runs composed to that user's
+        own address. Not gated by ENABLE_USER_NOTIFICATIONS: like the auth mail
+        above, the user asked for it."""
+        await owner_email.send_owner_email(
+            self.email_sender,
+            user_id,
+            owner_email.parse_owner_email(subject, body, link, body_format, images),
         )
 
     # ── consumers ───────────────────────────────────────────────────────
@@ -313,52 +392,98 @@ class NotificationManager(AppService):
                 # webhook publication. Exhausted retries use the shared DLQ.
                 raise RuntimeError("Trial notice is temporarily suppressed")
 
-        preference = await get_database_manager_async_client(
-            should_retry=False
-        ).get_user_notification_preference(event.user_id)
+        # Checked once before it is sent, holding nothing: a membership change,
+        # or a new revision of a reviewed listing, never waits for an email.
+        authorized = await authorized_notification_scopes(
+            event.user_id, event.authorization_scopes
+        )
+        if scope_keys(authorized) != scope_keys(event.authorization_scopes):
+            logger.info("Dropping notification after resource access was revoked")
+            return True
+
+        if event.type is NotificationType.VERDICT:
+            source_id = event.source_store_listing_version_id
+            expected_status = event.expected_store_listing_status
+            expected_reviewed_at = event.expected_store_listing_reviewed_at
+            if (
+                source_id is None
+                or expected_status is None
+                or expected_reviewed_at is None
+            ):
+                return True
+            db_client = get_database_manager_async_client(should_retry=False)
+            scope = event.authorization_scopes[0]
+            if not await db_client.is_verdict_notification_source_live(
+                event.user_id,
+                source_id,
+                scope.organization_id,
+                scope.team_id,
+                expected_status,
+                expected_reviewed_at,
+            ):
+                logger.info("Dropping verdict whose reviewed revision changed")
+                return True
+
+        await self._deliver_user_notification(event)
+        return True
+
+    async def _deliver_user_notification(self, event: NotificationEventModel) -> bool:
+        db_client = get_database_manager_async_client(should_retry=False)
+        preference = await db_client.get_user_notification_preference(event.user_id)
         if not preference.email:
             logger.warning(f"User email not found for user {event.user_id}")
             return False
 
-        verified = await get_database_manager_async_client(
-            should_retry=False
-        ).get_user_email_verification(event.user_id)
+        verified = await db_client.get_user_email_verification(event.user_id)
         if not verified or not wants_notification(preference, event.type):
             logger.debug(
                 f"Skipping {event.type} for user {event.user_id}: not wanted or "
                 "unverified"
             )
-            return True
+            return False
+
+        # Before the daily cap, so mail that won't go claims no slot. Not sent,
+        # like the daily cap; the queue message is acked by the caller.
+        if event.type not in SERVICE_MESSAGES and not await _in_product_audience(
+            event.user_id, event.type
+        ):
+            return False
 
         # The volume knob's own ceiling, across every product notification.
         # Service messages are exempt for the same reason they ignore the rest
         # of the preferences: they are about the customer's account, and a
         # payment failure has to reach them whatever their inbox settings say.
-        if event.type not in SERVICE_MESSAGES and not await claim_daily_send(
-            event.user_id, preference.daily_limit, _utc_today()
+        delivery_day = _utc_today()
+        reserved_daily_send = event.type not in SERVICE_MESSAGES
+        if reserved_daily_send and not await claim_daily_send(
+            event.user_id, preference.daily_limit, delivery_day, event.id
         ):
             logger.info(
                 f"Skipping {event.type} for user {event.user_id}: at their "
                 f"limit of {preference.daily_limit} emails a day"
             )
-            # Acked, not retried: tomorrow's send is a new decision, and a
-            # redelivery today would only be refused again.
-            return True
+            return False
 
-        await self.email_sender.send_notification(
-            notification_type=event.type,
-            user_email=preference.email,
-            first_name=(
-                await greeting_name(event.user_id)
-                if event.type not in SERVICE_MESSAGES
-                else None
-            ),
-            data=event.data,
-            unsubscribe_link=generate_unsubscribe_link(event.user_id),
-            volume_links={
-                c: generate_preference_link(event.user_id, c) for c in FOOTER_CHOICES
-            },
-        )
+        try:
+            await self.email_sender.send_notification(
+                notification_type=event.type,
+                user_email=preference.email,
+                first_name=(
+                    await greeting_name(event.user_id)
+                    if event.type not in SERVICE_MESSAGES
+                    else None
+                ),
+                data=event.data,
+                unsubscribe_link=generate_unsubscribe_link(event.user_id),
+                volume_links={
+                    choice: generate_preference_link(event.user_id, choice)
+                    for choice in FOOTER_CHOICES
+                },
+            )
+        except BaseException:
+            if reserved_daily_send:
+                await release_daily_send(event.user_id, delivery_day, event.id)
+            raise
         return True
 
     async def _process_ops_notification(self, message: str) -> bool:
@@ -367,10 +492,15 @@ class NotificationManager(AppService):
         event = self._parse_message(message)
         if not event:
             return False
-        recipient = settings.config.refund_notification_email
+        authorized = await authorized_notification_scopes(
+            event.user_id, event.authorization_scopes
+        )
+        if scope_keys(authorized) != scope_keys(event.authorization_scopes):
+            logger.info("Dropping ops notification after resource access was revoked")
+            return True
         await self.email_sender.send_notification(
             notification_type=event.type,
-            user_email=recipient,
+            user_email=settings.config.refund_notification_email,
             data=event.data,
             unsubscribe_link="",
         )
@@ -389,7 +519,7 @@ class NotificationManager(AppService):
         except ValueError as e:
             logger.warning(f"Unparseable pass work (sending to DLQ): {e}")
             return False
-        await briefing_runner.run_pass_work(event)
+        await briefing_runner.run_pass_work(event, self._deliver_user_notification)
         return True
 
     async def _process_audience_change(self, message: str) -> bool:
@@ -422,6 +552,7 @@ class NotificationManager(AppService):
             AudienceAction.CHECKOUT_OPENED: mailerlite.record_checkout_opened,
             AudienceAction.UNSUBSCRIBE: mailerlite.unsubscribe,
             AudienceAction.ONBOARDING_PROFILE: mailerlite.record_onboarding_profile,
+            AudienceAction.LIFECYCLE_FIELDS: mailerlite.record_lifecycle,
         }[event.action]
         try:
             await handler(event.email, event.fields or None)
@@ -493,11 +624,12 @@ class NotificationManager(AppService):
             AUDIENCE_QUEUE: (self._process_audience_change, Ordering.AS_PUBLISHED),
             PASS_WORK_QUEUE: (self._process_pass_work, Ordering.COMMUTATIVE),
         }
+        # Declared before any consumer starts: a cancel or a failed declaration
+        # midway would leave the consumers already started outside `tasks`.
+        queues = {name: await channel.get_queue(name) for name in consumers}
         tasks = [
             asyncio.create_task(
-                self._consume_queue(
-                    await channel.get_queue(name), handler, name, ordering
-                )
+                self._consume_queue(queues[name], handler, name, ordering)
             )
             for name, (handler, ordering) in consumers.items()
         ]
@@ -506,6 +638,9 @@ class NotificationManager(AppService):
             await asyncio.gather(*tasks)
         except asyncio.CancelledError:
             logger.info("Service shutdown requested")
+            # gather raises once the first consumer finishes; cancelling the rest
+            # in the `finally` would cut short the grace they give their handlers.
+            await asyncio.wait(tasks)
             raise
         finally:
             # The four consumers share one channel, so they live and die
@@ -681,12 +816,15 @@ class NotificationManager(AppService):
             if attempt == MAX_CONSUMER_RETRY_ATTEMPTS - 1:
                 break
             delay = CONSUMER_RETRY_BACKOFF_SECONDS * (2**attempt)
-            logger.warning(
-                f"Transient failure on attempt {attempt + 1}/"
-                f"{MAX_CONSUMER_RETRY_ATTEMPTS} in {queue_name}: {last_error}. "
-                f"Retrying in {delay}s.",
+            retrying = (
+                f"on attempt {attempt + 1}/{MAX_CONSUMER_RETRY_ATTEMPTS} in "
+                f"{queue_name}: {last_error}. Retrying in {delay}s."
             )
-            await asyncio.sleep(delay)
+            if isinstance(last_error, RunAgain):
+                logger.info(f"Running again {retrying}")
+            else:
+                logger.warning(f"Transient failure {retrying}")
+            await sleep(delay)
         logger.exception(
             f"Sending message to DLQ from {queue_name} after "
             f"{MAX_CONSUMER_RETRY_ATTEMPTS} attempts. Last error: {last_error}",
@@ -749,7 +887,7 @@ class NotificationManager(AppService):
             and service_future is not None
             and not service_future.done()
         ):
-            await asyncio.sleep(0)
+            await sleep(0)
             service_task = self._run_service_task
 
         if service_task is not None and service_task is not asyncio.current_task():
@@ -782,9 +920,13 @@ class NotificationManager(AppService):
             ):
                 logger.warning(f"RabbitMQ disconnect failed during shutdown: {exc}")
 
+        await self.email_sender.close()
+
     def cleanup(self):
         self.running = False
         try:
+            if self._run_service_future is None:
+                return  # stopped before `run_service`: nothing to shut down
             shutdown = self._shutdown_service()
             if self.shared_event_loop.is_closed():
                 shutdown.close()
@@ -820,3 +962,5 @@ class NotificationManagerClient(AppServiceClient):
     send_due_briefings = endpoint_to_sync(NotificationManager.send_due_briefings)
     discord_system_alert = endpoint_to_sync(NotificationManager.discord_system_alert)
     send_email_or_raise = endpoint_to_sync(NotificationManager.send_email_or_raise)
+    is_email_suppressed = endpoint_to_sync(NotificationManager.is_email_suppressed)
+    send_owner_email = endpoint_to_async(NotificationManager.send_owner_email)

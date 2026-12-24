@@ -1,22 +1,32 @@
-from datetime import date
+import uuid
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from prisma.enums import ReviewStatus
 
 from backend.copilot.gate import chat_rules, held
+from backend.data import redis_client
+from backend.util.testing import is_tcp_port_reachable
 
 
 class _Redis:
     def __init__(self, data: dict[str, str] | None = None) -> None:
         self.data = data or {}
+        self.left: dict[str, int] = {}
 
     async def setex(self, key: str, ttl: int, value: str) -> None:
         self.data[key] = value
 
     async def get(self, key: str) -> str | None:
         return self.data.get(key)
+
+    async def pttl(self, key: str) -> int:
+        return self.left.get(key, -1)
+
+    async def mget_nonatomic(self, keys: list[str]) -> list[str | None]:
+        return [self.data.get(key) for key in keys]
 
 
 @pytest.fixture
@@ -55,16 +65,106 @@ async def test_only_an_approved_subject_card_sets_a_rule(redis, status, keys):
     assert redis.data == {}
 
 
+@pytest.mark.parametrize(
+    "lookup",
+    [AsyncMock(side_effect=OSError), AsyncMock(return_value=None)],
+    ids=["fails", "finds nothing"],
+)
+async def test_an_unknown_chat_is_looked_up_once_and_costs_only_the_wider_rules(
+    redis, lookup
+):
+    approved = _row(ReviewStatus.APPROVED)
+    with patch.object(chat_rules, "get_chat_session_metadata", lookup):
+        await chat_rules.set_answer_rules(
+            "s",
+            "u",
+            {"a": approved, "b": approved},
+            {"a": "allow", "b": "judge"},
+            {"a": "mcp:h/t", "b": "bash_exec"},
+            {"a": "expert", "b": "expert"},
+        )
+    lookup.assert_awaited_once()
+    assert await _rule("s", "mcp:h/t") == "allow"
+    assert await _rule("s", "bash_exec") == "judge"
+    assert await _rule("other-chat", "mcp:h/t") is None
+
+
 async def test_a_later_answer_replaces_the_rule(redis):
     await chat_rules.set_ask("s", "mcp:h/t", "u", None)
-    await chat_rules.set_rule("s", "mcp:h/t", "judge")
+    await chat_rules.set_rule("s", "u", "mcp:h/t", "judge")
     assert await _rule("s", "mcp:h/t") == "judge"
 
 
-async def test_a_rule_written_before_decisions_existed_still_asks():
-    store = _Redis({"copilot:gate:ask:s:bash_exec": "1"})
-    with patch.object(chat_rules, "get_redis_async", AsyncMock(return_value=store)):
-        assert await _rule("s", "bash_exec") == "ask"
+async def test_a_chat_rule_counts_only_for_who_gave_it(redis):
+    await chat_rules.set_rule("s", "u", "mcp:h/t", "allow")
+    await chat_rules.set_ask("s", "mcp:h/other", "u", None)
+    for key, theirs in (("mcp:h/t", "allow"), ("mcp:h/other", "ask")):
+        assert await _rule("s", key) == theirs
+        assert await chat_rules.rule_for("s", key, "somebody-else", None) is None
+
+
+_CREATED = datetime(2026, 12, 1, tzinfo=UTC)
+_BEFORE, _AFTER = _CREATED - timedelta(minutes=1), _CREATED + timedelta(minutes=1)
+_NOW = _CREATED + timedelta(days=1)
+
+
+@pytest.mark.parametrize(
+    "stored, stored_at, asker, others_in_it, means",
+    [
+        # The chat's own, and nobody else can have given it.
+        ("allow", _AFTER, "u", False, "allow"),
+        ("judge", _AFTER, "u", False, "judge"),
+        ("ask", _AFTER, "u", False, "ask"),
+        # From before rules had decisions, when each one meant ask.
+        ("1", _AFTER, "u", False, "ask"),
+        # Stored under the same id before this chat was made.
+        ("allow", _BEFORE, "u", False, None),
+        ("ask", _BEFORE, "u", False, None),
+        # Anyone in the chat may have given it.
+        ("allow", _AFTER, "u", True, None),
+        ("judge", _AFTER, "u", True, None),
+        ("ask", _AFTER, "u", True, "unreadable"),
+        ("allow", _AFTER, "guest", True, None),
+        ("ask", _AFTER, "guest", True, "unreadable"),
+        # Somebody else asking in a chat only its creator has been in.
+        ("allow", _AFTER, "somebody-else", False, None),
+        # No telling when it was stored.
+        ("allow", None, "u", False, None),
+        ("ask", None, "u", False, "unreadable"),
+    ],
+)
+async def test_what_a_rule_from_before_they_named_a_person_means(
+    redis, stored, stored_at, asker, others_in_it, means
+):
+    key = "copilot:gate:ask:s:mcp:h/t"
+    redis.data[key] = stored
+    if stored_at is not None:
+        left = stored_at + timedelta(days=90) - _NOW
+        redis.left[key] = int(left.total_seconds() * 1000)
+    chat = SimpleNamespace(
+        user_id="u", started_at=_CREATED, is_multiplayer=others_in_it
+    )
+    with (
+        patch.object(chat_rules, "datetime", Mock(now=Mock(return_value=_NOW))),
+        patch.object(
+            chat_rules, "get_chat_session_metadata", AsyncMock(return_value=chat)
+        ),
+    ):
+        hit = await chat_rules.rule_for("s", "mcp:h/t", asker, None)
+        assert (hit.rule if hit else None) == means
+
+        await chat_rules.set_rule("s", asker, "mcp:h/t", "judge")
+        hit = await chat_rules.rule_for("s", "mcp:h/t", asker, None)
+        assert hit is not None and hit.rule == "judge"
+
+
+async def test_a_dropped_old_rule_leaves_the_wider_ones_to_decide(redis):
+    redis.data["copilot:gate:ask:s:mcp:h/t"] = "allow"
+    await _set("expert", "judge")
+    with patch.object(
+        chat_rules, "get_chat_session_metadata", AsyncMock(return_value=None)
+    ):
+        assert await _rule("s", "mcp:h/t", "frankie") == "judge"
 
 
 async def test_an_unreadable_store_asks():
@@ -104,6 +204,49 @@ async def test_a_rejection_revokes_every_wider_rule_that_would_have_run_it(redis
 async def test_a_rejection_writes_no_wider_rule_where_there_was_none(redis):
     await chat_rules.set_ask("s", "mcp:h/t", "u", "frankie")
     assert await _rule("other-chat", "mcp:h/t", "frankie") is None
+
+
+async def test_every_level_is_read_in_one_call(redis):
+    """The lookup sits on every gated call, so it must not pay a round trip per level."""
+    await _set("team", "allow")
+    reads = AsyncMock(side_effect=redis.mget_nonatomic)
+    with (
+        patch.object(redis, "mget_nonatomic", reads),
+        patch.object(redis, "get", AsyncMock(side_effect=AssertionError)),
+    ):
+        assert await _rule("s", "mcp:h/t", "frankie") == "allow"
+    reads.assert_awaited_once()
+
+
+@pytest.mark.skipif(
+    not is_tcp_port_reachable(redis_client.HOST, redis_client.PORT),
+    reason="local redis cluster not reachable",
+)
+async def test_the_narrowest_rule_decides_on_a_real_cluster():
+    """The keys hash to different slots, which only a real cluster refuses
+    to read together."""
+    user, chat, key = (f"u-{uuid.uuid4()}", f"s-{uuid.uuid4()}", "mcp:h/t")
+    keys = [
+        chat_rules._key(chat, user, key),
+        chat_rules._scoped_key("expert", user, "frankie", key),
+        chat_rules._scoped_key("team", user, None, key),
+    ]
+    try:
+        await chat_rules.set_scoped_rule("team", user, None, key, "judge")
+        hit = await chat_rules.rule_for(chat, key, user, "frankie")
+        assert hit is not None and (hit.rule, hit.scope) == ("judge", "team")
+
+        await chat_rules.set_scoped_rule("expert", user, "frankie", key, "allow")
+        hit = await chat_rules.rule_for(chat, key, user, "frankie")
+        assert hit is not None and (hit.rule, hit.scope) == ("allow", "expert")
+
+        await chat_rules.set_rule(chat, user, key, "ask")
+        hit = await chat_rules.rule_for(chat, key, user, "frankie")
+        assert hit is not None and (hit.rule, hit.scope) == ("ask", "chat")
+    finally:
+        redis = await redis_client.get_redis_async()
+        for k in keys:
+            await redis.delete(k)
 
 
 @pytest.mark.parametrize(
@@ -161,7 +304,7 @@ async def test_an_unreadable_store_approves_without_a_rule():
 
 async def _set(scope: str, rule: chat_rules.ChatRule) -> None:
     if scope == "chat":
-        await chat_rules.set_rule("s", "mcp:h/t", rule)
+        await chat_rules.set_rule("s", "u", "mcp:h/t", rule)
     else:
         await chat_rules.set_scoped_rule(scope, "u", "frankie", "mcp:h/t", rule)
 

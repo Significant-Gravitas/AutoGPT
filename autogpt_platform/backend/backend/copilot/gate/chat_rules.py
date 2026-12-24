@@ -4,10 +4,14 @@ A rejection sets ``ask``; a card answered with a rule sets ``allow`` or
 ``judge``. A rule holds in its chat, or wider when the user picks a scope: every
 chat with that Expert (or with Otto), or every Expert on their team. The
 narrowest rule on record decides, and the latest answer replaces a rule.
+
+A rule, an ``ask`` included, counts only for the person who gave it: in a chat
+several people talk in, each turn acts as its sender, who answers for their own
+accounts and spending.
 """
 
 import logging
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Literal, Mapping, get_args
 
 from prisma.enums import ReviewStatus
@@ -23,9 +27,14 @@ logger = logging.getLogger(__name__)
 ChatRule = Literal["allow", "judge", "ask"]
 _RULES: dict[str, ChatRule] = {rule: rule for rule in get_args(ChatRule)}
 Scope = Literal["chat", "expert", "team"]
+_WIDER: tuple[Literal["expert", "team"], ...] = ("expert", "team")
 
 # Outlives any chat anyone is still in; dead chats expire out of Redis.
 _TTL_SECONDS = 90 * 24 * 60 * 60
+# How long rules that name no person were stored for, which dates them: it must
+# stay as it was then, whatever _TTL_SECONDS becomes. The last one expires 90
+# days after the upgrade that named them; then this and _unnamed_rule can go.
+_UNNAMED_TTL_SECONDS = 90 * 24 * 60 * 60
 _ASK_KEY = "copilot:gate:ask:"
 # Otto's own chats have no expert id; their rules share one key.
 _OTTO = "otto"
@@ -60,15 +69,24 @@ class RuleHit(BaseModel):
 
 
 async def set_ask(
-    session_id: str, rule_key: str, user_id: str, expert_id: str | None
+    session_id: str,
+    rule_key: str,
+    user_id: str,
+    expert_id: str | None,
+    *,
+    expert_known: bool = True,
 ) -> None:
     """Only the user's answer on a card replaces an ask, so re-proposing the
     call with a space added to its arguments cannot buy a fresh verdict.
 
     A rejection also revokes every wider rule that would have run the call.
+    Without *expert_known* the Expert's is left alone: no *expert_id* means
+    Otto, and the chat may not be with Otto.
     """
-    await set_rule(session_id, rule_key, "ask")
-    for scope in ("expert", "team"):
+    await set_rule(session_id, user_id, rule_key, "ask")
+    for scope in _WIDER:
+        if scope == "expert" and not expert_known:
+            continue
         key = _scoped_key(scope, user_id, expert_id, rule_key)
         try:
             redis = await get_redis_async()
@@ -83,10 +101,12 @@ async def set_ask(
             await _set_scoped(key, "ask")
 
 
-async def set_rule(session_id: str, rule_key: str, rule: ChatRule) -> None:
+async def set_rule(
+    session_id: str, user_id: str, rule_key: str, rule: ChatRule
+) -> None:
     try:
         redis = await get_redis_async()
-        await redis.setex(_key(session_id, rule_key), _TTL_SECONDS, rule)
+        await redis.setex(_key(session_id, user_id, rule_key), _TTL_SECONDS, rule)
     except Exception:
         logger.warning(
             f"Gate could not persist a {rule} rule for session {session_id}",
@@ -120,6 +140,7 @@ async def set_answer_rules(
     """
     scopes = scopes or {}
     chat: ChatSessionInfo | None = None
+    looked_up = False
     for review_id, rule in rules.items():
         row = answered.get(review_id)
         key = subject_keys.get(review_id)
@@ -127,12 +148,24 @@ async def set_answer_rules(
             continue
         if row.status != ReviewStatus.APPROVED:
             continue
-        await set_rule(session_id, key, rule)
+        await set_rule(session_id, user_id, key, rule)
         scope = scopes.get(review_id, "chat")
         if scope == "team":
             await set_scoped_rule("team", user_id, None, key, rule)
         elif scope == "expert":
-            chat = chat or await get_chat_session_metadata(session_id, user_id)
+            try:
+                if not looked_up:
+                    looked_up = True
+                    chat = await get_chat_session_metadata(
+                        session_id, user_id, participants=True
+                    )
+            except Exception:
+                # The answers are already given: this costs only the wider rule.
+                logger.warning(
+                    f"Gate could not read whose chat {session_id} is; its rules "
+                    "hold in that chat only",
+                    exc_info=True,
+                )
             # An unknown chat must not rule for Otto's chats instead.
             if chat is not None:
                 await set_scoped_rule("expert", user_id, chat.expert_id, key, rule)
@@ -145,12 +178,22 @@ async def rule_for(
     team's. ``unreadable`` asks like ``ask`` but must not claim the user said no."""
     try:
         redis = await get_redis_async()
-        raw = await redis.get(_key(session_id, rule_key))
-        if raw is not None:
-            # Rows written before rules had decisions hold "1", which meant ask.
-            return RuleHit(rule=_RULES.get(_text(raw), "ask"))
-        for scope in ("expert", "team"):
-            raw = await redis.get(_scoped_key(scope, user_id, expert_id, rule_key))
+        # The keys sit in different cluster slots, so a plain MGET is refused.
+        chat, unnamed, *wider = await redis.mget_nonatomic(
+            [
+                _key(session_id, user_id, rule_key),
+                _unnamed_key(session_id, rule_key),
+                _scoped_key("expert", user_id, expert_id, rule_key),
+                _scoped_key("team", user_id, expert_id, rule_key),
+            ]
+        )
+        if chat is not None:
+            return RuleHit(rule=_RULES.get(_text(chat), "ask"))
+        if unnamed is not None:
+            hit = await _unnamed_rule(session_id, rule_key, user_id, _text(unnamed))
+            if hit is not None:
+                return hit
+        for scope, raw in zip(_WIDER, wider):
             if raw is not None:
                 rule, _, since = _text(raw).partition(" ")
                 return RuleHit(
@@ -169,6 +212,31 @@ async def rule_for(
     return None
 
 
+async def _unnamed_rule(
+    session_id: str, rule_key: str, user_id: str, stored: str
+) -> RuleHit | None:
+    """What a chat rule from before rules named their person means to *user_id*.
+
+    It is theirs when they made the chat and nobody else has been in it. One
+    stored before the chat was made is nobody's here. Where that can't be told,
+    one that asks still asks, without claiming that this person said no, and one
+    that runs or judges is dropped.
+    """
+    # Rows written before rules had decisions hold "1", which meant ask.
+    rule = _RULES.get(stored, "ask")
+    redis = await get_redis_async()
+    left = await redis.pttl(_unnamed_key(session_id, rule_key))
+    now = datetime.now(UTC)
+    chat = await get_chat_session_metadata(session_id)
+    if chat is not None and left >= 0:
+        age = timedelta(seconds=_UNNAMED_TTL_SECONDS) - timedelta(milliseconds=left)
+        if now - age < chat.started_at:
+            return None
+        if chat.user_id == user_id and not chat.is_multiplayer:
+            return RuleHit(rule=rule)
+    return RuleHit(rule="unreadable") if rule == "ask" else None
+
+
 async def _set_scoped(key: str, rule: ChatRule) -> None:
     today = datetime.now(UTC).date().isoformat()
     try:
@@ -178,9 +246,13 @@ async def _set_scoped(key: str, rule: ChatRule) -> None:
         logger.warning(f"Gate could not persist a scoped {rule} rule", exc_info=True)
 
 
-def _key(session_id: str, rule_key: str) -> str:
-    # A flag per (session, subject): the cluster client's set operations are
-    # not typed as awaitable.
+def _key(session_id: str, user_id: str, rule_key: str) -> str:
+    # A flag per (session, person, subject): the cluster client's set operations
+    # are not typed as awaitable.
+    return f"{_ASK_KEY}chat:{session_id}:{user_id}:{rule_key}"
+
+
+def _unnamed_key(session_id: str, rule_key: str) -> str:
     return f"{_ASK_KEY}{session_id}:{rule_key}"
 
 

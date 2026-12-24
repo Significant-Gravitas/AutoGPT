@@ -1,7 +1,7 @@
 import asyncio
 import logging
 from datetime import datetime, timezone
-from typing import Annotated, Literal, cast
+from typing import Annotated, Literal
 from urllib.parse import urlparse
 
 import stripe
@@ -27,6 +27,7 @@ from backend.api.features.billing.credits_rate_limit import (
 from backend.copilot.rate_limit import get_tier_multipliers
 from backend.data import checkout_audience
 from backend.data.credit import (
+    BillingCycle,
     PendingChangeUnknown,
     UserCredit,
     cancel_stripe_subscription,
@@ -37,7 +38,6 @@ from backend.data.credit import (
     get_proration_credit_cents,
     get_subscription_price_id,
     get_user_billing_cycle,
-    handle_subscription_payment_failure,
     handle_subscription_payment_success,
     modify_stripe_subscription_for_tier,
     release_pending_subscription_schedule,
@@ -47,10 +47,16 @@ from backend.data.credit import (
     sync_tier_from_checkout_session,
 )
 from backend.data.notifications import PassWorkEvent, PassWorkKind
+from backend.data.pro_activation import get_usage_activation_state
 from backend.data.redis_client import get_redis_async
 from backend.data.stripe_authentication import requires_authentication
-from backend.data.stripe_client import stripe_call
+from backend.data.stripe_client import stripe_call, stripe_dict
+from backend.data.subscription_activation_events import recover_claimed_billing_event
 from backend.data.subscription_checkout import AnotherPlanLive
+from backend.data.subscription_payment_failure import (
+    PaymentFailureOutcome,
+    handle_subscription_payment_failure,
+)
 from backend.data.subscription_trial import TrialState
 from backend.data.subscription_trial_billing import (
     TRIAL_BILLING_EVENTS,
@@ -60,15 +66,29 @@ from backend.data.subscription_trial_conversion import (
     TRIAL_RUNNING,
     TrialConversionRefused,
     convert_cancel_pending_trial,
+    end_trial_without_card,
     get_cancel_pending_trial,
     is_trial_plan,
+)
+from backend.data.subscription_upgrade import (
+    preview_subscription_upgrade,
+    validate_subscription_upgrade_preview,
+)
+from backend.data.subscription_upgrade_models import (
+    SubscriptionUpgradePreview,
+    SubscriptionUpgradePreviewRequest,
+    UpgradePreviewUnavailable,
+)
+from backend.data.subscription_wallet_payment import (
+    reconcile_wallet_payment_on_paid_invoice,
 )
 from backend.data.user import get_user_by_id
 from backend.notifications import lifecycle
 from backend.notifications.queue import queue_pass_work
 from backend.notifications.trial import notify_trial, on_trial_invoice
 from backend.util.cache import cached
-from backend.util.feature_flag import Flag, evaluate_feature_flag
+from backend.util.clients import get_scheduler_client
+from backend.util.platform_payment import is_platform_payment_enabled
 from backend.util.product_analytics import track_checkout_started
 from backend.util.settings import Settings
 
@@ -85,6 +105,8 @@ class SubscriptionTierRequest(BaseModel):
     success_url: str = ""
     cancel_url: str = ""
     billing_cycle: Literal["monthly", "yearly"] = "monthly"
+    proration_date: int | None = Field(default=None, gt=0)
+    preview_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     surface: Optional[Literal["onboarding", "paywall_gate", "billing"]] = Field(
         default=None,
         description="Where the plan was picked; analytics only.",
@@ -99,7 +121,7 @@ class SubscriptionStatusResponse(BaseModel):
         default_factory=dict,
         description=(
             "Tier → yearly amount in cents. Populated only for tiers with a"
-            " yearly Stripe price configured in LaunchDarkly. Empty for"
+            " yearly Stripe price configured in PostHog. Empty for"
             " monthly-only configurations."
         ),
     )
@@ -138,6 +160,13 @@ class SubscriptionStatusResponse(BaseModel):
             " upgrade charges, if any). None when no active sub."
         ),
     )
+    paused_workflow_schedules: int = Field(
+        default=0,
+        description=(
+            "Active workflow schedules that won't run until the user has a plan."
+            " Counted only for NO_TIER; 0 for every other tier."
+        ),
+    )
     pending_tier: Optional[Literal["NO_TIER", "BASIC", "PRO", "MAX", "BUSINESS"]] = None
     pending_tier_effective_at: Optional[datetime] = None
     pending_billing_cycle: Optional[Literal["monthly", "yearly"]] = Field(
@@ -160,6 +189,16 @@ class SubscriptionStatusResponse(BaseModel):
             " Empty string in all other branches — the client sends the customer"
             " to this URL when non-empty."
         ),
+    )
+
+
+def _checkout_redirect_urls_valid(request: SubscriptionTierRequest) -> bool:
+    """Whether Checkout could open on this request's return URLs."""
+    return bool(
+        request.success_url
+        and request.cancel_url
+        and _validate_checkout_redirect_url(request.success_url)
+        and _validate_checkout_redirect_url(request.cancel_url)
     )
 
 
@@ -238,8 +277,12 @@ async def _get_stripe_price_amount(price_id: str) -> int | None:
 async def get_subscription_status(
     user_id: Annotated[str, Security(get_user_id)],
 ) -> SubscriptionStatusResponse:
-    user = await get_user_by_id(user_id)
-    tier = user.subscription_tier or SubscriptionTier.NO_TIER
+    activation = await get_usage_activation_state(user_id)
+    if not activation.ready:
+        raise HTTPException(
+            503, "Subscription activation is processing", headers={"Retry-After": "3"}
+        )
+    tier = activation.tier
 
     # Tiers that *can* have a Stripe price configured (and therefore appear
     # in the tier picker if the LD flag exposes a price-id). NO_TIER is not
@@ -250,21 +293,22 @@ async def get_subscription_status(
         SubscriptionTier.MAX,
         SubscriptionTier.BUSINESS,
     ]
-    monthly_price_ids, yearly_price_ids = await asyncio.gather(
-        asyncio.gather(
-            *[get_subscription_price_id(t, "monthly") for t in priceable_tiers]
-        ),
-        asyncio.gather(
-            *[get_subscription_price_id(t, "yearly") for t in priceable_tiers]
-        ),
-    )
-
-    async def _cost(pid: str | None) -> int:
-        return (await _get_stripe_price_amount(pid) or 0) if pid else 0
-
-    monthly_costs, yearly_costs = await asyncio.gather(
-        asyncio.gather(*[_cost(pid) for pid in monthly_price_ids]),
-        asyncio.gather(*[_cost(pid) for pid in yearly_price_ids]),
+    # None of these reads needs another's answer, so they run side by side;
+    # only the proration below needs the current plan's cost.
+    (
+        (monthly_price_ids, yearly_price_ids, monthly_costs, yearly_costs),
+        multipliers,
+        billing_cycle,
+        current_period_end,
+        paused_workflow_schedules,
+        pending,
+    ) = await asyncio.gather(
+        _tier_prices(priceable_tiers),
+        get_tier_multipliers(),
+        get_user_billing_cycle(user_id),
+        get_active_subscription_period_end(user_id),
+        _count_paused_workflow_schedules(user_id, tier),
+        _pending_subscription_change(user_id),
     )
 
     # Row visibility: include a tier if EITHER cycle is configured. Monthly
@@ -289,7 +333,6 @@ async def get_subscription_status(
     # tier without hard-coding backend defaults.  Only emit entries for tiers
     # that land in ``tier_costs`` — rows hidden at the price layer must stay
     # hidden in the multiplier layer too.
-    multipliers = await get_tier_multipliers()
     # get_tier_multipliers() keys by tier string value (see its docstring),
     # so the lookup must use t.value — passing the enum t silently misses
     # every tier and falls back to 1.0, ignoring LD-configured multipliers.
@@ -299,29 +342,12 @@ async def get_subscription_status(
         if t.value in tier_costs
     }
 
-    user_cycle = await get_user_billing_cycle(user_id) or "monthly"
+    user_cycle = billing_cycle or "monthly"
     if user_cycle == "yearly":
         current_monthly_cost = tier_costs_yearly.get(tier.value, 0)
     else:
         current_monthly_cost = tier_costs.get(tier.value, 0)
-    proration_credit, current_period_end = await asyncio.gather(
-        get_proration_credit_cents(user_id, current_monthly_cost),
-        get_active_subscription_period_end(user_id),
-    )
-
-    try:
-        pending = await get_pending_subscription_change(user_id)
-    except (stripe.StripeError, PendingChangeUnknown):
-        # Swallow Stripe-side failures (rate limits, transient network) AND
-        # PendingChangeUnknown (LaunchDarkly price-id lookup failed). Both
-        # propagate past the cache so the next request retries fresh instead
-        # of serving a stale None for the TTL window. Let real bugs (KeyError,
-        # AttributeError, etc.) propagate so they surface in Sentry.
-        logger.exception(
-            "get_subscription_status: failed to resolve pending change for user %s",
-            user_id,
-        )
-        pending = None
+    proration_credit = await get_proration_credit_cents(user_id, current_monthly_cost)
 
     response = SubscriptionStatusResponse(
         tier=tier.value,
@@ -333,6 +359,7 @@ async def get_subscription_status(
         proration_credit_cents=proration_credit,
         has_active_stripe_subscription=current_period_end is not None,
         current_period_end=current_period_end,
+        paused_workflow_schedules=paused_workflow_schedules,
     )
     if pending is not None:
         pending_tier_enum, pending_effective_at, pending_cycle = pending
@@ -347,6 +374,90 @@ async def get_subscription_status(
             response.pending_tier_effective_at = pending_effective_at
             response.pending_billing_cycle = pending_cycle
     return response
+
+
+async def _count_paused_workflow_schedules(user_id: str, tier: SubscriptionTier) -> int:
+    # Only workflow schedules wait for a plan: add_graph_execution skips them with
+    # UserPaywalledError, while a scheduled chat explains itself in its own chat.
+    if tier != SubscriptionTier.NO_TIER:
+        return 0
+    try:
+        schedules = await asyncio.wait_for(
+            get_scheduler_client().get_execution_schedules(user_id=user_id),
+            timeout=settings.config.schedule_read_timeout_seconds,
+        )
+    except Exception:
+        logger.warning(f"Could not count paused workflow schedules for user {user_id}")
+        return 0
+    return sum(schedule.kind == "graph" for schedule in schedules)
+
+
+async def _tier_prices(
+    tiers: list[SubscriptionTier],
+) -> tuple[list[str | None], list[str | None], list[int], list[int]]:
+    """Each tier's monthly and yearly price ids, then what each one costs."""
+    monthly_price_ids, yearly_price_ids = await asyncio.gather(
+        asyncio.gather(*[get_subscription_price_id(t, "monthly") for t in tiers]),
+        asyncio.gather(*[get_subscription_price_id(t, "yearly") for t in tiers]),
+    )
+    monthly_costs, yearly_costs = await asyncio.gather(
+        asyncio.gather(*[_price_cost(pid) for pid in monthly_price_ids]),
+        asyncio.gather(*[_price_cost(pid) for pid in yearly_price_ids]),
+    )
+    return (
+        list(monthly_price_ids),
+        list(yearly_price_ids),
+        list(monthly_costs),
+        list(yearly_costs),
+    )
+
+
+async def _price_cost(price_id: str | None) -> int:
+    return (await _get_stripe_price_amount(price_id) or 0) if price_id else 0
+
+
+async def _pending_subscription_change(
+    user_id: str,
+) -> tuple[SubscriptionTier, datetime, BillingCycle | None] | None:
+    try:
+        return await get_pending_subscription_change(user_id)
+    except (stripe.StripeError, PendingChangeUnknown):
+        # Swallow Stripe-side failures (rate limits, transient network) AND
+        # PendingChangeUnknown (PostHog price-id lookup failed). Both
+        # propagate past the cache so the next request retries fresh instead
+        # of serving a stale None for the TTL window. Let real bugs (KeyError,
+        # AttributeError, etc.) propagate so they surface in Sentry.
+        logger.exception(
+            "get_subscription_status: failed to resolve pending change for user %s",
+            user_id,
+        )
+        return None
+
+
+@router.post(
+    path="/credits/subscription/preview",
+    summary="Review the prorated charge for a paid Pro-to-Max upgrade",
+    operation_id="previewSubscriptionUpgrade",
+    dependencies=[
+        Security(requires_user),
+        Depends(enforce_subscription_status_rate_limit),
+    ],
+)
+async def preview_tier_upgrade(
+    request: SubscriptionUpgradePreviewRequest,
+    user_id: Annotated[str, Security(get_user_id)],
+) -> SubscriptionUpgradePreview:
+    if not is_platform_payment_enabled():
+        raise HTTPException(422, "Subscription upgrades are unavailable.")
+    try:
+        return await preview_subscription_upgrade(user_id, request)
+    except UpgradePreviewUnavailable as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except (stripe.StripeError, ValueError) as exc:
+        logger.exception("Could not preview subscription upgrade for user %s", user_id)
+        raise HTTPException(
+            502, "Unable to review the charge. Please try again."
+        ) from exc
 
 
 @router.post(
@@ -399,8 +510,9 @@ async def update_subscription_tier(
         SubscriptionTier.NO_TIER,
     ):
         # Only a trial scheduled to end may start a paid plan before trial_end.
-        # One that lost its card (NO_TIER) takes the same path, or the trial
-        # subscription would refuse every plan until trial_end.
+        # A NO_TIER one takes the same path, or the trial subscription would
+        # refuse every plan until trial_end; if its card can't be charged, it
+        # is ended below instead, scheduled to end or not.
         pending_trial = await get_cancel_pending_trial(user_id)
         if pending_trial is None and current_tier == SubscriptionTier.TRIAL:
             raise HTTPException(409, TRIAL_RUNNING)
@@ -433,46 +545,17 @@ async def update_subscription_tier(
             )
         return await get_subscription_status(user_id)
 
-    payment_enabled, payment_flag_authoritative = await evaluate_feature_flag(
-        Flag.ENABLE_PLATFORM_PAYMENT, user_id, default=False
-    )
-
     target_price_id = await get_subscription_price_id(tier, request.billing_cycle)
 
     # Cancel: target NO_TIER. Schedule Stripe cancellation at period end;
     # cancel_at_period_end=True lets the webhook flip the DB tier. No active
-    # sub (admin-granted or never-paid) or payment disabled → DB flip.
-    # NO_TIER is never priceable, so this branch always fires for cancel
-    # requests regardless of LD config.
+    # sub (admin-granted or never-paid) → DB flip. Runs with payment off too,
+    # since a subscription from when it was on keeps billing until cancelled.
     if tier == SubscriptionTier.NO_TIER:
-        if payment_enabled:
-            try:
-                had_subscription = await cancel_stripe_subscription(user_id)
-            except stripe.StripeError as e:
-                logger.exception(
-                    "Stripe error cancelling subscription for user %s: %s",
-                    user_id,
-                    e,
-                )
-                raise HTTPException(
-                    status_code=502,
-                    detail=(
-                        "Unable to cancel your subscription right now. "
-                        "Please try again or contact support."
-                    ),
-                )
-            if not had_subscription:
-                # No Stripe subscription drove this change (admin-granted or
-                # never-paid).
-                await set_subscription_tier(user_id, tier)
-            return await get_subscription_status(user_id)
-        if not payment_flag_authoritative:
-            # An unreadable flag reads False exactly like payment being off, and
-            # the DB flip below would strand a still-billing Stripe subscription.
-            logger.error(
-                f"Refusing to cancel subscription for user {user_id}: "
-                f"{Flag.ENABLE_PLATFORM_PAYMENT} could not be evaluated"
-            )
+        try:
+            had_subscription = await cancel_stripe_subscription(user_id)
+        except stripe.StripeError:
+            logger.exception(f"Stripe error cancelling subscription for user {user_id}")
             raise HTTPException(
                 status_code=502,
                 detail=(
@@ -480,10 +563,13 @@ async def update_subscription_tier(
                     "Please try again or contact support."
                 ),
             )
-        await set_subscription_tier(user_id, tier)
+        if not had_subscription:
+            # No Stripe subscription drove this change (admin-granted or
+            # never-paid).
+            await set_subscription_tier(user_id, tier)
         return await get_subscription_status(user_id)
 
-    if not payment_enabled:
+    if not is_platform_payment_enabled():
         raise HTTPException(
             status_code=422,
             detail=f"Subscription not available for tier {tier.value}",
@@ -499,19 +585,56 @@ async def update_subscription_tier(
 
     # Modify in place if there's a sub; else fall through to Checkout below.
     try:
-        if pending_trial is not None:
+        if (
+            current_tier == SubscriptionTier.NO_TIER
+            and target_price_id is not None
+            and _checkout_redirect_urls_valid(request)
+            and await end_trial_without_card(user_id)
+        ):
+            # The trial gave no access and had no card to charge, so neither
+            # converting it nor changing its subscription could work. It has
+            # ended; Checkout below collects a card for the plan. A request
+            # Checkout would refuse never gets this far, so it keeps the trial.
+            modified = False
+        elif pending_trial is not None:
             return await _convert_trial(
                 user_id,
                 pending_trial,
                 tier,
                 None if converts_trial else target_price_id,
             )
-        if await modify_stripe_subscription_for_tier(
-            user_id, tier, request.billing_cycle
-        ):
+        elif request.preview_id is not None or request.proration_date is not None:
+            if (
+                request.preview_id is None
+                or request.proration_date is None
+                or tier != SubscriptionTier.MAX
+            ):
+                raise HTTPException(422, "A complete Max upgrade review is required.")
+            quote = await validate_subscription_upgrade_preview(
+                user_id,
+                SubscriptionUpgradePreviewRequest(
+                    tier="MAX", billing_cycle=request.billing_cycle
+                ),
+                request.preview_id,
+                request.proration_date,
+            )
+            modified = await modify_stripe_subscription_for_tier(
+                user_id,
+                tier,
+                request.billing_cycle,
+                proration_date=request.proration_date,
+                upgrade_preview=quote,
+            )
+        else:
+            modified = await modify_stripe_subscription_for_tier(
+                user_id, tier, request.billing_cycle
+            )
+        if modified:
             return await get_subscription_status(user_id)
     except TrialConversionRefused as e:
         raise HTTPException(status_code=409, detail=str(e))
+    except UpgradePreviewUnavailable as exc:
+        raise HTTPException(409, str(exc)) from exc
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
     except stripe.CardError as e:
@@ -797,6 +920,20 @@ async def _notify_checkout_completed(session: dict) -> None:
         )
 
 
+def _settles_credits(event_type: str, event_data: dict) -> bool:
+    """Whether the event ends in `deduct_credits`: a refund that is created or
+    changes status, or a dispute that closed. A refund created `pending`
+    reports `succeeded` in a `refund.updated`; updates that leave the status
+    alone (its card reference) settle nothing."""
+    refund_status_changed = event_type == "refund.updated" and "status" in (
+        event_data.get("previous_attributes") or {}
+    )
+    return (
+        event_type in ("refund.created", "charge.dispute.closed")
+        or refund_status_changed
+    )
+
+
 async def _release_stripe_event(event_id: str) -> None:
     """Release a previously-claimed dedup key so Stripe's retry can rerun."""
     if not event_id:
@@ -843,27 +980,17 @@ async def stripe_webhook(request: Request):
     # AFTER signature verification — which Stripe interprets as a delivery
     # failure and retries forever, while spamming Sentry with no useful info.
     # Acknowledge with 200 and a warning so Stripe stops retrying.
-    event_id = event.get("id", "")
-    event_type = event.get("type", "")
+    event_fields = stripe_dict(event)
+    event_id = event_fields.get("id", "")
+    event_type = event_fields.get("type", "")
 
     if event_type in TRIAL_BILLING_EVENTS:
         # This idempotent path only reconciles current Stripe state. Do not let
         # a claim left by a crashed delivery suppress card removal/restoration.
-        await sync_trials_for_billing_event(event_type, event.get("data"))
+        await sync_trials_for_billing_event(event_type, event_fields.get("data"))
         return Response(status_code=200)
 
-    # Event-level dedup: short-circuit identical re-deliveries before any
-    # handler runs. Stripe retries the same event.id on non-2xx responses, and
-    # not every downstream handler is independently idempotent.
-    if not await _claim_stripe_event(event_id):
-        logger.info(
-            "stripe_webhook: event %s (%s) already processed; skipping",
-            event_id,
-            event_type,
-        )
-        return Response(status_code=200)
-
-    event_data = event.get("data") or {}
+    event_data = event_fields.get("data") or {}
     data_object = event_data.get("object") if isinstance(event_data, dict) else None
     if not isinstance(data_object, dict):
         logger.warning(
@@ -872,10 +999,32 @@ async def stripe_webhook(request: Request):
         )
         return Response(status_code=200)
 
+    # Event-level dedup: Stripe retries the same event.id on non-2xx responses,
+    # and not every downstream handler is independently idempotent, so a
+    # delivery of an event already claimed runs no handler, with one
+    # exception: every delivery of a refund or a closed dispute under a live
+    # claim re-runs its settlement, which is safe because its ledger writes
+    # are keyed.
+    if not await _claim_stripe_event(event_id):
+        if _settles_credits(event_type, event_data):
+            # A delivery that stopped part-way keeps its claim. These steps
+            # are keyed in the ledger and write nothing to Stripe, so the
+            # redelivery finishes whatever the first one left.
+            await UserCredit().deduct_credits(event["data"]["object"])
+        else:
+            await recover_claimed_billing_event(event_type, data_object)
+        logger.info(
+            "stripe_webhook: event %s (%s) already processed; skipping",
+            event_id,
+            event_type,
+        )
+        return Response(status_code=200)
+
     # Wrap handler dispatch so a downstream failure releases the dedup claim;
     # otherwise Stripe's retry would hit the live key and silently drop the
-    # event. Concurrent retries that arrive *during* in-flight processing
-    # still hit the live claim and are deduped.
+    # event. A retry that arrives *during* in-flight processing hits the live
+    # claim: deduped, except a refund's or closed dispute's, which re-runs the
+    # keyed settlement above.
     try:
         if event_type in (
             "checkout.session.completed",
@@ -927,7 +1076,8 @@ async def stripe_webhook(request: Request):
         ):
             await sync_subscription_schedule_from_stripe(data_object)
 
-        if event_type == "invoice.payment_succeeded":
+        if event_type in ("invoice.payment_succeeded", "invoice.paid"):
+            await reconcile_wallet_payment_on_paid_invoice(data_object)
             await handle_subscription_payment_success(data_object)
             await on_trial_invoice(data_object, paid=True)
 
@@ -936,9 +1086,12 @@ async def stripe_webhook(request: Request):
             await notify_trial(data_object, "ending")
 
         if event_type == "invoice.payment_failed":
-            await handle_subscription_payment_failure(data_object)
-            if not await on_trial_invoice(data_object, paid=False):
-                await lifecycle.on_payment_failed(data_object)
+            outcome = await handle_subscription_payment_failure(data_object)
+            if outcome == PaymentFailureOutcome.NEEDS_ACTION:
+                if not await on_trial_invoice(data_object, paid=False):
+                    await lifecycle.on_payment_failed(
+                        data_object, attempted_at=event_fields.get("created")
+                    )
 
         # New Stripe API (≥2025-04-01) split the per-payment events off the
         # Invoice resource. data.object is an InvoicePayment, not an Invoice,
@@ -950,27 +1103,33 @@ async def stripe_webhook(request: Request):
         if event_type in ("invoice_payment.paid", "invoice_payment.payment_failed"):
             invoice_id = data_object.get("invoice")
             if invoice_id:
-                invoice = await stripe_call(stripe.Invoice.retrieve_async, invoice_id)
-                invoice_payload = cast(dict, invoice)
+                # With its payments, which say whether it was paid out of band.
+                invoice_payload = stripe_dict(
+                    await stripe_call(
+                        stripe.Invoice.retrieve_async, invoice_id, expand=["payments"]
+                    )
+                )
                 if event_type == "invoice_payment.paid":
+                    await reconcile_wallet_payment_on_paid_invoice(invoice_payload)
                     await handle_subscription_payment_success(invoice_payload)
                     await on_trial_invoice(invoice_payload, paid=True)
                 else:
-                    await handle_subscription_payment_failure(invoice_payload)
-                    if not await on_trial_invoice(invoice_payload, paid=False):
-                        await lifecycle.on_payment_failed(invoice_payload)
+                    outcome = await handle_subscription_payment_failure(invoice_payload)
+                    if outcome == PaymentFailureOutcome.NEEDS_ACTION:
+                        if not await on_trial_invoice(invoice_payload, paid=False):
+                            await lifecycle.on_payment_failed(
+                                invoice_payload,
+                                attempted_at=event_fields.get("created"),
+                            )
 
         # `handle_dispute` and `deduct_credits` expect Stripe SDK typed objects
-        # (Dispute/Refund). The Stripe webhook payload's `data.object` is a
-        # StripeObject (a dict subclass) carrying that runtime shape, so we
-        # cast to satisfy the type checker without changing runtime behaviour.
+        # (Dispute/Refund), which the event's own `data.object` is; the plain
+        # dict the other handlers read is not.
         if event_type == "charge.dispute.created":
-            await UserCredit().handle_dispute(cast(stripe.Dispute, data_object))
+            await UserCredit().handle_dispute(event["data"]["object"])
 
-        if event_type == "refund.created" or event_type == "charge.dispute.closed":
-            await UserCredit().deduct_credits(
-                cast("stripe.Refund | stripe.Dispute", data_object)
-            )
+        if _settles_credits(event_type, event_data):
+            await UserCredit().deduct_credits(event["data"]["object"])
     except Exception:
         # Release the dedup claim so Stripe's retry isn't no-op'd. Re-raise
         # so the webhook returns 500 and Stripe retries (the normal contract).

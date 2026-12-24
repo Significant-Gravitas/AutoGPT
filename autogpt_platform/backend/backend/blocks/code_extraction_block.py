@@ -80,12 +80,7 @@ class CodeExtractionBlock(Block):
 
         # Extract code for each language
         for canonical_name, aliases in language_aliases.items():
-            code = ""
-            # Try each alias for the language
-            for alias in aliases:
-                code_for_alias = self.extract_code(input_data.text, alias)
-                if code_for_alias:
-                    code = code + "\n\n" + code_for_alias if code else code_for_alias
+            code = self.extract_code(input_data.text, *aliases)
 
             if code:  # Only yield if there's actual code content
                 yield canonical_name, code
@@ -101,20 +96,32 @@ class CodeExtractionBlock(Block):
             + r")[ \t]*\n[\s\S]*?```"
         )
 
-        remaining_text = re.sub(pattern, "", input_data.text).strip()
+        # Case-insensitive like extract_code, so ```Python fences that were
+        # extracted are also removed from the remaining text.
+        remaining_text = re.sub(
+            pattern, "", input_data.text, flags=re.IGNORECASE
+        ).strip()
         remaining_text = re.sub(r"\n\s*\n", "\n", remaining_text)
 
         if remaining_text:  # Only yield if there's remaining text
             yield "remaining_text", remaining_text
 
-    def extract_code(self, text: str, language: str) -> str:
-        # Escape special regex characters in the language string
-        language = re.escape(language)
-        # Extract all code blocks enclosed in ```language``` blocks
-        pattern = re.compile(
-            rf"```{language}[ \t]*\n(.*?)\n```", re.DOTALL | re.IGNORECASE
-        )
-        matches = pattern.finditer(text)
-        # Combine all code blocks for this language with newlines between them
-        code_blocks = [match.group(1).strip() for match in matches]
-        return "\n\n".join(code_blocks) if code_blocks else ""
+    def extract_code(self, text: str, language: str, *aliases: str) -> str:
+        labels = "|".join(re.escape(label) for label in (language, *aliases))
+        opener = re.compile(rf"```(?:{labels})[ \t]*\n", re.IGNORECASE)
+        bare_closer = re.compile(r"```[ \t]*(?:\n|$)")
+        code_blocks = []
+        position = 0
+        # A fence with no closer ends the search, as no later fence can have one.
+        while opening := opener.search(text, position):
+            # The opener has already consumed the newline before an empty body.
+            if empty_closer := bare_closer.match(text, opening.end()):
+                position = empty_closer.end()
+                continue
+            closing = text.find("\n```", opening.end())
+            if closing == -1:
+                break
+            if code := text[opening.end() : closing].strip():
+                code_blocks.append(code)
+            position = closing + len("\n```")
+        return "\n\n".join(code_blocks)

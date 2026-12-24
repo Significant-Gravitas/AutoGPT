@@ -2,44 +2,94 @@
 
 import json
 import logging
+import uuid
 from collections import deque
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, Sequence
 
+import sentry_sdk
 from openai.types.chat import ChatCompletionToolParam
+from prisma.enums import APIKeyPermission
+from prisma.errors import ClientNotConnectedError
 
-from backend.copilot.context import get_current_envelope
+from backend.copilot.ai_spans import mark_tool_failed, mark_tool_raised, tool_span
+from backend.copilot.context import (
+    args_already_bound,
+    get_current_envelope,
+    get_workspace_manager,
+)
+from backend.copilot.expert_reach import carry_own_team_only
+from backend.copilot.google_data_redaction import (
+    GOOGLE_DATA_METADATA_KEY,
+    is_google_call,
+    remember_cut_google_output,
+    remember_google_output,
+    tracing_google_data,
+)
 from backend.copilot.model import ChatSession
 from backend.copilot.response_model import StreamToolOutputAvailable
+from backend.copilot.tool_call_context import tool_call_context
+from backend.copilot.tool_image import HeldImage, parse_held_image
+from backend.copilot.trial_reads import trial_reads_fresh
+from backend.copilot.turn_tracing import tool_transaction
+from backend.data.acting_for import access_to_act_for, acting_for
 from backend.data.activity_event import ActivityEventDraft
-from backend.data.db_accessors import activity_event_db, workspace_db
+from backend.data.db_accessors import (
+    LiveResourceAccessGuard,
+    LiveResourceAccessRevoked,
+    LiveResourceAccessUnconfirmed,
+    activity_event_db,
+    credit_db,
+)
+from backend.data.tenancy import ResourceAccess
+from backend.data.workspace_internal import TOOL_OUTPUT_PURPOSE
+from backend.integrations.credential_scope import credential_scope
+from backend.util import tracing
 from backend.util.truncate import truncate
-from backend.util.workspace import WorkspaceManager
 
 from .capability_gates import gate_denied, gate_denied_error
+from .external_links import caller_strings
 from .models import (
     ApprovalRequiredResponse,
     ErrorResponse,
     NeedLoginResponse,
+    ResponseType,
     ToolResponseBase,
+    answering_external_caller,
 )
 
 if TYPE_CHECKING:
+    from backend.copilot.gate import Decision
     from backend.copilot.gate.headline import Headline
     from backend.copilot.gate.subject import Subject
 
 logger = logging.getLogger(__name__)
 
-# Persist full tool output to workspace when it exceeds this threshold.
-# Must be below _MAX_TOOL_OUTPUT_SIZE (100K) in response_model.py so we
-# capture the data before model_post_init middle-out truncation discards it.
-_LARGE_OUTPUT_THRESHOLD = 80_000
+# Outputs that stop a call to wait on the user (an approval card, a sign-in),
+# which is not the tool failing.  The chat mounts the card from the output's
+# own JSON, so these are never digested or previewed, however long.
+_AWAITING_THE_USER = frozenset(
+    {
+        ResponseType.APPROVAL_REQUIRED.value,
+        ResponseType.NEED_LOGIN.value,
+        ResponseType.REVIEW_REQUIRED.value,
+    }
+)
 
-# Character budget for the middle-out preview.  The total preview + wrapper
-# must stay below BOTH:
-#   - _MAX_TOOL_OUTPUT_SIZE (100K) in response_model.py (our own truncation)
-#   - Claude SDK's ~100 KB tool-result spill-to-disk threshold
-# to avoid double truncation/spilling.  95K + ~300 wrapper = ~95.3K, under both.
-_PREVIEW_CHARS = 95_000
+# The Claude CLI saves any tool result longer than 50,000 characters (it
+# counts characters, not tokens) to a ``tool-results/`` folder on the executor
+# host and shows the model a 2 KB preview.  bash_exec runs in the sandbox and
+# can't open that folder, so anything that long has to reach the workspace
+# first, where ``read_workspace_file(save_to_path=...)`` can copy it over.
+_CLI_SPILL_CHARS = 50_000
+
+# Persist full tool output to workspace when it exceeds this threshold.
+# Must be below _CLI_SPILL_CHARS (see above) and _MAX_TOOL_OUTPUT_SIZE (100K)
+# in response_model.py, so we keep the data before either discards it.
+_LARGE_OUTPUT_THRESHOLD = 45_000
+
+# Character budget for the middle-out preview.  Preview + wrapper (under 1K)
+# must stay below _CLI_SPILL_CHARS, or the CLI spills the preview itself.
+_PREVIEW_CHARS = 40_000
 
 # Threshold and budget for the digest, which fires when the tool opts in.  The
 # budget is derived from the trigger so a digest can never be larger than the
@@ -83,6 +133,7 @@ async def _persist_and_summarize(
     session_id: str,
     tool_call_id: str,
     digest: bool = False,
+    google_data: bool = False,
 ) -> str:
     """Persist full output to workspace and return a preview with retrieval
     instructions — a structural outline when *digest*, else a middle-out slice.
@@ -105,14 +156,16 @@ async def _persist_and_summarize(
             outline = _outline(summarized, offsets, _DIGEST_PREVIEW_CHARS)
 
     try:
-        workspace = await workspace_db().get_or_create_workspace(user_id)
-        manager = WorkspaceManager(user_id, workspace.id, session_id)
+        manager = await get_workspace_manager(user_id, session_id)
         await manager.write_file(
             content=body.encode("utf-8"),
             filename=f"{tool_call_id}.json",
             path=file_path,
             mime_type="application/json",
-            metadata={"purpose": "tool-output"},
+            metadata={
+                "purpose": TOOL_OUTPUT_PURPOSE,
+                **({GOOGLE_DATA_METADATA_KEY: True} if google_data else {}),
+            },
             overwrite=True,
         )
     except Exception:
@@ -136,10 +189,14 @@ async def _persist_and_summarize(
         # everything back, which is how a digest ends up costing more.
         retrieval = (
             f"\nThe preview above is a structural outline of the {total:,}-char "
-            f"output, not a literal prefix of it. Each `@offset+length` is that "
-            f"node's exact window in the file: "
+            f"output, not a literal prefix of it. Each `@offset+length` is a "
+            f"window in the file: "
             f'read_workspace_file(path="{file_path}", offset=<offset>, '
-            f"length=<length>) returns it and nothing else."
+            f"length=<length>) starts that window. Reads may return less than "
+            f"requested; continue from the returned end offset with the "
+            f"remaining length until the node's window is complete. On a node "
+            f"too large to quote whole the window is its first chunk — "
+            f"continue from offset+length."
             f"\n{sandbox}"
         )
     else:
@@ -148,7 +205,8 @@ async def _persist_and_summarize(
             f"\nFull output ({total:,} chars) saved to workspace. "
             f"Use read_workspace_file("
             f'path="{file_path}", offset=<char_offset>, length=50000) '
-            f"to read any section. "
+            f"to read any section. If a read returns less than requested, "
+            f"continue from the returned end offset with the remaining length. "
             f"{sandbox}"
         )
     return (
@@ -239,6 +297,7 @@ def _render_outline(
     used = 0
     # read_workspace_file base64-encodes its slice, so a window past three
     # quarters of the file costs more to read back than the whole output did.
+    # A node over that gets its first chunk rather than no window at all.
     widest = offsets.get("$", (0, 0))[1] * 3 // 4
     queue: deque[tuple[str, Any]] = deque([("$", root)])
     while queue:
@@ -251,7 +310,7 @@ def _render_outline(
                 braces = "{}" if isinstance(value, dict) else "[]"
                 unit = "keys" if isinstance(value, dict) else "items"
                 start, length = offsets.get(child, (0, 0))
-                window = f" @{start}+{length}" if length < widest else ""
+                window = f" @{start}+{min(length, widest)}" if widest else ""
                 parts.append(
                     f"{key}={braces[0]}…{len(value)} {unit}{window}{braces[1]}"
                 )
@@ -302,7 +361,18 @@ async def _record_activity(
         draft.session_id = draft.session_id or session.session_id
         draft.expert_id = draft.expert_id or session.expert_id
         draft.organization_id = draft.organization_id or session.organization_id
-        await activity_event_db().create_activity_event(user_id=user_id, draft=draft)
+        # Minted once, so the client's resend after a lost answer records the
+        # event once.
+        await activity_event_db().create_activity_event(
+            user_id=user_id, draft=draft, event_id=str(uuid.uuid4())
+        )
+    except LiveResourceAccessRevoked:
+        # Refused in its call: the user's access there ended as the tool ran.
+        logger.info(
+            "Skipped the activity event for tool %s: the user's access to the "
+            "chat's workspace is gone",
+            tool.name,
+        )
     except Exception:
         logger.warning(
             "Failed to record activity event for tool %s", tool.name, exc_info=True
@@ -312,6 +382,38 @@ async def _record_activity(
 # Passed to ``_execute`` of a tool with a gate subject when the user approved
 # this exact call; stripped from the model's own arguments so it cannot be forged.
 GATE_APPROVED = "_gate_approved"
+# Passed beside it when an active gate reached any verdict on the call: a card,
+# a rule, the mode or the supervisor. Stripped the same way.
+GATE_DECIDED = "_gate_decided"
+# Passed when ``bind_args`` already resolved the call's arguments, so the tool
+# runs them as reviewed rather than resolving them a second time. Stripped the
+# same way.
+ARGS_BOUND = "_args_bound"
+
+
+def parameters_without(parameters: dict[str, Any], *names: str) -> dict[str, Any]:
+    """A copy of a tool's parameter schema without the named arguments."""
+    return {
+        **parameters,
+        "properties": {
+            name: spec
+            for name, spec in parameters.get("properties", {}).items()
+            if name not in names
+        },
+        "required": [
+            name for name in parameters.get("required", []) if name not in names
+        ],
+    }
+
+
+def _awaits_the_user(output: StreamToolOutputAvailable) -> bool:
+    raw = output.output
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return False
+    return isinstance(raw, dict) and raw.get("type") in _AWAITING_THE_USER
 
 
 class BaseTool:
@@ -323,6 +425,19 @@ class BaseTool:
     # True where ``gate_subject`` is implemented; ``_execute`` then accepts
     # GATE_APPROVED.
     has_gate_subject: bool = False
+    # True where a call can create, change or delete a file another call in
+    # the same message may read (the sandbox or the workspace).  Both engines
+    # run such a call on its own, in the order the model wrote it, so a copy
+    # made beside the command building the file never stores half of it.
+    writes_files: bool = False
+    # True where the tool's text echoes values the caller chose that can read
+    # as a page in the app (workspace paths, folder names, a docs path): an
+    # External API client then gets all of the tool's message and suggestions
+    # as written, since a file or folder named /library is not the Library
+    # page; its link fields still become full links. `execute` reads it, so a
+    # tool another tool's `_execute` calls directly answers under the outer
+    # tool's setting.
+    echoes_caller_paths: bool = False
 
     @property
     def name(self) -> str:
@@ -345,9 +460,19 @@ class BaseTool:
         return without_card_hints(self.parameters)
 
     @property
-    def requires_auth(self) -> bool:
-        """Whether this tool requires authentication."""
-        return False
+    def search_keywords(self) -> tuple[str, ...]:
+        """Extra words ``find_capability`` indexes for this tool.
+
+        Index-only: never sent to the model, so they cost no schema budget.
+        """
+        return ()
+
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "execute"
+
+    def additional_resource_accesses(self, **kwargs) -> tuple[ResourceAccess, ...]:
+        return ()
 
     @property
     def is_available(self) -> bool:
@@ -358,6 +483,63 @@ class BaseTool:
         never offered an option that will immediately fail.
         """
         return True
+
+    @property
+    def requires_auth(self) -> bool:
+        """Whether this tool requires an authenticated end user."""
+        return False
+
+    @property
+    def allow_external_use(
+        self,
+    ) -> tuple[Literal[False], None] | tuple[Literal[True], Sequence[APIKeyPermission]]:
+        """
+        Whether this tool may be used through our external MCP server.
+        Returns `True` and the API-key permissions it requires if so.
+
+        Every tool must either override this or be listed with a reason in
+        ``EXTERNAL_USE_EXCLUSIONS`` (api/external/v2/mcp_server.py);
+        mcp_server_test.py fails otherwise.
+        """
+        return False, None
+
+    @property
+    def external_parameters(self) -> dict[str, Any]:
+        """The parameters an external caller may pass; a subset of ``parameters``.
+
+        The MCP server advertises this schema and refuses a call that passes
+        anything outside it. Override to keep an argument off the external
+        surface when it reaches something the v2 API has no permission for.
+        """
+        return self.parameters
+
+    @property
+    def external_description(self) -> str:
+        """The description the MCP server advertises in place of ``description``.
+
+        Override where ``description`` steers Otto through something only its
+        chat has, such as a card, so an external client's model isn't sent
+        looking for it.
+        """
+        return self.description
+
+    def external_permissions(self, args: dict[str, Any]) -> list[APIKeyPermission]:
+        """Permissions an external call needs on top of ``allow_external_use``'s.
+
+        For a tool whose arguments decide what it does: a branch that writes
+        what the tool's own permissions don't cover names that permission
+        here, so choosing an argument can't reach past the caller's scopes.
+        """
+        return []
+
+    @property
+    def spends_platform_money(self) -> bool:
+        """Whether a call bills the platform's own account, such as a paid model.
+
+        The MCP server checks the caller's paywall and usage allowance before
+        running one, as a chat turn does before it spends the same budget.
+        """
+        return False
 
     def activity_event(
         self,
@@ -385,6 +567,14 @@ class BaseTool:
         """
         return None
 
+    async def bind_args(
+        self, user_id: str | None, session: ChatSession, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        """The call's arguments as they will run. A tool that resolves part of
+        its input at run time (a file reference) resolves it here, once, so the
+        approval binds what runs and a changed file asks again."""
+        return args
+
     async def gate_context(self, args: dict[str, Any]) -> dict[str, str | None] | None:
         """The content of files this call runs, by path, for the supervisor; None
         for one that could not be read, which holds the call."""
@@ -410,6 +600,11 @@ class BaseTool:
     ) -> StreamToolOutputAvailable:
         """Execute the tool with authentication check.
 
+        Each call is its own Sentry ``copilot.tool`` transaction, named after
+        the tool, in the trace of the turn that made it, and a PostHog
+        ``$ai_span`` in the trace of the reply (``copilot.ai_spans``): its
+        name, latency and whether it failed, never its input or output.
+
         Args:
             user_id: User ID (None for anonymous users)
             session_id: Chat session ID
@@ -419,7 +614,79 @@ class BaseTool:
             Pydantic response object
 
         """
+        with (
+            credential_scope(session.organization_id),
+            tool_transaction(self.name, tool_call_id, session.session_id) as span,
+            tool_call_context(tool_call_id),
+            trial_reads_fresh(),
+            answering_external_caller(
+                session.external_caller,
+                not self.echoes_caller_paths,
+                caller_strings(kwargs) if session.external_caller else (),
+            ),
+            tool_span(
+                self.name,
+                user_id=user_id,
+                session_id=session.session_id,
+                tool_call_id=tool_call_id,
+            ) as outcome,
+        ):
+            output = await self._execute_checked(
+                user_id, session, tool_call_id, **kwargs
+            )
+            span.set_tag("copilot.tool.success", "true" if output.success else "false")
+            if not output.success and not _awaits_the_user(output):
+                outcome.is_error = True
+            return output
+
+    async def _execute_checked(
+        self,
+        user_id: str | None,
+        session: ChatSession,
+        tool_call_id: str,
+        **kwargs,
+    ) -> StreamToolOutputAvailable:
+        if not self.requires_auth or not user_id:
+            return await self._execute_authorized(
+                user_id, session, tool_call_id, **kwargs
+            )
+        # The tool's accesses are checked before it runs and once a second while
+        # it does; a tool can run for minutes, and locks held that long would
+        # hold up membership changes. What the tool writes
+        # is checked in the call that writes it: it acts for the user there
+        # (`acting_for`), for the strictest of its accesses and its turn's own,
+        # execute, which the turn needs to run at all (`access_to_act_for`; of
+        # two that ask the same, the tool's own), so each write on the
+        # database manager's list is refused once that access is gone.
+        scope_db = credit_db()
+        scope = (user_id, session.organization_id, session.team_id)
+        accesses = (self.resource_access, *self.additional_resource_accesses(**kwargs))
+        guards = [
+            LiveResourceAccessGuard(scope_db, *scope, access) for access in accesses
+        ]
+        try:
+            for guard in guards:
+                await guard.validate()
+        except LiveResourceAccessUnconfirmed:
+            raise
+        except LiveResourceAccessRevoked:
+            return self._access_denied(session, tool_call_id)
+        action = self._execute_authorized(user_id, session, tool_call_id, **kwargs)
+        for guard in reversed(guards):
+            action = guard.run(action, validated=True)
+        with acting_for(*scope, access_to_act_for(*scope, *accesses, "execute")):
+            return await action
+
+    async def _execute_authorized(
+        self,
+        user_id: str | None,
+        session: ChatSession,
+        tool_call_id: str,
+        **kwargs,
+    ) -> StreamToolOutputAvailable:
         kwargs.pop(GATE_APPROVED, None)
+        kwargs.pop(GATE_DECIDED, None)
+        kwargs.pop(ARGS_BOUND, None)
         if self.requires_auth and not user_id:
             logger.warning(
                 "Attempted tool call for %s but user not authenticated",
@@ -437,6 +704,7 @@ class BaseTool:
 
         # Hiding a tool from the schema is presentation; this is the boundary.
         # A spawned turn's envelope can only ever be narrower than its spawner's.
+        carry_own_team_only(session)
         envelope = get_current_envelope()
         if envelope is not None and not envelope.permits(self.name):
             logger.warning(
@@ -445,16 +713,20 @@ class BaseTool:
                 session.session_id,
                 envelope.depth,
             )
+            refusal = ErrorResponse(
+                message=(
+                    f"{self.name} is not available in this delegated turn, "
+                    "so the call did not run and nothing was created or "
+                    "changed. Say so in your report, and never report that "
+                    "it happened."
+                ),
+                session_id=session.session_id,
+            )
+            mark_tool_failed(refusal.failure_reason())
             return StreamToolOutputAvailable(
                 toolCallId=tool_call_id,
                 toolName=self.name,
-                output=ErrorResponse(
-                    message=(
-                        f"{self.name} is not available in this delegated turn. "
-                        "If the task needs it, say so in your report instead."
-                    ),
-                    session_id=session.session_id,
-                ).model_dump_json(),
+                output=refusal.model_dump_json(),
                 success=False,
             )
 
@@ -462,12 +734,12 @@ class BaseTool:
         # dispatch, so gating it by name has to happen on the way in or it
         # does not happen at all.
         if gate_denied(self.name):
+            denial = gate_denied_error(self.name, session.session_id)
+            mark_tool_failed(denial.failure_reason())
             return StreamToolOutputAvailable(
                 toolCallId=tool_call_id,
                 toolName=self.name,
-                output=gate_denied_error(
-                    self.name, session.session_id
-                ).model_dump_json(),
+                output=denial.model_dump_json(),
                 success=False,
             )
 
@@ -482,20 +754,45 @@ class BaseTool:
         # ``_execute_tool_sync`` — so there is one place to add, not two.
         # Must stay AFTER the envelope and name gates: a call the envelope refuses can
         # never run, so approving it would spend a user's decision on nothing.
-        gated, approved = await self._gate(user_id, session, tool_call_id, kwargs)
+        # The gate's model calls quote the call's arguments and result in
+        # prompts of their own, so for a Google call their traces are redacted.
+        google_call = is_google_call(kwargs)
+        # What the call will run, resolved once: the gate reviews, the card
+        # shows and the approval binds these values, and the tool runs them.
+        # An approved held call replays the arguments it was resolved to.
+        replayed = self.has_gate_subject and args_already_bound()
+        bound = (
+            await self.bind_args(user_id, session, kwargs)
+            if self.has_gate_subject and not replayed
+            else kwargs
+        )
+        args_bound = replayed or bound is not kwargs
+        with tracing_google_data(google_call):
+            gated, decision = await self._gate(
+                user_id, session, tool_call_id, bound, args_bound
+            )
         if gated is not None:
             return gated
-        run_kwargs = kwargs
-        if approved and self.has_gate_subject:
-            run_kwargs = {**kwargs, GATE_APPROVED: True}
+        run_kwargs = {**bound, ARGS_BOUND: True} if args_bound else kwargs
+        if decision is not None and self.has_gate_subject:
+            if decision.approved:
+                run_kwargs = {**run_kwargs, GATE_APPROVED: True}
+            if decision.decided:
+                run_kwargs = {**run_kwargs, GATE_DECIDED: True}
 
         # After the gates, so a refused call never looks to a turn-scoped gate
         # like the tool having run, and before the await, because the gates ask
         # whether it was dispatched rather than whether it succeeded.
         session.announce_inflight_tool_call(self.name, kwargs)
 
+        # Returned or raised, the result is screened once, below. A raise after
+        # the tool returned Google data still redacts what the judge traces.
+        google_data = False
         try:
             result = await self._execute(user_id, session, **run_kwargs)
+            google_data, outside = result.holds_google_data, result.outside
+            if result.type == ResponseType.ERROR:
+                mark_tool_failed(result.failure_reason())
             if user_id:
                 await _record_activity(self, user_id, session, result, kwargs)
             raw_output = full = result.model_dump_json(exclude_none=True)
@@ -506,31 +803,76 @@ class BaseTool:
                 and user_id is not None
             )
             threshold = _DIGEST_THRESHOLD if digest else _LARGE_OUTPUT_THRESHOLD
-            if len(raw_output) > threshold and user_id and session.session_id:
+            # An External API client can't follow a preview to the copy it
+            # points at, so it gets the output itself, cut in the middle past
+            # _MAX_TOOL_OUTPUT_SIZE, and nothing is written to its workspace.
+            if (
+                len(raw_output) > threshold
+                and user_id
+                and session.session_id
+                and not session.external_caller
+                and result.type.value not in _AWAITING_THE_USER
+            ):
                 raw_output = await _persist_and_summarize(
-                    raw_output, user_id, session.session_id, tool_call_id, digest
+                    raw_output,
+                    user_id,
+                    session.session_id,
+                    tool_call_id,
+                    digest,
+                    google_data=result.holds_google_data,
                 )
-
             output = StreamToolOutputAvailable(
                 toolCallId=tool_call_id,
                 toolName=self.name,
                 output=raw_output,
-            )
+                # An MCP client reads a refusal from the call's status; chat's
+                # engines hand it to the model as the tool's result.
+                success=not (
+                    session.external_caller and result.type == ResponseType.ERROR
+                ),
+            ).with_image(result.image)
+            # Remembered as the model gets it, previews and caps included, so
+            # the traces can redact it even where it no longer parses.
+            if result.holds_google_data and isinstance(output.output, str):
+                remember_google_output(output.output)
         except Exception as e:
             logger.warning("Error in %s", self.name, exc_info=True)
-            return StreamToolOutputAvailable(
+            # A tool that queried Prisma directly instead of over RPC is a bug
+            # in the tool, not a failed call, so it is reported as an error. A
+            # message, not the exception: its frames hold the tool's arguments.
+            if isinstance(e, ClientNotConnectedError):
+                sentry_sdk.capture_message(
+                    f"{self.name} queried Prisma without a connection",
+                    level="error",
+                )
+            tracing.set_status("internal_error")
+            mark_tool_raised(e)
+            full = ErrorResponse(
+                message=f"An error occurred while executing {self.name}",
+                # AutoPilot's model reads the detail to recover; an
+                # External API client gets no internal detail.
+                error=None if session.external_caller else str(e),
+                session_id=session.session_id,
+            ).model_dump_json()
+            output = StreamToolOutputAvailable(
                 toolCallId=tool_call_id,
                 toolName=self.name,
-                output=ErrorResponse(
-                    message=f"An error occurred while executing {self.name}",
-                    error=str(e),
-                    session_id=session.session_id,
-                ).model_dump_json(),
+                output=full,
                 success=False,
             )
-        return await self._screen_read(
-            user_id, session, tool_call_id, kwargs, output, result.outside, full
-        )
+            # The detail can quote what the tool was reading, so it is judged
+            # like an output that declares nothing: whole.
+            outside = None
+        with tracing_google_data(google_call or google_data):
+            return await self._screen_read(
+                user_id,
+                session,
+                tool_call_id,
+                kwargs,
+                output,
+                outside=outside,
+                full=full,
+            )
 
     async def _gate(
         self,
@@ -538,9 +880,10 @@ class BaseTool:
         session: ChatSession,
         tool_call_id: str,
         kwargs: dict[str, Any],
-    ) -> tuple[StreamToolOutputAvailable | None, bool]:
+        args_bound: bool = False,
+    ) -> tuple[StreamToolOutputAvailable | None, "Decision | None"]:
         """A refusal to return instead of running (or None to proceed), and
-        whether the user approved this exact call.
+        the gate's decision on a call that proceeds.
 
         A gate that crashes must not become a gate that passes, so an
         unexpected failure here refuses the call rather than falling through.
@@ -559,6 +902,7 @@ class BaseTool:
                 tool_call_id,
                 subject_of=subject_of if self.has_gate_subject else None,
                 context_of=lambda: self.gate_context(kwargs),
+                args_bound=args_bound,
             )
         except Exception:
             logger.warning(f"Action gate failed for {self.name}", exc_info=True)
@@ -570,11 +914,11 @@ class BaseTool:
                     "settings, so nothing ran. Tell the user and stop.",
                     args=kwargs,
                 ),
-                False,
+                None,
             )
 
         if decision.allowed:
-            return None, decision.approved
+            return None, decision
         return (
             self._refusal(
                 tool_call_id,
@@ -584,7 +928,7 @@ class BaseTool:
                 args=kwargs,
                 headline=decision.headline,
             ),
-            False,
+            None,
         )
 
     async def _released_read(
@@ -608,12 +952,13 @@ class BaseTool:
             )
         if release is None:
             return None
+        image_result = parse_held_image(release.output) if release.released else None
         return StreamToolOutputAvailable(
             toolCallId=tool_call_id,
             toolName=self.name,
-            output=release.output,
+            output=image_result.text if image_result else release.output,
             success=release.success,
-        )
+        ).with_image(image_result.image if image_result else None)
 
     async def _screen_read(
         self,
@@ -636,7 +981,14 @@ class BaseTool:
         )
         view = model_view.get()
         if view is not None:
-            seen = view(seen, result.success)
+            whole, seen = seen, view(seen, result.success)
+            remember_cut_google_output(whole, seen)
+        if result.image is not None:
+            whole, seen = (
+                seen,
+                HeldImage(text=seen, image=result.image).model_dump_json(),
+            )
+            remember_cut_google_output(whole, seen)
         text, images = readable_parts(seen)
         stub = await screen_read(
             self.name,
@@ -681,6 +1033,19 @@ class BaseTool:
                 review_id=review_id,
                 ask=headline.ask,
                 object=headline.object,
+            ).model_dump_json(),
+            success=False,
+        )
+
+    def _access_denied(
+        self, session: ChatSession, tool_call_id: str
+    ) -> StreamToolOutputAvailable:
+        return StreamToolOutputAvailable(
+            toolCallId=tool_call_id,
+            toolName=self.name,
+            output=ErrorResponse(
+                message="Your current organization role cannot use this tool",
+                session_id=session.session_id,
             ).model_dump_json(),
             success=False,
         )

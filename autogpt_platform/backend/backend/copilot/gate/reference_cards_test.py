@@ -64,7 +64,6 @@ _CALLS: list[tuple[str, str, dict[str, Any]]] = [
         },
     ),
     ("Pause schedule", "pause_schedule", {"schedule_id": "sch-digest"}),
-    ("Hire expert", "hire_expert", {"template_id": "tpl-ada", "name": "Ada"}),
     ("Message chat", "message_session", {"session_id": "s-q3", "message": "Done?"}),
     (
         "Grant credential",
@@ -128,6 +127,7 @@ async def build_cards() -> list[dict[str, Any]]:
             "backend.copilot.tools.expert_delegation.experts_db",
             return_value=_experts(),
         ),
+        patch("backend.copilot.expert_context.experts_db", return_value=_experts()),
     ):
         cards = [await _card(*call) for call in _CALLS]
     return json.loads(json.dumps(cards, default=str))
@@ -175,7 +175,7 @@ async def _card(story: str, tool: str, args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _library() -> MagicMock:
-    async def get_folder(folder_id: str, user_id: str) -> LibraryFolder:
+    async def get_folder(folder_id: str, user_id: str, **_scope) -> LibraryFolder:
         if folder_id not in _FOLDERS:
             raise NotFoundError(f"Folder #{folder_id} not found")
         now = datetime(2026, 9, 24, tzinfo=UTC)
@@ -202,6 +202,8 @@ def _library() -> MagicMock:
         return _presets().get(preset_id)
 
     lib = MagicMock()
+    # Every folder is the user's, in one workspace, where it is read.
+    lib.get_folder_scope = AsyncMock(return_value=("org-1", "team-1"))
     lib.get_folder = AsyncMock(side_effect=get_folder)
     lib.get_library_agent = AsyncMock(side_effect=get_library_agent)
     lib.get_library_agent_by_graph_id = AsyncMock(side_effect=by_graph)
@@ -224,11 +226,14 @@ def _preset(id: str, name: str, description: str, webhook_id: str | None) -> Mag
 
 def _experts() -> MagicMock:
     experts = MagicMock()
-    ada = _template("tpl-ada", "Ada", "Keeps the books balanced.", None, "Finance")
     grace = _template(
         "tpl-grace", "Grace", "Ships on Thursdays.", "Release manager", "Engineering"
     )
-    experts.list_templates = AsyncMock(return_value=[ada, grace])
+    experts.get_template = AsyncMock(
+        side_effect=lambda template_id, user_id: (
+            grace if template_id == grace.id else None
+        )
+    )
     experts.with_bundled_skills = AsyncMock(
         side_effect=lambda templates, user_id: templates
     )
@@ -237,6 +242,9 @@ def _experts() -> MagicMock:
     experts.get_expert = AsyncMock(return_value=hired)
     hired.bio, hired.is_archived = None, False
     hired.avatar_url, hired.color = None, "#0ea5e9"
+    # Hired into the chat's workspace, the only one a hand-off reaches.
+    hired.organization_id, hired.team_id = None, None
+    experts.resolve_private_expert_tenancy = AsyncMock(return_value=(None, None))
     routine = ExpertRoutine(
         id="rt-close",
         expert_id="exp-ada",
@@ -265,8 +273,7 @@ def _template(
 
 
 _SKILLS = {
-    "tpl-ada": ["Month-end close", "Receipt matching", "Cash forecast", "Payroll"],
-    "tpl-grace": ["Release notes", "Changelog"],
+    "tpl-grace": ["Release notes", "Changelog", "Incident review", "Hotfixes"],
 }
 
 

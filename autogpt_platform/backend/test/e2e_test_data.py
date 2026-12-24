@@ -14,6 +14,7 @@ Image/Video URL Domains Used:
 
 import argparse
 import asyncio
+import functools
 import json
 import os
 import random
@@ -43,10 +44,10 @@ from backend.api.features.store.model import StoreSubmission
 from backend.blocks.io import AgentInputBlock
 from backend.data.auth.api_key import create_api_key
 from backend.data.credit import get_user_credit_model
-from backend.data.db import prisma
+from backend.data.db import prisma, transaction
 from backend.data.graph import Graph, Link, Node, create_graph, make_graph_model
 from backend.data.model import APIKeyCredentials
-from backend.data.user import get_or_create_user
+from backend.data.user import get_or_create_user, mark_signup_reported
 from backend.util.clients import get_openai_client
 from backend.util.encryption import JSONCryptor
 from backend.util.json import SafeJson
@@ -95,6 +96,10 @@ EMBEDDING_BACKFILL_BATCH_SIZE = int(os.getenv("E2E_EMBEDDING_BATCH_SIZE", "100")
 EMBEDDING_BACKFILL_TIMEOUT_SECONDS = float(
     os.getenv("E2E_EMBEDDING_TIMEOUT_SECONDS", "900")
 )
+# Per request; the slowest of 13,509 in two passing CI seeds took 4.4 s.
+EMBEDDING_REQUEST_TIMEOUT_SECONDS = float(
+    os.getenv("E2E_EMBEDDING_REQUEST_TIMEOUT_SECONDS", "30")
+)
 
 SEEDED_TEST_EMAILS = [
     "test123@example.com",
@@ -106,6 +111,24 @@ SEEDED_TEST_EMAILS = [
     "e2e.qa.parallel.a@example.com",
     "e2e.qa.parallel.b@example.com",
 ]
+
+# Signed up with Microsoft, so its onboarding opens on the Microsoft 365 offer.
+# It also has a password, because Playwright cannot sign in to Microsoft.
+MICROSOFT_SIGN_IN_EMAIL = "e2e.qa.microsoft@example.com"
+
+
+@functools.cache
+def _hash_password(password: str) -> str:
+    return bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
+
+
+def _password_matches(password: str, password_hash: str | None) -> bool:
+    if not password_hash:
+        return False
+    try:
+        return bcrypt.checkpw(password.encode(), password_hash.encode())
+    except ValueError:
+        return False
 
 
 def make_seed_credential(credential_id: str) -> APIKeyCredentials:
@@ -240,7 +263,6 @@ class TestDataCreator:
 
         users = []
         password = "testpassword123"  # Standard test password # pragma: allowlist secret # noqa
-        password_hash = bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
 
         for i in range(NUM_USERS):
             try:
@@ -251,7 +273,7 @@ class TestDataCreator:
                 else:
                     email = faker.unique.email()
 
-                user_id = await self._ensure_auth_user(email, password_hash)
+                user_id = await self._ensure_auth_user(email, password)
 
                 # Create mock user data similar to what auth middleware would provide
                 user_data = {
@@ -261,6 +283,8 @@ class TestDataCreator:
 
                 # Use the API function to create user in local database
                 user = await get_or_create_user(user_data)
+                # Seeded, not signed up: its first sign-in reports nothing.
+                await mark_signup_reported(user.id)
                 users.append(user.model_dump())
 
             except Exception as e:
@@ -271,31 +295,61 @@ class TestDataCreator:
         return users
 
     @staticmethod
-    async def _ensure_auth_user(email: str, password_hash: str) -> str:
-        """Create (or reuse) a Better Auth user + credential account, return its id."""
-        existing = await prisma.authuser.find_unique(where={"email": email})
-        if existing:
-            return existing.id
+    async def _ensure_auth_user(email: str, password: str) -> str:
+        """Create or repair a Better Auth user whose credential account signs
+        in with *password*, and return its id. One transaction, so a failed
+        run leaves no user without a credential account behind."""
+        async with transaction() as tx:
+            user = await tx.authuser.find_unique(where={"email": email})
+            if not user:
+                user = await tx.authuser.create(
+                    data={
+                        "id": str(faker.uuid4()),
+                        "name": email.split("@")[0],
+                        "email": email,
+                        "emailVerified": True,
+                    }
+                )
+            accounts = await tx.authaccount.find_many(
+                where={"userId": user.id, "providerId": "credential"}
+            )
+            if not accounts:
+                await tx.authaccount.create(
+                    data={
+                        "id": str(faker.uuid4()),
+                        "accountId": user.id,
+                        "providerId": "credential",
+                        "userId": user.id,
+                        "password": _hash_password(password),
+                    }
+                )
+            for account in accounts:
+                if not _password_matches(password, account.password):
+                    await tx.authaccount.update(
+                        where={"id": account.id},
+                        data={"password": _hash_password(password)},
+                    )
+        return user.id
 
-        user_id = str(faker.uuid4())
-        await prisma.authuser.create(
-            data={
-                "id": user_id,
-                "name": email.split("@")[0],
-                "email": email,
-                "emailVerified": True,
-            }
+    async def create_microsoft_sign_in_user(self) -> None:
+        """A fresh account that signed up with Microsoft, left out of the
+        generated data so it starts like a new sign-up."""
+        password = "testpassword123"  # pragma: allowlist secret
+        user_id = await self._ensure_auth_user(MICROSOFT_SIGN_IN_EMAIL, password)
+        signed_in_with_microsoft = await prisma.authaccount.find_first(
+            where={"userId": user_id, "providerId": "microsoft"}
         )
-        await prisma.authaccount.create(
-            data={
-                "id": str(faker.uuid4()),
-                "accountId": user_id,
-                "providerId": "credential",
-                "userId": user_id,
-                "password": password_hash,
-            }
-        )
-        return user_id
+        if not signed_in_with_microsoft:
+            await prisma.authaccount.create(
+                data={
+                    "id": str(faker.uuid4()),
+                    "accountId": "e2e-object-id",
+                    "providerId": "microsoft",
+                    "userId": user_id,
+                }
+            )
+        await get_or_create_user({"sub": user_id, "email": MICROSOFT_SIGN_IN_EMAIL})
+        await mark_signup_reported(user_id)
 
     async def get_available_blocks(self) -> List[Dict[str, Any]]:
         """Get available agent blocks from database."""
@@ -681,9 +735,7 @@ class TestDataCreator:
                         + str(random.randint(100, 999)),  # Ensure uniqueness
                         "description": faker.text(max_nb_chars=200),
                         "links": [faker.url() for _ in range(random.randint(1, 3))],
-                        # Empty (not None): the Creator view types avatar_url as
-                        # non-nullable, so null breaks /api/store/creators. Empty
-                        # string renders the frontend's fallback avatar.
+                        # Empty string renders the frontend's fallback avatar.
                         "avatarUrl": "",
                         "isFeatured": is_featured,
                     },
@@ -722,7 +774,7 @@ class TestDataCreator:
                             "username": E2E_MARKETPLACE_CREATOR_USERNAME,
                             "description": "Deterministic marketplace creator for Playwright PR E2E coverage.",
                             "links": ["https://example.com/e2e-marketplace"],
-                            # Empty (not None) — Creator view requires non-null avatar_url.
+                            # Empty string renders the frontend's fallback avatar.
                             "avatarUrl": "",
                             "isFeatured": True,
                         },
@@ -1271,6 +1323,7 @@ class TestDataCreator:
 
         # Create users first
         await self.create_test_users()
+        await self.create_microsoft_sign_in_user()
 
         # Backfill personal orgs/teams for the users we just inserted.
         # The app's lifespan-context migration already ran at backend
@@ -1411,6 +1464,10 @@ async def main():
         if args.refresh_credentials_only:
             await refresh_seeded_credentials()
         else:
+            # Bounds each embedding request. Not in the backfill itself: the admin route
+            # runs that inside the server, whose cached client other callers share.
+            if client := get_openai_client():
+                client.timeout = EMBEDDING_REQUEST_TIMEOUT_SECONDS
             creator = TestDataCreator()
             await creator.create_all_test_data()
     finally:

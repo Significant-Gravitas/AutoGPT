@@ -10,8 +10,12 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from . import rate_limit, token_tracking
 from .model import ChatSession, Usage
-from .token_tracking import persist_and_record_usage
+from .token_tracking import drain_pending_cost_logs, persist_and_record_usage
+
+# The cap on a wait a test expects to finish: only there to stop a hung test.
+_HANG_SECONDS = 10
 
 
 def _make_session() -> ChatSession:
@@ -327,6 +331,49 @@ class TestRateLimitRecording:
             )
         mock_record.assert_not_awaited()
 
+    @pytest.mark.asyncio
+    async def test_platform_paid_spend_is_logged_without_touching_the_plan(
+        self, monkeypatch
+    ):
+        """Spend the platform pays for still lands in the cost log, but charges
+        neither the user's plan windows, nor their credits, nor a turn tree."""
+        from backend.copilot import token_tracking
+        from backend.copilot.context import set_execution_context
+        from backend.copilot.tree import TurnEnvelope
+
+        record_cost = AsyncMock()
+        record_credits = AsyncMock(return_value=False)
+        charge_tree = AsyncMock()
+        logged: list = []
+        monkeypatch.setattr(token_tracking, "record_cost_usage", record_cost)
+        monkeypatch.setattr(token_tracking, "record_credit_billed_cost", record_credits)
+        monkeypatch.setattr(token_tracking, "charge_turn", charge_tree)
+        monkeypatch.setattr(token_tracking, "_schedule_cost_log", logged.append)
+
+        set_execution_context(
+            "user-abc", None, envelope=TurnEnvelope(tree_id="tree-1", depth=1)
+        )
+        try:
+            await persist_and_record_usage(
+                session=None,
+                user_id="user-abc",
+                prompt_tokens=400,
+                completion_tokens=0,
+                cost_usd=0.0012,
+                provider="google",
+                block_name_override="onboarding:voice_interview",
+                charge_plan=False,
+            )
+        finally:
+            set_execution_context(None, None, envelope=None)
+
+        record_cost.assert_not_awaited()
+        record_credits.assert_not_awaited()
+        charge_tree.assert_not_awaited()
+        assert len(logged) == 1
+        assert logged[0].cost_microdollars == 1_200
+        assert logged[0].block_name == "onboarding:voice_interview"
+
 
 # ---------------------------------------------------------------------------
 # PlatformCostLog integration
@@ -413,8 +460,42 @@ class TestPlatformCostLogging:
         entry = mock_log.call_args[0][0]
         assert (entry.graph_exec_id, entry.chat_session_id) == expected
 
+    @pytest.mark.parametrize("expert_id", ["expert-1", None])
     @pytest.mark.asyncio
-    async def test_logs_cost_entry_without_cost_usd(self):
+    async def test_the_expert_the_spend_ran_for_reaches_the_row(self, expert_id):
+        mock_log = AsyncMock()
+        with (
+            patch("backend.copilot.token_tracking.add_weekly_spend", AsyncMock()),
+            patch(
+                "backend.copilot.token_tracking.record_cost_usage",
+                new_callable=AsyncMock,
+            ),
+            patch(
+                "backend.copilot.token_tracking.platform_cost_db",
+                return_value=type(
+                    "FakePlatformCostDb", (), {"log_platform_cost": mock_log}
+                )(),
+            ),
+        ):
+            await persist_and_record_usage(
+                session=None,
+                user_id="user-cost",
+                prompt_tokens=10,
+                completion_tokens=5,
+                cost_usd=0.001,
+                expert_id=expert_id,
+            )
+            await asyncio.sleep(0)
+        assert mock_log.call_args[0][0].expert_id == expert_id
+
+    @pytest.mark.parametrize(
+        "prompt,completion,cache_read,cache_write",
+        [(100, 50, 0, 0), (0, 0, 100, 0), (0, 0, 0, 100), (0, 0, 100, 100)],
+    )
+    @pytest.mark.asyncio
+    async def test_logs_cost_entry_without_cost_usd(
+        self, prompt, completion, cache_read, cache_write
+    ):
         """When cost_usd is None, tracking_type should be 'tokens'."""
         mock_log = AsyncMock()
         with (
@@ -432,8 +513,10 @@ class TestPlatformCostLogging:
             await persist_and_record_usage(
                 session=None,
                 user_id="user-tokens",
-                prompt_tokens=100,
-                completion_tokens=50,
+                prompt_tokens=prompt,
+                completion_tokens=completion,
+                cache_read_tokens=cache_read,
+                cache_creation_tokens=cache_write,
                 log_prefix="[Baseline]",
             )
             await asyncio.sleep(0)
@@ -442,9 +525,12 @@ class TestPlatformCostLogging:
         assert entry.cost_microdollars is None
         assert entry.tracking_type == "tokens"
         assert entry.metadata["tracking_type"] == "tokens"
-        assert entry.metadata["tracking_amount"] == 150
+        assert entry.metadata["tracking_amount"] == prompt + completion
         assert entry.graph_exec_id is None
         assert entry.block_name == "copilot:Baseline"
+
+        assert entry.cache_read_tokens == (cache_read or None)
+        assert entry.cache_creation_tokens == (cache_write or None)
 
     @pytest.mark.asyncio
     async def test_skips_cost_log_when_no_user_id(self):
@@ -623,6 +709,40 @@ class TestPlatformCostLogging:
         assert entry.output_tokens == 0
 
     @pytest.mark.asyncio
+    async def test_logs_cache_only_tokens_with_no_cost(self):
+        """A fully-cached response nobody could price (no provider cost, no
+        catalog price) still leaves its billed tokens in the ledger."""
+        mock_log = AsyncMock()
+        with (
+            patch(
+                "backend.copilot.token_tracking.record_cost_usage",
+                new_callable=AsyncMock,
+            ),
+            patch(
+                "backend.copilot.token_tracking.platform_cost_db",
+                return_value=type(
+                    "FakePlatformCostDb", (), {"log_platform_cost": mock_log}
+                )(),
+            ),
+        ):
+            await persist_and_record_usage(
+                session=None,
+                user_id="user-cache-only",
+                prompt_tokens=0,
+                completion_tokens=0,
+                cache_read_tokens=10_000,
+                model="uncatalogued-model",
+                provider="open_router",
+                log_prefix="[dream:consolidate]",
+            )
+            await asyncio.sleep(0)
+        mock_log.assert_awaited_once()
+        entry = mock_log.call_args[0][0]
+        assert entry.cost_microdollars is None
+        assert entry.tracking_type == "tokens"
+        assert entry.metadata["cache_read_tokens"] == 10_000
+
+    @pytest.mark.asyncio
     async def test_negative_cost_usd_falls_back_to_tokens(self):
         """Negative cost_usd must be rejected — val >= 0 guard in persist_and_record_usage."""
         mock_log = AsyncMock()
@@ -683,3 +803,163 @@ async def test_usage_charges_the_tree_ledger(monkeypatch):
         set_execution_context(None, None, envelope=None)
 
     assert charged == [("tree-9", 250_000)]
+
+
+class TestExpertSpendMetering:
+    """Issue #18292: a chat turn is the expert's spend whatever the limits are."""
+
+    @staticmethod
+    def _expert_session(expert_id: str | None = "expert-1") -> ChatSession:
+        session = _make_session()
+        session.expert_id = expert_id
+        return session
+
+    @pytest.mark.asyncio
+    async def test_expert_session_turn_adds_credits_to_the_expert(self, monkeypatch):
+        added = AsyncMock()
+        monkeypatch.setattr(token_tracking, "add_weekly_spend", added)
+        monkeypatch.setattr(token_tracking, "record_cost_usage", AsyncMock())
+        monkeypatch.setattr(token_tracking, "_schedule_cost_log", lambda entry: None)
+
+        await persist_and_record_usage(
+            session=self._expert_session(),
+            user_id="user-abc",
+            prompt_tokens=100,
+            completion_tokens=50,
+            cost_usd=0.0123,
+        )
+
+        # $0.0123 is 1.23 credits at 100 credits = $1.
+        added.assert_awaited_once_with("expert-1", pytest.approx(1.23))
+
+    @pytest.mark.asyncio
+    async def test_unlimited_global_limits_still_record_expert_spend(self, monkeypatch):
+        """Global limits of -1 turn enforcement off for the plan windows; the
+        expert's counter is a separate ledger and must still move."""
+        plan_limits = rate_limit._chat_config
+        monkeypatch.setattr(plan_limits, "daily_cost_limit_microdollars", -1)
+        monkeypatch.setattr(plan_limits, "weekly_cost_limit_microdollars", -1)
+        added = AsyncMock()
+        monkeypatch.setattr(token_tracking, "add_weekly_spend", added)
+        monkeypatch.setattr(token_tracking, "_schedule_cost_log", lambda entry: None)
+        monkeypatch.setattr(
+            token_tracking, "record_credit_billed_cost", AsyncMock(return_value=False)
+        )
+        # The plan recorder is the ledger the -1 limits switch off; it can do
+        # nothing at all and the expert's counter still moves.
+        monkeypatch.setattr(token_tracking, "record_cost_usage", AsyncMock())
+
+        await persist_and_record_usage(
+            session=self._expert_session(),
+            user_id="user-abc",
+            prompt_tokens=10,
+            completion_tokens=5,
+            cost_usd=0.05,
+        )
+
+        added.assert_awaited_once_with("expert-1", pytest.approx(5.0))
+
+    @pytest.mark.asyncio
+    async def test_explicit_expert_id_wins_over_the_session(self, monkeypatch):
+        added = AsyncMock()
+        monkeypatch.setattr(token_tracking, "add_weekly_spend", added)
+        monkeypatch.setattr(token_tracking, "record_cost_usage", AsyncMock())
+        monkeypatch.setattr(token_tracking, "_schedule_cost_log", lambda entry: None)
+
+        await persist_and_record_usage(
+            session=self._expert_session("from-session"),
+            user_id="user-abc",
+            prompt_tokens=1,
+            completion_tokens=1,
+            cost_usd=0.01,
+            expert_id="explicit",
+        )
+
+        added.assert_awaited_once_with("explicit", pytest.approx(1.0))
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("expert_id", "cost_usd", "charge_plan"),
+        [
+            (None, 0.05, True),  # the account's own chat
+            ("expert-1", None, True),  # provider reported no cost
+            ("expert-1", 0.0, True),
+            ("expert-1", 0.05, False),  # the platform paid for it
+        ],
+    )
+    async def test_nothing_is_metered_without_an_expert_cost_or_user_spend(
+        self, monkeypatch, expert_id, cost_usd, charge_plan
+    ):
+        added = AsyncMock()
+        monkeypatch.setattr(token_tracking, "add_weekly_spend", added)
+        monkeypatch.setattr(token_tracking, "record_cost_usage", AsyncMock())
+        monkeypatch.setattr(token_tracking, "_schedule_cost_log", lambda entry: None)
+
+        await persist_and_record_usage(
+            session=self._expert_session(expert_id),
+            user_id="user-abc",
+            prompt_tokens=10,
+            completion_tokens=5,
+            cost_usd=cost_usd,
+            charge_plan=charge_plan,
+        )
+
+        added.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_cost_log_row_names_the_session_expert(self, monkeypatch):
+        entries = []
+        monkeypatch.setattr(token_tracking, "add_weekly_spend", AsyncMock())
+        monkeypatch.setattr(token_tracking, "record_cost_usage", AsyncMock())
+        monkeypatch.setattr(token_tracking, "_schedule_cost_log", entries.append)
+
+        await persist_and_record_usage(
+            session=self._expert_session(),
+            user_id="user-abc",
+            prompt_tokens=10,
+            completion_tokens=5,
+            cost_usd=0.05,
+        )
+
+        assert [e.expert_id for e in entries] == ["expert-1"]
+
+
+# ---------------------------------------------------------------------------
+# Draining cost logs in flight at shutdown
+# ---------------------------------------------------------------------------
+
+
+class TestDrainPendingCostLogs:
+    @pytest.mark.asyncio
+    async def test_waits_for_cost_logs_in_flight(self):
+        finished: list[int] = []
+
+        async def _slow() -> None:
+            await asyncio.sleep(0.01)
+            finished.append(1)
+
+        task = asyncio.ensure_future(_slow())
+        with token_tracking._pending_log_tasks_lock:
+            token_tracking._pending_log_tasks.add(task)
+        task.add_done_callback(token_tracking._pending_log_tasks.discard)
+
+        await drain_pending_cost_logs(timeout=2.0)
+        assert finished == [1]
+
+    @pytest.mark.asyncio
+    async def test_gives_up_on_a_cost_log_at_the_timeout(self):
+        async def _stuck() -> None:
+            await asyncio.Event().wait()
+
+        task = asyncio.ensure_future(_stuck())
+        with token_tracking._pending_log_tasks_lock:
+            token_tracking._pending_log_tasks.add(task)
+        try:
+            await asyncio.wait_for(
+                drain_pending_cost_logs(timeout=0.05), timeout=_HANG_SECONDS
+            )
+            assert not task.done()
+        finally:
+            task.cancel()
+            with token_tracking._pending_log_tasks_lock:
+                token_tracking._pending_log_tasks.discard(task)

@@ -38,7 +38,10 @@ Lifecycle
    cost.  An expert's box is only paused once its *last* concurrent turn
    ends — two sessions of the same expert may be mid-command on it at once,
    and pausing under one of them would sever its command stream.
-4. **Session delete** – ``kill_sandbox()`` fully terminates a session sandbox.
+4. **Session delete** – ``forget_chat_sandbox()`` drops the cached id, then
+   ``kill_sandbox()`` fully terminates that box and any other made for the
+   person who deleted the chat.  Nothing else ends a chat's box, so a kill that keeps failing
+   is logged as an error.
 
 Cost control
 ------------
@@ -71,11 +74,13 @@ box through the E2B API if the cache is ever lost.
 
 import asyncio
 import contextlib
+import json
 import logging
 import math
-import time
-from collections.abc import Awaitable, Callable, Mapping
-from typing import Any, Literal
+from asyncio import sleep
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from time import time
+from typing import Any, Literal, cast
 
 from e2b import (
     AsyncSandbox,
@@ -89,18 +94,34 @@ from e2b.exceptions import NotFoundException
 from pydantic import BaseModel, ConfigDict
 
 from backend.blocks.desktop._api import DesktopSession, resolve_volume
+from backend.copilot.credential_selection import selected_credentials
+from backend.copilot.integration_creds import (
+    expert_allowed_ids,
+    grant_to_box,
+    placeholder_env,
+    placeholder_grants,
+    renew_box_grants,
+)
+from backend.copilot.sandbox_status import (
+    REPLACED_FLAG_TTL,
+    SESSION_SANDBOX_TTL,
+    sandbox_replaced_key,
+)
 from backend.data.redis_client import get_redis_async
 from backend.util.e2b_network import (
     EgressOwner,
     connect_sandbox,
     create_sandbox,
     forget_sandbox,
+    proxy_address,
+    recorded_providers,
 )
 from backend.util.e2b_template import (
     SUPERSEDED_TEMPLATES,
     ensure_template,
     forget_template,
 )
+from backend.util.sandbox_limits import SandboxLimitError
 from backend.util.sandbox_login import run_internal, take_baseline
 from backend.util.sandbox_metadata import MountState, SandboxMetadata, owned_by_user
 
@@ -110,9 +131,24 @@ _SANDBOX_KEY_PREFIX = "copilot:e2b:sandbox:"
 _EXPERT_KEY_PREFIX = "copilot:e2b:expert:"
 _CREATING_SENTINEL = "creating"
 
+
+class _KeepCeiling:
+    """No ceiling given: keep the one the box already has."""
+
+    def __repr__(self) -> str:
+        return "KEEP_CEILING"
+
+
+# A re-pin from outside a turn (turning the screen on from the UI) or by a
+# tool that has no ceiling of its own at hand (``start_desktop``) must not
+# widen what the turn that pinned the box last allowed.
+KEEP_CEILING = _KeepCeiling()
+Ceiling = tuple[str, ...] | None | _KeepCeiling
+
 # E2B sandbox metadata that lets an owner find its box without Redis.
 METADATA_OWNER = "autogpt_owner"
 METADATA_KIND = "autogpt_kind"
+METADATA_USER = "autogpt_user"
 # "attached" when the workspace volumes were mounted, "none" when creation had
 # to fall back to a volume-less box — visible in the E2B dashboard and API.
 METADATA_MOUNTS = "autogpt_mounts"
@@ -147,6 +183,10 @@ _MAX_WAIT_ATTEMPTS = math.ceil(_CREATION_LOCK_TTL / _WAIT_INTERVAL_SECONDS * 1.2
 # on the next turn.
 _E2B_API_TIMEOUT_SECONDS = 10
 
+# How often a deleted chat's boxes are tried before giving up on them, 2 s then
+# 4 s apart: the chat is gone, so no later turn or delete tries again.
+_CHAT_KILL_ATTEMPTS = 3
+
 # Serialises the read-compare-set of one box's running-time limit, so two
 # commands started together cannot each read the old limit and the shorter
 # one land last.  The holder makes at most two E2B calls; a waiter that gives
@@ -161,17 +201,19 @@ _STOP_STREAM_TIMEOUT_SECONDS = 5
 
 # Held in place of a stream password once the stream has been stopped in the
 # box: nothing is serving, so a reconnect has nothing to stop.  Empty on
-# purpose, so every reader that wants a password sees none.
+# purpose, so every reader that wants a password sees none (desktop links
+# among them: ``desktop_preview.stream_is_current`` treats it as stopped).
 _STREAM_STOPPED = ""
 
-# Redis TTL for a session sandbox key.  Must be ≥ the E2B project "paused
-# sandbox lifetime" setting (recommended: set both to 48 h).
-_SANDBOX_ID_TTL = 48 * 3600  # 48 hours
+# Redis TTL for a session sandbox key; see ``SESSION_SANDBOX_TTL``.
+_SANDBOX_ID_TTL = SESSION_SANDBOX_TTL
 
 # An expert's box is meant to outlive any one chat.  The key is refreshed on
 # every use and E2B metadata recovers it after expiry, so this is only a cache
 # TTL — not a lifetime.
 _EXPERT_ID_TTL = 30 * 24 * 3600
+# Keys read per call when counting many owners' boxes.
+_RECORD_BATCH = 500
 
 # Leak guard for the per-expert active-turn counter: a turn that dies without
 # releasing its slot stops blocking the pause after this long.  A turn may
@@ -189,13 +231,32 @@ _ACQUIRE_TURN_SCRIPT = (
     "return n"
 )
 
+# Drop a key, unless it holds something else by now.
+_FORGET_SCRIPT = (
+    'if redis.call("get", KEYS[1]) == ARGV[1] then '
+    'return redis.call("del", KEYS[1]) end '
+    "return 0"
+)
+
 # Release one turn and report how many are left; the last one out deletes
 # the key.  One script, so a turn that starts between the DECR and the DEL
 # can never have its count wiped.
 _RELEASE_TURN_SCRIPT = (
+    'redis.call("hdel", KEYS[2], ARGV[1]) '
     'local n = redis.call("decr", KEYS[1]) '
     'if n <= 0 then redis.call("del", KEYS[1]) return 0 end '
     "return n"
+)
+
+# The provider ceiling each session last pinned an expert's box with, and
+# when; a pin keeps only what all of them allow.  Recorded and read in one
+# script at the pin itself, so two turns pinning at once see each other even
+# before either is counted.  A turn's release removes its own session's entry
+# and no other, and an entry older than any turn can run is ignored.
+_PIN_CEILING_SCRIPT = (
+    'redis.call("hset", KEYS[1], ARGV[1], ARGV[2]) '
+    'redis.call("expire", KEYS[1], ARGV[3]) '
+    'return redis.call("hvals", KEYS[1])'
 )
 
 # One more reconnect attempt before a transient error surfaces: a box that
@@ -261,9 +322,14 @@ class SandboxOwner(BaseModel):
         """
         return f"{self.key()}:stream"
 
-    def egress_owner(self, user_id: str | None) -> EgressOwner:
-        """Who the egress proxy sees this box as (``backend.util.e2b_network``)."""
-        return EgressOwner(kind=self.kind, id=self.id, user_id=user_id)
+    def egress_owner(
+        self, user_id: str | None, providers: tuple[str, ...] | None = None
+    ) -> EgressOwner:
+        """Who the egress proxy sees this box as (``backend.util.e2b_network``),
+        and which of the user's providers it may use (``None``: every one)."""
+        return EgressOwner(
+            kind=self.kind, id=self.id, user_id=user_id, providers=providers
+        )
 
     def display_lock_key(self) -> str:
         """Redis key held by whoever is turning the screen on right now."""
@@ -310,6 +376,15 @@ class SandboxNotOwnedError(Exception):
     """A sandbox id resolved to a box that is not the owner's."""
 
 
+class SandboxUnavailableError(Exception):
+    """A turn's sandbox could not be set up.  The message is written for the user."""
+
+    code = "sandbox_unavailable"
+
+    def __init__(self) -> None:
+        super().__init__("Your sandbox could not be started. Please try again.")
+
+
 async def connect_owned(
     sandbox_id: str,
     owner: SandboxOwner,
@@ -317,6 +392,7 @@ async def connect_owned(
     *,
     timeout: int | None = None,
     user_id: str | None = None,
+    providers: "Ceiling" = KEEP_CEILING,
     pin_egress: bool = True,
 ) -> AsyncSandbox:
     """Connect to *sandbox_id* only if E2B says it belongs to *owner*.
@@ -331,7 +407,8 @@ async def connect_owned(
     id must be refused without ever waking someone else's box.  *timeout*
     is that limit for the owner's box (a resumed box would otherwise get the
     SDK's default).  A connect that will run work re-pins the box's egress
-    (``backend.util.e2b_network``) for *user_id*; one that only pauses or
+    (``backend.util.e2b_network``) for *user_id*, limited to *providers*
+    (by default the ceiling the box already has); one that only pauses or
     kills passes ``pin_egress=False``.
     """
     info = await _owned_info(sandbox_id, owner, api_key)
@@ -342,6 +419,7 @@ async def connect_owned(
         api_key,
         timeout=timeout,
         user_id=user_id,
+        providers=providers,
         pin_egress=pin_egress,
     )
 
@@ -358,6 +436,15 @@ async def _owned_info(
     return info
 
 
+def _refuse_unless_made_for(
+    user_id: str | None, info: SandboxInfo, owner: SandboxOwner
+) -> None:
+    if (info.metadata or {}).get(METADATA_USER) != user_id:
+        raise SandboxNotOwnedError(
+            f"Sandbox {info.sandbox_id} for {owner} was made for somebody else"
+        )
+
+
 async def _connect_pinned(
     sandbox_id: str,
     info: SandboxInfo,
@@ -366,9 +453,20 @@ async def _connect_pinned(
     *,
     timeout: int | None,
     user_id: str | None,
+    providers: "Ceiling" = KEEP_CEILING,
     pin_egress: bool,
+    session_id: str | None = None,
 ) -> AsyncSandbox:
     """Connect to *sandbox_id*, which *info* already showed to be *owner*'s."""
+
+    async def ceiling_at_pin(egress_owner: EgressOwner) -> EgressOwner:
+        # Under the box's rotation lock: concurrent pins see each other's.
+        if isinstance(providers, _KeepCeiling):
+            ceiling = await recorded_providers(sandbox_id)
+        else:
+            ceiling = await _shared_ceiling(owner, providers, sandbox_id, session_id)
+        return egress_owner.model_copy(update={"providers": ceiling})
+
     stamped = info.metadata or {}
     # Whose credentials the proxy may swap in is the box's own record too,
     # not the caller's word: processes of the user it was created for may
@@ -383,14 +481,94 @@ async def _connect_pinned(
             "it; pinning it without credentials",
             sandbox_id,
         )
-    return await connect_sandbox(
+    sandbox = await connect_sandbox(
         AsyncSandbox,
         sandbox_id,
-        owner.egress_owner(swap_user_id),
+        owner.egress_owner(swap_user_id, ()),
         apply_network=pin_egress,
+        resumes=info.state != SandboxState.RUNNING,
+        owner_at_pin=ceiling_at_pin,
         api_key=api_key,
         timeout=timeout,
     )
+    if pin_egress and swap_user_id is not None:
+        await _keep_grants(sandbox_id)
+    return sandbox
+
+
+async def _shared_ceiling(
+    owner: SandboxOwner,
+    providers: tuple[str, ...] | None,
+    sandbox_id: str | None,
+    session_id: str | None,
+) -> tuple[str, ...] | None:
+    """The ceiling a turn of *session_id* pins *owner*'s box with.
+
+    Turns share an expert's box and its egress, so a pin keeps only what every
+    live session's ceiling allows: a turn may narrow another's, never lift it.
+    A plain session's box is its own.  If the record cannot be used, the box's
+    current ceiling narrows it instead.
+    """
+    if not owner.is_expert:
+        return providers
+    now = time()
+    try:
+        redis = await get_redis_async()
+        pinned = await redis.eval(
+            _PIN_CEILING_SCRIPT,
+            1,
+            _pin_ceilings_key(owner),
+            session_id or "",
+            json.dumps(
+                {"providers": list(providers) if providers is not None else None}
+                | {"at": now}
+            ),
+            _ACTIVE_TURN_TTL,
+        )
+        ceiling = providers
+        for raw in pinned:
+            entry = json.loads(raw.decode() if isinstance(raw, bytes) else raw)
+            if entry["at"] < now - _ACTIVE_TURN_TTL:
+                continue  # A turn that ended without releasing.
+            other = entry["providers"]
+            ceiling = _narrowest(ceiling, None if other is None else tuple(other))
+        return ceiling
+    except Exception:
+        logger.warning(
+            "[E2B] Could not record the ceiling for %s; narrowing by the box's",
+            owner,
+            exc_info=True,
+        )
+        if sandbox_id is None:
+            return providers
+        return _narrowest(providers, await recorded_providers(sandbox_id))
+
+
+def _narrowest(
+    a: tuple[str, ...] | None, b: tuple[str, ...] | None
+) -> tuple[str, ...] | None:
+    """The providers both ceilings allow; ``None`` is every provider."""
+    if a is None:
+        return b
+    if b is None:
+        return a
+    return tuple(p for p in a if p in b)
+
+
+async def _keep_grants(sandbox_id: str) -> None:
+    """Renew the box's credential grants on a reconnect that will run work.
+
+    A grant lasts as long as a paused box can, but an expert's box can be
+    paused far longer and come back with the placeholders it was created
+    with; each reconnect restarts their clock.  Best effort: a failure costs
+    only those placeholders, and commands grant their own again.
+    """
+    if proxy_address() is None:
+        return
+    try:
+        await renew_box_grants(sandbox_id)
+    except Exception as exc:
+        logger.warning("[E2B] Could not renew the grants of %.12s: %s", sandbox_id, exc)
 
 
 def _as_owner(owner: "SandboxOwner | str") -> SandboxOwner:
@@ -398,10 +576,6 @@ def _as_owner(owner: "SandboxOwner | str") -> SandboxOwner:
     if isinstance(owner, SandboxOwner):
         return owner
     return SandboxOwner(kind="session", id=owner)
-
-
-def _sandbox_key(session_id: str) -> str:
-    return SandboxOwner(kind="session", id=session_id).key()
 
 
 async def _get_stored_sandbox_id(owner: SandboxOwner) -> str | None:
@@ -429,8 +603,40 @@ class SandboxLookupError(Exception):
     """
 
 
-async def list_owned_sandboxes(owner: SandboxOwner, api_key: str) -> list[SandboxInfo]:
-    """The owner's boxes as E2B lists them, newest first.
+async def forget_ended_box(sandbox_id: str, metadata: Mapping[str, str]) -> None:
+    """Drop what is kept about a box that is gone: its proxy credential, its place
+    among the running ones, and the record of its chat or expert, found by the
+    box's own stamp, unless that names another box by now."""
+    await forget_sandbox(sandbox_id)
+    stamped = SandboxMetadata.parse(metadata)
+    kind, _, owner_id = stamped.owner.partition(":") if stamped else ("", "", "")
+    if kind == "session":
+        owner = SandboxOwner(kind="session", id=owner_id)
+    elif kind == "expert":
+        owner = SandboxOwner(kind="expert", id=owner_id)
+    else:
+        return
+    redis = await get_redis_async()
+    await cast(Any, redis.eval(_FORGET_SCRIPT, 1, owner.key(), sandbox_id))
+
+
+async def count_recorded_boxes(owners: Sequence[SandboxOwner]) -> int:
+    """How many of *owners* have a box on record in Redis, where an entry outlives
+    the box's last use by 30 days. Asks E2B nothing."""
+    redis = await get_redis_async()
+    recorded = 0
+    for start in range(0, len(owners), _RECORD_BATCH):
+        batch = owners[start : start + _RECORD_BATCH]
+        ids = await redis.mget_nonatomic([owner.key() for owner in batch])
+        recorded += sum(1 for sandbox_id in ids if sandbox_id)
+    return recorded
+
+
+async def list_owned_sandboxes(
+    owner: SandboxOwner, api_key: str, *, user_id: str | None = None
+) -> list[SandboxInfo]:
+    """The owner's boxes as E2B lists them, newest first; with *user_id*, only
+    the ones made for that person.
 
     A running box sorts before a paused one.  Listing never connects, so a
     paused box stays paused — connecting is what auto-resume reacts to.
@@ -439,7 +645,8 @@ async def list_owned_sandboxes(owner: SandboxOwner, api_key: str) -> list[Sandbo
     try:
         paginator = AsyncSandbox.list(
             query=SandboxQuery(
-                metadata=owner.metadata(),
+                metadata=owner.metadata()
+                | ({METADATA_USER: user_id} if user_id else {}),
                 state=[SandboxState.RUNNING, SandboxState.PAUSED],
             ),
             limit=10,
@@ -461,8 +668,9 @@ async def list_owned_sandboxes(owner: SandboxOwner, api_key: str) -> list[Sandbo
 async def find_owned_sandbox_id(owner: SandboxOwner, api_key: str) -> str | None:
     """Recover an expert's box through the E2B API when Redis has forgotten it.
 
-    Session sandboxes are Redis-only: losing that key just means a fresh
-    scratch sandbox, which is not worth a control-plane round-trip.  For an
+    Session sandboxes are Redis-only: their key outlives any gap between turns
+    a chat is likely to have, so a lookup on every new chat's first turn is
+    not worth the control-plane round-trip.  For an
     expert the box *is* the state, so we query E2B by the owner metadata every
     sandbox is stamped with, preferring a running box over a paused one and
     the newest of several (a lost creation race can leave duplicates).
@@ -492,7 +700,9 @@ async def _try_reconnect(
     *,
     timeout: int | None = None,
     user_id: str | None = None,
+    providers: "Ceiling" = KEEP_CEILING,
     template: str | None = None,
+    session_id: str | None = None,
 ) -> "AsyncSandbox | None":
     """Reconnect to the owner's box, or ``None`` if it is gone.
 
@@ -503,6 +713,10 @@ async def _try_reconnect(
     The box may be perfectly fine, and replacing it on a guess would fork
     everything on it that is not in a volume: the screen, running processes,
     installed tools.  *timeout* re-arms the box's running-time limit.
+
+    A chat's box that was not made for *user_id* counts as gone too, and stays
+    as it is.  One with no user on it was made for nobody signed in: every chat
+    box has had its user on it since boxes were first stamped with an owner.
     """
     owner = _as_owner(owner)
     try:
@@ -510,6 +724,8 @@ async def _try_reconnect(
         # wakes anything.  The state read with it says whether this connect is
         # what resumes the box.
         info = await _owned_info(sandbox_id, owner, api_key)
+        if not owner.is_expert:
+            _refuse_unless_made_for(user_id, info, owner)
         if template and await _retire_superseded_box(
             sandbox_id, info, owner, template, api_key
         ):
@@ -522,7 +738,9 @@ async def _try_reconnect(
             api_key,
             timeout=timeout,
             user_id=user_id,
+            providers=providers,
             pin_egress=True,
+            session_id=session_id,
         )
     except SandboxNotOwnedError as exc:
         logger.warning("[E2B] Refusing reconnect: %s", exc)
@@ -632,6 +850,24 @@ def _active_turns_key(owner: SandboxOwner) -> str:
     return f"{owner.key()}:active"
 
 
+async def forget_turn_ceiling(session_id: str, expert_id: str | None) -> None:
+    """Drop the ceiling a turn of *session_id* recorded on its expert's box,
+    for a turn whose box never came up: its release will not run, and the
+    entry would hold every other session's pin down until it expires."""
+    owner = SandboxOwner.for_session(session_id, expert_id)
+    if not owner.is_expert:
+        return
+    with contextlib.suppress(Exception):
+        redis = await get_redis_async()
+        await redis.hdel(_pin_ceilings_key(owner), session_id)
+
+
+def _pin_ceilings_key(owner: SandboxOwner) -> str:
+    # Tagged with the whole turn-counter key, so on Redis Cluster both hash to
+    # one slot: the release script touches the two together.
+    return f"{{{_active_turns_key(owner)}}}:ceilings"
+
+
 async def _acquire_turn(owner: SandboxOwner) -> None:
     """Count this turn on an expert's box so another turn's end can't pause it.
 
@@ -656,14 +892,18 @@ async def count_expert_turn(session_id: str, expert_id: str | None) -> None:
     await _acquire_turn(SandboxOwner.for_session(session_id, expert_id))
 
 
-async def _release_turn(owner: SandboxOwner) -> bool:
+async def _release_turn(owner: SandboxOwner, session_id: str | None = None) -> bool:
     """Return ``True`` when the box may be paused: no other turn is still on it."""
     if not owner.is_expert:
         return True
     try:
         redis = await get_redis_async()
         key = _active_turns_key(owner)
-        remaining = int(await redis.eval(_RELEASE_TURN_SCRIPT, 1, key))
+        remaining = int(
+            await redis.eval(
+                _RELEASE_TURN_SCRIPT, 2, key, _pin_ceilings_key(owner), session_id or ""
+            )
+        )
         if remaining <= 0:
             return True
         logger.info(
@@ -684,6 +924,43 @@ async def _release_turn(owner: SandboxOwner) -> bool:
         return False
 
 
+async def _placeholder_grants(
+    egress_owner: EgressOwner, session_id: str | None = None
+) -> dict[str, str]:
+    """The credentials a new box starts with in its own environment, when it
+    egresses through the swap proxy, and which are granted to it.
+
+    A chat's own box (*session_id*) starts with the chat's picks, so a chat
+    that picked account B is not also granted the default A.  An expert's box
+    is shared by its chats, so no one chat's pick applies: it starts with the
+    user's default for each provider, among the credentials granted to it.
+
+    Commands get their variables per call as well (``bash_exec``); these are
+    for what does not start through a command, the desktop's browser and
+    terminal among them.  Nothing without the proxy: the real token is never
+    put in the box's environment.
+    """
+    if proxy_address() is None or not egress_owner.swaps:
+        return {}
+    assert egress_owner.user_id is not None  # ``swaps`` requires one
+    try:
+        selected = await selected_credentials(session_id) if session_id else None
+        allowed_ids = await expert_allowed_ids(
+            egress_owner.user_id,
+            egress_owner.id if egress_owner.kind == "expert" else None,
+        )
+        return await placeholder_grants(
+            egress_owner.user_id,
+            providers=egress_owner.providers,
+            selected=selected,
+            allowed_ids=allowed_ids,
+        )
+    except Exception as exc:
+        # Commands still get theirs; a box without them is no less safe.
+        logger.warning("[E2B] No placeholder env for %s: %s", egress_owner, exc)
+        return {}
+
+
 async def get_or_create_owner_sandbox(
     owner: SandboxOwner,
     api_key: str,
@@ -695,6 +972,7 @@ async def get_or_create_owner_sandbox(
     user_id: str | None = None,
     session_id: str | None = None,
     count_turn: bool = True,
+    providers: "Ceiling" = KEEP_CEILING,
 ) -> AsyncSandbox:
     """Return the owner's E2B sandbox, creating it if needed.
 
@@ -715,7 +993,13 @@ async def get_or_create_owner_sandbox(
     another turn's end cannot pause it; pass ``False`` when opening the box
     from outside a turn (turning its screen on from the UI), or when the
     release is not yet guaranteed to run and ``count_expert_turn`` follows.
-    *user_id* / *session_id* are provenance only, stamped on a newly created box.
+    *user_id* / *session_id* are stamped on a newly created box. The session
+    also receives a notice if the new box replaces a gone one.
+    *providers* is the turn's ceiling on the user's connected accounts
+    (``permissions.allowed_providers``), recorded when the box's egress is
+    pinned; ``None`` leaves every provider usable.  Left out, a reconnect
+    keeps the ceiling the box already has, and a new box (opened from the UI,
+    outside any turn) gets every provider; a turn always passes its own.
 
     Raises :class:`SandboxLookupError` when E2B cannot say whether an expert
     already has a box: a fresh box would fork the expert's durable state.
@@ -750,8 +1034,12 @@ async def get_or_create_owner_sandbox(
                     api_key,
                     timeout=timeout,
                     user_id=user_id,
+                    providers=providers,
                     template=template,
+                    session_id=session_id,
                 )
+            except SandboxLimitError:
+                raise
             except Exception as exc:
                 if value in retried_ids:
                     raise
@@ -762,7 +1050,7 @@ async def get_or_create_owner_sandbox(
                 logger.warning(
                     "[E2B] Reconnect to %.12s failed (%s); retrying once", value, exc
                 )
-                await asyncio.sleep(_RECONNECT_RETRY_DELAY_SECONDS)
+                await sleep(_RECONNECT_RETRY_DELAY_SECONDS)
                 continue
             if sandbox:
                 logger.info("[E2B] Reconnected to %.12s for %s", value, owner)
@@ -777,7 +1065,7 @@ async def get_or_create_owner_sandbox(
 
         if value == _CREATING_SENTINEL:
             # Another coroutine is creating — wait for it to finish.
-            await asyncio.sleep(_WAIT_INTERVAL_SECONDS)
+            await sleep(_WAIT_INTERVAL_SECONDS)
             continue
 
         # No sandbox and no active creation.  Our own image is built on the
@@ -792,7 +1080,7 @@ async def get_or_create_owner_sandbox(
         )
         if not claimed:
             # Race lost — another coroutine just claimed it.
-            await asyncio.sleep(0.1)
+            await sleep(0.1)
             continue
 
         # We hold the slot — create the sandbox with per-attempt timeout and
@@ -814,13 +1102,25 @@ async def get_or_create_owner_sandbox(
             # At most _SANDBOX_CREATE_MAX_RETRIES − 1 = 2 sandboxes can
             # leak per incident.
             mounts = await _resolve_volume_mounts(volume_mounts, api_key)
+            egress_owner = owner.egress_owner(
+                user_id,
+                (
+                    None
+                    if isinstance(providers, _KeepCeiling)
+                    else await _shared_ceiling(owner, providers, None, session_id)
+                ),
+            )
+            box_grants = await _placeholder_grants(
+                egress_owner, None if owner.is_expert else session_id
+            )
+            box_env = placeholder_env(box_grants) if box_grants else {}
             last_exc: Exception | None = None
             for attempt in range(1, _SANDBOX_CREATE_MAX_RETRIES + 1):
                 try:
                     sandbox = await asyncio.wait_for(
                         create_sandbox(
                             AsyncSandbox,
-                            owner.egress_owner(user_id),
+                            egress_owner,
                             template=template,
                             api_key=api_key,
                             timeout=timeout,
@@ -832,11 +1132,14 @@ async def get_or_create_owner_sandbox(
                                 template=template,
                                 mounts="attached" if mounts else "none",
                             ),
+                            **({"envs": box_env} if box_env else {}),
                         ),
                         timeout=_SANDBOX_CREATE_TIMEOUT_SECONDS,
                     )
                     last_exc = None
                     break
+                except SandboxLimitError:
+                    raise
                 except Exception as exc:
                     last_exc = exc
                     logger.warning(
@@ -860,7 +1163,7 @@ async def get_or_create_owner_sandbox(
                         )
                         mounts = None
                     if attempt < _SANDBOX_CREATE_MAX_RETRIES:
-                        await asyncio.sleep(2 ** (attempt - 1))  # 1 s, 2 s
+                        await sleep(2 ** (attempt - 1))  # 1 s, 2 s
 
             if last_exc is not None:
                 # The template may have gone away since this process last
@@ -869,6 +1172,17 @@ async def get_or_create_owner_sandbox(
                 raise last_exc
 
             assert sandbox is not None  # guaranteed: last_exc is None iff break was hit
+            if box_grants:
+                try:
+                    await grant_to_box(sandbox.sandbox_id, box_grants)
+                except Exception as exc:
+                    # Its own placeholders then resolve to nothing; commands
+                    # grant theirs again, so the box stays usable.
+                    logger.warning(
+                        "[E2B] Could not grant credentials to %.12s: %s",
+                        sandbox.sandbox_id,
+                        exc,
+                    )
             await take_baseline(sandbox)
             if mounts:
                 with contextlib.suppress(Exception):
@@ -909,6 +1223,8 @@ async def get_or_create_owner_sandbox(
             raise
 
         logger.info("[E2B] Created sandbox %.12s for %s", sandbox.sandbox_id, owner)
+        if failed_ids and session_id:
+            await _mark_replaced(session_id, workspace_attached=bool(mounts))
         if count_turn:
             await _acquire_turn(owner)
         return sandbox
@@ -927,6 +1243,7 @@ async def get_or_create_sandbox(
     expert_id: str | None = None,
     user_id: str | None = None,
     count_turn: bool = True,
+    providers: "Ceiling" = KEEP_CEILING,
 ) -> AsyncSandbox:
     """The sandbox for this turn (the session's, or its expert's), counting the turn.
 
@@ -943,7 +1260,27 @@ async def get_or_create_sandbox(
         user_id=user_id,
         session_id=session_id,
         count_turn=count_turn,
+        providers=providers,
     )
+
+
+async def _mark_replaced(session_id: str, *, workspace_attached: bool) -> None:
+    """Tell the next turn its box replaced a gone one, with its mount state.
+
+    Best effort: the new box is already the owner's, and a missing notice
+    costs less than failing the turn.
+    """
+    try:
+        redis = await get_redis_async()
+        await redis.set(
+            sandbox_replaced_key(session_id),
+            "1" if workspace_attached else "no_workspace",
+            ex=REPLACED_FLAG_TTL,
+        )
+    except Exception as exc:
+        logger.warning(
+            "[E2B] Could not flag a replaced box for %.12s: %s", session_id, exc
+        )
 
 
 async def _act_on_sandbox(
@@ -958,11 +1295,10 @@ async def _act_on_sandbox(
 ) -> bool:
     """Connect to the owner's sandbox and run *fn* on it.
 
-    Shared by ``pause_sandbox``, ``kill_sandbox`` and
-    ``kill_expert_sandbox``.  Returns ``True`` on success, ``False`` when no
-    sandbox is found or the action fails.  If *clear_stored_id* is ``True``,
-    the sandbox_id is removed from Redis only after the action succeeds so a
-    failed kill can be retried.
+    Shared by ``pause_sandbox`` and ``kill_expert_sandbox``.  Returns ``True``
+    on success, ``False`` when no sandbox is found or the action fails.  If
+    *clear_stored_id* is ``True``, the sandbox_id is removed from Redis only
+    after the action succeeds so a failed kill can be retried.
     """
     if sandbox_id is None:
         sandbox_id = await _get_stored_sandbox_id(owner)
@@ -1018,7 +1354,7 @@ async def pause_sandbox(
     Safe to call even when no sandbox exists for the session.
     """
     owner = SandboxOwner.for_session(session_id, expert_id)
-    if not await _release_turn(owner):
+    if not await _release_turn(owner, session_id):
         return False
     revoked = False
 
@@ -1055,7 +1391,7 @@ async def pause_sandbox_direct(
     box is deliberately left running.
     """
     owner = SandboxOwner.for_session(session_id, expert_id)
-    if not await _release_turn(owner):
+    if not await _release_turn(owner, session_id):
         return False
     revoked = await _revoke_stream(owner, sandbox)
     try:
@@ -1115,7 +1451,7 @@ async def keep_sandbox_running(
 
 async def _extend_running_limit(sandbox: "AsyncSandbox", seconds: int) -> bool:
     """Set the box's limit to *seconds* from now unless it already ends later."""
-    wanted_end = time.time() + seconds
+    wanted_end = time() + seconds
     try:
         info = await asyncio.wait_for(
             sandbox.get_info(), timeout=_E2B_API_TIMEOUT_SECONDS
@@ -1141,33 +1477,116 @@ async def _extend_running_limit(sandbox: "AsyncSandbox", seconds: int) -> bool:
     return True
 
 
-async def kill_sandbox(session_id: str, api_key: str) -> bool:
-    """Kill a session's box: the chat is gone, so is its scratch computer.
+async def cached_chat_sandbox_id(session_id: str) -> str | None:
+    """The box a chat about to be deleted has.  Never raises: ``kill_sandbox``
+    finds one whose id could not be read by its stamp."""
+    owner = SandboxOwner(kind="session", id=session_id)
+    try:
+        return await _get_stored_sandbox_id(owner)
+    except Exception:
+        logger.warning("[E2B] Could not read the box of %s", owner, exc_info=True)
+        return None
 
-    Only ever touches a *session* box: an expert session has none under its
+
+async def forget_chat_sandbox(session_id: str, sandbox_id: str) -> None:
+    """Forget a deleted chat's box and its screen, but not those a new chat with
+    the same id has by now.
+
+    Called before the kill starts: however long that takes, and if it fails,
+    the chat's id leads to that box no more.  Never raises, since the chat is
+    already gone.
+    """
+    owner = SandboxOwner(kind="session", id=session_id)
+    try:
+        redis = await get_redis_async()
+        await redis.eval(_FORGET_SCRIPT, 1, owner.key(), sandbox_id)
+        # Read first: a new screen's password is another one, and stays.
+        password = await redis.get(owner.stream_key())
+        shown = await redis.eval(_FORGET_SCRIPT, 1, owner.display_key(), sandbox_id)
+        if shown and password is not None:
+            await redis.eval(_FORGET_SCRIPT, 1, owner.stream_key(), password)
+    except Exception:
+        logger.warning("[E2B] Could not forget the box of %s", owner, exc_info=True)
+
+
+async def kill_sandbox(
+    session_id: str, api_key: str, *, user_id: str, sandbox_id: str | None = None
+) -> bool:
+    """Kill a deleted chat's boxes: the chat is gone, so is its scratch computer.
+
+    *sandbox_id* is what ``cached_chat_sandbox_id`` answered while the chat was
+    still there: a new chat may be using the same id by now.  Any others stamped
+    for both the chat and *user_id*, whose chat it was, are ended as well.  One
+    made for somebody else never is, so their new chat keeps its box.  The same
+    person's new chat loses its box if they reuse the id before this is done,
+    and gets another with their volume on it.
+
+    Only ever touches *session* boxes: an expert session has none under its
     own id, so deleting an expert chat leaves the expert's computer alone
     (see ``kill_expert_sandbox`` for the archive path).
 
-    Returns ``True`` if a sandbox was found and killed, ``False`` otherwise.
-    Safe to call even when no sandbox exists for the session.
+    Returns ``True`` if a sandbox was found and none is left, ``False``
+    otherwise.  Safe to call even when no sandbox exists for the session.
     """
     owner = SandboxOwner(kind="session", id=session_id)
-    sandbox_id = await _get_stored_sandbox_id(owner)
-    if not sandbox_id:
-        return await _kill_legacy_desktops(owner, api_key) > 0
-    killed = await _act_on_sandbox(
-        owner,
-        api_key,
-        "kill",
-        lambda sb: sb.kill(),
-        sandbox_id=sandbox_id,
-        clear_stored_id=True,
-    )
-    if killed:
-        await _forget_owner_state(owner)
+    left = {sandbox_id} if sandbox_id else set()
+    listed = killed = False
+    for attempt in range(_CHAT_KILL_ATTEMPTS):
+        if attempt:
+            await sleep(2**attempt)
+        if not listed:
+            try:
+                boxes = await list_owned_sandboxes(owner, api_key, user_id=user_id)
+                left |= {box.sandbox_id for box in boxes}
+                listed = True
+            except SandboxLookupError as exc:
+                logger.warning("[E2B] Delete of %s: %s", owner, exc)
+        for box_id in tuple(left):
+            try:
+                killed |= await _kill_chat_box(box_id, owner, api_key, user_id)
+                left.discard(box_id)
+            except Exception as exc:
+                logger.warning(
+                    "[E2B] Could not kill %s's box %s: %s", owner, box_id, exc
+                )
+        if listed and not left:
+            break
+    else:
+        # An error, so that it raises an alert: a paused box has no expiry.
+        logger.error(
+            "[E2B] Deleted chat %s may have left boxes behind that nothing else "
+            "ends: %s",
+            session_id,
+            ", ".join(sorted(left)) or "they could not be listed",
+        )
     await _kill_legacy_desktops(owner, api_key)
-    # The current box is the verdict: a swept old desktop must not report a
-    # failed kill of it as done.
+    return killed and not left
+
+
+async def _kill_chat_box(
+    sandbox_id: str, owner: SandboxOwner, api_key: str, user_id: str
+) -> bool:
+    """Kill one box if it is *owner*'s and wasn't made for somebody else than
+    *user_id*; ``False`` when there is none to kill.
+
+    By id, without connecting: a connect would first resume a paused box.
+    """
+    try:
+        async with asyncio.timeout(_E2B_API_TIMEOUT_SECONDS):
+            info = await _owned_info(sandbox_id, owner, api_key)
+            # One that names nobody goes with the chat it is on record for.
+            if METADATA_USER in (info.metadata or {}):
+                _refuse_unless_made_for(user_id, info, owner)
+            killed = await AsyncSandbox.kill(sandbox_id, api_key=api_key)
+    except NotFoundException:
+        return False
+    except SandboxNotOwnedError as exc:
+        # Another member's, in a chat with several people. No alert: what becomes
+        # of those is still open (``docs/engineering/shared-chats.md``).
+        logger.warning("[E2B] Deleted chat %s leaves a box behind: %s", owner.id, exc)
+        return False
+    await forget_sandbox(sandbox_id)
+    logger.info("[E2B] Killed sandbox %.12s for %s", sandbox_id, owner)
     return killed
 
 
@@ -1257,7 +1676,10 @@ async def _forget_owner_state(owner: SandboxOwner) -> None:
     with contextlib.suppress(Exception):
         redis = await get_redis_async()
         await redis.delete(
-            owner.display_key(), owner.stream_key(), _active_turns_key(owner)
+            owner.display_key(),
+            owner.stream_key(),
+            _active_turns_key(owner),
+            _pin_ceilings_key(owner),
         )
 
 

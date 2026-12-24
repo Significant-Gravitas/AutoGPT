@@ -29,9 +29,22 @@ To enable effective triage and remediation, reports should include:
 - Step-by-step instructions to verify/exploit the vulnerability
 - Version number, commit hash, or environment details
 - Proof-of-concept code, scripts, or screenshots (where appropriate)
-- Any known mitigations or suggested fixes
+- A patch that fixes the vulnerability (see 3.1)
+- Any known mitigations
 
 Incomplete reports may delay investigation.
+
+### 3.1 Patches
+
+Please attach a patch that fixes the vulnerability to every report. It lets us confirm the issue and release a fix sooner.
+
+- **Base**: the latest `dev` branch if you can; say which commit the patch applies to
+- **Format**: `git format-patch` output where possible, otherwise a unified diff
+- **Content**: only the fix, plus a test that fails without it where practical
+- **Delivery**: in a GitHub Security Advisory report, paste the patch into the report or a comment as a fenced `diff` code block; by email, attach it as a `.patch` file
+- **Confidentiality**: do not open a public pull request with the fix or push it to a public fork or branch, as either discloses the vulnerability
+
+We may adapt your patch or fix the issue another way. If you cannot write a patch, report the vulnerability anyway: do not delay a report to finish one.
 
 ## 4. Response and Remediation Process
 
@@ -175,41 +188,57 @@ This policy:
 
 ## 13. Acknowledgments
 
-We thank the following security researchers for contributing responsibly to improving the security of AutoGPT:
+We thank the following security researchers for contributing responsibly to improving the security of AutoGPT.
 
-- [@lukas-eu](https://github.com/lukas-eu) – 3 advisories
-- [@AgentSec](https://github.com/AgentSec) – 11 advisories
-- Joshua Rogers ([@MegaManSec](https://github.com/MegaManSec)) – 2 advisories
-- Gecko Security ([@geckosecurity](https://github.com/geckosecurity)) – 1 advisory
-- JJ ([@jjjutla](https://github.com/jjjutla)) – 1 advisory
-- Artemiy ([@nkoorty](https://github.com/nkoorty)) – 1 advisory
-- [@rahulgovind](https://github.com/rahulgovind) – 1 advisory
-- Panuganti Siva Aditya ([@sivaadityacoder](https://github.com/sivaadityacoder)) – 1 advisory
-- Sunwoo Lee ([@programsurf](https://github.com/programsurf)) – 2 advisories
-- [@daeungdaeung](https://github.com/daeungdaeung) – 2 advisories
-- Seunghyun Yoon ([@yoonsh](https://github.com/yoonsh)) – 1 advisory
-- @lubroai – 2 advisories
-- [@ltduc147](https://github.com/ltduc147) – 1 advisory
-- [@222n5](https://github.com/222n5) – 3 advisories
-- [@ygboy777-alt](https://github.com/ygboy777-alt) – 1 advisory
-- [@S4nso](https://github.com/S4nso) – 1 advisory
-- [@CYC4D](https://github.com/CYC4D) – 1 advisory
-- [@Mirr2](https://github.com/Mirr2) – 1 advisory
-- Minjoon Gregorio Kim ([@Greg-Kim](https://github.com/Greg-Kim)) – 1 advisory
-- Dirstibone ([@1024wlsdud](https://github.com/1024wlsdud)) – 1 advisory
-- [@johnatzeropath](https://github.com/johnatzeropath) – 1 advisory
-- [@LeftenantZero](https://github.com/LeftenantZero) – 1 advisory
-- [@dxlerYT](https://github.com/dxlerYT) – 1 advisory
-- Jiaqi Luo ([@lhahah](https://github.com/lhahah)) – 1 advisory
-- Pavan Nallamothu ([@pavanchow](https://github.com/pavanchow)) – 1 advisory
-- Johnathan ([@TrebledJ](https://github.com/TrebledJ)) – 1 advisory
-- [@sai-sh](https://github.com/sai-sh) – 1 advisory
-- [@Acce1erator-R](https://github.com/Acce1erator-R) – 1 advisory
-- Edward-x ([@YLChen-007](https://github.com/YLChen-007)) – 1 advisory
-- 狗and猫 ([@Fushuling](https://github.com/Fushuling)) – 1 advisory
-- RacerZ ([@RacerZ-fighting](https://github.com/RacerZ-fighting)) – 1 advisory
-- Ace ([@Fried-Squid](https://github.com/Fried-Squid)) – 1 advisory
-- David Carliez ([@DavidCarliez](https://github.com/DavidCarliez)) – 1 advisory
-- [@long2809-exploi](https://github.com/long2809-exploi) – 1 advisory
+Credits are synchronized from public GitHub advisories after researchers accept them. See the [advisory release-note procedure](docs/engineering/security-advisory-release-notes.md).
 
-**Last updated: September 2026**
+<!-- security-credits:start -->
+### Published advisory credits
+
+Accepted reporter, finder and analyst credits on published advisories:
+
+- Dirstibone ([@1024wlsdud](https://github.com/1024wlsdud))
+- [@222n5](https://github.com/222n5)
+- [@360AlphaLab](https://github.com/360AlphaLab)
+- [@Acce1erator-R](https://github.com/Acce1erator-R)
+- [@AgentSec](https://github.com/AgentSec)
+- [@CYC4D](https://github.com/CYC4D)
+- [@daeungdaeung](https://github.com/daeungdaeung)
+- David Carliez ([@DavidCarliez](https://github.com/DavidCarliez))
+- [@dxlerYT](https://github.com/dxlerYT)
+- Ace ([@Fried-Squid](https://github.com/Fried-Squid))
+- 狗and猫 ([@Fushuling](https://github.com/Fushuling))
+- Gecko Security ([@geckosecurity](https://github.com/geckosecurity))
+- Minjoon Gregorio Kim ([@Greg-Kim](https://github.com/Greg-Kim))
+- JJ ([@jjjutla](https://github.com/jjjutla))
+- [@johnatzeropath](https://github.com/johnatzeropath)
+- [@LeftenantZero](https://github.com/LeftenantZero)
+- [@ljq-sec](https://github.com/ljq-sec)
+- [@long2809-exploi](https://github.com/long2809-exploi)
+- [@ltduc147](https://github.com/ltduc147)
+- [@lubroai](https://github.com/lubroai)
+- [@lukas-eu](https://github.com/lukas-eu)
+- Joshua Rogers ([@MegaManSec](https://github.com/MegaManSec))
+- [@Mirr2](https://github.com/Mirr2)
+- Artemiy ([@nkoorty](https://github.com/nkoorty))
+- Pavan Nallamothu ([@pavanchow](https://github.com/pavanchow))
+- Sunwoo Lee ([@programsurf](https://github.com/programsurf))
+- RacerZ ([@RacerZ-fighting](https://github.com/RacerZ-fighting))
+- [@rahulgovind](https://github.com/rahulgovind)
+- [@REYu6](https://github.com/REYu6)
+- [@S4nso](https://github.com/S4nso)
+- [@sai-sh](https://github.com/sai-sh)
+- [@sfwani](https://github.com/sfwani)
+- Panuganti Siva Aditya ([@sivaadityacoder](https://github.com/sivaadityacoder))
+- Johnathan ([@TrebledJ](https://github.com/TrebledJ))
+- [@ygboy777-alt](https://github.com/ygboy777-alt)
+- Edward-x ([@YLChen-007](https://github.com/YLChen-007))
+- Seunghyun Yoon ([@yoonsh](https://github.com/yoonsh))
+
+<!-- security-credits:end -->
+
+### Historical acknowledgments
+
+These previously published acknowledgments are retained separately from the generated list.
+
+- Jiaqi Luo ([@lhahah](https://github.com/lhahah))

@@ -7,14 +7,14 @@ frontend can list available tools on an MCP server before placing a block.
 
 import asyncio
 import logging
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from urllib.parse import urlparse
 
 import fastapi
-from autogpt_libs.auth import get_user_id
 from fastapi import Security
 from pydantic import BaseModel, Field, SecretStr, field_validator
 
+from backend.api.credential_scope import credential_user_id, oauth_credential_scope
 from backend.api.features.integrations.router import (
     CredentialsMetaResponse,
     to_meta_response,
@@ -24,6 +24,7 @@ from backend.api.features.mcp.oauth_registration import (
     check_preregistered_endpoints,
     preregistered_client,
     preregistered_revocation_endpoint,
+    requested_scopes,
     requires_registered_client,
     select_client_auth_method,
 )
@@ -37,14 +38,22 @@ from backend.blocks.mcp.helpers import (
     is_manual_mcp_credential,
     mcp_authorization_header,
     normalize_mcp_url,
+    release_mcp_credential_leases,
     server_host,
 )
 from backend.blocks.mcp.oauth import MCPOAuthHandler, MCPTokenEndpointAuthMethod
+from backend.data.entitlement import enforce_payment_paywall
 from backend.data.model import OAuth2Credentials
+from backend.integrations.credential_lease import (
+    CredentialLease,
+    run_with_credential_lease_guard,
+)
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.integrations.mcp_catalog import get_mcp_catalog_entry_for_url
 from backend.integrations.providers import ProviderName
+from backend.util.product_analytics import track_integration_connected
 from backend.util.request import (
+    ALLOWED_SCHEMES,
     AUTH_STATUS_CODES,
     CREDENTIAL_REJECTED_STATUS_CODES,
     HTTPClientError,
@@ -57,7 +66,10 @@ from backend.util.settings import Settings
 logger = logging.getLogger(__name__)
 
 settings = Settings()
-router = fastapi.APIRouter(tags=["mcp"])
+# Every route here reaches a server the user names.
+router = fastapi.APIRouter(
+    tags=["mcp"], dependencies=[fastapi.Depends(enforce_payment_paywall)]
+)
 creds_manager = IntegrationCredentialsManager()
 
 # Verifying a token is best-effort; it must never outlast a user's patience.
@@ -123,7 +135,7 @@ class DiscoverToolsResponse(BaseModel):
 )
 async def discover_tools(
     request: DiscoverToolsRequest,
-    user_id: Annotated[str, Security(get_user_id)],
+    user_id: Annotated[str, Security(credential_user_id)],
 ) -> DiscoverToolsResponse:
     """
     Connect to an MCP server and return its available tools.
@@ -137,6 +149,7 @@ async def discover_tools(
     except ValueError as e:
         raise fastapi.HTTPException(status_code=400, detail=f"Invalid server URL: {e}")
 
+    mcp_leases: list[CredentialLease] = []
     authorization: str | None = None
     explicit_token = (
         request.auth_token.get_secret_value() if request.auth_token else None
@@ -149,16 +162,23 @@ async def discover_tools(
     elif request.use_saved_credentials:
         # Auto-use stored MCP credential when no explicit token is provided.
         stored_credential = await auto_lookup_mcp_credential(
-            user_id, normalize_mcp_url(request.server_url)
+            user_id, normalize_mcp_url(request.server_url), mcp_leases
         )
         if stored_credential:
             authorization = mcp_authorization_header(stored_credential)
 
     client = MCPClient(request.server_url, authorization=authorization)
+    hostname = server_host(request.server_url)
+
+    async def initialize_and_list_tools():
+        init_result = await client.initialize()
+        return init_result, await client.list_tools()
 
     try:
-        init_result = await client.initialize()
-        tools = await client.list_tools()
+        init_result, tools = await run_with_credential_lease_guard(
+            initialize_and_list_tools(),
+            mcp_leases,
+        )
     except HTTPClientError as e:
         if e.status_code in AUTH_STATUS_CODES:
             raise fastapi.HTTPException(
@@ -166,7 +186,24 @@ async def discover_tools(
                 detail="This MCP server requires authentication. "
                 "Please provide a valid auth credential.",
             )
-        raise fastapi.HTTPException(status_code=502, detail=str(e))
+        if e.status_code == 429:
+            raise fastapi.HTTPException(
+                status_code=429,
+                detail=f"{hostname} is rate-limiting requests (HTTP 429). "
+                "Please try again shortly.",
+            )
+        # The error text carries the site's whole error page; keep only the status.
+        raise fastapi.HTTPException(
+            status_code=400,
+            detail=f"No MCP server answered at {hostname} (HTTP {e.status_code}). "
+            "Please check the URL.",
+        )
+    except HTTPServerError as e:
+        raise fastapi.HTTPException(
+            status_code=502,
+            detail=f"{hostname} failed to answer (HTTP {e.status_code}). "
+            "Please try again later.",
+        )
     except MCPClientError as e:
         raise fastapi.HTTPException(status_code=502, detail=str(e))
     except Exception as e:
@@ -175,8 +212,8 @@ async def discover_tools(
             detail=f"Failed to connect to MCP server: {e}",
         )
     finally:
-        # Release any legacy session; a no-op on stateless servers.
         await client.close()
+        await release_mcp_credential_leases(mcp_leases)
 
     return DiscoverToolsResponse(
         tools=[
@@ -188,9 +225,7 @@ async def discover_tools(
             for t in tools
         ],
         server_name=(
-            init_result.get("serverInfo", {}).get("name")
-            or server_host(request.server_url)
-            or "MCP"
+            init_result.get("serverInfo", {}).get("name") or hostname or "MCP"
         ),
         protocol_version=init_result.get("protocolVersion"),
     )
@@ -207,6 +242,10 @@ class MCPOAuthLoginRequest(BaseModel):
         default=None,
         description="OAuth scopes to request. Omit or use null to use catalogue or discovered defaults; "
         "an empty list requests no scopes.",
+    )
+    client: Literal["native"] | None = Field(
+        default=None,
+        description="Set to native when the mobile app starts the sign-in",
     )
 
     @field_validator("scopes")
@@ -238,7 +277,7 @@ class MCPOAuthLoginResponse(BaseModel):
 )
 async def mcp_oauth_login(
     request: MCPOAuthLoginRequest,
-    user_id: Annotated[str, Security(get_user_id)],
+    user_id: Annotated[str, Security(credential_user_id)],
 ) -> MCPOAuthLoginResponse:
     """
     Discover OAuth metadata from the MCP server and return a login URL.
@@ -259,19 +298,16 @@ async def mcp_oauth_login(
     server_url = normalize_mcp_url(request.server_url)
     frontend_base_url = settings.config.frontend_base_url
     catalog_entry = get_mcp_catalog_entry_for_url(server_url)
-    catalog_scopes: list[str] | None = None
-    if catalog_entry:
-        if "oauth" not in catalog_entry.mcp_server.auth_methods:
-            raise fastapi.HTTPException(
-                status_code=400,
-                detail={
-                    "code": NO_OAUTH_CODE,
-                    "message": f"{catalog_entry.display_name} uses "
-                    f"{' / '.join(catalog_entry.mcp_server.auth_methods)} "
-                    f"authentication. {catalog_entry.mcp_server.setup_instructions}",
-                },
-            )
-        catalog_scopes = catalog_entry.mcp_server.oauth_scopes
+    if catalog_entry and "oauth" not in catalog_entry.mcp_server.auth_methods:
+        raise fastapi.HTTPException(
+            status_code=400,
+            detail={
+                "code": NO_OAUTH_CODE,
+                "message": f"{catalog_entry.display_name} uses "
+                f"{' / '.join(catalog_entry.mcp_server.auth_methods)} "
+                f"authentication. {catalog_entry.mcp_server.setup_instructions}",
+            },
+        )
     client = MCPClient(server_url)
 
     # Step 1: Discover protected-resource metadata (RFC 9728)
@@ -325,6 +361,18 @@ async def mcp_oauth_login(
         )
 
     authorize_url = metadata["authorization_endpoint"]
+    # The only endpoint here we hand to the browser instead of fetching
+    # ourselves, so nothing downstream vets its scheme.
+    if not _is_http_url(authorize_url):
+        logger.warning(
+            f"Rejecting metadata from {server_host(request.server_url)}: its "
+            "authorization endpoint is not an http(s) URL"
+        )
+        raise fastapi.HTTPException(
+            status_code=400,
+            detail="This MCP server's authorization server metadata names a "
+            "sign-in page that is not an http(s) URL. Sign-in was stopped.",
+        )
     token_url = metadata["token_endpoint"]
     registration_endpoint = metadata.get("registration_endpoint")
     revoke_url = metadata.get("revocation_endpoint")
@@ -340,11 +388,10 @@ async def mcp_oauth_login(
     scopes = (
         request.scopes
         if request.scopes is not None
-        else (
-            catalog_scopes
-            if catalog_scopes is not None
-            else (protected_resource or {}).get("scopes_supported")
-            or metadata.get("scopes_supported", [])
+        else requested_scopes(
+            catalog_entry.mcp_server if catalog_entry else None,
+            protected_resource,
+            metadata,
         )
     )
     issuer = _validated_issuer(metadata, expected_issuer)
@@ -479,6 +526,7 @@ async def mcp_oauth_login(
             "issuer": issuer,
             "iss_required": iss_required,
         },
+        native=request.client == "native",
     )
 
     # Step 5: Build and return the login URL
@@ -511,19 +559,13 @@ class MCPOAuthCallbackRequest(BaseModel):
     )
 
 
-class MCPOAuthCallbackResponse(BaseModel):
-    """Response after successfully storing OAuth credentials."""
-
-    credential_id: str
-
-
 @router.post(
     "/oauth/callback",
     summary="Exchange OAuth code for MCP tokens",
 )
 async def mcp_oauth_callback(
     request: MCPOAuthCallbackRequest,
-    user_id: Annotated[str, Security(get_user_id)],
+    user_id: Annotated[str, Security(credential_user_id)],
 ) -> CredentialsMetaResponse:
     """
     Exchange the authorization code for tokens and store the credential.
@@ -541,111 +583,121 @@ async def mcp_oauth_callback(
             detail="Invalid or expired state token.",
         )
 
-    meta = valid_state.state_metadata
-    expected_issuer = meta.get("issuer") or ""
-    # RFC 9207 / MCP 2026-07-28: ``iss`` must match the issuer discovered at
-    # login, otherwise the code may come from a mix-up attack.  A server that
-    # advertises ``iss`` support must send it; older servers may omit it.
-    if request.iss is None:
-        if meta.get("iss_required"):
+    async with oauth_credential_scope(user_id, valid_state):
+        manager = creds_manager
+        meta = valid_state.state_metadata
+        expected_issuer = meta.get("issuer") or ""
+        # RFC 9207 / MCP 2026-07-28: ``iss`` must match the issuer discovered at
+        # login, otherwise the code may come from a mix-up attack.  A server that
+        # advertises ``iss`` support must send it; older servers may omit it.
+        if request.iss is None:
+            if meta.get("iss_required"):
+                raise fastapi.HTTPException(
+                    status_code=400,
+                    detail="Authorization response is missing the issuer identifier "
+                    "the authorization server advertised it would send.",
+                )
+        elif expected_issuer and request.iss != expected_issuer:
             raise fastapi.HTTPException(
                 status_code=400,
-                detail="Authorization response is missing the issuer identifier "
-                "the authorization server advertised it would send.",
+                detail="Authorization response issuer does not match the "
+                "authorization server this login was started with.",
             )
-    elif expected_issuer and request.iss != expected_issuer:
-        raise fastapi.HTTPException(
-            status_code=400,
-            detail="Authorization response issuer does not match the "
-            "authorization server this login was started with.",
+
+        frontend_base_url = settings.config.frontend_base_url
+        if not frontend_base_url:
+            raise fastapi.HTTPException(
+                status_code=500,
+                detail="Frontend base URL is not configured.",
+            )
+        redirect_uri = f"{frontend_base_url}/auth/integrations/mcp_callback"
+
+        handler = MCPOAuthHandler(
+            client_id=meta["client_id"],
+            client_secret=meta.get("client_secret", ""),
+            redirect_uri=redirect_uri,
+            authorize_url=meta["authorize_url"],
+            token_url=meta["token_url"],
+            revoke_url=meta.get("revoke_url"),
+            resource_url=meta.get("resource_url"),
+            token_endpoint_auth_method=meta.get("token_endpoint_auth_method"),
         )
 
-    frontend_base_url = settings.config.frontend_base_url
-    if not frontend_base_url:
-        raise fastapi.HTTPException(
-            status_code=500,
-            detail="Frontend base URL is not configured.",
+        try:
+            credentials = await handler.exchange_code_for_tokens(
+                request.code, valid_state.scopes, valid_state.code_verifier
+            )
+        except Exception as e:
+            raise fastapi.HTTPException(
+                status_code=400,
+                detail=f"OAuth token exchange failed: {e}",
+            )
+
+        # Enrich credential metadata for future lookup and token refresh
+        if credentials.metadata is None:
+            credentials.metadata = {}
+        # Two catalog entries sign in at a different URL from the one their
+        # tools are called on (Context7 and Parallel). Binding the credential to
+        # the sign-in URL made lookup miss: the user completed OAuth, the dialog
+        # said connected, and every later call fell back to public limits with
+        # nothing reporting a problem. Record the URL the tools actually use.
+        catalog_entry = get_mcp_catalog_entry_for_url(meta["server_url"])
+        tools_url = (
+            catalog_entry.mcp_server.server_url
+            if catalog_entry and catalog_entry.mcp_server.server_url
+            else meta["server_url"]
         )
-    redirect_uri = f"{frontend_base_url}/auth/integrations/mcp_callback"
-
-    handler = MCPOAuthHandler(
-        client_id=meta["client_id"],
-        client_secret=meta.get("client_secret", ""),
-        redirect_uri=redirect_uri,
-        authorize_url=meta["authorize_url"],
-        token_url=meta["token_url"],
-        revoke_url=meta.get("revoke_url"),
-        resource_url=meta.get("resource_url"),
-        token_endpoint_auth_method=meta.get("token_endpoint_auth_method"),
-    )
-
-    try:
-        credentials = await handler.exchange_code_for_tokens(
-            request.code, valid_state.scopes, valid_state.code_verifier
+        credentials.metadata["mcp_server_url"] = tools_url
+        credentials.metadata["mcp_client_id"] = meta["client_id"]
+        credentials.metadata["mcp_client_secret"] = (
+            ""
+            if meta.get("token_endpoint_auth_method") == "none"
+            else meta.get("client_secret", "")
         )
-    except Exception as e:
-        raise fastapi.HTTPException(
-            status_code=400,
-            detail=f"OAuth token exchange failed: {e}",
+        credentials.metadata["mcp_token_endpoint_auth_method"] = meta.get(
+            "token_endpoint_auth_method"
+        ) or ("client_secret_post" if meta.get("client_secret") else "none")
+        credentials.metadata["mcp_token_url"] = meta["token_url"]
+        credentials.metadata["mcp_revoke_url"] = meta.get("revoke_url")
+        credentials.metadata["mcp_resource_url"] = meta.get("resource_url", "")
+        credentials.metadata["mcp_issuer"] = expected_issuer
+
+        hostname = server_host(meta["server_url"])
+        credentials.title = f"MCP: {hostname}"
+
+        # Remove old MCP credentials for the same server to prevent stale token buildup.
+        try:
+            old_creds = await manager.store.get_creds_by_provider(
+                user_id, ProviderName.MCP.value
+            )
+            for old in old_creds:
+                # Both URLs count. The new credential is filed under the tools
+                # URL, but ones stored before that change are under the sign-in
+                # URL, and for the two entries where those differ matching only
+                # one of them leaves a dead token behind on every reconnection.
+                if isinstance(old, OAuth2Credentials) and (old.metadata or {}).get(
+                    "mcp_server_url"
+                ) in {tools_url, meta["server_url"]}:
+                    await manager.store.delete_creds_by_id(user_id, old.id)
+                    logger.info(
+                        "Removed old MCP credential %s for %s",
+                        old.id,
+                        server_host(meta["server_url"]),
+                    )
+        except Exception:
+            logger.debug("Could not clean up old MCP credentials", exc_info=True)
+
+        await manager.create(user_id, credentials)
+
+        track_integration_connected(
+            user_id=user_id,
+            provider=ProviderName.MCP.value,
+            credential_type=credentials.type,
+            method="oauth",
+            mcp_server_url=meta["server_url"],
         )
 
-    # Enrich credential metadata for future lookup and token refresh
-    if credentials.metadata is None:
-        credentials.metadata = {}
-    # Two catalog entries sign in at a different URL from the one their
-    # tools are called on (Context7 and Parallel). Binding the credential to
-    # the sign-in URL made lookup miss: the user completed OAuth, the dialog
-    # said connected, and every later call fell back to public limits with
-    # nothing reporting a problem. Record the URL the tools actually use.
-    catalog_entry = get_mcp_catalog_entry_for_url(meta["server_url"])
-    tools_url = (
-        catalog_entry.mcp_server.server_url
-        if catalog_entry and catalog_entry.mcp_server.server_url
-        else meta["server_url"]
-    )
-    credentials.metadata["mcp_server_url"] = tools_url
-    credentials.metadata["mcp_client_id"] = meta["client_id"]
-    credentials.metadata["mcp_client_secret"] = (
-        ""
-        if meta.get("token_endpoint_auth_method") == "none"
-        else meta.get("client_secret", "")
-    )
-    credentials.metadata["mcp_token_endpoint_auth_method"] = meta.get(
-        "token_endpoint_auth_method"
-    ) or ("client_secret_post" if meta.get("client_secret") else "none")
-    credentials.metadata["mcp_token_url"] = meta["token_url"]
-    credentials.metadata["mcp_revoke_url"] = meta.get("revoke_url")
-    credentials.metadata["mcp_resource_url"] = meta.get("resource_url", "")
-    credentials.metadata["mcp_issuer"] = expected_issuer
-
-    hostname = server_host(meta["server_url"])
-    credentials.title = f"MCP: {hostname}"
-
-    # Remove old MCP credentials for the same server to prevent stale token buildup.
-    try:
-        old_creds = await creds_manager.store.get_creds_by_provider(
-            user_id, ProviderName.MCP.value
-        )
-        for old in old_creds:
-            # Both URLs count. The new credential is filed under the tools
-            # URL, but ones stored before that change are under the sign-in
-            # URL, and for the two entries where those differ matching only
-            # one of them leaves a dead token behind on every reconnection.
-            if isinstance(old, OAuth2Credentials) and (old.metadata or {}).get(
-                "mcp_server_url"
-            ) in {tools_url, meta["server_url"]}:
-                await creds_manager.store.delete_creds_by_id(user_id, old.id)
-                logger.info(
-                    "Removed old MCP credential %s for %s",
-                    old.id,
-                    server_host(meta["server_url"]),
-                )
-    except Exception:
-        logger.debug("Could not clean up old MCP credentials", exc_info=True)
-
-    await creds_manager.create(user_id, credentials)
-
-    return to_meta_response(credentials)
+        return to_meta_response(credentials)
 
 
 # ======================== Manual Authentication ======================== #
@@ -678,7 +730,7 @@ class MCPStoreTokenRequest(BaseModel):
 )
 async def mcp_store_token(
     request: MCPStoreTokenRequest,
-    user_id: Annotated[str, Security(get_user_id)],
+    user_id: Annotated[str, Security(credential_user_id)],
 ) -> CredentialsMetaResponse:
     """
     Store a Basic/Bearer credential or complete Authorization header for an MCP server.
@@ -686,7 +738,7 @@ async def mcp_store_token(
     Used by the Copilot MCPSetupCard when the server doesn't support the MCP
     OAuth discovery flow (returns 400 from /oauth/login).  Subsequent
     ``run_capability`` MCP calls will automatically pick up the credential via
-    ``_auto_lookup_credential``.
+    ``auto_lookup_mcp_credential``.
     """
     try:
         authorization = normalize_mcp_authorization(request.token.get_secret_value())
@@ -812,6 +864,13 @@ async def mcp_store_token(
             metadata=metadata,
         )
         await creds_manager.create(user_id, credentials)
+    track_integration_connected(
+        user_id=user_id,
+        provider=ProviderName.MCP.value,
+        credential_type=credentials.type,
+        method="manual",
+        mcp_server_url=server_url,
+    )
 
     # Deleted only after the new credential is stored, and through
     # `creds_manager.delete` so the lock and credentials-changed hook run.
@@ -870,6 +929,22 @@ def _canonical_issuer(url: str) -> str:
     """
     scheme, host = _origin(url)
     return f"{scheme}://{host}{urlparse(url).path.rstrip('/')}"
+
+
+def _is_http_url(url: Any) -> bool:
+    """Whether *url* is an absolute http(s) URL with a host.
+
+    Endpoints we fetch ourselves go through ``Requests``, which refuses other
+    schemes; this is for the one we only hand on.
+    """
+    if not isinstance(url, str):
+        return False
+    try:
+        parsed = urlparse(url)
+        return parsed.scheme in ALLOWED_SCHEMES and bool(parsed.hostname)
+    except ValueError:
+        # A malformed authority, e.g. an unclosed IPv6 bracket.
+        return False
 
 
 def _validated_issuer(metadata: dict[str, Any], expected_issuer: str) -> str:

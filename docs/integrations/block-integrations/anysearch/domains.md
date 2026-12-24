@@ -1,7 +1,16 @@
+---
+description: Discovers the live AnySearch domain and sub-domain catalog - names, descriptions, and the parameter contract of every sub-domain - via the vendor's public GET endpoints.
+layout:
+  description:
+    visible: false
+---
+
 # AnySearch Domains
 <!-- MANUAL: file_description -->
 Discovers the live AnySearch domain and sub-domain catalog - names, descriptions, and the parameter contract of every sub-domain - via the vendor's public GET endpoints. Runs anonymously or with an `ANYSEARCH_API_KEY` credential - see the AnySearch Search page for setup.
 <!-- END MANUAL -->
+
+[AnySearch on AutoGPT](https://agpt.co/integrations/anysearch/)
 
 ## AnySearch Domains
 

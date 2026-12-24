@@ -4,7 +4,7 @@ Two responsibilities:
 
 1. **Opt out of the full SpinTestServer.** Mirrors
    ``backend/copilot/tools/conftest.py`` — these tests don't need
-   postgres + rabbitmq + the platform-wide ``graph_cleanup`` autouse.
+   postgres + rabbitmq.
 
 2. **Provide FalkorDB integration fixtures.** Tests marked
    ``@pytest.mark.integration`` use the ``clean_graph`` and
@@ -32,10 +32,11 @@ The fixtures connect using ``GraphitiConfig`` defaults
 
 import socket
 import uuid
-from collections.abc import Iterable
+from collections.abc import Awaitable, Iterable
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import AsyncIterator
+from typing import AsyncIterator, cast
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
@@ -46,10 +47,30 @@ from graphiti_core.llm_client.client import LLMClient
 from graphiti_core.llm_client.config import ModelSize
 from graphiti_core.prompts.models import Message
 from pydantic import BaseModel
+from pytest_mock import MockerFixture
+from redis.asyncio import Redis
 
+from backend.copilot import database_manager_fixtures
+
+from . import recall_forget, rollout, scope_lock
 from .client import _build_graphiti
 from .config import graphiti_config
 from .falkordb_driver import AutoGPTFalkorDriver
+from .recall_fake_redis import FakeRedis
+from .scope import MemoryScope
+
+# No database manager runs in the copilot-sdk shard (see sdk/conftest.py).
+fake_database_manager_clients = database_manager_fixtures.fake_database_manager_clients
+database_manager = database_manager_fixtures.database_manager
+
+
+@pytest.fixture(autouse=True)
+def _enable_shared_memory_rollout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Shared-memory behavior tests turn on shared memory, which the rollout
+    leaves out (`rollout.SHARED_MEMORY`), and opt into the organization
+    rollout."""
+    monkeypatch.setattr(rollout, "SHARED_MEMORY", True)
+    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
@@ -133,16 +154,53 @@ def stub_graphiti_client():
     return _build
 
 
+@pytest.fixture(autouse=True)
+def lock_redis(mocker: MockerFixture) -> FakeRedis:
+    """Every test's own in-memory Redis for the graph write lock
+    (``scope_lock.py``), so no unit test reaches for a real one; the live
+    tests' ``scope_graph`` swaps in FalkorDB's own (``live_lock``)."""
+    redis = FakeRedis()
+    mocker.patch.object(
+        scope_lock, "get_redis_async", mocker.AsyncMock(return_value=redis)
+    )
+    return redis
+
+
+@pytest.fixture(autouse=True)
+def dream_copies(mocker: MockerFixture) -> AsyncMock:
+    """No forget here reaches Postgres: a hard forget's blanking of the
+    dream's copies (``dream/forget_copies.py``) does nothing and marks no
+    pass. Tests of that step read or set this mock."""
+    blank = mocker.AsyncMock(return_value=[])
+    mocker.patch.object(recall_forget, "blank_dream_copies", blank)
+    return blank
+
+
+@pytest_asyncio.fixture(loop_scope="function")
+async def live_lock(
+    falkordb_available: bool, mocker: MockerFixture
+) -> AsyncIterator[Redis]:
+    """The FalkorDB server's own Redis as the graph write lock's backend,
+    so the live tests take a real ``SET NX`` lock and run its scripts."""
+    redis = Redis(
+        host=graphiti_config.falkordb_host,
+        port=graphiti_config.falkordb_port,
+        password=graphiti_config.falkordb_password or None,
+        decode_responses=True,
+    )
+    mocker.patch.object(
+        scope_lock, "get_redis_async", mocker.AsyncMock(return_value=redis)
+    )
+    try:
+        yield redis
+    finally:
+        await redis.aclose()
+
+
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
 async def server():  # type: ignore[override]
     """No-op server stub — graphiti tests don't need the full backend."""
     return None
-
-
-@pytest_asyncio.fixture(scope="session", loop_scope="session", autouse=True)
-async def graph_cleanup():  # type: ignore[override]
-    """No-op graph cleanup stub."""
-    yield
 
 
 @pytest.fixture(scope="session")
@@ -229,6 +287,45 @@ async def clean_graph(
 
 
 @pytest_asyncio.fixture(loop_scope="function")
+async def scope_graph(
+    falkordb_available: bool,
+    live_lock: Redis,
+) -> AsyncIterator[tuple[AutoGPTFalkorDriver, MemoryScope]]:
+    """A fresh account scope and a driver on that scope's own database.
+
+    For code that opens its own driver from a ``MemoryScope`` (the recall
+    layer, ratification): ``clean_graph``'s standalone ``test_*`` database is
+    not derivable from any scope, so such code would read an empty graph.
+    Indices are built first, as the ingestion write path does, so graphiti's
+    searches and ``add_episode`` work. The graph is dropped afterwards with a
+    real ``GRAPH.DELETE``; ``DETACH DELETE`` would leave an empty
+    ``user_test-*`` graph behind on a shared instance. Its writers lock
+    through FalkorDB's own Redis (``live_lock``).
+    """
+    scope = MemoryScope.for_user(f"test-{uuid.uuid4().hex[:16]}")
+    driver = AutoGPTFalkorDriver(
+        host=graphiti_config.falkordb_host,
+        port=graphiti_config.falkordb_port,
+        password=graphiti_config.falkordb_password or None,
+        database=scope.group_id,
+        build_indices=False,
+    )
+    try:
+        await driver.ensure_indices()
+        yield driver, scope
+    finally:
+        try:
+            # falkordb's async ``Graph.delete`` is typed as its sync twin;
+            # the same cast ``falkordb_driver.py`` uses for ``query``.
+            await cast(Awaitable[None], driver._get_graph(None).delete())
+        except Exception as exc:
+            if "empty key" not in str(exc).lower():
+                raise
+        finally:
+            await driver.close()
+
+
+@pytest_asyncio.fixture(loop_scope="function")
 async def seeded_graph(
     clean_graph: tuple[AutoGPTFalkorDriver, str],
 ) -> tuple[AutoGPTFalkorDriver, str]:
@@ -285,3 +382,29 @@ async def seeded_graph(
         now=now_iso,
     )
     return driver, group_id
+
+
+@pytest.fixture(autouse=True)
+def memory_storage_boundary(request, monkeypatch):
+    """Stand-ins for what the memory code reads from Postgres through the
+    database manager, which no test here runs. Every test gets one for the
+    memory registry (`backend.data.memory_scope`), in every module that reads
+    it. An integration test reads and writes FalkorDB alone, so it also gets a
+    stand-in for `has_live_resource_access` that always allows the read or
+    write, the check that the owner may still reach where the memory lives.
+    Both are tested against Postgres: `org_scope_integration_test` overrides
+    this fixture, and `ingest_checked_db_test` keeps the real check."""
+    from backend.copilot.dream import orchestrator
+    from backend.copilot.graphiti import context, ingest, maintenance, scope_resolution
+    from backend.data import db_accessors
+
+    memory_store = MagicMock()
+    memory_store.get_personal_memory_organization = AsyncMock(return_value="org-1")
+    memory_store.register_memory_scope = AsyncMock()
+    memory_store.list_memory_scopes = AsyncMock(return_value=[])
+    for module in (scope_resolution, db_accessors, ingest, maintenance, orchestrator):
+        monkeypatch.setattr(module, "memory_db", lambda: memory_store)
+    if request.node.get_closest_marker("integration"):
+        access = MagicMock(has_live_resource_access=AsyncMock(return_value=True))
+        for module in (scope_resolution, ingest, context):
+            monkeypatch.setattr(module, "credit_db", lambda: access)

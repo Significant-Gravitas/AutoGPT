@@ -13,7 +13,6 @@ import { Progress } from "@/components/atoms/Progress/Progress";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { formatTrialEnd } from "@/components/organisms/TrialCard/helpers";
-import { cn } from "@/lib/utils";
 import { useTrialStatus } from "@/services/trials/useTrialStatus";
 
 export function WalletCopilotUsage() {
@@ -22,24 +21,15 @@ export function WalletCopilotUsage() {
 
   return (
     <section aria-label="Chat usage" className="flex flex-col gap-4">
-      <div className="flex flex-col gap-1.5">
-        <div className="flex items-center justify-between gap-3">
-          <Text variant="large-medium" as="h2">
-            Chat usage
-          </Text>
-          {tierLabel && (
-            <Badge
-              variant="info"
-              size="small"
-              className={TIER_BADGE_CLASS_NAME}
-            >
-              {tierLabel === "Trial" ? "Free trial" : `${tierLabel} plan`}
-            </Badge>
-          )}
-        </div>
-        <Text variant="small" tone="secondary">
-          Your allowance for conversations with Otto and experts.
+      <div className="flex items-center justify-between gap-3">
+        <Text variant="large" weight="medium" as="h2">
+          Chat usage
         </Text>
+        {tierLabel && (
+          <Badge variant="info" size="small" className={TIER_BADGE_CLASS_NAME}>
+            {tierLabel === "Trial" ? "Free trial" : `${tierLabel} plan`}
+          </Badge>
+        )}
       </div>
       {usage ? (
         <UsageWindows usage={usage} />
@@ -83,13 +73,7 @@ function UsageWindows({ usage }: { usage: CoPilotUsagePublic }) {
 }
 
 function TrialUsage() {
-  const {
-    data: trial,
-    isPending,
-    refetch,
-  } = useTrialStatus({
-    refetchInterval: 30_000,
-  });
+  const { data: trial, isPending, refetch } = useTrialStatus();
   if (isPending) return <UsageLoading />;
   if (trial?.allowance_used_percent == null) {
     return <UsageUnavailable onRetry={() => void refetch()} />;
@@ -100,10 +84,10 @@ function TrialUsage() {
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-baseline justify-between gap-3">
-        <Text variant="body-medium" className="text-neutral-700">
+        <Text variant="body" weight="medium" tone="body">
           Trial allowance
         </Text>
-        <Text variant="body" className="tabular-nums text-neutral-500">
+        <Text variant="body" tone="muted" tabular>
           {formatTrialPercent(percent)} used
         </Text>
       </div>
@@ -114,12 +98,10 @@ function TrialUsage() {
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={percent}
-        className={cn(
-          "bg-neutral-200 [&>div]:rounded-full",
-          percent >= 80 ? "[&>div]:bg-orange-500" : "[&>div]:bg-blue-500",
-        )}
+        tone={percent >= 80 ? "orange" : "info"}
+        roundedFill
       />
-      <Text variant="small" className="text-neutral-500">
+      <Text variant="small" tone="muted">
         {trial.active ? "Ends" : "Ended"} {formatTrialEnd(trial.ends_at)}
       </Text>
     </div>
@@ -147,7 +129,7 @@ function UsageLoading() {
             <Skeleton className="h-4 w-16" />
             <Skeleton className="h-4 w-14" />
           </div>
-          <Skeleton className="h-2 w-full rounded-full" />
+          <Skeleton className="h-2 w-full rounded-pill" />
           <Skeleton className="h-3 w-24" />
         </div>
       ))}
@@ -163,9 +145,10 @@ function UsageUnavailable({ onRetry }: { onRetry: () => void }) {
       </Text>
       <Button
         variant="ghost"
-        size="small"
+        size="xs"
+        shape="pill"
         onClick={onRetry}
-        className="h-auto px-2 py-1 text-xs"
+        className="min-w-20"
       >
         Retry
       </Button>

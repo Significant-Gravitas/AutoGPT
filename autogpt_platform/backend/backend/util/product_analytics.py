@@ -52,6 +52,7 @@ import re
 from collections.abc import Iterable
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
+from urllib.parse import urlparse
 
 from backend.data.experiments import list_assignments
 from backend.data.onboarding_role import OnboardingRole
@@ -59,6 +60,8 @@ from backend.util import posthog_client
 from backend.util.posthog_events import PostHogEvent
 
 if TYPE_CHECKING:
+    from posthog import Posthog
+
     from backend.data.execution import GraphExecutionEntry, GraphExecutionMeta
     from backend.data.model import GraphExecutionStats
 
@@ -102,6 +105,7 @@ def track(
     properties: dict[str, Any] | None = None,
     *,
     dedup_key: str | None = None,
+    timestamp: datetime | None = None,
 ) -> None:
     """Send one event for *user_id*, dropping unset properties. Silently
     no-ops when analytics is off or there is no user."""
@@ -110,6 +114,7 @@ def track(
         event,
         {k: v for k, v in (properties or {}).items() if v is not None},
         dedup_key=dedup_key,
+        timestamp=timestamp,
     )
 
 
@@ -219,11 +224,14 @@ def track_chat_turn(
     origin: str | None = None,
     source_platform: str | None = None,
     message_length: int | None = None,
+    surface: str | None = None,
 ) -> None:
     """A person sent a chat message. Model-authored turns are not activation.
 
     ``origin`` is the channel (``web``, or the bot platform the message came
     from); the session's own origin only filters out automation turns.
+    ``surface`` names a chat that is not ordinary chat, such as the
+    onboarding interview; unset, the event carries no ``surface``.
     """
     if origin == "automation":
         return
@@ -236,6 +244,7 @@ def track_chat_turn(
             "origin": source_platform or "web",
             "kind": "chat_turn",
             "message_length": message_length,
+            "surface": surface,
         },
     )
 
@@ -325,7 +334,9 @@ def track_integration_connected(
     user_id: str,
     provider: str,
     credential_type: str,
-    method: Literal["oauth", "manual", "device_code"],
+    method: Literal["oauth", "manual", "device_code", "sign_in"],
+    surface: Literal["api"] | None = None,
+    mcp_server_url: str | None = None,
 ) -> None:
     track(
         user_id,
@@ -334,16 +345,62 @@ def track_integration_connected(
             "provider": _enum_value(provider),
             "credential_type": _enum_value(credential_type),
             "method": method,
+            "surface": surface,
+            "mcp_server_host": _host_name(mcp_server_url),
         },
     )
+
+
+def _host_name(url: str | None) -> str | None:
+    """The URL's host name alone, or None. Never the URL itself, which can
+    carry credentials."""
+    if not url:
+        return None
+    try:
+        return urlparse(url).hostname
+    except ValueError:
+        return None
 
 
 CheckoutKind = Literal["subscription", "top_up", "trial"]
 
 
-def track_signup_completed(*, user_id: str, signup_method: str | None) -> None:
-    """The user row was just created. ``signup_method`` is the auth provider."""
-    track(user_id, PostHogEvent.SIGNUP_COMPLETED, {"signup_method": signup_method})
+def track_signup_completed(
+    *, user_id: str, signup_method: str | None, marketing_consent: bool | None = None
+) -> None:
+    """A new account's sign-up, reported once (``User.signupReported``):
+    by ``POST /api/auth/user`` for an account that owes the report, or by the
+    call that set up an account from before the mark. ``signup_method`` is
+    the auth provider.
+
+    ``marketing_consent``, the signup browser's Cookiebot marketing answer,
+    rides on the event itself, so the Meta Ads destination reads it from this
+    event whatever order PostHog processes events in."""
+    track(
+        user_id,
+        PostHogEvent.SIGNUP_COMPLETED,
+        {
+            "signup_method": signup_method,
+            **marketing_consent_properties(marketing_consent),
+        },
+    )
+
+
+def set_marketing_consent(*, user_id: str, value: bool) -> bool:
+    """The account's Cookiebot marketing answer as the ``marketing_consent``
+    person property the Meta Ads destination filters on. False when it wasn't
+    queued."""
+    return posthog_client.capture(
+        user_id,
+        PostHogEvent.SET_PERSON_PROPERTIES,
+        marketing_consent_properties(value),
+    )
+
+
+def marketing_consent_properties(value: bool | None) -> dict[str, Any]:
+    """The ``$set`` that puts the account's marketing answer on the person, for
+    any event; nothing while the account has none."""
+    return {} if value is None else {"$set": {"marketing_consent": value}}
 
 
 def track_onboarding_completed(*, user_id: str) -> None:
@@ -351,17 +408,35 @@ def track_onboarding_completed(*, user_id: str) -> None:
 
 
 def set_onboarding_role(
-    *, user_id: str, role: OnboardingRole, keep_existing: bool = False
-) -> None:
+    *,
+    user_id: str,
+    role: OnboardingRole,
+    keep_existing: bool = False,
+    client: "Posthog | None" = None,
+) -> bool:
     """The role picked in onboarding as person properties, so funnels and
     retention can be split by it. Other's text is cleared for any other pick.
-    `keep_existing` is for the backfill: a role PostHog already holds is the
-    newer pick, so it is left alone."""
+    `keep_existing` and `client` are for the backfill: a role PostHog already
+    holds is the newer pick, so it is left alone, and the run sends on a client
+    of its own (`posthog_client.send_each`). False when it wasn't queued."""
     person = {"onboarding_role": role.label, "onboarding_role_other": role.other}
-    posthog_client.capture(
+    return posthog_client.capture(
         user_id,
         PostHogEvent.SET_PERSON_PROPERTIES,
         {"$set_once" if keep_existing else "$set": person},
+        client=client,
+    )
+
+
+def set_onboarding_reply_step(*, user_id: str, step: str) -> bool:
+    """Which reply step the onboarding wizard showed the person, ``interview``
+    or ``brain_dump``, as a person property, so the two can be compared from
+    the server where consent-gated browser events do not reach. False when it
+    wasn't queued."""
+    return posthog_client.capture(
+        user_id,
+        PostHogEvent.SET_PERSON_PROPERTIES,
+        {"$set": {"onboarding_reply_step": step}},
     )
 
 

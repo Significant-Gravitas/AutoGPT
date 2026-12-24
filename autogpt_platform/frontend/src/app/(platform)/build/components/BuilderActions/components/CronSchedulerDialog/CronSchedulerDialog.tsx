@@ -3,8 +3,11 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Input } from "@/components/atoms/Input/Input";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
-import { InfoIcon } from "lucide-react";
+import { InformationCircleIcon } from "@hugeicons/core-free-icons";
+import { Icon } from "@/components/atoms/Icon/Icon";
 import { useCronSchedulerDialog } from "./useCronSchedulerDialog";
+import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
+import { CreateSurface } from "@/components/contextual/TeamPicker/helpers";
 
 type CronSchedulerDialogProps = {
   open: boolean;
@@ -20,7 +23,7 @@ export function CronSchedulerDialog({
   setOpen,
 
   defaultCronExpression = "",
-  title = "Schedule Graph",
+  title = "Schedule Workflow",
   inputs,
   credentials,
 }: CronSchedulerDialogProps) {
@@ -33,6 +36,10 @@ export function CronSchedulerDialog({
     setScheduleName,
     scheduleNameError,
     isCreatingSchedule,
+    teamId,
+    setTeamId,
+    hasTeams,
+    isReady,
   } = useCronSchedulerDialog({
     open,
     setOpen,
@@ -59,6 +66,15 @@ export function CronSchedulerDialog({
             error={scheduleNameError}
           />
 
+          <TeamPicker
+            surfaceKey={CreateSurface.BuilderSchedule}
+            hasTeams={hasTeams}
+            value={teamId}
+            onChange={setTeamId}
+            className="max-w-80"
+            wrapperClassName="!mb-0"
+          />
+
           <CronScheduler
             onCronExpressionChange={setCronExpression}
             initialCronExpression={defaultCronExpression}
@@ -67,21 +83,35 @@ export function CronSchedulerDialog({
 
           {/* Timezone info */}
           {userTimezone === "not-set" ? (
-            <div className="flex items-center gap-2 rounded-xlarge border border-amber-200 bg-amber-50 p-3">
-              <InfoIcon className="h-4 w-4 text-amber-600" />
-              <Text variant="body" className="text-amber-800">
+            <div className="flex items-center gap-2 rounded-xlarge border border-warning-border bg-warning-surface p-3">
+              <span className="flex text-warning-foreground">
+                <Icon
+                  aria-hidden
+                  icon={InformationCircleIcon}
+                  className="h-4 w-4"
+                />
+              </span>
+              <Text variant="body" tone="warning">
                 No timezone set. Schedule will run in UTC.
                 <a href="/settings/account" className="ml-1 underline">
-                  Set your timezone
+                  <Text variant="body" as="span" tone="inherit">
+                    Set your timezone
+                  </Text>
                 </a>
               </Text>
             </div>
           ) : (
-            <div className="flex items-center gap-2 rounded-xlarge bg-muted/50 p-3">
-              <InfoIcon className="h-4 w-4 text-muted-foreground" />
+            <div className="flex items-center gap-2 rounded-xlarge bg-surface-hover/50 p-3">
+              <span className="flex text-foreground-tertiary">
+                <Icon
+                  aria-hidden
+                  icon={InformationCircleIcon}
+                  className="h-4 w-4"
+                />
+              </span>
               <Text variant="body">
                 Schedule will run in your timezone:{" "}
-                <Text variant="body-medium" as="span">
+                <Text variant="body" weight="medium" as="span">
                   {timezoneDisplay}
                 </Text>
               </Text>
@@ -98,7 +128,7 @@ export function CronSchedulerDialog({
           </Button>
           <Button
             loading={isCreatingSchedule}
-            disabled={isCreatingSchedule}
+            disabled={isCreatingSchedule || !isReady}
             onClick={handleCreateSchedule}
             className="h-fit"
           >

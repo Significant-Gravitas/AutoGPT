@@ -19,7 +19,8 @@ import {
   type PlanKey,
   TEAM_INTAKE_FORM_URL,
 } from "@/components/molecules/PlanCard/plans";
-import { useSubscriptionPricingExperiment } from "./useSubscriptionPricingExperiment";
+import { ONBOARDING_PLANS } from "./helpers";
+import { useCheckoutRedirect } from "@/hooks/useCheckoutRedirect";
 import { useMountEffect } from "@/hooks/useMountEffect";
 import {
   markPaywallCheckoutStarted,
@@ -54,7 +55,11 @@ export function useSubscriptionStep() {
 
   const { mutateAsync: updateTier, isPending: isUpdatingTier } =
     useUpdateSubscriptionTier();
-  const { billing, plans, pricingVariant } = useSubscriptionPricingExperiment();
+  // Monthly unless the user picked a cycle: saved progress can still carry a
+  // yearly default from the retired pricing experiment.
+  const billing = useOnboardingWizardStore((s) =>
+    s.hasUserSelectedBilling ? s.selectedBilling : "monthly",
+  );
   const searchParams = useSearchParams();
 
   // This step only mounts once the paywall is genuinely on screen, so mount is
@@ -72,7 +77,13 @@ export function useSubscriptionStep() {
   // phase (which runs before `isUpdatingTier` becomes true) can't be
   // re-entered by a fast double-click queueing duplicate POSTs.
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const isProcessing = isUpdatingTier || isSubmitting;
+  const checkoutRedirect = useCheckoutRedirect();
+  const isRequesting = isUpdatingTier || isSubmitting;
+  const isProcessing = isRequesting || checkoutRedirect.isRedirecting;
+  // Every checkout button on the page shares the redirect, so only this
+  // step's own request or redirect may spin its plan button.
+  const loadingPlan =
+    isRequesting || checkoutRedirect.isRedirectingHere ? selectedPlan : null;
 
   const countryIdx = Math.max(
     0,
@@ -86,7 +97,6 @@ export function useSubscriptionStep() {
       subscription_tier: planKey === PLAN_KEYS.TEAM ? "BUSINESS" : planKey,
       billing_cycle: isYearly ? "yearly" : "monthly",
       surface: "onboarding",
-      ...(pricingVariant && { pricing_variant: pricingVariant }),
     });
   }
 
@@ -141,6 +151,7 @@ export function useSubscriptionStep() {
         // Navigating away — don't refetch (would set state on an
         // unmounting component while Stripe Checkout takes over).
         window.location.href = url;
+        checkoutRedirect.markRedirecting();
         return;
       }
       await queryClient.invalidateQueries(
@@ -150,6 +161,7 @@ export function useSubscriptionStep() {
       if (useOnboardingWizardStore.getState().userID !== ownerID) return;
       nextStep();
     } catch (error) {
+      setSelectedPlan(null);
       toast({
         title: "Couldn't start checkout",
         description:
@@ -166,11 +178,11 @@ export function useSubscriptionStep() {
   return {
     billing,
     setBilling: setSelectedBilling,
-    plans,
+    plans: ONBOARDING_PLANS,
     country,
     isYearly,
     handlePlanSelect,
     isUpdatingTier: isProcessing,
-    selectedPlan,
+    selectedPlan: loadingPlan,
   };
 }

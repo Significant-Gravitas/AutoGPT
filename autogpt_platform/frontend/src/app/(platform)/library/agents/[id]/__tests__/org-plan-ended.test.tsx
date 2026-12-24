@@ -1,0 +1,400 @@
+import { getGetV1GetUserTimezoneMockHandler } from "@/app/api/__generated__/endpoints/auth/auth.msw";
+import { getGetV2GetLibraryAgentResponseMock } from "@/app/api/__generated__/endpoints/library/library.msw";
+import type { GraphExecution } from "@/app/api/__generated__/models/graphExecution";
+import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
+import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
+import { server } from "@/mocks/mock-server";
+import {
+  ACME,
+  PERSONAL,
+  PlanStateProbe,
+  planStatus,
+  READ_ONLY_REASON,
+  workInAcme,
+} from "@/tests/integrations/org-plan-status";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@/tests/integrations/test-utils";
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
+import { RunAgentModal } from "../components/NewAgentLibraryView/components/modals/RunAgentModal/RunAgentModal";
+import { SelectedRunActions } from "../components/NewAgentLibraryView/components/selected-views/SelectedRunView/components/SelectedRunActions/SelectedRunActions";
+import type { useSelectedRunActions } from "../components/NewAgentLibraryView/components/selected-views/SelectedRunView/components/SelectedRunActions/useSelectedRunActions";
+import { SelectedScheduleActions } from "../components/NewAgentLibraryView/components/selected-views/SelectedScheduleView/components/SelectedScheduleActions/SelectedScheduleActions";
+import { SelectedScheduleView } from "../components/NewAgentLibraryView/components/selected-views/SelectedScheduleView/SelectedScheduleView";
+import { ScheduleActionsDropdown } from "../components/NewAgentLibraryView/components/sidebar/SidebarRunsList/components/ScheduleActionsDropdown";
+import { ScheduleListItem } from "../components/NewAgentLibraryView/components/sidebar/SidebarRunsList/components/ScheduleListItem";
+
+// Acme's plan has ended, so its workflows are read-only: they still open,
+// and Run, Simulate, Schedule, Run now and Rerun say why they're off. Its
+// schedules wait.
+
+vi.mock("@/lib/hooks/useBreakpoint", () => ({
+  useBreakpoint: () => "lg",
+  isLargeScreen: () => true,
+}));
+
+beforeAll(() => {
+  if (!globalThis.ResizeObserver) {
+    globalThis.ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+  }
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+const agent = getGetV2GetLibraryAgentResponseMock({
+  id: "library-agent",
+  graph_id: "graph-1",
+  graph_version: 1,
+  name: "Weekly report",
+  has_external_trigger: false,
+  trigger_setup_info: null,
+  input_schema: { type: "object", properties: {} },
+  credentials_input_schema: { type: "object", properties: {} },
+  organization_id: ACME.id,
+  team_id: null,
+});
+
+const schedule = {
+  id: "schedule-1",
+  name: "Every Monday",
+  user_id: "user-1",
+  graph_id: "graph-1",
+  graph_version: 1,
+  cron: "0 9 * * 1",
+  timezone: "UTC",
+  next_run_time: "2027-01-11T09:00:00Z",
+  input_data: {},
+  input_credentials: {},
+} as unknown as GraphExecutionJobInfo;
+
+async function openRunDialog(workflow: LibraryAgent = agent) {
+  const user = userEvent.setup();
+  render(
+    <>
+      <RunAgentModal agent={workflow} triggerSlot={<button>Open</button>} />
+      <PlanStateProbe />
+    </>,
+  );
+  await user.click(await screen.findByRole("button", { name: "Open" }));
+}
+
+function isDisabled(name: string) {
+  return (screen.getByRole("button", { name }) as HTMLButtonElement).disabled;
+}
+
+describe("running a workflow once its organization's plan ended", () => {
+  test("Run, Simulate and Schedule are off and say why", async () => {
+    workInAcme(planStatus({ state: "ended" }));
+    await openRunDialog();
+
+    expect(await screen.findByText(READ_ONLY_REASON)).toBeDefined();
+    expect(isDisabled("Start Task")).toBe(true);
+    expect(isDisabled("Simulate")).toBe(true);
+    expect(isDisabled("Schedule Task")).toBe(true);
+  });
+
+  test("before the end date they stay on", async () => {
+    workInAcme(planStatus({ state: "ending" }));
+    await openRunDialog();
+
+    await waitFor(() =>
+      expect(screen.getByTestId("plan-state").textContent).toBe("ending"),
+    );
+    expect(screen.queryByTestId("run-blocked-reason")).toBeNull();
+    expect(isDisabled("Start Task")).toBe(false);
+    expect(isDisabled("Schedule Task")).toBe(false);
+  });
+});
+
+describe("a schedule once its organization's plan ended", () => {
+  test("its view says it's paused until the plan is renewed", async () => {
+    workInAcme(planStatus({ state: "ended" }));
+    server.use(
+      getGetV1GetUserTimezoneMockHandler({ timezone: "UTC" }),
+      http.get("/api/proxy/api/graphs/:graphId/schedules", () =>
+        HttpResponse.json([schedule]),
+      ),
+    );
+    render(<SelectedScheduleView agent={agent} scheduleId={schedule.id} />);
+
+    expect(await screen.findByText("This schedule is paused")).toBeDefined();
+    expect(
+      screen.getByText(
+        `${READ_ONLY_REASON} It runs again by itself once the plan is renewed.`,
+      ),
+    ).toBeDefined();
+    expect(screen.getByText("Paused until the plan is renewed")).toBeDefined();
+    expect(screen.getByText("Paused", { exact: true })).toBeDefined();
+    expect(screen.queryByText("Scheduled", { exact: true })).toBeNull();
+  });
+
+  test("the schedules list shows it as paused instead of its next run", async () => {
+    workInAcme(planStatus({ state: "ended" }));
+    render(<ScheduleListItem agent={agent} schedule={schedule} />);
+
+    expect(await screen.findByText("Paused")).toBeDefined();
+  });
+});
+
+// The organization each view asks about is the workflow's, not the one open
+// in the app: a private expert's workflow, say, runs in its owner's personal
+// organization whatever is open.
+const personalAgent = { ...agent, organization_id: PERSONAL.id };
+const VIEWS = [
+  {
+    view: "the run dialog",
+    async show(workflow: LibraryAgent) {
+      await openRunDialog(workflow);
+    },
+    async readOnly() {
+      expect(await screen.findByText(READ_ONLY_REASON)).toBeDefined();
+      expect(isDisabled("Start Task")).toBe(true);
+    },
+    runnable() {
+      expect(screen.queryByTestId("run-blocked-reason")).toBeNull();
+      expect(isDisabled("Start Task")).toBe(false);
+    },
+  },
+  {
+    view: "the schedules list",
+    async show(workflow: LibraryAgent) {
+      render(
+        <>
+          <ScheduleListItem agent={workflow} schedule={schedule} />
+          <PlanStateProbe />
+        </>,
+      );
+    },
+    async readOnly() {
+      expect(await screen.findByText("Paused")).toBeDefined();
+    },
+    runnable() {
+      expect(screen.queryByText("Paused")).toBeNull();
+    },
+  },
+  {
+    view: "the schedule's view",
+    async show(workflow: LibraryAgent) {
+      server.use(
+        getGetV1GetUserTimezoneMockHandler({ timezone: "UTC" }),
+        http.get("/api/proxy/api/graphs/:graphId/schedules", () =>
+          HttpResponse.json([schedule]),
+        ),
+      );
+      render(
+        <>
+          <SelectedScheduleView agent={workflow} scheduleId={schedule.id} />
+          <PlanStateProbe />
+        </>,
+      );
+      expect(await screen.findByText("Every Monday")).toBeDefined();
+    },
+    async readOnly() {
+      expect(await screen.findByText("This schedule is paused")).toBeDefined();
+    },
+    runnable() {
+      expect(screen.queryByTestId("paused-schedule-notice")).toBeNull();
+    },
+  },
+];
+
+describe.each(VIEWS)(
+  "$view answers for the workflow's organization",
+  (view) => {
+    test("a personal workflow stays runnable while Acme, whose plan ended, is open", async () => {
+      workInAcme(planStatus({ state: "ended" }));
+      await view.show(personalAgent);
+
+      // Acme's status is in, so a view asking about Acme would be off by now.
+      await waitFor(() =>
+        expect(screen.getByTestId("plan-state").textContent).toBe("ended"),
+      );
+      view.runnable();
+    });
+
+    test("Acme's workflow is read-only while a personal organization is open", async () => {
+      workInAcme(planStatus({ state: "ended" }), { active: PERSONAL });
+      await view.show(agent);
+
+      await view.readOnly();
+    });
+  },
+);
+
+const finishedRun = {
+  id: "run-1",
+  graph_id: "graph-1",
+  graph_version: 1,
+  status: "COMPLETED",
+  organization_id: ACME.id,
+  team_id: null,
+  inputs: {},
+  credential_inputs: {},
+  is_shared: false,
+  share_token: null,
+} as unknown as GraphExecution;
+
+function rerunActions() {
+  return {
+    canRunManually: true,
+    handleRunAgain: vi.fn(),
+    isOpeningRerunForm: false,
+    handleStopRun: vi.fn(),
+    isRunningAgain: false,
+    canStop: false,
+    isStopping: false,
+    openInBuilderHref: undefined,
+    setIsCreateTemplateModalOpen: vi.fn(),
+  } as unknown as ReturnType<typeof useSelectedRunActions>;
+}
+
+// The reason an action is off, as its tooltip says it once the action is
+// focused.
+async function reasonOnFocus() {
+  const trigger = await screen.findByTestId("read-only-reason");
+  act(() => trigger.focus());
+  return (await screen.findByRole("tooltip")).textContent;
+}
+
+describe("running a workflow again once its organization's plan ended", () => {
+  test("a schedule's Run now is off and says why", async () => {
+    workInAcme(planStatus({ state: "ended" }));
+    render(
+      <SelectedScheduleActions
+        agent={agent}
+        scheduleId={schedule.id}
+        schedule={schedule}
+        canDelete={false}
+      />,
+    );
+
+    expect(await reasonOnFocus()).toBe(READ_ONLY_REASON);
+    expect(isDisabled("Run now")).toBe(true);
+  });
+
+  test("Run now in the schedules list is off and says why", async () => {
+    workInAcme(planStatus({ state: "ended" }));
+    render(
+      <>
+        <ScheduleActionsDropdown
+          agent={agent}
+          schedule={schedule}
+          canDelete={false}
+        />
+        <PlanStateProbe />
+      </>,
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("plan-state").textContent).toBe("ended"),
+    );
+
+    // Radix DropdownMenu opens on pointerdown, not click, under happy-dom.
+    fireEvent.pointerDown(screen.getByLabelText("More actions"), {
+      button: 0,
+    });
+    const runNow = await screen.findByRole("menuitem", { name: /^Run now/ });
+
+    expect(runNow.getAttribute("aria-disabled")).toBe("true");
+    const reason = runNow.getAttribute("aria-describedby");
+    expect(document.getElementById(reason ?? "")?.textContent).toBe(
+      READ_ONLY_REASON,
+    );
+    // The arrow keys reach it, so its reason is heard, with no Tab stop of
+    // its own in the menu.
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "ArrowDown" });
+    await waitFor(() => expect(document.activeElement).toBe(runNow));
+    expect(screen.queryByTestId("read-only-reason")).toBeNull();
+  });
+
+  test("Rerun is off and says why", async () => {
+    workInAcme(planStatus({ state: "ended" }));
+    render(
+      <SelectedRunActions
+        agent={agent}
+        run={finishedRun}
+        actions={rerunActions()}
+      />,
+    );
+
+    expect(await reasonOnFocus()).toBe(READ_ONLY_REASON);
+    expect(isDisabled("Rerun task")).toBe(true);
+  });
+
+  test("before the end date Run now and Rerun stay on", async () => {
+    workInAcme(planStatus({ state: "ending" }));
+    render(
+      <>
+        <SelectedScheduleActions
+          agent={agent}
+          scheduleId={schedule.id}
+          schedule={schedule}
+          canDelete={false}
+        />
+        <SelectedRunActions
+          agent={agent}
+          run={finishedRun}
+          actions={rerunActions()}
+        />
+        <PlanStateProbe />
+      </>,
+    );
+
+    await waitFor(() =>
+      expect(screen.getByTestId("plan-state").textContent).toBe("ending"),
+    );
+    expect(isDisabled("Run now")).toBe(false);
+    expect(isDisabled("Rerun task")).toBe(false);
+    expect(screen.queryByTestId("read-only-reason")).toBeNull();
+  });
+});
+
+describe("a schedule answers for its own organization", () => {
+  test("its Paused label follows the schedule's organization, as its Run now does", async () => {
+    // A personal workflow's schedule kept in Acme, whose plan ended.
+    workInAcme(planStatus({ state: "ended" }), { active: PERSONAL });
+    render(
+      <ScheduleListItem
+        agent={personalAgent}
+        schedule={{ ...schedule, organization_id: ACME.id }}
+      />,
+    );
+
+    expect(await screen.findByText("Paused")).toBeDefined();
+  });
+
+  test("one with no organization is never read-only, whatever is open", async () => {
+    workInAcme(planStatus({ state: "ended" }));
+    const unscoped = { ...agent, organization_id: null };
+    render(
+      <>
+        <ScheduleListItem agent={unscoped} schedule={schedule} />
+        <SelectedScheduleActions
+          agent={unscoped}
+          scheduleId={schedule.id}
+          schedule={schedule}
+          canDelete={false}
+        />
+        <PlanStateProbe />
+      </>,
+    );
+
+    // Acme's status is in, so a schedule asking about Acme would be off.
+    await waitFor(() =>
+      expect(screen.getByTestId("plan-state").textContent).toBe("ended"),
+    );
+    expect(isDisabled("Run now")).toBe(false);
+    expect(screen.queryByText("Paused")).toBeNull();
+  });
+});

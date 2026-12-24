@@ -14,7 +14,10 @@ Credential handling splits into two classes:
 """
 
 import logging
+import uuid
 from typing import Any
+
+from prisma.enums import APIKeyPermission
 
 from backend.api.features.library.model import LibraryAgentPreset
 from backend.blocks._base import BlockType
@@ -22,12 +25,13 @@ from backend.copilot.model import ChatSession
 from backend.data.db_accessors import graph_db, library_db, triggers_db
 from backend.data.graph import GraphModel, Node
 from backend.data.model import Credentials, CredentialsMetaInput
+from backend.data.tenancy import ResourceAccess
 from backend.util.exceptions import (
-    InvalidInputError,
     MissingConfigError,
     NotFoundError,
     WebhookRegistrationError,
 )
+from backend.util.tenancy_urls import library_agent_path
 
 from .base import BaseTool
 from .expert_scope import annotate_expert_grants, require_installed_workflow
@@ -41,10 +45,13 @@ from .models import (
 )
 from .utils import (
     build_missing_credentials_from_graph,
+    chat_tenancy,
     create_credential_meta_from_match,
     get_or_create_library_agent,
     get_user_credentials,
     match_user_credentials_to_graph,
+    own_workflow_outside_tenant,
+    workflow_in_another_organization,
 )
 
 logger = logging.getLogger(__name__)
@@ -70,18 +77,22 @@ class TriggerSetupResponse(ToolResponseBase):
 
 
 class TriggerConfigRequiredResponse(ToolResponseBase):
-    """Returned when the webhook trigger block needs configuration the LLM must
-    collect from the user (e.g. a GitHub repo + which events to subscribe to).
+    """Returned when the trigger setup needs values the LLM must collect from the
+    user: the trigger block's config (e.g. a GitHub repo + which events to
+    subscribe to) and/or the agent's regular graph inputs.
 
-    The config is gathered conversationally rather than via a card, because a
+    The values are gathered conversationally rather than via a card, because a
     trigger block's config (event filters etc.) can be arbitrarily structured.
-    The LLM should ask the user for the fields in ``config_schema`` — never
-    guess — then re-call with ``trigger_config`` filled in.
+    The LLM should ask the user for the fields in ``config_schema`` /
+    ``input_schema`` — never guess — then re-call with ``trigger_config`` and/or
+    ``constant_inputs`` filled in.
     """
 
     type: ResponseType = ResponseType.TRIGGER_CONFIG_REQUIRED
     missing_config: list[str]
     config_schema: dict[str, Any]
+    missing_inputs: list[str] = []
+    input_schema: dict[str, Any] | None = None
     graph_id: str
     graph_version: int
 
@@ -99,20 +110,41 @@ class SetupAgentWebhookTriggerTool(BaseTool):
         return "setup_agent_webhook_trigger"
 
     @property
+    def allow_external_use(self):
+        # A trigger fires runs, so it needs run permission on top of the write
+        return True, [APIKeyPermission.WRITE_LIBRARY, APIKeyPermission.RUN_AGENT]
+
+    @property
     def description(self) -> str:
         return (
             "Set up a webhook trigger for an agent with a webhook trigger block. "
-            "This is the ONLY way to configure such a trigger: pass the trigger "
-            "block's config as 'trigger_config' — never configure it by editing "
-            "the agent's graph. If credentials are needed it returns a setup card; "
-            "after the user proceeds, call again with the 'credentials' they selected. "
-            "On success the result card shows any webhook URL with a copy button — "
-            "don't reprint the URL; point the user to the card."
+            "The ONLY way to configure one: pass the block's config as "
+            "'trigger_config', never by editing the agent's graph. If credentials "
+            "are needed it returns a setup card; call again with the 'credentials' "
+            "the user picked. The result card shows any webhook URL with a copy "
+            "button — point the user there instead of reprinting it."
+        )
+
+    @property
+    def external_description(self) -> str:
+        # An MCP client shows no cards, so its model hands the URL on itself.
+        return (
+            "Set up a webhook trigger for a workflow with a webhook trigger "
+            "block. This is the only way to configure one: pass the block's "
+            "config as 'trigger_config', never by editing the workflow. If the "
+            "workflow needs an account that isn't connected or chosen yet, the "
+            "result lists it under 'setup_info'. When the trigger needs manual "
+            "setup, the result has a 'webhook_url': give it to the user to "
+            "paste into the service that sends the events."
         )
 
     @property
     def requires_auth(self) -> bool:
         return True
+
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "create"
 
     @property
     def parameters(self) -> dict[str, Any]:
@@ -127,13 +159,13 @@ class SetupAgentWebhookTriggerTool(BaseTool):
                 "graph_id": {
                     "type": "string",
                     "description": "Agent graph ID (alt to library_agent_id).",
-                    "title": "Agent",
+                    "title": "Workflow",
                     "entity": "graph",
                 },
                 "graph_version": {
                     "type": "integer",
                     "description": "Graph version (used with graph_id).",
-                    "title": "Agent version",
+                    "title": "Workflow version",
                 },
                 "name": {
                     "type": "string",
@@ -146,20 +178,29 @@ class SetupAgentWebhookTriggerTool(BaseTool):
                 "trigger_config": {
                     "type": "object",
                     "description": (
-                        "Trigger block config inputs (from "
-                        "trigger_setup_info.config_schema), e.g. repo + events; "
-                        "omit credential fields. Set config HERE, not by editing "
-                        "the trigger node. Usually empty for generic webhooks."
+                        "Trigger block config from "
+                        "trigger_setup_info.config_schema, e.g. repo + events. "
+                        "Set it here, never by editing the trigger node. No "
+                        "credential fields. Usually empty for generic webhooks."
                     ),
                     "additionalProperties": True,
                     "title": "Trigger settings",
                 },
+                "constant_inputs": {
+                    "type": "object",
+                    "description": (
+                        "Graph input values from the agent's input_schema, for "
+                        "agents with input nodes beside the trigger block. Ask "
+                        "the user for required ones. Not trigger config (use "
+                        "trigger_config) or credentials."
+                    ),
+                    "additionalProperties": True,
+                },
                 "credentials": {
                     "type": "object",
                     "description": (
-                        "Credential selection {field_name: credential_id} the "
-                        "user made in the setup card. Pass when re-calling after "
-                        "the card; omit on the first call."
+                        "Credential selection {field_name: credential_id} from "
+                        "the setup card. Pass only when re-calling after it."
                     ),
                     "additionalProperties": {"type": "string"},
                 },
@@ -206,15 +247,18 @@ class SetupAgentWebhookTriggerTool(BaseTool):
         if not (trigger_node := graph.webhook_input_node):
             return ErrorResponse(
                 message=(
-                    f"Agent '{graph.name}' has no webhook trigger block, so it "
+                    f"Workflow '{graph.name}' has no webhook trigger block, so it "
                     "can't have a webhook trigger. Run or schedule it instead."
                 ),
                 error="no_webhook_trigger",
                 session_id=session_id,
             )
 
-        config_required = self._missing_trigger_config(
-            graph, kwargs.get("trigger_config") or {}, session_id
+        config_required = self._missing_setup_config(
+            graph,
+            kwargs.get("trigger_config") or {},
+            kwargs.get("constant_inputs") or {},
+            session_id,
         )
         if config_required:
             return config_required
@@ -230,8 +274,13 @@ class SetupAgentWebhookTriggerTool(BaseTool):
         if card:
             return card
 
-        library_agent = await get_or_create_library_agent(graph, user_id)
         try:
+            library_agent = await get_or_create_library_agent(
+                graph,
+                user_id,
+                session.organization_id,
+                session.team_id,
+            )
             preset = await triggers_db().setup_triggered_preset(
                 user_id=user_id,
                 graph_id=graph.id,
@@ -239,15 +288,16 @@ class SetupAgentWebhookTriggerTool(BaseTool):
                 name=name,
                 description=(kwargs.get("description") or "").strip(),
                 trigger_config=kwargs.get("trigger_config") or {},
+                constant_inputs=kwargs.get("constant_inputs") or {},
                 agent_credentials=agent_credentials,
                 expert_id=session.expert_id,
+                organization_id=session.organization_id,
+                team_id=session.team_id,
+                # Minted once, so a resend after a lost answer finds the
+                # preset this call made, before a second webhook is set up.
+                preset_id=str(uuid.uuid4()),
             )
-        except (
-            InvalidInputError,
-            MissingConfigError,
-            NotFoundError,
-            WebhookRegistrationError,
-        ) as e:
+        except (MissingConfigError, ValueError, WebhookRegistrationError) as e:
             return ErrorResponse(
                 message=f"Could not set up the trigger: {e}",
                 error="trigger_setup_failed",
@@ -255,7 +305,13 @@ class SetupAgentWebhookTriggerTool(BaseTool):
             )
 
         return self._build_success_response(
-            preset, trigger_node, library_agent.id, session_id
+            preset,
+            trigger_node,
+            library_agent.id,
+            library_agent.organization_id,
+            library_agent.team_id,
+            session_id,
+            session.external_caller,
         )
 
     async def _resolve_graph(
@@ -269,6 +325,7 @@ class SetupAgentWebhookTriggerTool(BaseTool):
         library_agent_id: str = (kwargs.get("library_agent_id") or "").strip()
         graph_id: str = (kwargs.get("graph_id") or "").strip()
         graph_version: int | None = kwargs.get("graph_version")
+        scoped_library_agent = None
 
         if not library_agent_id and not graph_id:
             builder_graph_id = session.metadata.builder_graph_id
@@ -284,63 +341,119 @@ class SetupAgentWebhookTriggerTool(BaseTool):
         if library_agent_id:
             try:
                 library_agent = await library_db().get_library_agent(
-                    library_agent_id, user_id
+                    library_agent_id,
+                    user_id,
+                    organization_id=session.organization_id,
+                    team_id_restriction=session.team_id,
                 )
             except NotFoundError:
+                return None, ErrorResponse(
+                    message=f"Library workflow '{library_agent_id}' not found.",
+                    error="library_agent_not_found",
+                    session_id=session_id,
+                )
+            if (library_agent.organization_id, library_agent.team_id) != (
+                session.organization_id,
+                session.team_id,
+            ):
                 return None, ErrorResponse(
                     message=f"Library agent '{library_agent_id}' not found.",
                     error="library_agent_not_found",
                     session_id=session_id,
                 )
+            scoped_library_agent = library_agent
             graph_id = library_agent.graph_id
             graph_version = library_agent.graph_version
+        else:
+            scoped_library_agent = await library_db().get_library_agent_by_graph_id(
+                user_id,
+                graph_id,
+                graph_version,
+                organization_id=session.organization_id,
+                team_id_restriction=session.team_id,
+                exact_scope=True,
+            )
+            if scoped_library_agent and (
+                scoped_library_agent.organization_id,
+                scoped_library_agent.team_id,
+            ) != (session.organization_id, session.team_id):
+                scoped_library_agent = None
 
+        org_id, _ = await chat_tenancy(user_id, session)
+        # Keyed on the caller's own id: get_graph's org mode is for a
+        # membership-verified request context, which a chat does not carry.
         # Sub-graphs are needed to aggregate the full set of required credentials.
         graph = await graph_db().get_graph(
-            graph_id, graph_version, user_id=user_id, include_subgraphs=True
+            graph_id,
+            graph_version,
+            user_id=user_id,
+            include_subgraphs=True,
+            organization_id=session.organization_id,
+            team_id=session.team_id,
         )
-        if not graph:
+        # A trigger takes its workflow's org, so one in another org is refused.
+        if own_workflow_outside_tenant(graph, user_id, org_id):
+            return None, workflow_in_another_organization(session_id)
+        if not graph or (
+            scoped_library_agent is None
+            and (graph.organization_id, graph.team_id)
+            != (session.organization_id, session.team_id)
+        ):
             return None, ErrorResponse(
-                message=f"Agent graph '{graph_id}' not found.",
+                message=f"Workflow '{graph_id}' not found.",
                 error="graph_not_found",
                 session_id=session_id,
             )
         return graph, None
 
-    def _missing_trigger_config(
+    def _missing_setup_config(
         self,
         graph: GraphModel,
         trigger_config: dict[str, Any],
+        constant_inputs: dict[str, Any],
         session_id: str | None,
     ) -> TriggerConfigRequiredResponse | None:
-        """Return a config-required response if the trigger block has required
-        config inputs (e.g. a repo + event filter) the caller hasn't supplied.
+        """Return a config-required response if setup needs values the caller
+        hasn't supplied: required trigger-block config (e.g. a repo + event
+        filter) and/or required regular graph inputs (for agents that have input
+        nodes alongside the trigger).
 
         These are collected from the user conversationally — the LLM must ask
         for them and never guess — rather than via the credentials card.
         """
-        info = graph.trigger_setup_info
-        schema = info.config_schema if info else None
-        if not isinstance(schema, dict):
-            return None
-        required = schema.get("required", [])
-        missing = [
-            name for name in required if not _is_filled(trigger_config.get(name))
+        config_schema = info.config_schema if (info := graph.trigger_setup_info) else {}
+        missing_config = [
+            name
+            for name in config_schema.get("required", [])
+            if not _is_filled(trigger_config.get(name))
         ]
-        if not missing:
+
+        input_schema = graph.input_schema
+        if not isinstance(input_schema, dict):
+            input_schema = {}
+        missing_inputs = [
+            name
+            for name in input_schema.get("required", [])
+            if not _is_filled(constant_inputs.get(name))
+        ]
+
+        if not missing_config and not missing_inputs:
             return None
         return TriggerConfigRequiredResponse(
             message=(
-                "Before this trigger can be set up, ask the user for its "
-                "configuration and pass it as `trigger_config` — do NOT guess "
-                "values (e.g. don't invent a repository name). The required "
-                "fields and their schema are below; once you have the user's "
-                "answers, call tool:setup_agent_webhook_trigger again with "
-                "`trigger_config` filled in."
+                "Before this trigger can be set up, ask the user for the "
+                "required values and pass them back — do NOT guess (e.g. don't "
+                "invent a repository name). Pass trigger-block config as "
+                "`trigger_config` and regular graph inputs as `constant_inputs`. "
+                "The required fields and their schemas are below; once you have "
+                "the user's answers, call tool:setup_agent_webhook_trigger again "
+                "with them filled in."
             ),
             session_id=session_id,
-            missing_config=missing,
-            config_schema=schema,
+            missing_config=missing_config,
+            config_schema=config_schema,
+            missing_inputs=missing_inputs,
+            input_schema=input_schema or None,
             graph_id=graph.id,
             graph_version=graph.version,
         )
@@ -471,14 +584,24 @@ class SetupAgentWebhookTriggerTool(BaseTool):
         preset: LibraryAgentPreset,
         trigger_node: Node,
         library_agent_id: str,
+        organization_id: str | None,
+        team_id: str | None,
         session_id: str | None,
+        external_caller: bool,
     ) -> TriggerSetupResponse:
         """Build the success response, surfacing the ingress URL when manual."""
         manual = trigger_node.block.block_type == BlockType.WEBHOOK_MANUAL
         webhook_url = preset.webhook.url if preset.webhook else None
         provider = preset.webhook.provider if preset.webhook else None
 
-        if manual and webhook_url:
+        if manual and webhook_url and external_caller:
+            # An MCP client has no card to show the URL in, so the text
+            # carries it.
+            message = (
+                f"Trigger '{preset.name}' is set up. Paste this webhook URL into "
+                f"your external service (e.g. TypeForm) to finish: {webhook_url}"
+            )
+        elif manual and webhook_url:
             # User-facing copy only — the card renders the URL itself in a copy
             # box; the tool description tells the model not to reprint it.
             message = (
@@ -496,7 +619,11 @@ class SetupAgentWebhookTriggerTool(BaseTool):
             session_id=session_id,
             preset_id=preset.id,
             library_agent_id=library_agent_id,
-            library_agent_link=f"/library/agents/{library_agent_id}",
+            library_agent_link=library_agent_path(
+                library_agent_id,
+                organization_id,
+                team_id,
+            ),
             name=preset.name,
             is_active=preset.is_active,
             provider=provider or "",

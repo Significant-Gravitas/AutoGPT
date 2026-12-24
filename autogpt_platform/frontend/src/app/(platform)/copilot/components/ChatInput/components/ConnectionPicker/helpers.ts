@@ -141,12 +141,36 @@ export function isLinkedAccount(offer: AIConnectionOffer): boolean {
  *
  * Advanced stays visible and locked rather than hidden: the row is the
  * upgrade reason, and hiding it would remove the thing it exists to create.
+ * In a team organization there is no plan to pick, so it links nowhere.
  */
 export function tierLock(
   offer: AIConnectionOffer | undefined,
   tier: string,
+  offersPlans = true,
 ): { reason: string; href: string | null } | undefined {
   const match = tierOf(offer, tier);
   if (!match?.lock_reason) return undefined;
-  return { reason: match.lock_reason, href: "/settings/billing" };
+  return {
+    reason: match.lock_reason,
+    href: offersPlans ? "/settings/billing" : null,
+  };
+}
+
+/**
+ * The connections the sheet lists under "Runs on".
+ *
+ * One runnable row is nothing to choose between, and a session's connection
+ * is fixed once it exists. A locked-only row is the exception: its
+ * explanation and unlock link are the reason the control is shown at all.
+ */
+export function listedConnections(
+  offers: AIConnectionOffer[],
+  connectionLocked: boolean,
+): AIConnectionOffer[] {
+  const onlyOfferIsLocked =
+    offers.length === 1 && Boolean(offers[0]?.lock_reason);
+  const shows =
+    (!connectionLocked || onlyOfferIsLocked) &&
+    (offers.length > 1 || onlyOfferIsLocked);
+  return shows ? offers : [];
 }

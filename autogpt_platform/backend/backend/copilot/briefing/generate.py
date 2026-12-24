@@ -1,16 +1,17 @@
 import asyncio
 import logging
 import uuid
+from collections import Counter
 from datetime import datetime, timedelta
 from datetime import timezone as dt_timezone
 from typing import NamedTuple, TypedDict
-from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
 
 from backend.api.features.experts.models import Expert
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
+from backend.copilot.usage_activation import UsageActivationUnavailable
 from backend.data.db_accessors import (
     execution_db,
     experts_db,
@@ -18,16 +19,24 @@ from backend.data.db_accessors import (
     review_db,
     user_db,
 )
+from backend.data.entitlement import is_user_paywalled
 from backend.data.execution import ExecutionStatus, GraphExecutionMeta
+from backend.data.user import is_user_refused
 from backend.util.clients import get_database_manager_async_client
-from backend.util.feature_flag import Flag, evaluate_feature_flag, is_feature_enabled
 from backend.util.funnel_analytics import emit_funnel_event
 from backend.util.posthog_events import PostHogEvent
+from backend.util.tenancy_urls import copilot_path
 from backend.util.timezone_utils import get_user_timezone_or_utc
 
 from .models import BriefingContent, BriefingDecisionItem, BriefingRunItem
 from .narrative import compose_narrative
-from .outcome import DEFAULT_AGENT_NAME, compose_run_outcome, run_link
+from .outcome import (
+    DEFAULT_AGENT_NAME,
+    attention_order,
+    compose_run_outcome,
+    execution_health,
+    run_link,
+)
 from .render import render_briefing_markdown
 
 logger = logging.getLogger(__name__)
@@ -83,8 +92,10 @@ def compose_briefing(
     terminal = [e for e in executions if str(e.status) in _TERMINAL_STATUSES]
     if not zero_expert_fallback:
         terminal = [e for e in terminal if e.expert_id]
-    # FAILED first: the key is False (0) for failures, True (1) otherwise.
-    terminal.sort(key=lambda e: str(e.status) != "FAILED")
+    # Failures first, then runs whose steps failed, the order home lists them
+    # in, so the cap keeps the runs that need a look. Stable, so the fetched
+    # order survives within each.
+    terminal.sort(key=lambda e: attention_order(execution_health(e)))
 
     run_items = [
         _run_item(execution, agent_info_by_graph_id, experts_by_id)
@@ -92,7 +103,8 @@ def compose_briefing(
     ]
     # Counted before the cap: home reports "N completed / N failed" off the
     # stored row, and len(run_items) would under-report a busy night.
-    failed_total = sum(1 for e in terminal if str(e.status) == "FAILED")
+    health = Counter(execution_health(e) for e in terminal)
+    failed_total = health["failed"]
 
     expert_id_by_exec = {e.id: e.expert_id for e in executions}
     decision_items = []
@@ -102,12 +114,17 @@ def compose_briefing(
     # at the needs-attention list.
     for review in reviews[:_MAX_DECISION_ITEMS]:
         if review.session_id:
-            link = f"/copilot?sessionId={quote(review.session_id)}"
+            link = copilot_path(
+                review.session_id, review.organization_id, review.team_id
+            )
         else:
             info = agent_info_by_graph_id.get(review.graph_id or "")
             link = (
                 run_link(
-                    info.library_agent_id if info else None, review.graph_exec_id or ""
+                    info.library_agent_id if info else None,
+                    review.graph_exec_id or "",
+                    review.organization_id,
+                    review.team_id,
                 )
                 or _LIBRARY_LINK
             )
@@ -141,6 +158,7 @@ def compose_briefing(
         decision_total=len(reviews),
         completed_total=len(terminal) - failed_total,
         failed_total=failed_total,
+        completed_with_errors_total=health["completed_with_errors"],
     )
 
 
@@ -201,7 +219,7 @@ async def _compose_fresh_briefing(
     # costs one round-trip's latency rather than three. The library lookup
     # can't join them — it needs the graph ids the executions resolve to.
     experts, executions, reviews = await asyncio.gather(
-        experts_db().list_experts(user_id),
+        experts_db().list_experts(user_id, personal_only=True),
         # Filter and bound in the query: a user running minute-crons can
         # accumulate thousands of executions a day, and every one of them
         # would otherwise be serialized over the DatabaseManager RPC just to
@@ -211,13 +229,19 @@ async def _compose_fresh_briefing(
             created_time_gte=window_start,
             statuses=_BRIEFED_STATUSES,
             limit=_EXECUTION_FETCH_LIMIT,
+            personal_only=True,
         ),
         # One page, deliberately wider than _MAX_DECISION_ITEMS: the extra
         # rows aren't rendered, they're what makes decision_total (and the
         # "…and N more" line) a real number rather than the render cap.
         # A user past _PENDING_REVIEW_PAGE_SIZE waiting decisions therefore
         # sees the total reported at that ceiling.
-        review_db().get_pending_reviews_for_user(user_id, 1, _PENDING_REVIEW_PAGE_SIZE),
+        review_db().get_pending_reviews_for_user(
+            user_id,
+            1,
+            _PENDING_REVIEW_PAGE_SIZE,
+            personal_only=True,
+        ),
     )
     # Resolve only the graphs actually referenced, rather than paging the
     # library: paging it would drop the very agent being briefed for a user
@@ -225,7 +249,9 @@ async def _compose_fresh_briefing(
     graph_ids = list(
         {e.graph_id for e in executions} | {r.graph_id for r in reviews if r.graph_id}
     )
-    refs = await library_db().get_library_agent_refs_by_graph_ids(user_id, graph_ids)
+    refs = await library_db().get_library_agent_refs_by_graph_ids(
+        user_id, graph_ids, personal_only=True
+    )
     agent_info: dict[str, AgentInfo] = {
         ref.graph_id: AgentInfo(ref.name or DEFAULT_AGENT_NAME, ref.id) for ref in refs
     }
@@ -244,29 +270,21 @@ async def _compose_fresh_briefing(
     # Written here, once, rather than at render time: the thread post and the
     # home card must show the same paragraph, and home must not pay for an LLM
     # call on every poll. `None` on failure — the briefing ships either way.
-    #
-    # Gated at the point of generation, not just of display: the narrative is
-    # AI-written text derived from the run summaries `AI_ACTIVITY_STATUS`
-    # governs, so a flag-off user must neither be billed for it nor see it in
-    # the thread — home's `without_summaries` only covers the card.
-    if not await is_feature_enabled(Flag.AI_ACTIVITY_STATUS, user_id):
-        return content
-    return content.model_copy(
-        update={"narrative": await compose_narrative(user_id, content)}
-    )
+    try:
+        narrative = await compose_narrative(user_id, content)
+    except UsageActivationUnavailable:
+        logger.warning(
+            "Briefing narrative usage attribution unavailable for %s", user_id[:8]
+        )
+        narrative = None
+    return content.model_copy(update={"narrative": narrative})
 
 
 async def generate_and_deliver_briefing(user_id: str) -> BriefingResult:
-    enabled, authoritative = await evaluate_feature_flag(
-        Flag.HIRE_EXPERTS, user_id, default=False
-    )
-    if not enabled:
-        # Only a flag that actually evaluated may unregister the cron (see
-        # ``execute_morning_briefing``). A failed read yields False too, and
-        # would delete every user's schedule on one bad boot or DB blip.
-        if not authoritative:
-            return {"status": "skipped", "reason": "flag_unavailable"}
-        return {"status": "skipped", "reason": "flag_disabled"}
+    if await is_user_refused(user_id):
+        return {"status": "skipped", "reason": "banned_or_closed"}
+    if await is_user_paywalled(user_id, None):
+        return {"status": "skipped", "reason": "paywalled"}
 
     user = await user_db().get_user_by_id(user_id)
     tz_name = get_user_timezone_or_utc(user.timezone)
@@ -336,6 +354,7 @@ async def generate_and_deliver_briefing(user_id: str) -> BriefingResult:
         content=render_briefing_markdown(content),
         message_id=message_id,
         metadata={"kind": "morning_briefing", "briefing_id": record.id},
+        title=f"Morning briefing — {briefing_date.isoformat()}",
     )
     await client.mark_briefing_delivered(user_id, record.id)
     emit_funnel_event(

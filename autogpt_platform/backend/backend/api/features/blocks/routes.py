@@ -1,10 +1,12 @@
 import base64
 import time
-from collections import defaultdict
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Annotated
 
-from autogpt_libs.auth import get_request_context, get_user_id, requires_user
+from autogpt_libs.auth import get_user_id, requires_user
 from autogpt_libs.auth.models import RequestContext
+from autogpt_libs.auth.permissions import OrgAction, TeamAction
 from fastapi import (
     APIRouter,
     Depends,
@@ -16,15 +18,36 @@ from fastapi import (
 )
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
-from starlette.status import HTTP_402_PAYMENT_REQUIRED
+from starlette.status import (
+    HTTP_400_BAD_REQUEST,
+    HTTP_402_PAYMENT_REQUIRED,
+    HTTP_429_TOO_MANY_REQUESTS,
+    HTTP_503_SERVICE_UNAVAILABLE,
+    HTTP_504_GATEWAY_TIMEOUT,
+)
 
+from backend.api.live_auth import (
+    requires_live_resource_permission as requires_resource_permission,
+)
 from backend.api.model import CloudStorageUploadResponse
+from backend.api.utils.json_body import json_body_response
 from backend.blocks import get_block, get_blocks
-from backend.copilot.rate_limit import enforce_payment_paywall
+from backend.blocks._base import AnyBlockSchema
 from backend.data.block import BlockInput, CompletedBlockOutput
+from backend.data.entitlement import enforce_payment_paywall
 from backend.data.execution import ExecutionContext
+from backend.data.tenancy import live_resource_permission_barrier
 from backend.data.user import get_user_by_id
 from backend.executor import utils as execution_utils
+from backend.executor.direct_block_execution import (
+    DirectBlockExecutionBusyError,
+    DirectBlockExecutionLimitError,
+    DirectBlockExecutionTimeoutError,
+    DirectBlockNeedsCredentialsError,
+    check_direct_block_credentials,
+    claim_direct_block_execution_slot,
+    run_block_in_child,
+)
 from backend.monitoring.instrumentation import record_block_execution
 from backend.util.cache import cached
 from backend.util.cloud_storage import get_cloud_storage_handler
@@ -39,6 +62,34 @@ settings = Settings()
 # Tags stay per-route: two are "blocks" and the upload is "files".
 # execute_graph_block keeps its extra Depends(enforce_payment_paywall).
 router = APIRouter(dependencies=[Security(requires_user)])
+
+# Running one block is running something in the request's org and team, so it
+# takes the same role pair as a workflow run (graphs/routes.py GraphRunContext).
+BlockRunContext = Annotated[
+    RequestContext,
+    requires_resource_permission(
+        OrgAction.EXECUTE_RESOURCES, TeamAction.EXECUTE_AGENTS, hold_until_return=False
+    ),
+]
+
+
+@asynccontextmanager
+async def _live_resource_action(
+    user_id: str,
+    ctx: RequestContext,
+    org_action: OrgAction,
+    team_action: TeamAction,
+) -> AsyncIterator[None]:
+    async with live_resource_permission_barrier(
+        user_id,
+        ctx.org_id,
+        ctx.team_id,
+        org_action,
+        team_action,
+    ) as allowed:
+        if not allowed:
+            raise HTTPException(status_code=403, detail="Resource scope is inactive")
+        yield
 
 
 def _compute_blocks_sync() -> str:
@@ -110,6 +161,7 @@ async def get_graph_blocks() -> Response:
     summary="Execute graph block",
     tags=["blocks"],
     dependencies=[Depends(enforce_payment_paywall)],
+    response_model=CompletedBlockOutput,
     responses={
         402: {"description": "Subscription required (NO_TIER user, paywall on)"},
     },
@@ -118,42 +170,75 @@ async def execute_graph_block(
     block_id: str,
     data: BlockInput,
     user_id: Annotated[str, Security(get_user_id)],
-    ctx: Annotated[RequestContext, Security(get_request_context)],
-) -> CompletedBlockOutput:
+    ctx: BlockRunContext,
+    response: Response,
+) -> Response:
     obj = get_block(block_id)
     if not obj:
         raise HTTPException(status_code=404, detail=f"Block #{block_id} not found.")
     if obj.disabled:
-        raise HTTPException(status_code=403, detail=f"Block #{block_id} is disabled.")
+        raise HTTPException(status_code=403, detail=obj.disabled_message())
+    try:
+        check_direct_block_credentials(obj, data)
+    except DirectBlockNeedsCredentialsError as e:
+        raise HTTPException(status_code=HTTP_400_BAD_REQUEST, detail=str(e)) from e
 
     user = await get_user_by_id(user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found.")
 
     try:
-        await execution_utils.charge_for_direct_block_execution(
-            user_id=user_id, block=obj, input_data=data, source="internal"
-        )
+        slot = claim_direct_block_execution_slot(user_id)
+    except DirectBlockExecutionBusyError as e:
+        raise HTTPException(
+            status_code=HTTP_503_SERVICE_UNAVAILABLE, detail=str(e)
+        ) from e
+    except DirectBlockExecutionLimitError as e:
+        raise HTTPException(
+            status_code=HTTP_429_TOO_MANY_REQUESTS, detail=str(e)
+        ) from e
+
+    with slot:
+        return await _run_direct_block(obj, data, user_id, user.timezone, ctx, response)
+
+
+async def _run_direct_block(
+    obj: AnyBlockSchema,
+    data: BlockInput,
+    user_id: str,
+    user_timezone: str,
+    ctx: RequestContext,
+    response: Response,
+) -> Response:
+    # Direct block execution has no graph: one minimal ExecutionContext, from
+    # the organization and team this request was admitted in, is what the run
+    # is charged to and what the block runs under (with the caller's identity
+    # and timezone, which blocks such as the time blocks read).
+    execution_context = ExecutionContext(
+        user_id=user_id,
+        user_timezone=get_user_timezone_or_utc(user_timezone),
+        organization_id=ctx.org_id,
+        team_id=ctx.team_id,
+    )
+    try:
+        async with _live_resource_action(
+            user_id, ctx, OrgAction.EXECUTE_RESOURCES, TeamAction.EXECUTE_AGENTS
+        ):
+            await execution_utils.charge_for_direct_block_execution(
+                user_id=user_id,
+                block=obj,
+                input_data=data,
+                source="internal",
+                execution_context=execution_context,
+            )
     except InsufficientBalanceError as e:
         raise HTTPException(status_code=HTTP_402_PAYMENT_REQUIRED, detail=str(e)) from e
 
-    # Direct block execution has no graph; build a minimal ExecutionContext
-    # carrying the caller's identity + timezone so blocks that depend on
-    # those (e.g. time blocks) get correct data.
-    execution_context = ExecutionContext(
-        user_id=user_id,
-        user_timezone=get_user_timezone_or_utc(user.timezone),
-    )
-
     start_time = time.time()
     try:
-        output = defaultdict(list)
-        async for name, data in obj.execute(
-            data,
-            user_id=user_id,
-            execution_context=execution_context,
-        ):
-            output[name].append(data)
+        output = await run_block_in_child(
+            obj, data, user_id=user_id, execution_context=execution_context
+        )
 
         # Record successful block execution with duration
         duration = time.time() - start_time
@@ -162,7 +247,22 @@ async def execute_graph_block(
             block_type=block_type, status="success", duration=duration
         )
 
-        return output
+        async with _live_resource_action(
+            user_id, ctx, OrgAction.EXECUTE_RESOURCES, TeamAction.EXECUTE_AGENTS
+        ):
+            return json_body_response(output, response)
+    except DirectBlockExecutionTimeoutError as e:
+        duration = time.time() - start_time
+        block_type = obj.__class__.__name__
+        record_block_execution(block_type=block_type, status="error", duration=duration)
+        raise HTTPException(status_code=HTTP_504_GATEWAY_TIMEOUT, detail=str(e)) from e
+    except DirectBlockExecutionBusyError as e:
+        duration = time.time() - start_time
+        block_type = obj.__class__.__name__
+        record_block_execution(block_type=block_type, status="error", duration=duration)
+        raise HTTPException(
+            status_code=HTTP_503_SERVICE_UNAVAILABLE, detail=str(e)
+        ) from e
     except Exception:
         # Record failed block execution
         duration = time.time() - start_time
@@ -172,13 +272,21 @@ async def execute_graph_block(
 
 
 @router.post(
+    dependencies=[Depends(enforce_payment_paywall)],
     path="/files/upload",
     summary="Upload file to cloud storage",
     tags=["files"],
 )
 async def upload_file(
     user_id: Annotated[str, Security(get_user_id)],
-    ctx: Annotated[RequestContext, Security(get_request_context)],
+    ctx: Annotated[
+        RequestContext,
+        requires_resource_permission(
+            OrgAction.CREATE_RESOURCES,
+            TeamAction.CREATE_AGENTS,
+            hold_until_return=False,
+        ),
+    ],
     file: UploadFile = File(...),
     expiration_hours: int = 24,
 ) -> CloudStorageUploadResponse:
@@ -223,6 +331,10 @@ async def upload_file(
     await scan_content_safe(content, filename=file_name)
 
     # Check if cloud storage is configured
+    async with _live_resource_action(
+        user_id, ctx, OrgAction.CREATE_RESOURCES, TeamAction.CREATE_AGENTS
+    ):
+        pass
     cloud_storage = await get_cloud_storage_handler()
     if not cloud_storage.config.gcs_bucket_name:
         # Fallback to base64 data URI when GCS is not configured
@@ -245,13 +357,16 @@ async def upload_file(
         user_id=user_id,
     )
 
-    return CloudStorageUploadResponse(
-        file_uri=storage_path,
-        file_name=file_name,
-        size=content_size,
-        content_type=content_type,
-        expires_in_hours=expiration_hours,
-    )
+    async with _live_resource_action(
+        user_id, ctx, OrgAction.CREATE_RESOURCES, TeamAction.CREATE_AGENTS
+    ):
+        return CloudStorageUploadResponse(
+            file_uri=storage_path,
+            file_name=file_name,
+            size=content_size,
+            content_type=content_type,
+            expires_in_hours=expiration_hours,
+        )
 
 
 def _create_file_size_error(size_bytes: int, max_size_mb: int) -> HTTPException:

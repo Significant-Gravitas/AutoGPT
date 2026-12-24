@@ -54,7 +54,7 @@ const meta: Meta<typeof ArtifactContent> = {
   decorators: [
     (Story) => (
       <div
-        className="flex h-[500px] w-[600px] flex-col overflow-hidden border border-zinc-200"
+        className="flex h-[500px] w-[600px] flex-col overflow-hidden border border-border-base"
         style={{ resize: "both" }}
       >
         <Story />
@@ -150,7 +150,7 @@ export const HTMLArtifact: Story = {
 <html>
 <head><title>Artifact Preview</title></head>
 <body class="p-8 font-sans">
-  <h1 class="text-2xl font-bold text-indigo-600 mb-4">HTML Artifact</h1>
+  <h1 class="text-heading-md font-bold text-indigo-600 mb-4">HTML Artifact</h1>
   <p class="text-gray-700">This is an HTML artifact rendered in a sandboxed iframe with Tailwind CSS injected.</p>
   <div class="mt-4 p-4 bg-blue-50 rounded-lg border border-blue-200">
     <p class="text-blue-800">Interactive content works via allow-scripts sandbox.</p>
@@ -433,12 +433,13 @@ export const LoadingSkeleton: Story = {
 };
 
 export const DownloadOnly: Story = {
-  name: "Download Only (Binary)",
+  name: "Download Only (Word file)",
   args: {
     artifact: makeArtifact({
       id: "bin-001",
-      title: "archive.zip",
-      mimeType: "application/zip",
+      title: "Besluit.docx",
+      mimeType:
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
       sourceUrl: `${PROXY_BASE}/bin-001/download`,
     }),
     isSourceView: false,
@@ -450,10 +451,19 @@ export const DownloadOnly: Story = {
     }),
   },
   parameters: {
+    msw: {
+      handlers: [
+        http.get(`${PROXY_BASE}/bin-001/download`, () => {
+          return new HttpResponse("PK\u0003\u0004[Content_Types].xml", {
+            status: 200,
+          });
+        }),
+      ],
+    },
     docs: {
       description: {
         story:
-          "Download-only files (binary, video, etc.) are not rendered inline. The ArtifactPanel shows nothing for these — they are handled by ArtifactCard with a download button.",
+          "A file the panel can't preview (an Office file, an archive, a text file over 10 MB) says so and offers the download, without fetching it.",
       },
     },
   },

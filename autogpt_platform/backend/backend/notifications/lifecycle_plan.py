@@ -10,10 +10,13 @@ import logging
 from datetime import datetime, timezone
 from typing import Literal
 
+import stripe
 from prisma.enums import SubscriptionTier
 
 from backend.data.credit import build_price_to_tier_map
 from backend.data.notifications import CardDetails, SubscriptionPlan
+from backend.data.stripe_client import stripe_call, stripe_dict
+from backend.data.subscription_activation_evidence import line_price
 from backend.notifications.stripe_payloads import StripeInvoice
 from backend.util.logging import TruncatedLogger
 
@@ -55,8 +58,7 @@ async def plan_from_subscription(subscription: dict) -> SubscriptionPlan:
 
 async def plan_from_invoice(invoice: dict) -> SubscriptionPlan:
     """Same, from the invoice shape the payment events carry."""
-    lines = (invoice.get("lines") or {}).get("data") or []
-    price = (lines[0].get("price") or {}) if lines else {}
+    price = await _invoice_price(invoice)
     cycle = _cycle(price)
     name = await _tier_name(price.get("id"))
     return SubscriptionPlan(
@@ -96,10 +98,14 @@ def format_amount(minor_units: int | None, currency: str) -> str:
     aren't."""
     if minor_units is None:
         return "Not available"
-    symbol = {"usd": "$", "eur": "€", "gbp": "£"}.get(currency.lower(), "")
+    symbol = currency_symbol(currency)
     if currency.lower() in _ZERO_DECIMAL_CURRENCIES:
         return f"{symbol}{minor_units:,}"
     return f"{symbol}{minor_units / 100:,.2f}"
+
+
+def currency_symbol(currency: str) -> str:
+    return {"usd": "$", "eur": "€", "gbp": "£"}.get(currency.lower(), "")
 
 
 def format_date(timestamp: int | None) -> str:
@@ -108,6 +114,20 @@ def format_date(timestamp: int | None) -> str:
         return "Not available"
     moment = datetime.fromtimestamp(timestamp, tz=timezone.utc)
     return f"{moment.day} {moment.strftime('%b %Y')}"
+
+
+async def _invoice_price(invoice: dict) -> dict:
+    """The price of the invoice's first line. Since Stripe API 2025-03-31.basil
+    a line carries only the price's id."""
+    lines = (invoice.get("lines") or {}).get("data") or []
+    if not lines:
+        return {}
+    if price := lines[0].get("price"):
+        return price
+    price_id = line_price(lines[0])
+    if not price_id:
+        return {}
+    return stripe_dict(await stripe_call(stripe.Price.retrieve_async, price_id))
 
 
 def _first_price(subscription: dict) -> dict:

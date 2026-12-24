@@ -33,10 +33,17 @@ from backend.copilot.sdk.file_ref import (
     parse_file_ref,
     read_file_bytes,
 )
+from backend.data.workspace_internal import WORKING_FILE_METADATA
+from backend.util.workspace import WorkspaceFileExistsError
 
+from .agent_generator.limits import log_limit_hit
+from .agent_generator.pipeline import agent_json_too_large
 from .models import ErrorResponse
 
 logger = logging.getLogger(__name__)
+
+# The fixer and validator repeat a node's id in a message per input or link.
+MAX_GRAPH_ID_LENGTH = 256
 
 # Structured (not bare ``{"type": "object"}``) so constrained tool-arg decoders
 # have keys to follow instead of collapsing the value to ``{}``. Nested props are
@@ -101,6 +108,24 @@ async def resolve_agent_json_input(
     return None, None
 
 
+def reads_workspace_file(args: dict[str, Any]) -> bool:
+    """Whether these arguments make the tool read the graph from a workspace file.
+
+    True for an ``agent_json_ref``, and for a string ``agent_json`` that isn't
+    inline JSON, which :func:`resolve_agent_json_input` also resolves as a
+    file reference. External callers need READ_FILES for that.
+    """
+    ref = args.get("agent_json_ref")
+    if isinstance(ref, str) and ref.strip():
+        return True
+    agent_json = args.get("agent_json")
+    return (
+        isinstance(agent_json, str)
+        and bool(agent_json.strip())
+        and _coerce_to_graph(agent_json) is None
+    )
+
+
 async def resolve_agent_json_or_error(
     *,
     agent_json: Any,
@@ -129,7 +154,65 @@ async def resolve_agent_json_or_error(
         return None, ErrorResponse(
             message=missing_message, error=missing_error, session_id=session_id
         )
+    # Every graph tool takes no more than the save pipeline accepts, refused
+    # in the one place the save path and fix_agent_graph read it from.
+    if (
+        too_large := agent_json_too_large(graph, session_id, user_id=user_id)
+    ) is not None:
+        return None, too_large
+    if shape_error := _shape_error(graph, user_id=user_id):
+        return None, ErrorResponse(
+            message=shape_error, error=invalid_error, session_id=session_id
+        )
     return graph, None
+
+
+def _shape_error(graph: dict[str, Any], *, user_id: str | None = None) -> str | None:
+    """Why *graph* can't be read as nodes and links, or None.
+
+    Checked before the fixer and validator walk it, which assume objects and
+    would otherwise fail with an internal error.
+    """
+    for key in ("nodes", "links"):
+        items = graph.get(key, [])
+        if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+            return f"The agent JSON's '{key}' must be a list of objects."
+        if refused := [i.get("id") for i in items if not _is_short_id(i.get("id"))]:
+            _log_id_limit_hit(refused[0], user_id)
+            return (
+                f"Each id in the agent JSON's '{key}' must be a string of at most "
+                f"{MAX_GRAPH_ID_LENGTH} characters."
+            )
+    # The fixer and validator index a link by its endpoints, so an unhashable
+    # one raises there before any check can report it.
+    if refused := [
+        link.get(end)
+        for link in graph.get("links", [])
+        for end in ("source_id", "sink_id")
+        if not _is_short_id(link.get(end))
+    ]:
+        _log_id_limit_hit(refused[0], user_id)
+        return (
+            f"Each 'source_id' and 'sink_id' in the agent JSON's 'links' must be a "
+            f"string of at most {MAX_GRAPH_ID_LENGTH} characters."
+        )
+    return None
+
+
+def _log_id_limit_hit(refused: Any, user_id: str | None) -> None:
+    """Report the refusal, sized by the id when it has a size."""
+    log_limit_hit(
+        "agent_graph_id_length",
+        user_id=user_id,
+        measured=len(refused) if isinstance(refused, str) else None,
+        cap=MAX_GRAPH_ID_LENGTH,
+    )
+
+
+def _is_short_id(value: Any) -> bool:
+    return value is None or (
+        isinstance(value, str) and len(value) <= MAX_GRAPH_ID_LENGTH
+    )
 
 
 def _coerce_to_graph(value: Any) -> dict[str, Any] | None:
@@ -160,9 +243,9 @@ async def _resolve_ref(
     uri = _ref_to_uri(ref)
     if uri is None:
         return None, (
-            f"Could not interpret agent graph reference "
+            f"Could not interpret workflow reference "
             f"'{os.path.basename(ref)[:80]}' as a workspace file reference. "
-            "Pass the agent graph inline as agent_json, or a "
+            "Pass the workflow inline as agent_json, or a "
             "'workspace:///agent.json' reference as agent_json_ref."
         )
 
@@ -172,13 +255,13 @@ async def _resolve_ref(
     try:
         data = await read_file_bytes(uri, user_id, session)
     except ValueError:
-        return None, f"Could not read referenced agent graph file '{ref_name}'."
+        return None, f"Could not read referenced workflow file '{ref_name}'."
 
     parsed = _try_parse_json(data.decode("utf-8", errors="replace"))
     if not isinstance(parsed, dict) or not parsed:
         return None, (
-            f"Referenced agent graph file '{ref_name}' did not contain a JSON "
-            "object. Ensure the file holds the full agent graph before "
+            f"Referenced workflow file '{ref_name}' did not contain a JSON "
+            "object. Ensure the file holds the full workflow before "
             "referencing it."
         )
     return parsed, None
@@ -243,7 +326,17 @@ async def write_agent_json_to_workspace(
             content=json.dumps(agent_json, indent=2).encode("utf-8"),
             filename=write_to,
             overwrite=True,
-            metadata={"origin": "agent-created"},
+            # An MCP call writes at the workspace root, beside the user's own
+            # files, so there it may replace only an earlier graph file. A
+            # chat writes in its own folder.
+            replace_internal_only=manager.session_id is None,
+            # A handoff to the next tool, not something the user asked for.
+            metadata={"origin": "agent-created", **WORKING_FILE_METADATA},
+        )
+    except WorkspaceFileExistsError:
+        return None, (
+            f" NOTE: the user already has a file named {write_to}, so it "
+            f"was not replaced; {fallback_note}"
         )
     except Exception as e:
         logger.warning(f"Failed to write agent JSON to {write_to!r}: {e}")

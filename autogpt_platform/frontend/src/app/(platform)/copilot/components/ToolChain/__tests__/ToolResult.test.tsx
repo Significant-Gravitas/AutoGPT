@@ -23,12 +23,9 @@ vi.mock("../../SetupRequirementsCard/SetupRequirementsCard", () => ({
   ),
 }));
 
-vi.mock(
-  "../../../tools/RunMCPTool/components/MCPSetupCard/MCPSetupCard",
-  () => ({
-    MCPSetupCard: () => <div>mcp-setup-card</div>,
-  }),
-);
+vi.mock("../../MCPSetupCard/MCPSetupCard", () => ({
+  MCPSetupCard: () => <div>mcp-setup-card</div>,
+}));
 
 vi.mock("../../QuestionDock/QuestionDock", () => ({
   QuestionsForm: ({ dockId }: { dockId: string }) => (
@@ -116,6 +113,12 @@ describe("ToolResult", () => {
       "Draft agent",
     ],
     ["run_mcp_tool", { result: { identifier: "OPEN-3211" } }, "OPEN-3211"],
+    // An approved MCP call, resumed: the tool answered with a number.
+    [
+      "resume_capability",
+      { type: "mcp_tool_output", tool_name: "add", result: 42, success: true },
+      "42",
+    ],
   ])("dispatches %s to its specialized card", (tool, output, expected) => {
     render(<ToolResult row={row(output, tool)} />);
 
@@ -175,22 +178,40 @@ describe("ToolResult", () => {
   });
 
   describe("pending clarifying questions", () => {
-    it("renders the interactive answer form for the pending row", () => {
+    const pending = {
+      dockId: "dock-1",
+      questions: [{ question: "Which region?", keyword: "region" }],
+      callIds: ["tool"],
+    };
+
+    it("renders the interactive answer form for the lifted pending row", () => {
       render(
-        <PendingQuestionsContext.Provider
-          value={{
-            dockId: "dock-1",
-            questions: [{ question: "Which region?", keyword: "region" }],
-            callIds: ["tool"],
-          }}
-        >
+        <PendingQuestionsContext.Provider value={pending}>
+          <ToolResult
+            row={{
+              ...row({ questions: [{ question: "Which region?" }] }),
+              lifted: true,
+            }}
+          />
+        </PendingQuestionsContext.Provider>,
+      );
+
+      expect(screen.getByText("questions-form:dock-1")).toBeDefined();
+    });
+
+    // A running row animating out of the chain as its output lands is still
+    // mounted beside its lifted copy; a second form there would register the
+    // same card twice (SECRT-3135).
+    it("leaves the form to the lifted copy of the pending row", () => {
+      render(
+        <PendingQuestionsContext.Provider value={pending}>
           <ToolResult
             row={row({ questions: [{ question: "Which region?" }] })}
           />
         </PendingQuestionsContext.Provider>,
       );
 
-      expect(screen.getByText("questions-form:dock-1")).toBeDefined();
+      expect(screen.queryByText("questions-form:dock-1")).toBeNull();
     });
 
     it("keeps a read-only card for ask_question rows answered from input", () => {
@@ -245,7 +266,7 @@ describe("ToolResult", () => {
 
       expect(screen.getByText("creator/scraper")).toBeDefined();
       expect(screen.getByLabelText("Open execution").getAttribute("href")).toBe(
-        "/library/agents/graph-9?activeTab=runs&activeItem=exec-2",
+        "/library/agents/graph-9?organizationId=__personal__&teamId=__org_home__&activeTab=runs&activeItem=exec-2",
       );
     });
 
@@ -261,6 +282,48 @@ describe("ToolResult", () => {
 
       expect(screen.getByText("Found Agent")).toBeDefined();
       expect(screen.getByText("Scrapes")).toBeDefined();
+    });
+
+    it.each([
+      [
+        "its schedule reply",
+        {
+          type: "schedule_created",
+          schedule_id: "sched-1",
+          name: "Morning digest",
+          graph_name: "Daily Digest",
+          next_run_time: "2026-08-21T10:00:00Z",
+          library_agent_id: "lib-1",
+        },
+      ],
+      [
+        "the run reply a chat saved before schedules had their own",
+        {
+          type: "execution_started",
+          execution_id: "sched-1",
+          graph_name: "Daily Digest",
+          status: "SCHEDULED",
+          library_agent_id: "lib-1",
+        },
+      ],
+    ])("renders a run_agent schedule from %s as a schedule", (_, output) => {
+      render(
+        <ToolResult
+          row={row(output, "run_agent", {
+            schedule_name: "Morning digest",
+            cron: "0 8 * * *",
+          })}
+        />,
+      );
+
+      expect(screen.getByText("Morning digest")).toBeDefined();
+      expect(screen.getByText(/^Runs Daily Digest/)).toBeDefined();
+      expect(screen.queryByTestId("execution-card")).toBeNull();
+      expect(
+        screen
+          .getByRole("link", { name: "Open schedule" })
+          .getAttribute("href"),
+      ).toBe("/library/agents/lib-1?activeTab=scheduled&activeItem=sched-1");
     });
 
     it("renders execution outputs when run_agent finishes with outputs", () => {
@@ -394,13 +457,51 @@ describe("ToolResult", () => {
       expect(screen.getByText("by abhi")).toBeDefined();
       expect(screen.getByText("1,200 runs")).toBeDefined();
       expect(screen.getByText("4.5")).toBeDefined();
-      expect(screen.getByLabelText("Open agent").getAttribute("href")).toBe(
-        "/library/agents/lib-1",
+      expect(screen.getByLabelText("Open workflow").getAttribute("href")).toBe(
+        "/library/agents/lib-1?organizationId=__personal__&teamId=__org_home__",
       );
     });
   });
 
   describe("block routing", () => {
+    it("chips each found capability by what it is", () => {
+      render(
+        <ToolResult
+          row={row(
+            {
+              capabilities: [
+                {
+                  id: "mcp:mcp.linear.app",
+                  name: "Linear",
+                  purpose: "Linear MCP server.",
+                  kind: "mcp_server",
+                },
+                {
+                  id: "block:2",
+                  name: "SendWebRequestBlock",
+                  purpose: "HTTP.",
+                  kind: "block",
+                  class: "primitive",
+                },
+                {
+                  id: "skill:triage",
+                  name: "triage-and-prioritize",
+                  purpose: "Triage a support ticket",
+                  kind: "skill",
+                },
+              ],
+            },
+            "find_capability",
+          )}
+        />,
+      );
+
+      expect(screen.getByText("integration")).toBeDefined();
+      expect(screen.getByText("building block")).toBeDefined();
+      expect(screen.getByText("skill")).toBeDefined();
+      expect(screen.queryByText("action")).toBeNull();
+    });
+
     it.each([
       { block_name: "FillTextTemplateBlock", outputs: { output: ["Hello"] } },
       { block: { name: "FillTextTemplateBlock" } },
@@ -494,10 +595,27 @@ describe("ToolResult", () => {
       expect(screen.getByText("HTTP")).toBeDefined();
     });
 
+    it("renders the plan when the decomposition also carries an error", () => {
+      render(
+        <ToolResult
+          row={row(
+            {
+              goal: "Track prices",
+              steps: [{ description: "Fetch data" }],
+              error: "partial_plan",
+            },
+            "decompose_goal",
+          )}
+        />,
+      );
+
+      expect(screen.getByText("Fetch data")).toBeDefined();
+    });
+
     it("renders a valid graph status for validate_agent_graph", () => {
       render(<ToolResult row={row({ valid: true }, "validate_agent_graph")} />);
 
-      expect(screen.getByText("Graph is valid")).toBeDefined();
+      expect(screen.getByText("Workflow is valid")).toBeDefined();
     });
 
     it("renders fix results for fix_agent_graph", () => {
@@ -597,6 +715,7 @@ describe("ToolResult", () => {
       );
 
       expect(screen.getByText("Follow-up scheduled")).toBeDefined();
+      expect(screen.queryByRole("link", { name: "Open schedule" })).toBeNull();
     });
 
     it("renders folders for list_folders", () => {
@@ -610,7 +729,7 @@ describe("ToolResult", () => {
       );
 
       expect(screen.getByText("Marketing")).toBeDefined();
-      expect(screen.getByText("3 agents")).toBeDefined();
+      expect(screen.getByText("3 workflows")).toBeDefined();
     });
 
     it("renders the single folder returned by create_folder", () => {
@@ -694,6 +813,26 @@ describe("ToolResult", () => {
       expect(screen.getByText("Webhook ready")).toBeDefined();
       expect(screen.getByText("https://hooks.example.com/h1")).toBeDefined();
       expect(screen.getByRole("button", { name: "Copy" })).toBeDefined();
+    });
+
+    it("keeps the webhook URL out of session replays", () => {
+      const url =
+        "https://backend.agpt.co/api/integrations/generic_webhook/webhooks/wh-1/ingress";
+      render(
+        <ToolResult
+          row={row(
+            {
+              type: "trigger_setup",
+              message: "Webhook trigger ready.",
+              manual_setup_required: true,
+              webhook_url: url,
+            },
+            "setup_agent_webhook_trigger",
+          )}
+        />,
+      );
+
+      expect(screen.getByText(url).closest(".ph-no-capture")).not.toBeNull();
     });
 
     it("renders the trigger card for manual setup without a URL", () => {
@@ -969,10 +1108,11 @@ describe("ToolResult", () => {
       expect(screen.getByText("Please connect")).toBeDefined();
     });
 
-    it("falls back to key/value output for empty web search results", () => {
+    it("says an empty web search found nothing", () => {
       render(<ToolResult row={row({ results: [] }, "web_search")} />);
 
-      expect(screen.getByText("Results")).toBeDefined();
+      expect(screen.getByText("Nothing found.")).toBeDefined();
+      expect(document.body.textContent).not.toContain("[]");
     });
 
     it("falls back to key/value pairs for multi-field outputs", () => {
@@ -1162,7 +1302,7 @@ describe("ToolResult deferred platform tools", () => {
       tool: "list_folders",
       input: {},
       output: { folders: [{ name: "Marketing", agent_count: 3 }] },
-      marker: "3 agents",
+      marker: "3 workflows",
     },
     {
       tool: "search_docs",
@@ -1200,7 +1340,7 @@ describe("ToolResult deferred platform tools", () => {
       tool: "validate_agent_graph",
       input: { agent_json: {} },
       output: { valid: true },
-      marker: "Graph is valid",
+      marker: "Workflow is valid",
     },
     {
       tool: "setup_agent_webhook_trigger",
@@ -1251,8 +1391,8 @@ describe("ToolResult deferred platform tools", () => {
       />,
     );
 
-    expect(screen.getByLabelText("Open agent").getAttribute("href")).toBe(
-      "/library/agents/lib-1",
+    expect(screen.getByLabelText("Open workflow").getAttribute("href")).toBe(
+      "/library/agents/lib-1?organizationId=__personal__&teamId=__org_home__",
     );
   });
 
@@ -1266,7 +1406,7 @@ describe("ToolResult deferred platform tools", () => {
       />,
     );
 
-    expect(screen.getByText("Graph is valid")).toBeDefined();
+    expect(screen.getByText("Workflow is valid")).toBeDefined();
   });
 
   it("reads the nested input as the tool's input", () => {
@@ -1328,7 +1468,7 @@ describe("ToolResult deferred platform tools", () => {
       />,
     );
 
-    expect(screen.queryByText("Graph is valid")).toBeNull();
+    expect(screen.queryByText("Workflow is valid")).toBeNull();
   });
 
   it("does not render capability details as an execution card", () => {
@@ -1347,7 +1487,7 @@ describe("ToolResult deferred platform tools", () => {
       />,
     );
 
-    expect(screen.queryByText("Graph is valid")).toBeNull();
+    expect(screen.queryByText("Workflow is valid")).toBeNull();
   });
 
   it("does not render a describe_capability response as an execution card", () => {
@@ -1359,7 +1499,7 @@ describe("ToolResult deferred platform tools", () => {
       />,
     );
 
-    expect(screen.queryByText("Graph is valid")).toBeNull();
+    expect(screen.queryByText("Workflow is valid")).toBeNull();
   });
 
   it("leaves a resumed call alone, since it names a review and not a tool", () => {
@@ -1371,7 +1511,7 @@ describe("ToolResult deferred platform tools", () => {
       />,
     );
 
-    expect(screen.queryByText("Graph is valid")).toBeNull();
+    expect(screen.queryByText("Workflow is valid")).toBeNull();
   });
 
   it("keeps block capability rows on the block card", () => {
@@ -1392,20 +1532,60 @@ describe("ToolResult deferred platform tools", () => {
     expect(screen.getByText("Get Weather")).toBeDefined();
   });
 
-  it("keeps MCP capability rows on the MCP setup card", () => {
+  it.each([
+    [
+      "an mcp: id",
+      "run_capability",
+      { id: "mcp:mcp.example.com", input: { tool: "list_issues" } },
+      {},
+    ],
+    [
+      "a server URL id",
+      "run_capability",
+      { id: "https://mcp.example.com/mcp", input: { connect: true } },
+      {},
+    ],
+    [
+      "the server URL in a resumed call's output",
+      "resume_capability",
+      { review_id: "copilot-mcp-mcp.linear.app:ab12" },
+      { server_url: "https://mcp.linear.app/mcp" },
+    ],
+  ])(
+    "keeps MCP capability rows named by %s on the MCP setup card",
+    (_how, tool, input, extra) => {
+      render(
+        <ToolResult
+          row={row(
+            {
+              message: "Connect the tracker",
+              setup_info: { agent_id: "mcp", agent_name: "Tracker" },
+              ...extra,
+            },
+            tool,
+            input,
+          )}
+        />,
+      );
+
+      expect(screen.getByText("mcp-setup-card")).toBeDefined();
+    },
+  );
+
+  it("keeps a block capability's setup off the MCP setup card", () => {
     render(
       <ToolResult
         row={row(
           {
-            message: "Connect the tracker",
-            setup_info: { agent_id: "mcp", agent_name: "Tracker" },
+            message: "Connect GitHub",
+            setup_info: { agent_id: "block-1", agent_name: "GitHub" },
           },
           "run_capability",
-          { id: "mcp:mcp.example.com", input: { tool: "list_issues" } },
+          { id: "block:abc" },
         )}
       />,
     );
 
-    expect(screen.getByText("mcp-setup-card")).toBeDefined();
+    expect(screen.queryByText("mcp-setup-card")).toBeNull();
   });
 });

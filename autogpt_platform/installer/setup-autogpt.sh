@@ -326,10 +326,10 @@ _bootstrap_ollama_macos() {
 }
 
 init_env() {
-    # The .env.default files leave ENCRYPTION_KEY, UNSUBSCRIBE_SECRET_KEY and
-    # BETTER_AUTH_SECRET blank and the backend refuses to start without an
-    # ENCRYPTION_KEY, so generate them here exactly as `make init-env` does.
-    # Values that are already set are never overwritten.
+    # The .env.default files leave the secrets and the service passwords blank
+    # and the backend refuses to start without an ENCRYPTION_KEY, so generate
+    # them here exactly as `make init-env` does. Values you set are never
+    # overwritten; a service password still holding a published value is.
     cd "$REPO_DIR/autogpt_platform" || handle_error "Failed to navigate to autogpt_platform"
     print_color "BLUE" "Generating secrets for this install..."
 
@@ -339,17 +339,18 @@ init_env() {
     done
 
     # The generator is stdlib-only Python. Hosts without python3 run it in a
-    # container instead, as the calling user so the .env files stay readable.
+    # container instead, as the calling user so the .env files stay readable,
+    # and with this shell's POSTGRES_PASSWORD, if any, so it can point out that
+    # Docker Compose would take that one over the generated password.
     local -a generator=(python3)
     if ! command -v python3 &> /dev/null; then
         # $DOCKER_CMD may be "sudo docker", so it is split on purpose.
-        generator=($DOCKER_CMD run --rm --user "$(id -u):$(id -g)"
+        generator=($DOCKER_CMD run --rm --user "$(id -u):$(id -g)" -e POSTGRES_PASSWORD
             -v "$PWD:/platform" -w /platform python:3.13-alpine python3)
     fi
-    for dir in . backend frontend; do
-        "${generator[@]}" single-container/runtime_config.py fill-env --path "$dir/.env" \
-            || handle_error "Failed to generate secrets in $dir/.env"
-    done
+    "${generator[@]}" single-container/runtime_config.py fill-env \
+        --path .env --path backend/.env --path frontend/.env \
+        || handle_error "Failed to generate secrets in the .env files"
     print_color "GREEN" "✓ Secrets ready"
 }
 
@@ -472,6 +473,20 @@ check_backend_running() {
     print_color "YELLOW" "The backend has not answered yet. It may still be starting: check 'docker compose logs -f rest_server'."
 }
 
+register_local_executor_app() {
+    # `autogpt-shim auth` signs a computer in through an OAuth app this
+    # database has to hold, and nothing else creates it on a fresh install.
+    # Idempotent, so a re-run changes nothing. Not fatal: the platform works
+    # without it, only connecting a computer does not.
+    print_color "BLUE" "Registering the Local PC app..."
+    if $DOCKER_COMPOSE_CMD exec -T rest_server python -m backend.cli.register_local_executor_app; then
+        return 0
+    fi
+    print_color "YELLOW" "Could not register the Local PC app. Connecting a computer will fail until it is."
+    print_color "YELLOW" "Retry with: docker compose exec rest_server python -m backend.cli.register_local_executor_app"
+    print_color "YELLOW" "Or, once signed in as an admin, use Admin > OAuth Apps > Register the Local PC app."
+}
+
 run_docker() {
     cd "$REPO_DIR/autogpt_platform" || handle_error "Failed to navigate to autogpt_platform"
     
@@ -484,6 +499,9 @@ run_docker() {
     
     if $DOCKER_COMPOSE_CMD up -d > "$LOG_FILE" 2>&1; then
         check_backend_running
+        # Tried even when the backend hasn't answered yet: registering needs
+        # only its container and the database, and a failure says how to retry.
+        register_local_executor_app
         print_color "GREEN" "✓ Services started successfully!"
     else
         print_color "RED" "Docker compose failed. Check log file for details: $LOG_FILE"

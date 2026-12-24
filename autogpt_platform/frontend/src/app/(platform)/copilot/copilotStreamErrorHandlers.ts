@@ -68,9 +68,19 @@ const TOAST_BY_BACKEND_CODE: Record<
       "The assistant couldn't complete this turn. Press Try Again to retry.",
   },
   provider_unavailable: {
-    title: "AutoPilot is temporarily unavailable",
+    title: "Your expert is temporarily unavailable",
     fallbackDescription:
       "The AI model provider is temporarily unavailable. We've been alerted and are working on it. Please try again shortly.",
+  },
+  sandbox_limit_reached: {
+    title: "Couldn't start a sandbox",
+    fallbackDescription:
+      "Wait for one of your tasks to finish, then try again.",
+  },
+  local_pc_folder_changed: {
+    title: "This chat's folder has changed",
+    fallbackDescription:
+      "The folder this chat uses on your computer was moved or replaced, or can't be reached. Start a new chat and pick the folder again.",
   },
   max_budget_exhausted: {
     title: "Turn budget reached",
@@ -162,6 +172,13 @@ interface HandleStreamErrorArgs {
    * banner is the one message and carries the upgrade path, so no toast.
    */
   onPaywall?: () => void;
+  /**
+   * The send was refused because another reply holds the chat (HTTP 409),
+   * as when Otto is still answering someone else in a multiplayer chat. The
+   * message was not saved, so the caller puts it back in the composer, and
+   * the server's reason is toasted. Without it a 409 falls through as before.
+   */
+  onConflict?: () => void;
   isUserStoppingRef: React.MutableRefObject<boolean>;
   /**
    * The typed envelope, when this turn sent one. It is the only source here
@@ -177,6 +194,8 @@ interface HandleStreamErrorArgs {
  *
  * Dispatch order (exclusive branches):
  *  -. HTTP 402 (no plan) → `onPaywall`; the error banner says the rest.
+ *  -. HTTP 409 (send refused while another reply runs) → the server's
+ *     reason as a toast, then `onConflict`, when the caller passes one.
  *  0. A typed provider-failure envelope → its own copy.
  *  1. `[code:<id>]` backend prefix → curated or generic backend toast.
  *  2. Legacy `usage limit` substring → rate-limit UI via `onRateLimit`.
@@ -191,14 +210,25 @@ export function handleStreamError({
   onRateLimit,
   onReconnect,
   onPaywall,
+  onConflict,
   isUserStoppingRef,
   providerFailure: streamedProviderFailure,
 }: HandleStreamErrorArgs): void {
-  if ((error as { status?: unknown }).status === 402) {
+  const status = (error as { status?: unknown }).status;
+  if (status === 402) {
     onPaywall?.();
     return;
   }
   const errorDetail = extractErrorDetail(error);
+  if (status === 409 && onConflict) {
+    toast({
+      title: "Message not sent",
+      description: errorDetail,
+      variant: "destructive",
+    });
+    onConflict();
+    return;
+  }
   // The live stream's typed envelope wins when present; otherwise recover
   // one from a structured 429/etc. body raised before streaming started.
   const providerFailure =
@@ -258,12 +288,15 @@ export function handleStreamError({
     return;
   }
 
-  // 3. Authentication failures (from getCopilotAuthHeaders or 401 responses)
+  // 3. Authentication failures (from getCopilotAuthHeaders or 401 responses).
+  // It is the error's text that is read, not a response's status: "401"
+  // counts only as a whole word in it, never inside a longer one such as an
+  // id.
   const isAuthError =
     errorDetail.includes("Authentication failed") ||
     errorDetail.includes("Unauthorized") ||
     errorDetail.includes("Not authenticated") ||
-    errorDetail.toLowerCase().includes("401");
+    /\b401\b/.test(errorDetail);
   if (isAuthError) {
     toast({
       title: "Authentication error",

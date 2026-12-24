@@ -1,5 +1,6 @@
 "use client";
 
+import { OverflowText } from "@/components/atoms/OverflowText/OverflowText";
 import type { WorkspaceFileItem } from "@/app/api/__generated__/models/workspaceFileItem";
 import { Text } from "@/components/atoms/Text/Text";
 import {
@@ -17,21 +18,22 @@ import { RenameFileDialog } from "../../RenameFileDialog/RenameFileDialog";
 import { useFileDrag } from "../../WorkspaceFolders/useFileDrag";
 import { ExpertBadge } from "../ExpertBadge";
 import { FileActionsMenu } from "../FileActionsMenu";
+import { FileSource } from "../FileSource";
 import { formatDayLabel, formatFileSize, formatFullDate } from "../helpers";
 import { FilePreviewCard } from "./FilePreviewCard";
 import { FileThumbnail } from "./FileThumbnail";
 import {
   ACTIONS_CELL_CLASS,
-  DATE_CELL_CLASS,
   NAME_BUTTON_CLASS,
   REDUCED_ROW_VARIANTS,
   ROW_GRID_CLASS,
   ROW_VARIANTS,
-  SIZE_CELL_CLASS,
 } from "./row-layout";
 
 interface Props {
   file: WorkspaceFileItem;
+  /** The folder the listing is scoped to; `null` outside any folder. */
+  currentFolderId: string | null;
   onOpen: (file: WorkspaceFileItem) => void;
   /** Position in the list; drives the small entrance stagger. */
   index?: number;
@@ -48,6 +50,7 @@ const PREVIEW_DELAY_MS = 450;
 
 export function FileRow({
   file,
+  currentFolderId,
   onOpen,
   index = 0,
   isSelected,
@@ -68,8 +71,8 @@ export function FileRow({
       animate="show"
       className={cn(
         ROW_GRID_CLASS,
-        "group cursor-pointer px-2 transition-colors has-[[data-state=open]]:bg-zinc-50 hover:bg-zinc-50",
-        isSelected && "bg-zinc-100 hover:bg-zinc-100",
+        "group cursor-pointer px-2 transition-colors hover:bg-surface-muted has-[[data-state=open]]:bg-surface-muted",
+        isSelected && "bg-surface-hover hover:bg-surface-hover",
       )}
       data-testid="artifacts-list-item"
       data-selected={isSelected || undefined}
@@ -87,7 +90,7 @@ export function FileRow({
           type="button"
           aria-label={`Select ${file.name}`}
           aria-pressed={isSelected}
-          className="group/select relative my-2.5 mr-3 shrink-0 rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-zinc-400"
+          className="group/select relative my-2.5 mr-3 shrink-0 rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-foreground-subtle"
           onClick={(e) => {
             e.stopPropagation();
             onToggleSelect(file);
@@ -98,51 +101,62 @@ export function FileRow({
           <span
             aria-hidden
             className={cn(
-              "pointer-events-none absolute inset-0 flex items-center justify-center rounded-xl text-white transition-opacity",
+              "pointer-events-none absolute inset-0 flex items-center justify-center rounded-xl text-action-foreground transition-opacity",
               isSelected
-                ? "bg-zinc-900/80 opacity-100"
-                : "bg-zinc-900/60 opacity-0 group-hover/select:opacity-100 group-focus-visible/select:opacity-100",
+                ? "bg-action-hover/80 opacity-100"
+                : "bg-action-hover/60 opacity-0 group-hover/select:opacity-100 group-focus-visible/select:opacity-100",
             )}
           >
             <Icon icon={Tick02Icon} size={20} />
           </span>
         </button>
-        <Tooltip delayDuration={PREVIEW_DELAY_MS}>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              className={NAME_BUTTON_CLASS}
-              data-testid="artifacts-card-open"
-            >
-              <Text
-                variant="body-medium"
-                as="span"
-                className="truncate text-zinc-900"
+        <div className="flex min-w-0 flex-col">
+          <Tooltip delayDuration={PREVIEW_DELAY_MS}>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                className={NAME_BUTTON_CLASS}
+                data-testid="artifacts-card-open"
               >
-                {file.name}
-              </Text>
-              <ExpertBadge expertId={file.expert_id} className="shrink-0" />
-            </button>
-          </TooltipTrigger>
-          <TooltipPortal>
-            {/* aria-label keeps Radix from mirroring the whole card into its
+                <OverflowText
+                  value={file.name}
+                  variant="body"
+                  weight="medium"
+                  tone="primary"
+                  overflow="middle"
+                  // The preview this button opens shows the whole name; a
+                  // second tooltip on the name would close it.
+                  tooltip={false}
+                />
+                <ExpertBadge expertId={file.expert_id} className="shrink-0" />
+              </button>
+            </TooltipTrigger>
+            <TooltipPortal>
+              {/* aria-label keeps Radix from mirroring the whole card into its
               visually-hidden tooltip copy (which would fetch previews twice). */}
-            <TooltipContent
-              aria-label={`Preview of ${file.name}`}
-              side="right"
-              align="center"
-              sideOffset={16}
-              collisionPadding={16}
-              className="max-w-none rounded-2xl border border-zinc-200 bg-white p-0 text-sm shadow-xl shadow-black/10 outline-none"
-            >
-              <FilePreviewCard file={file} />
-            </TooltipContent>
-          </TooltipPortal>
-        </Tooltip>
+              <TooltipContent
+                aria-label={`Preview of ${file.name}`}
+                side="right"
+                align="center"
+                sideOffset={16}
+                collisionPadding={16}
+                // oxlint-disable-next-line design-system/no-restyle -- the hover preview is a card, which the tooltip atom has no variant for
+                className="max-w-none rounded-2xl border border-border-base bg-surface p-0 text-body text-foreground-strong shadow-xl shadow-scrim/10 outline-none"
+              >
+                <FilePreviewCard file={file} />
+              </TooltipContent>
+            </TooltipPortal>
+          </Tooltip>
+          <FileSource
+            file={file}
+            currentFolderId={currentFolderId}
+            className="-mt-1.5 mb-2.5"
+          />
+        </div>
         <button
           type="button"
           aria-label={`Rename ${file.name}`}
-          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-zinc-400 opacity-0 transition-opacity group-hover:opacity-100 hover:bg-zinc-100 hover:text-zinc-900 focus-visible:opacity-100"
+          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-pill text-foreground-subtle opacity-0 transition-opacity group-hover:opacity-100 hover:bg-surface-hover hover:text-foreground-strong focus-visible:opacity-100"
           onClick={(e) => {
             e.stopPropagation();
             setIsRenameOpen(true);
@@ -155,7 +169,8 @@ export function FileRow({
       <Text
         variant="body"
         as="span"
-        className={cn(DATE_CELL_CLASS, "text-zinc-500")}
+        tone="muted"
+        className="hidden truncate sm:block"
         title={formatFullDate(file.created_at)}
       >
         {formatDayLabel(file.created_at)}
@@ -163,14 +178,16 @@ export function FileRow({
       <Text
         variant="body"
         as="span"
-        className={cn(SIZE_CELL_CLASS, "text-zinc-500")}
+        tone="muted"
+        tabular
+        className="hidden md:block"
       >
         {formatFileSize(file.size_bytes)}
       </Text>
       <div
         className={cn(
           ACTIONS_CELL_CLASS,
-          "opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 has-[[data-state=open]]:opacity-100",
+          "opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 has-[[data-state=open]]:opacity-100",
         )}
         onClick={(e) => e.stopPropagation()}
       >

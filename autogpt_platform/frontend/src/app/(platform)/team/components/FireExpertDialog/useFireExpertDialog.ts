@@ -1,15 +1,12 @@
 import { getGetHomeDashboardQueryKey } from "@/app/api/__generated__/endpoints/home/home";
-import {
-  getGetExpertQueryKey,
-  useArchiveExpert,
-  useGetExpertDetachPreview,
-} from "@/app/api/__generated__/endpoints/experts/experts";
+import { getGetExpertQueryKey } from "@/app/api/__generated__/endpoints/experts/experts";
+import { useArchiveExpert } from "@/services/experts/scoped-mutations";
+import { useGetExpertDetachPreview } from "@/services/experts/scoped-queries";
 import { okData } from "@/app/api/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { invalidateExpertRosterQueries } from "@/services/experts/invalidate-experts";
 import { invalidateAllScheduleQueries } from "@/services/schedules/invalidate-schedules";
 import { useQueryClient } from "@tanstack/react-query";
-import { analytics } from "@/services/analytics";
 
 interface Args {
   expertId: string;
@@ -35,7 +32,6 @@ export function useFireExpertDialog({
   const { mutate, isPending: isFiring } = useArchiveExpert({
     mutation: {
       onSuccess: async () => {
-        analytics.sendDatafastEvent("expert_fired", { expert_id: expertId });
         await Promise.all([
           invalidateExpertRosterQueries(queryClient),
           queryClient.invalidateQueries({

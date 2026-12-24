@@ -68,6 +68,7 @@ class AgentMailCreatePodBlock(Block):
                     },
                 )(),
             },
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     @staticmethod
@@ -269,7 +270,6 @@ class AgentMailDeletePodBlock(Block):
             categories={BlockCategory.COMMUNICATION},
             input_schema=self.Input,
             output_schema=self.Output,
-            is_irreversible_action=True,
             test_credentials=TEST_CREDENTIALS,
             test_input={"credentials": TEST_CREDENTIALS_INPUT, "pod_id": "test-pod"},
             test_output=[("success", True)],
@@ -627,6 +627,7 @@ class AgentMailCreatePodInboxBlock(Block):
                     },
                 )(),
             },
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     @staticmethod

@@ -120,7 +120,6 @@ class AllQuietCreateIncidentBlock(Block):
                 ("on_call_users", []),
             ],
             test_mock={"create_incident": lambda *args, **kwargs: TEST_INCIDENT},
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
         )
 
@@ -223,6 +222,7 @@ class AllQuietUpdateIncidentBlock(Block):
                 ("severity", IncidentSeverity.CRITICAL),
             ],
             test_mock={"update_incident": lambda *args, **kwargs: TEST_INCIDENT},
+            effect=BlockEffect.EXTERNAL,
         )
 
     @staticmethod
