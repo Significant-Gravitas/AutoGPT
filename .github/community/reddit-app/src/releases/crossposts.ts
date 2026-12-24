@@ -204,8 +204,8 @@ async function mirror(run: Crossposts, original: string, record: CrosspostRecord
     if (home.removed) {
       // Approved while r/AutoGPT's post is down: it comes down with it below,
       // so it doesn't take the highlight from the last release's crosspost.
+      // Saved only with that, so a hide that fails leaves the hold to retry.
       record.held = false;
-      await save(run, original, record);
       log("approved_by_moderator", { crosspost: record.crosspost });
     } else {
       await approved(run, original, record);

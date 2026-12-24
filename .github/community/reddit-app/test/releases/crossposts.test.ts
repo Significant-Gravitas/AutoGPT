@@ -307,6 +307,28 @@ describe("a crosspost", () => {
     expect(await status(newer)).toBe("hidden");
   });
 
+  test("approved while r/AutoGPT's post is down, keeps its hold until it's taken down, so a failed hide is tried again", async ({ mocks }) => {
+    mocks.settings.update({ releasesHighlightDays: 7 });
+    const world = makeWorld();
+    const original = await homePost(world);
+    world.reddit.heldBy = "automod_filtered";
+    await tick(world);
+    world.reddit.heldBy = null;
+    const [crosspost] = crossposts(world);
+    original.removed = true;
+    Object.assign(crosspost, { removed: false, removedBy: undefined });
+    world.reddit.failures.add("remove");
+    await tick(world);
+    expect((await readCrossposts()).get(original.id)).toMatchObject({ status: "posted", held: true });
+
+    // r/AutoGPT's post is back before the next try: the crosspost gets its highlight.
+    world.reddit.failures.delete("remove");
+    original.removed = false;
+    await tick(world);
+    expect(world.reddit.highlights.map((item) => item.postId)).toEqual([crosspost.id]);
+    expect((await readCrossposts()).get(original.id)).toMatchObject({ status: "posted", held: false, highlighted: true });
+  });
+
   test("held, with a note that didn't go out, sends it on a later run, once", async () => {
     const world = makeWorld();
     await homePost(world);
