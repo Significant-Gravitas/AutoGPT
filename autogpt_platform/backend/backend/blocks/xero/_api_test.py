@@ -497,9 +497,11 @@ async def test_an_unusable_reply_to_a_new_invoice_says_it_may_exist(answer: Mock
     assert http.request.await_count == 1
 
 
-def test_a_date_out_of_range_is_a_validation_error():
+@pytest.mark.parametrize("digits", [30, 400])
+def test_a_date_out_of_range_is_a_validation_error(digits: int):
+    date = f"/Date({'9' * digits})/"
     with pytest.raises(ValueError, match="out of range"):
-        XeroInvoice.model_validate({**INVOICE, "DateString": f"/Date({'9' * 30})/"})
+        XeroInvoice.model_validate({**INVOICE, "DateString": date})
 
 
 async def test_a_read_whose_reply_is_lost_is_not_sent_again():

@@ -90,8 +90,8 @@ def _iso_date(value: Any) -> Any:
         return value or None
     match = _MS_DATE.fullmatch(value.strip())
     if match:
-        seconds = int(match.group(1)) / 1000
         try:
+            seconds = int(match.group(1)) / 1000
             day = datetime.fromtimestamp(seconds, tz=timezone.utc).date()
         except (OverflowError, OSError):
             raise ValueError("Xero sent a date out of range.") from None
