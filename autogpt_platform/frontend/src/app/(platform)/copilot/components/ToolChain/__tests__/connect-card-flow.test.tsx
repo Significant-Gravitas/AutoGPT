@@ -51,6 +51,7 @@ import type { MessagePart } from "../../ChatMessagesContainer/helpers";
 import { ToolChain } from "../ToolChain";
 import { PendingQuestionsContext } from "../../QuestionDock/PendingQuestionsContext";
 import type { PendingQuestions } from "../../QuestionDock/helpers";
+import { reportCredentialPicks } from "../../SetupRequirementsCard/helpers";
 
 // CredentialsProvider only fetches for a signed-in user; the shared setup
 // signs everyone out.
@@ -1019,6 +1020,51 @@ describe("copilot Connect card, already satisfied", () => {
 
       await waitFor(() => expect(pickSaves.answered).toBe(2));
       expect(written).toEqual([{ github: "cred-work" }, { github: "cred-ok" }]);
+    });
+
+    it("saves picks made on two cards in the order they were made", async () => {
+      savedCredentials = [...savedCredentials, WORK_ACCOUNT];
+      const firstSaveHeld = Promise.withResolvers<void>();
+      const written = recordPickSaves({
+        hold: { account: "cred-work", until: firstSaveHeld.promise },
+      });
+      const [ask, answer, ...rest] = chatAfterTheStepRan();
+      renderTranscript([
+        ask,
+        answer,
+        { ...ask, id: `${SESSION_ID}-ask-2` },
+        { ...answer, id: `${SESSION_ID}-answer-2` },
+        ...rest,
+      ]);
+      const first = await findAnswer(answer.id);
+      const second = await findAnswer(`${SESSION_ID}-answer-2`);
+      const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+      try {
+        await pickAccount(first, "Choose account", /^Work/);
+        await waitFor(() => expect(pickSaves.started).toBe(1));
+        // The first card's next pick waits for its save. The second card's
+        // later pick must not go ahead of it.
+        await pickAccount(first, "Change account", /^GitHub/);
+        await pickAccount(second, "Choose account", /^Work/);
+        // Made last, and free to go: once it's answered, a pick that didn't
+        // wait its turn would have been sent too.
+        await reportCredentialPicks("another-chat", {
+          credentials: { id: "cred-elsewhere", provider: "github" },
+        });
+        expect(pickSavesSent(fetchSpy)).toBe(2);
+      } finally {
+        fetchSpy.mockRestore();
+        firstSaveHeld.resolve();
+      }
+
+      await waitFor(() => expect(pickSaves.answered).toBe(4));
+      expect(written).toEqual([
+        { github: "cred-elsewhere" },
+        { github: "cred-work" },
+        { github: "cred-ok" },
+        { github: "cred-work" },
+      ]);
     });
 
     it("keeps saving picks on a card in an earlier answer after a save fails", async () => {

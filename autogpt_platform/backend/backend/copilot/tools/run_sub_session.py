@@ -666,7 +666,8 @@ def response_from_outcome(
         ).from_outside()
 
     if outcome == "refused":
-        # The turn never started; the tree or the target said why.
+        # There is no answer to give: the turn never started, or what it wrote
+        # can't be handed over. The refusal says why.
         return SubSessionStatusResponse(
             message=result.refusal or f"{actor} could not start this task.",
             session_id=parent_session_id,

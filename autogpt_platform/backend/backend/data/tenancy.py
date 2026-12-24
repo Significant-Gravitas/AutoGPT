@@ -47,6 +47,7 @@ from backend.data.checked_calls import (
 from backend.data.db import (
     TRANSACTION_TIMEOUT,
     prisma,
+    query_raw_with_schema,
 )
 from backend.data.db_errors import LOCK_NOT_AVAILABLE, sqlstate
 from backend.data.lock_policy import request_needs_locks
@@ -949,6 +950,25 @@ async def lock_live_scope_shared(
     checks *user_id*'s live role there, and the team, then commits before any
     such change, or waits for it and reads its result."""
     await _lock_live_scope(client, user_id, organization_id, team_id)
+
+
+async def lock_agent_graph_shared(client: Prisma, graph_id: str) -> None:
+    """Hold the workflow's attachment lock, as `agent_graph_attachment_barrier`
+    does, until *client*'s transaction ends: for a write that attaches it in a
+    transaction of its own, after `lock_live_scope_shared`."""
+    await _lock_advisory_scope(client, f"agent-graph:{graph_id}", shared=True)
+
+
+async def lock_agent_graph_rows(client: Prisma, graph_id: str) -> None:
+    """Hold every version of the workflow until *client*'s transaction ends, as
+    writing an expert's install of it does: for a transaction that attaches it to
+    something else first."""
+    await query_raw_with_schema(
+        'SELECT 1 FROM {schema_prefix}"AgentGraph" WHERE "id" = $1 '
+        'ORDER BY "version" FOR UPDATE',
+        graph_id,
+        client=client,
+    )
 
 
 ORG_ROLE_REFUSAL = "Your role in this organization doesn't allow this."
