@@ -123,9 +123,8 @@ def _muse_challenge(method: str, path: str) -> PlainTextResponse | None:
         or token not in settings.config.muse_challenge_tokens
     ):
         return None
-    return PlainTextResponse(
-        f"muse-challenge={token}", headers={"Cache-Control": "no-store"}
-    )
+    # The platform's cache protection marks it no-store, like every answer.
+    return PlainTextResponse(f"muse-challenge={token}")
 
 
 def _naming_this_host(send: Send) -> Send:

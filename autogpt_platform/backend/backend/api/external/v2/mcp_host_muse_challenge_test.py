@@ -31,6 +31,8 @@ def test_the_mcp_host_answers_a_listed_token() -> None:
     assert response.text == f"muse-challenge={TOKEN}"
     assert response.headers["content-type"].startswith("text/plain")
     assert "location" not in response.headers
+    # A token can be replaced; a cached answer would outlive it.
+    assert "no-store" in response.headers["cache-control"]
 
 
 @pytest.mark.usefixtures("token_listed")
