@@ -90,6 +90,12 @@ function serveMicrosoft(signIns: string[], accounts: unknown[] = []) {
   );
 }
 
+async function pressDone() {
+  const done = await screen.findByRole("button", { name: "Done" });
+  await waitFor(() => expect(done.hasAttribute("disabled")).toBe(false));
+  fireEvent.click(done);
+}
+
 function renderDialog(
   props: Partial<ComponentProps<typeof ConnectCredentialDialog>> = {},
 ) {
@@ -148,7 +154,7 @@ describe("Connecting Microsoft for a block", () => {
     serveMicrosoft(["oauth2", "device_code"], [account]);
     const { onConnected, onClose } = renderDialog();
 
-    fireEvent.click(await screen.findByRole("button", { name: "Done" }));
+    await pressDone();
 
     expect(onConnected).toHaveBeenCalledWith(
       expect.objectContaining({ id: "work-id" }),
@@ -160,7 +166,7 @@ describe("Connecting Microsoft for a block", () => {
     serveMicrosoft(["oauth2", "device_code"], [readOnly, account]);
     const { onConnected } = renderDialog();
 
-    fireEvent.click(await screen.findByRole("button", { name: "Done" }));
+    await pressDone();
 
     expect(onConnected).toHaveBeenCalledWith(
       expect.objectContaining({ id: "work-id" }),

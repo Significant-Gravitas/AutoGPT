@@ -619,7 +619,9 @@ describe("CredentialsInput – device auth", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "Connect another account" }),
     );
-    fireEvent.click(await screen.findByRole("button", { name: "Done" }));
+    const done = await screen.findByRole("button", { name: "Done" });
+    await waitFor(() => expect(done.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(done);
 
     expect(onSelect).toHaveBeenCalledWith({
       id: "second",

@@ -184,7 +184,10 @@ export function MicrosoftConnectionPanel({
           size="small"
           disabled={
             connection.isMissingScopes ||
-            Boolean(requiredScopes && connection.checkFailure)
+            Boolean(
+              requiredScopes &&
+                (connection.checkFailure || (connection.checking && !check)),
+            )
           }
           onClick={() => onDone(credential)}
         >
