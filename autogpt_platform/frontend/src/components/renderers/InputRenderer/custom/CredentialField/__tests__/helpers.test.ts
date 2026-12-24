@@ -4,6 +4,7 @@ import {
   credentialNotApplicable,
   credentialRequiredForSelection,
   getCredentialProviderFromSchema,
+  toDisplayName,
 } from "../helpers";
 
 // Otto's shape: one provider, but a discriminator whose `platform` value
@@ -160,4 +161,11 @@ describe("conditional credential requirements", () => {
       ).toBe(expected);
     },
   );
+});
+
+describe("toDisplayName", () => {
+  it("keeps a brand's own spelling and title-cases the rest", () => {
+    expect(toDisplayName("sam_gov")).toBe("SAM.gov");
+    expect(toDisplayName("google_maps")).toBe("Google Maps");
+  });
 });

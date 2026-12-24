@@ -17,6 +17,7 @@ from backend.copilot.context import (
     get_current_envelope,
     get_workspace_manager,
 )
+from backend.copilot.expert_reach import carry_own_team_only
 from backend.copilot.google_data_redaction import (
     GOOGLE_DATA_METADATA_KEY,
     is_google_call,
@@ -28,6 +29,7 @@ from backend.copilot.model import ChatSession
 from backend.copilot.response_model import StreamToolOutputAvailable
 from backend.copilot.tool_call_context import tool_call_context
 from backend.copilot.tool_image import HeldImage, parse_held_image
+from backend.copilot.tools.team_expert_answers import answer_for_team_expert
 from backend.copilot.trial_reads import trial_reads_fresh
 from backend.copilot.turn_tracing import tool_transaction
 from backend.data.acting_for import access_to_act_for, acting_for
@@ -41,8 +43,10 @@ from backend.data.db_accessors import (
 )
 from backend.data.tenancy import ResourceAccess
 from backend.data.workspace_internal import TOOL_OUTPUT_PURPOSE
-from backend.integrations.credential_scope import credential_scope
+from backend.integrations.credential_scope import acting_as, credential_scope
+from backend.integrations.expert_connections import team_expert_actor
 from backend.util import tracing
+from backend.util.exceptions import ExpertNotFoundError
 from backend.util.truncate import truncate
 
 from .capability_gates import gate_denied, gate_denied_error
@@ -630,13 +634,49 @@ class BaseTool:
                 tool_call_id=tool_call_id,
             ) as outcome,
         ):
-            output = await self._execute_checked(
+            output = await self._execute_as_its_expert(
                 user_id, session, tool_call_id, **kwargs
             )
             span.set_tag("copilot.tool.success", "true" if output.success else "false")
             if not output.success and not _awaits_the_user(output):
                 outcome.is_error = True
             return output
+
+    async def _execute_as_its_expert(
+        self,
+        user_id: str | None,
+        session: ChatSession,
+        tool_call_id: str,
+        **kwargs,
+    ) -> StreamToolOutputAvailable:
+        """Runs the call as the chat's expert, if a team owns it. Nothing runs
+        when it can't be said whose connections the call may use."""
+        try:
+            actor = await team_expert_actor(user_id, session.expert_id)
+        except Exception as e:
+            mark_tool_raised(e)
+            if isinstance(e, ExpertNotFoundError):
+                message = (
+                    "This expert can't work here any more: its team archived it, or "
+                    "the user is no longer in that team. Nothing ran. Tell the user "
+                    "and stop."
+                )
+            else:
+                logger.warning("Whose expert calls %s?", self.name, exc_info=True)
+                message = (
+                    "Which connections this expert may use could not be checked, so "
+                    "nothing ran. Try again in a moment."
+                )
+            return StreamToolOutputAvailable(
+                toolCallId=tool_call_id,
+                toolName=self.name,
+                output=ErrorResponse(
+                    message=message, session_id=session.session_id
+                ).model_dump_json(),
+                success=False,
+            )
+        with acting_as(actor):
+            return await self._execute_checked(user_id, session, tool_call_id, **kwargs)
 
     async def _execute_checked(
         self,
@@ -703,6 +743,7 @@ class BaseTool:
 
         # Hiding a tool from the schema is presentation; this is the boundary.
         # A spawned turn's envelope can only ever be narrower than its spawner's.
+        carry_own_team_only(session)
         envelope = get_current_envelope()
         if envelope is not None and not envelope.permits(self.name):
             logger.warning(
@@ -787,7 +828,9 @@ class BaseTool:
         # the tool returned Google data still redacts what the judge traces.
         google_data = False
         try:
-            result = await self._execute(user_id, session, **run_kwargs)
+            result = await answer_for_team_expert(
+                await self._execute(user_id, session, **run_kwargs)
+            )
             google_data, outside = result.holds_google_data, result.outside
             if result.type == ResponseType.ERROR:
                 mark_tool_failed(result.failure_reason())

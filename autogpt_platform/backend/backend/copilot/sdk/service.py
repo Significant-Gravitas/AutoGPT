@@ -62,6 +62,7 @@ from backend.copilot.budget_signal import build_turn_budget_block
 from backend.copilot.sandbox_status import build_sandbox_replaced_notice
 from backend.copilot.continuation import as_model_prompt
 from backend.copilot.expert_check import forget_expert_checks
+from backend.copilot.expert_reach import own_team_only
 from backend.copilot.cli_session_entry import rewrite_user_entry
 from backend.copilot.legacy_first_turn_memory import without_stored_first_turn_memory
 from backend.copilot.graphiti.context import fetch_warm_context
@@ -274,6 +275,7 @@ from ..transcript import (
     _run_compression,
     TranscriptDownload,
     cleanup_stale_project_dirs,
+    clear_project_dir,
     cli_session_path,
     compact_transcript,
     delete_transcript,
@@ -1914,6 +1916,8 @@ class _InterruptedAttempt:
     # the client-facing StreamError. Transient errors deliberately suppress
     # the early StreamError flash and rely on this post-loop emit.
     handled_error: "_HandledErrorInfo | None" = None
+    # How many messages the last capture left.
+    rolled_back_to: int = 0
 
     def capture(
         self,
@@ -1938,10 +1942,18 @@ class _InterruptedAttempt:
         ):
             tail.pop()
         self.partial = tail
+        self.rolled_back_to = pre_attempt_msg_count
         # In place: the executor's own session shares this list (a save can hand
         # the turn a shallow copy), and it reads what the turn read off it.
         del session.messages[pre_attempt_msg_count:]
         transcript_builder.restore(transcript_snap)
+
+    def put_back(self, session: ChatSession) -> None:
+        """Undo the last capture, for a turn closed before its retry has added
+        anything: rows it had saved are still its own."""
+        if len(session.messages) == self.rolled_back_to:
+            session.messages.extend(self.partial)
+            self.partial = []
 
     def clear(self) -> None:
         """Drop captured state — used on successful retry."""
@@ -2141,7 +2153,7 @@ def _flush_orphan_tool_uses_to_session(
     if not state.adapter.has_unresolved_tool_calls:
         return []
     safety: list[StreamBaseResponse] = []
-    state.adapter.flush_unresolved_tool_calls(safety)
+    state.adapter.flush_unresolved_tool_calls(safety, interrupted=True)
     for resp in safety:
         if isinstance(resp, StreamToolOutputAvailable):
             content = (
@@ -4633,28 +4645,21 @@ async def _run_stream_attempt(
             - len(state.adapter.resolved_tool_calls),
         )
         safety_responses: list[StreamBaseResponse] = []
-        state.adapter.flush_unresolved_tool_calls(safety_responses)
+        state.adapter.flush_unresolved_tool_calls(
+            safety_responses, interrupted=not acc.stream_completed
+        )
         for response in safety_responses:
-            if isinstance(
+            # Saved as well as sent, so a reload shows what the stream showed.
+            dispatched = _dispatch_response(
                 response,
-                (StreamToolInputAvailable, StreamToolOutputAvailable),
-            ):
-                logger.info(
-                    "%s Safety flush: %s, tool=%s",
-                    ctx.log_prefix,
-                    type(response).__name__,
-                    getattr(response, "toolName", "N/A"),
-                )
-            if isinstance(response, StreamToolOutputAvailable):
-                state.transcript_builder.append_tool_result(
-                    tool_use_id=response.toolCallId,
-                    content=(
-                        response.output
-                        if isinstance(response.output, str)
-                        else json.dumps(response.output, ensure_ascii=False)
-                    ),
-                )
-            yield response
+                acc,
+                ctx,
+                state,
+                entries_replaced=False,
+                log_prefix=ctx.log_prefix,
+            )
+            if dispatched is not None:
+                yield dispatched
 
     hangup_pause: TurnPause | None = None
     if not acc.stream_completed and not loop_state.ended_with_stream_error:
@@ -4823,6 +4828,17 @@ async def _restore_cli_session_for_turn(
     caller to merge into its local variables.
     """
     result = _RestoreResult()
+
+    if len(session.messages) <= 1 and sdk_cwd:
+        # A chat's first turn has nothing of its own here yet, and the CLI refuses
+        # an id it already has a transcript for. The turn holds the chat's lock,
+        # so no other one is using the folder. Only the rename has to happen
+        # under that lock: a cancel can end the turn while the delete goes on.
+        if cleared := clear_project_dir(encode_cwd_for_cli(sdk_cwd), "for a new chat"):
+            await asyncio.to_thread(shutil.rmtree, cleared, True)
+        else:
+            # Should the rename have failed, this alone lets the CLI start.
+            delete_stale_cli_session_file(sdk_cwd, session_id, log_prefix)
 
     if not (config.claude_agent_use_resume and user_id and len(session.messages) > 1):
         return result
@@ -5773,10 +5789,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             return sandbox
 
         # A first turn's message carries context read from other services:
-        # the per-session follow-up awareness block, so the model can answer
-        # "cancel that" / "what did I schedule" without round-tripping to
-        # ``list_schedules`` (failure-tolerant: the helper degrades to the
-        # bare session_id line on any scheduler RPC hiccup); the per-user
+        # the session_id with a snapshot of the pending follow-ups, whose
+        # current list is ``list_schedules``' (failure-tolerant: on any
+        # scheduler RPC hiccup it says they are unknown); the per-user
         # skill index; and the expert or team block. None of it needs what
         # setup produces, so it is read beside the setup legs below.
         if not has_history and persisted_invocation is None:
@@ -5803,6 +5818,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     session.messages,
                     organization_id=session.organization_id,
                     team_id=session.team_id,
+                    others_read=own_team_only(session, envelope),
                 ),
             )
 
@@ -6496,6 +6512,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     expert_id=session.expert_id,
                     organization_id=session.organization_id,
                     team_id=session.team_id,
+                    others_read=own_team_only(session, envelope),
                     expert_blocks=expert_blocks,
                 )
                 if prefixed_message is not None:
@@ -7280,6 +7297,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         # async generators.  Without this, the lock stays held for its full TTL
         # and the user sees "Another stream is already active" on every retry.
         logger.warning("%s GeneratorExit — releasing stream lock", log_prefix)
+        interrupted.put_back(session)
         await lock.release()
         await persist_unfolded_rows(session, unsaved_held, log_prefix=log_prefix)
         raise
@@ -7319,8 +7337,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         # on paths where the retry loop's own post-loop finalize() already ran,
         # so this is a no-op for those and only kicks in for unhandled errors
         # that bypass the retry-loop handlers entirely.
+        finalize_events: list[StreamBaseResponse] = []
         if not ended_with_stream_error:
-            interrupted.finalize(
+            finalize_events = interrupted.finalize(
                 session,
                 state,
                 display_msg,
@@ -7343,6 +7362,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             e, asyncio.CancelledError
         ) or _is_sdk_disconnect_error(e)
         if not is_cancellation:
+            for ev in finalize_events:
+                yield ev
             # An open pre-query row (emit_pre_query_start already yielded,
             # but the matching emit_pre_query_end/abort_pre_query never ran
             # because the error hit between the two) must be closed here —
