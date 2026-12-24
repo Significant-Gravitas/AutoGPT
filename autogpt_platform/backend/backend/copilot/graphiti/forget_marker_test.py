@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from . import forget_marker
-from .recall_fake_redis import with_forget_record
+from .recall_fake_redis import FakeRedis, with_forget_record
 
 _LONG_AGO = datetime.now(UTC) - timedelta(days=3)
 _SPAN = forget_marker.RECALL_SPAN
@@ -71,6 +71,46 @@ async def test_a_forget_that_died_a_day_ago_still_keeps_blocks_out(
     with_forget_record(lock_redis, "user-a", began=_LONG_AGO, running=[died])
 
     assert await forget_marker.keep_blocks_sent_after("user-a") is None
+
+
+@pytest.mark.asyncio
+async def test_a_forget_s_end_takes_out_the_ones_that_no_longer_count(
+    lock_redis,
+) -> None:
+    now = datetime.now(UTC)
+    old, recent = now - timedelta(days=3), now - timedelta(hours=30)
+    with_forget_record(
+        lock_redis,
+        "user-a",
+        began=now - timedelta(days=9),
+        ended=[old, recent],
+        running=[old, recent],
+    )
+
+    with patch.object(forget_marker, "_now", return_value=now.isoformat()):
+        async with forget_marker.forgetting("user-a"):
+            pass
+
+    left = with_forget_record(
+        FakeRedis(),
+        "user-a",
+        began=now - timedelta(days=9),
+        ended=[recent, now],
+        running=[recent],
+    )
+    assert lock_redis.sets == left.sets
+
+
+@pytest.mark.asyncio
+async def test_a_forget_ends_when_the_record_cannot_be_pruned(lock_redis) -> None:
+    with_forget_record(lock_redis, "user-a", began=_LONG_AGO)
+
+    async with forget_marker.forgetting("user-a"):
+        read = lock_redis.smembers
+        lock_redis.smembers = AsyncMock(side_effect=ConnectionError("redis down"))
+    lock_redis.smembers = read
+
+    assert await forget_marker.keep_blocks_sent_after("user-a") is not None
 
 
 @pytest.mark.asyncio

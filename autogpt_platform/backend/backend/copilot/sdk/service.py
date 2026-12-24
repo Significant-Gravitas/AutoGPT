@@ -2668,7 +2668,7 @@ async def _do_transient_backoff(
     await sleep(backoff)
     if ctx.sdk_cwd and state.options.resume is not None:
         await _drop_forgotten_memory_for_retry(
-            ctx.sdk_cwd, state.options.resume, ctx.user_id, ctx.log_prefix
+            ctx.sdk_cwd, state.options.resume, ctx.session, ctx.user_id, ctx.log_prefix
         )
     _fresh_adapter(state, ctx.message_id, ctx.session_id)
 
@@ -2689,7 +2689,11 @@ def _scrub_resumed_memory_for_retry(
 
 
 async def _drop_forgotten_memory_for_retry(
-    sdk_cwd: str, session_id: str, user_id: str | None, log_prefix: str
+    sdk_cwd: str,
+    session_id: str,
+    session: ChatSession,
+    user_id: str | None,
+    log_prefix: str,
 ) -> None:
     """Make the restore's keep-or-drop decision again on the session the
     relaunch resumes, so a forget that ended since then still counts."""
@@ -2698,11 +2702,19 @@ async def _drop_forgotten_memory_for_retry(
         return
     try:
         checked = await without_stale_send_hints(
-            content, user_id or "", keep_cached=user_id is not None
+            content,
+            user_id or "",
+            keep_cached=user_id is not None and _keeps_cached_hints(session),
         )
     except SessionHintsError as exc:
         raise RuntimeError("Cannot safely prepare the session for retry") from exc
     _save_session_for_retry(content, checked, sdk_cwd, session_id, log_prefix)
+
+
+def _keeps_cached_hints(session: ChatSession) -> bool:
+    """Whether a restore of *session*, or a retry of its turn, may keep recalled
+    blocks: a chat with other people in it reads no private memory."""
+    return not session.is_multiplayer
 
 
 def _read_session_for_retry(sdk_cwd: str, session_id: str) -> bytes | None:
@@ -4851,8 +4863,7 @@ async def _restore_cli_session_for_turn(
             user_id,
             session_id,
             log_prefix=log_prefix,
-            # A chat with other people in it reads no private memory.
-            keep_cached_hints=not session.is_multiplayer,
+            keep_cached_hints=_keeps_cached_hints(session),
         )
     except Exception as restore_err:
         logger.warning(

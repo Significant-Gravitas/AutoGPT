@@ -18,6 +18,7 @@ import secrets
 from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, TypeAdapter
 
@@ -34,8 +35,9 @@ RECALL_SPAN = timedelta(minutes=10)
 # A forget still marked running this long after it started died unended; any
 # block it could have reached is older than BLOCK_LIFETIME by then.
 _RUNNING_LIMIT = 2 * BLOCK_LIFETIME
-# Starting a record keeps blocks out for RECALL_SPAN, so only a user idle
-# this long, or a Redis that lost it, starts a new one.
+# Counted from the last forget, or from the record's start. Starting a record
+# keeps blocks out for RECALL_SPAN, which a user who forgets nothing pays once
+# in this long.
 _RECORD_LIFETIME = timedelta(days=30)
 _REDIS_TIMEOUT_SECONDS = 2.0
 
@@ -73,11 +75,7 @@ async def keep_blocks_sent_after(user_id: str) -> datetime | None:
     cannot be read, and when there is none (this starts it)."""
     now = datetime.now(UTC)
     try:
-        redis = await asyncio.wait_for(get_redis_async(), _REDIS_TIMEOUT_SECONDS)
-        members = await asyncio.wait_for(
-            redis.smembers(_key(user_id)), _REDIS_TIMEOUT_SECONDS
-        )
-        record = _Record.read(members)
+        record = _Record.read(await _members(user_id))
         if record.since is None:
             await _write(user_id, f"{_SINCE}|{now.isoformat()}")
             return None
@@ -95,7 +93,8 @@ async def keep_blocks_sent_after(user_id: str) -> datetime | None:
 
 async def _record_end(user_id: str, running: str) -> None:
     try:
-        await _write(user_id, f"{_ENDED}|{_now()}", replacing=running)
+        outdated = await _outdated_members(user_id)
+        await _write(user_id, f"{_ENDED}|{_now()}", removing=[running, *outdated])
     except Exception:
         logger.warning(
             "Could not record a memory forget's end; the user's chats keep no "
@@ -104,15 +103,40 @@ async def _record_end(user_id: str, running: str) -> None:
         )
 
 
-async def _write(user_id: str, member: str, *, replacing: str | None = None) -> None:
+async def _outdated_members(user_id: str) -> list[str]:
+    """The forgets in *user_id*'s record that no longer keep any block out, so
+    a user who forgets often doesn't grow it without limit. None when it
+    cannot be read: a damaged record stays as it is."""
+    before = datetime.now(UTC) - _RUNNING_LIMIT
+    try:
+        members = await _members(user_id)
+        return [
+            member
+            for member in members
+            if (forget := _Member.read(member)).kind != _SINCE and forget.at < before
+        ]
+    except Exception:
+        logger.warning("Could not prune the memory forget record", exc_info=True)
+        return []
+
+
+async def _members(user_id: str) -> list[str]:
+    redis = await asyncio.wait_for(get_redis_async(), _REDIS_TIMEOUT_SECONDS)
+    members = await asyncio.wait_for(
+        redis.smembers(_key(user_id)), _REDIS_TIMEOUT_SECONDS
+    )
+    return [_TEXT.validate_python(member) for member in members]
+
+
+async def _write(user_id: str, member: str, *, removing: Iterable[str] = ()) -> None:
     # One transaction: a member left without the record's expiry, or a running
     # mark gone without its end, would outlive what it records.
     redis = await asyncio.wait_for(get_redis_async(), _REDIS_TIMEOUT_SECONDS)
     key = _key(user_id)
     async with redis.pipeline(transaction=True) as pipe:
         pipe.sadd(key, member)
-        if replacing is not None:
-            pipe.srem(key, replacing)
+        if gone := list(removing):
+            pipe.srem(key, *gone)
         pipe.expire(key, int(_RECORD_LIFETIME.total_seconds()))
         await asyncio.wait_for(pipe.execute(), _REDIS_TIMEOUT_SECONDS)
 
@@ -131,15 +155,13 @@ class _Record(BaseModel):
     ended: list[datetime]
 
     @classmethod
-    def read(cls, members: Iterable[bytes | str]) -> "_Record":
+    def read(cls, members: Iterable[str]) -> "_Record":
         """Raises ``ValueError`` on a member it cannot read, so a damaged
         record keeps no block."""
         stamps: dict[str, list[datetime]] = {_SINCE: [], _RUNNING: [], _ENDED: []}
         for member in members:
-            kind, _, rest = _MEMBER.validate_python(member).partition("|")
-            if kind not in stamps:
-                raise ValueError(f"unknown forget record member {kind!r}")
-            stamps[kind].append(_TIME.validate_python(rest.split("|")[0]))
+            entry = _Member.read(member)
+            stamps[entry.kind].append(entry.at)
         return cls(
             since=max(stamps[_SINCE], default=None),
             running=stamps[_RUNNING],
@@ -147,6 +169,16 @@ class _Record(BaseModel):
         )
 
 
-_MEMBER = TypeAdapter(str)
-# A member without a timezone is damaged: compared with an aware time, it raises.
-_TIME = TypeAdapter(AwareDatetime)
+class _Member(BaseModel):
+    kind: Literal["since", "running", "ended"]
+    # One without a timezone is damaged.
+    at: AwareDatetime
+
+    @classmethod
+    def read(cls, member: str) -> "_Member":
+        kind, at, *_ = [*member.split("|"), ""]
+        return cls.model_validate({"kind": kind, "at": at})
+
+
+# Redis answers in bytes or text, depending on the client.
+_TEXT = TypeAdapter(str)

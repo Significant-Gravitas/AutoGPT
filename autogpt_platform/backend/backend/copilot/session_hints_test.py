@@ -1,4 +1,5 @@
 import json
+import time
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
@@ -10,11 +11,13 @@ from backend.copilot.graphiti.context_marker import (
 )
 from backend.copilot.graphiti.recall_fake_redis import FakeRedis, with_forget_record
 
+from .legacy_first_turn_memory_test_data import bucket_storage
 from .session_hints import (
     SessionHintsError,
     without_send_hints_in_line,
     without_stale_send_hints,
 )
+from .transcript import download_transcript
 
 _NOTE_REDIS = "backend.copilot.graphiti.forget_marker.get_redis_async"
 _USER = "user-1"
@@ -27,6 +30,8 @@ _HINT = (
     "from your current skills.\n- skill:x: y\n</matched_skills>"
 )
 _SENT = f"the question{_HINT}\n\n{_BLOCK}"
+# A chat message holds up to this many characters.
+_MESSAGE_LIMIT = 64_000
 _MIN = timedelta(minutes=1)
 _DAYS = 3 * 24 * 60 * _MIN
 
@@ -126,6 +131,81 @@ def test_a_retry_leaves_a_query_it_cannot_scrub_for_the_next_restore() -> None:
     line = json.dumps(query)
 
     assert without_send_hints_in_line(line) == line
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("keep_cached_hints", [True, False])
+async def test_a_download_keeps_cached_hints_only_when_asked(
+    note_redis, keep_cached_hints
+) -> None:
+    now = datetime.now(UTC)
+    with_forget_record(note_redis, _USER, began=now - _DAYS)
+    stamp = now.isoformat()
+    query = {"role": "user", "content": _SENT}
+    entries = [
+        {"type": "user", "timestamp": stamp, "message": query},
+        {"type": "assistant", "timestamp": stamp},
+    ]
+    stored = "".join(f"{json.dumps(entry)}\n" for entry in entries).encode()
+
+    with patch(
+        "backend.copilot.transcript.get_workspace_storage",
+        new=AsyncMock(return_value=bucket_storage(stored)),
+    ):
+        download = await download_transcript(
+            _USER, "session-1", keep_cached_hints=keep_cached_hints
+        )
+
+    assert download is not None
+    assert b"the question" in download.content
+    assert (download.content == stored) is keep_cached_hints
+    assert (b"a fact" in download.content) is keep_cached_hints
+
+
+@pytest.mark.parametrize(
+    "opened",
+    [
+        _BLOCK.removesuffix("a fact</temporal_context>"),
+        _BLOCK.removesuffix(">a fact</temporal_context>"),
+        _HINT.removesuffix("</matched_skills>"),
+        "\n\n<matched_skills>\n",
+    ],
+    ids=["memory", "memory-tag-cut-short", "skills", "skills-tag-only"],
+)
+def test_hints_a_user_left_open_are_read_in_linear_time(opened) -> None:
+    """Four times the text may take about four times as long, on any machine;
+    a scrub that searches the rest again at every tag takes sixteen."""
+
+    def seconds(length: int) -> float:
+        text = opened * (length // len(opened))
+        line = json.dumps(
+            {"type": "user", "message": {"role": "user", "content": text}}
+        )
+        runs = []
+        for _ in range(5):
+            started = time.thread_time()
+            assert without_send_hints_in_line(line) == line
+            runs.append(time.thread_time() - started)
+        return min(runs)
+
+    assert seconds(4 * _MESSAGE_LIMIT) < 8 * seconds(_MESSAGE_LIMIT)
+
+
+@pytest.mark.asyncio
+async def test_a_time_with_no_zone_keeps_no_hint(note_redis) -> None:
+    now = datetime.now(UTC)
+    with_forget_record(note_redis, _USER, began=now - _DAYS)
+    entry = {
+        "type": "user",
+        "timestamp": now.replace(tzinfo=None).isoformat(),
+        "message": {"role": "user", "content": _SENT},
+    }
+    answer = {"type": "assistant", "timestamp": now.isoformat()}
+    content = f"{json.dumps(entry)}\n{json.dumps(answer)}\n".encode()
+
+    restored = await without_stale_send_hints(content, _USER, keep_cached=True)
+
+    assert b"a fact" not in restored
 
 
 @pytest.mark.asyncio

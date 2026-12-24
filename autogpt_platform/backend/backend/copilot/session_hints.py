@@ -17,7 +17,7 @@ import logging
 import re
 from datetime import UTC, datetime, timedelta
 
-from pydantic import BaseModel, ValidationError
+from pydantic import AwareDatetime, BaseModel, ValidationError
 
 from backend.copilot.cli_session_entry import rewrite_user_entry, user_entry_texts
 from backend.copilot.graphiti.context_marker import (
@@ -122,11 +122,10 @@ def _without_send_hints(text: str) -> str:
 
 def _entry_time(line: str) -> datetime | None:
     try:
-        stamp = _Stamped.model_validate_json(line).timestamp
+        return _Stamped.model_validate_json(line).timestamp
     except ValidationError:
         return None
-    return stamp if stamp.tzinfo else stamp.replace(tzinfo=UTC)
 
 
 class _Stamped(BaseModel):
-    timestamp: datetime
+    timestamp: AwareDatetime

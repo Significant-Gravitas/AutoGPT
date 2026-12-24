@@ -1,11 +1,12 @@
 """The mark on every warm-context block a chat engine puts into a turn.
 
 Warm context (``context.py`` on a session's first turn, ``context_refresh.py``
-on later ones) is shown to the model and never stored: both engines append the
-block to the current turn's model input only, never to the stored user message
-nor to the transcript they record. The SDK engine's CLI, though, records the
-query exactly as it is sent, and its session file keeps the block for the
-prompt cache until a restore drops it (``copilot/session_hints.py``, SECRT-4108).
+on later ones) goes into the current turn's model input only: neither engine
+puts the block in the stored user message or in the transcript it records. The
+SDK engine's CLI, though, records the query exactly as it is sent, and the
+session file stored for the chat keeps the block's text, a forgotten fact's
+included. A restore drops the block from the queries the model gets
+(``copilot/session_hints.py``, SECRT-4108).
 Those restores have to tell a block the platform put there from a
 ``<temporal_context>`` tag the user typed, so every block carries this mark:
 ``append_injected_memory_block`` stamps it and appends the block, and
@@ -39,19 +40,18 @@ INJECTED_MEMORY_NONCE = secrets.token_hex(16)
 INJECTED_MEMORY_ATTRIBUTE = "data-agpt-injected"
 INJECTED_MEMORY_MARKER = f'{INJECTED_MEMORY_ATTRIBUTE}="{INJECTED_MEMORY_NONCE}"'
 
-# Any process's stamp: a later restore can run on another pod. The leading
-# ``\n\n`` is the separator the append adds, so the user's text stays intact.
-INJECTED_MEMORY_BLOCK_RE = re.compile(
+# The open tag, with any process's stamp: a later restore can run on another
+# pod. The leading ``\n\n`` is the separator the append adds, so the user's
+# text stays intact.
+_INJECTED_OPEN_TAG_RE = re.compile(
     r"(?:\n\n)?<"
     + CONTEXT_TAG_NAME
     + r"\b[^<>]{0,256}?"
     + re.escape(f'{INJECTED_MEMORY_ATTRIBUTE}="')
     + r'[0-9a-f]{32}"'
-    + r"[^<>]{0,256}>.*?</"
-    + CONTEXT_TAG_NAME
-    + r">",
-    re.DOTALL,
+    + r"[^<>]{0,256}>"
 )
+_CLOSE_TAG = f"</{CONTEXT_TAG_NAME}>"
 
 # Open tag matched by name, so the stamp survives attribute or spacing changes
 # in the producer. The same ``CONTEXT_TAG_NAME`` the builder emits, so a rename
@@ -108,4 +108,27 @@ def strip_injected_memory_text(text: str) -> str:
     blank lines survive. Returns *text* verbatim when no marked block is
     present.
     """
-    return INJECTED_MEMORY_BLOCK_RE.sub("", text)
+    kept: list[str] = []
+    position = 0
+    for start, end in injected_memory_spans(text):
+        kept.append(text[position:start])
+        position = end
+    kept.append(text[position:])
+    return "".join(kept)
+
+
+def injected_memory_spans(text: str) -> list[tuple[int, int]]:
+    """Where each marked block of *text* starts and ends, separator included.
+
+    Reads *text* once: a regex matching open tag to close tag would search the
+    rest of it again for every tag a user left unclosed.
+    """
+    spans: list[tuple[int, int]] = []
+    position = 0
+    while opened := _INJECTED_OPEN_TAG_RE.search(text, position):
+        closed = text.find(_CLOSE_TAG, opened.end())
+        if closed == -1:
+            break
+        position = closed + len(_CLOSE_TAG)
+        spans.append((opened.start(), position))
+    return spans

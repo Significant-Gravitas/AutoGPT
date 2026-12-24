@@ -83,9 +83,13 @@ async def test_retry_scrubs_the_file_before_the_next_cli_resumes(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("forgets", [False, True], ids=["no-forget", "forget"])
-async def test_a_forget_during_the_backoff_keeps_earlier_blocks_out_of_the_relaunch(
-    tmp_path, monkeypatch, forgets
+@pytest.mark.parametrize(
+    ("forgets", "is_multiplayer", "kept"),
+    [(False, False, True), (True, False, False), (False, True, False)],
+    ids=["no-forget", "forget", "chat-with-others"],
+)
+async def test_the_relaunch_keeps_earlier_blocks_as_a_restore_would(
+    tmp_path, monkeypatch, forgets, is_multiplayer, kept
 ) -> None:
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     path = Path(cli_session_path("/tmp/test-sdk-cwd", "test-session-id"))
@@ -104,13 +108,16 @@ async def test_a_forget_during_the_backoff_keeps_earlier_blocks_out_of_the_relau
             async with forgetting("test-user"):
                 pass
 
+    session = _Turn()._session("restart the executor")
+    session.is_multiplayer = is_multiplayer
     await _Turn()._run(
-        _Turn()._session("restart the executor"),
+        session,
         AsyncMock(return_value=_FRESH),
         _launch_failing_once(path, restored, queries, "exception"),
         extra=[
             _restored(prior),
             (f"{_SVC}.sleep", dict(new=wait)),
+            (f"{_SVC}.multiplayer_supplement", dict(new=AsyncMock(return_value=""))),
             (f"{_SVC}._compute_transient_backoff", dict(return_value=_BACKOFF)),
             (f"{_SVC}.persist_and_record_usage", dict(new=AsyncMock())),
             (_NOTE_REDIS, dict(new=AsyncMock(return_value=record))),
@@ -122,7 +129,7 @@ async def test_a_forget_during_the_backoff_keeps_earlier_blocks_out_of_the_relau
     first, relaunch = restored
     assert first == prior
     assert b"an earlier question" in relaunch
-    assert (b"forgotten before retry" in relaunch) is not forgets
+    assert (b"forgotten before retry" in relaunch) is kept
 
 
 def test_retry_leaves_an_unmarked_file_byte_for_byte(tmp_path, monkeypatch) -> None:

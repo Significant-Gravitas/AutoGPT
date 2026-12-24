@@ -43,8 +43,8 @@ from backend.copilot.budget_gate import AutoContinueGate
 from backend.copilot.constants import COMPACTION_TOOL_NAME
 from backend.copilot.graphiti import context_refresh, forget_marker
 from backend.copilot.graphiti.context_marker import (
-    INJECTED_MEMORY_BLOCK_RE,
     INJECTED_MEMORY_MARKER,
+    injected_memory_spans,
     strip_injected_memory_text,
 )
 from backend.copilot.graphiti.recall_fake_redis import FakeRedis, with_forget_record
@@ -1723,7 +1723,7 @@ class TestFollowUpWarmContextCallSite:
         )
 
         assert forgotten and len(queries) == 1
-        assert len(INJECTED_MEMORY_BLOCK_RE.findall(queries[0])) == 1
+        assert len(injected_memory_spans(queries[0])) == 1
         asked = strip_injected_memory_text(queries[0])
         assert "retrieve the Nova recovery details" in asked
 
@@ -1992,7 +1992,7 @@ class TestFirstTurnWarmContextIsEphemeral:
 
         assert len(queries) == 1
         sent = queries[0]
-        assert len(INJECTED_MEMORY_BLOCK_RE.findall(sent)) == 1
+        assert len(injected_memory_spans(sent)) == 1
         assert sent.count("<temporal_context") == 1
         assert INJECTED_MEMORY_MARKER in sent
         assert "Alice works on Atlas" in sent
@@ -2116,7 +2116,7 @@ class TestFirstTurnWarmContextIsEphemeral:
         for text in read_on_turn_two:
             assert "violet-913" not in text
         assert _NOVA_KEPT in sent
-        assert len(INJECTED_MEMORY_BLOCK_RE.findall(sent)) == 1
+        assert len(injected_memory_spans(sent)) == 1
         assert upload_two.await_args is not None
         assert b"violet-913" not in upload_two.await_args.kwargs["content"]
         for content in self._stored(db):
@@ -2353,7 +2353,7 @@ class TestFirstTurnWarmContextIsEphemeral:
 
         assert forgotten and len(queries) == 1
         assert forces == []
-        assert len(INJECTED_MEMORY_BLOCK_RE.findall(queries[0])) == 1
+        assert len(injected_memory_spans(queries[0])) == 1
         assert "nova recovery" in strip_injected_memory_text(queries[0])
 
     @pytest.mark.asyncio
@@ -2388,7 +2388,7 @@ class TestFirstTurnWarmContextIsEphemeral:
         assert "Alice works on Atlas" in queries[0]
         assert "Bob leads Atlas" in queries[1]
         assert "Alice works on Atlas" not in queries[1]
-        assert len(INJECTED_MEMORY_BLOCK_RE.findall(queries[1])) == 1
+        assert len(injected_memory_spans(queries[1])) == 1
 
 
 class TestHistoryRebuiltFromTheDatabase:
