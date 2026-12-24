@@ -58,7 +58,6 @@ python-multipart = "^0.0.31"
 charset-normalizer = "^3.1.0"
 demjson3 = "^3.0.0"
 jsonschema = "*"
-orjson = "^3.8.10"
 pydantic = "^2.7.2"
 pyyaml = "^6.0"
 toml = "^0.10.2"
@@ -76,7 +75,7 @@ prompt-toolkit = "^3.0.0"
 rich = "^13.0"
 
 # Document processing
-pypdf = "^6.21.4"
+pypdf = "^7.2.0"
 python-docx = "*"
 pylatexenc = "*"
 Pillow = "*"
@@ -124,7 +123,7 @@ types-Pillow = "*"
 types-requests = "^2.31.0.2"
 
 # Testing
-pytest-asyncio = "^0.23.3"
+pytest-asyncio = "^1.5.0"
 pytest-cov = "^5.0.0"
 pytest-mock = "*"
 pytest-recording = "*"
@@ -138,7 +137,7 @@ pytest-rerunfailures = "^16.1"
 optional = true
 
 [tool.poetry.group.build.dependencies]
-cx-freeze = { git = "https://github.com/ntindle/cx_Freeze.git", rev = "main" }
+cx-freeze = { version = "^8.8.0", python = "<3.16" }
 
 
 [tool.poetry.group.benchmarks]
