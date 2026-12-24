@@ -45,6 +45,7 @@ from forge.components.todo import TodoComponent
 from forge.components.user_interaction import UserInteractionComponent
 from forge.components.watchdog import WatchdogComponent
 from forge.components.web import WebPlaywrightComponent, WebSearchComponent
+from forge.components.web.playwright_browser import WebPlaywrightConfiguration
 from forge.file_storage.base import FileStorage
 from forge.llm.prompting.schema import ChatPrompt
 from forge.llm.prompting.utils import dump_prompt
@@ -199,6 +200,7 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         self.web_browser = WebPlaywrightComponent(
             llm_provider,
             app_config.app_data_dir,
+            WebPlaywrightConfiguration(llm_name=app_config.fast_llm),
         )
         self.context = ContextComponent(self.file_manager.workspace, settings.context)
         self.todo = TodoComponent(

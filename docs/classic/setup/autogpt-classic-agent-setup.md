@@ -125,14 +125,14 @@ the relevant `azure_endpoint`, `azure_api_version` and deployment IDs for the mo
 that you want to use. To keep the file somewhere else, set `AZURE_CONFIG_FILE` in
 `.env` to its path.
 
-E.g. if you want to use `gpt-3.5-turbo` and `gpt-4-turbo`:
+E.g. if you want to use `gpt-5.4-mini` and `gpt-5.4`:
 
 ```yaml
 # Please specify all of these values as double-quoted strings
 # Replace string in angled brackets (<>) to your own deployment Name
 azure_model_map:
-    gpt-3.5-turbo: "<gpt-35-turbo-deployment-id>"
-    gpt-4-turbo: "<gpt-4-turbo-deployment-id>"
+    gpt-5.4-mini: "<gpt-5.4-mini-deployment-id>"
+    gpt-5.4: "<gpt-5.4-deployment-id>"
     ...
 ```
 
@@ -203,7 +203,7 @@ For more information and in-depth documentation, check out the [llamafile docume
 
 {% hint style="warning" %}
 If AutoGPT can't reach the llamafile server when it starts, it replaces the llamafile
-model with `gpt-4o-mini`. If `OPENAI_API_KEY` is set, your prompts then go to OpenAI.
+model with `gpt-5.4-mini`. If `OPENAI_API_KEY` is set, your prompts then go to OpenAI.
 {% endhint %}
 
 {% hint style="warning" %}

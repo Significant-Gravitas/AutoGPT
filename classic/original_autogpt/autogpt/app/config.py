@@ -31,9 +31,9 @@ logger = logging.getLogger(__name__)
 
 AZURE_CONFIG_FILE = Path("azure.yaml")
 
-GPT_4_MODEL = OpenAIModelName.GPT4_O
+GPT_4_MODEL = OpenAIModelName.GPT5_4
 GPT_3_MODEL = (
-    OpenAIModelName.GPT4_O_MINI
+    OpenAIModelName.GPT5_4_MINI
 )  # Fallback model for when configured model is unavailable
 
 
@@ -63,11 +63,11 @@ class AppConfig(BaseConfig):
     ##########################
     # Model configuration
     fast_llm: ModelName = UserConfigurable(
-        default=OpenAIModelName.GPT3,
+        default=OpenAIModelName.GPT5_4_MINI,
         from_env="FAST_LLM",
     )
     smart_llm: ModelName = UserConfigurable(
-        default=OpenAIModelName.GPT4_TURBO,
+        default=OpenAIModelName.GPT5_4,
         from_env="SMART_LLM",
     )
     temperature: float = UserConfigurable(default=0, from_env="TEMPERATURE")

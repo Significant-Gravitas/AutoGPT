@@ -72,7 +72,7 @@ class BrowsingError(CommandExecutionError):
 class WebPlaywrightConfiguration(BaseModel):
     """Configuration for the Playwright-based web browsing component."""
 
-    llm_name: ModelName = OpenAIModelName.GPT3
+    llm_name: ModelName = OpenAIModelName.GPT5_4_MINI
     """Name of the LLM model used to read websites"""
 
     browser_type: Literal["chromium", "firefox", "webkit"] = "chromium"

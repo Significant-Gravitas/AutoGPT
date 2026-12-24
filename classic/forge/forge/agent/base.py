@@ -51,8 +51,8 @@ DEFAULT_TRIGGERING_PROMPT = (
 class BaseAgentConfiguration(SystemConfiguration):
     allow_fs_access: bool = UserConfigurable(default=False)
 
-    fast_llm: ModelName = UserConfigurable(default=OpenAIModelName.GPT3_16k)
-    smart_llm: ModelName = UserConfigurable(default=OpenAIModelName.GPT4)
+    fast_llm: ModelName = UserConfigurable(default=OpenAIModelName.GPT5_4_MINI)
+    smart_llm: ModelName = UserConfigurable(default=OpenAIModelName.GPT5_4)
 
     default_cycle_instruction: str = DEFAULT_TRIGGERING_PROMPT
     """The default instruction passed to the AI for a thinking cycle."""

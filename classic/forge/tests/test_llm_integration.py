@@ -84,7 +84,7 @@ class TestOpenAIIntegration:
 
         result = await provider.create_chat_completion(
             model_prompt=[ChatMessage.user("Reply with exactly: PONG")],
-            model_name=OpenAIModelName.GPT4_O_MINI,
+            model_name=OpenAIModelName.GPT5_4_MINI,
             completion_parser=_parse_to_dict,
             max_output_tokens=50,
         )
@@ -99,7 +99,7 @@ class TestOpenAIIntegration:
 
         result = await provider.create_chat_completion(
             model_prompt=[ChatMessage.user("What's the weather in Paris?")],
-            model_name=OpenAIModelName.GPT4_O_MINI,
+            model_name=OpenAIModelName.GPT5_4_MINI,
             completion_parser=_parse_to_dict,
             functions=[SIMPLE_FUNCTION],
             max_output_tokens=100,
@@ -114,11 +114,11 @@ class TestOpenAIIntegration:
 
     @pytest.mark.asyncio
     async def test_gpt5_text_completion(self, provider):
-        """GPT-5 class model — validates no-text-content handling."""
+        """GPT-5 class model — basic text completion."""
         from forge.llm.providers.openai import OpenAIModelName
 
-        # Use the cheapest GPT-5 variant
-        model = OpenAIModelName.GPT5_NANO
+        # The cheapest GPT-5 variant that OpenAI has not scheduled for shutdown
+        model = OpenAIModelName.GPT5_4_MINI
         result = await provider.create_chat_completion(
             model_prompt=[ChatMessage.user("Reply with exactly: HELLO")],
             model_name=model,
@@ -133,7 +133,7 @@ class TestOpenAIIntegration:
         """GPT-5 with tool calls — the exact scenario that broke GPT-5.2."""
         from forge.llm.providers.openai import OpenAIModelName
 
-        model = OpenAIModelName.GPT5_MINI
+        model = OpenAIModelName.GPT5_4_MINI
         result = await provider.create_chat_completion(
             model_prompt=[ChatMessage.user("What's the weather in Tokyo?")],
             model_name=model,
@@ -153,7 +153,7 @@ class TestOpenAIIntegration:
         from forge.llm.providers.openai import OpenAIModelName
         from forge.llm.providers.schema import ToolResultMessage
 
-        model = OpenAIModelName.GPT4_O_MINI
+        model = OpenAIModelName.GPT5_4_MINI
 
         # First call: get a tool call
         r1 = await provider.create_chat_completion(
@@ -307,7 +307,7 @@ class TestMultiProviderIntegration:
 
         result = await provider.create_chat_completion(
             model_prompt=[ChatMessage.user("Reply with: OK")],
-            model_name=OpenAIModelName.GPT4_O_MINI,
+            model_name=OpenAIModelName.GPT5_4_MINI,
             completion_parser=_parse_to_dict,
             max_output_tokens=10,
         )

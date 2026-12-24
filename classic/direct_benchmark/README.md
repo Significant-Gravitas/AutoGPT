@@ -123,16 +123,14 @@ poetry run direct-benchmark list-strategies
 - `claude-opus-thinking-50k`: opus with 50k thinking
 
 ### OpenAI
-- `openai`: gpt-4o smart, gpt-4o-mini fast
-- `openai-smart`: gpt-4o for both
-- `openai-fast`: gpt-4o-mini for both
-- `gpt5`: gpt-5 smart, gpt-4o fast
-- `gpt5-only`: gpt-5 for both
+- `openai`: gpt-5.4 smart, gpt-5.4-mini fast
+- `openai-smart`: gpt-5.4 for both
+- `openai-fast`: gpt-5.4-mini for both
+- `gpt5`: gpt-5.2 smart, gpt-5.4-mini fast
+- `gpt5-only`: gpt-5.2 for both
 
 ### OpenAI Reasoning Models
-- `o1`, `o1-mini`: o1 variants
-- `o1-low`, `o1-medium`, `o1-high`: o1 with reasoning effort
-- `o3-low`, `o3-medium`, `o3-high`: o3 with reasoning effort
+- `gpt5-low`, `gpt5-medium`, `gpt5-high`: gpt-5.2 with reasoning effort
 
 ## Reports
 
