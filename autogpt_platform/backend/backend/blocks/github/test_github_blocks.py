@@ -728,21 +728,6 @@ class TestConvertCommentUrl:
         with pytest.raises(ValueError):
             convert_comment_url_to_api_endpoint(url)
 
-    def test_update_comment_rejects_plain_issue_url_without_sending_patch(self):
-        api = _FakeApi({})
-        with mock.patch.object(issues, "get_api", lambda *a, **kw: api):
-            with pytest.raises(
-                ValueError, match="comment_url must be a link to a GitHub comment"
-            ):
-                asyncio.run(
-                    GithubUpdateCommentBlock.update_comment(
-                        TEST_CREDENTIALS,
-                        "https://github.com/owner/repo/issues/42",
-                        "New comment text",
-                    )
-                )
-        assert api.calls == []
-
 
 def test_subject_html_url_of_a_repo_root_is_not_rewritten():
     assert (
@@ -1577,20 +1562,10 @@ def test_a_client_that_rewrites_urls_reaches_the_api_host_whatever_it_is_given(
             f"https://api.github.com{_COMMENT_PATH}",
             f"https://api.github.com{_COMMENT_PATH}",
         ),
-        (
-            _URL_THE_PARSERS_DISAGREE_ON,
-            "https://api.github.com/repos/@api.github.com" + _COMMENT_PATH,
-        ),
     ],
 )
-def test_update_comment_patches_the_api_host_whatever_url_it_is_given(
-    comment_url, patches
-):
-    """The real chain: `convert_comment_url_to_api_endpoint` into the client.
-
-    The converter decides pass-through by host, so it has to read the host the
-    client will connect to rather than a second parse of the caller's string.
-    """
+def test_update_comment_patches_the_comment_on_the_api_host(comment_url, patches):
+    """The real chain: `convert_comment_url_to_api_endpoint` into the client."""
 
     async def call():
         return await GithubUpdateCommentBlock.update_comment(
@@ -1600,6 +1575,55 @@ def test_update_comment_patches_the_api_host_whatever_url_it_is_given(
     result, sent = _via_requests(call, [{"id": 7, "html_url": "https://gh/c"}])
     assert result == (7, "https://gh/c")
     assert [(method, url) for method, url, _ in sent] == [("PATCH", patches)]
+
+
+@pytest.mark.parametrize(
+    "comment_url",
+    [
+        "https://github.com/owner/repo/issues/42",
+        "https://github.com/owner/repo/pull/7",
+        "https://github.com/owner/repo/pull/7#pullrequestreview-5",
+        "https://api.github.com/repos/owner/repo/issues/42",
+        # Pass-through is decided by host, so the converter has to read the host
+        # the client will connect to, not a second parse of the caller's string.
+        _URL_THE_PARSERS_DISAGREE_ON,
+    ],
+)
+def test_update_comment_sends_nothing_for_a_url_that_is_not_a_comment(comment_url):
+    """An issue or PR endpoint takes the same PATCH, and overwrites its description."""
+
+    async def call():
+        with pytest.raises(
+            ValueError, match="comment_url must be a link to a GitHub comment"
+        ):
+            await GithubUpdateCommentBlock.update_comment(
+                TEST_CREDENTIALS, comment_url, "body"
+            )
+
+    _, sent = _via_requests(call, [{"id": 7, "html_url": "https://gh/c"}])
+    assert sent == []
+
+
+def test_update_comment_by_id_rejects_an_id_that_is_not_a_number():
+    """`comment_id` goes into the API path, where `../42` would name issue 42."""
+    input_data = {
+        "issue_url": "https://github.com/owner/repo/issues/42",
+        "comment_id": "../42",
+        "comment": "body",
+        "credentials": TEST_CREDENTIALS_INPUT,
+    }
+
+    async def call():
+        with pytest.raises(BlockExecutionError, match="link to a GitHub comment"):
+            async for _ in GithubUpdateCommentBlock().execute(
+                input_data,
+                credentials=TEST_CREDENTIALS,
+                execution_context=ExecutionContext(),
+            ):
+                pass
+
+    _, sent = _via_requests(call, [{"id": 7, "html_url": "https://gh/c"}])
+    assert sent == []
 
 
 class TestListDiscussionsRequests:

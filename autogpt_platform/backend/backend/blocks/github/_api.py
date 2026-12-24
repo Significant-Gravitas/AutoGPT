@@ -80,13 +80,10 @@ def convert_comment_url_to_api_endpoint(comment_url: str) -> str:
 
     Raises ValueError if the URL does not point to a specific GitHub comment.
     """
-<<<<<<< HEAD
-    # First, check if this is already an API URL
-    if _is_api_host(parse_url(comment_url)):
-        return comment_url
-=======
-    parsed_url = urlparse(comment_url)
-    if (parsed_url.hostname or "").lower() == "api.github.com":
+    # Read the host with the parser the client uses, so both agree on where the
+    # request goes.
+    parsed_url = parse_url(comment_url)
+    if _is_api_host(parsed_url):
         if _API_COMMENT_PATH_RE.match(parsed_url.path):
             return comment_url
         raise ValueError(
@@ -94,7 +91,6 @@ def convert_comment_url_to_api_endpoint(comment_url: str) -> str:
             "(API path must be /repos/{owner}/{repo}/issues/comments/{id} "
             "or /repos/{owner}/{repo}/pulls/comments/{id})."
         )
->>>>>>> 5b2a6f2015 (fix(backend/github): reject non-comment URLs in convert_comment_url_to_api_endpoint)
 
     path_parts = [part for part in parsed_url.path.strip("/").split("/") if part]
     if len(path_parts) < 2:
