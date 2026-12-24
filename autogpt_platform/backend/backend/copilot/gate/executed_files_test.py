@@ -229,6 +229,7 @@ def test_a_shell_finds_a_script_by_its_name_or_is_given_code(command, run):
         "bash -n src/*.sh $X",
         "sudo sh -n -- ./x.sh",
         "bash -n < x.sh",
+        "bash -n x.sh < y.sh",
         "node --check x.js",
         "node -c server",
         "node -i --check x.js",

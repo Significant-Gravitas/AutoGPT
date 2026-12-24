@@ -228,12 +228,16 @@ def read_options(
     words: list[str], program: ProgramOptions
 ) -> tuple[list[Option], list[str]]:
     """The options that ``words`` start with, and the words after them. Raises
-    ``Unclear`` at one that is not listed, as it may take the next word. An item of
-    ``xargs`` or ``find`` is taken for no option, but it can be the value of one."""
+    ``Unclear`` at one that is not listed, as it may take the next word."""
     options: list[Option] = []
     index = 0
     while index < len(words):
         word = words[index]
+        if word == ITEMS:
+            # They are taken for files to check, or for words that the code is given.
+            if options and options[-1].kind in ("check", "eval"):
+                break
+            raise Unclear(word)  # One may be an option, with what that takes.
         if word in program.subcommands:
             index += 1
             continue

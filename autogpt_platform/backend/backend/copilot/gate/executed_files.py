@@ -50,7 +50,7 @@ _NUMBER = re.compile(r"\d[\d.]*[smhd]?")
 # What the shell fills in or makes other words of, so the word is not the name that
 # runs. A `[` alone is a test.
 FILLED_IN = re.compile(r"[$`{*?]|\[.")
-# Those of `xargs` and `find` are taken for no option.
+# What `xargs` and `find` put in is taken for a file to check, and for no option.
 _ITEM = frozenset({ITEM, ITEMS})
 # A module by its path; any other name is a package's, or built in.
 _MODULE_PATH = re.compile(r"[./~$`{]|file:")
@@ -217,8 +217,8 @@ def _strip_prefixes(words: list[str]) -> list[str]:
         options, words = read_options(words[1:], PREFIXES[prefix])
         if any(option.kind == "inline" for option in options):
             return []
-        if prefix == "timeout" and words[:1] != [ITEMS]:
-            words = words[1:]  # the duration, of which the items are more than one word
+        if prefix == "timeout":
+            words = words[1:]  # the duration
         if prefix in _SET_ANY_NAME:
             words = [*dropwhile(_SET_ANY_NAME[prefix].match, words)]
     return words
@@ -244,9 +244,7 @@ def _interpreted(
         # Some shells then run what feeds stdin as well.
         raise Unclear("-s")
     if "code" in kinds:
-        if given[:1] == [ITEMS] or any(
-            {option.name, option.value} & _READ_OTHERWISE for option in options
-        ):
+        if any({option.name, option.value} & _READ_OTHERWISE for option in options):
             raise Unclear("-c")
         return Run(files=files, code=command.as_code[-len(given)] if given else None)
     if not kinds.isdisjoint(("inline", "eval", "script")):

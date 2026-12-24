@@ -57,6 +57,8 @@ def find_execs(
     """The commands ``find`` runs for the files it finds: those it runs in its own
     folder, and those it runs in the folder of each file."""
     words = command.words
+    if ITEMS in words:
+        raise Unclear(words[0])  # An item may be an `-exec` of its own.
     in_its_folder: list[SimpleCommand] = []
     elsewhere: list[SimpleCommand] = []
     at = 1
