@@ -74,7 +74,10 @@ jobs:
         # No --with-deps: the runner image already has Chromium's libraries, and the
         # apt fetch it adds can outlast the job's timeout when Ubuntu's mirror is slow.
         run: pnpm exec playwright install chromium
-      - name: Test tooltip browser interactions
+      - name: Generate API client
+        # The expert header fixture renders components that import it.
+        run: pnpm generate:api
+      - name: Test tooltip and layout browser interactions
         run: pnpm test:tooltip
       - name: Upload browser failure artifacts
         if: failure()
@@ -180,12 +183,10 @@ jobs:
       - name: Generate API client
         run: pnpm generate:api
 
-      # Reports unused files, exports and dependencies. Informational for now:
-      # the codebase has a backlog of findings, so they must not block PRs.
-      # Scoped to this step so install/generate failures still fail the job.
-      - name: Run knip
-        continue-on-error: true
-        run: pnpm knip --no-progress --reporter markdown | tee -a "$GITHUB_STEP_SUMMARY"
+      # Fails on unused files, exports and dependencies that knip-baseline.txt
+      # does not list; `pnpm knip:baseline` rewrites the list.
+      - name: Check for new unused code
+        run: pnpm knip:check
 
   chromatic:
     runs-on: ubuntu-latest

@@ -1,8 +1,8 @@
 // The paywall funnel in PostHog: a plan picker is seen, a plan is picked,
 // Checkout opens (`checkout_started`, sent by the backend when it creates the
 // Stripe session) and is either paid or abandoned. The billing portal is the
-// way out to cancel. The pricing arm rides along as PostHog's own
-// `$feature/<flag>` properties.
+// way out to cancel. Experiment arms ride along on `checkout_started` as
+// PostHog's own `$feature/<flag>` properties.
 
 import {
   MonetizationEvent,
@@ -32,7 +32,6 @@ type PlanSelectedProperties = {
   subscription_tier: string;
   billing_cycle: "monthly" | "yearly";
   surface: PaywallSurface;
-  pricing_variant?: string;
 };
 
 export function trackPlanSelected(properties: PlanSelectedProperties) {

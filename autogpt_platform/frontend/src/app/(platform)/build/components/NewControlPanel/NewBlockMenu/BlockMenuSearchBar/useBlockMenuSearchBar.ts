@@ -19,6 +19,9 @@ export const useBlockMenuSearchBar = () => {
   );
   const queryClient = getQueryClient();
 
+  // Every workspace's suggestions, so this stays the same when the workspace
+  // loads: a new one rebuilds the debounced search below, which cancels the
+  // search the person just typed.
   const clearSearchSession = useCallback(() => {
     setSearchId(undefined);
     queryClient.invalidateQueries({

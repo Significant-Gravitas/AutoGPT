@@ -18,7 +18,10 @@ from typing import Any, cast
 
 from prisma.enums import ContentType
 
-from backend.api.features.search.hybrid_search import UnifiedSearchWeights
+from backend.api.features.search.hybrid_search import (
+    UnifiedSearchWeights,
+    truncate_search_text,
+)
 from backend.data.db_accessors import search
 
 logger = logging.getLogger(__name__)
@@ -149,6 +152,8 @@ def _extract_lexical_keywords(text: str, max_keywords: int = _MAX_KEYWORDS) -> s
 async def hybrid_search_library_agents(
     query: str,
     user_id: str,
+    organization_id: str | None = None,
+    team_id: str | None = None,
     limit: int = 5,
     min_score: float = LIBRARY_SIMILARITY_THRESHOLD,
 ) -> list[dict[str, Any]]:
@@ -157,6 +162,8 @@ async def hybrid_search_library_agents(
     Args:
         query: The user's goal text (free-form).
         user_id: Owner of the library agents to search.
+        organization_id: Exact organization scope to search.
+        team_id: Exact team scope to search.
         limit: Maximum number of matches to return.
         min_score: Minimum combined relevance to keep a match.
 
@@ -168,11 +175,17 @@ async def hybrid_search_library_agents(
     query = (query or "").strip()
     if not query:
         return []
+    # Lexical path uses a stopword-stripped keyword form so plainto_tsquery's
+    # AND-of-terms doesn't zero out every match. Taken from the whole goal,
+    # because the words that carry it can sit past the cut below.
+    keywords = _extract_lexical_keywords(query)
 
-    # Semantic path keeps the full sentence (richer context for the
-    # embedding); lexical path uses a stopword-stripped keyword form so
-    # plainto_tsquery's AND-of-terms doesn't zero out every match.
-    lexical_query = _extract_lexical_keywords(query) or query
+    # Semantic path keeps the sentence (richer context for the embedding), cut
+    # to what the engine reads: a goal is long by design, so reporting a cut per
+    # goal would bury the cuts that mean a search someone typed was shortened.
+    query = truncate_search_text(query)
+    # Both, because one keyword can be longer than the bound by itself.
+    lexical_query = truncate_search_text(keywords or query)
 
     # Query at min_score=0 so we can log sub-threshold near-misses for
     # retuning, then filter to ``min_score`` before returning.
@@ -183,6 +196,8 @@ async def hybrid_search_library_agents(
         page_size=max(1, limit),
         min_score=0.0,
         user_id=user_id,
+        organization_id=organization_id,
+        team_id=team_id,
         weights=_LIBRARY_SEARCH_WEIGHTS,
         lexical_query=lexical_query,
     )

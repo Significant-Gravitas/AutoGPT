@@ -71,6 +71,7 @@ export function useConnectCredentialDialog({
     isConnecting: oauth.isPending || apiKey.isPending,
     handleContinue,
     connectOAuth: oauth.connect,
+    oauthServer: oauth.server,
     reset,
   };
 }

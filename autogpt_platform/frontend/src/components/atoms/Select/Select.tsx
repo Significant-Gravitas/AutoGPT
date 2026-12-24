@@ -74,7 +74,7 @@ export function Select({
   const triggerStyles = cn(
     // Base styles matching Input
     "rounded-xl border border-border-base bg-surface px-4 shadow-none",
-    "font-normal text-foreground-base w-full",
+    "font-normal text-foreground-base w-full mx-0",
     "placeholder:font-normal",
     // Focus and hover states
     "focus:border-foreground-subtle focus:shadow-none focus:outline-none focus:ring-1 focus:ring-foreground-subtle focus:ring-offset-0",

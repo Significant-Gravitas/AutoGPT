@@ -270,7 +270,8 @@ def test_credentials_copied_into_nodes_get_a_short_title(mocker: MockerFixture):
 async def test_a_whole_number_outside_64_bits_is_refused_as_bad_input(
     mocker: MockerFixture, construct: AsyncMock, graph_inputs: dict
 ):
-    with pytest.raises(InvalidInputError, match="cannot be stored"):
+    [name] = graph_inputs
+    with pytest.raises(InvalidInputError, match=f"Input `{name}` .* cannot be stored"):
         await _validate(mocker, _inputs_named_x(1), graph_inputs)
 
     construct.assert_not_awaited()

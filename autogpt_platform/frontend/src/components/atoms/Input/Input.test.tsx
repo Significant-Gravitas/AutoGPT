@@ -108,6 +108,15 @@ describe("Input textSize", () => {
     expect(classes).not.toContain("text-body-md");
   });
 
+  it("sets the value at 16px for body-lg, so a phone does not zoom in on it", () => {
+    render(
+      <Input id="q" label="Search" hideLabel size="small" textSize="body-lg" />,
+    );
+    const classes = screen.getByRole("textbox").className;
+    expect(classes).toContain("text-body-lg");
+    expect(classes.split(" ")).not.toContain("text-body");
+  });
+
   it("sets text-body-md on medium text and amount inputs for body-md", () => {
     render(
       <>
