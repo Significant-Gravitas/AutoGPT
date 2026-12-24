@@ -61,10 +61,10 @@ jobs:
 
       - name: Download the newest earlier snapshot
         # Only a push looks for one to reuse. This is the pull request check's
-        # own script, so the same snapshot counts: the posthog-flag-keys
-        # artifact of the run on dev or master, by a push, the schedule or a
-        # manual run, whose latest attempt started last. The next step reuses
-        # it only if PostHog was read for it in the last 30 minutes.
+        # own script, so the same snapshot counts: of the newest uploads from
+        # runs on dev or master by a push, the schedule or a manual run, the
+        # one PostHog was read for last. The next step reuses it only if that
+        # read was in the last 30 minutes.
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -75,26 +75,35 @@ jobs:
             --json databaseId,headBranch,event,startedAt \
             --jq '[.[] | select((.headBranch == "dev" or .headBranch == "master") and (.event == "push" or .event == "schedule" or .event == "workflow_dispatch")) | {key: (.databaseId | tostring), value: .startedAt}] | from_entries') \
             || eligible="{}"
-          if ids=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=posthog-flag-keys&per_page=100" \
-            --jq '.artifacts[] | select(.expired | not) | .workflow_run.id'); then
-            candidates=$(printf '%s\n' "$ids" \
-              | jq -rn --argjson started "$eligible" '[inputs | tostring | select($started[.])] | unique | sort_by($started[.]) | reverse | .[:5][]') \
+          if listed=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=posthog-flag-keys&per_page=100" \
+            --jq '.artifacts[] | select(.expired | not) | {run: .workflow_run.id, at: .created_at}'); then
+            candidates=$(printf '%s\n' "$listed" \
+              | jq -rn --argjson started "$eligible" '[inputs | select($started[.run | tostring])] | group_by(.run) | map(max_by(.at)) | sort_by(.at) | reverse | .[:5][] | .run') \
               || candidates=""
           else
             # The artifact list failed: try the newest eligible runs themselves.
             candidates=$(jq -rn --argjson started "$eligible" '$started | to_entries | sort_by(.value) | reverse | .[:5][] | .key') \
               || candidates=""
           fi
+          best=""
+          best_read=""
           for run_id in $candidates; do
             attempt="$RUNNER_TEMP/flag-snapshot-from-$run_id"
             if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
-              --name posthog-flag-keys --dir "$attempt" \
-              && mkdir -p "$SNAPSHOT_DIR" && mv "$attempt/posthog-flag-keys.json" "$SNAPSHOT_DIR/"; then
-              echo "Downloaded the snapshot from run $run_id."
-              exit 0
+              --name posthog-flag-keys --dir "$attempt"; then
+              read_at=$(jq -r '.read_at' "$attempt/posthog-flag-keys.json" 2>/dev/null) || read_at=""
+              if [[ "$read_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
+                && [[ "$read_at" > "$best_read" ]]; then
+                best="$attempt"
+                best_read="$read_at"
+              fi
             fi
           done
-          echo "No snapshot could be downloaded."
+          if [ -n "$best" ] && mkdir -p "$SNAPSHOT_DIR" && mv "$best/posthog-flag-keys.json" "$SNAPSHOT_DIR/"; then
+            echo "Using the snapshot PostHog was read for at $best_read."
+          else
+            echo "No snapshot could be downloaded."
+          fi
 
       - name: Read the flag lists, or reuse a recent snapshot
         id: read

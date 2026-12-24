@@ -1345,21 +1345,14 @@ class TestWorkflows(unittest.TestCase):
             self.assertNotIn(ffc.REUSED_ARTIFACT, step["run"])
         self.assertNotEqual(ffc.REUSED_ARTIFACT, ffc.SNAPSHOT_ARTIFACT)
 
-    def test_a_failed_download_falls_back_to_the_next_run(self):
-        # Each candidate is tried in turn, newest first, each into a folder of
-        # its own, so a half-written download can't spoil the next try.
-        self.assertIn(
-            "for run_id in $candidates; do\n"
-            '  attempt="$RUNNER_TEMP/flag-snapshot-from-$run_id"\n'
-            '  if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \\\n'
-            '    --name posthog-flag-keys --dir "$attempt" \\\n'
-            '    && mkdir -p "$SNAPSHOT_DIR" && mv "$attempt/posthog-flag-keys.json" "$SNAPSHOT_DIR/"; then\n'
-            '    echo "Downloaded the snapshot from run $run_id."\n'
-            "    exit 0\n"
-            "  fi\n"
-            "done\n",
-            pr_check_download()["run"],
-        )
+    def test_each_try_downloads_into_a_folder_of_its_own(self):
+        # gh never overwrites a file, so half a download from one try would
+        # make the next fail; only the snapshot chosen is moved into place.
+        script = pr_check_download()["run"]
+
+        self.assertIn('attempt="$RUNNER_TEMP/flag-snapshot-from-$run_id"', script)
+        self.assertIn('--name posthog-flag-keys --dir "$attempt"', script)
+        self.assertIn('mv "$best/posthog-flag-keys.json" "$SNAPSHOT_DIR/"', script)
 
     def test_every_page_of_the_artifact_list_is_read(self):
         # Same-name uploads from runs that don't count can't fill the first
@@ -1436,11 +1429,17 @@ class TestSnapshotDiscovery(unittest.TestCase):
             check=True,
         ).stdout
 
+    def started(self, runs: list) -> str:
+        return self.jq(self.runs_filter, json.dumps(runs), "-c").strip()
+
     def candidates(self, runs: list, artifacts: list) -> list[int]:
-        """The runs the step tries to download from, in order."""
-        started = self.jq(self.runs_filter, json.dumps(runs), "-c").strip()
-        ids = self.jq(self.artifacts_filter, json.dumps({"artifacts": artifacts}))
-        picked = self.jq(self.pick, ids, "-rn", "--argjson", "started", started)
+        """The runs whose snapshots the step downloads to compare, in order."""
+        listed = self.jq(
+            self.artifacts_filter, json.dumps({"artifacts": artifacts}), "-c"
+        )
+        picked = self.jq(
+            self.pick, listed, "-rn", "--argjson", "started", self.started(runs)
+        )
         return [int(line) for line in picked.split()]
 
     def test_only_runs_on_dev_or_master_by_a_push_the_schedule_or_by_hand_count(self):
@@ -1452,48 +1451,26 @@ class TestSnapshotDiscovery(unittest.TestCase):
             snapshot_run(5, "master", "workflow_dispatch", at(5)),
         ]
 
-        eligible = self.jq(self.runs_filter, json.dumps(runs), "-c")
+        self.assertEqual(
+            json.loads(self.started(runs)), {"1": at(1), "3": at(3), "5": at(5)}
+        )
 
-        self.assertEqual(json.loads(eligible), {"1": at(1), "3": at(3), "5": at(5)})
-
-    def test_eligible_runs_with_an_unexpired_artifact_newest_first(self):
+    def test_unexpired_uploads_of_eligible_runs_newest_first(self):
         runs = [snapshot_run(n, "dev", "push", at(n)) for n in (1, 3, 5)]
         runs.append(snapshot_run(2, "dev", "pull_request", at(2)))
         artifacts = [
-            snapshot_artifact(1),
-            snapshot_artifact(2),  # a pull request's own upload
-            snapshot_artifact(3, expired=True),
-            snapshot_artifact(5),
+            snapshot_artifact(1, at(10)),
+            snapshot_artifact(2, at(40)),  # a pull request's own upload
+            snapshot_artifact(3, at(30), expired=True),
+            snapshot_artifact(5, at(20)),
         ]
 
         self.assertEqual(self.candidates(runs, artifacts), [5, 1])
 
-    def test_a_re_run_counts_from_when_it_was_re_run(self):
-        # Run 10 first read at 12:10 and run 11 at 12:11. A maintainer creates
-        # a flag, then re-runs run 10 at 12:40: its read is the newest.
-        runs = [
-            snapshot_run(10, "master", "schedule", at(40)),
-            snapshot_run(11, "master", "schedule", at(11)),
-        ]
-        artifacts = [snapshot_artifact(10, at(41)), snapshot_artifact(11, at(12))]
-
-        self.assertEqual(self.candidates(runs, artifacts), [10, 11])
-
-    def test_runs_rank_by_when_they_started_not_when_they_uploaded(self):
-        # Push 10 read PostHog first but uploaded last; manual run 11 started
-        # after a flag was created. The manual run's read must come first.
-        runs = [
-            snapshot_run(10, "dev", "push", at(0)),
-            snapshot_run(11, "dev", "workflow_dispatch", at(1)),
-        ]
-        artifacts = [snapshot_artifact(10, at(5)), snapshot_artifact(11, at(2))]
-
-        self.assertEqual(self.candidates(runs, artifacts), [11, 10])
-
-    def test_a_failed_download_has_four_more_runs_to_fall_back_on(self):
+    def test_five_runs_are_compared_and_a_run_that_uploaded_twice_once(self):
         runs = [snapshot_run(n, "master", "schedule", at(n)) for n in range(1, 9)]
-        artifacts = [snapshot_artifact(n) for n in range(1, 9)]
-        artifacts.append(snapshot_artifact(8))  # a run that published twice
+        artifacts = [snapshot_artifact(n, at(n)) for n in range(1, 9)]
+        artifacts.append(snapshot_artifact(8, at(30)))  # run 8, published again
 
         self.assertEqual(self.candidates(runs, artifacts), [8, 7, 6, 5, 4])
 
@@ -1511,9 +1488,10 @@ class TestSnapshotDiscovery(unittest.TestCase):
         runs = [snapshot_run(n, "master", "schedule", at(n)) for n in range(1, 8)]
         runs.append(snapshot_run(9, "dev", "pull_request", at(9)))
         runs.append(snapshot_run(3, "master", "schedule", at(50)))  # re-run last
-        started = self.jq(self.runs_filter, json.dumps(runs), "-c").strip()
 
-        picked = self.jq(self.fallback, "", "-rn", "--argjson", "started", started)
+        picked = self.jq(
+            self.fallback, "", "-rn", "--argjson", "started", self.started(runs)
+        )
 
         self.assertEqual([int(n) for n in picked.split()], [3, 7, 6, 5, 4])
 
@@ -1557,7 +1535,7 @@ case "$1 $2" in
       echo "HTTP 502: Bad Gateway" >&2
       exit 1
     fi
-    jq "$filter" "$FAKE/artifacts.json"
+    jq -c "$filter" "$FAKE/artifacts.json"
     ;;
   "run download")
     echo "$3" >> "$FAKE/tried"
@@ -1568,6 +1546,10 @@ case "$1 $2" in
     fi
     if [ -f "$FAKE/broken-$3" ]; then
       echo '{"version": 1, "read_' > "$dir/posthog-flag-keys.json"
+      exit 1
+    fi
+    if [ ! -f "$FAKE/snapshot-$3.json" ]; then
+      echo "no artifact matches any of the names or patterns provided" >&2
       exit 1
     fi
     cp "$FAKE/snapshot-$3.json" "$dir/posthog-flag-keys.json"
@@ -1607,19 +1589,25 @@ class TestSnapshotDownloadScript(unittest.TestCase):
             pr_check_download()["run"], encoding="utf-8", newline="\n"
         )
 
-    def github(self, runs: list, artifacts: list, broken=()) -> None:
+    def github(
+        self, runs: list, artifacts: list, reads: dict, broken=(), list_down=False
+    ) -> None:
+        """Runs, the artifact list, and for each run in *reads* a snapshot
+        PostHog was read for at that time."""
         (self.fake / "runs.json").write_text(json.dumps(runs), encoding="utf-8")
         (self.fake / "artifacts.json").write_text(
             json.dumps({"artifacts": artifacts}), encoding="utf-8"
         )
-        for run in runs:
-            run_id = run["databaseId"]
+        for run_id, read_at in reads.items():
             document = snapshot_doc({f"flag-{run_id}"}, {f"flag-{run_id}"})
+            document["read_at"] = read_at
             (self.fake / f"snapshot-{run_id}.json").write_text(
                 json.dumps(document), encoding="utf-8"
             )
         for run_id in broken:
             (self.fake / f"broken-{run_id}").write_text("", encoding="utf-8")
+        if list_down:
+            (self.fake / "artifact-list-down").write_text("", encoding="utf-8")
 
     def run_script(self) -> subprocess.CompletedProcess:
         def posix(path) -> str:
@@ -1653,55 +1641,96 @@ class TestSnapshotDownloadScript(unittest.TestCase):
         path = self.fake / "tried"
         return path.read_text(encoding="utf-8").split() if path.exists() else []
 
-    def test_a_broken_download_leaves_no_trace_and_the_next_run_is_used(self):
+    def used(self) -> str | None:
+        """The read time of the snapshot the step left for the check."""
+        path = self.temp / "flag-snapshot" / "posthog-flag-keys.json"
+        if not path.exists():
+            return None
+        return json.loads(path.read_text(encoding="utf-8"))["read_at"]
+
+    def test_the_snapshot_read_last_wins_and_a_broken_download_is_passed_over(self):
         runs = [snapshot_run(n, "master", "schedule", at(n)) for n in (1, 2, 3)]
-        self.github(runs, [snapshot_artifact(n) for n in (1, 2, 3)], broken=[3])
+        artifacts = [snapshot_artifact(n, at(n)) for n in (1, 2, 3)]
+        self.github(runs, artifacts, {1: at(1), 2: at(2), 3: at(3)}, broken=[3])
 
         result = self.run_script()
-        written = self.temp / "flag-snapshot" / "posthog-flag-keys.json"
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.tried(), ["3", "2"])
+        self.assertEqual(self.tried(), ["3", "2", "1"])
+        self.assertEqual(self.used(), at(2))
         self.assertEqual(
-            json.loads(written.read_text(encoding="utf-8")),
-            json.loads((self.fake / "snapshot-2.json").read_text(encoding="utf-8")),
+            result.stdout.splitlines()[-1],
+            f"Using the snapshot PostHog was read for at {at(2)}.",
         )
-        self.assertEqual(
-            result.stdout.splitlines()[-1], "Downloaded the snapshot from run 2."
-        )
+
+    def test_a_re_run_of_only_the_drift_job_does_not_win_with_its_old_read(self):
+        # Run 5's drift job was re-run at 12:40, which moved its start, but its
+        # snapshot job and upload are from 12:05. Run 6 read PostHog at 12:06.
+        runs = [
+            snapshot_run(5, "master", "schedule", at(40)),
+            snapshot_run(6, "master", "schedule", at(6)),
+        ]
+        artifacts = [snapshot_artifact(5, at(5)), snapshot_artifact(6, at(6))]
+        self.github(runs, artifacts, {5: at(5), 6: at(6)})
+
+        result = self.run_script()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.used(), at(6))
+
+    def test_a_slow_upload_of_an_older_read_does_not_win(self):
+        # Push 10 read PostHog at 12:00 but uploaded at 12:05; manual run 11,
+        # started after a flag was created, read at 12:01 and uploaded at 12:02.
+        runs = [
+            snapshot_run(10, "dev", "push", at(0)),
+            snapshot_run(11, "dev", "workflow_dispatch", at(1)),
+        ]
+        artifacts = [snapshot_artifact(10, at(5)), snapshot_artifact(11, at(2))]
+        self.github(runs, artifacts, {10: at(0), 11: at(1)})
+
+        result = self.run_script()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.used(), at(1))
+
+    def test_a_snapshot_without_a_proper_read_time_is_passed_over(self):
+        runs = [snapshot_run(n, "master", "schedule", at(n)) for n in (1, 2)]
+        artifacts = [snapshot_artifact(n, at(n)) for n in (1, 2)]
+        self.github(runs, artifacts, {1: at(1), 2: "9999-12-24 12:02::add-mask::x"})
+
+        result = self.run_script()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.used(), at(1))
+        self.assertNotIn("add-mask", result.stdout)
 
     def test_at_most_five_runs_are_tried_and_then_it_says_so(self):
         runs = [snapshot_run(n, "master", "schedule", at(n)) for n in range(1, 8)]
-        self.github(
-            runs, [snapshot_artifact(n) for n in range(1, 8)], broken=range(1, 8)
-        )
+        artifacts = [snapshot_artifact(n, at(n)) for n in range(1, 8)]
+        self.github(runs, artifacts, {}, broken=range(1, 8))
 
         result = self.run_script()
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.tried(), ["7", "6", "5", "4", "3"])
-        self.assertFalse((self.temp / "flag-snapshot").exists())
+        self.assertIsNone(self.used())
         self.assertEqual(
             result.stdout.splitlines()[-1], "No snapshot could be downloaded."
         )
 
     def test_when_the_artifact_list_fails_the_newest_runs_are_tried(self):
         runs = [snapshot_run(n, "master", "schedule", at(n)) for n in (1, 2, 3)]
-        # Without the list, run 3 is tried too; its download fails, as it would
-        # for a run that reused a snapshot and so has no posthog-flag-keys.
-        self.github(runs, [snapshot_artifact(n) for n in (1, 2)], broken=[3])
-        (self.fake / "artifact-list-down").write_text("", encoding="utf-8")
+        # Run 3 reused a snapshot, so it has no posthog-flag-keys to download.
+        self.github(runs, [], {1: at(1), 2: at(2)}, list_down=True)
 
         result = self.run_script()
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.tried(), ["3", "2"])
-        self.assertEqual(
-            result.stdout.splitlines()[-1], "Downloaded the snapshot from run 2."
-        )
+        self.assertEqual(self.tried(), ["3", "2", "1"])
+        self.assertEqual(self.used(), at(2))
 
     def test_with_no_snapshot_published_nothing_is_downloaded(self):
-        self.github([snapshot_run(1, "dev", "push", at(1))], [])
+        self.github([snapshot_run(1, "dev", "push", at(1))], [], {})
 
         result = self.run_script()
 

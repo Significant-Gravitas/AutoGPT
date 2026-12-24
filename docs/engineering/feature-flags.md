@@ -164,15 +164,14 @@ the newest snapshot when PostHog was read for it in the last 30 minutes, and
 reads PostHog only when it wasn't, so the merges of a busy day don't each ask
 PostHog again. A reused copy is published as `posthog-flag-keys-reused`, for
 that run's own check only, so the pull request check always takes a snapshot
-read from PostHog, however many pushes reuse it. It takes the one from the
-run that started last, counting a re-run from when it was re-run; when that
-download fails, it tries the next. A
-maintainer can run the snapshot
-workflow by hand right after creating a flag. That run always reads PostHog,
-and no push cancels it; once it has finished, re-run the pull request check.
-With no snapshot, or one more than
-24 hours old, the comparison with PostHog warns and passes; a declaration the
-check can't read, or a string literal passed to a flag reader, still fails.
+read from PostHog, however many pushes reuse it. Of the five newest, it
+takes the one PostHog was read for last, by the read time inside it, so a
+slow upload or a re-run of an older run never wins with an older read. A
+maintainer can run the snapshot workflow by hand right after creating a flag.
+That run always reads PostHog, and no push cancels it; once it has finished,
+re-run the pull request check. With no snapshot, or one more than 24 hours
+old, the comparison with PostHog warns and passes; a declaration the check
+can't read, or a string literal passed to a flag reader, still fails.
 The snapshot workflow also checks its own branch against the snapshot it
 publishes, so a flag deleted in PostHog turns `dev` red.
 
