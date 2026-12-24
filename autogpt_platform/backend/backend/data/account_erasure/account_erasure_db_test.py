@@ -47,6 +47,7 @@ import asyncio
 import logging
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 from unittest.mock import AsyncMock
 
 import httpx
@@ -55,6 +56,7 @@ import prisma.enums
 import prisma.models
 import prisma.types
 import pytest
+from e2b import SandboxState
 
 from backend.api.external.fastapi_app import external_api
 from backend.api.features.search.embeddings import (
@@ -62,14 +64,17 @@ from backend.api.features.search.embeddings import (
     store_content_embedding,
 )
 from backend.blocks.agent import AgentExecutorBlock
+from backend.copilot.tools.e2b_sandbox import SandboxOwner
 from backend.data.account_deletion import ReopenOutcome, close_account, reopen_account
 from backend.data.account_erasure import (
     ban_record,
+    computers,
     org_segment,
     other_members,
     request,
     routine,
     shared_agents,
+    stops,
 )
 from backend.data.account_erasure.database import delete_rows
 from backend.data.account_erasure.deleted_user import DELETED_USER_ID, DELETED_USER_NAME
@@ -86,13 +91,16 @@ from backend.data.account_erasure.sole_orgs import (
     check_sole_orgs,
 )
 from backend.data.account_erasure.storage import kept_media
-from backend.data.account_erasure.testing import erase_account_rows
+from backend.data.account_erasure.testing import FakeE2B, erase_account_rows
 from backend.data.auth.oauth import create_access_token
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
+from backend.data.execution import ExecutionContext
 from backend.data.graph import get_graph, move_graph_to_organization
+from backend.data.redis_client import get_redis_async
 from backend.data.tenancy import tenancy_for_new_row
 from backend.data.user import find_orphaned_auth_identities, get_or_create_user
 from backend.util.json import SafeJson
+from backend.util.sandbox_metadata import SandboxMetadata
 from backend.util.test import SpinTestServer
 
 # Every account `_account` made in the running test, in order.
@@ -434,8 +442,9 @@ async def _past_the_14_days(user_id: str) -> None:
 @pytest.fixture
 def outside_services(monkeypatch):
     """The erasure's steps that reach other services, stubbed: the work stop
-    (scheduler, queues), files, memory, PostHog and MailerLite. The
-    confirmation email is captured."""
+    (scheduler, queues), files, memory, PostHog and MailerLite. E2B has no
+    computers (`FakeE2B`). The confirmation email is captured."""
+    FakeE2B.install(monkeypatch)
     for name in (
         "stop_work",
         "delete_files",
@@ -452,6 +461,195 @@ def outside_services(monkeypatch):
     sent = AsyncMock()
     monkeypatch.setattr(request, "send_account_deleted_email", sent)
     return sent
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_accounts_cloud_computers_end_with_it(
+    server: SpinTestServer,
+    outside_services: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Running and paused. With E2B down the account stays, and its request open,
+    for a later run to finish."""
+    user_id, other_id = await _account(), await _account()
+    # The two keys are one E2B team's, so both list each computer.
+    e2b = FakeE2B.install(monkeypatch, key="chats", steps_key="steps")
+
+    def made_for(person: str, owner: str) -> dict[str, str]:
+        return SandboxMetadata.for_copilot(owner, "shell", user_id=person).as_e2b()
+
+    theirs = made_for(user_id, "session:one")
+    e2b.boxes = {
+        "running": (SandboxState.RUNNING, theirs),
+        "paused": (SandboxState.PAUSED, made_for(user_id, "expert:two")),
+        "a step's": (
+            SandboxState.PAUSED,
+            SandboxMetadata.for_block(
+                ExecutionContext(user_id=user_id, graph_exec_id="run"), "code", "block"
+            ).as_e2b(),
+        ),
+        "another account's": (
+            SandboxState.PAUSED,
+            made_for(other_id, "session:three"),
+        ),
+        "another deployment's": (
+            SandboxState.PAUSED,
+            {**theirs, "autogpt_env": "another"},
+        ),
+    }
+    everything = dict(e2b.boxes)
+    assert await close_account(user_id, prisma.enums.AccountDeletionSource.SETTINGS)
+    await _past_the_14_days(user_id)
+
+    dry = await routine.erase_account(user_id)
+    counted = next(step for step in dry.steps if step.name == "computers")
+    assert counted.counts == {"computers": 3} and e2b.boxes == everything
+
+    e2b.down = True
+    stopped = await routine.erase_account(user_id, dry_run=False)
+    assert stopped.failed and stopped.steps[-1].name == "computers"
+    assert (await _left_of(user_id))["user"] == 1
+    assert user_id in await request.pending_user_ids()
+
+    e2b.down = False
+    finished = await routine.erase_account(user_id, dry_run=False)
+    assert finished.complete, finished
+    assert set(e2b.boxes) == {"another account's", "another deployment's"}
+    assert (await _left_of(user_id))["user"] == 0
+    assert user_id not in await request.pending_user_ids()
+
+
+@pytest.mark.asyncio
+async def test_only_what_is_tagged_as_the_accounts_is_ended(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Even if E2B lists more than was asked for: nothing brings one back."""
+    subject = Subject(user_id=str(uuid.uuid4()))
+    theirs = SandboxMetadata.for_copilot(
+        "session:one", "shell", user_id=subject.user_id
+    ).as_e2b()
+    untagged = {key: tag for key, tag in theirs.items() if key != "autogpt_user"}
+    others = {
+        "another user's": {**theirs, "autogpt_user": str(uuid.uuid4())},
+        "production's": {**theirs, "autogpt_env": "prod"},
+        "another product's": {**theirs, "service": "pr-reviewer"},
+        "nobody's": untagged,
+        "an empty user's": {**theirs, "autogpt_user": ""},
+        "untagged": {},
+    }
+    e2b = FakeE2B.install(monkeypatch)
+    e2b.lists_everything = True
+    e2b.boxes = {
+        box: (SandboxState.PAUSED, tags)
+        for box, tags in {**others, "theirs": theirs}.items()
+    }
+
+    report = await computers.end_computers(subject, dry_run=False)
+    assert report.counts == {"computers": 1}
+    assert set(e2b.boxes) == set(others)
+
+    with pytest.raises(ValueError):
+        await computers.end_computers(Subject(user_id=""), dry_run=False)
+    assert set(e2b.boxes) == set(others)
+
+
+@pytest.mark.asyncio
+async def test_each_keys_computers_end_and_one_that_wont_fails_the_step(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    subject = Subject(user_id=str(uuid.uuid4()))
+    e2b = FakeE2B.install(monkeypatch, key="chats", steps_key="steps")
+    e2b.only_under = {"a chat's": "chats", "a step's": "steps"}
+    theirs = SandboxMetadata.for_copilot("block:one", "code", user_id=subject.user_id)
+    e2b.boxes = {box: (SandboxState.RUNNING, theirs.as_e2b()) for box in e2b.only_under}
+    e2b.stuck = {"a step's"}
+
+    with pytest.raises(ConnectionError):
+        await computers.end_computers(subject, dry_run=False)
+    assert set(e2b.boxes) == {"a step's"}
+    e2b.stuck = set()
+    await computers.end_computers(subject, dry_run=False)
+    assert not e2b.boxes
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_erasure_tried_again_without_the_key_isnt_held_by_one_that_ended(
+    server: SpinTestServer,
+    outside_services: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    user_id = await _account()
+    ended, replaced = [
+        SandboxOwner(kind="session", id=await _chat(user_id)) for _ in range(2)
+    ]
+    redis = await get_redis_async()
+    await redis.set(ended.key(), "ended", ex=600)
+    # Its chat has had another since, which this list doesn't have.
+    await redis.set(replaced.key(), "newer", ex=600)
+    e2b = FakeE2B.install(monkeypatch)
+    e2b.boxes = {
+        box: (SandboxState.PAUSED, owner.creation_metadata(user_id=user_id))
+        for box, owner in (("ended", ended), ("older", replaced))
+    }
+    subject = await load_subject(user_id)
+
+    await computers.end_computers(subject, dry_run=False)
+    assert not e2b.boxes
+    assert await redis.get(ended.key()) is None
+    assert await redis.get(replaced.key()) == "newer"
+
+    FakeE2B.install(monkeypatch, key="")
+    held = await computers.end_computers(subject, dry_run=False)
+    assert (held.status, held.counts) == (StepStatus.SKIPPED, {"computers": 1})
+    await redis.delete(replaced.key())
+    passed = await computers.end_computers(subject, dry_run=False)
+    assert passed.status == StepStatus.DONE
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("kind", ["session", "expert"])
+async def test_without_a_key_only_a_computer_on_record_stops_the_erasure(
+    server: SpinTestServer,
+    outside_services: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: Literal["session", "expert"],
+):
+    """A stack without E2B sets nothing for this."""
+    without, with_one = await _account(), await _account()
+    FakeE2B.install(monkeypatch, key="")
+    await _chat(without)
+    owner = await (_chat if kind == "session" else _expert)(with_one)
+    record = SandboxOwner(kind=kind, id=owner).key()
+    redis = await get_redis_async()
+    await redis.set(record, "a-box", ex=600)
+    try:
+        for user_id in (without, with_one):
+            assert await close_account(
+                user_id, prisma.enums.AccountDeletionSource.SETTINGS
+            )
+            await _past_the_14_days(user_id)
+
+        assert (await routine.erase_account(without, dry_run=False)).complete
+
+        stopped = await routine.erase_account(with_one, dry_run=False)
+        assert stopped.failed and stopped.steps[-1].name == "computers"
+        assert "E2B_API_KEY" in stopped.steps[-1].note
+        assert with_one in await request.pending_user_ids()
+    finally:
+        await redis.delete(record)
+    assert (await routine.erase_account(with_one, dry_run=False)).complete
+
+
+async def _expert(user_id: str) -> str:
+    expert = await prisma.models.Expert.prisma().create(
+        data={
+            "name": "Ada",
+            "role": "Analyst",
+            "identity": "You are Ada.",
+            "ownerUserId": user_id,
+        }
+    )
+    return expert.id
 
 
 async def _left_of(user_id: str) -> dict[str, int]:
@@ -1608,12 +1806,15 @@ async def test_a_file_storage_cannot_delete_keeps_its_row_and_the_request_open(
     monkeypatch: pytest.MonkeyPatch,
 ):
     """An account is the only active member of a team organization where a
-    suspended member has two workspace files. Storage deletes one file's
-    contents and fails on the other's: the step clearing the other members'
-    parts stops before their rows go, so both files' rows are still there to
-    find, the organization stays and the request stays open. The next run,
-    with storage back, deletes both (the contents already gone count as
-    deleted) and finishes."""
+    suspended member has two workspace files. Storage fails on the first file
+    it is asked about and deletes the other's contents: the step clearing the
+    other members' parts tries both, then stops before their rows go, so both
+    files' rows are
+    still there to find, the organization stays, the request stays open, and
+    the stop is recorded for the page about stalled erasures with the step and
+    how many files are left. The next run, with storage back, deletes both
+    (the contents already gone count as deleted), finishes and clears the
+    record."""
     user_id, member_id = await _account(), await _account()
     org = await _org(user_id, (member_id, "ACTIVE"))
     workspace = await prisma.models.UserWorkspace.prisma().upsert(
@@ -1632,7 +1833,7 @@ async def test_a_file_storage_cannot_delete_keeps_its_row_and_the_request_open(
                 "organizationId": org,
             }
         )
-        for name in ("deleted.txt", "stuck.txt")
+        for name in ("one.txt", "two.txt")
     ]
     file_ids = [file.id for file in files]
     await prisma.models.OrgMember.prisma().update_many(
@@ -1641,7 +1842,7 @@ async def test_a_file_storage_cannot_delete_keeps_its_row_and_the_request_open(
     )
     assert await close_account(user_id, prisma.enums.AccountDeletionSource.EMAIL)
     await _past_the_14_days(user_id)
-    storage = _Storage(stuck=files[1].storagePath)
+    storage = _Storage()
     monkeypatch.setattr(
         org_segment, "get_workspace_storage", AsyncMock(return_value=storage)
     )
@@ -1651,8 +1852,19 @@ async def test_a_file_storage_cannot_delete_keeps_its_row_and_the_request_open(
     assert not first.complete
     (step,) = [s for s in first.steps if s.name == "other_members"]
     assert step.status == StepStatus.FAILED
-    assert step.note.startswith("StoredFilesNotDeletedError")
-    assert storage.deleted == [files[0].storagePath]
+    assert step.note == (
+        f"StoredFilesNotDeletedError: 1 of 2 stored files of member {member_id} "
+        f"in organization {org} are still in storage. Run again to retry from "
+        "here."
+    )
+    assert await asyncio.to_thread(stops.recorded_stops, [user_id]) == {
+        user_id: f"other_members: {step.note}"
+    }
+    # Whichever file came first failed, and the other was still tried.
+    paths = [file.storagePath for file in files]
+    (other,) = [path for path in paths if path != storage.refused]
+    assert sorted(storage.tried) == sorted(paths)
+    assert storage.deleted == [other]
     assert await prisma.models.UserWorkspaceFile.prisma().count(
         where={"id": {"in": file_ids}}
     ) == len(files)
@@ -1662,13 +1874,13 @@ async def test_a_file_storage_cannot_delete_keeps_its_row_and_the_request_open(
     )
     assert request.completedAt is None
 
-    storage.stuck = None
+    storage.refusing = False
     second = await routine.erase_account(user_id, dry_run=False)
 
     assert second.complete, second
-    assert sorted(storage.deleted) == sorted(
-        [files[0].storagePath, files[0].storagePath, files[1].storagePath]
-    )
+    assert not await asyncio.to_thread(stops.recorded_stops, [user_id])
+    # The one deleted already is deleted again: real storage counts the 404.
+    assert sorted(storage.deleted) == sorted([other, *paths])
     assert not await prisma.models.UserWorkspaceFile.prisma().count(
         where={"id": {"in": file_ids}}
     )
@@ -1677,15 +1889,21 @@ async def test_a_file_storage_cannot_delete_keeps_its_row_and_the_request_open(
 
 
 class _Storage:
-    """Stands in for workspace storage: it records each path it deletes, and
-    fails on *stuck* while that names one."""
+    """Stands in for workspace storage: it records each path it is asked to
+    delete and each it deletes. While *refusing*, it fails on the first path
+    it is asked about, every time: whichever order the files come in, a
+    delete that stopped at its first failure would leave the other untried."""
 
-    def __init__(self, stuck: str | None) -> None:
-        self.stuck = stuck
+    def __init__(self) -> None:
+        self.refusing = True
+        self.refused: str | None = None
+        self.tried: list[str] = []
         self.deleted: list[str] = []
 
     async def delete(self, storage_path: str) -> None:
-        if storage_path == self.stuck:
+        self.tried.append(storage_path)
+        if self.refusing and self.refused in (None, storage_path):
+            self.refused = storage_path
             raise ConnectionError("storage unreachable")
         self.deleted.append(storage_path)
 

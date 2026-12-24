@@ -1160,6 +1160,7 @@ async def get_user_chat_sessions(
     experts_only: bool = False,
     pinned_first: bool = True,
     pinned: bool | None = None,
+    experts_elsewhere: dict[str, str] | None = None,
 ) -> list[ChatSessionInfo]:
     """Get chat sessions for a user, ordered by most recent.
 
@@ -1186,6 +1187,9 @@ async def get_user_chat_sessions(
 
     ``pinned`` keeps only pinned (``True``) or only unpinned (``False``)
     sessions; ``None`` keeps both.
+
+    ``experts_elsewhere``, expert id to team id, adds to those of ``team_id`` the
+    user's own private sessions with these experts, each in its expert's team.
     """
     where, params = _visible_sessions_where(
         user_id,
@@ -1197,6 +1201,7 @@ async def get_user_chat_sessions(
         autopilot_only=autopilot_only,
         experts_only=experts_only,
         pinned=pinned,
+        experts_elsewhere=experts_elsewhere,
     )
     params.extend((limit, offset))
     # "id" breaks ties: without a total order, LIMIT/OFFSET paging can skip or
@@ -1345,6 +1350,7 @@ def _visible_sessions_where(
     autopilot_only: bool = False,
     experts_only: bool = False,
     pinned: bool | None = None,
+    experts_elsewhere: dict[str, str] | None = None,
 ) -> tuple[str, list[Any]]:
     """The WHERE clause, and its parameters, for the sessions a user sees in
     lists. The session list, its count and the grouped read all build theirs
@@ -1376,11 +1382,22 @@ def _visible_sessions_where(
                 )
             else:
                 conditions.append('"teamId" IS NULL')
-        elif team_id is None:
-            conditions.append('"teamId" IS NULL')
         else:
-            params.append(team_id)
-            conditions.append(f'"teamId" = ${len(params)}')
+            if team_id is None:
+                in_team = '"teamId" IS NULL'
+            else:
+                params.append(team_id)
+                in_team = f'"teamId" = ${len(params)}'
+            if experts_elsewhere:
+                params.extend(
+                    (list(experts_elsewhere), list(experts_elsewhere.values()))
+                )
+                in_team = (
+                    f'({in_team} OR ("userId" = $1 AND NOT "isMultiplayer" '
+                    'AND ("expertId", "teamId") IN (SELECT * FROM '
+                    f"unnest(${len(params) - 1}::text[], ${len(params)}::text[]))))"
+                )
+            conditions.append(in_team)
     if title_contains:
         params.append(f"%{escape_like(title_contains)}%")
         conditions.append(f'"title" ILIKE ${len(params)}')
@@ -2181,6 +2198,7 @@ async def list_recent_chat_sessions(
     status: str | None = None,
     limit: int = 50,
     skip: int = 0,
+    experts_elsewhere: dict[str, str] | None = None,
 ) -> list[ChatSessionInfo]:
     """The user's most recently active sessions, newest first.
 
@@ -2194,15 +2212,25 @@ async def list_recent_chat_sessions(
     Python would silently drop matches older than the window. ``skip`` pages
     the caller past rows it has already looked at, for the one filter that
     cannot move into the query (``task`` reads the metadata JSON). Only the
-    exact organization and team are listed: a chat never reaches into another
-    workspace's chats.
+    exact organization and team are listed, with the private sessions with
+    ``experts_elsewhere`` (expert id to team id), each in its expert's team: a chat
+    reaches no others of another workspace.
     """
     where: ChatSessionWhereInput = {
         "userId": user_id,
         "organizationId": organization_id,
-        "teamId": team_id,
         "archivedAt": None,
     }
+    if experts_elsewhere:
+        where["OR"] = [
+            {"teamId": team_id},
+            *(
+                ChatSessionWhereInput(expertId=expert, teamId=team, isMultiplayer=False)
+                for expert, team in experts_elsewhere.items()
+            ),
+        ]
+    else:
+        where["teamId"] = team_id
     if expert_id:
         where["expertId"] = expert_id
     if status:
@@ -2214,6 +2242,23 @@ async def list_recent_chat_sessions(
         skip=skip,
     )
     return [ChatSessionInfo.from_db(r) for r in rows]
+
+
+async def has_message_from_session(session_id: str, from_session_id: str) -> bool:
+    """Whether *from_session_id* sent *session_id* a message, by the server's stamp
+    on it. Reads the stored messages, so it finds one a long chat no longer loads."""
+    [found] = await db.query_raw_with_schema(
+        """
+        SELECT EXISTS (
+            SELECT 1 FROM {schema_prefix}"ChatMessage"
+             WHERE "sessionId" = $1 AND "role" = 'user'
+               AND "metadata"->>'from_session_id' = $2
+        ) AS "found"
+        """,
+        session_id,
+        from_session_id,
+    )
+    return bool(found["found"])
 
 
 async def get_latest_user_message_in_session(

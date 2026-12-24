@@ -185,6 +185,9 @@ class TurnEnvelope(BaseModel):
     deadline_at: datetime | None = None
     # The chat whose spend ceiling this tree's paid calls count against.
     spend_session_id: str | None = None
+    # It works for a chat that others read, so only with the experts of its own
+    # team (``copilot.expert_reach``). A child's is never lifted.
+    own_team_only: bool = False
     # Not limits: where a spawned turn sits in PostHog (``copilot.ai_spans``).
     # The trace of the turn that spawned it and the span of the tool call that
     # did, recorded when the child is derived. A queued child and an approval
@@ -304,6 +307,7 @@ def derive_child_envelope(
         tools=tools,
         deadline_at=deadline_at,
         spend_session_id=spawner.spend_session_id,
+        own_team_only=spawner.own_team_only,
     )
 
 
