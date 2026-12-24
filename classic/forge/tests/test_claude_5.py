@@ -1,12 +1,13 @@
 """Claude 5 models decide how much to think, and reject some settings of older ones."""
 
 import json
-from typing import Any
+from typing import Any, AsyncIterator
 
 import httpx
 import pytest
 from anthropic import AsyncAnthropic
 
+from forge.components.action_history.model import EpisodicActionHistory
 from forge.content_processing.text import summarize_text
 from forge.llm.providers.anthropic import (
     ANTHROPIC_CHAT_MODELS,
@@ -16,12 +17,15 @@ from forge.llm.providers.anthropic import (
 from forge.llm.providers.multi import MultiProvider
 from forge.llm.providers.schema import (
     AssistantChatMessage,
+    AssistantFunctionCall,
     ChatMessage,
     CompletionModelFunction,
 )
+from forge.models.action import ActionProposal, ActionSuccessResult
 from forge.utils.exceptions import InvalidAgentResponseError
 
 SONNET = AnthropicModelName.CLAUDE5_6_SONNET_v1
+SONNET_4_6 = AnthropicModelName.CLAUDE4_6_SONNET_v1
 HAIKU_4_5 = AnthropicModelName.CLAUDE4_5_HAIKU_v1
 FINISH = CompletionModelFunction(name="finish", description="Finish", parameters={})
 
@@ -38,12 +42,14 @@ class FakeAPI:
 
     def __init__(self) -> None:
         self.replies: list[list[dict[str, Any]]] = [[text("Hi")]]
-        self.stop_reason = "end_turn"
+        self.declines: str | None = None
+        """Text it declines to answer to"""
         self.stop_details: dict[str, str] | None = None
         self.requests: list[dict[str, Any]] = []
 
     def answer(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(json.loads(request.content))
+        declined = self.declines and self.declines in request.content.decode()
         return httpx.Response(
             200,
             json={
@@ -51,8 +57,8 @@ class FakeAPI:
                 "type": "message",
                 "role": "assistant",
                 "model": self.requests[-1]["model"],
-                "content": self.replies.pop(0),
-                "stop_reason": self.stop_reason,
+                "content": [] if declined else self.replies.pop(0),
+                "stop_reason": "refusal" if declined else "end_turn",
                 "stop_sequence": None,
                 "stop_details": self.stop_details,
                 "usage": {"input_tokens": 1_000_000, "output_tokens": 100_000},
@@ -66,14 +72,26 @@ def api() -> FakeAPI:
 
 
 @pytest.fixture
-def provider(monkeypatch: pytest.MonkeyPatch, api: FakeAPI) -> AnthropicProvider:
+async def provider(
+    monkeypatch: pytest.MonkeyPatch, api: FakeAPI
+) -> AsyncIterator[AnthropicProvider]:
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
     provider = AnthropicProvider()
+    await provider._client.close()
     transport = httpx.MockTransport(api.answer)
-    provider._client = AsyncAnthropic(
+    async with AsyncAnthropic(
         api_key="test", http_client=httpx.AsyncClient(transport=transport)
-    )
-    return provider
+    ) as provider._client:
+        yield provider
+
+
+@pytest.fixture
+def multi_provider(
+    monkeypatch: pytest.MonkeyPatch, provider: AnthropicProvider
+) -> MultiProvider:
+    multi_provider = MultiProvider()
+    monkeypatch.setattr(multi_provider, "get_model_provider", lambda _: provider)
+    return multi_provider
 
 
 async def test_claude_5_gets_only_settings_it_accepts(
@@ -146,6 +164,31 @@ async def test_older_models_keep_their_settings(
     assert result.response.content == "{Hi"
 
 
+async def test_claude_4_6_gets_an_effort_but_no_prefill(
+    provider: AnthropicProvider, api: FakeAPI
+) -> None:
+    result = await provider.create_chat_completion(
+        [ChatMessage.user("Hello")],
+        SONNET_4_6,
+        max_output_tokens=500,
+        prefill_response="{",
+        temperature=0.5,
+        reasoning_effort="high",
+    )
+
+    assert api.requests == [
+        {
+            "model": "claude-sonnet-4-6",
+            "system": "",
+            "messages": [{"role": "user", "content": "Hello"}],
+            "max_tokens": 500,
+            "temperature": 0.5,
+            "output_config": {"effort": "high"},
+        }
+    ]
+    assert result.response.content == "Hi"
+
+
 @pytest.mark.parametrize(
     "first_reply, sent_back",
     [
@@ -191,19 +234,40 @@ async def test_a_refusal_is_reported(
     details: dict[str, str] | None,
     reason: str,
 ) -> None:
-    api.replies, api.stop_reason, api.stop_details = [[]], "refusal", details
+    api.declines, api.stop_details = "Hello", details
 
     with pytest.raises(InvalidAgentResponseError, match=f"declined.*: {reason}"):
         await provider.create_chat_completion([ChatMessage.user("Hello")], SONNET)
 
 
+async def test_a_step_claude_declines_to_summarize_stays_in_full(
+    multi_provider: MultiProvider, api: FakeAPI
+) -> None:
+    history = EpisodicActionHistory[ActionProposal]()
+    for output in ("one", "two", "three"):
+        history.register_action(
+            ActionProposal(
+                thoughts="Next file",
+                use_tool=AssistantFunctionCall(name="read_file", arguments={}),
+                raw_message=AssistantChatMessage(content=""),
+            )
+        )
+        history.register_result(ActionSuccessResult(outputs=output))
+    haiku = AnthropicModelName.CLAUDE_HAIKU
+    api.replies = [[text("Read a file")]] * 2
+    api.declines = "two"
+
+    await history.handle_compression(multi_provider, haiku, "", full_message_count=0)
+
+    summaries = [step.summary for step in history.episodes]
+    assert summaries == ["Read a file", None, "Read a file"]
+
+
 async def test_text_over_the_token_limit_is_summarized_in_parts(
-    monkeypatch: pytest.MonkeyPatch, provider: AnthropicProvider, api: FakeAPI
+    monkeypatch: pytest.MonkeyPatch, multi_provider: MultiProvider, api: FakeAPI
 ) -> None:
     haiku = AnthropicModelName.CLAUDE_HAIKU
     monkeypatch.setattr(ANTHROPIC_CHAT_MODELS[haiku], "max_tokens", 1_000)
-    multi_provider = MultiProvider()
-    monkeypatch.setattr(multi_provider, "get_model_provider", lambda _: provider)
     api.replies = [[text(reply)] for reply in ("One", "Two", "Three", "Everything")]
 
     summary, _ = await summarize_text(
