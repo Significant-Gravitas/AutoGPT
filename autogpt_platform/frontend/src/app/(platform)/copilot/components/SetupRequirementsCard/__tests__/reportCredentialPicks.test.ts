@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { putV2RecordCredentialPicksForThisChat } from "@/app/api/__generated__/endpoints/chat/chat";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { buildCredentialSelections, reportCredentialPicks } from "../helpers";
 import type { CredentialField } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/helpers";
 
@@ -60,13 +61,19 @@ describe("buildCredentialSelections", () => {
 
 describe("reportCredentialPicks", () => {
   beforeEach(() => record.mockReset());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    useOrgTeamStore.setState({ activeOrgID: null, activeTeamID: null });
+  });
 
   it("tells the backend which accounts were chosen for this chat", async () => {
     await reportCredentialPicks("session-1", picked);
 
-    expect(record).toHaveBeenCalledWith("session-1", {
-      selections: { github: "cred-personal", linear: "cred-linear" },
-    });
+    expect(record).toHaveBeenCalledWith(
+      "session-1",
+      { selections: { github: "cred-personal", linear: "cred-linear" } },
+      expect.anything(),
+    );
   });
 
   it("stays quiet when there is no session or nothing was chosen", async () => {
@@ -85,114 +92,69 @@ describe("reportCredentialPicks", () => {
     ).resolves.toBeUndefined();
   });
 
-  it("serializes concurrent saves for the same chat session in call order", async () => {
-    let resolveFirst!: () => void;
-    const firstDone = new Promise<void>((resolve) => {
-      resolveFirst = resolve;
-    });
-    const order: string[] = [];
+  it("saves a chat's picks one at a time, in the order they were made", async () => {
+    const firstSave = Promise.withResolvers<never>();
+    record.mockReturnValueOnce(firstSave.promise);
 
-    record.mockImplementationOnce(async () => {
-      order.push("start:card-a");
-      await firstDone;
-      order.push("end:card-a");
-      return {} as Awaited<
-        ReturnType<typeof putV2RecordCredentialPicksForThisChat>
-      >;
-    });
-    record.mockImplementationOnce(async () => {
-      order.push("start:card-b");
-      order.push("end:card-b");
-      return {} as Awaited<
-        ReturnType<typeof putV2RecordCredentialPicksForThisChat>
-      >;
-    });
+    const saves = [pick("chat-in-order", "a"), pick("chat-in-order", "b")];
+    try {
+      await vi.waitFor(() => expect(savedAccounts()).toEqual(["a"]));
+      // Another chat's save doesn't wait for this one's.
+      await pick("another-chat", "c");
+      expect(savedAccounts()).toEqual(["a", "c"]);
+    } finally {
+      // A failed save doesn't hold back the next one either.
+      firstSave.reject(new Error("network"));
+      await Promise.all(saves);
+    }
 
-    const first = reportCredentialPicks("session-1", {
-      credentials: { id: "cred-a", provider: "github" },
-    });
-    const second = reportCredentialPicks("session-1", {
-      credentials: { id: "cred-b", provider: "github" },
-    });
+    expect(savedAccounts()).toEqual(["a", "c", "b"]);
+  });
 
-    await Promise.resolve();
-    expect(record).toHaveBeenCalledTimes(1);
-    expect(order).toEqual(["start:card-a"]);
+  it("sends a waiting pick to the organization it was made in", async () => {
+    const firstSave = Promise.withResolvers<never>();
+    record.mockReturnValueOnce(firstSave.promise);
+    useOrgTeamStore.setState({ activeOrgID: "org-1", activeTeamID: "team-1" });
 
-    resolveFirst();
-    await Promise.all([first, second]);
+    const saves = [pick("chat-of-org-1", "a"), pick("chat-of-org-1", "b")];
+    // The person opens another organization while the second pick waits.
+    useOrgTeamStore.setState({ activeOrgID: "org-2", activeTeamID: null });
+    firstSave.reject(new Error("network"));
+    await Promise.all(saves);
 
-    expect(record).toHaveBeenCalledTimes(2);
-    expect(order).toEqual([
-      "start:card-a",
-      "end:card-a",
-      "start:card-b",
-      "end:card-b",
+    expect(record.mock.calls.map(([, , options]) => options?.headers)).toEqual([
+      { "X-Org-Id": "org-1", "X-Team-Id": "team-1" },
+      { "X-Org-Id": "org-1", "X-Team-Id": "team-1" },
     ]);
   });
 
-  it("continues draining queued saves for a session after a failed save", async () => {
-    let rejectFirst!: (reason?: unknown) => void;
-    const firstDone = new Promise<void>((_, reject) => {
-      rejectFirst = reject;
-    });
-
-    record.mockImplementationOnce(async () => {
-      await firstDone;
-      return {} as Awaited<
-        ReturnType<typeof putV2RecordCredentialPicksForThisChat>
-      >;
-    });
-    record.mockResolvedValueOnce(
-      {} as Awaited<ReturnType<typeof putV2RecordCredentialPicksForThisChat>>,
+  it("gives up on a save that hangs, so later picks still go out", async () => {
+    const timeout = new AbortController();
+    vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(timeout.signal);
+    record.mockImplementationOnce(
+      (_session, _picks, options) =>
+        new Promise((_resolve, reject) => {
+          options?.signal?.addEventListener("abort", () =>
+            reject(options.signal?.reason),
+          );
+        }),
     );
 
-    const first = reportCredentialPicks("session-1", {
-      credentials: { id: "cred-a", provider: "github" },
-    });
-    const second = reportCredentialPicks("session-1", {
-      credentials: { id: "cred-b", provider: "github" },
-    });
+    const saves = [pick("chat-that-hangs", "a"), pick("chat-that-hangs", "b")];
+    await vi.waitFor(() => expect(savedAccounts()).toEqual(["a"]));
+    timeout.abort();
+    await Promise.all(saves);
 
-    rejectFirst(new Error("network"));
-    await Promise.all([first, second]);
-
-    expect(record).toHaveBeenCalledTimes(2);
-    expect(record).toHaveBeenNthCalledWith(2, "session-1", {
-      selections: { github: "cred-b" },
-    });
-  });
-
-  it("does not block saves for different chat sessions on each other", async () => {
-    let resolveSession1!: () => void;
-    const session1Done = new Promise<void>((resolve) => {
-      resolveSession1 = resolve;
-    });
-
-    record.mockImplementationOnce(async () => {
-      await session1Done;
-      return {} as Awaited<
-        ReturnType<typeof putV2RecordCredentialPicksForThisChat>
-      >;
-    });
-    record.mockResolvedValueOnce(
-      {} as Awaited<ReturnType<typeof putV2RecordCredentialPicksForThisChat>>,
-    );
-
-    const first = reportCredentialPicks("session-1", {
-      credentials: { id: "cred-a", provider: "github" },
-    });
-    const second = reportCredentialPicks("session-2", {
-      credentials: { id: "cred-b", provider: "github" },
-    });
-
-    await second;
-    expect(record).toHaveBeenCalledTimes(2);
-    expect(record).toHaveBeenNthCalledWith(2, "session-2", {
-      selections: { github: "cred-b" },
-    });
-
-    resolveSession1();
-    await first;
+    expect(savedAccounts()).toEqual(["a", "b"]);
   });
 });
+
+function pick(sessionID: string, account: string) {
+  return reportCredentialPicks(sessionID, {
+    credentials: { id: account, provider: "github" },
+  });
+}
+
+function savedAccounts() {
+  return record.mock.calls.map(([, picks]) => picks.selections.github);
+}

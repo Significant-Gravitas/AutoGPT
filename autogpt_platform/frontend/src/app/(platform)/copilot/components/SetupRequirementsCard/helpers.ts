@@ -1,3 +1,8 @@
+import {
+  getOrgContextHeaders,
+  ORG_HEADER_NAME,
+  TEAM_HEADER_NAME,
+} from "@/services/org-team/headers";
 import type { CredentialField } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/helpers";
 import { credentialHosts } from "@/components/contextual/CredentialsInput/service-identity";
 import { putV2RecordCredentialPicksForThisChat } from "@/app/api/__generated__/endpoints/chat/chat";
@@ -378,23 +383,21 @@ export function buildCredentialSelections(
   return selections;
 }
 
-/**
- * Per-session tail promise so picks from different connect cards in the same
- * chat reach the backend one at a time in pick order, instead of racing and
- * letting a slower earlier write overwrite a later pick.
- */
-const pendingPickSaves = new Map<string, Promise<void>>();
+// The last save queued for each chat. The backend keeps whichever pick it
+// writes last, so a chat's saves go out one at a time, whichever card made them.
+const lastPickSaves = new Map<string, Promise<void>>();
+// A save that hangs must not hold back the chat's later picks, or its replies.
+const PICK_SAVE_TIMEOUT_MS = 15_000;
 
 /**
  * Tell the backend which accounts were chosen, before the reply that re-runs
  * the tool. The tools use exactly these for the rest of the chat; without them
  * they would match on their own and could run on a different account.
  *
- * Saves for the same chat session are serialized in call order across all
- * connect cards; saves for different sessions run independently.
- *
  * Failure is swallowed on purpose: with nothing recorded the backend asks
- * again rather than guessing, so the worst case is a second card.
+ * again rather than guessing, so the worst case is a second card. It isn't
+ * retried either: the row then names an account the chat isn't using until the
+ * next pick or send.
  */
 export async function reportCredentialPicks(
   sessionID: string | null,
@@ -407,21 +410,31 @@ export async function reportCredentialPicks(
   const selections = buildCredentialSelections(inputCredentials, fields);
   if (!sessionID || Object.keys(selections).length === 0) return;
 
-  const previous = pendingPickSaves.get(sessionID) ?? Promise.resolve();
-  const current = previous.then(async () => {
-    try {
-      await putV2RecordCredentialPicksForThisChat(sessionID, { selections });
-    } catch {
-      // See above.
-    }
-  });
-  const tracked = current.finally(() => {
-    if (pendingPickSaves.get(sessionID) === tracked) {
-      pendingPickSaves.delete(sessionID);
-    }
-  });
-  pendingPickSaves.set(sessionID, tracked);
-  await tracked;
+  // Read now, not when its turn comes: the chat belongs to the organization the
+  // pick was made in, and the backend refuses a save sent from another one.
+  const headers = {
+    [ORG_HEADER_NAME]: "",
+    [TEAM_HEADER_NAME]: "",
+    ...getOrgContextHeaders(),
+  };
+  const save = (lastPickSaves.get(sessionID) ?? Promise.resolve()).then(
+    async () => {
+      try {
+        await putV2RecordCredentialPicksForThisChat(
+          sessionID,
+          { selections },
+          { headers, signal: AbortSignal.timeout(PICK_SAVE_TIMEOUT_MS) },
+        );
+      } catch {
+        // See above.
+      }
+      if (lastPickSaves.get(sessionID) === save) {
+        lastPickSaves.delete(sessionID);
+      }
+    },
+  );
+  lastPickSaves.set(sessionID, save);
+  await save;
 }
 
 export function checkCanRun(
