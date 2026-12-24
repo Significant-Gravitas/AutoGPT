@@ -248,6 +248,7 @@ def _make_workspace(
     m.description = description
     m.isDefault = isDefault
     m.joinPolicy = joinPolicy
+    m.expertManagers = "ADMINS"
     m.orgId = orgId
     m.createdAt = createdAt
     m.archivedAt = archivedAt
@@ -1684,6 +1685,7 @@ class TestWorkspaceDbDelete:
         ws = _make_workspace(name="Research", isDefault=False)
         self.prisma.team.find_unique = AsyncMock(return_value=ws)
         self.prisma.team.update = AsyncMock()
+        self.prisma.expert.find_many = AsyncMock(return_value=[])
 
         await delete_team(WS_ID)
 
@@ -4628,6 +4630,7 @@ class TestPersonalOrgBootstrapOnDemand:
             description=None,
             isDefault=True,
             joinPolicy="OPEN",
+            expertManagers="ADMINS",
             orgId=org_id,
             createdAt=datetime(2026, 12, 1, tzinfo=timezone.utc),
             # Active members, none with a use recorded yet (no TeamMemberUse).
