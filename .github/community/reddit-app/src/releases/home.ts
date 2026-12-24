@@ -21,6 +21,7 @@ import {
   countRead,
   markFailedRead,
   markGoodRead,
+  readPauses,
   readRecords,
   saveRecord,
   setWaitUntil,
@@ -114,6 +115,8 @@ export async function checkHome(base: Run): Promise<string[]> {
     log("github_waiting", { until: new Date(wait).toISOString() });
     return [`GitHub asked the app to wait until ${new Date(wait).toISOString()}, so nothing changed yet.`];
   }
+  // Counted before the read: a pause while it's under way voids what it finds.
+  const pauses = await readPauses();
   let releases: Release[];
   try {
     releases = await listReleases(deps, config.repository, config.githubToken);
@@ -122,17 +125,17 @@ export async function checkHome(base: Run): Promise<string[]> {
     // No moderator can fix GitHub, and the app catches up by itself, so
     // nobody is told. The team sees it in the app's logs.
     const counts = await countRead(true);
-    await markFailedRead(deps.now());
+    await markFailedRead(deps.now(), pauses);
     if (error.retryAt !== null) await setWaitUntil(error.retryAt);
     log("github_refused", { status: error.status, retryAt: error.retryAt, ...counts });
     return [GITHUB_DOWN];
   }
-  const failingSince = await markGoodRead(deps.now());
+  const failingSince = await markGoodRead(deps.now(), pauses);
   log("github_read", await countRead(false));
 
   const live = releases.filter(isLive);
   // Oldest first, so posts go up in the order the releases came out.
-  for (const release of [...live].reverse()) await guard(run, release.tag, () => follow(run, release, failingSince));
+  for (const release of [...live].reverse()) await guard(run, release.tag, () => follow(run, release, failingSince, pauses));
   const liveTags = new Set(live.map((release) => release.tag));
   for (const [tag, record] of [...run.records]) {
     if (!liveTags.has(tag)) await guard(run, tag, () => missing(run, tag, record, releases));
@@ -141,26 +144,43 @@ export async function checkHome(base: Run): Promise<string[]> {
   return run.done.length ? run.done : ["Nothing to do: the release posts match their notes."];
 }
 
-// Whether the schedule posts a release by itself: published in the last 24
-// hours, or while GitHub reads were failing and in the last 7 days.
-// `failingSince` is when the failures that this read ends began.
-function postsByItself(run: Home, release: Release, failingSince: number | null): boolean {
+// Whether the schedule posts a release by itself: "fresh", published in the
+// last 24 hours; "catch-up", published while GitHub reads were failing and in
+// the last 7 days; or null. `failingSince` is when the failures that this read
+// ends began. A release marked for catch-up keeps it on later runs, until a
+// pause.
+function postsByItself(
+  run: Home,
+  release: Release,
+  record: ReleaseRecord | undefined,
+  failingSince: number | null,
+  pauses: number,
+): "fresh" | "catch-up" | null {
   const published = Date.parse(release.publishedAt ?? "");
   const age = run.deps.now() - published;
-  if (age < FRESH_WINDOW) return true;
-  return failingSince !== null && published > failingSince && age < CATCH_UP_WINDOW;
+  if (age < FRESH_WINDOW) return "fresh";
+  if (age >= CATCH_UP_WINDOW) return null;
+  if (record?.catchUp === pauses || (failingSince !== null && published > failingSince)) return "catch-up";
+  return null;
 }
 
 // A release on GitHub's newest page, as the schedule sees it.
-async function follow(run: Home, release: Release, failingSince: number | null): Promise<void> {
+async function follow(run: Home, release: Release, failingSince: number | null, pauses: number): Promise<void> {
   const tag = release.tag;
   const record = run.records.get(tag);
   const rendered = renderFor(run, release);
 
   if (!record || record.status === "seen") {
-    const byItself = postsByItself(run, release, failingSince);
+    const byItself = postsByItself(run, release, record, failingSince, pauses);
     if (rendered.highlights && byItself) {
-      await firstPost(run, release, rendered, record);
+      // Marked first: if this run fails before the post, the next still
+      // catches the release up, though the read that found it is over.
+      let previous = record;
+      if (byItself === "catch-up" && record?.catchUp !== pauses) {
+        previous = { ...(record ?? blank(release)), releaseId: release.id, createdAt: release.createdAt, catchUp: pauses };
+        await save(run, tag, previous);
+      }
+      await firstPost(run, release, rendered, previous);
       return;
     }
     // A release the app doesn't post still gets a record, so a later change
@@ -249,6 +269,7 @@ async function firstPost(run: Home, release: Release, rendered: Rendered, previo
     releaseId: release.id,
     createdAt: release.createdAt,
     missing: 0,
+    catchUp: undefined,
     note: undefined,
   };
 
@@ -314,12 +335,15 @@ async function watch(run: Home, tag: string, record: ReleaseRecord): Promise<Pos
     if (record.held) await approved(run, tag, record);
     return post;
   }
-  if (record.held && post.removedBy !== "moderator") return null;
+  if (record.held && post.removedBy !== "moderator") {
+    if (!record.heldNoted) await noteHeld(run, tag, record, post);
+    return null;
+  }
   if (heldByFilter(post)) {
     record.held = true;
     log("held", { tag, post: postId, removedBy: post.removedBy ?? null });
     run.done.push(`Reddit's filters are holding the post for ${name(tag)}, for a moderator to approve.`);
-    await note(run, tag, record, "held", notes.held(name(tag), post.permalink));
+    await noteHeld(run, tag, record, post);
     return null;
   }
   Object.assign(record, { status: "removed", held: false });
@@ -327,6 +351,14 @@ async function watch(run: Home, tag: string, record: ReleaseRecord): Promise<Pos
   run.done.push(`The post for ${name(tag)} was removed, so the app leaves it.`);
   await note(run, tag, record, "removed", notes.removed(tag, post.permalink, post.removedBy === "moderator"));
   return null;
+}
+
+// Tells modmail the filters hold the post, once. One that didn't go out goes
+// again on the next run that finds the post still held.
+async function noteHeld(run: Home, tag: string, record: ReleaseRecord, post: PostState): Promise<void> {
+  await note(run, tag, record, "held", notes.held(name(tag), post.permalink));
+  record.heldNoted = record.note === "held";
+  await save(run, tag, record);
 }
 
 // A moderator approved a post the filters held. It gets the highlight it
@@ -358,14 +390,15 @@ async function edit(run: Home, tag: string, record: ReleaseRecord, rendered: Ren
 // The release was published again after its post came down for it.
 async function bringBack(run: Home, tag: string, record: ReleaseRecord, rendered: Rendered): Promise<void> {
   const postId = record.postId as string;
-  const back = await putBack(run, postId, record.held);
+  const back = await putBack(run, postId, record.held, false);
   Object.assign(record, { missing: 0, note: undefined });
   if (back.result === "removed") {
-    // Reddit took the post down meanwhile; the app leaves that.
+    // Reddit or a moderator took the post down meanwhile; the app leaves that.
+    const byModerator = back.post.removedBy === "moderator";
     record.status = "removed";
     log("removed_by_others", { tag, post: postId, removedBy: back.post.removedBy ?? null });
-    run.done.push(`${name(tag)} is published again, but Reddit removed its post, so the app leaves it.`);
-    await note(run, tag, record, "removed", notes.removed(tag, back.post.permalink, false));
+    run.done.push(`${name(tag)} is published again, but ${byModerator ? "a moderator" : "Reddit"} removed its post, so the app leaves it.`);
+    await note(run, tag, record, "removed", notes.removed(tag, back.post.permalink, byModerator));
     return;
   }
   Object.assign(record, { status: "posted", held: back.result === "held" });
@@ -476,13 +509,16 @@ export async function syncHome(base: Run, tag: string): Promise<string> {
 async function restore(run: Home, release: Release, record: ReleaseRecord, rendered: Rendered): Promise<string> {
   const tag = release.tag;
   const postId = record.postId as string;
-  const back = await putBack(run, postId, record.held);
+  const back = await putBack(run, postId, record.held, true);
   if (back.result === "removed") {
     record.status = "removed";
     await save(run, tag, record);
     log("sync_refused", { tag, post: postId, removedBy: back.post.removedBy ?? null });
     return `Reddit removed the post for ${name(tag)}, so the app can't put it back.`;
   }
+  // A moderator approved the held post since the app last looked, so it gets
+  // the highlight it would have had.
+  if (record.held && back.result === "up") await approved(run, tag, record);
   const changed = record.digest !== rendered.digest;
   if (changed) await run.deps.reddit.edit(postId, rendered.body);
   Object.assign(record, {

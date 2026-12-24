@@ -45,6 +45,8 @@ export class FakeGitHub {
   rejectTokens = false;
   // Tags the list leaves out while a read by tag still finds them.
   unlisted = new Set<string>();
+  // Runs while a request is under way, as another run might.
+  during: (() => Promise<void>) | null = null;
   requests: { url: string; headers: Record<string, string> }[] = [];
   #nextId = 1000;
 
@@ -81,6 +83,7 @@ export class FakeGitHub {
   fetch = async (input: string, init?: RequestInit): Promise<Response> => {
     const headers = { ...(init?.headers as Record<string, string>) };
     this.requests.push({ url: input, headers });
+    await this.during?.();
     if (this.failing === "timeout") throw new TypeError("fetch failed");
     if (this.failing !== null) return json({ message: "API rate limit exceeded" }, this.failing, this.failingHeaders);
     if (this.rejectTokens && headers.Authorization) return json({ message: "Bad credentials" }, 401);
@@ -134,6 +137,8 @@ export class FakeReddit implements RedditApi {
   // How a new post arrives: up (null), held with a removal category, or held
   // with none (undefined).
   heldBy: string | null | undefined = null;
+  // Runs as the app takes a highlight off, as a moderator adding one might.
+  duringUnhighlight: (() => void) | null = null;
   calls: string[] = [];
   #nextPost = 1;
 
@@ -261,6 +266,7 @@ export class FakeReddit implements RedditApi {
   async unhighlight(postId: string): Promise<void> {
     this.#step("unhighlight");
     this.highlights = this.highlights.filter((item) => item.postId !== postId);
+    this.duringUnhighlight?.();
   }
 
   async canManagePosts(_subredditName: string, userId: string): Promise<boolean> {

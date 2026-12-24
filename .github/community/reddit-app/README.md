@@ -40,7 +40,7 @@ Moderators change these in the app's settings for their subreddit.
 | Post releases automatically | Off | Off: the app posts nothing by itself, and installing it posts nothing. Outside r/AutoGPT, on means crossposts. |
 | Highlight each release post for this many days | 0 | 0 turns highlighting off. r/AutoGPT uses 14. |
 | Release post flair | `Release` | The text of an existing post flair. |
-| Release post footer, used in r/AutoGPT only | "Try it on agpt.co, or self-host from GitHub", with links | Markdown, shown below the release notes link. Other subreddits' crossposts show r/AutoGPT's post, footer and all. |
+| Release post footer, used in r/AutoGPT only | "Try it on agpt.co, or self-host from GitHub", with links | Markdown, shown below the release notes link. A footer too long for a post of 10,000 characters is left out. Other subreddits' crossposts show r/AutoGPT's post, footer and all. |
 
 The footer's link to agpt.co is tagged `utm_content=r-autogpt`, so AutoGPT can count visits from Reddit. It names the subreddit, not anyone in it.
 
