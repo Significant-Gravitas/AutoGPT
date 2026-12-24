@@ -91,6 +91,7 @@ it("answering a card in the builder chat goes on with the reply", async () => {
   await within(panel).findByRole("heading", {
     name: "Create library folder Q3 reports",
   });
+  await chat.whenSettled();
   await user.click(within(panel).getByRole("button", { name: "Approve" }));
 
   await chat.expectReplyFollows(panel);

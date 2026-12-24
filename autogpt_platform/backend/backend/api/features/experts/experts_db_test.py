@@ -70,6 +70,7 @@ from backend.copilot.tools.skills import (
 from backend.copilot.tools.skills_test import _FakeWorkspaceManager, _patch_skills_path
 from backend.data.checked_writes_test_support import row_held
 from backend.data.db import prisma as db_client
+from backend.data.expert_access import owned_rows_where
 from backend.data.graph import Graph, GraphSettings, Node
 from backend.data.human_review import get_pending_reviews_for_user
 from backend.data.onboarding import get_user_onboarding
@@ -165,10 +166,10 @@ def hire_waits_for_setup(monkeypatch):
         result = await _hire_without_waiting(user_id, template_id, name, surface, via)
         await _finish_hire_setup()
         row = await prisma.models.Expert.prisma().find_unique(
-            where={"id": result.expert.id}, include=experts_db._WORKFLOW_INCLUDE
+            where={"id": result.expert.id}, include=experts_db.WORKFLOW_INCLUDE
         )
         assert row is not None
-        return HireResult(expert=experts_db._to_model(row))
+        return HireResult(expert=experts_db.to_model(row))
 
     monkeypatch.setattr(experts_db, "hire_expert", hire_and_finish_setup)
     monkeypatch.setattr(experts_db, "_SETUP_RETRY_DELAY_SECONDS", 0)
@@ -801,7 +802,7 @@ async def test_templates_resolve_bundled_skills_by_listing_id_in_roster_order(
     )
 
     linked, unlinked = await experts_db.with_bundled_skills(
-        [experts_db._to_model(bundling), experts_db._to_model(naming)], None
+        [experts_db.to_model(bundling), experts_db.to_model(naming)], None
     )
 
     assert [skill.id for skill in linked.bundled_skills] == [first.id, hub_listing.id]
@@ -1016,7 +1017,7 @@ async def test_a_setup_whose_lease_ran_out_reads_failed_and_can_be_reclaimed(
             "setupStartedAt": fresh,
         },
     )
-    assert not await experts_db._claim_setup(hired.expert.id)
+    assert not await experts_db.claim_setup(hired.expert.id)
 
     await prisma.models.Expert.prisma().update(
         where={"id": hired.expert.id},
@@ -1026,7 +1027,7 @@ async def test_a_setup_whose_lease_ran_out_reads_failed_and_can_be_reclaimed(
     assert (
         await experts_db.expert_setup_status(test_user.id, hired.expert.id) == "failed"
     )
-    assert await experts_db._claim_setup(hired.expert.id)
+    assert await experts_db.claim_setup(hired.expert.id)
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -1192,7 +1193,7 @@ async def test_raise_expert_falls_back_to_default_identity_without_about(
         role=None,
         voice_preferences=None,
     )
-    assert raised.expert.identity == experts_db._raised_identity("Otto")
+    assert raised.expert.identity == experts_db.raised_identity("Otto")
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -1294,7 +1295,7 @@ async def test_first_job_install_rolls_back_library_agent_on_link_race(
             "ownerUserId": owner.id,
             "name": "Nova",
             "role": "",
-            "identity": experts_db._raised_identity("Nova"),
+            "identity": experts_db.raised_identity("Nova"),
             "organizationId": organization_id,
             "teamId": team_id,
         }
@@ -1747,7 +1748,7 @@ async def test_raise_expert_in_an_area_keeps_the_default_identity_when_no_profil
             category="general",
         )
 
-    assert raised.expert.identity == experts_db._raised_identity("Nova")
+    assert raised.expert.identity == experts_db.raised_identity("Nova")
     assert raised.expert.job_title is None
 
 
@@ -1779,7 +1780,7 @@ async def test_raise_expert_keeps_its_skills_if_the_profile_write_fails(
             owner.id, hub_listing.slug, expert_id=raised.expert.id
         )
 
-    assert raised.expert.identity == experts_db._raised_identity("Red Pen")
+    assert raised.expert.identity == experts_db.raised_identity("Red Pen")
     assert hub_listing.slug in raised.expert.skills
     assert installed is not None
 
@@ -2077,6 +2078,45 @@ async def test_rehire_after_archive_revives_expert(server: SpinTestServer, test_
     assert hired.expert.id in {
         e.id for e in await experts_db.list_experts(test_user.id)
     }
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("failing", ["the workspace", "the triggers"])
+async def test_a_rehire_that_fails_leaves_the_expert_archived_and_can_be_retried(
+    server: SpinTestServer, test_user, failing: str
+):
+    template = await _seed_template(name="Maria", preload_listings=[])
+    hired = await experts_db.hire_expert(test_user.id, template.id, None)
+    await experts_db.archive_expert(test_user.id, hired.expert.id)
+    broken, error, refusal = {
+        "the workspace": (
+            (experts_db, "resolve_private_expert_tenancy"),
+            experts_db.ExpertPrivateTenancyNotFoundError(hired.expert.id),
+            experts_db.ExpertPrivateTenancyNotFoundError,
+        ),
+        "the triggers": (
+            (scheduling, "reattach_expert_triggers"),
+            RuntimeError("scheduler unavailable"),
+            experts_db.ExpertHireUnavailableError,
+        ),
+    }[failing]
+
+    with patch.object(*broken, new=AsyncMock(side_effect=error)):
+        with pytest.raises(refusal):
+            await experts_db.hire_expert(test_user.id, template.id, None)
+
+    row = await prisma.models.Expert.prisma().find_unique_or_raise(
+        where={"id": hired.expert.id}
+    )
+    assert row.isArchived and row.schedulesPausedAt is not None
+    assert await experts_db.list_experts(test_user.id) == []
+
+    again = await experts_db.hire_expert(test_user.id, template.id, None)
+    assert again.expert.id == hired.expert.id
+    row = await prisma.models.Expert.prisma().find_unique_or_raise(
+        where={"id": hired.expert.id}
+    )
+    assert not row.isArchived and row.schedulesPausedAt is None
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -2432,9 +2472,10 @@ async def test_get_expert_only_reads_private_owner_scope():
             "ownerUserId": "owner-1",
             "isTemplate": False,
             "isArchived": False,
+            "ownerType": prisma.enums.OwnerType.USER,
             "visibility": prisma.enums.ResourceVisibility.PRIVATE,
         },
-        include=experts_db._WORKFLOW_INCLUDE,
+        include=experts_db.WORKFLOW_INCLUDE,
     )
 
 
@@ -2444,6 +2485,7 @@ async def test_existing_non_private_hire_is_never_revived():
     no revive, no create."""
     shared = SimpleNamespace(
         id="shared-expert",
+        ownerType=prisma.enums.OwnerType.USER,
         ownerUserId="owner-1",
         isTemplate=False,
         visibility=prisma.enums.ResourceVisibility.TEAM,
@@ -2479,6 +2521,7 @@ async def test_existing_non_private_hire_is_never_revived():
 async def test_existing_private_hire_backfills_missing_scope():
     existing = SimpleNamespace(
         id="expert-1",
+        ownerType=prisma.enums.OwnerType.USER,
         ownerUserId="owner-1",
         isTemplate=False,
         visibility=prisma.enums.ResourceVisibility.PRIVATE,
@@ -2517,7 +2560,7 @@ async def test_existing_private_hire_backfills_missing_scope():
     tx.expert.update.assert_awaited_once_with(
         where={"id": "expert-1"},
         data={"organizationId": "personal-org", "teamId": "personal-team"},
-        include=experts_db._WORKFLOW_INCLUDE,
+        include=experts_db.WORKFLOW_INCLUDE,
     )
 
 
@@ -2525,6 +2568,7 @@ async def test_existing_private_hire_backfills_missing_scope():
 async def test_existing_private_hire_rejects_foreign_scope():
     existing = SimpleNamespace(
         id="expert-1",
+        ownerType=prisma.enums.OwnerType.USER,
         ownerUserId="owner-1",
         isTemplate=False,
         visibility=prisma.enums.ResourceVisibility.PRIVATE,
@@ -2616,6 +2660,7 @@ async def test_hire_existing_team_expert_fails_closed():
     )
     shared = SimpleNamespace(
         id="shared-expert",
+        ownerType=prisma.enums.OwnerType.USER,
         ownerUserId="owner-1",
         isTemplate=False,
         visibility=prisma.enums.ResourceVisibility.TEAM,
@@ -2678,6 +2723,7 @@ async def test_hire_raced_org_expert_fails_closed():
     )
     raced = SimpleNamespace(
         id="shared-expert",
+        ownerType=prisma.enums.OwnerType.USER,
         ownerUserId="owner-1",
         isTemplate=False,
         visibility=prisma.enums.ResourceVisibility.ORG,
@@ -2723,6 +2769,7 @@ async def test_rehire_missing_private_tenancy_rolls_back_to_archived():
     never return a revived expert without a workspace."""
     row = SimpleNamespace(
         id="expert-1",
+        ownerType=prisma.enums.OwnerType.USER,
         ownerUserId="owner-1",
         isArchived=False,
         organizationId=None,
@@ -2730,7 +2777,7 @@ async def test_rehire_missing_private_tenancy_rolls_back_to_archived():
         visibility=prisma.enums.ResourceVisibility.PRIVATE,
     )
     expert_client = SimpleNamespace(
-        update=AsyncMock(),
+        update_many=AsyncMock(),
         find_unique=AsyncMock(),
         find_first=AsyncMock(return_value=row),
     )
@@ -2762,8 +2809,9 @@ async def test_rehire_missing_private_tenancy_rolls_back_to_archived():
     pause.assert_awaited_once_with(
         "owner-1", "expert-1", reason="Expert re-hire did not complete"
     )
-    expert_client.update.assert_awaited_once_with(
-        where={"id": "expert-1"}, data={"isArchived": True}
+    expert_client.update_many.assert_awaited_once_with(
+        where={"id": "expert-1", **owned_rows_where("owner-1")},
+        data={"isArchived": True},
     )
     detach.assert_awaited_once_with("owner-1", "expert-1")
 
@@ -2772,11 +2820,12 @@ async def test_rehire_missing_private_tenancy_rolls_back_to_archived():
 async def test_rehire_reattach_failure_restores_archived_state():
     row = SimpleNamespace(
         id="expert-1",
+        ownerType=prisma.enums.OwnerType.USER,
         ownerUserId="owner-1",
         isArchived=False,
         visibility=prisma.enums.ResourceVisibility.PRIVATE,
     )
-    expert_client = SimpleNamespace(update=AsyncMock(), find_unique=AsyncMock())
+    expert_client = SimpleNamespace(update_many=AsyncMock(), find_unique=AsyncMock())
     with (
         patch.object(prisma.models.Expert, "prisma", return_value=expert_client),
         # The revived hire still works in the workspace saved on it.
@@ -2807,8 +2856,9 @@ async def test_rehire_reattach_failure_restores_archived_state():
 
     assert exc_info.value.expert_id == "expert-1"
     assert isinstance(exc_info.value.__cause__, RuntimeError)
-    expert_client.update.assert_awaited_once_with(
-        where={"id": "expert-1"}, data={"isArchived": True}
+    expert_client.update_many.assert_awaited_once_with(
+        where={"id": "expert-1", **owned_rows_where("owner-1")},
+        data={"isArchived": True},
     )
     pause.assert_awaited_once_with(
         "owner-1", "expert-1", reason="Expert re-hire did not complete"
@@ -2844,6 +2894,7 @@ async def test_resolve_private_expert_tenancy_uses_saved_scope():
             "ownerUserId": "owner-1",
             "isTemplate": False,
             "isArchived": False,
+            "ownerType": prisma.enums.OwnerType.USER,
             "visibility": prisma.enums.ResourceVisibility.PRIVATE,
         }
     )
@@ -3002,7 +3053,7 @@ async def test_check_private_expert_skips_the_roster_only_reads():
         ),
         patch.object(experts_db, "_latest_runs", latest_runs),
         patch.object(experts_db, "get_weekly_spend", weekly_spend),
-        patch.object(experts_db, "_to_model", return_value=expert) as to_model,
+        patch.object(experts_db, "to_model", return_value=expert) as to_model,
         patch.object(experts_db, "CheckedExpert", side_effect=SimpleNamespace),
     ):
         check = await experts_db.check_private_expert("owner-1", "expert-1")
@@ -6036,6 +6087,7 @@ async def test_list_expert_runs_scopes_queries_and_matches_pending_review():
         "ownerUserId": "owner-1",
         "isTemplate": False,
         "isArchived": False,
+        "ownerType": prisma.enums.OwnerType.USER,
         "visibility": prisma.enums.ResourceVisibility.PRIVATE,
     }
     execution_where = execution_client.find_many.await_args.kwargs["where"]

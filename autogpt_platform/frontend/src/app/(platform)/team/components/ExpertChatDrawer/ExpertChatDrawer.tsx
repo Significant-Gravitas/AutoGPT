@@ -9,6 +9,7 @@ import { CopilotTenantScopeProvider } from "@/app/(platform)/copilot/CopilotTena
 import { CopilotChatActionsProvider } from "@/app/(platform)/copilot/components/CopilotChatActionsProvider/CopilotChatActionsProvider";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
+import { getCopilotHref } from "@/services/org-team/builder";
 import { ArrowExpandIcon, NoteEditIcon } from "@hugeicons/core-free-icons";
 import { ExpertSidePanel } from "../ExpertSidePanel/ExpertSidePanel";
 import {
@@ -44,7 +45,11 @@ export function ExpertChatDrawer({
     seedPrompt,
   });
   const copilotHref = chat.sessionId
-    ? `/copilot?sessionId=${encodeURIComponent(chat.sessionId)}`
+    ? getCopilotHref(
+        chat.sessionId,
+        chat.chatScope.organizationId,
+        chat.chatScope.teamId,
+      )
     : target?.expertId
       ? `/copilot?expertId=${target.expertId}&new=1`
       : "/copilot";

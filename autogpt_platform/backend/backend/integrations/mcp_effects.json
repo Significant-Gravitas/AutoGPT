@@ -5068,6 +5068,33 @@
       "enrich_contacts"
     ]
   },
+  "mcp_monid": {
+    "source": "https://mcp.monid.ai/v1 (tools/list after sign-in, server 2.6.3, 2026-12-24; Monid's docs list no tools)",
+    "read": [
+      "monid_balance",
+      "monid_discover",
+      "monid_get_resource",
+      "monid_get_resource_external",
+      "monid_get_run",
+      "monid_inspect",
+      "monid_list_resource_events",
+      "monid_list_resources",
+      "monid_list_runs",
+      "monid_list_workspaces",
+      "monid_promo_codes"
+    ],
+    "external": [
+      "monid_dispute",
+      "monid_feedback",
+      "monid_redeem_promo_code",
+      "monid_topup"
+    ],
+    "irreversible": [
+      "monid_release_resource",
+      "monid_run",
+      "monid_stop_run"
+    ]
+  },
   "mcp_roam": {
     "source": "https://developer.ro.am/docs/integrations/mcp",
     "read": [

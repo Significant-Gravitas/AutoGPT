@@ -20,8 +20,15 @@ import {
 import { getListMyExpertMemoryFactsMockHandler200 } from "@/app/api/__generated__/endpoints/memory/memory.msw";
 import { getGetV1ListExecutionSchedulesForAUserMockHandler } from "@/app/api/__generated__/endpoints/schedules/schedules.msw";
 import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
+import { Toaster } from "@/components/molecules/Toast/toaster";
+import { COPILOT_GATE_NODE_PREFIX } from "@/components/organisms/PendingReviewsList/helpers";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
+import {
+  assistantTextChunks,
+  createStreamHold,
+  streamSseResponse,
+} from "@/tests/integrations/copilot-sse";
 import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import {
   act,
@@ -32,7 +39,14 @@ import {
 } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  expect,
+  onTestFinished,
+  test,
+  vi,
+} from "vitest";
 import ExpertDetailPage from "../page";
 
 vi.mock("@/services/environment", async (importActual) => {
@@ -158,7 +172,12 @@ function serveAcmeChat(cards: PendingHumanReviewModel[]) {
           waiting.delete(id);
           seen.answers.push({ id, approved });
         }
-        if (waiting.size === 0) chat.startTurn();
+        // Only a held call's answer starts a turn; a block's review waits for
+        // the chat's follow-up.
+        const isHeldCall = reviews.some((r) =>
+          r.node_exec_id.startsWith(COPILOT_GATE_NODE_PREFIX),
+        );
+        if (waiting.size === 0 && isHeldCall) chat.startTurn();
         return HttpResponse.json({
           approved_count: reviews.filter((r) => r.approved).length,
           rejected_count: reviews.filter((r) => !r.approved).length,
@@ -214,18 +233,19 @@ beforeEach(() => {
 
 const orgTeamState = useOrgTeamStore.getState();
 afterEach(() => {
+  vi.useRealTimers();
   resetCopilotChatRegistry();
   useHeldAnswersStore.setState({ answers: {} });
   useOrgTeamStore.setState(orgTeamState, true);
 });
 
 test.each([
-  ["Approve", true, "the chat's organization open", ACME],
-  ["Reject", false, "the chat's organization open", ACME],
-  ["Approve", true, "another organization open", PERSONAL],
+  ["Approve", "the chat's organization open", true, ACME],
+  ["Reject", "the chat's organization open", false, ACME],
+  ["Approve", "another organization open", true, PERSONAL],
 ])(
-  "%s answers a card waiting in the expert's chat (%s), with %s",
-  async (button, approved, _open, open) => {
+  "%s answers a card waiting in the expert's chat, with %s",
+  async (button, _open, approved, open) => {
     const card = folder("a", "Q3 reports");
     workIn(open);
     const seen = serveAcmeChat([card]);
@@ -244,6 +264,119 @@ test.each([
     expect(seen.lost).toEqual([]);
   },
 );
+
+const GMAIL_REVIEW = {
+  ...folder("a", "Q3 reports"),
+  node_exec_id: "copilot-node-gmail:ab12",
+  node_id: "copilot-node-gmail",
+  instructions: "Gmail Send",
+  payload: { to: "ada@example.com" },
+};
+
+/** Approves a review while another reply streams, so its follow-up has to be
+ *  queued behind that reply, which `refuse` answers. */
+async function approveWhileReplying(refuse: () => Response) {
+  const seen = serveAcmeChat([GMAIL_REVIEW]);
+  const notices = watchErrorNotices();
+  render(<Toaster />);
+  const { user, panel } = await askMaria();
+  await within(panel).findAllByText("Gmail Send");
+  await seen.whenSettled();
+
+  const { hold, release } = createStreamHold(4);
+  onTestFinished(release);
+  const queued = { refusals: 0 };
+  server.use(
+    http.post(`*/api/chat/sessions/${CHAT}/stream`, ({ request }) =>
+      streamSseResponse(
+        assistantTextChunks("Checking", { messageId: "turn-2" }),
+        { abortSignal: request.signal, hold },
+      ),
+    ),
+    http.post(`*/api/chat/sessions/${CHAT}/messages/pending`, () => {
+      queued.refusals += 1;
+      return refuse();
+    }),
+  );
+  await user.type(
+    within(panel).getByPlaceholderText(/Message Maria|Queue/),
+    "Any news?{enter}",
+  );
+  await within(panel).findByRole("button", { name: "Stop" });
+  await user.click(
+    within(panel).getAllByRole("button", { name: /^Approve/ })[0],
+  );
+  /** The person carries on: the reply ends and their next message reaches
+   *  the server. Every notice of the refusal has been shown long before. */
+  async function carryOn() {
+    release();
+    await waitFor(() =>
+      expect(within(panel).queryByRole("button", { name: "Stop" })).toBeNull(),
+    );
+    const sent: string[] = [];
+    server.use(
+      http.post(`*/api/chat/sessions/${CHAT}/stream`, async ({ request }) => {
+        sent.push(await request.clone().text());
+        return streamSseResponse(assistantTextChunks("You're welcome."), {
+          abortSignal: request.signal,
+        });
+      }),
+    );
+    await user.type(
+      within(panel).getByPlaceholderText("Message Maria…"),
+      "Thanks, carry on with the rest{enter}",
+    );
+    await waitFor(() =>
+      expect(sent.join()).toContain("carry on with the rest"),
+    );
+  }
+  return { queued, notices, carryOn };
+}
+
+/** Every error notice shown from now on, by title, the ones that have since
+ *  left the screen included. */
+function watchErrorNotices() {
+  const shown = new Set<Element>();
+  const observer = new MutationObserver(() =>
+    document
+      .querySelectorAll("[data-sonner-toast][data-type='error']")
+      .forEach((notice) => shown.add(notice)),
+  );
+  observer.observe(document.body, { childList: true, subtree: true });
+  onTestFinished(() => observer.disconnect());
+  return () =>
+    Array.from(
+      shown,
+      (notice) => notice.querySelector("[data-title]")?.textContent,
+    );
+}
+
+test.each([503, 402])(
+  "a review's follow-up that can't be queued behind a reply (%i) is reported once",
+  async (status) => {
+    workIn(ACME);
+    const { queued, notices, carryOn } = await approveWhileReplying(() =>
+      HttpResponse.json({ detail: "Refused" }, { status }),
+    );
+
+    expect(await screen.findByText("Could not start the chat")).toBeDefined();
+    await carryOn();
+    expect(queued.refusals).toBe(1);
+    expect(notices()).toEqual(["Could not start the chat"]);
+  },
+);
+
+test("Open in Chat opens the chat in its own organization", async () => {
+  workIn(PERSONAL);
+  serveAcmeChat([]);
+
+  const { panel } = await askMaria();
+
+  const link = within(panel).getByRole("link", { name: "Open in Chat" });
+  expect(link.getAttribute("href")).toBe(
+    `/copilot?sessionId=${CHAT}&organizationId=${ACME.id}&teamId=__org_home__`,
+  );
+});
 
 test("the expert's chat continues with one of two cards answered", async () => {
   workIn(ACME);
@@ -305,6 +438,7 @@ test("an answer that lands after a new task started leaves the new chat alone", 
       cardReads += 1;
       return HttpResponse.json([]);
     }),
+    http.get("*/api/round-trip", () => HttpResponse.json({})),
     http.get("*/api/review/session/new-chat/answered", () =>
       HttpResponse.json([]),
     ),
@@ -328,10 +462,20 @@ test("an answer that lands after a new task started leaves the new chat alone", 
   await newChat.whenSettled();
   const [cardReadsBefore, newChatReadsBefore] = [cardReads, newChatReads];
 
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout"],
+    shouldAdvanceTime: true,
+  });
   landAnswer();
 
   // The answered card reads its own list once more, and is then done.
   await waitFor(() => expect(cardReads).toBeGreaterThan(cardReadsBefore));
-  await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+  // A search for the reply would read the chat at once, then every half
+  // second. Each round jumps past that and sees a request of its own through,
+  // so a read has had its turn however slow the machine is.
+  for (let round = 0; round < 5; round++) {
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    await act(() => fetch("http://localhost:3000/api/round-trip"));
+  }
   expect(newChatReads).toBe(newChatReadsBefore);
 });
