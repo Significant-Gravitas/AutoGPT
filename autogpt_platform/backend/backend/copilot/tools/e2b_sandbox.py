@@ -1566,24 +1566,24 @@ async def kill_sandbox(
 async def _kill_chat_box(
     sandbox_id: str, owner: SandboxOwner, api_key: str, user_id: str
 ) -> bool:
-    """Kill one box if it is *owner*'s and was made for *user_id*; ``False``
-    when there is none to kill.
+    """Kill one box if it is *owner*'s and wasn't made for somebody else than
+    *user_id*; ``False`` when there is none to kill.
 
     By id, without connecting: a connect would first resume a paused box.
     """
     try:
         async with asyncio.timeout(_E2B_API_TIMEOUT_SECONDS):
             info = await _owned_info(sandbox_id, owner, api_key)
-            _refuse_unless_made_for(user_id, info, owner)
+            # One that names nobody goes with the chat it is on record for.
+            if METADATA_USER in (info.metadata or {}):
+                _refuse_unless_made_for(user_id, info, owner)
             killed = await AsyncSandbox.kill(sandbox_id, api_key=api_key)
     except NotFoundException:
         return False
     except SandboxNotOwnedError as exc:
-        # An error, so that it raises an alert: the chat no longer names this box,
-        # and a paused one has no expiry.
-        logger.error(
-            "[E2B] Deleted chat %s leaves box %s behind: %s", owner.id, sandbox_id, exc
-        )
+        # Another member's, in a chat with several people. No alert: what becomes
+        # of those is still open (``docs/engineering/shared-chats.md``).
+        logger.warning("[E2B] Deleted chat %s leaves a box behind: %s", owner.id, exc)
         return False
     await forget_sandbox(sandbox_id)
     logger.info("[E2B] Killed sandbox %.12s for %s", sandbox_id, owner)

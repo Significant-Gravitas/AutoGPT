@@ -819,6 +819,15 @@ class TestKillSandbox:
         asked = mock_cls.list.call_args_list[0].kwargs["query"].metadata
         assert asked == _SESSION_SHELL_STAMP | {"autogpt_user": _USER_ID}
 
+    async def test_kills_a_box_on_record_that_names_nobody(self):
+        """Unlike going on in the chat, which hands out only a box that names
+        the person (``TestAChatsBoxIsForThePersonItWasMadeFor``)."""
+        _mock_sandbox()
+        _STAMPS[_SANDBOX_ID].metadata = _stamp_for(None)
+        with _patch_sdk() as mock_cls:
+            assert await self._kill() is True
+        mock_cls.kill.assert_awaited_once_with(_SANDBOX_ID, api_key=_API_KEY)
+
     @pytest.mark.parametrize(
         "stamp",
         [
@@ -839,9 +848,9 @@ class TestKillSandbox:
         with _patch_sdk() as mock_cls:
             assert await self._kill() is False
         mock_cls.kill.assert_not_awaited()
-        errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
-        assert len(errors) == 1
-        assert _SESSION_ID in errors[0] and _SANDBOX_ID in errors[0]
+        said = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+        assert len(said) == 1
+        assert _SESSION_ID in said[0] and _SANDBOX_ID in said[0]
 
     async def test_a_box_already_gone_is_no_failure(self, caplog):
         with _patch_sdk() as mock_cls:
