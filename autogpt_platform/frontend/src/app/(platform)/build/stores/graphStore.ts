@@ -2,6 +2,8 @@ import { create } from "zustand";
 import { AgentExecutionStatus } from "@/app/api/__generated__/models/agentExecutionStatus";
 import { GraphMeta } from "@/app/api/__generated__/models/graphMeta";
 import { GraphModel } from "@/app/api/__generated__/models/graphModel";
+import type { CustomEdge } from "../components/FlowEditor/edges/CustomEdge";
+import type { CustomNode } from "../components/FlowEditor/nodes/CustomNode/CustomNode";
 
 // The workflow and version the builder is loading. `forLatest` when the URL
 // asked for no version, and `latestVersion` once that request has resolved:
@@ -26,6 +28,15 @@ function renewLoadSignal() {
   loadController.abort();
   loadController = new AbortController();
   return loadController.signal;
+}
+
+interface SavedCanvas {
+  nodes: CustomNode[];
+  edges: CustomEdge[];
+  // The workflow and version that edits to it are made on, where that isn't the
+  // one loaded: one just saved, or the one a restored draft came from.
+  id?: string;
+  version?: number;
 }
 
 interface GraphStore {
@@ -55,6 +66,14 @@ interface GraphStore {
   loadedGraph: GraphModel | null;
   loadedForVersion: number | null;
   setLoadedGraph: (graph: GraphModel | null) => void;
+  // The canvas as it was last loaded or saved: what differs from it is unsaved.
+  // Null for a workflow with nothing saved yet.
+  savedCanvas: SavedCanvas | null;
+  setSavedCanvas: (canvas: SavedCanvas) => void;
+  // Whether the stored draft was written from this canvas since then. A write
+  // that ends after the canvas has moved on doesn't count (`from`).
+  hasDraft: boolean;
+  setHasDraft: (from: Pick<GraphStore, "savedCanvas" | "loadSignal">) => void;
   loadRequest: LoadRequest;
   requestLoad: (graphID: string | null, version: number | null) => void;
   resolveLatestVersion: (graphID: string, version: number) => void;
@@ -81,6 +100,8 @@ export const useGraphStore = create<GraphStore>((set, get) => ({
   availableSubGraphs: [],
   loadedGraph: null,
   loadedForVersion: null,
+  savedCanvas: null,
+  hasDraft: false,
   loadRequest: NO_LOAD_REQUEST,
   loadSignal: loadController.signal,
   loadFailed: false,
@@ -108,6 +129,14 @@ export const useGraphStore = create<GraphStore>((set, get) => ({
       loadedGraph: graph,
       loadedForVersion: loadRequest.forLatest ? null : loadRequest.version,
     })),
+
+  setSavedCanvas: (canvas) => set({ savedCanvas: canvas, hasDraft: false }),
+  setHasDraft: (from) => {
+    const { savedCanvas, loadSignal } = get();
+    if (savedCanvas === from.savedCanvas && loadSignal === from.loadSignal) {
+      set({ hasDraft: true });
+    }
+  },
 
   requestLoad: (graphID, version) => {
     const request = get().loadRequest;
@@ -163,6 +192,8 @@ export const useGraphStore = create<GraphStore>((set, get) => ({
       credentialsInputSchema: null,
       loadedGraph: null,
       loadedForVersion: null,
+      savedCanvas: null,
+      hasDraft: false,
       loadRequest: NO_LOAD_REQUEST,
       loadSignal: renewLoadSignal(),
       loadFailed: false,

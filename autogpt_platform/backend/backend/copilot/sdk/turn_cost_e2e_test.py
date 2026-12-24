@@ -10,6 +10,7 @@ import json
 import shutil
 import uuid
 from datetime import UTC, datetime
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -25,7 +26,7 @@ from .launch_env import launch_options
 from .retry_scenarios_test import _make_sdk_patches
 
 _SVC = "backend.copilot.sdk.service"
-_MODEL = "claude-sonnet-5-5"
+_MODEL = "claude-sonnet-5-6"
 _CALL_USAGE = {
     "input_tokens": 1000,
     "output_tokens": 100,
@@ -48,12 +49,57 @@ _STUBBED_HERE = {
 async def test_second_turn_on_a_new_pod_is_charged_only_its_own_call(
     tmp_path, monkeypatch
 ):
+    launched: list[tuple[str | None, str | None]] = []
+    results: list[float] = []
+
+    def _configure(options, _turn):
+        launched.append((options.resume, options.session_id))
+        options.system_prompt = "Reply ok."
+
+    def _note_totals(client):
+        receive = client.receive_response
+
+        async def _receive_and_note_totals():
+            async for message in receive():
+                total = getattr(message, "total_cost_usd", None)
+                if total is not None:
+                    results.append(total)
+                yield message
+
+        client.receive_response = _receive_and_note_totals
+
+    persists, _ = await _turns_on_fresh_pods(
+        tmp_path, monkeypatch, ("hello", "again"), _configure, watch=_note_totals
+    )
+
+    for persist in persists:
+        persist.assert_awaited_once()
+    charged = [persist.await_args.kwargs["cost_usd"] for persist in persists]
+    session_id = launched[0][1]
+    assert launched == [(None, session_id), (session_id, None)]
+    call_cost, resumed_total = results
+    assert call_cost > 0
+    # The CLI restored turn 1's total from the uploaded session file.
+    assert resumed_total == pytest.approx(2 * call_cost)
+    assert charged == [pytest.approx(call_cost), pytest.approx(call_cost)]
+
+
+async def _turns_on_fresh_pods(
+    tmp_path, monkeypatch, messages, configure, *, watch=None, bodies=None
+) -> tuple[list[AsyncMock], dict[str, TranscriptDownload]]:
+    """Each message as a chat turn with the bundled CLI, every turn after the
+    first on a fresh disk that holds only the uploaded session file.
+
+    ``configure(options, turn)`` adjusts each launch, ``watch(client)`` sees each
+    client, and ``bodies`` collects the requests the CLI sent. Returns each
+    turn's ``persist_and_record_usage`` mock and the uploaded session files.
+    """
     cli = _resolve_cli_path()
     if cli is None or not cli.is_file():
         pytest.skip("No Claude Code CLI binary available")
     config_dir = tmp_path / "config"
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
-    runner, port = await _start_fake_provider()
+    runner, port = await _start_fake_provider(bodies)
     env = {
         "PATH": "/usr/bin:/bin",
         "HOME": str(tmp_path),
@@ -66,11 +112,9 @@ async def test_second_turn_on_a_new_pod_is_charged_only_its_own_call(
     }
     session_id = str(uuid.uuid4())
     stored: dict[str, TranscriptDownload] = {}
-    launched: list[tuple[str | None, str | None]] = []
-    results: list[float] = []
+    turn = {"index": 0}
 
     def _bundled_cli_client(*args, options, **kwargs):
-        launched.append((options.resume, options.session_id))
         options.cli_path = str(cli)
         options.env = env
         options.model = _MODEL
@@ -79,18 +123,10 @@ async def test_second_turn_on_a_new_pod_is_charged_only_its_own_call(
         options.hooks = None
         options.allowed_tools = []
         options.disallowed_tools = []
-        options.system_prompt = "Reply ok."
+        configure(options, turn["index"])
         client = ClaudeSDKClient(*args, options=launch_options(options), **kwargs)
-        receive = client.receive_response
-
-        async def _receive_and_note_totals():
-            async for message in receive():
-                total = getattr(message, "total_cost_usd", None)
-                if total is not None:
-                    results.append(total)
-                yield message
-
-        client.receive_response = _receive_and_note_totals
+        if watch is not None:
+            watch(client)
         return client
 
     async def _upload(*, session_id, content, message_count, mode, **_):
@@ -101,11 +137,12 @@ async def test_second_turn_on_a_new_pod_is_charged_only_its_own_call(
     async def _download(user_id, session_id, log_prefix="", **_):
         return stored.get(session_id)
 
+    persists = []
     try:
-        charged = []
         history: list[ChatMessage] = []
-        for prompt in ("hello", "again"):
-            history.append(ChatMessage(role="user", content=prompt))
+        for index, message in enumerate(messages):
+            turn["index"] = index
+            history.append(ChatMessage(role="user", content=message))
             session = ChatSession(
                 session_id=session_id,
                 user_id="test-user",
@@ -113,25 +150,25 @@ async def test_second_turn_on_a_new_pod_is_charged_only_its_own_call(
                 started_at=datetime.now(UTC),
                 updated_at=datetime.now(UTC),
                 messages=list(history),
-                title="Cost check",
+                title="Two turns",
             )
-            persist = await _run_turn(
-                session, prompt, tmp_path, env, _bundled_cli_client, _upload, _download
+            persists.append(
+                await _run_turn(
+                    session,
+                    message,
+                    tmp_path,
+                    env,
+                    _bundled_cli_client,
+                    _upload,
+                    _download,
+                )
             )
-            persist.assert_awaited_once()
-            charged.append(persist.await_args.kwargs["cost_usd"])
             history = list(session.messages)
             # The next turn runs on another pod: only uploaded state survives.
             shutil.rmtree(config_dir / "projects", ignore_errors=True)
     finally:
         await runner.cleanup()
-
-    assert launched == [(None, session_id), (session_id, None)]
-    call_cost, resumed_total = results
-    assert call_cost > 0
-    # The CLI restored turn 1's total from the uploaded session file.
-    assert resumed_total == pytest.approx(2 * call_cost)
-    assert charged == [pytest.approx(call_cost), pytest.approx(call_cost)]
+    return persists, stored
 
 
 async def _run_turn(session, prompt, tmp_path, env, client, upload, download):
@@ -190,8 +227,12 @@ async def _run_turn(session, prompt, tmp_path, env, client, upload, download):
     return persist
 
 
-async def _start_fake_provider() -> tuple[web.AppRunner, int]:
+async def _start_fake_provider(
+    bodies: list[dict[str, Any]] | None = None,
+) -> tuple[web.AppRunner, int]:
     async def messages(request: web.Request) -> web.StreamResponse:
+        if bodies is not None:
+            bodies.append(await request.json())
         response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
         await response.prepare(request)
         await response.write(_streamed_reply().encode())

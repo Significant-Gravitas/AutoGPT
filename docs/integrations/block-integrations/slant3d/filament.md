@@ -1,7 +1,16 @@
+---
+description: Get the filament materials and colors available for 3D-printed parts from Slant3D.
+layout:
+  description:
+    visible: false
+---
+
 # Slant3D Filament
 <!-- MANUAL: file_description -->
 Blocks for getting available filament options from Slant3D.
 <!-- END MANUAL -->
+
+[Slant 3D on AutoGPT](https://agpt.co/integrations/slant3d/)
 
 ## Slant3D Filament
 

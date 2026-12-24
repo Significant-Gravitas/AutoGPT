@@ -6,10 +6,9 @@ import { format } from "date-fns";
 import type { APIKeyInfo } from "@/app/api/__generated__/models/aPIKeyInfo";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
-import { SCOPE_API_VERSION } from "@/lib/api-key-scopes";
+import { humanizePermission, SCOPE_API_VERSION } from "@/lib/api-key-scopes";
 
 import { maskAPIKey } from "../APIKeyList/helpers";
-import { humanizePermission } from "../CreateAPIKeyDialog/schema";
 
 interface Props {
   open: boolean;
@@ -50,7 +49,7 @@ export function APIKeyInfoDialog({ open, apiKey, onOpenChange }: Props) {
                 {apiKey.scopes.map((scope) => (
                   <li
                     key={scope}
-                    className="rounded-full bg-surface-hover px-2.5 py-1 text-caption text-foreground-body"
+                    className="rounded-pill bg-surface-hover px-2.5 py-1 text-caption text-foreground-body"
                   >
                     {humanizePermission(scope)}
                     {SCOPE_API_VERSION[scope] === "v1" && (
@@ -87,7 +86,7 @@ export function APIKeyInfoDialog({ open, apiKey, onOpenChange }: Props) {
 function Section({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="flex flex-col gap-1">
-      <Text variant="small-medium" as="span" tone="muted">
+      <Text variant="small" weight="medium" as="span" tone="muted">
         {label}
       </Text>
       {children}

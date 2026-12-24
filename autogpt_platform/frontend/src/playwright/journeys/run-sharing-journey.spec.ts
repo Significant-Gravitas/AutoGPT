@@ -59,16 +59,18 @@ interface Run {
 const test = journeyTest.extend<{ visitor: Page; backend: APIRequestContext }>({
   // A signed-out visitor: a browser with no session, watched by the same
   // guard as the owner's, so a public page that needs an account fails.
-  visitor: async ({ browser }, provide) => {
+  visitor: async ({ browser }, provide, testInfo) => {
     const context = await browser.newContext({
       storageState: { cookies: [], origins: [] },
       userAgent: JOURNEY_USER_AGENT,
     });
     await markChangelogSeen(context);
     // A revoked link's run read answers 404; each check asserts when it must.
-    const guard = watchForUnexpectedErrors(context, [
-      { status: 404, method: "GET", url: PUBLIC_RUN_READ },
-    ]);
+    const guard = watchForUnexpectedErrors(
+      context,
+      [{ status: 404, method: "GET", url: PUBLIC_RUN_READ }],
+      testInfo.annotations,
+    );
     await provide(await context.newPage());
     const problems = await guard.collect();
     await context.close();

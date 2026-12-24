@@ -7,7 +7,9 @@
 // the queue until the browser says it is back.
 
 import { uploadBrainDumpPart } from "@/app/api/__generated__/endpoints/brain-dump/brain-dump";
+import { DISCARDED_RECORDING_DETAIL } from "@/app/api/mutators/request-failure-log";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import * as Sentry from "@sentry/nextjs";
 import { useEffect, useRef, useState } from "react";
 import { markPartUploaded, partId, RecordingPart } from "./recordingStore";
 
@@ -32,6 +34,18 @@ export function useUploadQueue() {
   // upload lands — dropping the head, updating the count, marking the part
   // uploaded, resolving `flush()` — would land on the new take instead.
   const takeRef = useRef(0);
+  // The take whose refusal was last reported: once a take is discarded every
+  // later part of it is refused too, and one report says it all.
+  const reportedTakeRef = useRef<number | null>(null);
+  // Uploads go on after the step unmounts (Back), and the take is then no
+  // longer being recorded: the recovery prompt may have thrown it away.
+  const isMountedRef = useRef(false);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
   const [pendingCount, setPendingCount] = useState(0);
 
   const [isOffline, setIsOffline] = useState(false);
@@ -75,6 +89,7 @@ export function useUploadQueue() {
       const uploaded = await uploadWithRetries(
         part,
         () => takeRef.current === take,
+        () => reportDiscardedWhileRecording(take, part),
       );
       if (takeRef.current !== take) return;
       if (!uploaded) {
@@ -128,6 +143,25 @@ export function useUploadQueue() {
     setPendingCount(0);
   }
 
+  // This tab never threw the take away, yet the server has (a second tab's
+  // recovery prompt can), and the person is still talking into a take it
+  // will not keep. The request log leaves the refusal as a breadcrumb, since
+  // nearly all of them are parts of a take this tab threw away, so the
+  // report comes from here.
+  function reportDiscardedWhileRecording(take: number, part: QueuedPart) {
+    if (!isMountedRef.current || reportedTakeRef.current === take) return;
+    reportedTakeRef.current = take;
+    Sentry.captureMessage(
+      "Brain dump part refused: its take was discarded while being recorded",
+      {
+        level: "error",
+        fingerprint: ["brain-dump-take-discarded-while-recording"],
+        tags: { component: "useUploadQueue" },
+        extra: { partIndex: part.partIndex },
+      },
+    );
+  }
+
   return { enqueue, flush, reset, pendingCount, isOffline };
 }
 
@@ -136,6 +170,7 @@ export function useUploadQueue() {
 async function uploadWithRetries(
   part: QueuedPart,
   isCurrentTake: () => boolean,
+  onDiscardedWhileRecording: () => void,
 ) {
   for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
     if (!isCurrentTake()) return false;
@@ -152,13 +187,29 @@ async function uploadWithRetries(
       // for 12s here and then again on every 3-second chunk that follows,
       // holding the whole queue — and its blobs — at the head for the
       // rest of the take.
-      if (isPermanentFailure(error)) return false;
+      if (isPermanentFailure(error)) {
+        // A take this tab threw away while the part was on its way is no
+        // longer the current one, and its refusal is expected.
+        if (isDiscardedRefusal(error) && isCurrentTake()) {
+          onDiscardedWhileRecording();
+        }
+        return false;
+      }
       const delay = RETRY_DELAYS_MS[attempt];
       if (delay === undefined) return false;
       await new Promise((resolve) => setTimeout(resolve, delay));
     }
   }
   return false;
+}
+
+// The parts route answers 409 only for a part of a discarded take.
+function isDiscardedRefusal(error: unknown) {
+  return (
+    error instanceof ApiError &&
+    error.status === 409 &&
+    error.message === DISCARDED_RECORDING_DETAIL
+  );
 }
 
 function isPermanentFailure(error: unknown) {

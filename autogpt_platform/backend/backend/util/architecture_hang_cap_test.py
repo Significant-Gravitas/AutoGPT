@@ -34,6 +34,7 @@ import pytest
 import backend.util.architecture_hang_cap_scan_test as reader
 import backend.util.architecture_wall_clock_bounds_test as bounds
 import backend.util.architecture_wall_clock_scan_test as scan
+from backend.util.architecture_test import _parsed, _source
 
 # Pre-existing short caps: "<path> -> how many the file has". Burn this down;
 # do not add to it. A count above it fails the rule, a count below it fails
@@ -44,8 +45,6 @@ _HANG_CAP_COUNTS = {
     "backend/backend/api/features/account_deletion/scheduled_work_test.py": 4,
     "backend/backend/api/features/experts/memory_schedule_hooks_test.py": 1,
     "backend/backend/api/features/onboarding_dump/rate_limit_test.py": 1,
-    "backend/backend/api/features/onboarding_dump/service_test.py": 2,
-    "backend/backend/api/features/workspace/embeddings_test.py": 1,
     "backend/backend/api/middleware/compression_test.py": 1,
     "backend/backend/api/ws_auth_transport_test.py": 3,
     "backend/backend/blocks/conductor/test_account_reads.py": 1,
@@ -58,7 +57,6 @@ _HANG_CAP_COUNTS = {
     "backend/backend/copilot/gate/shadow_test.py": 1,
     "backend/backend/copilot/graphiti/context_refresh_test.py": 2,
     "backend/backend/copilot/graphiti/falkordb_probe_test.py": 1,
-    "backend/backend/copilot/graphiti/ingest_test.py": 4,
     "backend/backend/copilot/graphiti/scope_lock_test.py": 1,
     "backend/backend/copilot/integration_refresh_test.py": 5,
     "backend/backend/copilot/model_test.py": 3,
@@ -74,7 +72,6 @@ _HANG_CAP_COUNTS = {
     "backend/backend/data/workspace_scope_reads_test.py": 1,
     "backend/backend/integrations/codex/device_login_test.py": 1,
     "backend/backend/integrations/codex/login_test.py": 6,
-    "backend/backend/integrations/credential_lease_test.py": 1,
     "backend/backend/integrations/credentials_store_lock_test.py": 1,
     "backend/backend/util/feature_flag/posthog_test.py": 1,
     "backend/backend/util/request_body_test.py": 1,
@@ -506,9 +503,12 @@ def _scan(
         for path in sorted(root.rglob("*.py")):
             if "__pycache__" in path.parts or not bounds._is_test_module(path):
                 continue
+            source = _source(path)
+            if not reader.may_cap(source):
+                continue
             module_package = ".".join([package, *path.relative_to(root).parts[:-1]])
             rel = path.relative_to(base).as_posix()
-            caps = reader.hang_caps(path.read_text(encoding="utf-8"), module_package)
+            caps = reader.hang_caps(source, module_package, _parsed(path))
             found += [
                 (rel, line, seconds)
                 for line, seconds, reason in caps

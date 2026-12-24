@@ -4,11 +4,11 @@ import time
 from unittest.mock import Mock, patch
 
 import pytest
+from tenacity import RetryError
 
 from backend.util import retry as retry_module
 from backend.util.retry import (
     ALERT_RATE_LIMIT_SECONDS,
-    _alert_rate_limiter,
     _interruptible_async_sleep,
     _interruptible_sleep,
     _rate_limiter_lock,
@@ -205,7 +205,7 @@ class TestRetryRateLimiting:
     def setup_method(self):
         """Reset rate limiter state before each test."""
         with _rate_limiter_lock:
-            _alert_rate_limiter.clear()
+            retry_module._alert_rate_limiter.clear()
 
     def test_should_send_alert_allows_first_occurrence(self):
         """Test that the first occurrence of an error allows alert."""
@@ -265,7 +265,7 @@ class TestRetryRateLimiting:
 
         # Mock time to simulate passage of rate limit window
         current_time = time.time()
-        with patch("backend.util.retry.time.time") as mock_time:
+        with patch("backend.util.retry.time") as mock_time:
             # Simulate time passing beyond rate limit window
             mock_time.return_value = current_time + ALERT_RATE_LIMIT_SECONDS + 1
             assert should_send_alert("test_func", exc, "test_context") is True
@@ -388,3 +388,96 @@ class TestRetryRateLimiting:
 
         # Should have sent exactly one alert at the threshold
         assert mock_client.discord_system_alert.call_count == 1
+
+
+def test_a_retry_a_stop_ended_is_reported_then_raises_its_error(monkeypatch):
+    """`gave_up` hears of retries a stop ended, once, after the last attempt,
+    and the last attempt's error is raised as it would be without it, even
+    when reporting fails. An error that isn't retried isn't reported."""
+    monkeypatch.setattr(retry_module, "_interruptible_sleep", lambda _seconds: None)
+    reported: list[tuple[int, str]] = []
+
+    def gave_up(retry_state) -> None:
+        reported.append(
+            (retry_state.attempt_number, str(retry_state.outcome.exception()))
+        )
+        raise RuntimeError("the report failed too")
+
+    attempts = 0
+
+    @create_retry_decorator(
+        max_attempts=3,
+        retry_if=lambda error: isinstance(error, ConnectionError),
+        gave_up=gave_up,
+    )
+    def call(kind: type[Exception]) -> None:
+        nonlocal attempts
+        attempts += 1
+        raise kind(f"refused {attempts}")
+
+    with pytest.raises(ConnectionError, match="refused 3"):
+        call(ConnectionError)
+    assert (attempts, reported) == (3, [(3, "refused 3")])
+
+    attempts = 0
+    with pytest.raises(ValueError, match="refused 1"):
+        call(ValueError)
+    assert (attempts, reported) == (1, [(3, "refused 3")])
+
+
+def test_a_retry_that_doesnt_reraise_still_raises_retry_error_once_reported(
+    monkeypatch,
+):
+    """With ``reraise=False``, retries a stop ended raise tenacity's
+    ``RetryError``, holding the last attempt, as they do without `gave_up`,
+    after `gave_up` has heard of them."""
+    monkeypatch.setattr(retry_module, "_interruptible_sleep", lambda _seconds: None)
+    reported: list[int] = []
+
+    @create_retry_decorator(
+        max_attempts=2,
+        reraise=False,
+        gave_up=lambda retry_state: reported.append(retry_state.attempt_number),
+    )
+    def call() -> None:
+        raise ConnectionError("refused")
+
+    with pytest.raises(RetryError) as raised:
+        call()
+    assert (reported, str(raised.value.last_attempt.exception())) == ([2], "refused")
+
+
+@pytest.mark.parametrize("posts", [True, False], ids=["posted", "post-failed"])
+def test_a_critical_alert_goes_out_from_a_thread_of_its_own(monkeypatch, posts):
+    """The alert is posted by a thread of its own, so the code that raised it
+    never waits on the notification service; the thread's client is closed
+    as it ends, whether the post went out or not."""
+    from backend.util.metrics import DiscordChannel
+
+    posted: list[tuple[str, DiscordChannel, str]] = []
+    closed: list[str] = []
+
+    class Notifications:
+        def discord_system_alert(self, message: str, channel: DiscordChannel):
+            if not posts:
+                raise ConnectionError("notification service out of reach")
+            posted.append((message, channel, threading.current_thread().name))
+
+        def close(self) -> None:
+            closed.append(threading.current_thread().name)
+
+    monkeypatch.setattr(
+        "backend.util.clients.get_notification_manager_client",
+        lambda: Notifications(),
+    )
+
+    retry_module.send_critical_alert_in_background("calls kept failing").join(
+        timeout=_HANG_SECONDS
+    )
+
+    assert posted == (
+        [("calls kept failing", DiscordChannel.PLATFORM, "critical-alert")]
+        if posts
+        else []
+    )
+    assert closed == ["critical-alert"]

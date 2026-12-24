@@ -3,6 +3,7 @@
 import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { useEffect } from "react";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { environment } from "@/services/environment";
 
 import { MemoryLearningSection } from "./components/MemoryLearningSection";
@@ -18,6 +19,12 @@ import { useLearningHistory } from "./useLearningHistory";
 import { useMemoryPage } from "./useMemoryPage";
 
 export default function SettingsMemoryPage() {
+  // Rebuilt on an organization switch only, never as the workspace first loads.
+  const switchCount = useOrgTeamStore((state) => state.switchCount);
+  return <SettingsMemoryContent key={switchCount} />;
+}
+
+function SettingsMemoryContent() {
   useEffect(() => {
     document.title = "Memory – AutoGPT Platform";
   }, []);
@@ -106,12 +113,14 @@ function MemorySettings() {
         isStarting={chatPanel.isStarting}
         startError={chatPanel.startError}
         sessionId={chatPanel.sessionId}
+        organizationId={chatPanel.organizationId}
         messages={chatPanel.messages}
         status={chatPanel.status}
         error={chatPanel.error}
         queuedMessages={chatPanel.queuedMessages}
         isTurnSettling={chatPanel.isTurnSettling}
         onSend={chatPanel.onSend}
+        onBackendTurn={chatPanel.followBackendTurn}
         onStop={chatPanel.stop}
         onRetry={chatPanel.retryStart}
         onClose={chatPanel.close}

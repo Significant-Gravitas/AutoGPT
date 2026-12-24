@@ -11,9 +11,11 @@ export const PROTECTED_PAGES = [
   "/build",
   "/onboarding",
   "/profile",
+  "/raise",
   "/library",
   "/settings",
   "/team",
+  "/teams",
 ] as const;
 
 export const ADMIN_PAGES = ["/admin"] as const;

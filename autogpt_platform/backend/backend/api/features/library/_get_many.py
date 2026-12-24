@@ -7,9 +7,11 @@ from pydantic import BaseModel
 import backend.api.features.library.model as library_model
 import backend.data.graph as graph_db
 from backend.data.includes import library_agent_include
+from backend.util.exceptions import SubGraphsTooLargeError
 
 from ._schedule_info import _fetch_schedule_info
-from .db import _fetch_execution_counts, _fetch_store_listing
+from .db import _fetch_execution_counts, _fetch_store_listing, _library_agent_scope_key
+from .shared_entries import deletable_entries
 
 logger = logging.getLogger(__name__)
 
@@ -44,24 +46,41 @@ async def get_library_agents_by_ids(
         include=library_agent_include(user_id),
     )
     limit = asyncio.Semaphore(_DETAIL_LOAD_CONCURRENCY)
-    schedule_info, execution_counts, details = await asyncio.gather(
-        _fetch_schedule_info(user_id),
-        # The include loads only the latest few executions; cards show the total.
-        _fetch_execution_counts(user_id, [row.agentGraphId for row in rows]),
+    schedule_info, execution_counts, details, deletable = await asyncio.gather(
+        _fetch_schedule_info(user_id, exact_scope=True),
+        # The include loads only the latest few executions; cards show the
+        # total, counted per graph version and tenant scope.
+        _fetch_execution_counts(user_id, rows),
         asyncio.gather(*(_load_details(row, limit) for row in rows)),
+        deletable_entries(rows, user_id),
     )
 
     by_id: dict[str, library_model.LibraryAgent] = {}
+    # A sub-graph several cards share is converted once for all of them.
+    converted_sub_graphs: dict[tuple[str, int, str | None], graph_db.GraphModel] = {}
     for detail in details:
         if detail is None:
+            continue
+        if not detail.row.AgentGraph:
+            # Reported here because the guard replaced the read that used to
+            # raise, and a card whose workflow row is gone needs saying.
+            logger.error(f"Error loading LibraryAgent #{detail.row.id}: no AgentGraph")
             continue
         try:
             by_id[detail.row.id] = library_model.LibraryAgent.from_db(
                 detail.row,
-                sub_graphs=detail.sub_graphs,
+                graph=graph_db.graph_model_reusing_sub_graph_models(
+                    detail.row.AgentGraph,
+                    detail.sub_graphs,
+                    converted_sub_graphs,
+                    user_id,
+                ),
                 store_listing=detail.store_listing,
                 schedule_info=schedule_info,
-                execution_count_override=execution_counts.get(detail.row.agentGraphId),
+                execution_count_override=execution_counts.get(
+                    _library_agent_scope_key(detail.row)
+                ),
+                can_delete=deletable.get(detail.row.id),
             )
         except Exception as e:
             logger.error(f"Error parsing LibraryAgent #{detail.row.id}: {e}")
@@ -85,6 +104,9 @@ async def _load_details(
                 _fetch_store_listing(row.AgentGraph.id),
                 graph_db.get_sub_graphs(row.AgentGraph),
             )
+    except SubGraphsTooLargeError:
+        # Already reported where the bound was hit, with the measurement.
+        return None
     except Exception as e:
         logger.error(f"Error loading LibraryAgent #{row.id}: {e}")
         return None

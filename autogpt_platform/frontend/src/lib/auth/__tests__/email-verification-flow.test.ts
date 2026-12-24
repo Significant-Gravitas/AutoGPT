@@ -1,7 +1,9 @@
 import { Resolver } from "node:dns/promises";
+import { signJWT } from "better-auth/crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isWaitlistError } from "@/app/api/auth/utils";
 import { AUTH_EMAILS_PER_IP } from "../auth-email-cooldown";
+import { OTHER_ACCOUNT_PATH } from "../link-account";
 import { UNDELIVERABLE_EMAIL_CODE } from "../undeliverable-email";
 
 // Runs the real Better Auth handler with this app's auth options (from
@@ -11,6 +13,7 @@ import { UNDELIVERABLE_EMAIL_CODE } from "../undeliverable-email";
 vi.mock("pg", () => ({ Pool: vi.fn() }));
 // ../auth builds the real Better Auth instance, on the in-memory database of
 // the test that imported it, so the hooks that reach back into it work too.
+// Of its plugins only the bearer plugin is kept, as production has it.
 const testDB = vi.hoisted(() => ({ current: {} as Record<string, unknown[]> }));
 vi.mock("better-auth", async (importOriginal) => {
   const actual = await importOriginal<typeof import("better-auth")>();
@@ -21,7 +24,9 @@ vi.mock("better-auth", async (importOriginal) => {
       actual.betterAuth({
         ...options,
         database: memoryAdapter(testDB.current),
-        plugins: [],
+        plugins: (options.plugins ?? []).filter(
+          (plugin) => plugin.id === "bearer",
+        ),
       }),
   };
 });
@@ -37,9 +42,9 @@ vi.mock("next/server", async (importOriginal) => ({
 vi.mock("better-auth/next-js", () => ({
   nextCookies: vi.fn(() => ({ id: "next-cookies" })),
 }));
-vi.mock("better-auth/plugins", () => ({
+vi.mock("better-auth/plugins", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("better-auth/plugins")>()),
   admin: vi.fn(() => ({ id: "admin" })),
-  bearer: vi.fn(() => ({ id: "bearer", hooks: { before: [], after: [] } })),
   jwt: vi.fn(() => ({ id: "jwt" })),
 }));
 vi.mock("../supabase-bridge", () => ({
@@ -214,6 +219,19 @@ function fromIP(ip: string) {
   return new Headers({ "x-forwarded-for": ip });
 }
 
+// What a browser says a request is for.
+function openedAs(url: string, destination: string) {
+  return new Request(url, { headers: { "Sec-Fetch-Dest": destination } });
+}
+
+// A person opening a link in a browser that holds this session, or none.
+function openedBy(session: Headers | null, url: string) {
+  const cookie = session?.get("cookie") ?? "";
+  return new Request(url, {
+    headers: { "Sec-Fetch-Dest": "document", cookie },
+  });
+}
+
 function lastResetToken(to: string, type = "set_password") {
   const email = sentEmails.filter(
     (sent) => sent.to === to && sent.type === type,
@@ -320,6 +338,56 @@ describe("with AUTH_REQUIRE_EMAIL_VERIFICATION=true", () => {
     // ...and a normal sign-in works from then on.
     expect((await signIn(handler, "new@example.com")).status).toBe(200);
   });
+
+  it.each(["image", "empty", "iframe"])(
+    "follows the verify link only as a page, not as %s, and leaves it working",
+    async (destination) => {
+      const { handler, db } = await createAuthHandler(true);
+      await signUp(handler, "new@example.com");
+      await emailsSent();
+      const link = lastVerifyLink("new@example.com") ?? "";
+      const before = structuredClone(db);
+
+      const refused = await handler(openedAs(link, destination));
+
+      expect(refused.status).toBe(403);
+      expect(refused.headers.get("location")).toBeNull();
+      expect(db).toEqual(before);
+
+      const followed = await handler(openedAs(link, "document"));
+      expect(followed.status).toBe(302);
+      expect(db.UserAuthSession).toHaveLength(1);
+      expect(db.UserAuthIdentity[0].emailVerified).toBe(true);
+    },
+  );
+
+  it.each([
+    ["Sec-Purpose", "prefetch"],
+    ["Sec-Purpose", "prefetch;prerender"],
+    ["Purpose", "prefetch"],
+  ])(
+    "leaves a link the browser loads ahead of time (%s: %s) for when it's opened",
+    async (name, value) => {
+      const { handler, db } = await createAuthHandler(true);
+      await signUp(handler, "new@example.com");
+      await emailsSent();
+      const link = lastVerifyLink("new@example.com") ?? "";
+      const before = structuredClone(db);
+      const ahead = openedAs(link, "document");
+      ahead.headers.set(name, value);
+
+      const refused = await handler(ahead);
+
+      expect(refused.status).toBe(403);
+      expect(refused.headers.get("cache-control")).toBe("no-store");
+      expect(db).toEqual(before);
+
+      const opened = await handler(openedAs(link, "document"));
+      expect(opened.headers.get("location")).toBe(callbackURL);
+      expect(db.UserAuthSession).toHaveLength(1);
+      expect(db.UserAuthIdentity[0].emailVerified).toBe(true);
+    },
+  );
 
   it("creates no platform User row until the link is opened", async () => {
     const { handler } = await createAuthHandler(true);
@@ -1069,6 +1137,80 @@ describe("team addresses", () => {
       expect(db.UserAuthIdentity).toEqual([]);
     },
   );
+
+  it("refuses an unverified account's change of address to @agpt.co", async () => {
+    const { api, db } = await createAuthHandler(false);
+    const session = await signUpSignedIn(api, "someone@example.com");
+
+    await expect(
+      api.changeEmail({
+        body: { newEmail: "Made-Up@AGPT.co" },
+        headers: session,
+      }),
+    ).rejects.toMatchObject({
+      statusCode: 403,
+      body: { code: "TEAM_EMAIL_REQUIRES_GOOGLE" },
+    });
+    expect(db.UserAuthIdentity).toEqual([
+      expect.objectContaining({ email: "someone@example.com" }),
+    ]);
+  });
+
+  it.each(["cookie", "bearer token"])(
+    "answers an unverified change to @agpt.co alike with or without an account (%s)",
+    async (transport) => {
+      const { api, db } = await createAuthHandler(false);
+      await signUpSignedIn(api, "taken@example.com");
+      db.UserAuthIdentity[0].email = "taken@agpt.co";
+      const signedIn = await signUpSignedIn(api, "someone@example.com");
+      const session = transport === "cookie" ? signedIn : asBearer(signedIn);
+
+      const answers = [];
+      for (const newEmail of ["taken@agpt.co", "free@agpt.co"]) {
+        answers.push(
+          await api.changeEmail({ body: { newEmail }, headers: session }).then(
+            () => "changed",
+            (error: { statusCode: number; body: object }) => ({
+              status: error.statusCode,
+              body: error.body,
+            }),
+          ),
+        );
+      }
+      const [existing, fresh] = answers;
+
+      expect(existing).toEqual(fresh);
+      expect(fresh).toMatchObject({ status: 403 });
+    },
+  );
+
+  it("lets a verified account move to @agpt.co from the link mailed there", async () => {
+    const { api: signUpAPI, db } = await createAuthHandler(false);
+    const session = await signUpSignedIn(signUpAPI, "old@example.com");
+    db.UserAuthIdentity[0].emailVerified = true;
+    const { handler, api } = await createAuthHandler(false, db);
+
+    await api.changeEmail({
+      body: { newEmail: "someone@agpt.co", callbackURL: "/" },
+      headers: session,
+    });
+    await emailsSent();
+    const confirm = sentEmails.find((sent) => sent.type === "change_email");
+    await handler(new Request(confirm?.url ?? "", { headers: session }));
+    await emailsSent();
+    await handler(
+      new Request(lastNewAddressLink("someone@agpt.co") ?? "", {
+        headers: session,
+      }),
+    );
+
+    expect(db.UserAuthIdentity).toEqual([
+      expect.objectContaining({
+        email: "someone@agpt.co",
+        emailVerified: true,
+      }),
+    ]);
+  });
 });
 
 describe("the sign-up allowlist", () => {
@@ -1111,6 +1253,12 @@ async function signUpSignedIn(api: API, email: string) {
   });
 }
 
+// A native client sends the signed session token the cookie carries.
+function asBearer(session: Headers) {
+  const value = session.get("cookie")?.split("=").slice(1).join("=") ?? "";
+  return new Headers({ authorization: `Bearer ${decodeURIComponent(value)}` });
+}
+
 function requestReset(handler: Handler, email: string) {
   return post(handler, "/request-password-reset", {
     email,
@@ -1151,11 +1299,18 @@ describe("password reset links", () => {
       await emailsSent();
       const token = lastResetToken("attacker@example.com", "reset_password");
 
-      // Applied on the spot: the account is unverified.
+      // Applied on the spot with verification off; with it on, once the new
+      // address's link is opened, as a mail scanner would.
       await api.changeEmail({
         body: { newEmail: "victim@gmail.com" },
         headers: session,
       });
+      if (requireVerification) {
+        await emailsSent();
+        await handler(
+          new Request(lastNewAddressLink("victim@gmail.com") ?? ""),
+        );
+      }
       await post(handler, "/reset-password", {
         token,
         newPassword: "the-attackers-new-password", // pragma: allowlist secret
@@ -1384,6 +1539,58 @@ describe("change-email verification emails", () => {
     ]);
   });
 
+  it("move an unverified account only once the new address opens its link (verification on)", async () => {
+    const { api: signUpAPI, db } = await createAuthHandler(false);
+    const session = await signUpSignedIn(signUpAPI, "old@example.com");
+    const { handler, api } = await createAuthHandler(true, db);
+    sentEmails.length = 0;
+
+    await api.changeEmail({
+      body: { newEmail: "new@example.com", callbackURL: "/" },
+      headers: session,
+    });
+    await emailsSent();
+    const addressBeforeTheLink = db.UserAuthIdentity[0].email;
+    const mailed = [...sentEmails];
+    for (const { url } of mailed) await handler(new Request(url));
+    await emailsSent();
+
+    expect(db.UserAuthSession).toHaveLength(1);
+    expect(addressBeforeTheLink).toBe("old@example.com");
+    expect(mailed.map(({ to, type }) => ({ to, type }))).toEqual([
+      { to: "new@example.com", type: "verify_new_email" },
+    ]);
+    expect(db.UserAuthIdentity).toEqual([
+      expect.objectContaining({ email: "new@example.com" }),
+    ]);
+  });
+
+  it("change the address only from links opened as pages", async () => {
+    const { api: signUpAPI, db } = await createAuthHandler(false);
+    const session = await signUpSignedIn(signUpAPI, "old@example.com");
+    db.UserAuthIdentity[0].emailVerified = true;
+    const { handler, api } = await createAuthHandler(false, db);
+    await api.changeEmail({
+      body: { newEmail: "new@example.com", callbackURL: "/" },
+      headers: session,
+    });
+    await emailsSent();
+    const approve = sentEmails.find((sent) => sent.type === "change_email");
+
+    const refused = await handler(openedAs(approve?.url ?? "", "image"));
+    await emailsSent();
+    expect(refused.status).toBe(403);
+    expect(lastNewAddressLink("new@example.com")).toBeUndefined();
+
+    await handler(openedAs(approve?.url ?? "", "document"));
+    await emailsSent();
+    const confirm = lastNewAddressLink("new@example.com") ?? "";
+    await handler(openedAs(confirm, "image"));
+    expect(db.UserAuthIdentity[0].email).toBe("old@example.com");
+    await handler(openedAs(confirm, "document"));
+    expect(db.UserAuthIdentity[0].email).toBe("new@example.com");
+  });
+
   it("still caps sign-in's own sends", async () => {
     const { handler } = await createAuthHandler(true);
     await signUp(handler, "unverified@example.com");
@@ -1394,6 +1601,178 @@ describe("change-email verification emails", () => {
     await emailsSent();
 
     expect(sentEmails).toEqual([]);
+  });
+});
+
+describe("opening an emailed link while signed in", () => {
+  // Someone signed in, and another address waiting on its sign-up link.
+  async function signedInBesideASignUp() {
+    const before = await createAuthHandler(false);
+    const session = await signUpSignedIn(before.api, "me@example.com");
+    const { handler, api, db } = await createAuthHandler(true, before.db);
+    await signUp(handler, "other@example.com");
+    await emailsSent();
+    const link = lastVerifyLink("other@example.com") ?? "";
+    return { handler, api, db, session, link };
+  }
+
+  function idOf(db: TestDB, email: string) {
+    return db.UserAuthIdentity.find((row) => row.email === email)?.id;
+  }
+
+  it("keeps the session when the link is for another account, which can use it after a sign-out", async () => {
+    const { handler, api, db, session, link } = await signedInBesideASignUp();
+    const before = structuredClone(db);
+
+    const response = await handler(openedBy(session, link));
+
+    expect(response.status).toBe(302);
+    // The page's address says nothing about the link or whom it is for.
+    expect(response.headers.get("location")).toBe(OTHER_ACCOUNT_PATH);
+    expect(db).toEqual(before);
+    const current = await api.getSession({ headers: session });
+    expect(current?.user.email).toBe("me@example.com");
+
+    await api.signOut({ headers: session });
+    const reopened = await handler(openedBy(session, link));
+
+    expect(reopened.headers.get("location")).toBe(callbackURL);
+    expect(db.UserAuthSession).toEqual([
+      expect.objectContaining({ userId: idOf(db, "other@example.com") }),
+    ]);
+  });
+
+  it("keeps the session when the other account has already used the link", async () => {
+    const { handler, db, session, link } = await signedInBesideASignUp();
+    await handler(openedBy(null, link));
+    const before = structuredClone(db);
+
+    const response = await handler(openedBy(session, link));
+
+    expect(response.headers.get("location")).toBe(OTHER_ACCOUNT_PATH);
+    expect(db).toEqual(before);
+  });
+
+  it("doesn't ask for a sign-out when another account's link has expired", async () => {
+    const { handler, api, db, session, link } = await signedInBesideASignUp();
+    const before = structuredClone(db);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 25 * 60 * 60 * 1000);
+
+    const response = await handler(openedBy(session, link));
+
+    expect(response.headers.get("location")).toBe(
+      `${callbackURL}&error=TOKEN_EXPIRED`,
+    );
+    expect(db).toEqual(before);
+    const current = await api.getSession({ headers: session });
+    expect(current?.user.email).toBe("me@example.com");
+  });
+
+  it("doesn't ask for a sign-out when we didn't sign the link", async () => {
+    const { handler, api, db, session, link } = await signedInBesideASignUp();
+    const before = structuredClone(db);
+    const unsigned = new URL(link);
+    unsigned.searchParams.set(
+      "token",
+      await signJWT(
+        { email: "other@example.com", userId: idOf(db, "other@example.com") },
+        "another-secret-of-at-least-32-characters",
+      ),
+    );
+
+    const response = await handler(openedBy(session, unsigned.href));
+
+    expect(response.headers.get("location")).toBe(
+      `${callbackURL}&error=INVALID_TOKEN`,
+    );
+    expect(db).toEqual(before);
+    const current = await api.getSession({ headers: session });
+    expect(current?.user.email).toBe("me@example.com");
+  });
+
+  it("verifies the address of the account that's signed in, on every click", async () => {
+    const before = await createAuthHandler(false);
+    const session = await signUpSignedIn(before.api, "me@example.com");
+    const { handler, db } = await createAuthHandler(true, before.db);
+    await signIn(handler, "me@example.com");
+    await emailsSent();
+    const link = lastVerifyLink("me@example.com") ?? "";
+
+    for (let click = 0; click < 2; click++) {
+      const response = await handler(openedBy(session, link));
+      expect(response.headers.get("location")).toBe(callbackURL);
+    }
+
+    expect(db.UserAuthIdentity[0].emailVerified).toBe(true);
+    expect(db.UserAuthSession).toHaveLength(1);
+  });
+
+  it("signs in someone who is signed out", async () => {
+    const { handler, db, link } = await signedInBesideASignUp();
+
+    const response = await handler(openedBy(null, link));
+
+    expect(response.headers.get("location")).toBe(callbackURL);
+    expect(db.UserAuthSession.at(-1)?.userId).toBe(
+      idOf(db, "other@example.com"),
+    );
+  });
+
+  it("lets the account change its address through both links, and click the last one again", async () => {
+    const before = await createAuthHandler(false);
+    const session = await signUpSignedIn(before.api, "old@example.com");
+    before.db.UserAuthIdentity[0].emailVerified = true;
+    const { handler, api, db } = await createAuthHandler(true, before.db);
+    await api.changeEmail({
+      body: { newEmail: "new@example.com", callbackURL: "/settings" },
+      headers: session,
+    });
+    await emailsSent();
+    const approve = sentEmails.find((sent) => sent.type === "change_email");
+
+    const approved = await handler(openedBy(session, approve?.url ?? ""));
+    await emailsSent();
+    const confirm = lastNewAddressLink("new@example.com") ?? "";
+    const confirmed = await handler(openedBy(session, confirm));
+
+    expect(approved.headers.get("location")).toBe("/settings");
+    expect(confirmed.headers.get("location")).toBe("/settings");
+    expect(db.UserAuthIdentity[0].email).toBe("new@example.com");
+    // The link names the old address, which the account no longer has.
+    const again = await handler(openedBy(session, confirm));
+    expect(again.headers.get("location")).toMatch(/^\/settings\?error=/);
+    expect(db.UserAuthSession).toHaveLength(1);
+  });
+
+  it("leaves another account's change of address waiting for its own account", async () => {
+    const before = await createAuthHandler(false);
+    const session = await signUpSignedIn(before.api, "me@example.com");
+    const owner = await signUpSignedIn(before.api, "old@example.com");
+    before.db.UserAuthIdentity[1].emailVerified = true;
+    const { handler, api, db } = await createAuthHandler(true, before.db);
+    await api.changeEmail({
+      body: { newEmail: "new@example.com", callbackURL: "/settings" },
+      headers: owner,
+    });
+    await emailsSent();
+    const approve =
+      sentEmails.find((sent) => sent.type === "change_email")?.url ?? "";
+
+    const approvedByOther = await handler(openedBy(session, approve));
+    await emailsSent();
+    expect(approvedByOther.headers.get("location")).toBe(OTHER_ACCOUNT_PATH);
+    expect(lastNewAddressLink("new@example.com")).toBeUndefined();
+
+    await handler(openedBy(owner, approve));
+    await emailsSent();
+    const confirm = lastNewAddressLink("new@example.com") ?? "";
+    const confirmedByOther = await handler(openedBy(session, confirm));
+    expect(confirmedByOther.headers.get("location")).toBe(OTHER_ACCOUNT_PATH);
+    expect(db.UserAuthIdentity[1].email).toBe("old@example.com");
+
+    await handler(openedBy(owner, confirm));
+    expect(db.UserAuthIdentity[1].email).toBe("new@example.com");
   });
 });
 

@@ -24,6 +24,7 @@ import {
 } from "react";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { useChatUsageOrganization } from "../../ChatUsageOrganizationContext";
 import { toastSendFailure } from "../../helpers/sendFailureToast";
 import { useCopilotChatActions } from "../CopilotChatActionsProvider/useCopilotChatActions";
 import { AnsweredQuestions } from "../AnsweredQuestions/AnsweredQuestions";
@@ -40,7 +41,7 @@ import {
 } from "./chainActions";
 import { useCredentialFailureCounters } from "./useCredentialFailureCounters";
 import { HeldOutcomesContext } from "../ChatMessagesContainer/HeldOutcomesContext";
-import { ChainRowView } from "./ChainRowView";
+import { ChainRowView, rowHasContent } from "./ChainRowView";
 import { useNoteRunningSteps } from "./StepClock";
 import { applyHeldOutcome } from "./heldRow";
 import { useHeldAnswersStore } from "../ApprovalQueue/heldAnswersStore";
@@ -55,6 +56,7 @@ import {
 } from "./helpers";
 import { SwapText } from "./SwapText";
 import { ToolResult } from "./ToolResult";
+import { duration, ease } from "@/components/styles/motion";
 
 const COLLAPSED_WINDOW = 2;
 
@@ -113,6 +115,21 @@ export function ToolChain({
   isLatestAnswer = true,
 }: Props) {
   const [manualExpanded, setManualExpanded] = useState<boolean | null>(null);
+  // Rows the user opened, not rows that opened themselves. The collapsed
+  // window only shows the newest rows, and a row that slides out unmounts
+  // and forgets it was open, so these stay on screen until closed.
+  const [userOpenedKeys, setUserOpenedKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  function setUserOpened(key: string, isOpen: boolean) {
+    setUserOpenedKeys((prev) => {
+      if (prev.has(key) === isOpen) return prev;
+      const next = new Set(prev);
+      if (isOpen) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  }
   const panelId = useId();
   const reducedMotion = useReducedMotion();
 
@@ -121,6 +138,7 @@ export function ToolChain({
   const heldOutcomes = useContext(HeldOutcomesContext);
   const heldAnswers = useHeldAnswersStore((state) => state.answers);
   const { onSend } = useCopilotChatActions();
+  const organizationId = useChatUsageOrganization();
   // The ref latches against a double effect run; the state re-renders Proceed.
   const autoSentRef = useRef(false);
   const sendingRef = useRef(false);
@@ -222,6 +240,7 @@ export function ToolChain({
         recovery: "it is still in the thread, use Retry to send it again",
         paywallRecovery:
           "it is still in the thread, use Retry once you have a plan",
+        organizationId,
       }),
     );
   }
@@ -313,13 +332,19 @@ export function ToolChain({
   const actionOnly = !open && hasRequiredAction && manualExpanded !== false;
   const panelOpen = open || actionOnly;
   // Rows stay mounted while closed so the 0fr collapse can animate — but
-  // only the streaming window's rows. Mounting the full list the moment the
-  // stream ends would flood the collapsing panel with entering rows; the
-  // rest mount when the user actually expands.
+  // only the streaming window's rows, plus rows the user opened that still
+  // have a card (one a later poll took over has no toggle to close it).
+  // Mounting the full list the moment the stream ends would flood the
+  // collapsing panel with entering rows; the rest mount when the user
+  // actually expands.
   const visible = actionOnly
     ? shownRows.filter((row) => row.requiresAction)
     : windowMode || !panelOpen
-      ? shownRows.slice(-COLLAPSED_WINDOW)
+      ? shownRows.filter(
+          (row, i) =>
+            i >= shownRows.length - COLLAPSED_WINDOW ||
+            (userOpenedKeys.has(row.key) && rowHasContent(row)),
+        )
       : shownRows;
 
   // A finished chain closes with a "Done" step, so the rail always ends on
@@ -413,30 +438,30 @@ export function ToolChain({
                                   y: -6,
                                   scale: 0.985,
                                   transition: {
-                                    duration: 0.12,
-                                    ease: [0.22, 1, 0.36, 1],
+                                    duration: duration.instant,
+                                    ease: ease.glide,
                                   },
                                 }
                           }
                           transition={{
                             opacity: {
-                              duration: reducedMotion ? 0 : 0.18,
+                              duration: reducedMotion ? 0 : duration.base,
                               delay: stagger,
-                              ease: [0.22, 1, 0.36, 1],
+                              ease: ease.glide,
                             },
                             y: {
-                              duration: reducedMotion ? 0 : 0.22,
+                              duration: reducedMotion ? 0 : duration.base,
                               delay: stagger,
-                              ease: [0.22, 1, 0.36, 1],
+                              ease: ease.glide,
                             },
                             scale: {
-                              duration: reducedMotion ? 0 : 0.22,
+                              duration: reducedMotion ? 0 : duration.base,
                               delay: stagger,
-                              ease: [0.22, 1, 0.36, 1],
+                              ease: ease.glide,
                             },
                             layout: {
-                              duration: reducedMotion ? 0 : 0.22,
-                              ease: [0.22, 1, 0.36, 1],
+                              duration: reducedMotion ? 0 : duration.base,
+                              ease: ease.glide,
                             },
                           }}
                         >
@@ -445,6 +470,10 @@ export function ToolChain({
                               row={row}
                               isLast={i === visible.length - 1 && !showDone}
                               readOnly={readOnly}
+                              userOpened={userOpenedKeys.has(row.key)}
+                              onToggle={(isOpen) =>
+                                setUserOpened(row.key, isOpen)
+                              }
                             />
                           </ChainActionsContext.Provider>
                         </m.div>

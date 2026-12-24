@@ -28,8 +28,8 @@ class AggregateSkipTests(unittest.TestCase):
             "python_versions": {"3.11": [], "3.12": []},
         }
         for version in self.policy["python_versions"]:
-            for shard in (*SHARDS, "remainder"):
-                skips = ["test_shared"] if shard == "remainder" else []
+            for shard in SHARDS:
+                skips = ["test_shared"] if shard == SHARDS[-1] else []
                 self.write_report(version, shard, skips)
 
     def write_report(self, version, shard, skips):
@@ -80,7 +80,7 @@ class AggregateSkipTests(unittest.TestCase):
         self.assertIn("policy.json", diagnostic)
 
     def test_a_common_entry_cannot_be_hidden_by_another_python_version(self):
-        self.write_report("3.12", "remainder", [])
+        self.write_report("3.12", SHARDS[-1], [])
         result, diagnostic = self.run_validator()
         self.assertEqual(result, 1)
         self.assertIn("Python 3.12", diagnostic)
@@ -88,7 +88,7 @@ class AggregateSkipTests(unittest.TestCase):
 
     def test_explicit_python_version_specific_skip_passes(self):
         self.policy["python_versions"]["3.12"] = ["backend.example.test_version_only"]
-        self.write_report("3.12", "data", ["test_version_only"])
+        self.write_report("3.12", "data-1", ["test_version_only"])
         self.assertEqual(self.run_validator()[0], 0)
 
     def test_same_skip_can_be_explicit_for_multiple_versions(self):
@@ -96,27 +96,27 @@ class AggregateSkipTests(unittest.TestCase):
             self.policy["python_versions"][version] = [
                 "backend.example.test_version_only"
             ]
-            self.write_report(version, "data", ["test_version_only"])
+            self.write_report(version, "data-1", ["test_version_only"])
         self.assertEqual(self.run_validator()[0], 0)
 
     def test_python_specific_allowance_cannot_permit_skip_in_another_version(self):
         self.policy["python_versions"]["3.12"] = ["backend.example.test_version_only"]
-        self.write_report("3.11", "data", ["test_version_only"])
-        self.write_report("3.12", "data", ["test_version_only"])
+        self.write_report("3.11", "data-1", ["test_version_only"])
+        self.write_report("3.12", "data-1", ["test_version_only"])
         result, diagnostic = self.run_validator()
         self.assertEqual(result, 1)
         self.assertIn("unapproved skipped test IDs", diagnostic)
         self.assertIn("Python 3.11", diagnostic)
 
     def test_missing_shard_report_fails_even_when_all_skips_are_present(self):
-        self.report_path("3.12", "copilot").unlink()
+        self.report_path("3.12", "copilot-1").unlink()
         result, diagnostic = self.run_validator()
         self.assertEqual(result, 1)
-        self.assertIn("Python 3.12, shard copilot", diagnostic)
+        self.assertIn("Python 3.12, shard copilot-1", diagnostic)
         self.assertIn("missing or empty", diagnostic)
 
     def test_missing_entire_python_version_fails(self):
-        for shard in (*SHARDS, "remainder"):
+        for shard in SHARDS:
             report = self.report_path("3.12", shard)
             report.unlink()
             report.parent.rmdir()
@@ -133,7 +133,7 @@ class AggregateSkipTests(unittest.TestCase):
         self.assertIn("data-copy", diagnostic)
 
     def test_unconfigured_python_version_reports_fail(self):
-        self.write_report("3.13", "data", [])
+        self.write_report("3.13", "data-1", [])
         result, diagnostic = self.run_validator()
         self.assertEqual(result, 1)
         self.assertIn("unexpected", diagnostic)
@@ -155,13 +155,13 @@ class AggregateSkipTests(unittest.TestCase):
         )
         for content, expected in cases:
             with self.subTest(content=content):
-                self.report_path("3.11", "data").write_text(content)
+                self.report_path("3.11", "data-1").write_text(content)
                 result, diagnostic = self.run_validator()
                 self.assertEqual(result, 1)
                 self.assertIn(expected, diagnostic)
 
     def test_new_skip_remains_rejected(self):
-        self.write_report("3.11", "data", ["test_unapproved"])
+        self.write_report("3.11", "data-1", ["test_unapproved"])
         result, diagnostic = self.run_validator()
         self.assertEqual(result, 1)
         self.assertIn("unapproved skipped test IDs", diagnostic)
@@ -170,9 +170,9 @@ class AggregateSkipTests(unittest.TestCase):
         self.policy["secret_gated"] = {
             "EXAMPLE_API_KEY": ["backend.example.test_needs_secret"]
         }
-        self.write_report("3.11", "data", ["test_needs_secret"])
+        self.write_report("3.11", "data-1", ["test_needs_secret"])
         self.assertEqual(self.run_validator()[0], 0)
-        self.write_report("3.11", "data", [])
+        self.write_report("3.11", "data-1", [])
         self.assertEqual(self.run_validator()[0], 0)
 
     def test_aggregate_validation_requires_explicit_versions(self):
@@ -183,7 +183,7 @@ class AggregateSkipTests(unittest.TestCase):
 
     def test_per_shard_validator_uses_the_same_version_specific_policy(self):
         self.policy["python_versions"]["3.12"] = ["backend.example.test_version_only"]
-        report = self.write_report("3.12", "data", ["test_version_only"])
+        report = self.write_report("3.12", "data-1", ["test_version_only"])
         self.policy_file.write_text(json.dumps(self.policy))
         arguments = ["--allow-skips-from", str(self.policy_file), str(report)]
         self.assertEqual(
@@ -242,6 +242,9 @@ class AggregateSkipTests(unittest.TestCase):
                 self.assertEqual(self.run_validator()[0], 1)
 
 
+_JOB_RESULTS = ("failure", "cancelled", "skipped", "success")
+
+
 class WorkflowSkipPolicyTests(unittest.TestCase):
     def setUp(self):
         self.github = Path(__file__).resolve().parents[1]
@@ -260,7 +263,7 @@ class WorkflowSkipPolicyTests(unittest.TestCase):
     def test_aggregate_job_uses_unmerged_artifacts_from_every_matrix_shard(self):
         jobs = self.workflow["jobs"]
         aggregate = jobs["validate-skip-policy"]
-        self.assertEqual(aggregate["needs"], "test")
+        self.assertCountEqual(aggregate["needs"], ["static", "test"])
         self.assertEqual(aggregate["if"], "${{ always() }}")
         self.assertEqual(aggregate["runs-on"], "ubuntu-latest")
         download = next(
@@ -285,18 +288,25 @@ class WorkflowSkipPolicyTests(unittest.TestCase):
 
     def test_aggregate_step_refuses_partial_reports_from_unsuccessful_jobs(self):
         job = self.workflow["jobs"]["validate-skip-policy"]
-        validate = job["steps"][-1]
+        validate = next(step for step in job["steps"] if "env" in step)
         self.assertEqual(validate["if"], "${{ always() }}")
         self.assertEqual(
             validate["env"]["SHARD_JOB_RESULT"], "${{ needs.test.result }}"
+        )
+        self.assertEqual(
+            validate["env"]["STATIC_JOB_RESULT"], "${{ needs.static.result }}"
         )
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             python = root / "python3"
             python.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > invocation\n')
             python.chmod(0o755)
-            for result in ("failure", "cancelled", "skipped", "success"):
-                with self.subTest(result=result):
+            for shards, static in (
+                *((result, "success") for result in _JOB_RESULTS),
+                *(("success", result) for result in _JOB_RESULTS),
+            ):
+                result = "success" if shards == static == "success" else "failure"
+                with self.subTest(shards=shards, static=static):
                     invocation = root / "invocation"
                     invocation.unlink(missing_ok=True)
                     run = subprocess.run(
@@ -305,7 +315,8 @@ class WorkflowSkipPolicyTests(unittest.TestCase):
                         env={
                             **os.environ,
                             "PATH": f"{root}:{os.environ['PATH']}",
-                            "SHARD_JOB_RESULT": result,
+                            "SHARD_JOB_RESULT": shards,
+                            "STATIC_JOB_RESULT": static,
                         },
                         capture_output=True,
                         text=True,
@@ -322,6 +333,43 @@ class WorkflowSkipPolicyTests(unittest.TestCase):
                         self.assertIn("reports may be incomplete", run.stderr)
                         self.assertFalse(invocation.exists())
 
+    def test_aggregate_job_checks_the_split_only_when_every_shard_reported(self):
+        steps = self.workflow["jobs"]["validate-skip-policy"]["steps"]
+        validate = next(i for i, step in enumerate(steps) if "env" in step)
+        split = steps[validate + 1]
+        # No if: it runs only when the step that refuses failed jobs passed.
+        self.assertNotIn("if", split)
+        self.assertEqual(
+            split["run"].split(),
+            [
+                "python3",
+                ".github/scripts/backend_test_split.py",
+                "verify",
+                "--reports-dir",
+                "backend-shard-reports",
+            ],
+        )
+        upload = next(
+            step
+            for step in self.workflow["jobs"]["test"]["steps"]
+            if step.get("uses", "").startswith("actions/upload-artifact@")
+        )
+        self.assertIn(
+            "autogpt_platform/backend/split-${{ matrix.test-shard }}.json",
+            [line.strip() for line in upload["with"]["path"].splitlines()],
+        )
+
+    def test_static_job_runs_the_source_checks_once_without_coverage_or_skips(self):
+        job = self.workflow["jobs"]["static"]
+        self.assertNotIn("strategy", job)
+        runs = [step["run"] for step in job["steps"] if "run" in step]
+        check = next(run for run in runs if "backend_test_shard.py static" in run)
+        self.assertNotIn("--cov", check)
+        self.assertIn("--junitxml=junit-static.xml", check)
+        validate = next(run for run in runs if "validate_junit.py" in run)
+        self.assertIn("--require-no-skips", validate)
+        self.assertIn("junit-static.xml", validate)
+
     def test_every_secret_gated_variable_reaches_the_test_job_as_a_secret(self):
         policy = load_skip_policy(self.github / "scripts/backend-allowed-skips.json")
         self.assertTrue(policy.secret_gated)
@@ -332,5 +380,11 @@ class WorkflowSkipPolicyTests(unittest.TestCase):
     def test_new_helper_and_test_changes_trigger_backend_ci(self):
         events = self.workflow["on"] if "on" in self.workflow else self.workflow[True]
         for event in ("push", "pull_request"):
-            for name in ("validate_backend_skips.py", "test_validate_backend_skips.py"):
+            for name in (
+                "validate_backend_skips.py",
+                "test_validate_backend_skips.py",
+                "backend_test_split.py",
+                "test_backend_test_split.py",
+                "backend-test-durations.json",
+            ):
                 self.assertIn(f".github/scripts/{name}", events[event]["paths"])

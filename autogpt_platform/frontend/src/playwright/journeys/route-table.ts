@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
 import type { ExpectedResponse } from "./guard";
+import { PHONE_VIEWPORT } from "./phone-layout";
 
 // Which pages the route crawl visits, as whom, and what each one must show.
 // The pages come from src/app at test time (listAppRoutes), so a page added
@@ -14,9 +15,11 @@ export type Access = "public" | "signed-in" | "admin";
 export type Who = "visitor" | "user" | "admin";
 
 /**
- * An open bug a page fails on. The page is left out of its group and crawled
- * in a test of its own per bug, pinned to it (its visit is in the spec's
- * REPRODUCTIONS when a plain one doesn't show the bug every time).
+ * An open bug a page fails on, for one of the people it's crawled as. That
+ * visit is left out of its group and crawled in a test of its own per bug,
+ * pinned to it (its visit is in the spec's REPRODUCTIONS when a plain one
+ * doesn't show the bug every time). The page's other visits stay in their
+ * groups: a bug that shows for them too gets a pin for each.
  */
 export interface KnownBug {
   route: string;
@@ -31,6 +34,10 @@ export interface KnownBug {
   /** Other pages can show it too, depending on the data they list. Their
    *  groups don't fail on it: this bug's own test pins it. */
   showsElsewhere?: boolean;
+  /** It shows at phone width, so only a visit that ran the crawl's phone
+   *  check could see it: a try whose other checks left that check no time
+   *  doesn't count. */
+  atPhoneWidth?: boolean;
 }
 
 export interface RouteRule {
@@ -48,6 +55,12 @@ export interface RouteRule {
   shows?: string;
   /** Showing the error card is the page's job. */
   showsErrorCard?: boolean;
+  /**
+   * The page is only for people with this flag on: anyone else gets the
+   * not-found page. A visit expects that page while the flags its browser is
+   * served (fixtures.ts) leave the flag off.
+   */
+  onlyWithFlag?: string;
   /** API responses of 400 or more the page gets by design. */
   expectedResponses?: ExpectedResponse[];
   /** It ends the session it is opened with, so it gets one of its own. */
@@ -60,33 +73,71 @@ export interface RouteRule {
    * self-hosted stack it is a 404.
    */
   hostedOnly?: boolean;
+  /**
+   * A page slow by design gets this long to land, and its visit this long
+   * in all, its phone check included, in place of the crawl's defaults (20 s
+   * and 30 s). The reason says why it needs them.
+   */
+  landingTimeoutMs?: number;
+  visitTimeoutMs?: number;
 }
 
-/**
- * An open bug that shows now and then on pages that are otherwise fine, with
- * no visit that shows it every time, so no test can pin it: CI accepts a
- * pinned test only if it fails every run. A group notes it on its pages with
- * an annotation, rather than fail on it.
- */
-export interface IntermittentBug {
-  issue: number;
-  what: string;
-  problem: RegExp;
+// A bug no visit shows every time can't be pinned here: it goes in
+// INTERMITTENT_BUGS (intermittent-bugs.ts), with the pages it has been seen
+// on, where it is noted rather than failed on.
+
+// A problem as the crawl's phone check words it (phone-layout.ts), `rest`
+// following its "at <width> px wide ".
+function phoneProblem(rest: RegExp) {
+  return new RegExp(`^at ${PHONE_VIEWPORT.width} px wide ${rest.source}`);
 }
 
-export const INTERMITTENT_BUGS: IntermittentBug[] = [
-  {
-    issue: 16925,
-    what: "a page throws React error #418 (HTML) while it hydrates, now and then",
-    problem:
-      /Minified React error #418; visit https:\/\/react\.dev\/errors\/418\?args\[\]=HTML/,
-  },
+// What a settings or admin page shows at phone width when it is wider than
+// the screen: its shell's ScrollArea clips sideways, and Radix's table
+// wrapper inside it lets the content grow wider than the screen, so the
+// viewport cuts off the controls on its right, and a person can't scroll to
+// them. Each pin names the controls its page loses that way, so a control
+// cut off any other way, or a new one, still fails.
+function cutOffByTheShell(controls: RegExp) {
+  return phoneProblem(
+    new RegExp(
+      `its (${controls.source}) is cut off on the right, by div\\[data-slot="scroll-area-viewport"\\]: `,
+    ),
+  );
+}
+
+// Issues for the layout bugs the phone check found. Each pattern names its
+// bug's boxes and controls by their text, a test id or a data-slot rather
+// than their classes, so a restyle doesn't break it: `\S*` stands for any
+// selector.
+const ADMIN_CUT_OFF = 17502;
+
+// The admin pages' filters, and their tables' row actions in every state a
+// row can be in, with the pager. Which ones a page loses depends on its data.
+const ADMIN_SHELL_CONTROLS: Record<string, RegExp> = {
+  "/admin/diagnostics":
+    /button\S* "Refresh"|button\[data-slot="button"\]|button\[data-slot="tabs-trigger"\] "[^"]+ \(\d+\)"/,
+  "/admin/spending":
+    /input\S* "Search users by[^"]*"|button\S* "(Export CSV|Copilot Usage CSV|All|Rate Limits|Add Dollars|Previous|Next)"|button\[data-slot="button"\]/,
+};
+
+export const KNOWN_BUGS: KnownBug[] = [
+  ...Object.entries(ADMIN_SHELL_CONTROLS).map(
+    ([route, controls]): KnownBug => ({
+      route,
+      issue: ADMIN_CUT_OFF,
+      who: "admin",
+      what: "on a phone, the admin page's filters and tables run off the screen",
+      problem: cutOffByTheShell(controls),
+      atPhoneWidth: true,
+    }),
+  ),
 ];
 
-export const KNOWN_BUGS: KnownBug[] = [];
-
-export function hasKnownBug(route: string) {
-  return KNOWN_BUGS.some((bug) => bug.route === route);
+/** Whether the page has a known bug pinned for `who`: that visit is crawled
+ *  in the bug's own test instead of its group. */
+export function hasKnownBug(route: string, who: Who) {
+  return KNOWN_BUGS.some((bug) => bug.route === route && bug.who === who);
 }
 
 const MISSING_OAUTH_PARAMETERS = {
@@ -101,8 +152,15 @@ export const ROUTE_RULES: Record<string, RouteRule> = {
   },
   "/account-closed": {
     reason:
-      "is for a closed account; an open one goes back to the app, which opens Home",
+      "is for a closed account; an open one goes back to the app, which opens Home. It probes the account for 6 s or more, reloads at /, which sends it on to /home: 34 s in all on a busy runner, past the 20 s every page gets to land",
     landsOn: "/home",
+    landingTimeoutMs: 40_000,
+    visitTimeoutMs: 50_000,
+  },
+  "/copilot/styleguide": {
+    reason:
+      "a developer page, linked from nowhere, that renders every copilot tool sample: on a busy runner its checks run past the 30 s a visit gets",
+    visitTimeoutMs: 50_000,
   },
   "/logout": {
     reason: "signs the user out, then opens the login page",
@@ -142,6 +200,21 @@ export const ROUTE_RULES: Record<string, RouteRule> = {
     reason:
       "Billing: a self-hosted stack without payments answers it with the not-found page (useBillingStatus)",
     hostedOnly: true,
+  },
+  "/settings/organization": {
+    reason:
+      "Organizations: only a person with them on has the page, and anyone else gets the not-found page. The crawl's people have them off: hosted-flags.json leaves SHOW_ORG_SETTINGS out, because CI also hands that file to the backend as FORCE_FLAG_ overrides, and one for this flag would switch every admin's grant off",
+    onlyWithFlag: "SHOW_ORG_SETTINGS",
+  },
+  "/teams": {
+    reason:
+      "All teams: only a person with organizations on, in a company organization, has the page (useTeamPagesGate), and anyone else gets the not-found page. The crawl's people have organizations off, as at Organization settings. With them on, a personal account still gets the not-found page, so a crawl serving them on would need a company's member",
+    onlyWithFlag: "SHOW_ORG_SETTINGS",
+  },
+  "/teams/[teamId]": {
+    reason:
+      "a team's place: as with All teams, only a person with organizations on, in a company organization, has it (useTeamPagesGate), and anyone else, the crawl's people included, gets the not-found page",
+    onlyWithFlag: "SHOW_ORG_SETTINGS",
   },
   "/profile/dashboard": {
     reason: "an old link: the page moved to Settings",
@@ -233,6 +306,49 @@ export const ROUTE_RULES: Record<string, RouteRule> = {
     showsErrorCard: true,
     shows: "Error code: bad_oauth_callback",
   },
+  "/auth/other-account": {
+    reason:
+      "where an emailed link for another account leads: it names the account that's signed in, and once signed out says to open the link again",
+    access: "public",
+  },
+};
+
+/** What a page's tab says when the page doesn't name itself. */
+export const APP_TITLE = "AutoGPT Platform";
+
+/**
+ * What the tab says once a page that names itself has loaded; every other
+ * page's says APP_TITLE. A visit that sends the person on is checked
+ * against the page it lands on. A dynamic route's title names what the page
+ * shows, so it is a pattern here, which the route's sample can make exact.
+ */
+export const PAGE_TITLES: Record<string, string | RegExp> = {
+  "/artifacts": "Files – AutoGPT Platform",
+  "/desktop-screen-off": "Desktop view ended – AutoGPT Platform",
+  "/library": "Library – AutoGPT Platform",
+  "/library/agents/[id]": /^.+ - Library - AutoGPT Platform$/,
+  "/library/followups": "Scheduled – AutoGPT Platform",
+  "/library/skills": "Skills – AutoGPT Platform",
+  "/marketplace": "Marketplace - AutoGPT Platform",
+  "/marketplace/agent/[creator]/[slug]": /^.+ - AutoGPT Marketplace$/,
+  "/marketplace/creator/[creator]": /^.+ - AutoGPT Store$/,
+  "/marketplace/experts/[expertId]":
+    /^.+, .+ · AI Expert - AutoGPT Marketplace$/,
+  "/marketplace/skills": "Skills - AutoGPT Marketplace",
+  "/marketplace/skills/[slug]": /^.+ - AutoGPT Marketplace$/,
+  // Its title shows until it sends the person on to Settings, where its
+  // visit is checked; the app's tab-title test holds its layout to it.
+  "/profile/dashboard": "Creator Dashboard – AutoGPT Platform",
+  "/profile/oauth-apps": "OAuth Apps - AutoGPT Platform",
+  "/profile/settings": "Settings – AutoGPT Platform",
+  "/settings/account": "Account – AutoGPT Platform",
+  "/settings/billing": "Billing – AutoGPT Platform",
+  "/settings/creator-dashboard": "Creator dashboard – AutoGPT Platform",
+  "/settings/memory": "Memory – AutoGPT Platform",
+  "/share/[token]": "Shared Workflow Run - AutoGPT",
+  "/share/chat/[token]": "Shared Chat - AutoGPT",
+  "/tour": "Watch AutoGPT build a working agent in 60 seconds",
+  "/tour/chat": "Watch AutoGPT build a working agent in 60 seconds",
 };
 
 /** The route crawl's test that samples a page with a dynamic segment. */
@@ -276,6 +392,16 @@ export const DYNAMIC_ROUTES: Record<string, DynamicRoute> = {
     sampledIn: "own data",
     sample:
       "an unknown setup link, which shows the page's own failure state: only a chat bot makes real ones",
+  },
+  "/org/invite/[token]": {
+    sampledIn: "own data",
+    sample:
+      "an unknown invitation link, which shows the page's own not-found state: a real one needs a team organization, which the stack's organizations-off flags can't make",
+  },
+  "/teams/[teamId]": {
+    sampledIn: "own data",
+    sample:
+      "an unknown team, which shows what the crawl's people get at any team's place, the not-found page: a real one needs a team organization, which the stack's organizations-off flags can't make",
   },
   "/share/[token]": { sampledIn: "shared", sample: "a run the journey shares" },
   "/share/chat/[token]": {
@@ -348,6 +474,13 @@ function addsSegment(folder: string) {
 
 export function isDynamic(route: string) {
   return route.includes("[");
+}
+
+/** Whether a visit to `route`, in a browser served `flags`, must find the
+ *  not-found page: the page is only for people with a flag those leave off. */
+export function showsNotFound(route: string, flags: Record<string, unknown>) {
+  const flag = ROUTE_RULES[route]?.onlyWithFlag;
+  return flag !== undefined && flags[flag] !== true;
 }
 
 export function accessOf(route: string): Access {

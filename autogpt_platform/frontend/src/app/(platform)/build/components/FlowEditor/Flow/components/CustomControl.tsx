@@ -19,6 +19,8 @@ import {
   SquareUnlock02Icon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { useBuilderTenantScope } from "@/app/(platform)/build/hooks/useBuilderTenantScope";
+import { getBuilderHref } from "@/services/org-team/builder";
 
 export const CustomControls = memo(
   ({
@@ -35,6 +37,7 @@ export const CustomControls = memo(
     const [isTutorialLoading, setIsTutorialLoading] = useState(false);
     const searchParams = useSearchParams();
     const router = useRouter();
+    const tenantScope = useBuilderTenantScope();
 
     useEffect(() => {
       setTutorialLoadingCallback(setIsTutorialLoading);
@@ -46,7 +49,13 @@ export const CustomControls = memo(
 
       const flowId = searchParams.get("flowID");
       if (flowId) {
-        router.push("/build?view=new");
+        router.push(
+          getBuilderHref({
+            view: "new",
+            organizationId: tenantScope.organizationId,
+            teamId: tenantScope.teamId,
+          }),
+        );
         return;
       }
 
@@ -107,7 +116,7 @@ export const CustomControls = memo(
     return (
       <div
         data-id="custom-controls"
-        className="absolute bottom-4 left-4 z-10 flex flex-col items-center gap-2 rounded-full bg-surface px-1 py-2 shadow-lg"
+        className="absolute bottom-4 left-4 z-raised flex flex-col items-center gap-2 rounded-pill bg-surface px-1 py-2 shadow-lg"
       >
         {controls.map((control) => (
           <Tooltip key={control.id} delayDuration={0}>

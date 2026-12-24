@@ -32,6 +32,13 @@
         "EXPO_PUBLIC_API_URL": "https://backend.agpt.co",
         "EXPO_PUBLIC_SENTRY_ENVIRONMENT": "production"
       }
+    },
+    "production-apk": {
+      "extends": "production",
+      "distribution": "internal",
+      "android": {
+        "buildType": "apk"
+      }
     }
   },
   "submit": {
