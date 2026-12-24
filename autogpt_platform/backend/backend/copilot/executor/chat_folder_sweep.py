@@ -37,6 +37,8 @@ logger = logging.getLogger(__name__)
 
 SWEEP_INTERVAL_SECONDS = 300
 _IDS_PER_QUESTION = 500
+# Like the mark of a renamed folder, no chat's folder has this in its name.
+_SET_ASIDE_MARK = ".kept-"
 
 
 def start_chat_folder_sweep(
@@ -61,7 +63,7 @@ def _sweep_regularly(running_chats: Callable[[], Collection[str]]) -> None:
         try:
             removed = remove_folders_of_gone_chats(running_chats)
             if removed:
-                logger.info(f"Removed the folders of {removed} chats that are gone")
+                logger.info(f"Removed {removed} folders of chats that are gone")
         except MissingRouteError:
             logger.info("The database service is on an older release; no folder swept")
         except Exception as e:
@@ -70,36 +72,58 @@ def _sweep_regularly(running_chats: Callable[[], Collection[str]]) -> None:
 
 
 def remove_folders_of_gone_chats(running_chats: Callable[[], Collection[str]]) -> int:
-    """Returns how many chats' folders it removed."""
+    """Returns how many folders it removed."""
     remove_cleared_project_dirs()
-    folders = _chat_folders()
-    gone = folders.keys() - _existing_chats(list(folders))
+    names = _folder_names()
+    folders = {
+        chat_id: _state_of(name)
+        for name in names
+        if (chat_id := chat_of_project_dir(name))
+    }
+    set_aside = {name: chat_id for name in names if (chat_id := _set_aside_for(name))}
+    asked = folders.keys() | set(set_aside.values())
+    gone = asked - _existing_chats(list(asked))
     # Asked after the database: a chat made since with the same id has its first
     # turn running by the time it has a folder.
     gone -= set(running_chats())
-    removed = 0
-    for chat_id in gone:
-        name = f"{encoded_workspace_prefix()}{chat_id}"
-        if _state_of(name) != folders[chat_id]:
-            continue
-        cleared = clear_project_dir(name, "of a chat that is gone")
-        if not cleared:
-            continue
-        # Again, now that nothing can take its place any more: a new chat's folder
-        # may have, right before the rename.
-        if _state_of(os.path.basename(cleared)) != folders[chat_id]:
-            _put_back(cleared, name)
-            continue
-        shutil.rmtree(cleared, ignore_errors=True)
-        removed += not os.path.exists(cleared)
-    return removed
+    removed = [
+        _remove_folder(chat_id, folders[chat_id]) for chat_id in gone & folders.keys()
+    ]
+    # Nothing uses or replaces these, so they need no second look.
+    removed += [
+        _delete(os.path.join(projects_base(), name))
+        for name, chat_id in set_aside.items()
+        if chat_id in gone
+    ]
+    return sum(removed)
+
+
+def _remove_folder(chat_id: str, seen: tuple[int, int] | None) -> bool:
+    """Remove a chat's folder, unless it isn't the one that was *seen* any more."""
+    name = f"{encoded_workspace_prefix()}{chat_id}"
+    if _state_of(name) != seen:
+        return False
+    cleared = clear_project_dir(name, "of a chat that is gone")
+    if not cleared:
+        return False
+    # Again, now that nothing can take its place any more: a new chat's folder
+    # may have, right before the rename.
+    if _state_of(os.path.basename(cleared)) != seen:
+        _put_back(cleared, name)
+        return False
+    return _delete(cleared)
+
+
+def _delete(path: str) -> bool:
+    shutil.rmtree(path, ignore_errors=True)
+    return not os.path.exists(path)
 
 
 def _put_back(cleared: str, name: str) -> None:
     """Give a folder back to the chat that has the id now. If that chat has made
-    another one by then, this one keeps a name that no sweep deletes. If the disk
-    refuses that too, it stays as it was renamed, and the next sweep deletes it."""
-    for given in (name, f"{name}.kept-{uuid4().hex}"):
+    another one by then, this one is set aside until the chat is gone too. If the
+    disk refuses that, it stays as it was renamed, and the next sweep deletes it."""
+    for given in (name, f"{name}{_SET_ASIDE_MARK}{uuid4().hex}"):
         try:
             os.rename(cleared, os.path.join(projects_base(), given))
         except OSError as e:
@@ -109,17 +133,17 @@ def _put_back(cleared: str, name: str) -> None:
             return
 
 
-def _chat_folders() -> dict[str, tuple[int, int] | None]:
-    """The chats with a folder here, and the state each folder is in."""
+def _set_aside_for(name: str) -> str | None:
+    """The chat ``_put_back`` set this folder aside for, if it did."""
+    chats_folder, mark, _ = name.partition(_SET_ASIDE_MARK)
+    return chat_of_project_dir(chats_folder) if mark else None
+
+
+def _folder_names() -> list[str]:
     try:
-        names = os.listdir(projects_base())
+        return os.listdir(projects_base())
     except FileNotFoundError:
-        return {}
-    return {
-        chat_id: _state_of(name)
-        for name in names
-        if (chat_id := chat_of_project_dir(name))
-    }
+        return []
 
 
 def _state_of(name: str) -> tuple[int, int] | None:

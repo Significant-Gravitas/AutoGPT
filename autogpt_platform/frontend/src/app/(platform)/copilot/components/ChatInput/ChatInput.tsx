@@ -161,6 +161,9 @@ interface Props {
   textOnly?: boolean;
   /** The page's own composer: it takes over the chat frame's message box. */
   takesFrameHandoff?: boolean;
+  /** For a host whose messages are short answers: the on-screen keyboard's
+   *  Return sends, where it otherwise adds a line. */
+  submitOnTouchEnter?: boolean;
 }
 
 // memo-boundary: the chat page re-renders on every streamed flush, and the
@@ -200,6 +203,7 @@ export const ChatInput = memo(function ChatInput({
   atReset,
   textOnly = false,
   takesFrameHandoff = false,
+  submitOnTouchEnter = false,
 }: Props) {
   const isDryRun = useCopilotUIStore((s) => s.isDryRun);
   const setIsDryRun = useCopilotUIStore((s) => s.setIsDryRun);
@@ -636,6 +640,7 @@ export const ChatInput = memo(function ChatInput({
               disabled={isInputDisabled}
               placeholder={resolvedPlaceholder}
               onMultilineChange={setIsMultiline}
+              submitOnTouchEnter={submitOnTouchEnter}
               className={cn(
                 "max-md:max-h-32",
                 stacked && "px-0.5 py-1",
