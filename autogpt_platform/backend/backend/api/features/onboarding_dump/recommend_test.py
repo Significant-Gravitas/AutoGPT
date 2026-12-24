@@ -226,6 +226,38 @@ async def test_recommended_providers_includes_hosted_mcp_inbox_tools(
 
 
 @pytest.mark.asyncio
+async def test_an_inbox_tool_this_environment_cannot_connect_is_not_recommended(
+    mocker: MockerFixture,
+):
+    # Zendesk is OAuth-only: where its client id and secret are unset,
+    # known_providers() leaves it out. Its mail is still detected, but it
+    # never becomes a recommendation or a connect button.
+    mocker.patch.object(service.db, "get_dump", AsyncMock(return_value=None))
+    mocker.patch.object(
+        recommend, "known_providers", return_value={p: None for p in KNOWN}
+    )
+    mocker.patch.object(
+        service,
+        "get_detected_tools",
+        AsyncMock(
+            return_value=(
+                SimpleNamespace(scanned_providers=["google"]),
+                [_detected("zendesk"), _detected("github")],
+            )
+        ),
+    )
+
+    response = await service.get_recommended_providers(USER_ID)
+    assert [p.provider for p in response.providers] == ["github"]
+
+    view = await service.get_detected_tools_view(USER_ID)
+    assert [(t.slug, t.provider_id) for t in view.tools] == [
+        ("zendesk", None),
+        ("github", "github"),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_recommended_providers_merges_stored_picks_before_inbox_tools(
     mocker: MockerFixture,
 ):
