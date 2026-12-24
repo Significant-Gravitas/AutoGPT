@@ -203,6 +203,50 @@ def loads(
     return parsed
 
 
+MIN_STORABLE_INT = -(2**63)
+MAX_STORABLE_INT = 2**64 - 1
+# Every whole number of up to 18 digits fits in 64 bits.
+_LONG_DIGIT_RUN = re.compile(r"\d{19}")
+
+
+def whole_number_past_64_bits(text: str, parsed: Any) -> str | None:
+    """Where in ``text`` a whole number outside the 64-bit range sits, or
+    ``None`` if it holds none. ``parsed`` is ``loads(text)``.
+
+    orjson turns such a number into a lossy float, and block outputs cannot
+    hold it as an int. ``""`` means the whole document.
+    """
+    if not _LONG_DIGIT_RUN.search(text) or not _holds_a_float(parsed):
+        return None
+    # orjson refuses numbers past a double's range (~309 digits), so this
+    # stays well inside Python's int digit limit.
+    pending: list[tuple[Any, list[str | int]]] = [(json.loads(text), [])]
+    while pending:
+        value, path = pending.pop()
+        if isinstance(value, dict):
+            pending.extend((child, [*path, key]) for key, child in value.items())
+        elif isinstance(value, list):
+            pending.extend((child, [*path, i]) for i, child in enumerate(value))
+        elif isinstance(value, int) and not (
+            MIN_STORABLE_INT <= value <= MAX_STORABLE_INT
+        ):
+            return _format_error_path(path)
+    return None
+
+
+def _holds_a_float(data: Any) -> bool:
+    pending = [data]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, float):
+            return True
+        if isinstance(value, dict):
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+    return False
+
+
 _SchemaTypeFingerprint = tuple[tuple[int, type[Any]], ...]
 _SchemaCacheKey = tuple[bytes, _SchemaTypeFingerprint]
 
