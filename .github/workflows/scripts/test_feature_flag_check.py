@@ -1423,9 +1423,9 @@ class TestSnapshotDiscovery(unittest.TestCase):
     def setUp(self):
         script = pr_check_download()["run"]
         self.runs_filter, self.artifacts_filter = re.findall(r"--jq '([^']*)'", script)
-        self.pick = re.search(
+        self.pick, self.fallback = re.findall(
             r"""jq -rn --argjson started "\$eligible" '([^']*)'""", script
-        ).group(1)
+        )
 
     def jq(self, program: str, data: str, *options: str) -> str:
         return subprocess.run(
@@ -1507,6 +1507,16 @@ class TestSnapshotDiscovery(unittest.TestCase):
 
         self.assertEqual(tried, [1])
 
+    def test_without_the_artifact_list_the_newest_eligible_runs_are_tried(self):
+        runs = [snapshot_run(n, "master", "schedule", at(n)) for n in range(1, 8)]
+        runs.append(snapshot_run(9, "dev", "pull_request", at(9)))
+        runs.append(snapshot_run(3, "master", "schedule", at(50)))  # re-run last
+        started = self.jq(self.runs_filter, json.dumps(runs), "-c").strip()
+
+        picked = self.jq(self.fallback, "", "-rn", "--argjson", "started", started)
+
+        self.assertEqual([int(n) for n in picked.split()], [3, 7, 6, 5, 4])
+
     def test_without_an_eligible_artifact_nothing_is_tried(self):
         pull_request_only = [snapshot_artifact(2)]
 
@@ -1542,7 +1552,13 @@ for ((i = 0; i < ${#args[@]}; i++)); do
 done
 case "$1 $2" in
   "run list") jq -c "$filter" "$FAKE/runs.json" ;;
-  "api --paginate") jq "$filter" "$FAKE/artifacts.json" ;;
+  "api --paginate")
+    if [ -f "$FAKE/artifact-list-down" ]; then
+      echo "HTTP 502: Bad Gateway" >&2
+      exit 1
+    fi
+    jq "$filter" "$FAKE/artifacts.json"
+    ;;
   "run download")
     echo "$3" >> "$FAKE/tried"
     mkdir -p "$dir"
@@ -1667,6 +1683,21 @@ class TestSnapshotDownloadScript(unittest.TestCase):
         self.assertFalse((self.temp / "flag-snapshot").exists())
         self.assertEqual(
             result.stdout.splitlines()[-1], "No snapshot could be downloaded."
+        )
+
+    def test_when_the_artifact_list_fails_the_newest_runs_are_tried(self):
+        runs = [snapshot_run(n, "master", "schedule", at(n)) for n in (1, 2, 3)]
+        # Without the list, run 3 is tried too; its download fails, as it would
+        # for a run that reused a snapshot and so has no posthog-flag-keys.
+        self.github(runs, [snapshot_artifact(n) for n in (1, 2)], broken=[3])
+        (self.fake / "artifact-list-down").write_text("", encoding="utf-8")
+
+        result = self.run_script()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.tried(), ["3", "2"])
+        self.assertEqual(
+            result.stdout.splitlines()[-1], "Downloaded the snapshot from run 2."
         )
 
     def test_with_no_snapshot_published_nothing_is_downloaded(self):

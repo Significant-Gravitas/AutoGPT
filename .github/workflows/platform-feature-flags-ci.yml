@@ -53,8 +53,9 @@ jobs:
         # uploaded: a manual run or re-run started after a flag was created
         # beats a slower run that read PostHog before it. Every page of the
         # artifact list is read, so uploads under the same name from other
-        # runs can't push a snapshot out of sight. If a download fails, the
-        # next run is tried, up to five, each into a folder of its own. A
+        # runs can't push a snapshot out of sight; if that list can't be read
+        # at all, the newest eligible runs are tried directly. If a download
+        # fails, the next run is tried, up to five, each into its own folder. A
         # push that reused a snapshot publishes it under another name, so it
         # neither wins nor hides an older read. With none, the check below
         # warns and passes. The snapshot workflow's push download runs this
@@ -65,10 +66,16 @@ jobs:
             --json databaseId,headBranch,event,startedAt \
             --jq '[.[] | select((.headBranch == "dev" or .headBranch == "master") and (.event == "push" or .event == "schedule" or .event == "workflow_dispatch")) | {key: (.databaseId | tostring), value: .startedAt}] | from_entries') \
             || eligible="{}"
-          candidates=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=posthog-flag-keys&per_page=100" \
-            --jq '.artifacts[] | select(.expired | not) | .workflow_run.id' \
-            | jq -rn --argjson started "$eligible" '[inputs | tostring | select($started[.])] | unique | sort_by($started[.]) | reverse | .[:5][]') \
-            || candidates=""
+          if ids=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=posthog-flag-keys&per_page=100" \
+            --jq '.artifacts[] | select(.expired | not) | .workflow_run.id'); then
+            candidates=$(printf '%s\n' "$ids" \
+              | jq -rn --argjson started "$eligible" '[inputs | tostring | select($started[.])] | unique | sort_by($started[.]) | reverse | .[:5][]') \
+              || candidates=""
+          else
+            # The artifact list failed: try the newest eligible runs themselves.
+            candidates=$(jq -rn --argjson started "$eligible" '$started | to_entries | sort_by(.value) | reverse | .[:5][] | .key') \
+              || candidates=""
+          fi
           for run_id in $candidates; do
             attempt="$RUNNER_TEMP/flag-snapshot-from-$run_id"
             if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \

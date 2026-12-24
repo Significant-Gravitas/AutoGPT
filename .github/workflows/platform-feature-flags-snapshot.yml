@@ -75,10 +75,16 @@ jobs:
             --json databaseId,headBranch,event,startedAt \
             --jq '[.[] | select((.headBranch == "dev" or .headBranch == "master") and (.event == "push" or .event == "schedule" or .event == "workflow_dispatch")) | {key: (.databaseId | tostring), value: .startedAt}] | from_entries') \
             || eligible="{}"
-          candidates=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=posthog-flag-keys&per_page=100" \
-            --jq '.artifacts[] | select(.expired | not) | .workflow_run.id' \
-            | jq -rn --argjson started "$eligible" '[inputs | tostring | select($started[.])] | unique | sort_by($started[.]) | reverse | .[:5][]') \
-            || candidates=""
+          if ids=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=posthog-flag-keys&per_page=100" \
+            --jq '.artifacts[] | select(.expired | not) | .workflow_run.id'); then
+            candidates=$(printf '%s\n' "$ids" \
+              | jq -rn --argjson started "$eligible" '[inputs | tostring | select($started[.])] | unique | sort_by($started[.]) | reverse | .[:5][]') \
+              || candidates=""
+          else
+            # The artifact list failed: try the newest eligible runs themselves.
+            candidates=$(jq -rn --argjson started "$eligible" '$started | to_entries | sort_by(.value) | reverse | .[:5][] | .key') \
+              || candidates=""
+          fi
           for run_id in $candidates; do
             attempt="$RUNNER_TEMP/flag-snapshot-from-$run_id"
             if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
