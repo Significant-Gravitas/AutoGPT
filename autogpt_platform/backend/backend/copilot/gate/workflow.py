@@ -145,6 +145,8 @@ async def _ask_from_now_on(user_id: str, card: PendingHumanReviewModel) -> None:
     key = step_rule_keys([card]).get(card.node_exec_id)
     if not key or not card.session_id:
         return
+    # Before the lookup, whose failure must cost only the wider rules.
+    await chat_rules.set_rule(card.session_id, user_id, key, "ask")
     try:
         chat = await get_chat_session_metadata(
             card.session_id, user_id, participants=True
@@ -155,6 +157,6 @@ async def _ask_from_now_on(user_id: str, card: PendingHumanReviewModel) -> None:
     except Exception:
         # The step already has its answer; a lost rule must not strand its run.
         logger.warning(
-            f"Could not set an ask rule from card {card.node_exec_id}",
+            f"Could not take back wider rules from card {card.node_exec_id}",
             exc_info=True,
         )

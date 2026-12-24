@@ -65,6 +65,24 @@ async def test_only_an_approved_subject_card_sets_a_rule(redis, status, keys):
     assert redis.data == {}
 
 
+async def test_a_failed_chat_lookup_costs_only_the_wider_rule(redis):
+    approved = _row(ReviewStatus.APPROVED)
+    with patch.object(
+        chat_rules, "get_chat_session_metadata", AsyncMock(side_effect=OSError)
+    ):
+        await chat_rules.set_answer_rules(
+            "s",
+            "u",
+            {"a": approved, "b": approved},
+            {"a": "allow", "b": "judge"},
+            {"a": "mcp:h/t", "b": "bash_exec"},
+            {"a": "expert", "b": "expert"},
+        )
+    assert await _rule("s", "mcp:h/t") == "allow"
+    assert await _rule("s", "bash_exec") == "judge"
+    assert await _rule("other-chat", "mcp:h/t") is None
+
+
 async def test_a_later_answer_replaces_the_rule(redis):
     await chat_rules.set_ask("s", "mcp:h/t", "u", None)
     await chat_rules.set_rule("s", "u", "mcp:h/t", "judge")

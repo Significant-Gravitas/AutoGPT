@@ -144,6 +144,23 @@ async def test_a_decline_by_someone_else_in_the_chat_takes_back_their_wider_rule
     assert await in_another_chat("creator") == "allow"
 
 
+async def test_a_decline_asks_in_its_chat_even_if_the_chat_lookup_fails(rows, redis):
+    key = f"block:{_BLOCK.id}"
+    await chat_rules.set_scoped_rule("expert", "user-1", None, key, "allow")
+    with patch(
+        f"{_WORKFLOW}.get_chat_session_metadata", AsyncMock(side_effect=OSError)
+    ):
+        finished = await workflow.finish_step_cards(
+            "user-1", [_card(ReviewStatus.REJECTED)]
+        )
+    assert finished.answered == [_STEP]
+
+    here = await chat_rules.rule_for("chat-1", key, "user-1", None)
+    elsewhere = await chat_rules.rule_for("chat-2", key, "user-1", None)
+    assert here is not None and here.rule == "ask"
+    assert elsewhere is not None and elsewhere.rule == "allow"
+
+
 async def test_a_step_answered_on_the_run_page_first_keeps_that_answer(rows, redis):
     rows.process_all_reviews_for_execution.side_effect = ValueError("already done")
     card = _card(ReviewStatus.APPROVED)

@@ -188,6 +188,27 @@ async def test_a_decline_takes_back_only_the_decliners_rule_for_every_chat(
         assert (await _propose(person, chat_id)).allowed is runs
 
 
+async def test_an_answer_is_handed_on_even_if_its_wider_rule_cannot_be_saved(
+    api: httpx.AsyncClient, people: People, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    guest = people.guest
+    await people.set_mode("ask_first")
+    card = await _propose(guest, people.chat_id)
+    handed_on = AsyncMock(return_value=True)
+    monkeypatch.setattr(review_service, "wake_for_held_calls", handed_on)
+
+    with monkeypatch.context() as failing:
+        lookup = AsyncMock(side_effect=ConnectionError("database is away"))
+        failing.setattr(chat_rules, "get_chat_session_metadata", lookup)
+        headers = people.headers(guest)
+        await _answer(api, card, headers, rule="allow", scope="expert")
+    lookup.assert_awaited_once()
+
+    handed_on.assert_awaited_once()
+    assert (await _propose(guest, people.chat_id)).allowed
+    assert not (await _propose(guest, await _own_chat(api, guest))).allowed
+
+
 async def test_a_deleted_chats_rule_is_not_the_next_persons_under_its_id(
     api: httpx.AsyncClient, accounts: Accounts
 ) -> None:
