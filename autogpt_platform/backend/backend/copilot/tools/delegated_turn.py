@@ -20,6 +20,7 @@ from backend.copilot.gate.held import (
     is_result_row,
     late_output,
 )
+from backend.copilot.hidden_rows import is_hidden_from_model
 from backend.copilot.markers import is_failure_marker
 from backend.copilot.model import CHAT_STATUS_IDLE, ChatMessage, ChatSession
 from backend.copilot.tree import HELD_IN_TREES_KEY, TREE_KEY
@@ -83,9 +84,13 @@ def delegated_turn(
 
 
 def last_said(rows: list[ChatMessage]) -> ChatMessage:
-    """The last of *rows* that says or does something. What a model thought is saved
-    in rows too, for the page only, and can come after its last words."""
-    said = [row for row in rows if row.role != "reasoning"]
+    """The last of *rows* that says or does something. What a model thought and what
+    the platform tells the user are rows for the page only, and can come after it."""
+    said = [
+        row
+        for row in rows
+        if row.role != "reasoning" and not is_hidden_from_model(row.metadata)
+    ]
     return next((r for r in reversed(said) if r.content or r.tool_calls), rows[-1])
 
 

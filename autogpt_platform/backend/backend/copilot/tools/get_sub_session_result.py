@@ -276,7 +276,11 @@ class GetSubSessionResultTool(BaseTool):
             terminal_result = _already_terminal_result(sub)
             refusal = no_answer(asked, actor)
         # A wait is for one task: another can be given there before it is read.
-        awaited = awaited_task(chat, delegator_id, actor) if borrowed else None
+        awaited = (
+            await awaited_task(chat, inner_session_id, delegator_id)
+            if borrowed and (queued or (asked is None and turn_in_flight))
+            else task_name(task)
+        )
         is_over = (
             borrowed
             and not queued
@@ -328,7 +332,7 @@ class GetSubSessionResultTool(BaseTool):
         elif is_over:
             # It ended on a card or a question, maybe since this copy was loaded: read
             # as after a wait.
-            waited, awaited = True, task_name(task)
+            waited = True
             outcome, result = "completed", SessionResult()
         elif effective_wait > 0:
             waited = True
@@ -413,7 +417,7 @@ class GetSubSessionResultTool(BaseTool):
         workspace_files = None
         if outcome == "completed" and borrowed:
             workspace_files = await files_of_the_task(
-                user_id, inner_session_id, task, went_on
+                user_id, inner_session_id, task, went_on, result.tool_calls
             )
         elif outcome == "completed":
             workspace_files = await _sub_workspace_files(

@@ -1,19 +1,26 @@
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
 import pytest
 
 from backend.copilot import model
 from backend.copilot.gate.held import _WAKE_KEY, HeldCall, _result_row
+from backend.copilot.hidden_rows import HIDDEN_FROM_MODEL_KEY
 from backend.copilot.markers import append_error_marker
 from backend.copilot.model import ChatMessage, ChatSession
+from backend.copilot.sdk.stream_accumulator import ToolCallEntry
 from backend.copilot.stream_registry import CANCELLED_MESSAGE
 from backend.copilot.tree import HELD_IN_TREES_KEY, TREE_KEY, root_envelope
 from backend.copilot.turn_queue import _refusal
 
 from . import delegated_answer
 from .expert_delegation import DELEGATED_TASK_KEY, SESSION_MESSAGE_OPENING
-from .models import ApprovalRequiredResponse, ClarificationNeededResponse
+from .models import (
+    ApprovalRequiredResponse,
+    ClarificationNeededResponse,
+    WorkspaceFileInfoData,
+)
 
 _TREE = "task-tree"
 _TASK = ChatMessage(
@@ -159,6 +166,34 @@ async def test_a_named_task_that_is_not_there(monkeypatch, first, told):
 
     assert got.outcome == "refused" and told in got.result.refusal
     assert "Private" not in repr(got.result)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends", ["a card", "words", "a stop"])
+async def test_a_notice_of_the_platforms_after_it_hides_nothing(monkeypatch, ends):
+    notice = ChatMessage(
+        role="assistant",
+        content="Your schedule was paused",
+        metadata={HIDDEN_FROM_MODEL_KEY: True},
+    )
+    thread = ChatSession.new("user-1", dry_run=False)
+    thread.messages = [_TASK, _said("The report", _CALL)]
+    if ends == "a stop":
+        append_error_marker(thread, CANCELLED_MESSAGE, retryable=False)
+    else:
+        thread.messages.append(_found(_CARD.model_dump_json()))
+    if ends == "words":
+        thread.messages.append(_said("Done."))
+
+    got = await _answer(monkeypatch, [*thread.messages, notice])
+
+    assert "schedule" not in repr(got.result)
+    if ends == "a stop":
+        assert got.outcome == "failed" and got.stopped is not None
+    elif ends == "words":
+        assert got.result.response_text == "The report\n\nDone."
+    else:
+        assert "waits for the user's approval" in got.result.response_text
 
 
 @pytest.mark.asyncio
@@ -367,7 +402,39 @@ async def test_files_are_not_listed_when_the_task_has_no_known_time(monkeypatch,
     listed = AsyncMock(return_value=[])
     monkeypatch.setattr(delegated_answer, "list_sub_workspace_files", listed)
 
-    files = await delegated_answer.files_of_the_task("user-1", "thread", task, None)
+    files = await delegated_answer.files_of_the_task("user-1", "thread", task, None, [])
 
     assert files is None
     listed.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_only_files_the_tasks_own_calls_wrote_are_named(monkeypatch):
+    """The user can write one after the rows were read. A screenshot is named by the
+    output of another tool than a write is."""
+    listed = [
+        WorkspaceFileInfoData(
+            file_id=name, name=name, path=name, mime_type="", size_bytes=1
+        )
+        for name in ("id-report", "id-screenshot", "id-users")
+    ]
+    monkeypatch.setattr(
+        delegated_answer, "list_sub_workspace_files", AsyncMock(return_value=listed)
+    )
+    calls = [
+        ToolCallEntry(
+            tool_call_id=name, tool_name=name, input={}, output=output, success=None
+        )
+        for name, output in {
+            "write_workspace_file": '{"file_id": "id-report"}',
+            "desktop_browser": '{"result": {"file_id": "id-screenshot"}}',
+            "web_search": None,
+        }.items()
+    ]
+    task = _TASK.model_copy(update={"created_at": datetime(2026, 12, 24, tzinfo=UTC)})
+
+    files = await delegated_answer.files_of_the_task(
+        "user-1", "thread", task, None, calls
+    )
+
+    assert [file.name for file in files or []] == ["id-report", "id-screenshot"]

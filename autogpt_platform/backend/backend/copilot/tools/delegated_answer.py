@@ -13,7 +13,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from backend.copilot.hidden_rows import visible_to_model
-from backend.copilot.markers import is_failure_marker
+from backend.copilot.markers import is_failure_marker, is_stopped_marker
 from backend.copilot.model import (
     ChatMessage,
     ChatSession,
@@ -34,7 +34,6 @@ from .delegated_turn import (
 )
 from .models import ResponseType, WorkspaceFileInfoData
 from .run_sub_session import list_sub_workspace_files
-from .stopped_sub_session import was_stopped
 
 logger = logging.getLogger(__name__)
 
@@ -107,7 +106,7 @@ def answer_in(
         return SavedAnswer(
             outcome="failed",
             result=SessionResult(),
-            stopped=part if was_stopped(part) else None,
+            stopped=part if is_stopped_marker(last) else None,
         )
     if is_refusal_note(last):
         return _refused(last.content or "")
@@ -133,10 +132,19 @@ def has_last_words(thread: ChatSession, delegator_id: str, actor: str) -> bool:
     return bool(rows) and _last_words(rows, actor) is not None
 
 
-def awaited_task(thread: ChatSession, delegator_id: str, actor: str) -> str | None:
-    """The name of the task a wait in *thread* is for. None when the last one there
-    has got to an end: what is waited for then is newer than this copy."""
-    if has_last_words(thread, delegator_id, actor):
+async def awaited_task(
+    thread: ChatSession, inner_session_id: str, delegator_id: str
+) -> str | None:
+    """The name of the task a wait is for, in a thread whose turn runs or waits in the
+    queue. When the last task has said its last words in *thread*, that copy is from
+    before the turn: the saved one has its first message, of a next task or of the same
+    one going on. None when it doesn't yet, so what is waited for is newer still."""
+    if _has_spoken(thread, delegator_id):
+        try:
+            thread = await get_saved_chat_session(inner_session_id) or thread
+        except Exception:
+            logger.warning("Could not read whose turn is waited for", exc_info=True)
+    if _has_spoken(thread, delegator_id):
         return None
     return task_name(task_message(thread, delegator_id))
 
@@ -165,17 +173,23 @@ async def files_of_the_task(
     inner_session_id: str,
     task: ChatMessage | None,
     went_on: ChatMessage | None,
+    calls: list[ToolCallEntry],
 ) -> list[WorkspaceFileInfoData] | None:
-    """The files written in the thread since the message *task*, until it *went_on*
-    without the task, if it did. None when the times aren't known: never those of the
-    whole thread."""
+    """The files the task's *calls* wrote, as they are now: in the thread since the
+    message *task*, until it *went_on* without the task, if it did. None when the times
+    aren't known.
+
+    The outputs of the calls name them. The time alone doesn't tell: the user can go on
+    after the rows were read and before the files are."""
     since = await _sent_at(inner_session_id, task)
     until = await _sent_at(inner_session_id, went_on)
     if since is None or (until is None and went_on is not None):
         return None
-    return await list_sub_workspace_files(
+    files = await list_sub_workspace_files(
         user_id, inner_session_id, written_from=since, written_until=until
     )
+    outputs = "\n".join(str(call.output or "") for call in calls)
+    return files and [file for file in files if file.file_id in outputs]
 
 
 def tool_call_entries(
@@ -212,6 +226,16 @@ def _unread(actor: str) -> str:
         "result once more with tool:get_sub_session_result. If it still can't be "
         "read, give the user the link to the thread, where they can see it."
     )
+
+
+def _has_spoken(thread: ChatSession, delegator_id: str) -> bool:
+    """Whether the delegator's last task said its last words. A card or a question is
+    not one of them here: the task goes on when it is answered."""
+    rows = _rows_of_the_task(thread, delegator_id, None)
+    if not rows:
+        return False
+    last = last_said(rows)
+    return last.role == "assistant" and not last.tool_calls
 
 
 def _starts_midway(thread: ChatSession) -> bool:

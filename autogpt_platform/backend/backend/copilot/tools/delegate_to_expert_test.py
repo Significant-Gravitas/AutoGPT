@@ -550,6 +550,63 @@ class TestTheUserGoesOnInTheThread:
         )
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "words, woken_is_saved", [(False, True), (True, True), (False, False)]
+    )
+    async def test_a_poll_keeps_to_a_task_that_goes_on_after_its_card(
+        self, words, woken_is_saved, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        """The user approves just after the copy was loaded, and another task is given
+        and done before the answer is read."""
+        parent, thread = await _delegate(mock_sessions)
+        rows = [_task_from(parent, "t-1"), _held("review-1")]
+        if words:
+            rows.append(ChatMessage(role="assistant", content="Please approve"))
+        woken = [*rows, _wake(_TREE)]
+        loaded = thread.model_copy(update={"messages": rows})
+        saved = thread.model_copy(
+            update={"messages": woken if woken_is_saved else rows}
+        )
+        mock_sessions[:] = [loaded]
+        monkeypatch.setattr(
+            delegated_answer,
+            "get_saved_chat_session",
+            AsyncMock(side_effect=lambda _id: saved),
+        )
+
+        async def streams(**_):
+            nonlocal saved
+            held = HeldCall(
+                review_id="review-1",
+                tool_name="send_email",
+                tool_call_id="sdk-1",
+                args={},
+                envelope=root_envelope(_TREE),
+            )
+            late = _result_row(held, "Sent", "approved")
+            ran = [
+                *woken,
+                ChatMessage(role="user", content=late.content, metadata=late.metadata),
+                ChatMessage(role="assistant", content="The first answer"),
+                _task_from(parent, "t-2"),
+                ChatMessage(role="assistant", content="The second answer"),
+            ]
+            saved = thread.model_copy(update={"messages": ran})
+            return "completed", SessionResult(response_text="Streamed")
+
+        polled = await _poll(
+            parent,
+            loaded,
+            monkeypatch,
+            registered=MagicMock(status="running", tool_call_id="any"),
+            wait=streams,
+        )
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert polled.status == "completed"
+        assert (polled.response or "").endswith("The first answer")
+
+    @pytest.mark.asyncio
     async def test_a_poll_of_a_task_that_is_done_waits_for_the_next(
         self, roster, mock_turn, mock_sessions, monkeypatch
     ):
