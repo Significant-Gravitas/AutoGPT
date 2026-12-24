@@ -5,6 +5,7 @@ import logging
 
 import pytest
 
+from backend.blocks import _person
 from backend.blocks._base import AnyBlockSchema
 from backend.blocks._person import PersonUse, refusal_for_a_teams_expert
 from backend.blocks.basic import StoreValueBlock
@@ -55,6 +56,13 @@ def test_a_new_block_that_says_nothing_is_refused_by_name_and_logged_once(
     assert "SomethingNewBlock" in logged and "person_use" in logged
     assert refusal is not None
     assert '"Something New"' in refusal and "doesn't say yet" in refusal
+
+
+def test_a_kind_of_use_this_does_not_know_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_person, "declared_use", lambda _: "a new kind")
+    assert "can't use" in str(refusal_for_a_teams_expert(StoreValueBlock()))
 
 
 @pytest.mark.asyncio

@@ -3,6 +3,7 @@ import logging
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from time import monotonic
 from typing import (
     Annotated,
     Any,
@@ -34,6 +35,7 @@ from prisma.models import ChatMessage as PrismaChatMessage
 from prisma.models import ChatSession as PrismaChatSession
 from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
+from backend.api.features.orgs.rollout import team_expert_chats_enabled
 from backend.data import ownership
 from backend.data.db_accessors import (
     LiveResourceAccessRevoked,
@@ -58,7 +60,7 @@ from backend.util.exceptions import (
 )
 from backend.util.feature_flag import Flag, is_feature_enabled
 
-from .autopilot_mode import AutopilotMode, kept_to_the_teams
+from .autopilot_mode import DEFAULT_MODE, AutopilotMode, kept_to_the_teams
 from .config import ChatConfig, CopilotLlmAuthProvider
 from .duplicate_message_id import is_duplicate_chat_message_id_error
 from .expert_kickoff import is_hidden_chat_message
@@ -672,6 +674,11 @@ class ChatSessionInfo(BaseModel):
         return None if self.metadata.team_expert else self.expert_id
 
     @property
+    def box_teams_expert_id(self) -> str | None:
+        """The team's expert this chat's own computer is made for."""
+        return self.expert_id if self.metadata.team_expert else None
+
+    @property
     def has_private_memory(self) -> bool:
         """Whether the chat reads its person's memory, or their expert's, and is
         learned from. Not one that others read too, nor one with a team's expert:
@@ -1265,6 +1272,29 @@ async def _get_session_from_cache(session_id: str) -> ChatSession | None:
     except Exception as e:
         logger.error(f"Failed to deserialize session {session_id}: {e}", exc_info=True)
         raise RedisError(f"Corrupted session data for {session_id}") from e
+
+
+# Each try for the lock waits up to two seconds (``_get_session_lock``).
+_SAVE_WAIT_TRIES = 5
+_SAVE_WAIT_SECONDS = 10
+
+
+async def get_saved_chat_session(session_id: str) -> ChatSession | None:
+    """A chat as the database has it, after a save that is under way. The cache can
+    hold rows whose save failed, and lacks those another pod is saving. Best effort:
+    a save that outlasts its lock, or Redis being down, isn't waited for. Whether the
+    caller may read the chat is theirs to check."""
+    started_at = monotonic()
+    for _ in range(_SAVE_WAIT_TRIES):
+        # Only waited for: a save must not wait for this read in turn.
+        async with _get_session_lock(session_id) as locked:
+            if locked:
+                break
+        # One try can take minutes on a Redis that is connected and doesn't answer.
+        # It isn't cancelled: a Redis call can swallow that.
+        if monotonic() - started_at >= _SAVE_WAIT_SECONDS:
+            break
+    return await _get_session_from_db(session_id)
 
 
 async def _get_session_from_db(session_id: str) -> ChatSession | None:
@@ -1923,6 +1953,8 @@ async def create_chat_session(
     # None too for an expert of the person's own, which the next lines look for.
     team_expert = await team_expert_actor(user_id, expert_id)
     if team_expert is not None:
+        if not await team_expert_chats_enabled(user_id):
+            raise ExpertNotFoundError(team_expert.expert_id)
         organization_id, team_id = team_expert.organization_id, team_expert.team_id
         # The platform's model, never a sign-in of the person's own, whoever
         # makes the chat: a subtask passes its parent's on.
@@ -2665,14 +2697,9 @@ async def update_session_llm_route(
 
 
 async def update_session_autopilot_mode(
-    session_id: str,
-    user_id: str,
-    mode: AutopilotMode,
-    *,
-    instead_of: AutopilotMode | None = None,
+    session_id: str, user_id: str, mode: AutopilotMode
 ) -> bool:
-    """Set the chat's approval mode from the next tool call on. *instead_of* is
-    the one it had, where the person didn't ask for the change.
+    """Set the chat's approval mode from the next tool call on.
 
     Written through the cache under the session lock, as the route change is,
     so a stale cached copy cannot put the chat back on its old mode.
@@ -2682,26 +2709,59 @@ async def update_session_autopilot_mode(
             raise RedisError(
                 f"Could not serialize mode update for session {session_id}"
             )
+        return await _write_autopilot_mode(session_id, user_id, mode)
 
-        updated = await chat_db().update_chat_session_autopilot_mode(
-            session_id, user_id, mode, instead_of
-        )
-        if not updated:
-            return False
 
-        try:
-            cached = await _get_session_from_cache(session_id)
-            if cached:
-                cached.metadata.autopilot_mode = mode
-                cached.metadata.autopilot_mode_before = instead_of
-                await cache_chat_session(cached)
-        except Exception as e:
-            logger.warning(
-                f"Cache mode update failed for session {session_id}; "
-                f"evicting so the next read takes the database's mode: {e}"
+async def keep_session_to_the_teams_mode(
+    session_id: str, user_id: str, teams: AutopilotMode | None
+) -> AutopilotMode:
+    """Move a chat with a team's expert to *teams*, the mode its managers set, if
+    the chat's own is looser, and answer with the one it has then.
+
+    Compared with the stored mode under the lock every change takes, so a
+    stricter one the person picks at the same moment stays.
+    """
+    async with _get_session_lock(session_id) as lock_acquired:
+        if not lock_acquired:
+            raise RedisError(
+                f"Could not serialize mode update for session {session_id}"
             )
-            await invalidate_session_cache(session_id)
-        return True
+        stored = await chat_db().get_chat_session_metadata(session_id)
+        chosen = stored.metadata.autopilot_mode if stored else None
+        mode = kept_to_the_teams(teams, chosen or DEFAULT_MODE)
+        if mode != (chosen or DEFAULT_MODE):
+            await _write_autopilot_mode(session_id, user_id, mode, instead_of=chosen)
+        return mode
+
+
+async def _write_autopilot_mode(
+    session_id: str,
+    user_id: str,
+    mode: AutopilotMode,
+    *,
+    instead_of: AutopilotMode | None = None,
+) -> bool:
+    """Under the session lock. *instead_of* is the mode the chat had, where the
+    person didn't ask for the change."""
+    updated = await chat_db().update_chat_session_autopilot_mode(
+        session_id, user_id, mode, instead_of
+    )
+    if not updated:
+        return False
+
+    try:
+        cached = await _get_session_from_cache(session_id)
+        if cached:
+            cached.metadata.autopilot_mode = mode
+            cached.metadata.autopilot_mode_before = instead_of
+            await cache_chat_session(cached)
+    except Exception as e:
+        logger.warning(
+            f"Cache mode update failed for session {session_id}; "
+            f"evicting so the next read takes the database's mode: {e}"
+        )
+        await invalidate_session_cache(session_id)
+    return True
 
 
 async def _with_stored_mutable_metadata(session: ChatSession) -> ChatSession | None:
@@ -2719,6 +2779,7 @@ async def _with_stored_mutable_metadata(session: ChatSession) -> ChatSession | N
         return session
     update = {
         "autopilot_mode": stored.metadata.autopilot_mode,
+        "autopilot_mode_before": stored.metadata.autopilot_mode_before,
         "onboarding_interview_stage": stored.metadata.onboarding_interview_stage,
         "onboarding_interview_ending": stored.metadata.onboarding_interview_ending,
         "onboarding_interview_first_task": (

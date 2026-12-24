@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 class PersonUse(Enum):
     """What a block does with the person it runs for."""
 
-    CANT_TELL = "unaware"
+    CANT_TELL = "cant_tell"
     """It takes no id of theirs and reaches nothing of the platform's."""
     NOTHING_OF_THEIRS = "nothing"
     """It can tell. Their id is for billing, a log line or a check; or what it
@@ -57,6 +57,8 @@ def refusal_for_a_teams_expert(block: "Block[Any, Any]") -> str | None:
         case None:
             _log_undeclared(type(block).__module__, type(block).__name__)
             why = "it doesn't say yet whether it works with one person's own account"
+        case _:
+            why = "it may work with one person's own account"
     return (
         f'An expert a team owns can\'t use the "{block.display_name}" step, because '
         f"{why}."

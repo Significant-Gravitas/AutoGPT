@@ -80,7 +80,7 @@ import math
 from asyncio import sleep
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from time import time
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from e2b import (
     AsyncSandbox,
@@ -128,6 +128,9 @@ from backend.util.sandbox_limits import SandboxLimitError
 from backend.util.sandbox_login import run_internal, take_baseline
 from backend.util.sandbox_metadata import MountState, SandboxMetadata, owned_by_user
 
+if TYPE_CHECKING:
+    from backend.copilot.model import ChatSessionInfo
+
 logger = logging.getLogger(__name__)
 
 _SANDBOX_KEY_PREFIX = "copilot:e2b:sandbox:"
@@ -152,6 +155,7 @@ Ceiling = tuple[str, ...] | None | _KeepCeiling
 METADATA_OWNER = "autogpt_owner"
 METADATA_KIND = "autogpt_kind"
 METADATA_USER = "autogpt_user"
+METADATA_TEAMS_EXPERT = "autogpt_teams_expert"
 # "attached" when the workspace volumes were mounted, "none" when creation had
 # to fall back to a volume-less box — visible in the E2B dashboard and API.
 METADATA_MOUNTS = "autogpt_mounts"
@@ -289,15 +293,37 @@ class SandboxOwner(BaseModel):
 
     kind: Literal["session", "expert"]
     id: str
+    # The expert a team owns that the chat is with. Its box is the chat's own, and
+    # a chat with anybody else never goes on with it, nor it with theirs.
+    teams_expert: str | None = None
 
     @classmethod
     def for_session(
-        cls, session_id: str, expert_id: str | None = None
+        cls,
+        session_id: str,
+        expert_id: str | None = None,
+        teams_expert: str | None = None,
     ) -> "SandboxOwner":
         """Expert sessions run on the expert's box; everything else per-session."""
         if expert_id:
             return cls(kind="expert", id=expert_id)
-        return cls(kind="session", id=session_id)
+        return cls(kind="session", id=session_id, teams_expert=teams_expert)
+
+    @classmethod
+    def for_chat(cls, chat: "ChatSessionInfo") -> "SandboxOwner":
+        """The computer the chat's turns run on: its own, or its private expert's."""
+        if chat.box_expert_id:
+            return cls(kind="expert", id=chat.box_expert_id)
+        return cls.of_the_chat_itself(chat)
+
+    @classmethod
+    def of_the_chat_itself(cls, chat: "ChatSessionInfo") -> "SandboxOwner":
+        """The computer that goes with the chat, never one that an expert keeps."""
+        return cls(
+            kind="session",
+            id=chat.session_id,
+            teams_expert=chat.box_teams_expert_id,
+        )
 
     @property
     def is_expert(self) -> bool:
@@ -331,7 +357,11 @@ class SandboxOwner(BaseModel):
         """Who the egress proxy sees this box as (``backend.util.e2b_network``),
         and which of the user's providers it may use (``None``: every one)."""
         return EgressOwner(
-            kind=self.kind, id=self.id, user_id=user_id, providers=providers
+            kind=self.kind,
+            id=self.id,
+            user_id=user_id,
+            providers=providers,
+            teams_expert=self.teams_expert,
         )
 
     def display_lock_key(self) -> str:
@@ -367,6 +397,7 @@ class SandboxOwner(BaseModel):
             user_id=user_id,
             session_id=session_id,
             expert_id=self.id if self.is_expert else None,
+            teams_expert=self.teams_expert,
             template=template,
             mounts=mounts,
         ).as_e2b()
@@ -442,10 +473,15 @@ async def _owned_info(
 def _refuse_unless_made_for(
     user_id: str | None, info: SandboxInfo, owner: SandboxOwner
 ) -> None:
-    if (info.metadata or {}).get(METADATA_USER) != user_id:
+    made_for = (info.metadata or {}).get(METADATA_USER), _teams_expert_of(info)
+    if made_for != (user_id, owner.teams_expert):
         raise SandboxNotOwnedError(
             f"Sandbox {info.sandbox_id} for {owner} was made for somebody else"
         )
+
+
+def _teams_expert_of(info: SandboxInfo) -> str | None:
+    return (info.metadata or {}).get(METADATA_TEAMS_EXPERT)
 
 
 async def _connect_pinned(
@@ -477,7 +513,8 @@ async def _connect_pinned(
     # this layer says so, and a box re-pinned for whoever reconnects would
     # let those processes act as them.  A mismatch pins the box with no user:
     # it keeps its egress and gets nothing swapped in.
-    swap_user_id = user_id if owned_by_user(stamped, user_id) else None
+    made_for_them = owned_by_user(stamped, user_id, teams_expert=owner.teams_expert)
+    swap_user_id = user_id if made_for_them else None
     if pin_egress and user_id and swap_user_id is None:
         logger.warning(
             "[E2B] Sandbox %.12s was not created for the user reconnecting to "
@@ -639,7 +676,9 @@ async def list_owned_sandboxes(
     owner: SandboxOwner, api_key: str, *, user_id: str | None = None
 ) -> list[SandboxInfo]:
     """The owner's boxes as E2B lists them, newest first; with *user_id*, only
-    the ones made for that person.
+    the ones made for that person.  A chat's are those made for it with the same
+    team's expert, or with none, as it is with now: its id may have been another
+    chat's before.
 
     A running box sorts before a paused one.  Listing never connects, so a
     paused box stays paused — connecting is what auto-resume reacts to.
@@ -662,6 +701,8 @@ async def list_owned_sandboxes(
         raise SandboxLookupError(
             f"E2B lookup of {owner}'s boxes failed: {exc}"
         ) from exc
+    if not owner.is_expert:
+        infos = [info for info in infos if _teams_expert_of(info) == owner.teams_expert]
     infos = sorted(infos, key=lambda info: info.started_at, reverse=True)
     running = [info for info in infos if info.state == SandboxState.RUNNING]
     paused = [info for info in infos if info.state != SandboxState.RUNNING]
@@ -717,8 +758,8 @@ async def _try_reconnect(
     everything on it that is not in a volume: the screen, running processes,
     installed tools.  *timeout* re-arms the box's running-time limit.
 
-    A chat's box that was not made for *user_id* counts as gone too, and stays
-    as it is.  One with no user on it was made for nobody signed in: every chat
+    A chat's box that was not made for *user_id*, or not for the same team's
+    expert or none, counts as gone too, and stays as it is.  One with no user on it was made for nobody signed in: every chat
     box has had its user on it since boxes were first stamped with an owner.
     """
     owner = _as_owner(owner)
@@ -1252,6 +1293,7 @@ async def get_or_create_sandbox(
     volume_mounts: Mapping[str, str] | None = None,
     *,
     expert_id: str | None = None,
+    teams_expert: str | None = None,
     user_id: str | None = None,
     count_turn: bool = True,
     providers: "Ceiling" = KEEP_CEILING,
@@ -1262,7 +1304,7 @@ async def get_or_create_sandbox(
     which know a session and maybe an expert rather than an owner.
     """
     return await get_or_create_owner_sandbox(
-        SandboxOwner.for_session(session_id, expert_id),
+        SandboxOwner.for_session(session_id, expert_id, teams_expert),
         api_key,
         timeout=timeout,
         template=template,
@@ -1526,10 +1568,12 @@ async def _forget_box(owner: SandboxOwner, sandbox_id: str) -> None:
 
 
 async def kill_sandbox(
-    session_id: str, api_key: str, *, user_id: str, sandbox_id: str | None = None
+    owner: SandboxOwner, api_key: str, *, user_id: str, sandbox_id: str | None = None
 ) -> bool:
     """Kill a deleted chat's boxes: the chat is gone, so is its scratch computer.
 
+    *owner* is the chat itself (``SandboxOwner.of_the_chat_itself``), read while it
+    was still there: it says which boxes were made for this chat.
     *sandbox_id* is what ``cached_chat_sandbox_id`` answered while the chat was
     still there: a new chat may be using the same id by now.  Any others stamped
     for both the chat and *user_id*, whose chat it was, are ended as well.  One
@@ -1537,14 +1581,15 @@ async def kill_sandbox(
     person's new chat loses its box if they reuse the id before this is done,
     and gets another with their volume on it.
 
-    Only ever touches *session* boxes: an expert session has none under its
-    own id, so deleting an expert chat leaves the expert's computer alone
+    Only ever touches *session* boxes: a private expert's chat has none under
+    its own id, so deleting one leaves the expert's computer alone
     (see ``kill_expert_sandbox`` for the archive path).
 
     Returns ``True`` if a sandbox was found and none is left, ``False``
     otherwise.  Safe to call even when no sandbox exists for the session.
     """
-    owner = SandboxOwner(kind="session", id=session_id)
+    if owner.is_expert:
+        raise ValueError(f"{owner}'s computer doesn't go with a chat")
     left = {sandbox_id} if sandbox_id else set()
     listed = killed = False
     for attempt in range(_CHAT_KILL_ATTEMPTS):
@@ -1572,7 +1617,7 @@ async def kill_sandbox(
         logger.error(
             "[E2B] Deleted chat %s may have left boxes behind that nothing else "
             "ends: %s",
-            session_id,
+            owner.id,
             ", ".join(sorted(left)) or "they could not be listed",
         )
     await _kill_legacy_desktops(owner, api_key)

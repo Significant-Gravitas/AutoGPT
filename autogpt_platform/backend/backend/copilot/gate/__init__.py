@@ -56,6 +56,10 @@ from .subject import Subject
 logger = logging.getLogger(__name__)
 
 _ALREADY_HELD = "This exact call is already waiting for the user's approval."
+_NOT_ENFORCED = (
+    "This expert acts only while approvals are on for the user, and right now they "
+    "are off or could not be checked. Tell the user and stop."
+)
 _CONSUMED = (
     "This approval was already used by an identical call that ran. "
     "Do not retry; tell the user what ran."
@@ -219,6 +223,13 @@ async def check_action(
             return await _on_fold_pass(fold_pass, user_id, session)
         unmatched()
     gating = await gate_mode(user_id, session)
+    if gating != "enforce" and session.metadata.team_expert:
+        # How much a team's expert may do without asking is its managers' to say.
+        # Its turn started with approvals enforced (`team_expert_chats_enabled`);
+        # switched off since, or not read just now, they ask nobody.
+        if _never_gated(tool_name):
+            return ALLOW
+        return Decision(allowed=False, reason=_NOT_ENFORCED)
     if gating == "off":
         return ALLOW
     assert user_id is not None

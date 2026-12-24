@@ -521,6 +521,92 @@ async def test_list_library_agents_store_version_lookup_fails_soft(mocker):
     assert result.agents[0].store_listing_version_id is None
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kwargs, expected_and",
+    [
+        ({}, None),
+        # An explicitly empty allow-list still restricts (to nothing), unlike
+        # an omitted one.
+        (
+            {"library_agent_ids": []},
+            [{"OR": [{"id": {"in": []}}, {"agentGraphId": {"in": []}}]}],
+        ),
+        (
+            {"graph_ids": []},
+            [{"OR": [{"id": {"in": []}}, {"agentGraphId": {"in": []}}]}],
+        ),
+        (
+            {"library_agent_ids": [], "graph_ids": []},
+            [{"OR": [{"id": {"in": []}}, {"agentGraphId": {"in": []}}]}],
+        ),
+        (
+            {"library_agent_ids": ["lib-1"], "graph_ids": ["graph-2"]},
+            [
+                {
+                    "OR": [
+                        {"id": {"in": ["lib-1"]}},
+                        {"agentGraphId": {"in": ["graph-2"]}},
+                    ]
+                }
+            ],
+        ),
+        (
+            {"graph_ids": ["graph-2"], "organization_id": "org-1"},
+            [
+                {
+                    "OR": [
+                        {"organizationId": "org-1", "teamId": None},
+                        {"organizationId": "org-1", "teamId": {"in": ["team-1"]}},
+                    ]
+                },
+                {"OR": [{"id": {"in": []}}, {"agentGraphId": {"in": ["graph-2"]}}]},
+            ],
+        ),
+        # Exactly the organization's home, on top of what the person can see.
+        (
+            {"exact_place": True, "organization_id": "org-1"},
+            [
+                {
+                    "OR": [
+                        {"organizationId": "org-1", "teamId": None},
+                        {"organizationId": "org-1", "teamId": {"in": ["team-1"]}},
+                    ]
+                },
+                {"organizationId": "org-1", "teamId": None},
+            ],
+        ),
+    ],
+)
+async def test_list_library_agents_id_allow_list_is_in_the_query(
+    mocker, kwargs, expected_and
+):
+    """An id allow-list must reach the query, so page_size limits the allowed
+    agents rather than the whole library (#14572)."""
+    mock_agent_graph = mocker.patch("prisma.models.AgentGraph.prisma")
+    mock_agent_graph.return_value.find_many = mocker.AsyncMock(return_value=[])
+
+    mock_find_many = mocker.AsyncMock(return_value=[])
+    mock_library_agent = mocker.patch("prisma.models.LibraryAgent.prisma")
+    mock_library_agent.return_value.find_many = mock_find_many
+    mock_library_agent.return_value.count = mocker.AsyncMock(return_value=0)
+
+    mocker.patch(
+        "backend.api.features.library.db._fetch_execution_counts",
+        new=mocker.AsyncMock(return_value={}),
+    )
+
+    mocker.patch.object(
+        db,
+        "get_user_team_memberships",
+        new=mocker.AsyncMock(return_value=[MagicMock(teamId="team-1")]),
+    )
+
+    await db.list_library_agents("test-user", **kwargs)
+
+    assert mock_find_many.call_args.kwargs["where"].get("AND") == expected_and
+
+
 @pytest.mark.asyncio(loop_scope="session")
 async def test_add_agent_to_library(mocker):
     mocker.patch(
@@ -968,6 +1054,12 @@ async def test_update_agent_version_isolated_to_exact_library_scope(mocker):
 
     mocker.patch.object(db, "transaction", fake_transaction)
     mocker.patch("prisma.models.LibraryAgent.prisma", return_value=client)
+    mocker.patch(
+        "prisma.models.ExpertWorkflow.prisma",
+        return_value=MagicMock(
+            delete_many=AsyncMock(), find_many=AsyncMock(return_value=[])
+        ),
+    )
     # The target version is the user's own.
     mocker.patch(
         "prisma.models.AgentGraph.prisma",
@@ -4415,7 +4507,16 @@ def library_rows(mocker):
     rows.find_many = AsyncMock(return_value=[])
     rows.delete_many = AsyncMock()
     rows.update = AsyncMock(return_value=MagicMock())
-    mocker.patch("prisma.models.LibraryAgent.prisma", return_value=rows)
+    rows.update_many = AsyncMock()
+    tx = MagicMock()
+
+    def client_for_transaction(client=None):
+        assert client is tx, "LibraryAgent queries must use the version transaction"
+        return rows
+
+    mocker.patch(
+        "prisma.models.LibraryAgent.prisma", side_effect=client_for_transaction
+    )
     # The target version: the user's own, in org-a.
     rows.versions = MagicMock(
         find_unique=AsyncMock(
@@ -4429,7 +4530,7 @@ def library_rows(mocker):
 
     @asynccontextmanager
     async def transaction():
-        yield None
+        yield tx
 
     mocker.patch("backend.api.features.library.db.transaction", transaction)
     mocker.patch(
@@ -4484,6 +4585,44 @@ async def test_another_organizations_entry_on_the_version_is_not_replaced(
 
     library_rows.delete_many.assert_not_awaited()
     library_rows.update.assert_not_awaited()
+
+
+@pytest.fixture
+def patch_rows(library_rows, mocker):
+    mocker.patch.object(
+        db,
+        "get_library_agent",
+        return_value=MagicMock(
+            graph_id="graph-id", organization_id="org-a", team_id="team-a"
+        ),
+    )
+    return library_rows
+
+
+@pytest.mark.asyncio
+async def test_a_refused_version_leaves_the_other_fields_unwritten(patch_rows):
+    """A missing version must leave the entry unchanged even when PATCH includes other fields."""
+    patch_rows.versions.find_unique.return_value = None
+
+    with pytest.raises(NotFoundError):
+        await db._update_library_agent_locked(
+            "entry-a", "test-user", is_favorite=True, graph_version=99
+        )
+
+    patch_rows.update_many.assert_not_awaited()
+    patch_rows.update.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_extra_fields_are_applied_when_the_version_is_accepted(patch_rows):
+    await db._update_library_agent_locked(
+        "entry-a", "test-user", is_favorite=True, graph_version=2
+    )
+
+    patch_rows.update_many.assert_awaited_once_with(
+        where={"id": "entry-a", "userId": "test-user"}, data={"isFavorite": True}
+    )
+    patch_rows.update.assert_awaited_once()
 
 
 @pytest.mark.parametrize(

@@ -5369,7 +5369,10 @@ def test_delete_session_kills_sandbox_in_background(
     assert response.status_code == 204
     forget.assert_awaited_once_with("sess-1", "sb-1")
     kill.assert_called_once_with(
-        "sess-1", "test-e2b-key", user_id=TEST_USER_ID, sandbox_id="sb-1"
+        chat_routes.SandboxOwner(kind="session", id="sess-1"),
+        "test-e2b-key",
+        user_id=TEST_USER_ID,
+        sandbox_id="sb-1",
     )
     kill.assert_not_awaited()
     spawn.assert_called_once()
@@ -7266,6 +7269,7 @@ def _session_like(expert_id: str | None):
         user_id="u1",
         expert_id=expert_id,
         box_expert_id=expert_id,
+        box_teams_expert_id=None,
         metadata=ChatSessionMetadata(),
         archived_at=None,
     )
@@ -7483,6 +7487,7 @@ def _session_in_request_scope() -> MagicMock:
         team_id="test-team",
         expert_id=None,
         box_expert_id=None,
+        box_teams_expert_id=None,
         metadata=ChatSessionMetadata(),
     )
 

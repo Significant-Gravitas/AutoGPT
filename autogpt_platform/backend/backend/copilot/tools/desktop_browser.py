@@ -20,6 +20,7 @@ from backend.copilot.sdk.env import config as chat_config
 from backend.util.sandbox_login import LoginChainChanged
 
 from .base import BaseTool
+from .e2b_sandbox import SandboxOwner
 from .models import DesktopBrowserResponse, ErrorResponse, ToolResponseBase
 
 logger = logging.getLogger(__name__)
@@ -141,9 +142,9 @@ class DesktopBrowserTool(BaseTool):
             )
         # Imported here: ``computer`` imports the sandbox module, whose
         # package imports this tool.
-        from backend.copilot.computer import computer_owner, screen_is_on
+        from backend.copilot.computer import screen_is_on
 
-        owner = computer_owner(session_id, session.box_expert_id)
+        owner = SandboxOwner.for_chat(session)
         if not await screen_is_on(owner, sandbox.sandbox_id):
             return ErrorResponse(
                 message="The desktop is off. Call start_desktop first, then retry.",

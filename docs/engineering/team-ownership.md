@@ -251,15 +251,23 @@ sits in the General team and is still theirs alone. `ownerType` decides.
   organization and team (`team_expert_chats.py`). Whether they may still work
   with it is asked for every turn, so leaving the team or archiving the expert
   ends the chat at the next message. Someone who only looks at the team is told
-  to join it.
+  to join it. What such a chat holds stays readable for its person while they are
+  in the team, also once the expert is archived or the flag is off, as with their
+  own expert's.
   - `ChatSessionMetadata.team_expert` marks the chat. The server sets it, and it
     decides what the chat is given; it is never the permission.
   - It calls only the tools in `TEAM_EXPERT_ALLOWED_TOOLS`
     (`copilot/session_permissions.py`). `tools/base.py` refuses any other,
     however it is called.
   - Its computer is the chat's own, with no volume, so nothing one member did is
-    there for another. The swap proxy and the box's set-up learn the expert from
-    the chat (`chat_actor`).
+    there for another. It's stamped with the expert, so a chat with anybody else
+    never goes on with it, one that reuses the chat's id included. The same
+    person's new chat with the same expert and that id still can, until the
+    clean-up of the deleted chat has forgotten or ended it.
+  - The page shows it, and a link to its screen, good for a day, opens, only while
+    the person may go on with the chat. Closing one that is open already when they leave comes with SECRT-4360.
+  - The swap proxy and the box's set-up learn the expert from the chat
+    (`chat_actor`).
   - It neither reads nor feeds anybody's memory, and learns no skill. Nor is it
     told what the person told Otto about themselves, or which experts and chat
     platforms are theirs.
@@ -269,7 +277,9 @@ sits in the General team and is still theirs alone. `ownerType` decides.
     those there were before a block had to say. **A new block that says nothing is
     refused for a team's expert**, by name, and for nobody else. `Block.execute`
     refuses it, in a chat and in a workflow. `architecture_block_person_test.py`
-    reads the blocks' source and fails when what one says isn't true. What
+    reads the blocks' source and checks one thing: whether a block can tell whose
+    run it is. It can't see whether one that can uses what is the person's:
+    `NOTHING_OF_THEIRS` is for the author and the reviewer to check. What
     "Persist information" saves is kept apart for each expert and person.
   - The approval mode its managers give it is the loosest a chat with it may
     have. A member may choose a stricter one. Asking for a looser one answers
@@ -277,7 +287,12 @@ sits in the General team and is still theirs alone. `ownerType` decides.
     that still names the old mode with its messages isn't refused. A member's
     standing answers ("always allow") only count where they ask more: those for
     all their Experts don't reach these chats, and the cards here offer none.
-  - The person's own Otto neither finds the chat nor writes into it.
+    If approvals are switched off, or can't be read, while a turn runs, every
+    call an approval could have been asked for is refused (`copilot/gate`). Only
+    one whose card the person has already approved still runs, once.
+  - The person's own Otto neither finds the chat nor writes into it. The files the
+    chat saves are the person's, in the team, so their Otto there can read and
+    change them. The expert takes no temporary upload, only files of its chat.
   - `POST /api/chat/sessions` refuses it (409) unless `llm_auth_provider` is
     `platform`, so the page has to send that, whatever sign-in the person uses
     by default.
@@ -285,7 +300,7 @@ sits in the General team and is still theirs alone. `ownerType` decides.
     work over, either way.
   - **After leaving the team** the person can neither read nor delete the chat,
     since it may hold what the team's accounts answered. It stays, and so does
-    its computer, paused, which nobody can open. Erasing the person's account
+    its computer, paused, which nobody can open anew. Erasing the person's account
     removes both (`data/account_erasure`: the rows, the files, the computers).
     Deleting the chat while still in the team removes both too. Archiving the
     expert or deleting the team removes neither.

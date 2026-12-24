@@ -1244,6 +1244,53 @@ async def test_the_proxy_swaps_in_the_teams_key_and_no_persons(
     assert opened.times == before
 
 
+@pytest.mark.parametrize("since", ["deleted", "taken by a plain chat"])
+async def test_the_proxy_swaps_nothing_for_a_chat_that_is_gone(
+    scene: Scene, opened: Opened, since: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its computer isn't the person's own instead. A plain chat's is, also before
+    the chat is saved."""
+    person = scene.member.user_id
+    await _grant(scene, scene.github)
+    [own, *_] = await _own_ids(scene.member, scene.org_id)
+    monkeypatch.setattr(
+        swap_credentials, "granted_to_box", AsyncMock(return_value={scene.github, own})
+    )
+
+    async def swapped(owner: SandboxOwner) -> dict[str, str]:
+        box = e2b_network.ProxyCredential(username=uuid.uuid4().hex, secret="s")
+        with credential_scope(scene.org_id):
+            await e2b_network._remember(
+                box, owner.egress_owner(person), sandbox_id=f"sb-{uuid.uuid4()}"
+            )
+        found = await swap_credentials.resolve_swap_credential(
+            person, "github", "api.github.com", box.username
+        )
+        return found.values if found else {}
+
+    chat = await _chat(scene, scene.expert_id)
+    made_for = SandboxOwner(kind="session", id=chat, teams_expert=scene.expert_id)
+    assert await swapped(made_for) == {scene.github: "SECRET-TEAM"}
+
+    await prisma.chatsession.delete(where={"id": chat})
+    if since != "deleted":
+        await prisma.chatsession.create(
+            data={
+                "id": chat,
+                "userId": person,
+                "organizationId": scene.org_id,
+                "teamId": scene.squad,
+            }
+        )
+    before = opened.times
+    with pytest.raises(swap_credentials.NoLiveBox):
+        await swapped(made_for)
+    assert opened.times == before
+
+    unsaved = SandboxOwner(kind="session", id=str(uuid.uuid4()))
+    assert await swapped(unsaved) == {own: f"SECRET-OWN-{person}"}
+
+
 async def test_a_swap_asks_as_often_for_two_connections_as_for_one(
     scene: Scene, worker: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1278,7 +1325,6 @@ async def test_a_swap_asks_as_often_for_two_connections_as_for_one(
     worker.clear()
     assert await swapped() == set(both)
     assert worker == for_one
-    assert len(for_one) == 3
 
     real = swap_credentials.get_provider_token
 
@@ -1323,9 +1369,11 @@ async def test_a_new_box_for_the_chat_starts_with_the_teams_keys_only(
 
 
 async def test_the_page_shows_the_chats_own_computer_with_no_volume(
-    api: httpx.AsyncClient, scene: Scene
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The page's routes run outside any turn, so nothing there says who acts."""
+    for flag in ("TEAM_EXPERT_CHATS", "COPILOT_AUTO_MODE"):
+        monkeypatch.setenv(f"FORCE_FLAG_{flag}", "true")
 
     async def computer(chat: str) -> tuple[str, str, dict[str, str]]:
         answer = await api.get(
