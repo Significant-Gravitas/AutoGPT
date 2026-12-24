@@ -109,8 +109,11 @@ export default function LoginPage() {
       ) : null}
 
       <FormProvider {...form}>
+        {/* A submit before the page hydrates (a password manager's) posts
+            what was typed rather than putting it in the URL. */}
         <form
           ref={formRef}
+          method="post"
           onSubmit={handleSubmit}
           className="flex w-full flex-col gap-1"
         >
@@ -207,7 +210,7 @@ export default function LoginPage() {
       </FormProvider>
 
       <div className="mt-6 inline-flex w-full items-center justify-center gap-1">
-        <Text variant="body-medium" tone="muted">
+        <Text variant="body" weight="medium" tone="muted">
           Don&apos;t have an account?
         </Text>
         <Link href={signupHref} variant="secondary">

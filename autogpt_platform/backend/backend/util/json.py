@@ -1,4 +1,6 @@
+import functools
 import itertools
+import json
 import logging
 import math
 import re
@@ -8,24 +10,35 @@ from collections.abc import Iterable
 from copy import deepcopy
 from enum import Enum
 from threading import Lock
-from typing import Any, Type, TypeVar, overload
+from typing import TYPE_CHECKING, Any, Type, TypeVar, overload
 
 import jsonschema
 import jsonschema.exceptions
 import jsonschema.validators
 import orjson
 from fastapi.encoders import jsonable_encoder
+from jsonschema.protocols import Validator
 from prisma import Json
+from pydantic import BaseModel
 from referencing import Registry
 
 from .truncate import truncate
 from .type import type_match
+
+if TYPE_CHECKING:
+    from stripe import StripeObject
 
 logger = logging.getLogger(__name__)
 
 # Precompiled regex to remove PostgreSQL-incompatible control characters
 # Removes \u0000-\u0008, \u000B-\u000C, \u000E-\u001F, \u007F (keeps tab \u0009, newline \u000A, carriage return \u000D)
 POSTGRES_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0B-\x0C\x0E-\x1F\x7F]")
+# The same characters as `json.dumps(..., ensure_ascii=False)` writes them, plus
+# an escaped backslash (group 1), matched first so it is kept whole.
+_ESCAPED_CONTROL_CHARS = re.compile(
+    r"\\(?:u00(?:0[0-8bcef]|1[0-9a-f])|[bf])|\x7f|(\\\\)"
+)
+_PASSTHROUGH = orjson.OPT_PASSTHROUGH_DATACLASS | orjson.OPT_PASSTHROUGH_DATETIME
 
 
 def dumps(
@@ -64,11 +77,21 @@ def dumps(
     >>> dumps(pydantic_model_instance, indent=2)
     '{\n  "field1": "value1",\n  "field2": "value2"\n}'
     """
-    serializable_data = to_dict(data)
-
     # Handle indent parameter
     if indent is not None or kwargs.get("indent") is not None:
         option |= orjson.OPT_INDENT_2
+
+    # Only what orjson cannot write itself goes through `to_dict`. Non-string
+    # keys are left to the full conversion, which encodes them differently.
+    if not option & orjson.OPT_NON_STR_KEYS:
+        try:
+            return orjson.dumps(
+                data, default=_to_jsonable, option=option | _PASSTHROUGH
+            ).decode("utf-8")
+        except TypeError:
+            pass
+
+    serializable_data = to_dict(data)
 
     # orjson only accepts specific parameters, filter out stdlib json params
     # ensure_ascii: orjson always produces UTF-8 (better than ASCII)
@@ -82,14 +105,34 @@ def dumps(
 
 
 def to_dict(data: Any, **kwargs: Any) -> Any:
-    """`jsonable_encoder` that also turns numpy scalars into plain Python values."""
-    # A numpy value can only exist once numpy is imported, so this never imports it.
+    """`jsonable_encoder` that also turns numpy scalars and Stripe objects into
+    plain Python values."""
+    encoders: dict[Any, Any] = {}
+    # Either value can only exist once its library is imported, so this never
+    # imports one.
     if numpy := sys.modules.get("numpy"):
+        encoders[numpy.generic] = numpy.generic.item
+    # Without this a Stripe object is encoded by its attributes, which hold the
+    # API key it was fetched with.
+    if stripe := sys.modules.get("stripe"):
+        encoders[stripe.StripeObject] = _stripe_object_to_dict
+    if encoders:
         kwargs["custom_encoder"] = {
             **(kwargs.get("custom_encoder") or {}),
-            numpy.generic: numpy.generic.item,
+            **encoders,
         }
     return jsonable_encoder(data, **kwargs)
+
+
+def _stripe_object_to_dict(obj: "StripeObject") -> dict[str, Any]:
+    return obj.to_dict(for_json=True)
+
+
+def _to_jsonable(obj: Any) -> Any:
+    """`to_dict` for one value a JSON encoder could not write itself."""
+    if isinstance(obj, BaseModel):
+        return obj.model_dump(mode="json", by_alias=True)
+    return to_dict(obj)
 
 
 def same_json(left: Any, right: Any) -> bool:
@@ -255,7 +298,7 @@ def _schema_type_fingerprint(value: Any) -> _SchemaTypeFingerprint | None:
 
 
 def _new_validator(schema: dict[str, Any]):
-    validator_cls = jsonschema.validators.validator_for(schema)
+    validator_cls = bounded_validator_for(schema)
     validator_cls.check_schema(schema)
     # Resolve `$ref` only within the schema and the bundled meta-schemas.
     return validator_cls(schema, registry=Registry())
@@ -279,19 +322,19 @@ def _remember(key: _SchemaCacheKey, value: Any) -> Any:
 
 
 def validate_with_jsonschema(
-    schema: dict[str, Any], data: dict[str, Any]
+    schema: dict[str, Any], data: Any, field_name: str | None = None
 ) -> str | None:
     """
     Validate the data against the schema.
     Returns the validation error message if the data does not match the schema.
     """
     error = _best_error(schema, data)
-    return describe_validation_error(error) if error is not None else None
+    if error is None:
+        return None
+    return describe_validation_error(error, field_name=field_name)
 
 
-def _best_error(
-    schema: dict[str, Any], data: dict[str, Any]
-) -> jsonschema.ValidationError | None:
+def _best_error(schema: dict[str, Any], data: Any) -> jsonschema.ValidationError | None:
     """The error `jsonschema.validate()` would raise, or None."""
     errors = _compiled_validator(schema).iter_errors(data)
 
@@ -303,7 +346,78 @@ def _best_error(
     # `jsonschema.validate()` raises best_match(iter_errors(...)), which is not
     # the same error Validator.validate() raises, so match it exactly. chain the
     # already-consumed first error back in rather than re-running iter_errors.
+    # Data with one error per item would build them all, so read a bounded few.
+    errors = itertools.islice(errors, _MAX_ERRORS_READ - 1)
     return jsonschema.exceptions.best_match(itertools.chain((first_error,), errors))
+
+
+# How many errors a failed check reads to pick the one it reports, and how many a
+# failed anyOf/oneOf keeps per branch; each list item can add one.
+_MAX_ERRORS_READ = 100
+
+
+def bounded_validator_for(schema: dict[str, Any]) -> type[Validator]:
+    """`validator_for(schema)`, with a failed `anyOf` or `oneOf` keeping at
+    most `_MAX_ERRORS_READ` errors per branch; it accepts and rejects the same
+    data as jsonschema's own."""
+    return bounded_validator_class(jsonschema.validators.validator_for(schema))
+
+
+@functools.cache
+def bounded_validator_class(validator_cls: type[Validator]) -> type[Validator]:
+    keywords = {"anyOf": _any_of, "oneOf": _one_of}
+    return jsonschema.validators.extend(
+        validator_cls,
+        {k: v for k, v in keywords.items() if k in validator_cls.VALIDATORS},
+    )
+
+
+def _any_of(validator, any_of, instance, schema):
+    all_errors = []
+    for index, subschema in enumerate(any_of):
+        errors = _branch_errors(validator, instance, subschema, index)
+        if not errors:
+            break
+        all_errors.extend(errors)
+    else:
+        yield jsonschema.exceptions.ValidationError(
+            f"{instance!r} is not valid under any of the given schemas",
+            context=all_errors,
+        )
+
+
+def _one_of(validator, one_of, instance, schema):
+    subschemas = enumerate(one_of)
+    all_errors = []
+    first_valid = None
+    for index, subschema in subschemas:
+        errors = _branch_errors(validator, instance, subschema, index)
+        if not errors:
+            first_valid = subschema
+            break
+        all_errors.extend(errors)
+    else:
+        yield jsonschema.exceptions.ValidationError(
+            f"{instance!r} is not valid under any of the given schemas",
+            context=all_errors,
+        )
+
+    more_valid = [
+        each
+        for _, each in subschemas
+        if validator.evolve(schema=each).is_valid(instance)
+    ]
+    if more_valid:
+        more_valid.append(first_valid)
+        reprs = ", ".join(repr(schema) for schema in more_valid)
+        yield jsonschema.exceptions.ValidationError(
+            f"{instance!r} is valid under each of {reprs}"
+        )
+
+
+def _branch_errors(validator, instance, subschema, index: int) -> list:
+    errors = validator.descend(instance, subschema, schema_path=index)
+    return list(itertools.islice(errors, _MAX_ERRORS_READ))
 
 
 VALIDATION_ERROR_MAX_LENGTH = 300
@@ -551,11 +665,13 @@ def nesting_depth(data: Any) -> int:
 
 def sanitize_json(data: Any) -> Any:
     try:
-        # Use two-pass approach for consistent string sanitization:
-        # 1. First convert to basic JSON-serializable types (handles Pydantic models)
-        # 2. Then sanitize strings in the result
-        basic_result = to_dict(data)
-        return to_dict(basic_result, custom_encoder={str: sanitize_string})
+        try:
+            text = json.dumps(data, default=_to_jsonable, ensure_ascii=False)
+        except (TypeError, ValueError, RecursionError):
+            # A dict key json cannot write, or data `to_dict` would fail on too.
+            basic_result = to_dict(data)
+            return to_dict(basic_result, custom_encoder={str: sanitize_string})
+        return json.loads(_ESCAPED_CONTROL_CHARS.sub(r"\1", text))
     except Exception as e:
         # Log the failure and fall back to string representation
         logger.error(
@@ -576,12 +692,9 @@ class SafeJson(Json):
     Sanitizes control characters to prevent PostgreSQL 22P05 errors.
 
     This function:
-    1. Converts Pydantic models to dicts (recursively using to_dict)
-    2. Recursively removes PostgreSQL-incompatible control characters from strings
+    1. Converts Pydantic models and other non-JSON values as `to_dict` does
+    2. Removes PostgreSQL-incompatible control characters from strings and keys
     3. Returns a Prisma Json object safe for database storage
-
-    Uses to_dict (jsonable_encoder) with a custom encoder to handle both Pydantic
-    conversion and control character sanitization in a two-pass approach.
 
     Args:
         data: Input data to sanitize and convert to Json

@@ -7,6 +7,7 @@ import pytest
 
 from backend.api.features.library.triggers import setup_triggered_preset
 from backend.blocks.io import AgentGoogleDriveFileInputBlock
+from backend.data import graph as graph_db
 from backend.util.service import _build_return_adapter
 
 from . import model as library_model
@@ -18,12 +19,16 @@ def _make_library_agent(
     executions: list | None = None,
     name: str | None = None,
     description: str | None = None,
+    organization_id: str = "org-1",
+    team_id: str | None = None,
     graph_owner_id: str = "u1",
     nodes: list | None = None,
 ) -> prisma.models.LibraryAgent:
     return prisma.models.LibraryAgent(
         id="la1",
+        scopeKey="__scope__",
         userId="u1",
+        ownerType="USER",
         agentGraphId=graph_id,
         settings="{}",  # type: ignore
         agentGraphVersion=1,
@@ -37,6 +42,8 @@ def _make_library_agent(
         updatedAt=datetime.datetime.now(),
         isFavorite=False,
         useGraphIsActiveVersion=True,
+        organizationId=organization_id,
+        teamId=team_id,
         visibility=prisma.enums.ResourceVisibility.PRIVATE,
         AgentGraph=prisma.models.AgentGraph(
             id=graph_id,
@@ -44,13 +51,33 @@ def _make_library_agent(
             name="Agent",
             description="Desc",
             userId=graph_owner_id,
+            ownerType="USER",
             isActive=True,
             createdAt=datetime.datetime.now(),
             visibility=prisma.enums.ResourceVisibility.PRIVATE,
             Executions=executions,
             Nodes=nodes,
+            organizationId="org-1",
         ),
     )
+
+
+@pytest.mark.parametrize(
+    "graph_id, version",
+    [("another-graph", 1), ("g1", 2)],
+)
+def test_from_db_refuses_a_graph_that_is_not_the_agents(graph_id: str, version: int):
+    # Every field of the card is read off the graph it is given, so one built
+    # for another workflow, or another version of this one, would describe that
+    # workflow under this agent's name.
+    agent = _make_library_agent()
+    other = graph_db.GraphModel.from_db(
+        _make_library_agent(graph_id=graph_id).AgentGraph
+    )
+    other.version = version
+
+    with pytest.raises(ValueError, match="not this library agent's graph"):
+        library_model.LibraryAgent.from_db(agent, graph=other)
 
 
 def test_from_db_prefers_marketplace_name_and_description():
@@ -110,6 +137,7 @@ def _store_listing(
         isAvailable=True,
         submissionStatus=prisma.enums.SubmissionStatus.APPROVED,
         storeListingId="sl1",
+        organizationId="org-1",
     )
     profile = prisma.models.Profile(
         id="p1",
@@ -136,6 +164,7 @@ def _store_listing(
         owningUserId="creator",
         ActiveVersion=version if with_active_version else None,
         CreatorProfile=profile,
+        owningOrgId="org-1",
     )
 
 
@@ -239,6 +268,7 @@ def test_from_db_execution_count_override_covers_success_rate():
         isDeleted=False,
         isShared=False,
         visibility=prisma.enums.ResourceVisibility.PRIVATE,
+        organizationId="org-1",
     )
     agent = _make_library_agent(executions=[exec1])
 
@@ -247,6 +277,37 @@ def test_from_db_execution_count_override_covers_success_rate():
     assert result.execution_count == 1
     assert result.success_rate is not None
     assert result.success_rate == 100.0
+
+
+def test_library_agent_from_db_surfaces_team_tenancy():
+    """team_id/organization_id are surfaced from the row for list badges."""
+    agent = _make_library_agent(organization_id="org-1", team_id="team-7")
+
+    result = library_model.LibraryAgent.from_db(agent)
+
+    assert result.organization_id == "org-1"
+    assert result.team_id == "team-7"
+
+
+def test_library_folder_from_db_surfaces_team_tenancy():
+    """LibraryFolder.from_db carries the row's team tenancy for badges."""
+    now = datetime.datetime.now()
+    folder = prisma.models.LibraryFolder(
+        id="f1",
+        userId="u1",
+        name="My Folder",
+        createdAt=now,
+        updatedAt=now,
+        isDeleted=False,
+        organizationId="org-1",
+        teamId="team-7",
+        visibility=prisma.enums.ResourceVisibility.PRIVATE,
+    )
+
+    result = library_model.LibraryFolder.from_db(folder)
+
+    assert result.organization_id == "org-1"
+    assert result.team_id == "team-7"
 
 
 def test_from_db_success_rate_uses_the_included_runs_not_the_full_count():
@@ -264,6 +325,7 @@ def test_from_db_success_rate_uses_the_included_runs_not_the_full_count():
         isDeleted=False,
         isShared=False,
         visibility=prisma.enums.ResourceVisibility.PRIVATE,
+        organizationId="org-1",
     )
     failed = completed.model_copy(
         update={
@@ -305,6 +367,7 @@ async def test_agent_preset_from_db(test_user_id: str):
                 }
             )
         ],
+        organizationId="org-1",
     )
 
     # Convert to LibraryAgentPreset
@@ -341,6 +404,7 @@ def _preset_row_with_webhook() -> prisma.models.AgentPreset:
                 "id": "wh-1",
                 "createdAt": datetime.datetime.now(),
                 "userId": "u1",
+                "organizationId": "org-1",
                 "provider": "github",
                 "credentialsId": "cred-1",
                 "webhookType": "repo",
@@ -352,6 +416,7 @@ def _preset_row_with_webhook() -> prisma.models.AgentPreset:
                 "visibility": prisma.enums.ResourceVisibility.PRIVATE,
             }
         ),
+        organizationId="org-1",
     )
 
 

@@ -7,6 +7,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Switch } from "@/components/atoms/Switch/Switch";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useProcessReviews } from "@/hooks/useProcessReviews";
+import type { ReviewItemReviewedData } from "@/app/api/__generated__/models/reviewItemReviewedData";
 import {
   Alert01Icon,
   ArrowDown01Icon,
@@ -137,14 +138,14 @@ export function PendingReviewsList({
       const reviewData = reviewDataMap[review.node_exec_id];
       const autoApproveThisNode = autoApproveFutureMap[review.node_id || ""];
 
-      let parsedData: any = undefined;
+      let parsedData: ReviewItemReviewedData | undefined = undefined;
 
       if (!autoApproveThisNode) {
         // An emptied draft is "" here and must fail the parse below, not
         // fall back to the original payload the reviewer just cleared.
         if (review.editable && reviewData !== undefined) {
           try {
-            parsedData = JSON.parse(reviewData);
+            parsedData = JSON.parse(reviewData) as ReviewItemReviewedData;
           } catch (error) {
             // A rejection sends nothing the reviewer edited, so a broken
             // draft only has to block an approval.
@@ -285,8 +286,9 @@ export function PendingReviewsList({
                 <Icon icon={Alert01Icon} size={28} />
               </AttentionCard.Icon>
               <Text
-                variant="large-semibold"
-                className="overflow-hidden text-ellipsis text-foreground-base"
+                variant="large"
+                weight="semibold"
+                className="overflow-hidden text-ellipsis"
               >
                 Your review is needed
               </Text>
@@ -342,7 +344,9 @@ export function PendingReviewsList({
                         data-slot="pending-reviews-list-group-heading"
                         className="flex-1"
                       >
-                        <Text variant="body-semibold">{reviewTitle}</Text>
+                        <Text variant="body" weight="semibold">
+                          {reviewTitle}
+                        </Text>
                         {(workflowName ||
                           (!firstReview?.action && !isGateReview(nodeId))) && (
                           <Text variant="small" tone="muted">

@@ -23,6 +23,10 @@ import {
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import {
+  getCopilotStartHref,
+  getLibraryAgentHref,
+} from "@/services/org-team/builder";
 import { useImageFallback } from "@/hooks/useImageFallback";
 
 interface Props {
@@ -90,7 +94,7 @@ export function SitrepItem({ item }: Props) {
       prompt: buildAutoPilotPrompt(item),
       autosubmit: true,
     });
-    router.push("/home");
+    router.push(getCopilotStartHref(item.organizationId, item.teamId));
   }
 
   return (
@@ -101,6 +105,7 @@ export function SitrepItem({ item }: Props) {
     >
       <div className="flex min-w-0 flex-1 items-center gap-3">
         {showImage && item.agentImageUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element -- a workflow image URL from any host, which next/image would need configured
           <img
             src={item.agentImageUrl}
             alt={item.agentName}
@@ -127,7 +132,7 @@ export function SitrepItem({ item }: Props) {
         )}
 
         <div className="min-w-0 flex-1">
-          <Text variant="body-medium-lh-snug" tone="primary">
+          <Text variant="body" weight="medium" leading="snug" tone="primary">
             {item.agentName}
           </Text>
           {item.runningSince ? (
@@ -135,7 +140,8 @@ export function SitrepItem({ item }: Props) {
           ) : (
             <OverflowText
               value={item.message}
-              variant="small-lh-tight"
+              variant="small"
+              leading="tight"
               tone="muted"
             />
           )}
@@ -145,7 +151,12 @@ export function SitrepItem({ item }: Props) {
       <div className="flex flex-shrink-0 flex-wrap items-center justify-center gap-1.5 sm:flex-nowrap sm:justify-end">
         {item.priority === "success" || item.priority === "warning" ? (
           <NextLink
-            href={`/library/agents/${item.agentID}${item.executionID ? `?activeItem=${item.executionID}` : ""}`}
+            href={getLibraryAgentHref(
+              item.agentID,
+              item.organizationId,
+              item.teamId,
+              item.executionID,
+            )}
             className="inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-body-sm leading-inherit font-medium text-foreground-secondary transition-colors hover:bg-surface-muted hover:text-foreground-emphasis"
           >
             <Icon icon={EyeIcon} size={14} className="shrink-0" />
@@ -156,6 +167,8 @@ export function SitrepItem({ item }: Props) {
             status={item.status}
             agentID={item.agentID}
             executionID={item.executionID}
+            organizationID={item.organizationId}
+            teamID={item.teamId}
           />
         )}
         <button

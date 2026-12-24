@@ -111,6 +111,7 @@ vi.mock("../../DrawnLineLoader/DrawnLineLoader", () => ({
 import { toast } from "@/components/molecules/Toast/use-toast";
 
 type ChatMessage = UIMessage<unknown, UIDataTypes, UITools>;
+type TranscriptStatus = "ready" | "streaming";
 
 const REQUIRED_SCOPE = "repo";
 const SESSION_ID = "session-1";
@@ -1232,6 +1233,400 @@ describe("copilot Connect card, one tool needing several providers", () => {
   });
 });
 
+describe("copilot Connect card, an account and an MCP server in one step", () => {
+  beforeEach(mockAccountAndMcpBackend);
+
+  afterEach(resetStores);
+
+  it("sends one message when the MCP server is connected last", async () => {
+    const { onSend } = renderAccountAndMcpChain();
+
+    await connectRemainingProvider();
+    await waitFor(() => expect(savedCredentials).toHaveLength(1));
+    expect(onSend).not.toHaveBeenCalled();
+
+    await connectMcpServer();
+
+    // The MCP card used to send its own "retry" message here, and the chain
+    // then sent the account's confirmation as a second one, which Otto
+    // received queued behind the first.
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(onSend.mock.calls[0][0]).toContain(
+      "I've configured the required credentials.",
+    );
+    expect(onSend.mock.calls[0][0]).toContain(MCP_RETRY);
+    await screen.findByText(/Connected\. Continuing/);
+    expect(onSend).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends one message when the MCP server is connected first", async () => {
+    const { onSend } = renderAccountAndMcpChain();
+
+    await connectMcpServer();
+    await waitFor(() => expect(savedCredentials).toHaveLength(1));
+    await screen.findByText("Connected");
+    // The account row is still unconnected, and the step needs both.
+    expect(onSend).not.toHaveBeenCalled();
+
+    await connectRemainingProvider();
+
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(onSend.mock.calls[0][0]).toContain(
+      "I've configured the required credentials.",
+    );
+    expect(onSend.mock.calls[0][0]).toContain(MCP_RETRY);
+    await screen.findByText(/Connected\. Continuing/);
+    expect(onSend).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves an already connected MCP server out of the account's message", async () => {
+    savedCredentials = [
+      {
+        id: "cred-mcp",
+        provider: "mcp",
+        type: "oauth2",
+        title: "Notion",
+        host: MCP_SERVER,
+        scopes: [],
+      },
+    ];
+    const onSend = vi.fn();
+    render(
+      <CredentialsProvider>
+        <CopilotChatActionsProvider onSend={onSend}>
+          <ToolChain
+            parts={[setupRequirementsPart(), unconnectedMcpPart()]}
+            isStreaming={false}
+          />
+        </CopilotChatActionsProvider>
+      </CredentialsProvider>,
+    );
+
+    await connectRemainingProvider();
+
+    // The server was connected before this chat, so it owes Otto no line.
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(onSend.mock.calls[0][0]).toContain(
+      "I've configured the required credentials.",
+    );
+    expect(onSend.mock.calls[0][0]).not.toContain(MCP_RETRY);
+  });
+
+  it("keeps the connect dialog open while the turn streams more steps", async () => {
+    const onSend = vi.fn();
+    const chain = (parts: MessagePart[]) => (
+      <CredentialsProvider>
+        <CopilotChatActionsProvider onSend={onSend}>
+          <ToolChain parts={parts} isStreaming={true} />
+        </CopilotChatActionsProvider>
+      </CredentialsProvider>
+    );
+    const step = (id: string, state: string) =>
+      ({
+        type: "tool-bash_exec",
+        toolCallId: id,
+        state,
+        input: { command: `echo ${id}` },
+        output: state === "output-available" ? { stdout: id } : undefined,
+      }) as unknown as MessagePart;
+
+    const { rerender } = render(chain([setupRequirementsPart()]));
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Connect" }));
+    const signIn = await screen.findByRole("button", {
+      name: "Continue with GitHub",
+    });
+
+    rerender(
+      chain([setupRequirementsPart(), step("call-a", "input-available")]),
+    );
+    rerender(
+      chain([setupRequirementsPart(), step("call-a", "output-available")]),
+    );
+    rerender(
+      chain([
+        setupRequirementsPart(),
+        step("call-a", "output-available"),
+        step("call-b", "input-available"),
+      ]),
+    );
+
+    expectDialogStillOpen(signIn);
+  });
+
+  it("keeps the connect dialog open while the transcript streams more output", async () => {
+    const assistant = (parts: MessagePart[]): ChatMessage[] => [
+      {
+        id: `${SESSION_ID}-seq-1`,
+        role: "user",
+        parts: [{ type: "text", text: "Read my latest pull request." }],
+      },
+      { id: `${SESSION_ID}-seq-2`, role: "assistant", parts },
+    ];
+    const text = (value: string) =>
+      ({ type: "text", text: value, state: "streaming" }) as MessagePart;
+    const step = (id: string, state: string) =>
+      ({
+        type: "tool-bash_exec",
+        toolCallId: id,
+        state,
+        input: { command: `echo ${id}` },
+        output: state === "output-available" ? { stdout: id } : undefined,
+      }) as unknown as MessagePart;
+
+    const { showMessages } = renderTranscript(
+      assistant([setupRequirementsPart()]),
+      { status: "streaming" },
+    );
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Connect" }));
+    const signIn = await screen.findByRole("button", {
+      name: "Continue with GitHub",
+    });
+
+    showMessages(assistant([setupRequirementsPart(), text("Working")]));
+    showMessages(
+      assistant([
+        setupRequirementsPart(),
+        text("Working on it"),
+        step("call-a", "input-available"),
+      ]),
+    );
+    showMessages(
+      assistant([
+        setupRequirementsPart(),
+        text("Working on it"),
+        step("call-a", "output-available"),
+        text("Done"),
+      ]),
+    );
+
+    expectDialogStillOpen(signIn);
+  });
+
+  // The stream has parts ahead of the card that the saved copy has none of:
+  // a boundary opening each step, and text that is only whitespace, which
+  // the saved copy drops (convertChatSessionToUiMessages).
+  it.each([
+    ["a step boundary", { type: "step-start" } as MessagePart],
+    ["whitespace-only text", { type: "text", text: "\n" } as MessagePart],
+  ])(
+    "keeps the connect dialog open when the saved turn replaces the streamed one (stream opens with %s)",
+    async (_, opening) => {
+      const chat = (
+        ids: { user: string; assistant: string },
+        parts: MessagePart[],
+      ): ChatMessage[] => [
+        {
+          id: ids.user,
+          role: "user",
+          parts: [{ type: "text", text: "Read my latest pull request." }],
+        },
+        { id: ids.assistant, role: "assistant", parts },
+      ];
+      const streamed = chat(
+        { user: "streamed-user-uuid", assistant: "streamed-assistant-uuid" },
+        [opening, setupRequirementsPart()],
+      );
+      const saved = chat(
+        { user: `${SESSION_ID}-seq-1`, assistant: `${SESSION_ID}-seq-2` },
+        [setupRequirementsPart()],
+      );
+
+      const { showMessages } = renderTranscript(streamed, {
+        status: "streaming",
+      });
+      await userEvent
+        .setup()
+        .click(await screen.findByRole("button", { name: "Connect" }));
+      const signIn = await screen.findByRole("button", {
+        name: "Continue with GitHub",
+      });
+
+      // The turn ends, and then its saved copy replaces what streamed.
+      showMessages(streamed, { status: "ready" });
+      expectDialogStillOpen(signIn);
+      showMessages(saved, { status: "ready" });
+
+      expectDialogStillOpen(signIn);
+    },
+  );
+
+  it("keeps a chain that opens with reasoning mounted when its first tool call arrives", () => {
+    const turn = (parts: MessagePart[]): ChatMessage[] => [
+      {
+        id: "streamed-user-uuid",
+        role: "user",
+        parts: [{ type: "text", text: "Read my latest pull request." }],
+      },
+      { id: "streamed-assistant-uuid", role: "assistant", parts },
+    ];
+    const reasoning = {
+      type: "reasoning",
+      text: "Which account can read it",
+      state: "streaming",
+    } as MessagePart;
+    const { container, showMessages } = renderTranscript(turn([reasoning]), {
+      status: "streaming",
+    });
+    // The chain's header, whose open state the user may have set.
+    const header = container.querySelector("button[aria-controls]");
+    expect(header).not.toBeNull();
+
+    showMessages(turn([reasoning, setupRequirementsPart()]), {
+      status: "streaming",
+    });
+
+    // Remounted, the chain would have built a new header and lost that state.
+    expect(header?.isConnected).toBe(true);
+    expect(container.querySelector("button[aria-controls]")).toBe(header);
+  });
+
+  it("keeps the connect dialog open when a follow-up splits the turn", async () => {
+    const turn = (parts: MessagePart[]): ChatMessage[] => [
+      {
+        id: "streamed-user-uuid",
+        role: "user",
+        parts: [{ type: "text", text: "Read my latest pull request." }],
+      },
+      { id: "streamed-assistant-uuid", role: "assistant", parts },
+    ];
+    const above = [
+      { type: "step-start" } as MessagePart,
+      setupRequirementsPart(),
+    ];
+
+    const { showMessages } = renderTranscript(turn(above), {
+      status: "streaming",
+    });
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Connect" }));
+    const signIn = await screen.findByRole("button", {
+      name: "Continue with GitHub",
+    });
+
+    // Otto takes in a follow-up: the card now sits above the user's message,
+    // in a row of its own, and the reply goes on below it.
+    showMessages(
+      turn([
+        ...above,
+        {
+          type: "data-pending-drained",
+          id: "hint-1",
+          data: {
+            drainedCount: 1,
+            messages: [{ id: "pending-1", content: "Check its CI too." }],
+          },
+        } as MessagePart,
+        { type: "step-start" } as MessagePart,
+        {
+          type: "text",
+          text: "Checking the CI as well.",
+          state: "streaming",
+        } as MessagePart,
+      ]),
+    );
+
+    await screen.findByText("Check its CI too.");
+    expectDialogStillOpen(signIn);
+  });
+
+  it("gives an MCP card that lands after the send a Proceed", async () => {
+    const onSend = vi.fn();
+    const { rerender } = render(
+      <CredentialsProvider>
+        <CopilotChatActionsProvider onSend={onSend}>
+          <ToolChain parts={[setupRequirementsPart()]} isStreaming={true} />
+        </CopilotChatActionsProvider>
+      </CredentialsProvider>,
+    );
+    await connectRemainingProvider();
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+
+    rerender(
+      <CredentialsProvider>
+        <CopilotChatActionsProvider onSend={onSend}>
+          <ToolChain
+            parts={[setupRequirementsPart(), unconnectedMcpPart()]}
+            isStreaming={true}
+          />
+        </CopilotChatActionsProvider>
+      </CredentialsProvider>,
+    );
+    await connectMcpServer();
+
+    // The chain's single send is spent and the card no longer sends on its
+    // own, so the user needs a button to tell Otto the server is connected.
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Proceed" }));
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+    expect(onSend.mock.calls[1][0]).toContain(MCP_RETRY);
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Proceed" })).toBeNull(),
+    );
+    expect(onSend).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not repeat the MCP server's line after a Proceed sends it", async () => {
+    const onSend = vi.fn();
+    render(
+      <CredentialsProvider>
+        <CopilotChatActionsProvider onSend={onSend}>
+          <ToolChain
+            parts={[triggerPart(), unconnectedMcpPart()]}
+            isStreaming={false}
+          />
+        </CopilotChatActionsProvider>
+      </CredentialsProvider>,
+    );
+
+    await connectRemainingProvider();
+    await connectMcpServer();
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Proceed" }));
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(onSend.mock.calls[0][0]).toContain(MCP_RETRY);
+
+    // The trigger card leaves the chain once sent, which leaves the MCP row
+    // as the chain's only card. Still counting as just connected, it would
+    // auto-send its line a second time, from the effect that runs once the
+    // row is alone; draining that effect's send before asserting.
+    await waitFor(() =>
+      expect(screen.getAllByText("Connected")).toHaveLength(1),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(onSend).toHaveBeenCalledTimes(1);
+  });
+
+  it("still sends the MCP server's message when it is the only sign-in", async () => {
+    const onSend = vi.fn();
+    render(
+      <CredentialsProvider>
+        <CopilotChatActionsProvider onSend={onSend}>
+          <ToolChain parts={[unconnectedMcpPart()]} isStreaming={false} />
+        </CopilotChatActionsProvider>
+      </CredentialsProvider>,
+    );
+
+    await connectMcpServer();
+
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(onSend.mock.calls[0][0]).toBe(MCP_RETRY);
+    // The line is sent, so a Proceed left here would only send it again. A
+    // regressed Proceed appears before the send and stays, so waiting for it
+    // to be gone cannot pass early.
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Proceed" })).toBeNull(),
+    );
+    expect(onSend).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("copilot Connect card, a card that arrives after the first connection", () => {
   beforeEach(mockTwoProviderBackend);
 
@@ -1913,16 +2308,16 @@ async function findAnswer(messageID: string): Promise<HTMLElement> {
  *  card wherever its answer falls among them. */
 function renderTranscript(
   messages: ChatMessage[],
-  { status = "ready" }: { status?: "ready" | "streaming" } = {},
+  { status = "ready" }: { status?: TranscriptStatus } = {},
 ) {
   const onSend = vi.fn();
-  function transcript(shown: ChatMessage[]) {
+  function transcript(shown: ChatMessage[], shownStatus = status) {
     return (
       <CredentialsProvider>
         <CopilotChatActionsProvider onSend={onSend}>
           <ChatMessagesContainer
             messages={shown}
-            status={status}
+            status={shownStatus}
             error={undefined}
             isLoading={false}
             sessionID={SESSION_ID}
@@ -1940,8 +2335,12 @@ function renderTranscript(
   return {
     onSend,
     ...utils,
-    /** The same page, once the chat has moved on to `shown`. */
-    showMessages: (shown: ChatMessage[]) => utils.rerender(transcript(shown)),
+    /** The same page, once the chat has moved on to `shown`, and the turn
+     *  to `options.status` when given. */
+    showMessages: (
+      shown: ChatMessage[],
+      options: { status?: TranscriptStatus } = {},
+    ) => utils.rerender(transcript(shown, options.status)),
   };
 }
 
@@ -2028,6 +2427,15 @@ function answerSplitByAFollowUp(above: MessagePart): ChatMessage[] {
       ] as ChatMessage["parts"],
     },
   ];
+}
+
+/** The connect dialog the user opened is still on screen, and is the same
+ *  one: a dialog built again would have dropped the sign-in it started.
+ *  `getByRole` skips anything hidden from the user. */
+function expectDialogStillOpen(signIn: HTMLElement) {
+  expect(screen.getByRole("button", { name: "Continue with GitHub" })).toBe(
+    signIn,
+  );
 }
 
 async function completeConnectFlow() {
@@ -2246,6 +2654,72 @@ function mcpPart(): MessagePart {
       },
     },
   } as unknown as MessagePart;
+}
+
+const MCP_SERVER = "https://mcp.notion.com/mcp";
+const MCP_RETRY = "I've connected the integration. Please retry the same call.";
+
+function unconnectedMcpPart(): MessagePart {
+  const base = mcpPart() as unknown as Record<string, unknown>;
+  const output = base.output as Record<string, unknown>;
+  const setup = output.setup_info as Record<string, unknown>;
+  return {
+    ...base,
+    output: {
+      ...output,
+      setup_info: {
+        ...setup,
+        user_readiness: { has_all_credentials: false },
+      },
+    },
+  } as unknown as MessagePart;
+}
+
+function mockAccountAndMcpBackend() {
+  mockTwoProviderBackend();
+  server.use(
+    http.post("*/api/mcp/oauth/login", () =>
+      HttpResponse.json({
+        login_url: "https://mcp.notion.com/authorize",
+        state_token: "mcp-state",
+      }),
+    ),
+    http.post("*/api/mcp/oauth/callback", () => {
+      const stored = {
+        id: "cred-mcp",
+        provider: "mcp",
+        type: "oauth2",
+        title: "Notion",
+        host: MCP_SERVER,
+        scopes: [],
+      };
+      savedCredentials = [...savedCredentials, stored];
+      return HttpResponse.json(stored);
+    }),
+  );
+}
+
+function renderAccountAndMcpChain() {
+  const onSend = vi.fn();
+  const utils = render(
+    <CredentialsProvider>
+      <CopilotChatActionsProvider onSend={onSend}>
+        <ToolChain
+          parts={[setupRequirementsPart(), unconnectedMcpPart()]}
+          isStreaming={false}
+        />
+      </CopilotChatActionsProvider>
+    </CredentialsProvider>,
+  );
+  return { onSend, ...utils };
+}
+
+/** The MCP row comes after the account rows, so its Connect is the last one,
+ *  and it signs in straight away, without the account dialog. */
+async function connectMcpServer() {
+  const user = userEvent.setup();
+  const buttons = await screen.findAllByRole("button", { name: "Connect" });
+  await user.click(buttons[buttons.length - 1]);
 }
 
 function widerScopePart(): MessagePart {

@@ -5,6 +5,7 @@ import {
   type Agent,
   createTypedInputsAgent,
   escapeRegExp,
+  exactInteger,
   fillTable,
   inputField,
   isRunStart,
@@ -13,11 +14,12 @@ import {
   openRunDialog,
   pickDropdownOption,
   pickTime,
+  readIntegerOutputs,
   readShownOutputs,
   rerunTask,
   setToggle,
-  showsText,
   shownOutput,
+  showsWithin,
   startTask,
   type TypedInput,
   uploadFile,
@@ -54,6 +56,8 @@ const LOOKS_LIKE_DATA = {
   price_text: "1.50",
 };
 const DATE_INPUT: TypedInput = { name: "date", kind: "date" };
+// 2^53 + 1, a default only exact digits keep: a JavaScript number rounds it.
+const BIG = "9007199254740993";
 
 const EVERY_INPUT: TypedInput[] = [
   { name: "short_text", kind: "short text" },
@@ -235,6 +239,12 @@ test.describe("typed inputs journey", () => {
 
         const outcome = await startWithDecimal(page, agent, dialog);
         observe(testInfo, `1180.5 in a Number input: ${outcome}`);
+        // Only the cut is the known bug: anything else, such as a refusal
+        // that says nothing, fails here rather than under the pin.
+        expect(
+          outcome,
+          "1180.5 should be kept, refused with an error the user sees, or, as #17259 does, cut to a whole number",
+        ).toMatch(/^(kept|refused|cut to a whole number)\b/);
         const pinned = pinKnownFailure(
           "#17259: a Number input cuts 1180.5 to 1180 and says nothing",
           "1180.5 should reach the workflow as typed, or be refused with an error the user sees",
@@ -243,6 +253,64 @@ test.describe("typed inputs journey", () => {
       },
     );
   });
+
+  test(
+    "a Number input's default can be emptied and typed over, and the workflow gets exactly the number typed",
+    { annotation: issue(17602) },
+    async ({ page, journeyUser: _user }, testInfo) => {
+      const agent = await createTypedInputsAgent(page, [
+        { name: "count", kind: "number", settings: { value: 10 } },
+        { name: "big", kind: "number", settings: { value: exactInteger(BIG) } },
+      ]);
+      const dialog = await openRunDialog(page, agent);
+      const count = inputField(dialog, "count");
+      const big = inputField(dialog, "big");
+      await expect(count, "the form should open on the default").toHaveValue(
+        "10",
+      );
+      await expect(
+        big,
+        "the form should open on every digit of the default",
+      ).toHaveValue(BIG);
+
+      await selectAll(page, count);
+      await page.keyboard.press("Backspace");
+      await expect(count, "an emptied field should stay empty").toHaveValue("");
+      await page.keyboard.type("25");
+      await expect(
+        count,
+        "the field should hold what was typed, without the default",
+      ).toHaveValue("25");
+      // A lone minus is no number yet: the default must not come back then
+      // either.
+      await selectAll(page, count);
+      await page.keyboard.type("-5");
+      await expect(count, "the field should hold -5 as typed").toHaveValue(
+        "-5",
+      );
+      await selectAll(page, big);
+      await page.keyboard.type(`-${BIG}`);
+      await expect(
+        big,
+        "the field should hold the negative as typed",
+      ).toHaveValue(`-${BIG}`);
+
+      const { runID, sent } = await startTask(page, agent, dialog);
+      observe(testInfo, `the run form sent ${JSON.stringify(sent)}`);
+      const run = await waitForRunToEnd(page, agent, runID);
+      expect(run.status, "the run should complete").toBe("COMPLETED");
+      expect(
+        await readIntegerOutputs(page, agent, runID, ["count", "big"]),
+        "the workflow should get exactly the numbers typed, as integers",
+      ).toEqual({ count: "-5", big: `-${BIG}` });
+      await expect
+        .poll(
+          async () => pick(await readShownOutputs(page), ["count", "big"]),
+          { message: "the run view should show the numbers typed" },
+        )
+        .toEqual({ count: "-5", big: `-${BIG}` });
+    },
+  );
 
   for (const timezoneId of ["America/Los_Angeles", "Pacific/Auckland"]) {
     test.describe(`in ${timezoneId}`, () => {
@@ -275,16 +343,24 @@ test.describe("typed inputs journey", () => {
             run.outputs.time,
             "the workflow should get the time picked",
           ).toEqual([TIME_GOT]);
-          await expect
-            .poll(async () => (await readShownOutputs(page)).time, {
-              message: "the run view should show the time picked",
-            })
-            .toBe(TIME_GOT);
-          const shown = await readShownOutputs(page);
           expect(
-            { status: run.status, got: run.outputs.date, shown: shown.date },
-            "the workflow should get the date picked, and the run view show it",
-          ).toEqual({ status: "COMPLETED", got: [DATE], shown: DATE });
+            { status: run.status, got: run.outputs.date },
+            "the workflow should get the date picked",
+          ).toEqual({ status: "COMPLETED", got: [DATE] });
+          // The run view can show one output a moment before the other, so
+          // wait for both rather than read the date once the time shows.
+          await expect
+            .poll(
+              async () => {
+                const shown = await readShownOutputs(page);
+                return { date: shown.date, time: shown.time };
+              },
+              {
+                message:
+                  "the run view should show the date and the time picked",
+              },
+            )
+            .toEqual({ date: DATE, time: TIME_GOT });
         },
       );
     });
@@ -336,13 +412,15 @@ async function expectRunViewShowsEveryValue(page: Page) {
   ).toHaveText(tableCells(TABLE));
 }
 
-// The run view's link to download the file output.
+// The run view's link to download the file output. It may name the run's
+// organization and team in its query, so the file is read where the run made
+// it, whichever one is active (getWorkspaceDownloadHref).
 async function fileLink(page: Page) {
   const link = shownOutput(page, "file").locator("a[download]");
   await expect(
     link,
     "the run view should link to the file to download",
-  ).toHaveAttribute("href", /\/download$/);
+  ).toHaveAttribute("href", /\/download(\?|$)/);
   return String(await link.getAttribute("href"));
 }
 
@@ -362,31 +440,52 @@ function tableCells(rows: Record<string, string>[]) {
 
 // An error a refusal of 1180.5 would name: the value, or why it was refused.
 const DECIMAL_REFUSED = /1180\.5|\bint(eger)?\b|whole number|decimal|fraction/i;
+// How long the app may take to answer Start Task, by starting the run or
+// saying why it won't, on a loaded runner.
+const ANSWER_TIMEOUT = 30_000;
+// How long a step of the form, or a message once the app has answered, may
+// take to show: the journeys' expect timeout.
+const SHOW_TIMEOUT = 15_000;
 
 /**
  * Starts a task with 1180.5 in the Number input, and says what became of it:
- * "kept", "refused ..." with an error the user sees, or what happened instead.
+ * "kept", "refused ..." with an error the user sees, "cut to a whole number"
+ * (#17259), or what happened instead.
  */
 async function startWithDecimal(page: Page, agent: Agent, dialog: Locator) {
-  const everywhere = page.locator("body");
+  const refusal = decimalRefusal(page, dialog);
   const start = dialog.getByRole("button", { name: "Start Task", exact: true });
-  if (await start.isDisabled()) {
-    return (await showsText(dialog, DECIMAL_REFUSED))
-      ? "refused in the form"
-      : "Start Task is disabled, and nothing says why";
+  // A check of the number may disable Start Task a render after the typing:
+  // wait for the form to settle on Start Task enabled, or a refusal shown.
+  const enabled = dialog.getByRole("button", {
+    name: "Start Task",
+    exact: true,
+    disabled: false,
+  });
+  if (!(await showsWithin(enabled.or(refusal).first(), SHOW_TIMEOUT))) {
+    return "Start Task is disabled, and nothing says why";
   }
+  if (await refusal.isVisible()) return "refused in the form";
+
   const response = page
-    .waitForResponse(isRunStart(agent.graphID), { timeout: 10_000 })
+    .waitForResponse(isRunStart(agent.graphID), { timeout: ANSWER_TIMEOUT })
     .catch(() => null);
-  await start.click();
-  const started = await response;
-  if (!started) {
-    return (await showsText(everywhere, DECIMAL_REFUSED))
+  if (!(await clicks(start))) {
+    return (await showsWithin(refusal, SHOW_TIMEOUT))
       ? "refused in the form"
-      : "Start Task started nothing, and nothing says why";
+      : "Start Task can't be pressed, and nothing says why";
   }
+  // The form may refuse the number without starting anything.
+  const started = await Promise.race([
+    response,
+    showsWithin(refusal, ANSWER_TIMEOUT).then((shown) =>
+      shown ? ("refused in the form" as const) : null,
+    ),
+  ]);
+  if (!started) return "Start Task started nothing, and nothing says why";
+  if (typeof started === "string") return started;
   if (!started.ok()) {
-    return (await showsText(everywhere, DECIMAL_REFUSED))
+    return (await showsWithin(refusal, SHOW_TIMEOUT))
       ? "refused as the task started"
       : `the task returned ${started.status()}, and nothing says why`;
   }
@@ -394,7 +493,7 @@ async function startWithDecimal(page: Page, agent: Agent, dialog: Locator) {
   const run = await waitForRunToEnd(page, agent, runID);
   const got = run.outputs.amount;
   if (got === undefined) {
-    return (await showsText(page.getByTestId("run-failures"), DECIMAL_REFUSED))
+    return (await showsWithin(refusal, SHOW_TIMEOUT))
       ? "refused as the run reached it"
       : `the run ended ${run.status} without the number, and nothing says why`;
   }
@@ -405,7 +504,47 @@ async function startWithDecimal(page: Page, agent: Agent, dialog: Locator) {
     .toBeDefined();
   const shown = (await readShownOutputs(page)).amount;
   if (JSON.stringify(got) === "[1180.5]" && shown === "1180.5") return "kept";
+  const [number] = got;
+  if (
+    got.length === 1 &&
+    isWholeNumberCut(number) &&
+    shown === String(number)
+  ) {
+    return `cut to a whole number: the workflow got ${number}, and the run view shows it`;
+  }
   return `the workflow got ${JSON.stringify(got)} and the run view shows ${JSON.stringify(shown)}`;
+}
+
+// A refusal the user sees: in the run form, an alert or a toast, or the run's
+// failed steps, never text elsewhere on the page.
+function decimalRefusal(page: Page, dialog: Locator) {
+  return dialog
+    .or(page.getByRole("alert"))
+    .or(page.getByRole("status"))
+    .or(page.locator("[data-sonner-toast]"))
+    .or(page.getByTestId("run-failures"))
+    .getByText(DECIMAL_REFUSED)
+    .filter({ visible: true })
+    .first();
+}
+
+// Selects all of a field's text, as a person does to type over it.
+async function selectAll(page: Page, field: Locator) {
+  await field.click();
+  await page.keyboard.press("ControlOrMeta+a");
+}
+
+// Clicks `button`, or gives up once it has stayed disabled for a while.
+function clicks(button: Locator) {
+  return button.click({ timeout: SHOW_TIMEOUT }).then(
+    () => true,
+    () => false,
+  );
+}
+
+// 1180.5 without its decimals: 1180, or 1181 if rounded.
+function isWholeNumberCut(value: unknown) {
+  return value === 1180 || value === 1181;
 }
 
 function issue(number: number) {

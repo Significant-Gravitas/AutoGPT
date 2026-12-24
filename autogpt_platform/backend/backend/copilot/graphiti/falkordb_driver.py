@@ -1,8 +1,8 @@
-import asyncio
 import functools
 import logging
 import random
 import re
+from asyncio import sleep
 from collections.abc import Awaitable
 from typing import Any, cast
 
@@ -340,7 +340,7 @@ class AutoGPTFalkorDriver(FalkorDriver):
                         attempts,
                         delay,
                     )
-                    await asyncio.sleep(delay)
+                    await sleep(delay)
                     attempt += 1
                     continue
                 # ``params`` hold user memory content (names, facts) — omit them

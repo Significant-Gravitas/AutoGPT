@@ -66,6 +66,9 @@ const run: GraphExecutionMeta = {
   started_at: new Date(Date.now() - 60_000),
   ended_at: new Date(Date.now() - 60_000),
   stats: { node_exec_count: 1, node_error_count: 0 },
+  // The workspace the run saved its files in; its file links point there.
+  organization_id: "org-1",
+  team_id: "team-1",
 };
 
 function mockRunWithOutputs(outputs: Record<string, unknown[]>) {
@@ -80,7 +83,6 @@ function mockRunWithOutputs(outputs: Record<string, unknown[]>) {
         credentials_input_schema: { type: "object", properties: {} },
         has_external_trigger: false,
         trigger_setup_info: null,
-        has_sensitive_action: false,
         has_human_in_the_loop: false,
         recommended_schedule_cron: null,
       }),
@@ -114,10 +116,27 @@ function mockRunWithOutputs(outputs: Record<string, unknown[]>) {
   );
 }
 
-// An output's label, followed by what the run view shows for it.
+function renderRunView() {
+  render(
+    <NuqsTestingAdapter
+      hasMemory
+      searchParams={`activeTab=runs&activeItem=${run.id}`}
+    >
+      <AgentLibraryPage />
+    </NuqsTestingAdapter>,
+  );
+}
+
+// What the run view shows for an output: the value beside its label.
 async function shownOutput(name: string) {
-  const label = await screen.findByText(name);
-  return label.nextElementSibling as HTMLElement;
+  const label = await screen.findByText(name, {
+    selector: '[data-testid="output-item-label"]',
+  });
+  const value = label.parentElement?.querySelector<HTMLElement>(
+    '[data-testid="output-item-value"]',
+  );
+  if (!value) throw new Error(`the run view shows no value for ${name}`);
+  return value;
 }
 
 test("the run view shows text that reads as a JSON number or boolean exactly as the text", async () => {
@@ -127,18 +146,62 @@ test("the run view shows text that reads as a JSON number or boolean exactly as 
     ),
   );
 
-  render(
-    <NuqsTestingAdapter
-      hasMemory
-      searchParams={`activeTab=runs&activeItem=${run.id}`}
-    >
-      <AgentLibraryPage />
-    </NuqsTestingAdapter>,
-  );
+  renderRunView();
 
   const shown: Record<string, string | null> = {};
   for (const name of Object.keys(TEXT_OUTPUTS)) {
     shown[name] = (await shownOutput(name)).textContent;
   }
   expect(shown).toEqual(TEXT_OUTPUTS);
+});
+
+// Text holding a JSON object still goes to a renderer that lays it out (code,
+// or JSON), ahead of the text renderer that now takes number-like text.
+test("the run view shows text holding a JSON object laid out, not as the bare text", async () => {
+  const objectText = '{"a":1}';
+  mockRunWithOutputs({ json_text: [objectText] });
+
+  renderRunView();
+
+  const { textContent } = await shownOutput("json_text");
+  expect(textContent, "the run view should show the object").toMatch(
+    /"a":\s*1/,
+  );
+  expect(
+    textContent,
+    "the run view should lay the object out, not show its bare text",
+  ).not.toBe(objectText);
+});
+
+test("the run view shows each file of a list of saved files", async () => {
+  mockRunWithOutputs({
+    files: [["workspace://file-1#image/webp", "workspace://file-2#image/png"]],
+    one_file: [["workspace://file-3#image/png"]],
+  });
+
+  renderRunView();
+
+  const sources = (element: HTMLElement) =>
+    Array.from(element.querySelectorAll("img"), (image) =>
+      image.getAttribute("src"),
+    );
+  expect(sources(await shownOutput("files"))).toEqual([
+    "/api/workspace/files/file-1/download?organizationId=org-1&teamId=team-1",
+    "/api/workspace/files/file-2/download?organizationId=org-1&teamId=team-1",
+  ]);
+  expect(sources(await shownOutput("one_file"))).toEqual([
+    "/api/workspace/files/file-3/download?organizationId=org-1&teamId=team-1",
+  ]);
+});
+
+test("the run view shows a list that holds more than saved files as a list", async () => {
+  mockRunWithOutputs({
+    mixed: [["workspace://file-1#image/webp", "a note"]],
+  });
+
+  renderRunView();
+
+  const shown = await shownOutput("mixed");
+  expect(shown.querySelector("img")).toBeNull();
+  expect(shown.textContent).toContain("a note");
 });

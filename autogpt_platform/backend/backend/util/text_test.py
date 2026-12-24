@@ -4,6 +4,7 @@ import asyncio
 import os
 import resource
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import jinja2
@@ -105,6 +106,154 @@ def test_large_list_repeat_blocked(fmt: TextFormatter):
         asyncio.run(fmt.format_string("{{ [0] * 999999999 }}"))
 
 
+@pytest.mark.parametrize("expression", ["value * n", "n * value"])
+@pytest.mark.parametrize("value", [b"ab", bytearray(b"ab")])
+def test_binary_repeat_cap(monkeypatch, expression, value):
+    monkeypatch.setattr(text, "MAX_SEQUENCE_REPEAT", 6)
+    template = text._build_environment(False).from_string(
+        "{{ (" + expression + ")|length }}"
+    )
+    assert template.render(value=value, n=3) == "6"
+    with pytest.raises(OverflowError, match="Sequence repeat too large"):
+        template.render(value=value, n=4)
+
+
+@pytest.mark.parametrize("method", ["ljust", "rjust", "center", "zfill"])
+@pytest.mark.parametrize("value", ["1", b"1", Markup("1")])
+def test_padding_width_cap(monkeypatch, method, value):
+    monkeypatch.setattr(text, "MAX_FORMAT_FIELD_SIZE", 6)
+    template = text._build_environment(False).from_string(
+        "{{ value." + method + "(width)|length }}"
+    )
+    assert template.render(value=value, width=6) == "6"
+    assert template.render(value=value, width=-7) == "1"
+    with pytest.raises(OverflowError, match="Format field too large"):
+        template.render(value=value, width=7)
+
+
+@pytest.mark.parametrize(
+    ("expression", "values", "error"),
+    [
+        ("s|center(width)", {"s": "a", "width": 7}, "Format field too large"),
+        ("s|indent(width)", {"s": "a\nb", "width": 7}, "Format field too large"),
+        (
+            "s|indent(width, first=true)",
+            {"s": "a", "width": 7},
+            "Format field too large",
+        ),
+        ("s|indent(width)", {"s": "a\nb", "width": "." * 7}, "Format field too large"),
+        (
+            "s|map('center', width)|list",
+            {"s": ["a"], "width": 7},
+            "Format field too large",
+        ),
+        ("s|batch(9, '.')|list", {"s": [1]}, "Sequence repeat too large"),
+        ("s|slice(7)|list", {"s": []}, "slice count too large"),
+    ],
+)
+def test_filter_size_cap(monkeypatch, expression, values, error):
+    monkeypatch.setattr(text, "MAX_FORMAT_FIELD_SIZE", 6)
+    monkeypatch.setattr(text, "MAX_SEQUENCE_REPEAT", 6)
+    template = text._build_environment(False).from_string("{{ " + expression + " }}")
+    with pytest.raises(OverflowError, match=error):
+        template.render(values)
+
+
+@pytest.mark.parametrize(
+    ("filter_call", "value", "growth"),
+    [
+        ("indent('....')", "a\nb\nc", 8),
+        ("indent(4, blank=true)", "a\n\n", 8),
+        ("join('....')", ["a", "b", "c"], 8),
+        ("wordwrap(1, wrapstring='....')", "abc", 8),
+        ("replace('a', '.....', 2)", "aaa", 8),
+        ("join('.......')", ["a", "b"], 7),
+        ("wordwrap(1, wrapstring='.......')", "ab", 7),
+        ("replace('a', '........', 1)", "aaa", 7),
+    ],
+)
+def test_filter_character_budget(monkeypatch, filter_call, value, growth):
+    source = "{{ s|" + filter_call + " }}"
+    template = text._build_environment(False).from_string(source)
+    monkeypatch.setattr(text, "MAX_RENDER_OUTPUT", growth)
+    assert template.render(s=value) == jinja2.Template(source).render(s=value)
+    monkeypatch.setattr(text, "MAX_RENDER_OUTPUT", growth - 1)
+    name = filter_call.split("(")[0]
+    with pytest.raises(OverflowError, match=rf"{name}.*{growth} characters"):
+        template.render(s=value)
+
+
+@pytest.mark.parametrize(
+    ("expression", "values"),
+    [
+        ("s|center(6)", {"s": "a"}),
+        ("s|center(-7)", {"s": "a"}),
+        ("s|indent('...', first=true)", {"s": Markup("a\r\nb\n\n")}),
+        ("s|indent(3, blank=true)", {"s": "a\u2028\n"}),
+        ("s|indent(-7)", {"s": "a\nb"}),
+        ("s|batch(6, '.')|list", {"s": [1]}),
+        ("s|batch(9)|list", {"s": [1]}),
+        ("s|slice(6, '-')|list", {"s": range(4)}),
+        ("s|select|join('...', attribute='v')", {"s": [{"v": i} for i in range(3)]}),
+        ("s|wordwrap(1, wrapstring='.'|safe)", {"s": "a&b\n"}),
+        ("s|wordwrap(90)", {"s": "a"}),
+        ("s|truncate(90)", {"s": "a"}),
+        ("s|replace('b', '....', 2)", {"s": "abb"}),
+        ("s|replace('a', '..', -1)", {"s": "aaa"}),
+    ],
+)
+def test_filter_size_boundary(monkeypatch, expression, values):
+    monkeypatch.setattr(text, "MAX_FORMAT_FIELD_SIZE", 6)
+    monkeypatch.setattr(text, "MAX_SEQUENCE_REPEAT", 6)
+    template = "{{ " + expression + " }}"
+    expected = jinja2.Environment(autoescape=True).from_string(template).render(values)
+    assert (
+        text._build_environment(True).from_string(template).render(values) == expected
+    )
+
+
+@pytest.mark.parametrize(
+    "expression, values, growth",
+    [
+        (
+            "rows|join('&', attribute='v')",
+            {"rows": [{"v": "a"}, {"v": "b"}, {"v": Markup("c")}]},
+            10,
+        ),
+        ("s|replace('a', '&')", {"s": Markup("aaa")}, 12),
+        ("s|replace('<', '....')", {"s": Markup("&lt;&lt;&lt;")}, 0),
+        ("s|replace('<', '....')", {"s": Markup("<<<")}, 9),
+    ],
+)
+def test_filter_counts_escaped_growth(monkeypatch, expression, values, growth):
+    source = "{{ " + expression + " }}"
+    template = text._build_environment(True).from_string(source)
+    monkeypatch.setattr(text, "MAX_RENDER_OUTPUT", growth)
+    assert template.render(values) == jinja2.Environment(autoescape=True).from_string(
+        source
+    ).render(values)
+    if growth:
+        monkeypatch.setattr(text, "MAX_RENDER_OUTPUT", growth - 1)
+        with pytest.raises(OverflowError, match=rf"{growth} characters"):
+            template.render(values)
+
+
+@pytest.mark.parametrize(
+    "expression, values",
+    [
+        ("rows|join(', ')", {"rows": [f"row {i}" for i in range(6000)]}),
+        ("doc|indent(4)", {"doc": "document line\n" * 3500}),
+        ("doc|replace('\\n', '<br>')", {"doc": "document line\n" * 4000}),
+        ("doc|wordwrap(10, wrapstring='<br>')", {"doc": "word wrap " * 4000}),
+    ],
+)
+@pytest.mark.asyncio
+async def test_document_filters_match_jinja(fmt, expression, values):
+    source = "{{ " + expression + " }}"
+    expected = jinja2.Template(source).render(values)
+    assert await fmt.format_string(source, values) == expected
+
+
 def test_large_tuple_repeat_blocked(fmt: TextFormatter):
     with pytest.raises((ValueError, OverflowError)):
         asyncio.run(fmt.format_string("{{ (0,) * 999999999 }}"))
@@ -201,6 +350,16 @@ async def test_str_format_pads_within_the_cap(fmt: TextFormatter):
 
 
 @pytest.mark.asyncio
+async def test_datetime_format_spec(fmt: TextFormatter):
+    assert (
+        await fmt.format_string(
+            "{{ '{:%Y-%m-%d}'.format(d) }}", {"d": datetime(2025, 7, 15)}
+        )
+        == "2025-07-15"
+    )
+
+
+@pytest.mark.asyncio
 async def test_huge_str_format_width_blocked(fmt: TextFormatter):
     with pytest.raises((ValueError, OverflowError)):
         await fmt.format_string("{{ '{:" + TOO_WIDE + "}'.format(1) }}")
@@ -216,6 +375,14 @@ async def test_huge_str_format_precision_blocked(fmt: TextFormatter):
 async def test_huge_nested_str_format_width_blocked(fmt: TextFormatter):
     with pytest.raises((ValueError, OverflowError)):
         await fmt.format_string("{{ '{:{w}}'.format(1, w=" + TOO_WIDE + ") }}")
+
+
+@pytest.mark.parametrize("field", ["7", "{}", ".7", ".{}"])
+def test_format_field_cap_with_nul_type(monkeypatch, field):
+    monkeypatch.setattr(text, "MAX_FORMAT_FIELD_SIZE", 6)
+    template = text._build_environment(False).from_string("{{ fmt.format(value, 7) }}")
+    with pytest.raises(OverflowError, match="Format field too large"):
+        template.render(fmt="{:" + field + "\x00}", value=1.5)
 
 
 @pytest.mark.asyncio
@@ -307,15 +474,17 @@ LINUX_ONLY = pytest.mark.skipif(
     sys.platform != "linux", reason="needs the worker's memory limit and /proc"
 )
 HUGE = "2000000000"
-# Built while rendering, because Jinja folds a constant value into the
-# compiled code, and compiling it costs several times its size
-_X = "('x' ~ range(0)|join)"
-# A hundred thousand characters, every one an "x"
-BIG_VALUE = "{% set a = " + _X + "|center(100000)|replace(' ', 'x') %}"
-# Five megabytes, so what multiplies it is what the case is about
-MEGABYTES = "{% set a = " + _X + "|center(5000000) %}"
-# Most of the memory limit, so what the next operation does with it decides
-MOST_OF_THE_LIMIT = "{% set a = " + _X + "|center(400000000) %}"
+
+
+class _WorkerText:
+    """Materialize large test inputs in the worker without copying them over IPC."""
+
+    def __init__(self, length: int):
+        self.length = length
+
+    def __reduce__(self):
+        return str.ljust, ("x", self.length, "x")
+
 
 _LIST_LITERAL = "[" + ",".join(["1"] * 1000) + "]"
 _DICT_LITERAL = "{" + ",".join(f"'k{i}':1" for i in range(500)) + "}"
@@ -337,19 +506,17 @@ def _rebuilt_every_iteration(literal: str) -> str:
 OVERSIZED_TEMPLATES = {
     "center filter": "{{ 'x'|center(" + HUGE + ")|length }}",
     "indent filter": "{{ 'a\nb'|indent(" + HUGE + ")|length }}",
-    "join filter": BIG_VALUE + "{{ range(10000)|join(a ~ a)|length }}",
-    "join filter over big items": (
-        BIG_VALUE + "{% set l = [a] * 10000 %}{{ l|join|length }}"
-    ),
-    "replace filter": BIG_VALUE + "{{ a|replace('x', a ~ a)|length }}",
+    "join filter": "{{ range(10000)|join(a ~ a)|length }}",
+    "join filter over big items": ("{% set l = [a] * 10000 %}{{ l|join|length }}"),
+    "replace filter": "{{ a|replace('x', a ~ a)|length }}",
     "center method": "{{ 'x'.center(" + HUGE + ")|length }}",
     "ljust method": "{{ 'x'.ljust(" + HUGE + ")|length }}",
     "rjust method": "{{ 'x'.rjust(" + HUGE + ")|length }}",
     "zfill method": "{{ '1'.zfill(" + HUGE + ")|length }}",
     "expandtabs method": "{{ '\t'.expandtabs(" + HUGE + ")|length }}",
-    "join method": (BIG_VALUE + "{% set l = [a] * 10000 %}{{ (a~a).join(l)|length }}"),
-    "replace method": BIG_VALUE + "{{ a.replace('x', a ~ a)|length }}",
-    "translate method": BIG_VALUE + "{{ (a~a).translate({120: a ~ a})|length }}",
+    "join method": ("{% set l = [a] * 10000 %}{{ (a~a).join(l)|length }}"),
+    "replace method": "{{ a.replace('x', a ~ a)|length }}",
+    "translate method": "{{ (a~a).translate({120: a ~ a})|length }}",
     "bytes repeat": "{{ ('x'.encode() * " + HUGE + ")|length }}",
     "tilde concatenation": (
         "{% set a = 'xx' %}"
@@ -361,15 +528,12 @@ OVERSIZED_TEMPLATES = {
         + "{% set a = a+a+a+a+a+a+a+a+a+a %}" * 9
         + "{{ a|length }}"
     ),
-    "a loop's output": (
-        BIG_VALUE + "{% for i in range(10000) %}{{ a }}{{ a }}{% endfor %}"
-    ),
+    "a loop's output": ("{% for i in range(10000) %}{{ a }}{{ a }}{% endfor %}"),
     "a loop's literal text": "{% for i in range(10000) %}"
     + "y" * 20000
     + "{% endfor %}",
     "a loop into a set block": (
-        BIG_VALUE
-        + "{% set b %}{% for i in range(10000) %}{{ a }}{{ a }}{% endfor %}{% endset %}"
+        "{% set b %}{% for i in range(10000) %}{{ a }}{{ a }}{% endfor %}{% endset %}"
         + "{{ b|length }}"
     ),
     "a lazily mapped chain": "{{ range(10000)|map('center', 1000000)|join|length }}",
@@ -381,10 +545,9 @@ OVERSIZED_TEMPLATES = {
     ),
     "batch filter's fill": "{{ [1]|batch(" + HUGE + ", 'x')|list|length }}",
     "slice filter's count": "{{ [1]|slice(" + HUGE + ")|list|length }}",
-    "a container emitted whole": BIG_VALUE + "{% set l = [a] * 10000 %}{{ l }}",
+    "a container emitted whole": "{% set l = [a] * 10000 %}{{ l }}",
     "a container nested three deep": (
-        BIG_VALUE
-        + "{% set inner = [a] * 100 %}{% set middle = [inner] * 10 %}"
+        "{% set inner = [a] * 100 %}{% set middle = [inner] * 10 %}"
         + "{{ [middle] * 10 }}"
     ),
     "a list literal rebuilt every iteration": _rebuilt_every_iteration(_LIST_LITERAL),
@@ -398,42 +561,33 @@ OVERSIZED_TEMPLATES = {
     "a list nested in a literal, rebuilt every iteration": _rebuilt_every_iteration(
         "[" + _LIST_LITERAL + "]"
     ),
-    "a slice taken every iteration": BIG_VALUE + _rebuilt_every_iteration("a[1:]"),
+    "a slice taken every iteration": _rebuilt_every_iteration("a[1:]"),
     "a control-character string emitted whole": "{{ [v] }}",
-    "the % operator without a precision": MOST_OF_THE_LIMIT + "{{ '%s' % a }}",
-    "str.format's receiver": MOST_OF_THE_LIMIT + "{{ a.format() }}",
-    "string filter on a container": (
-        BIG_VALUE + "{% set l = [a] * 10000 %}{{ l|string|length }}"
-    ),
-    "the % operator's arguments": (MEGABYTES + "{{ ('%s' * 5000) % ((a,) * 5000) }}"),
-    "str.format's arguments": (
-        MEGABYTES + "{{ ('{}' * 5000).format(*((a,) * 5000)) }}"
-    ),
-    "a lazy join's separator": (
-        MEGABYTES + "{{ range(10000)|map('string')|join(a)|length }}"
-    ),
+    "the % operator without a precision": "{{ '%s' % a }}",
+    "str.format's receiver": "{{ a.format() }}",
+    "string filter on a container": ("{% set l = [a] * 10000 %}{{ l|string|length }}"),
+    "the % operator's arguments": ("{{ ('%s' * 5000) % ((a,) * 5000) }}"),
+    "str.format's arguments": ("{{ ('{}' * 5000).format(*((a,) * 5000)) }}"),
+    "a lazy join's separator": ("{{ range(10000)|map('string')|join(a)|length }}"),
     "round to a negative precision": "{{ (10**100)|round(-" + HUGE + ") }}",
     "round to a precision through ceil": "{{ 5|round(" + HUGE + ", 'ceil') }}",
     "round to a precision through floor": "{{ 5|round(" + HUGE + ", 'floor') }}",
     "a filter applied once per item": (
-        BIG_VALUE + "{% set l = [a] * 10000 %}{{ (l|map('lower')|list)|length }}"
+        "{% set l = [a] * 10000 %}{{ (l|map('lower')|list)|length }}"
     ),
     "a filter over a caller's list": "{{ (l|map('lower')|list)|length }}",
     "wordwrap filter's wrap string": (
-        BIG_VALUE
-        + "{% set t = 'a ' * 5000 %}"
-        + "{{ (t ~ t)|wordwrap(1, wrapstring=a)|length }}"
+        "{% set t = 'a ' * 5000 %}" + "{{ (t ~ t)|wordwrap(1, wrapstring=a)|length }}"
     ),
     "sum filter over big items": (
-        BIG_VALUE + "{% set l = [[a]] * 10000 %}{{ l|sum(start=[])|string|length }}"
+        "{% set l = [[a]] * 10000 %}{{ l|sum(start=[])|string|length }}"
     ),
     "sum filter by attribute": (
-        BIG_VALUE
-        + "{% set l = [{'v': [a]}] * 10000 %}"
+        "{% set l = [{'v': [a]}] * 10000 %}"
         + "{{ l|sum(attribute='v', start=[])|string|length }}"
     ),
     "markup search over plain text": (
-        BIG_VALUE + "{{ ('&' * 10000)|replace('amp'|safe, a)|length }}"
+        "{{ ('&' * 10000)|replace('amp'|safe, a)|length }}"
     ),
     "plain replacement into markup": (
         "{% set q = '\"' * 10000 %}"
@@ -441,8 +595,13 @@ OVERSIZED_TEMPLATES = {
     ),
 }
 
-# The cases whose values arrive from the caller rather than the template
+SAMPLE_VALUES = {"a": "x" * 100_000}
 OVERSIZED_VALUES = {
+    "the % operator without a precision": {"a": _WorkerText(400_000_000)},
+    "str.format's receiver": {"a": _WorkerText(400_000_000)},
+    "the % operator's arguments": {"a": _WorkerText(5_000_000)},
+    "str.format's arguments": {"a": _WorkerText(5_000_000)},
+    "a lazy join's separator": {"a": _WorkerText(5_000_000)},
     "a filter over a caller's list": {"l": ["x" * 100_000] * 10_000},
     # `repr` renders each of these as four characters
     "a control-character string emitted whole": {"v": "\x00" * 16_000_000},
@@ -462,7 +621,9 @@ async def test_an_oversized_render_is_refused(name: str, template: str):
     # error, and an oversized template is the caller's
     formatter = TextFormatter(autoescape=name in ESCAPING)
     with pytest.raises(ValueError, match=REFUSED):
-        await formatter.format_string(template, OVERSIZED_VALUES.get(name), timeout=3)
+        await formatter.format_string(
+            template, OVERSIZED_VALUES.get(name, SAMPLE_VALUES), timeout=3
+        )
 
 
 # Twenty items sharing one 5 MB field that a join by another attribute never
@@ -549,8 +710,8 @@ WORKING_TEMPLATES = {
     "plus concatenation": ("{{ 1 + 2 }}", {}, "3"),
     "macro": ("{% macro g(x) %}[{{ x }}]{% endmacro %}{{ g('v') }}", {}, "[v]"),
     "a precision that truncates a big value": (
-        "{% set a = 'x'|center(30000000) %}{{ ('%.5s' % a)|length }}",
-        {},
+        "{{ ('%.5s' % a)|length }}",
+        {"a": _WorkerText(30_000_000)},
         "5",
     ),
     "a megabyte through a filter chain": (
@@ -697,19 +858,25 @@ async def test_an_escaped_value_counts_towards_the_output_cap():
 
 @pytest.mark.asyncio
 async def test_the_output_cap_is_exact(fmt: TextFormatter):
-    at_cap = "{{ 'x'|center(" + str(MAX_RENDER_OUTPUT) + ") }}"
-    assert len(await fmt.format_string(at_cap)) == MAX_RENDER_OUTPUT
+    values = {"v": "x" * MAX_RENDER_OUTPUT}
+    assert len(await fmt.format_string("{{ v }}", values)) == MAX_RENDER_OUTPUT
     with pytest.raises(ValueError, match="output too large"):
-        await fmt.format_string("{{ 'x'|center(" + str(MAX_RENDER_OUTPUT + 1) + ") }}")
+        await fmt.format_string("{{ v }}!", values)
 
 
 @LINUX_ONLY
 @pytest.mark.parametrize(
-    "oversized",
-    ["tilde concatenation", "a loop's literal text", "center filter"],
+    "oversized, error, timeout",
+    [
+        ("tilde concatenation", REFUSED, 3),
+        ("a loop's literal text", REFUSED, 3),
+        ("a slice taken every iteration", "out of memory", 60),
+    ],
 )
 @pytest.mark.asyncio
-async def test_the_limits_hold_for_an_autoescaping_formatter(oversized: str):
+async def test_the_limits_hold_for_an_autoescaping_formatter(
+    oversized: str, error: str, timeout: int
+):
     # `TextFormatter()` escapes by default, and Jinja joins and emits through
     # a different pair of functions when it does
     escaping = TextFormatter()
@@ -717,8 +884,10 @@ async def test_the_limits_hold_for_an_autoescaping_formatter(oversized: str):
         await escaping.format_string("a<b{{ c }}{{ d ~ e }}", {"c": "<i>", "d": "&"})
         == "a<b&lt;i&gt;&amp;"
     )
-    with pytest.raises(ValueError, match=REFUSED):
-        await escaping.format_string(OVERSIZED_TEMPLATES[oversized], timeout=3)
+    with pytest.raises(ValueError, match=error):
+        await escaping.format_string(
+            OVERSIZED_TEMPLATES[oversized], SAMPLE_VALUES, timeout=timeout
+        )
 
 
 @LINUX_ONLY
@@ -726,24 +895,27 @@ async def test_the_limits_hold_for_an_autoescaping_formatter(oversized: str):
 async def test_the_memory_limit_binds_the_worker_and_not_the_caller(
     fmt: TextFormatter,
 ):
-    # Two gigabytes, far past the worker's limit: it is refused there, and
-    # this process never holds any of it
+    # Only the worker holds the copies the template keeps alive.
     peak_before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     with pytest.raises(ValueError, match="out of memory"):
-        await fmt.format_string("{{ 'x'|center(" + HUGE + ")|length }}")
+        await fmt.format_string(
+            OVERSIZED_TEMPLATES["a slice taken every iteration"], SAMPLE_VALUES
+        )
     grown_kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - peak_before
     assert grown_kb < RENDER_MEMORY_LIMIT // 1024
     # Most of the limit still renders, so the limit is the worker's own
-    assert await fmt.format_string(MOST_OF_THE_LIMIT + "{{ a|length }}") == (
-        "400000000"
-    )
+    assert await fmt.format_string(
+        "{{ a|length }}", {"a": _WorkerText(400_000_000)}
+    ) == ("400000000")
 
 
 @LINUX_ONLY
 @pytest.mark.asyncio
 async def test_a_refused_render_leaves_rendering_working(fmt: TextFormatter):
     with pytest.raises(ValueError, match="out of memory"):
-        await fmt.format_string(OVERSIZED_TEMPLATES["center filter"])
+        await fmt.format_string(
+            OVERSIZED_TEMPLATES["a slice taken every iteration"], SAMPLE_VALUES
+        )
     assert await fmt.format_string("{{ v }}!", {"v": "still here"}) == "still here!"
 
 
@@ -755,9 +927,13 @@ async def test_a_render_that_fills_the_heap_leaves_the_next_its_whole_limit(
     # A hundred thousand small strings, which the allocator keeps once freed,
     # so the next render on that worker would start most of its limit down
     with pytest.raises(ValueError, match="out of memory"):
-        await fmt.format_string(OVERSIZED_TEMPLATES["a slice taken every iteration"])
-    big = "{{ (" + _X + "|center(400000000))|length }}"
-    assert await fmt.format_string(big) == "400000000"
+        await fmt.format_string(
+            OVERSIZED_TEMPLATES["a slice taken every iteration"], SAMPLE_VALUES
+        )
+    assert (
+        await fmt.format_string("{{ a|length }}", {"a": _WorkerText(400_000_000)})
+        == "400000000"
+    )
 
 
 @pytest.mark.parametrize("method", ["ceil", "floor"])

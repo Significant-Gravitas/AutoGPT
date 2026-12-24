@@ -32,17 +32,31 @@ _AUTH = TenantContext(
 
 
 def _folder(organization_id: str | None) -> Mock:
-    return Mock(organization_id=organization_id)
+    return Mock(organization_id=organization_id, team_id=None)
 
 
 @pytest.fixture
 def folders(mocker: pytest_mock.MockFixture) -> dict[str, AsyncMock]:
-    """Folder f-a is org A's, f-b org B's; the writes are recorded."""
+    """Folder f-a is org A's, f-b org B's, both at their organization's home;
+    the writes are recorded."""
     by_id = {"f-a": _folder("org-a"), "f-b": _folder("org-b")}
+    mocker.patch(
+        "backend.api.features.library.db.get_folder_scope",
+        new_callable=AsyncMock,
+        side_effect=lambda folder_id, user_id: (
+            by_id[folder_id].organization_id,
+            by_id[folder_id].team_id,
+        ),
+    )
     mocker.patch(
         "backend.api.features.library.db.get_folder",
         new_callable=AsyncMock,
-        side_effect=lambda folder_id, user_id: by_id[folder_id],
+        side_effect=lambda folder_id, user_id, *_scope: by_id[folder_id],
+    )
+    mocker.patch(
+        "backend.api.external.v2.library.helpers.get_user_team_ids",
+        new_callable=AsyncMock,
+        return_value=["team-a"],
     )
     mocker.patch("backend.api.external.v2.library.folders.LibraryFolder.from_internal")
     mocker.patch("backend.api.external.v2.library.agents.LibraryAgent.from_internal")

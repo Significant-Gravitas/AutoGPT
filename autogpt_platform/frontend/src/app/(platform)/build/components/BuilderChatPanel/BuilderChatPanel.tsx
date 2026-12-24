@@ -2,6 +2,8 @@
 
 import { ChatInput } from "@/app/(platform)/copilot/components/ChatInput/ChatInput";
 import { ChatMessagesContainer } from "@/app/(platform)/copilot/components/ChatMessagesContainer/ChatMessagesContainer";
+import { ChatUsageOrganizationContext } from "@/app/(platform)/copilot/ChatUsageOrganizationContext";
+import { CopilotTenantScopeProvider } from "@/app/(platform)/copilot/CopilotTenantScopeContext";
 import { CopilotChatActionsProvider } from "@/app/(platform)/copilot/components/CopilotChatActionsProvider/CopilotChatActionsProvider";
 import { cn } from "@/lib/utils";
 import { useRef } from "react";
@@ -27,6 +29,7 @@ export function BuilderChatPanel({ className }: Props) {
     error,
     stop,
     onSend,
+    followBackendTurn,
     queuedMessages,
     isTurnSettling,
     isBootstrapping,
@@ -37,6 +40,7 @@ export function BuilderChatPanel({ className }: Props) {
     bootstrapError,
     retryBind,
     retryBootstrap,
+    tenantScope,
     transportCheckError,
     retryTransportCheck,
   } = useBuilderChatPanel({ panelRef });
@@ -59,12 +63,16 @@ export function BuilderChatPanel({ className }: Props) {
   return (
     <div
       className={cn(
-        "pointer-events-none fixed right-4 bottom-4 z-50 flex flex-col items-end gap-2",
+        "pointer-events-none fixed right-4 bottom-4 z-overlay flex flex-col items-end gap-2",
         className,
       )}
     >
       {isOpen && (
-        <CopilotChatActionsProvider onSend={onSend} chatSurface="builder">
+        <CopilotChatActionsProvider
+          onSend={onSend}
+          onBackendTurn={followBackendTurn}
+          chatSurface="builder"
+        >
           <div
             ref={panelRef}
             role="complementary"
@@ -84,15 +92,21 @@ export function BuilderChatPanel({ className }: Props) {
               ) : activeError && activeRetry ? (
                 <div className="flex flex-1 flex-col px-4 py-6">
                   <Text
-                    variant="body-tight"
+                    variant="body"
+                    leading="5"
                     tone="secondary"
                     as="div"
                     className="flex flex-1 flex-col items-center justify-center gap-3 text-center"
                   >
-                    <Text variant="body-medium-tight" tone="body">
+                    <Text
+                      variant="body"
+                      weight="medium"
+                      leading="5"
+                      tone="body"
+                    >
                       {activeErrorTitle}
                     </Text>
-                    <Text variant="body-tight" tone="muted">
+                    <Text variant="body" leading="5" tone="muted">
                       Something went wrong. Retry to try again.
                     </Text>
                     <button
@@ -101,7 +115,9 @@ export function BuilderChatPanel({ className }: Props) {
                       className="rounded-md border border-border-strong bg-surface px-3 py-1.5 text-foreground-body shadow-sm hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-brand focus-visible:outline-none"
                     >
                       <Text
-                        variant="body-medium-tight"
+                        variant="body"
+                        weight="medium"
+                        leading="5"
                         as="span"
                         tone="inherit"
                       >
@@ -112,40 +128,47 @@ export function BuilderChatPanel({ className }: Props) {
                 </div>
               ) : isBootstrapping ? (
                 <div className="flex flex-1 items-center justify-center px-4 py-6">
-                  <Text variant="body-tight" tone="muted" as="div">
+                  <Text variant="body" leading="5" tone="muted" as="div">
                     Preparing builder chat…
                   </Text>
                 </div>
               ) : sessionId ? (
-                <>
-                  <div className="flex min-h-0 flex-1 flex-col">
-                    <ChatMessagesContainer
-                      messages={messages}
-                      status={status}
-                      error={error}
-                      isLoading={false}
-                      sessionID={sessionId}
-                      queuedMessages={queuedMessages}
-                      isTurnSettling={isTurnSettling}
-                    />
-                  </div>
-                  <div className="relative shrink-0 border-t border-separator bg-surface px-3 pt-2 pb-2">
-                    <ChatInput
-                      inputId="builder-chat-input"
-                      onSend={onSend}
-                      disabled={false}
-                      isStreaming={isStreaming}
-                      isTurnStarting={status === "submitted"}
-                      onStop={stop}
-                      onEnqueue={onSend}
-                      placeholder="Ask the builder to edit or run this workflow…"
-                      hasSession={true}
-                    />
-                  </div>
-                </>
+                <ChatUsageOrganizationContext
+                  value={tenantScope.organizationId}
+                >
+                  <CopilotTenantScopeProvider
+                    organizationId={tenantScope.organizationId}
+                    teamId={tenantScope.teamId}
+                  >
+                    <div className="flex min-h-0 flex-1 flex-col">
+                      <ChatMessagesContainer
+                        messages={messages}
+                        status={status}
+                        error={error}
+                        isLoading={false}
+                        sessionID={sessionId}
+                        queuedMessages={queuedMessages}
+                        isTurnSettling={isTurnSettling}
+                      />
+                    </div>
+                    <div className="relative shrink-0 border-t border-separator bg-surface px-3 pt-2 pb-2">
+                      <ChatInput
+                        inputId="builder-chat-input"
+                        onSend={onSend}
+                        disabled={false}
+                        isStreaming={isStreaming}
+                        isTurnStarting={status === "submitted"}
+                        onStop={stop}
+                        onEnqueue={onSend}
+                        placeholder="Ask the builder to edit or run this workflow…"
+                        hasSession={true}
+                      />
+                    </div>
+                  </CopilotTenantScopeProvider>
+                </ChatUsageOrganizationContext>
               ) : (
                 <div className="flex flex-1 items-center justify-center px-4 py-6">
-                  <Text variant="body-tight" tone="muted" as="div">
+                  <Text variant="body" leading="5" tone="muted" as="div">
                     Open a workflow to start chatting with the builder.
                   </Text>
                 </div>
@@ -161,10 +184,10 @@ export function BuilderChatPanel({ className }: Props) {
         aria-expanded={isOpen}
         aria-label={isOpen ? "Close chat" : "Chat with builder"}
         className={cn(
-          "pointer-events-auto flex h-12 w-12 items-center justify-center rounded-full shadow-lg transition-colors",
+          "pointer-events-auto flex h-12 w-12 items-center justify-center rounded-pill shadow-lg transition-colors",
           "focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:outline-none",
           isOpen
-            ? "bg-action text-action-foreground hover:bg-foreground-body"
+            ? "bg-action text-action-foreground hover:bg-fill-bold"
             : "border border-node-border bg-surface text-foreground-body hover:bg-surface-muted",
         )}
       >

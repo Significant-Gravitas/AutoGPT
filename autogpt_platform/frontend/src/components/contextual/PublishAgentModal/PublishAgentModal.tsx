@@ -21,6 +21,7 @@ import {
   PublishAuthPrompt,
   PublishAuthPromptSkeleton,
 } from "./components/PublishAuthPrompt";
+import { duration, ease } from "@/components/styles/motion";
 
 export function PublishAgentModal({
   trigger,
@@ -29,6 +30,8 @@ export function PublishAgentModal({
   onRequestEdit,
   preSelectedAgentId,
   preSelectedAgentVersion,
+  preSelectedOrganizationId,
+  preSelectedTeamId,
   showTrigger = true,
 }: Props) {
   const {
@@ -38,6 +41,8 @@ export function PublishAgentModal({
     initialData,
     selectedAgentId,
     selectedAgentVersion,
+    selectedAgentOrganizationId,
+    selectedAgentTeamId,
     creatorUsername,
     isMarketplaceUpdate,
     isInfoFormReady,
@@ -57,6 +62,8 @@ export function PublishAgentModal({
     onStateChange,
     preSelectedAgentId,
     preSelectedAgentVersion,
+    preSelectedOrganizationId,
+    preSelectedTeamId,
   });
 
   const { user, isUserLoading } = useAuth();
@@ -111,6 +118,8 @@ export function PublishAgentModal({
             onSuccess={handleSuccessFromInfo}
             selectedAgentId={selectedAgentId}
             selectedAgentVersion={selectedAgentVersion}
+            selectedAgentOrganizationId={selectedAgentOrganizationId}
+            selectedAgentTeamId={selectedAgentTeamId}
             initialData={initialData}
             isMarketplaceUpdate={isMarketplaceUpdate}
           />
@@ -199,7 +208,7 @@ export function PublishAgentModal({
               transition={{
                 layout: shouldReduceMotion
                   ? { duration: 0 }
-                  : { duration: 0.32, ease: [0.16, 1, 0.3, 1] },
+                  : { duration: duration.slow, ease: ease.emphasized },
               }}
               className="overflow-hidden"
             >
@@ -216,16 +225,16 @@ export function PublishAgentModal({
                       opacity: 1,
                       x: 0,
                       transition: {
-                        duration: shouldReduceMotion ? 0 : 0.24,
-                        ease: [0.16, 1, 0.3, 1],
+                        duration: shouldReduceMotion ? 0 : duration.base,
+                        ease: ease.emphasized,
                       },
                     },
                     exit: (dir: number) => ({
                       opacity: 0,
                       x: shouldReduceMotion ? 0 : dir * -40,
                       transition: {
-                        duration: shouldReduceMotion ? 0 : 0.16,
-                        ease: [0.4, 0, 1, 1],
+                        duration: shouldReduceMotion ? 0 : duration.fast,
+                        ease: ease.in,
                       },
                     }),
                   }}

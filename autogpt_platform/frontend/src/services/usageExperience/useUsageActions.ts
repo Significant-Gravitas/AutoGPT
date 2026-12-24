@@ -1,11 +1,13 @@
 "use client";
-import { useRouter } from "next/navigation";
 import { useProActivation } from "@/services/pro-activation/useProActivation";
+import { useOpenBilling } from "./useOpenBilling";
 import { useUsageExperience } from "./useUsageExperience";
 
-export function useUsageActions() {
-  const state = useUsageExperience();
-  const router = useRouter();
+/** The open workspace's usage and what to do about it, or, in a chat, the
+ *  chat's own organization's (`useUsageExperience`). */
+export function useUsageActions(organizationId?: string | null) {
+  const state = useUsageExperience(organizationId);
+  const { openBilling } = useOpenBilling(organizationId);
   const activation = useProActivation();
   const acceptedProTrial = state.experience.freshProUsage;
   const target = state.experience.targetTier;
@@ -50,7 +52,7 @@ export function useUsageActions() {
           window.location.hash,
       );
     } else {
-      router.push(
+      void openBilling(
         target === "MAX"
           ? "/settings/billing?upgrade=MAX"
           : "/settings/billing",

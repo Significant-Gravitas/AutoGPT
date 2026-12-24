@@ -17,6 +17,8 @@ export interface BuilderDraft {
   nodeCounter: number;
   savedAt: number;
   flowVersion?: number;
+  // The account that wrote it; not indexed, so the schema stays at version 1.
+  ownerId?: string;
 }
 
 class BuilderDatabase extends Dexie {
@@ -33,6 +35,14 @@ class BuilderDatabase extends Dexie {
 
 // Singleton database instance
 export const db = new BuilderDatabase();
+
+/** Deletes the draft if it meets `condition`, checked as it is deleted. */
+export function deleteDraftIf(
+  id: string,
+  condition: (draft: BuilderDraft) => boolean,
+): Promise<number> {
+  return db.drafts.where("id").equals(id).filter(condition).delete();
+}
 
 export async function cleanupExpiredDrafts(): Promise<number> {
   const expiryThreshold = Date.now() - DRAFT_EXPIRY_MS;
