@@ -32,7 +32,6 @@ from backend.api.external.v2.mcp_scopes import mcp_scopes
 from backend.api.features import oauth_client_metadata, oauth_registration
 from backend.api.features.local_executor import oauth_app as local_pc
 from backend.api.features.oauth_client_metadata import ClientMetadataDocument
-from backend.api.features.oauth_client_metadata_cache import mark_fresh
 
 MIGRATION = (
     Path(__file__).parents[4]
@@ -104,7 +103,11 @@ async def test_a_client_whose_metadata_document_is_still_cached_signs_in_with_sh
     fetch = AsyncMock(return_value=(document, 300))
     monkeypatch.setattr(oauth_client_metadata, "_fetch", fetch)
     app = await _app(BEFORE, client_id=client_id)
-    await mark_fresh(client_id, 300)
+    # The stored copy is fresh, so sign-in uses it: set here rather than in
+    # Redis, whose cache calls give up quietly when slow.
+    monkeypatch.setattr(
+        oauth_client_metadata, "still_fresh", AsyncMock(return_value=True)
+    )
     storage = Storage(None)
     try:
         assert await _migrate(app.clientId) == 1

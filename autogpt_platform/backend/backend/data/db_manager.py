@@ -339,6 +339,10 @@ SCOPED_WRITES: frozenset[str] = frozenset(
         "upsert_execution_output",
         "spend_credits",
         "spend_org_credits",
+        # A run's public link, turned on and off by Otto's share_run and
+        # unshare_run.
+        "share_execution",
+        "unshare_execution",
         "create_activity_event",
         "append_expert_run_message",
         # Otto's turns: their messages, and the chat's fields saved apart from
