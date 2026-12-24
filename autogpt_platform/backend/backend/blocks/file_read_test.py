@@ -12,7 +12,7 @@ from backend.data.execution import ExecutionContext
 
 @pytest.fixture
 def read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """Runs the block on a file holding *content* and returns its outputs."""
+    """Runs the block on a file holding *content*, collecting its outputs."""
     path = tmp_path / "rows.txt"
 
     async def stored(**_: Any) -> str:
@@ -21,17 +21,18 @@ def read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(text, "store_media_file", stored)
     monkeypatch.setattr(text, "get_exec_file_path", lambda *_: str(path))
 
-    async def run(content: str, **inputs: Any) -> list[str]:
+    async def run(
+        content: str, seen: list[str] | None = None, **inputs: Any
+    ) -> list[str]:
         path.write_text(content, encoding="utf-8")
-        outputs = [
-            output
-            async for output in FileReadBlock().run(
-                FileReadBlock.Input(file_input="rows.txt", **inputs),
-                execution_context=ExecutionContext(user_id="u", graph_exec_id="g"),
-            )
-        ]
-        assert {name for name, _ in outputs} <= {"content"}
-        return [value for _, value in outputs]
+        seen = [] if seen is None else seen
+        async for name, value in FileReadBlock().run(
+            FileReadBlock.Input(file_input="rows.txt", **inputs),
+            execution_context=ExecutionContext(user_id="u", graph_exec_id="g"),
+        ):
+            assert name == "content"
+            seen.append(value)
+        return seen
 
     return run
 
@@ -72,10 +73,21 @@ async def test_without_a_delimiter_nothing_changes(read, content, inputs, expect
     assert await read(content, **inputs) == expected
 
 
-async def test_too_many_rows_are_refused_until_a_row_limit_fits(read, monkeypatch):
-    monkeypatch.setattr(text, "MAX_FILE_ROWS", 3)
-    content = "a\nb\nc\nd\n"
+async def test_an_empty_file_has_no_rows(read):
+    assert await read("", delimiter="\n") == []
 
-    with pytest.raises(ValueError, match="4 rows to output, over the limit of 3"):
-        await read(content, delimiter="\n")
-    assert await read(content, delimiter="\n", row_limit=3) == ["a", "b", "c"]
+
+@pytest.mark.parametrize(
+    "inputs, count", [({}, 4), ({"row_limit": 2, "size_limit": 1}, 5)]
+)
+async def test_too_many_outputs_are_refused_before_the_first(
+    read, monkeypatch, inputs, count
+):
+    monkeypatch.setattr(text, "MAX_ROW_OUTPUTS", 3)
+    content = "aaa\nbb\nc\nd\n"
+    seen: list[str] = []
+
+    with pytest.raises(ValueError, match=f"{count} outputs, over the limit of 3"):
+        await read(content, seen, delimiter="\n", **inputs)
+    assert seen == []
+    assert await read(content, delimiter="\n", row_limit=3) == ["aaa", "bb", "c"]

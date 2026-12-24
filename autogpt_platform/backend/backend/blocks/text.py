@@ -396,7 +396,7 @@ class TextReplaceBlock(Block):
 
 # As many as Step Through Items takes: each row is an output of its own, which the
 # steps after this one run on.
-MAX_FILE_ROWS = 10_000
+MAX_ROW_OUTPUTS = 10_000
 
 
 class FileReadBlock(Block):
@@ -405,7 +405,7 @@ class FileReadBlock(Block):
             description="The file to read from (URL, data URI, or local path)"
         )
         delimiter: str = SchemaField(
-            description="Delimiter to split the content into rows (e.g., '\\n' for lines). Each row is a separate output, up to 10,000",
+            description="Delimiter to split the content into rows (e.g., '\\n' for lines). Each row is a separate output, up to 10,000 in all",
             default="",
             advanced=True,
         )
@@ -525,14 +525,20 @@ class FileReadBlock(Block):
                 yield "content", chunk
             return
 
-        # One output per row, each cut to size_limit on its own.
-        if len(items) > MAX_FILE_ROWS:
+        # An empty file has no rows, and as without a delimiter, no output.
+        if not content:
+            return
+
+        # One output per row, each cut to size_limit on its own. A blank row is
+        # still a row, with an empty output.
+        size = max(input_data.size_limit, 0)
+        count = sum(-(-len(item) // size) or 1 if size else 1 for item in items)
+        if count > MAX_ROW_OUTPUTS:
             raise ValueError(
-                f"The file has {len(items):,} rows to output, over the limit of "
-                f"{MAX_FILE_ROWS:,}. Set a row limit to read it in parts."
+                f"The file would give {count:,} outputs, over the limit of "
+                f"{MAX_ROW_OUTPUTS:,}. Set a row limit to read it in parts."
             )
         for item in items:
-            # A blank row is still a row, with an empty output.
             for chunk in create_chunks(item, input_data.size_limit) or [""]:
                 yield "content", chunk
 
