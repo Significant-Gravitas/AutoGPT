@@ -41,7 +41,7 @@ async def test_fallback_to_gpt3_if_gpt4_not_available(
     mock_list_models: Any, config: AppConfig
 ) -> None:
     """
-    Test if models update to gpt-3.5-turbo if gpt-4 is not available.
+    Test if models update to GPT_3_MODEL if GPT_4_MODEL is not available.
     """
     config.fast_llm = GPT_4_MODEL
     config.smart_llm = GPT_4_MODEL

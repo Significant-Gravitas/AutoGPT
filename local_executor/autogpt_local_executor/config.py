@@ -324,6 +324,12 @@ class ShimConfig(BaseSettings):
     # overflowed to infinity, and asyncio.sleep(inf) never returns.
     reconnect_base_delay: float = Field(default=1.0, gt=0, le=86_400, allow_inf_nan=False)
     reconnect_max_delay: float = Field(default=60.0, gt=0, le=86_400, allow_inf_nan=False)
+    # The longest wait after a connect that nothing answered: nothing listens
+    # at the address, or whatever accepted the connection closed it unheard.
+    # A platform on this computer that restarts is back within seconds, and
+    # retrying costs it nothing while it is away, so the shim does not wait
+    # out the full backoff. Capped by reconnect_max_delay as well.
+    reconnect_unanswered_max_delay: float = Field(default=5.0, gt=0, le=86_400, allow_inf_nan=False)
     reconnect_jitter_seconds: float = Field(default=5.0, ge=0, le=86_400, allow_inf_nan=False)
 
     # ── Local LLM (see docs/LOCAL_LLM.md) ──────────────────────────────────

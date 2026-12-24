@@ -627,6 +627,13 @@ class TestAnthropicTokenCounting:
         )
         assert long > short
 
+    def test_tokenizer_agrees_with_count_tokens(self, provider):
+        """Text too long for one request is split using the tokenizer."""
+        model = AnthropicModelName.CLAUDE_HAIKU
+        text = "hello world this is a test"
+        tokens = provider.get_tokenizer(model).encode(text)
+        assert len(tokens) == provider.count_tokens(text, model)
+
     def test_count_message_tokens_returns_positive(self, provider):
         msg = ChatMessage.user("hello world")
         count = provider.count_message_tokens(msg, AnthropicModelName.CLAUDE4_SONNET_v1)
