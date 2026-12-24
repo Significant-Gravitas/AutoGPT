@@ -955,6 +955,16 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         "host's clients do.",
     )
 
+    oauth_verified_callback_clients: Dict[str, List[str]] = Field(
+        default={
+            "Google Antigravity": ["https://antigravity.google.com/oauth/callback"]
+        },
+        description="Verified clients that register themselves, as a JSON map "
+        "from the name the consent page shows to their exact callbacks. A "
+        "registration whose redirect URIs are all one entry's is marked "
+        "verified under that name and counts against limits of its own.",
+    )
+
     oauth_blocked_client_hosts: List[str] = Field(
         default=[],
         description="Hosts an OAuth client may not send users to, each with its "
@@ -1653,6 +1663,32 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         for url in v:
             if problem := exact_https_url_problem(url):
                 raise ValueError(f"oauth_verified_client_ids entry {url!r} {problem}")
+        return v
+
+    @field_validator("oauth_verified_callback_clients")
+    @classmethod
+    def validate_verified_callback_clients(
+        cls, v: Dict[str, List[str]]
+    ) -> Dict[str, List[str]]:
+        """A redirect URI counts only when it equals a callback, so each must
+        be written as a client sends it, and belongs to one named client."""
+        seen: Set[str] = set()
+        for name, callbacks in v.items():
+            if not name.strip() or not callbacks:
+                raise ValueError(
+                    "Each oauth_verified_callback_clients entry needs a name and "
+                    "at least one callback"
+                )
+            for url in callbacks:
+                if problem := exact_https_url_problem(url):
+                    raise ValueError(
+                        f"oauth_verified_callback_clients callback {url!r} {problem}"
+                    )
+                if url in seen:
+                    raise ValueError(
+                        f"oauth_verified_callback_clients lists {url!r} twice"
+                    )
+                seen.add(url)
         return v
 
     @field_validator("platform_base_url", "frontend_base_url", "mcp_base_url")

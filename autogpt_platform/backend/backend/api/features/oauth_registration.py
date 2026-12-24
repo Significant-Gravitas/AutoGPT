@@ -10,6 +10,7 @@ page marks it as unreviewed and names where it sends the user.
 
 import logging
 from typing import Literal, Optional
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, status
 from fastapi.responses import JSONResponse
@@ -17,7 +18,11 @@ from prisma.enums import APIKeyPermission
 from pydantic import BaseModel, Field
 
 from backend.api.external.v2.mcp_scopes import mcp_scopes
-from backend.api.features.oauth_client_policy import redirect_problem, unbacked_claim
+from backend.api.features.oauth_client_policy import (
+    redirect_problem,
+    unbacked_claim,
+    verified_callback_client,
+)
 from backend.api.utils.client_ip import ClientIP
 from backend.api.utils.rate_limit import RateLimiter
 from backend.data.auth.oauth import register_public_client
@@ -42,6 +47,16 @@ DEFAULT_CLIENT_NAME = "Unnamed application"
 # Per caller, then across everyone, so a spread of addresses is bounded too.
 _per_ip_limiter = RateLimiter("oauth:register:ip", max_requests=10, window_seconds=3600)
 _overall_limiter = RateLimiter("oauth:register", max_requests=500, window_seconds=3600)
+# A verified client's registrations (every redirect one of its callbacks) come
+# from its own servers, many people behind few addresses, so they count against
+# limits of their own: per address, then per client. They can't use up anyone
+# else's registrations, nor one verified client another's.
+_verified_ip_limiter = RateLimiter(
+    "oauth:register:verified-ip", max_requests=100, window_seconds=3600
+)
+_verified_client_limiter = RateLimiter(
+    "oauth:register:verified-client", max_requests=500, window_seconds=3600
+)
 
 
 class ClientRegistrationRequest(BaseModel):
@@ -111,10 +126,8 @@ async def register_client(
     # rather than let through as the limiter does elsewhere. A refused request
     # counts too: a valid one is as easy to send, so counting only those
     # wouldn't bound a caller any better (docs/platform/rate-limits.md).
-    if (
-        await _per_ip_limiter.check(ip) is None
-        or await _overall_limiter.check("all") is None
-    ):
+    verified_client = verified_callback_client(metadata.redirect_uris)
+    if not await _counted(ip, verified_client):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Registration is unavailable right now. Try again shortly.",
@@ -132,7 +145,14 @@ async def register_client(
         grant_types=metadata.grant_types,
         scopes=scopes,
     )
-    logger.info(f"OAuth client {app.client_id} registered itself")
+    # The hosts show which clients register this way, a verified one dropping
+    # to the ordinary limits when its callbacks change among them.
+    hosts = sorted({urlsplit(uri).hostname or uri for uri in app.redirect_uris})
+    logger.info(
+        f"OAuth client {app.client_id} registered itself, redirecting to "
+        + ", ".join(hosts)
+        + (f", as verified client {verified_client}" if verified_client else "")
+    )
     return ClientRegistrationResponse(
         client_id=app.client_id,
         client_id_issued_at=int(app.created_at.timestamp()),
@@ -141,6 +161,33 @@ async def register_client(
         grant_types=app.grant_types,
         scope=" ".join(s.value for s in scopes),
     )
+
+
+async def _counted(ip: str, verified_client: Optional[str]) -> bool:
+    """Count a registration against its limits; False if it couldn't be
+    counted. Past a limit, the limiter answers 429."""
+    if not verified_client:
+        return (
+            await _per_ip_limiter.check(ip) is not None
+            and await _overall_limiter.check("all") is not None
+        )
+    for limiter, key, which in (
+        (_verified_ip_limiter, ip, "per-address"),
+        (_verified_client_limiter, verified_client, "per-client"),
+    ):
+        try:
+            if await limiter.check(key) is None:
+                return False
+        except HTTPException as e:
+            # Read beside the registration lines, as a drop in them can be
+            # this rather than a changed callback. Nothing alerts on it.
+            if e.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
+                logger.warning(
+                    f"Registrations as verified client {verified_client} "
+                    f"reached the {which} limit"
+                )
+            raise
+    return True
 
 
 def registration_enabled() -> bool:

@@ -38680,7 +38680,11 @@
       },
       "OAuthApplicationPublicInfo": {
         "properties": {
-          "name": { "type": "string", "title": "Name" },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "The application's name, or for one that registered itself with a verified client's callbacks, that client's"
+          },
           "description": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Description"
@@ -38702,12 +38706,12 @@
           "client_host": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Client Host",
-            "description": "The host of a client identified by a metadata document, whose URL is its client ID"
+            "description": "The host that identifies the client: its metadata document's, or the verified callback's the sign-in returns to"
           },
           "verified": {
             "type": "boolean",
             "title": "Verified",
-            "description": "client_host is one the instance lists as verified",
+            "description": "The instance lists the client as verified",
             "default": false
           },
           "local_pc": {

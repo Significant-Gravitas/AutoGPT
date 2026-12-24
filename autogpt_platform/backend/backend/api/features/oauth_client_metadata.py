@@ -34,6 +34,7 @@ from backend.api.features.oauth_client_policy import (
     redirect_host_blocked,
     redirect_problem,
     unbacked_claim,
+    verified_callback_client,
 )
 from backend.api.features.oauth_registration import (
     MAX_CLIENT_NAME_LENGTH,
@@ -161,6 +162,38 @@ def is_verified_client_id(client_id: str) -> bool:
     return client_id in settings.config.oauth_verified_client_ids or (
         is_verified_client_host(_host_of(client_id) or "")
     )
+
+
+class ShownIdentity(BaseModel):
+    """How the consent page names an app."""
+
+    name: str
+    host: Optional[str]
+    verified: bool
+
+
+def shown_identity(
+    app: OAuthApplicationInfo, redirect_uri: Optional[str]
+) -> ShownIdentity:
+    """A metadata-document client by its document's host. One that registered
+    itself with only a verified client's callbacks by that client's own name,
+    never the registrant's, and the host of the callback the sign-in uses: its
+    codes reach nobody else. Read from the settings each time, so a client
+    taken off the list stops being vouched for at once."""
+    if host := client_host(app):
+        return ShownIdentity(
+            name=app.name, host=host, verified=is_verified_client_id(app.client_id)
+        )
+    if is_self_registered(app) and (
+        verified_client := verified_callback_client(app.redirect_uris)
+    ):
+        callback = (
+            redirect_uri if redirect_uri in app.redirect_uris else app.redirect_uris[0]
+        )
+        return ShownIdentity(
+            name=verified_client, host=_host_of(callback), verified=True
+        )
+    return ShownIdentity(name=app.name, host=None, verified=False)
 
 
 def is_self_registered(app: OAuthApplicationInfo) -> bool:
