@@ -30,7 +30,11 @@ async def test_autopilot_dream_fetches_only_unscoped_sessions(mocker):
     )
 
     database.get_user_chat_sessions.assert_awaited_once_with(
-        "user-1", limit=10, autopilot_only=True, organization_id="org-1"
+        "user-1",
+        limit=10,
+        autopilot_only=True,
+        organization_id="org-1",
+        without_team_experts=True,
     )
 
 

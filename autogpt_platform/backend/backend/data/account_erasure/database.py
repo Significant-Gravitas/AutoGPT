@@ -6,7 +6,10 @@ on its workflows, and leftover webhook rows; and after it, the orgs only this
 account belongs to, whose teams its workflows would otherwise hold. The auth
 identity goes in the same transaction as the `User` row, so the
 orphan-healing job (`heal_orphaned_auth_identities`) never sees an identity
-without its account and re-creates it.
+without its account and re-creates it. A run or chat of another org that
+names a team of one of those orgs leaves that team first, in the same
+transaction, as the team's delete would otherwise be refused, and becomes
+private.
 
 Kept on purpose:
 - The credit ledger (`CreditTransaction`), a billing record kept for six
@@ -18,13 +21,17 @@ Kept on purpose:
 - `AuditLog` rows of shared orgs the account acted in.
 """
 
-from datetime import timedelta
-
 from pydantic import BaseModel
 
 from backend.data.account_erasure.ledger import count_unscrubbed, scrub_ledger
-from backend.data.account_erasure.models import StepReport, StepStatus, Subject
+from backend.data.account_erasure.models import (
+    ERASURE_TRANSACTION_TIMEOUT,
+    StepReport,
+    StepStatus,
+    Subject,
+)
 from backend.data.account_erasure.skills_cache import delete_skills_cache
+from backend.data.account_erasure.sole_orgs import hold_sole_orgs
 from backend.data.customer_setup_owner import IS_SETUP_OF_ACCOUNT
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
 from backend.data.organization_access import lock_account_orgs
@@ -39,7 +46,21 @@ _EXECUTIONS = """
    WHERE e."userId" = $1
 """
 _EXECUTION_BATCH = 200
-_TRANSACTION_TIMEOUT = timedelta(minutes=5)
+# A run or chat of another org naming a team of an org that goes with the
+# account ($1). No trigger checks either table's team against its org, and
+# each team key refuses the team's delete (ON DELETE RESTRICT). The row stays
+# in its own org without that team, and private, so whoever could see it
+# through the team can't through the org; in a personal org, its trigger
+# (a0_normalize_personal_team) puts it in that org's default team.
+_IN_TEAMS_OF_OTHER_ORGS = (
+    '"teamId" IN (SELECT "id" FROM {schema_prefix}"Team" '
+    'WHERE "orgId" = ANY($1::text[])) '
+    'AND NOT ("organizationId" = ANY($1::text[]))'
+)
+_UNTEAMED = [
+    ("other_orgs_runs_unteamed", "AgentGraphExecution"),
+    ("other_orgs_chats_unteamed", "ChatSession"),
+]
 
 
 SqlArg = str | list[str]
@@ -59,6 +80,12 @@ async def delete_rows(subject: Subject, *, dry_run: bool) -> StepReport:
             "executions": await _count(_EXECUTIONS, [subject.user_id]),
             "credit_transactions_scrubbed": await count_unscrubbed(subject.user_id),
         }
+        if subject.sole_org_ids:
+            for label, table in _UNTEAMED:
+                counts[label] = await _count(
+                    f'FROM {{schema_prefix}}"{table}" WHERE {_IN_TEAMS_OF_OTHER_ORGS}',
+                    [subject.sole_org_ids],
+                )
         for deletion in deletions:
             counts[deletion.label] = await _count(
                 f'FROM {{schema_prefix}}"{deletion.table}" WHERE {deletion.condition}',
@@ -67,10 +94,22 @@ async def delete_rows(subject: Subject, *, dry_run: bool) -> StepReport:
         return StepReport(name="database", status=StepStatus.WOULD_DO, counts=counts)
 
     counts = {"executions": await _delete_executions(subject.user_id)}
-    async with transaction(timeout=_TRANSACTION_TIMEOUT) as tx:
+    async with transaction(timeout=ERASURE_TRANSACTION_TIMEOUT) as tx:
         # A customer setup is saved for the account under this lock, and not
         # once its erasure has begun, so none can slip in behind the deletion.
+        # It sets the transaction's isolation level, so it comes first.
         await lock_account_orgs(tx, subject.user_id)
+        # The orgs below go only while they are still the account's alone.
+        await hold_sole_orgs(tx, subject)
+        if subject.sole_org_ids:
+            for label, table in _UNTEAMED:
+                counts[label] = await execute_raw_with_schema(
+                    f'UPDATE {{schema_prefix}}"{table}" '
+                    'SET "teamId" = NULL, "visibility" = \'PRIVATE\' '
+                    f"WHERE {_IN_TEAMS_OF_OTHER_ORGS}",
+                    subject.sole_org_ids,
+                    client=tx,
+                )
         counts["credit_transactions_scrubbed"] = await scrub_ledger(
             subject.user_id, client=tx
         )

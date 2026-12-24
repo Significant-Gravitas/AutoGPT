@@ -30,7 +30,7 @@ from backend.util.exceptions import (
     NotFoundError,
 )
 from backend.util.json import SafeJson
-from backend.util.test import SpinTestServer
+from backend.util.test import SpinTestServer, join_test_org
 
 from . import db
 from . import model as library_model
@@ -1347,7 +1347,9 @@ async def test_update_graph_in_library_allows_archived_library_agent(mocker):
     )
     # An inactive version skips activation but still drops files picked with
     # someone else's credentials.
-    mock_clear_unowned.assert_awaited_once_with(graph_model, "test-user")
+    mock_clear_unowned.assert_awaited_once_with(
+        graph_model, "test-user", organization_id=None
+    )
     mock_get_library_agent.assert_awaited_once_with(
         "test-user",
         "graph-id",
@@ -4350,6 +4352,7 @@ async def triggered_preset_setup(
     preset-move tests, with everything a move touches deleted afterwards."""
     user_id = str(uuid.uuid4())
     await get_or_create_user({"sub": user_id, "email": f"move-{user_id}@example.com"})
+    await join_test_org(user_id)
     graph_id = str(uuid.uuid4())
     for version in (1, 2, 3):
         await prisma.models.AgentGraph.prisma().create(
@@ -4872,23 +4875,23 @@ async def test_agent_scopes_are_read_by_either_id(server: SpinTestServer):
             await prisma.models.User.prisma().create(
                 data={"id": owner, "email": f"orgs-{owner}@example.com"}
             )
-        for version in (1, 2, 3):
-            await prisma.models.AgentGraph.prisma().create(
-                data={
-                    "organizationId": "org-a",
-                    "id": graph_id,
-                    "version": version,
-                    "userId": user_id,
-                }
-            )
-        # Each entry's organization, with its owner in it: an entry is tagged
-        # only with an organization its owner belongs to.
+        # Each entry's organization, with its owner in it: an entry, as a
+        # workflow, is tagged only with an organization its owner belongs to.
         for label, owner in orgs.items():
             await prisma.models.Organization.prisma().create(
                 data={"id": label, "name": label, "slug": label}
             )
             await prisma.models.OrgMember.prisma().create(
                 data={"orgId": label, "userId": owner}
+            )
+        for version in (1, 2, 3):
+            await prisma.models.AgentGraph.prisma().create(
+                data={
+                    "organizationId": org_a,
+                    "id": graph_id,
+                    "version": version,
+                    "userId": user_id,
+                }
             )
         older, archived, deleted, theirs = [
             (

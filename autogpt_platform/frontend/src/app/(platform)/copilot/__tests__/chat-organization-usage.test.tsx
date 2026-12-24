@@ -1,4 +1,5 @@
 import type { CoPilotUsagePublic } from "@/app/api/__generated__/models/coPilotUsagePublic";
+import { getGetV2GetSessionQueryKey } from "@/app/api/__generated__/endpoints/chat/chat";
 import { getListExpertIdentitiesMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
@@ -27,6 +28,7 @@ import {
 import { resetCopilotChatRegistry } from "../copilotChatRegistry";
 import { useCopilotStreamStore } from "../copilotStreamStore";
 import { getOrganizationUsageQueryKey } from "../components/UsageLimits/useCopilotUsage";
+import { ShareChatDialog } from "../sharing/ShareChatDialog";
 import { useCopilotUIStore } from "../store";
 import {
   openChat,
@@ -42,6 +44,7 @@ import {
   workIn,
 } from "./chat-organization-helpers";
 import {
+  sessionDetail,
   TEST_BACKEND_BASE_URL,
   typeAndSend,
   waitForInputReady,
@@ -407,6 +410,116 @@ describe("a chat whose link names no organization, in an open workspace", () => 
   });
 });
 
+describe("a shared team chat while the personal workspace is open", () => {
+  /** As the server does, answers for the chat in its own organization alone. */
+  function shareTeamChat() {
+    const asked: (string | null)[][] = [];
+    let isShared = true;
+    server.use(
+      http.get(
+        `*/api/chat/sessions/${TEAM_CHAT}/share/state`,
+        ({ request }) => {
+          const organization = request.headers.get("X-Org-Id");
+          asked.push([organization, request.headers.get("X-Team-Id")]);
+          if (organization !== ACME.id)
+            return HttpResponse.json({ detail: "Not found" }, { status: 404 });
+          return HttpResponse.json({
+            is_shared: isShared,
+            share_token: isShared
+              ? "11111111-2222-3333-4444-555555555555"
+              : null,
+            auto_share_executions: false,
+            message_count: 1,
+            linked_run_count: 0,
+            file_count: 0,
+          });
+        },
+      ),
+      http.delete(`*/api/chat/sessions/${TEAM_CHAT}/share`, () => {
+        isShared = false;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    return asked;
+  }
+
+  it("says it is shared, asked in the chat's organization and team alone", async () => {
+    serve({
+      openChatRead: async () =>
+        HttpResponse.json({
+          ...sessionDetail(),
+          id: TEAM_CHAT,
+          organization_id: ACME.id,
+          team_id: "team-a",
+        }),
+    });
+    const asked = shareTeamChat();
+    workIn(PERSONAL);
+    openChat(TEAM_CHAT);
+
+    expect(await screen.findByText("This chat is shared")).toBeDefined();
+    expect(asked).toEqual([[ACME.id, "team-a"]]);
+  });
+
+  it("still says so when a refresh of the chat fails", async () => {
+    let isDown = false;
+    serve({
+      openChatRead: async () =>
+        isDown ? HttpResponse.json({ detail: "Down" }, { status: 500 }) : null,
+    });
+    shareTeamChat();
+    workIn(PERSONAL);
+    const client = openChat(TEAM_CHAT);
+    await screen.findByText("This chat is shared");
+
+    isDown = true;
+    const queryKey = getGetV2GetSessionQueryKey(TEAM_CHAT);
+    await act(() => client.invalidateQueries({ queryKey }));
+    await waitFor(() =>
+      expect(
+        client
+          .getQueryCache()
+          .findAll({ queryKey })
+          .map((query) => query.state.status),
+      ).toContain("error"),
+    );
+    await settle();
+
+    expect(screen.getByText("This chat is shared")).toBeDefined();
+  });
+
+  it("stops saying so once the share dialog stops sharing", async () => {
+    serve({});
+    shareTeamChat();
+    workIn(PERSONAL);
+    openChat(TEAM_CHAT, {
+      around: ({ children }) => (
+        <>
+          {children}
+          <ShareChatDialog
+            sessionId={TEAM_CHAT}
+            organizationId={ACME.id}
+            open
+            onOpenChange={() => {}}
+          />
+        </>
+      ),
+    });
+    await screen.findByText("This chat is shared");
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Stop sharing" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Confirm stop sharing" }),
+    );
+
+    await waitFor(() =>
+      expect(screen.queryByText("This chat is shared")).toBeNull(),
+    );
+  });
+});
+
 describe("a new chat, before the workspace opens", () => {
   it("shows a team's member no personal limit or upgrade", async () => {
     const { asked } = serve({
@@ -425,6 +538,41 @@ describe("a new chat, before the workspace opens", () => {
       await within(await findNotice()).findByText(TEAM_NOTE),
     ).toBeDefined();
     expect(shownBefore).toBeNull();
+  });
+});
+
+describe("a new chat in an organization with no plan", () => {
+  it("keeps the draft editable, as its notice says, and sends nothing", async () => {
+    const created = vi.fn();
+    serve({ team: { ...usage("NO_TIER", 100), state: "exhausted" } });
+    server.use(
+      http.post("*/api/chat/sessions", () => {
+        created();
+        return HttpResponse.json({}, { status: 402 });
+      }),
+    );
+    workIn(ACME);
+    openChat(TEAM_CHAT, { link: {} });
+
+    const notice = await findNotice();
+    expect(
+      within(notice).getByText("Your organization needs an active plan"),
+    ).toBeDefined();
+    expect(
+      within(notice).getByText("You can keep editing your draft."),
+    ).toBeDefined();
+    await waitForInputReady();
+    const input = screen.getByLabelText(
+      /chat message input/i,
+    ) as HTMLTextAreaElement;
+    await userEvent.type(input, "Plan the offsite{Enter}");
+
+    expect(input.value).toBe("Plan the offsite");
+    expect(screen.getByRole("button", { name: "Submit" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(created).not.toHaveBeenCalled();
   });
 });
 

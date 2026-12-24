@@ -11,10 +11,10 @@ import pytest_mock
 
 from backend.api.features.chat import admission
 from backend.api.features.chat import continuation as continuation_routes
-from backend.api.features.chat import routes as chat_routes
 from backend.copilot import model as chat_model
 from backend.copilot.active_turns import ConcurrentTurnLimitError
 from backend.copilot.at_reset import cancel_resume_at_reset_in_background
+from backend.copilot.chats import admission as chat_admission
 from backend.copilot.constants import COPILOT_SYSTEM_PREFIX
 from backend.copilot.continuation import KEEP_GOING_NOTE
 from backend.copilot.executor import utils as executor_utils
@@ -60,7 +60,7 @@ def chat(mocker: pytest_mock.MockerFixture):
     mocks = MagicMock()
     mocks.session = mocker.patch.object(
         continuation_routes,
-        "_validate_and_get_writable_session",
+        "get_writable_chat",
         new=AsyncMock(return_value=_session()),
     )
     mocks.paywall = mocker.patch.object(
@@ -70,12 +70,12 @@ def chat(mocker: pytest_mock.MockerFixture):
         continuation_routes, "enforce_codex_access_http", new=AsyncMock()
     )
     mocker.patch.object(
-        chat_routes,
+        chat_admission,
         "get_global_rate_limits",
         new=AsyncMock(return_value=(1_000_000, 5_000_000, "PRO")),
     )
     mocks.check_rate_limit = mocker.patch.object(
-        chat_routes, "check_rate_limit", new=AsyncMock()
+        chat_admission, "check_rate_limit", new=AsyncMock()
     )
     mocks.busy = mocker.patch.object(
         continuation_routes, "is_turn_in_flight", new=AsyncMock(return_value=False)

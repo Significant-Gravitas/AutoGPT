@@ -267,6 +267,7 @@ async def _fetch_recent_sessions(
                 limit=limit,
                 autopilot_only=True,
                 organization_id=organization_id,
+                without_team_experts=True,
             )
         else:
             sessions = await chat_db().get_user_chat_sessions(

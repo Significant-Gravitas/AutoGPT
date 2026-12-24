@@ -62,6 +62,20 @@ export function usagePresentation(
       teamNote: null,
     };
   }
+  if (experience.needsPlan) {
+    const title = "Sending needs an active plan";
+    return {
+      eyebrow: "No active plan",
+      title,
+      noticeTitle: title,
+      description:
+        "Choose a plan to continue. Your chats, workflows and results are saved.",
+      supportLabel: "Contact us",
+      secondary: "Back to my work",
+      trialSpent: false,
+      teamNote: null,
+    };
+  }
   const trialSpent = isActiveTrial && window === "trial";
   const windowLabel = window === "weekly" ? "Weekly" : "Daily";
   const trialDate = formatTrialDate(experience.trialEndsAt);

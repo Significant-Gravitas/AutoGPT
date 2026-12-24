@@ -2268,6 +2268,11 @@ class NodeExecutionEntry(BaseModel):
     # The node is queued only to fail on an input it can't use, so it isn't
     # billed. In-memory only; a restart derives it again from the inputs.
     input_error: Optional[str] = Field(default=None, exclude=True)
+    # An Orchestrator's tool node only: its merged input, without the run's
+    # input masks. Stored as the node is marked RUNNING, as a queued node's is
+    # when it is queued, so a run that picks the node up after a restart gives
+    # it, and prices, the same input. In-memory only.
+    input_to_store: Optional[BlockInput] = Field(default=None, exclude=True)
 
 
 class ExecutionQueue(Generic[T]):

@@ -116,6 +116,7 @@ async def revoke_connection(
         NotAuthorizedError: *user_id* may not manage the team's experts.
     """
     async with changing_team_experts(user_id, organization_id, team_id) as change:
+        # So the expert isn't archived, hired again and given it anew in between.
         await change.lock_team()
         await change.expert(expert_id)
         taken = await change.tx.expertcredential.delete_many(

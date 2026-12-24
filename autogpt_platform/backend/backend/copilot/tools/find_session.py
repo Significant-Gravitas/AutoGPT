@@ -10,6 +10,7 @@ invisible instead of merely unlisted.
 import logging
 from typing import Any
 
+from backend.copilot.expert_reach import chat_in_reach, experts_elsewhere
 from backend.copilot.model import ChatSession, ChatSessionInfo
 from backend.data.db_accessors import chat_db
 
@@ -89,6 +90,12 @@ class FindSessionTool(BaseTool):
                 message=OTHERS_READ_THIS, session_id=session.session_id
             )
 
+        try:
+            elsewhere = await experts_elsewhere(user_id, session)
+        except Exception as e:
+            # Its own place needs no expert, so that is still looked through.
+            logger.warning(f"find_session roster lookup failed: {e}")
+            elsewhere = {}
         # expert and status filter in the query, so the scan limit bounds the
         # matches rather than the rows looked at; ``task`` reads ``purpose``
         # out of the metadata JSON and stays here.
@@ -104,6 +111,7 @@ class FindSessionTool(BaseTool):
                 status=status.strip() or None,
                 limit=_SCAN_LIMIT,
                 skip=scanned,
+                experts_elsewhere=elsewhere or None,
             )
             scanned += len(rows)
             matched.extend(
@@ -113,11 +121,9 @@ class FindSessionTool(BaseTool):
                 # keeps the invariant with the tool rather than with one call
                 # site.
                 if row.user_id == user_id
-                and (row.organization_id, row.team_id)
-                == (session.organization_id, session.team_id)
+                and chat_in_reach(row, session, elsewhere)
                 and row.session_id != session.session_id
-                # A chat with a team's expert takes no message from another.
-                and not row.metadata.team_expert and _matches_task(row, task.strip())
+                and _matches_task(row, task.strip())
             )
             if len(rows) < _SCAN_LIMIT:
                 exhausted = True

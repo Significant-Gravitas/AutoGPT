@@ -679,9 +679,8 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
     # A switched-off block's next step for the person who still has it in a
     # workflow, e.g. which block replaces it. Read by ``disabled_message``.
     disabled_hint: ClassVar[str | None] = None
-    # What the block does with the person it runs for. One that can tell who that
-    # is has to say, and is refused for an expert a team owns until it does
-    # (``_person.py``).
+    # What the block does with the person it runs for: set it on a new block, or an
+    # expert a team owns is refused it (``_person.py``).
     person_use: ClassVar[PersonUse | None] = None
 
     def __init__(

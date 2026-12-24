@@ -15,7 +15,6 @@ from fastapi import HTTPException
 from prisma.enums import OwnerType, ResourceVisibility
 from pydantic import BaseModel
 
-from backend.api.features.chat import routes as chat_routes
 from backend.api.features.chat import share as chat_share
 from backend.api.features.experts import team_expert_chats
 from backend.api.features.graph_executions.review import service as review_service
@@ -34,6 +33,8 @@ from backend.blocks.system.library_operations import (
 )
 from backend.copilot import db as chat_db
 from backend.copilot import gate, skill_invocation, tools
+from backend.copilot.chats import start, team_expert
+from backend.copilot.chats.admission import apply_autopilot_mode
 from backend.copilot.executor import processor
 from backend.copilot.expert_check import remember_expert_check, sharing_expert_checks
 from backend.copilot.expert_context import (
@@ -108,7 +109,7 @@ def chats_on(monkeypatch: pytest.MonkeyPatch, no_schedules: None) -> None:
     monkeypatch.setenv("FORCE_FLAG_TEAM_EXPERT_CHATS", "true")
     monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "true")
     # As where the platform has a model of its own.
-    monkeypatch.setattr(chat_routes, "is_deployment_chat_available", lambda: True)
+    monkeypatch.setattr(team_expert, "is_deployment_chat_available", lambda: True)
 
 
 @pytest_asyncio.fixture(loop_scope="session")
@@ -234,9 +235,9 @@ async def test_a_member_chooses_a_stricter_mode_and_never_a_looser_one(
     chat = await _chat(api, scene)
     assert await turn(chat) == "auto"
     with pytest.raises(HTTPException) as refused:
-        await chat_routes._apply_autopilot_mode(chat, person, "unsupervised")
+        await apply_autopilot_mode(chat, person, "unsupervised")
     assert refused.value.status_code == 409
-    await chat_routes._apply_autopilot_mode(chat, person, "ask_first")
+    await apply_autopilot_mode(chat, person, "ask_first")
     assert await turn(chat) == "ask_first"
 
     # The managers' word holds in a chat that is open already.
@@ -246,13 +247,13 @@ async def test_a_member_chooses_a_stricter_mode_and_never_a_looser_one(
     kept = await get_chat_session(another.session_id)
     assert kept and kept.metadata.autopilot_mode == "ask_first"
     # A page still open names the old one with each message, which goes through.
-    await chat_routes._apply_autopilot_mode(kept, person, "auto")
+    await apply_autopilot_mode(kept, person, "auto")
     with pytest.raises(HTTPException):
-        await chat_routes._apply_autopilot_mode(kept, person, "unsupervised")
+        await apply_autopilot_mode(kept, person, "unsupervised")
     assert await turn(another) == "ask_first"
     # Allowed again, it is a choice like any other.
     await allow("auto")
-    await chat_routes._apply_autopilot_mode(kept, person, "auto")
+    await apply_autopilot_mode(kept, person, "auto")
     assert await turn(another) == "auto"
 
 
@@ -319,10 +320,10 @@ async def test_the_persons_otto_doesnt_read_it(
     listed = await told("list_expert_chats")
     assert theirs.session_id in listed
     assert teams.session_id not in listed
-    # The newest is the team's, so a page of one has none to show, and says so.
+    # The newest is the team's, which takes no place on a page.
     first = json.loads(await told("list_expert_chats", limit=1))
-    assert first["next_offset"] == 1 and teams.session_id not in json.dumps(first)
-    assert theirs.session_id in await told("list_expert_chats", limit=1, offset=1)
+    assert [chat["session_id"] for chat in first["chats"]] == [theirs.session_id]
+    assert first.get("next_offset") is None
 
     read = await told("read_expert_chat", session_id=theirs.session_id)
     assert f"Said in {theirs.session_id}" in read
@@ -534,7 +535,7 @@ async def test_nothing_of_the_persons_own_runs_it(
     asked: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(chat_routes, "enforce_codex_access_http", _allowed)
+    monkeypatch.setattr(start, "enforce_codex_access_http", _allowed)
     refused = await _start(api, scene, scene.member, **asked)
     assert refused.status_code == 409, refused.text
     assert not await prisma.chatsession.count(where={"expertId": scene.expert_id})
@@ -841,11 +842,21 @@ async def test_a_skill_is_not_read_through_run_capability_either(
     assert ResponseType.SKILL_LOADED.value in await read(plain)
 
 
+@pytest.mark.parametrize("gone", ["archived", "no row", "no row, no id"])
 async def test_a_call_after_the_expert_is_gone_is_an_answer_not_a_failure(
-    api: httpx.AsyncClient, scene: Scene
+    api: httpx.AsyncClient, scene: Scene, gone: str
 ) -> None:
+    """Nor does the chat become the person's own."""
     chat = await _chat(api, scene)
-    await prisma.expert.update(where={"id": scene.expert_id}, data={"isArchived": True})
+    if gone == "archived":
+        await prisma.expert.update(
+            where={"id": scene.expert_id}, data={"isArchived": True}
+        )
+    elif gone == "no row":
+        # As the turn's own copy of the chat still names it.
+        chat.expert_id = str(uuid.uuid4())
+    else:
+        chat.expert_id = None
     probe = _Probe("web_search")
     answered = await probe.execute(scene.member.user_id, chat, "call")
     assert not answered.success and not probe.ran
@@ -868,7 +879,7 @@ async def test_the_model_is_told_only_what_is_true_in_this_chat(
             scene.member.user_id, scene.expert_id, **place
         )
         context = await build_expert_context(
-            scene.member.user_id, scene.expert_id, **place
+            scene.member.user_id, scene.expert_id, others_read=False, **place
         )
         skills = await skills_context_block(
             scene.member.user_id, scene.expert_id, organization_id=scene.org_id
@@ -1008,6 +1019,7 @@ async def test_nothing_the_person_told_otto_or_taught_it_is_put_in_a_turn(
             expert_id=session.expert_id,
             organization_id=session.organization_id,
             team_id=session.team_id,
+            others_read=False,
         )
         again = await rebuild_first_turn_context(session, person, env_ctx="")
         notice = await build_skills_update_notice(person, session.expert_id)

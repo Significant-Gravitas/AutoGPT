@@ -4,7 +4,13 @@ import httpx
 import pytest
 from pytest_mock import MockerFixture
 
+from backend.executor import utils as execution
 from backend.integrations import expert_connections
+from backend.integrations.credential_scope import (
+    PersonalConnectionsClosedError,
+    TeamExpertActor,
+    acting_as,
+)
 from backend.util.exceptions import ExpertNotFoundError
 from backend.util.service import MissingRouteError
 
@@ -31,6 +37,23 @@ async def test_whose_an_expert_is_is_asked_again_when_the_answer_is_lost(
 
 
 @pytest.mark.asyncio
+async def test_a_person_waits_a_moment_at_most_for_whose_an_expert_is(
+    asked: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every tool call and step of a person's own expert asks it too."""
+    asked.side_effect = httpx.ConnectError("gone")
+    waited = AsyncMock()
+    retrying = expert_connections._is_team_expert.__wrapped__.retry
+    monkeypatch.setattr(retrying, "sleep", waited)
+
+    with pytest.raises(httpx.ConnectError):
+        await expert_connections.team_expert_actor("user", "no-answer")
+    assert asked.await_count == 2
+    [wait] = waited.await_args_list
+    assert wait.args[0] <= 0.5
+
+
+@pytest.mark.asyncio
 async def test_nobody_starts_work_with_a_teams_expert(asked: AsyncMock) -> None:
     asked.side_effect = [True, False]
 
@@ -40,11 +63,10 @@ async def test_nobody_starts_work_with_a_teams_expert(asked: AsyncMock) -> None:
 
 
 @pytest.mark.asyncio
-async def test_an_expert_that_is_gone_is_nobodys_own(asked: AsyncMock) -> None:
+async def test_an_expert_that_is_gone_is_no_teams(asked: AsyncMock) -> None:
     asked.return_value = None
 
-    with pytest.raises(ExpertNotFoundError):
-        await expert_connections.team_expert_actor("user", "gone")
+    assert await expert_connections.team_expert_actor("user", "gone") is None
 
 
 @pytest.mark.asyncio
@@ -64,3 +86,19 @@ async def test_an_older_database_manager_lets_only_a_persons_own_expert_work(
         await expert_connections.team_expert_actor("user", "a team's")
     with pytest.raises(ExpertNotFoundError):
         await expert_connections.team_expert_actor(None, "anyone's")
+
+
+@pytest.mark.parametrize("elsewhere", ["another-org", None])
+def test_a_teams_experts_run_reads_connections_in_its_own_organization_only(
+    elsewhere: str | None,
+) -> None:
+    """A run names the organization it reads logins in: a team's expert's never
+    names another than its team's, nor its starter's personal one."""
+    actor = TeamExpertActor(
+        expert_id="expert", organization_id="org", team_id="team", user_id="member"
+    )
+    with acting_as(actor):
+        execution._run_credentials("member", "org")
+        with pytest.raises(PersonalConnectionsClosedError):
+            execution._run_credentials("member", elsewhere)
+    execution._run_credentials("member", elsewhere)

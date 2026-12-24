@@ -35,7 +35,8 @@ from typing import Any
 from backend.api.features.experts.models import Expert
 from backend.copilot.active_turns import spawn_limit_message
 from backend.copilot.budget_signal import build_spawn_state_note
-from backend.copilot.context import get_current_permissions
+from backend.copilot.context import get_current_envelope, get_current_permissions
+from backend.copilot.expert_reach import reaches_expert, still_reaches
 from backend.copilot.gate import child_autopilot_mode
 from backend.copilot.model import (
     ChatSession,
@@ -48,14 +49,15 @@ from backend.copilot.sdk.session_waiter import (
     TurnNotDispatched,
     run_copilot_turn_via_queue,
 )
-from backend.copilot.tree import SpawnRequest
+from backend.copilot.tree import TREE_KEY, SpawnRequest
 from backend.data.db_accessors import experts_db
 from backend.data.tenancy import ResourceAccess
 
 from .base import BaseTool
 from .expert_delegation import (
+    DELEGATED_TASK_KEY,
     chain_refusal,
-    expert_matches_session_workspace,
+    delegation_call_id,
     is_card_retry,
     is_first_task,
     resolve_target_expert,
@@ -71,6 +73,7 @@ from .run_sub_session import (
     list_sub_workspace_files,
     response_from_outcome,
 )
+from .stopped_sub_session import stopped_response, stopped_while_waiting
 
 logger = logging.getLogger(__name__)
 
@@ -231,9 +234,9 @@ class DelegateToExpertTool(BaseTool):
                 ),
                 session,
             )
-        if not await expert_matches_session_workspace(user_id, target, session):
+        if not await reaches_expert(user_id, target, session):
             return self._error(
-                f"No active expert with id {target_id} on this team. Pick one "
+                f"No active expert with id {target_id} you can work with here. Pick one "
                 "of the teammates listed in your team context.",
                 session,
             )
@@ -323,6 +326,8 @@ async def run_delegated_turn(
     expert's first turn ever, in any chat (see ``_FIRST_TASK_NOTE``).
     """
     caller = await _caller_name(user_id, session.expert_id, session)
+    # The task's turn joins this turn's tree.
+    envelope = get_current_envelope()
     started_at = time.monotonic()
     try:
         outcome, result = await run_copilot_turn_via_queue(
@@ -334,13 +339,19 @@ async def run_delegated_turn(
             timeout=max(0, min(wait_for_result, MAX_SUB_SESSION_WAIT_SECONDS)),
             permissions=get_current_permissions(),
             tool_call_id=(
-                f"delegate:{session.session_id}" if session.session_id else "delegate"
+                delegation_call_id(session.session_id)
+                if session.session_id
+                else "delegate"
             ),
             tool_name="delegate_to_expert",
             # A teammate keeps their own teammates; depth still bounds the chain.
             spawn=SpawnRequest(may_spawn=True),
             allow_queue=False,
-            message_metadata=sent_from_metadata(session, caller),
+            message_metadata={
+                **sent_from_metadata(session, caller),
+                DELEGATED_TASK_KEY: True,
+                **({TREE_KEY: envelope.tree_id} if envelope is not None else {}),
+            },
         )
     except TurnNotDispatched:
         # Nothing reached the queue, so a thread opened for this task is
@@ -364,21 +375,41 @@ async def run_delegated_turn(
             ),
             session,
         )
+    if outcome == "completed" and not await still_reaches(
+        user_id, inner_session_id, session
+    ):
+        return _error(
+            f"{target.name} finished, but this chat can't read the answer any "
+            "more. The user finds it in their chat with the expert, if they can "
+            "still open that.",
+            session,
+        )
     workspace_files = (
         await list_sub_workspace_files(user_id, inner_session_id)
         if outcome == "completed"
         else None
     )
-    delegated = response_from_outcome(
-        outcome=outcome,
-        result=result,
-        inner_session_id=inner_session_id,
-        parent_session_id=session.session_id,
-        elapsed=elapsed,
-        workspace_files=workspace_files,
-        actor=target.name,
-        organization_id=target.organization_id,
-        team_id=target.team_id,
+    stopped = await stopped_while_waiting(outcome, inner_session_id)
+    delegated = (
+        stopped_response(
+            stopped,
+            parent_session_id=session.session_id,
+            actor=target.name,
+            borrowed=True,
+            elapsed=elapsed,
+        )
+        if stopped is not None
+        else response_from_outcome(
+            outcome=outcome,
+            result=result,
+            inner_session_id=inner_session_id,
+            parent_session_id=session.session_id,
+            elapsed=elapsed,
+            workspace_files=workspace_files,
+            actor=target.name,
+            organization_id=target.organization_id,
+            team_id=target.team_id,
+        )
     )
     delegated.message += await _spawn_note()
     return apply_delegated_expert(
@@ -436,8 +467,9 @@ async def _resolve_session(
     if (
         prior is None
         or prior.user_id != user_id
-        or prior.organization_id != session.organization_id
-        or prior.team_id != session.team_id
+        # A thread with an expert is in the expert's place, not this chat's.
+        or (prior.organization_id, prior.team_id)
+        != (target.organization_id, target.team_id)
         or prior.expert_id != target.id
         or prior.metadata.delegated_by_session_id != session.session_id
         or prior.metadata.handed_off_from_expert_id is not None
@@ -497,9 +529,7 @@ async def _caller_name(
     except Exception as e:
         logger.warning(f"Delegating expert lookup failed: {e}")
         return "a teammate"
-    if caller is None or not await expert_matches_session_workspace(
-        user_id, caller, session
-    ):
+    if caller is None or not await reaches_expert(user_id, caller, session):
         return "a teammate"
     return caller.name
 

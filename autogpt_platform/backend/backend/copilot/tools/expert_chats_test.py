@@ -99,6 +99,9 @@ class _FakeChatDB:
             rows = [c for c in rows if c.expert_id is not None]
         return rows[offset : offset + limit]
 
+    async def get_chat_session_metadata(self, session_id):
+        return next((c for c in self.chats if c.session_id == session_id), None)
+
     async def get_chat_messages_paginated(
         self,
         session_id,

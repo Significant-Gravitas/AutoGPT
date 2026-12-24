@@ -166,7 +166,8 @@ Quick steps:
 4. Implement the async `run` method
 5. Give the block a fixed ID: generate a version 4 UUID once (`python -c "import uuid; print(uuid.uuid4())"`) and paste it in as a string literal. Never compute it in code; a new ID on every start breaks every saved workflow that uses the block
 6. Declare what running the block does with `effect=BlockEffect.…`; `test_block_declares_an_effect` fails a block without one
-7. Test with `poetry run pytest backend/blocks/test/test_block.py -k <YourBlock>`
+7. Declare what it does with the person it runs for with `person_use = PersonUse.…` in the class body. No test fails a block without it, but experts that a team owns can't use the block until it's there
+8. Test with `poetry run pytest backend/blocks/test/test_block.py -k <YourBlock>`
 
 Note: when making many new blocks analyze the interfaces for each of these blocks and picture if they would go well together in a graph-based editor or would they struggle to connect productively?
 ex: do the inputs and outputs tie well together?
