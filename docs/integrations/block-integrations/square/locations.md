@@ -7,7 +7,7 @@ layout:
 
 # Square Locations
 <!-- MANUAL: file_description -->
-Block for listing a Square business's locations, with the currency and time zone of each. Each block works on the Square account a seller connected through Square's sign-in; self-hosted AutoGPT needs a Square app's `SQUARE_CLIENT_ID` and `SQUARE_CLIENT_SECRET` (see the backend's `.env.default`), or the blocks stay disabled. A sandbox app's keys need `SQUARE_USE_SANDBOX=true` and production keys need it `false`; a connection made on one stops working on the other until it is reconnected. Removing a connection here ends only that connection's access, so coworkers connected to the same Square account keep theirs. To disconnect AutoGPT from the Square account completely, for everyone, remove it from the account's connected apps in Square.
+Block for listing a Square business's locations, with the currency and time zone of each. Each block works on the Square account a seller connected through Square's sign-in; self-hosted AutoGPT needs a Square app's `SQUARE_CLIENT_ID` and `SQUARE_CLIENT_SECRET` (see the backend's `.env.default`), or the blocks stay disabled. Removing the connection ends AutoGPT's access through it; to remove AutoGPT from the whole business, for everyone connected to it, remove it in the Square Dashboard. A sandbox app's keys need `SQUARE_USE_SANDBOX=true` and production keys need it `false`; a connection made on one stops working on the other until it is reconnected. Removing a connection here ends only that connection's access, so coworkers connected to the same Square account keep theirs. To disconnect AutoGPT from the Square account completely, for everyone, remove it from the account's connected apps in Square.
 <!-- END MANUAL -->
 
 ## Square List Locations

@@ -161,7 +161,8 @@ class SquareCreateCustomerBlock(Block):
         created: bool = SchemaField(
             description=(
                 "False when a customer with this email or phone already existed "
-                "and was returned instead of adding a duplicate"
+                "and was returned instead of adding a duplicate. Two runs within "
+                "seconds of each other can both say true for one customer"
             )
         )
         customer: SquareCustomer = SchemaField(description="The customer in Square")

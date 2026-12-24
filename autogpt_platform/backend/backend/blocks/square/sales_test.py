@@ -289,6 +289,14 @@ async def test_yen_has_no_decimals(square):
     assert (totals["gross"], totals["fees"], totals["net"]) == ("1200", "39", "1161")
 
 
+async def test_a_payment_in_another_currency_gives_no_total(square):
+    cad = {"amount": 5000, "currency": "CAD"}
+    square.on(PAYMENTS, {"payments": [payment(), payment("CAD", amount_money=cad)]})
+
+    with pytest.raises(Exception, match="payments in CAD as well as USD"):
+        await summary()
+
+
 async def test_too_many_payments_gives_no_total_at_all(square):
     square.on(PAYMENTS, {"payments": [payment()], "cursor": "more"})
 

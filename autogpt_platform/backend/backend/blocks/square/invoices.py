@@ -278,8 +278,8 @@ class SquarePublishInvoiceBlock(Block):
         draft = await get_invoice(api, data.invoice_id)
         if draft.status != "DRAFT":
             raise ValueError(
-                f"This invoice is not a draft: its status is already {draft.status}. "
-                "Nothing was sent."
+                f"This invoice is not a draft: its status is already {draft.status}, "
+                "so there is nothing to publish. An earlier run may have sent it."
             )
         if data.reviewed_version not in (None, draft.version):
             raise ValueError(

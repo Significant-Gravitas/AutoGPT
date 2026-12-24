@@ -81,6 +81,12 @@ def connected(days_left: float = 1, environment: str = "production", **overrides
     )
 
 
+def test_sign_in_never_asks_for_more_than_the_blocks_use():
+    asked = [SCOPES[0], "PAYMENTS_WRITE"]
+    url = handler().get_login_url(asked, "state", None)
+    assert parse_qs(urlsplit(url).query)["scope"] == [SCOPES[0]]
+
+
 def test_sign_in_asks_for_the_scopes_and_makes_the_seller_log_in():
     url = urlsplit(handler().get_login_url([], "state +&", "ignored-challenge"))
 

@@ -56,6 +56,11 @@ RENEW_WITH_SECONDS_LEFT = 23 * 24 * 3600
 NAME_LOOKUP_SECONDS = 10
 
 
+def _known(scopes: list[str]) -> list[str]:
+    """Never more than the blocks use, whatever the sign-in was asked for."""
+    return [scope for scope in SCOPES if scope in scopes] or SCOPES
+
+
 class SquareOAuthHandler(BaseOAuthHandler):
     PROVIDER_NAME = ProviderName("square")
     DEFAULT_SCOPES: ClassVar[list[str]] = SCOPES
@@ -72,7 +77,7 @@ class SquareOAuthHandler(BaseOAuthHandler):
         params = {
             "client_id": self.client_id,
             "response_type": "code",
-            "scope": " ".join(self.handle_default_scopes(scopes)),
+            "scope": " ".join(_known(scopes)),
             "redirect_uri": self.redirect_uri,
             "state": state,
         }
@@ -102,7 +107,7 @@ class SquareOAuthHandler(BaseOAuthHandler):
             access_token=tokens.access_token,
             access_token_expires_at=int(tokens.expires_at.timestamp()),
             refresh_token=tokens.refresh_token,
-            scopes=self.handle_default_scopes(scopes),
+            scopes=_known(scopes),
         )
         credentials.title = await _business_name(credentials)
         return credentials

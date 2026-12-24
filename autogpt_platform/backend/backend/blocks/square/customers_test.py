@@ -1,6 +1,6 @@
 """Finding and adding customers, and picking the location, against a fake Square."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import pytest
@@ -138,9 +138,14 @@ async def test_a_second_run_in_the_same_minute_does_not_add_a_duplicate(square):
     square.on(SEARCH, {})
     square.on(CREATE, {"customer": earlier})
 
-    first = await add_sam("run-1", email="sam@example.com")
+    with patch(
+        "backend.blocks.square.customers.utc_now",
+        return_value=NOW - timedelta(seconds=30),
+    ):
+        first = await add_sam("run-1", email="sam@example.com")
     second = await add_sam("run-2", email=" SAM@example.com")
 
+    assert first["created"] is True
     # Square refuses a repeated key unless the rest is the same too.
     one, again = (call["json"] for call in square.sent(CREATE))
     assert one == again
