@@ -751,7 +751,7 @@ an install from before `autogpt-platform-beta-v0.7.0`, still on the Supabase
 stack, to ask for help first. Without `20260404000000_add_org_team_tables`
 too, the install is that old, but having it doesn't rule that out:
 `autogpt-platform-beta-v0.6.67` to `autogpt-platform-beta-v0.6.70` have it
-and still run Supabase, so go by the release `git describe --tags` names.
+and still run Supabase, so go by the release you noted before `git pull`.
 
 Each line it prints is a section, a description and a count. Every line whose
 description starts with `must be 0:` has to be 0 before you upgrade. If one
