@@ -182,6 +182,11 @@ Slices 1 and 2 stand on their own and can merge first; 3 needs 1; 3b needs 1–3
   appears on the next read.
 - The copy preview names tools, not the account behind them (a connected
   account's tool shows by its tool name); provenance comes with slice 4.
+- **The roster Otto was told.** It names the creator's experts anywhere in the
+  organization while the chat is theirs alone, and stays in the first message. The
+  tools ask each time (`copilot/expert_reach.py`), so others would see names and
+  roles at most. A private chat with messages can't gain people today, only be
+  shared as a copy, so check what a copy shows of it.
 
 ## Tests
 

@@ -930,6 +930,7 @@ class DatabaseManager(AppService):
     expert_row_exists = _(experts_db.expert_row_exists)
     resolve_attributable_expert = _(experts_db.resolve_attributable_expert)
     list_experts = _(experts_db.list_experts)
+    expert_team_names = _(experts_db.expert_team_names)
     resolve_private_expert_tenancy = _(experts_db.resolve_private_expert_tenancy)
     check_private_expert = _(experts_db.check_private_expert)
     get_autopilot_mode = _(experts_db.get_autopilot_mode)
@@ -1093,6 +1094,7 @@ class DatabaseManager(AppService):
     get_user_chat_sessions = _(chat_db.get_user_chat_sessions)
     get_builder_session_id = _(chat_db.get_builder_session_id)
     list_recent_chat_sessions = _(chat_db.list_recent_chat_sessions)
+    has_message_from_session = _(chat_db.has_message_from_session)
     get_user_chat_session_groups = _(chat_db.get_user_chat_session_groups)
     set_session_pending_question = _(chat_db.set_session_pending_question)
     clear_session_pending_question = _(chat_db.clear_session_pending_question)
@@ -1644,6 +1646,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     expert_row_exists = d.expert_row_exists
     resolve_attributable_expert = d.resolve_attributable_expert
     list_experts = d.list_experts
+    expert_team_names = d.expert_team_names
     resolve_private_expert_tenancy = d.resolve_private_expert_tenancy
     check_private_expert = d.check_private_expert
     get_autopilot_mode = d.get_autopilot_mode
@@ -1775,6 +1778,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_user_chat_sessions = d.get_user_chat_sessions
     get_builder_session_id = d.get_builder_session_id
     list_recent_chat_sessions = d.list_recent_chat_sessions
+    has_message_from_session = d.has_message_from_session
     get_user_chat_session_groups = d.get_user_chat_session_groups
     set_session_pending_question = d.set_session_pending_question
     clear_session_pending_question = d.clear_session_pending_question
