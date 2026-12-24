@@ -6,6 +6,7 @@ read.
 """
 
 from itertools import takewhile
+from typing import Literal
 
 from pydantic import BaseModel
 
@@ -15,9 +16,15 @@ from backend.copilot.gate.held import (
     is_answer_row,
     is_result_row,
 )
+from backend.copilot.markers import is_failure_marker
 from backend.copilot.model import CHAT_STATUS_IDLE, ChatMessage, ChatSession
+from backend.copilot.turn_queue import is_refusal_note
+from backend.util import json
 
 from .expert_delegation import DELEGATED_TASK_KEY, SESSION_MESSAGE_OPENING
+from .models import ResponseType
+
+Owner = Literal["task", "other", "unclear"]
 
 
 class DelegatedTurn(BaseModel):
@@ -59,34 +66,79 @@ def delegated_turn(
         row = rows[index]
         if row.role != "user" or _is_from(row, delegator_id):
             continue
-        if is_answer_row(row) and (start < 0 or _carries_on(rows, start, index)):
-            continue
         ended = index > 0 and _is_an_ending(rows[index - 1])
-        if ended or not runs_last:
+        if is_answer_row(row):
+            owner = "task" if start < 0 else _whose_answer(rows, start, index)
+            goes_on = owner == "task"
+            ended = ended and owner == "other"
+        else:
+            goes_on = runs_last and not ended
+        if not goes_on:
             return DelegatedTurn(
                 messages=rows[max(start, 0) : index], ended=ended, went_on=row
             )
     return None
 
 
-def _carries_on(rows: list[ChatMessage], start: int, index: int) -> bool:
-    """Whether the answer row at *index* belongs to the turn that began at *start*.
+def _whose_answer(rows: list[ChatMessage], start: int, index: int) -> Owner:
+    """Whose turn the answer row at *index* belongs to, for the task at *start*.
 
-    A wake or a background follow-up starts a turn, which is the task's only if
-    the task opened every call it brings an answer to. A card or a background
-    subtask of the user's can be answered after it too."""
+    A wake or a background follow-up starts a turn, which can answer a card or
+    bring back a background subtask of the user's too. One that brings something
+    to both, or that says nothing of what it brings, stays unclear."""
     if is_result_row(rows[index]):
-        return True
-    after = rows[index + 1 :]
-    results = takewhile(lambda row: row.role == "user", after)
-    opened = [review for row in results if (review := answered_review_id(row))]
+        return "task"
+    results = _results_of(rows[start:index])
+    brought = list(takewhile(lambda row: row.role == "user", rows[index + 1 :]))
+    opened = [review for row in brought if (review := answered_review_id(row))]
     if background := (rows[index].metadata or {}).get(BACKGROUND_TASK_KEY):
-        opened = [background]
-    if not opened:
-        # Nothing said yet: whose answers it brings shows with its first row.
-        return not any(row.role == "assistant" for row in after)
-    told = [row.content or "" for row in rows[start:index] if row.role == "tool"]
-    return all(any(call in result for result in told) for call in opened)
+        opened.append(background)
+    if opened:
+        own = [any(call in result for result in results) for call in opened]
+        return "task" if all(own) else "unclear" if any(own) else "other"
+    # Woken for cards it has not brought the results of, or was refused before.
+    answered = {answered_review_id(row) for row in rows[start:]}
+    if not _cards_in(results) - answered:
+        return "other"
+    replies = takewhile(
+        lambda row: row.role != "user", rows[index + 1 + len(brought) :]
+    )
+    return "unclear" if any(map(_is_said, replies)) else "task"
+
+
+def _results_of(turn: list[ChatMessage]) -> list[str]:
+    """What the calls *turn* made gave back. The late result of an approved call
+    is a user row, which only the gate marks as one. It counts when the turn
+    opened its card: a turn also takes up results of cards from before it."""
+    results: list[str] = []
+    for row in turn:
+        review = answered_review_id(row)
+        if row.role == "tool" or (
+            review and any(review in result for result in results)
+        ):
+            results.append(row.content or "")
+    return results
+
+
+def _cards_in(results: list[str]) -> set[str]:
+    """The approval cards that calls with these *results* opened."""
+    stubs = [json.loads(result, fallback=None) for result in results]
+    return {
+        stub["review_id"]
+        for stub in stubs
+        if isinstance(stub, dict)
+        and stub.get("type") == ResponseType.APPROVAL_REQUIRED.value
+        and stub.get("review_id")
+    }
+
+
+def _is_said(row: ChatMessage) -> bool:
+    """Whether the model wrote *row*, not the platform to say how a turn ended."""
+    return (
+        row.role == "assistant"
+        and not is_refusal_note(row)
+        and not is_failure_marker(row)
+    )
 
 
 def _asked_at(rows: list[ChatMessage], delegator_id: str) -> int | None:

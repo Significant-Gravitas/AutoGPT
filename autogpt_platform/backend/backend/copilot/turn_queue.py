@@ -1023,9 +1023,12 @@ async def post_refusal(
 def queued_turn_refusal(session: ChatSession) -> str | None:
     """Why a waiting turn was not started, if its thread ends that way."""
     last = session.messages[-1] if session.messages else None
-    if last is None or not (last.metadata or {}).get(_REFUSED_KEY):
-        return None
-    return last.content
+    return last.content if last is not None and is_refusal_note(last) else None
+
+
+def is_refusal_note(message: ChatMessage) -> bool:
+    """The note a waiting turn leaves in its thread when it is not started."""
+    return bool((message.metadata or {}).get(_REFUSED_KEY))
 
 
 def _is_spawned(pending: ChatMessage) -> bool:

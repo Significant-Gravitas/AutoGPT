@@ -3,6 +3,7 @@ import pytest
 from backend.copilot.background_task import BACKGROUND_STAGE_KEY, BACKGROUND_TASK_KEY
 from backend.copilot.gate.held import _RESULT_KEY, _WAKE_KEY
 from backend.copilot.model import ChatMessage, ChatSession
+from backend.copilot.turn_queue import _REFUSED_KEY
 
 from .delegated_turn import delegated_turn
 from .expert_delegation import DELEGATED_TASK_KEY, SESSION_MESSAGE_OPENING
@@ -28,6 +29,11 @@ def _calling() -> ChatMessage:
 
 def _tool(content: str) -> ChatMessage:
     return ChatMessage(role="tool", content=content, tool_call_id="a")
+
+
+def _note(reason: str) -> ChatMessage:
+    """What the queue leaves when it does not start a waiting turn."""
+    return ChatMessage(role="assistant", content=reason, metadata={_REFUSED_KEY: True})
 
 
 def _stub(review_id: str) -> str:
@@ -98,18 +104,51 @@ def _followup(task_id: str) -> dict:
         ),
         pytest.param(
             [
-                _user("mine"),
-                _held("r1"),
                 _user("a", _TASK),
-                _held("r2"),
+                _held("r1"),
                 _said("b"),
                 _user("I answered", _WAKE),
                 _user("ran", _result_of("r1")),
-                _user("ran", _result_of("r2")),
-                _said("both"),
+                _said("c"),
+                _user("I answered", _WAKE),
+                _said("private"),
             ],
-            ["a", _stub("r2"), "b"],
-            id="cards of both were answered at once",
+            ["a", _stub("r1"), "b", "I answered", "ran", "c"],
+            id="woken again when the task has no card left",
+        ),
+        pytest.param(
+            [
+                _user("a", _TASK),
+                _held("r1"),
+                _said("b"),
+                _user("I answered", _WAKE),
+                _note("No credits left"),
+            ],
+            None,
+            id="its card's turn was refused",
+        ),
+        pytest.param(
+            [
+                _user("a", _TASK),
+                _held("r1"),
+                _said("b"),
+                _user("I answered", _WAKE),
+                _note("No credits left"),
+                _user("mine"),
+                _said("private"),
+            ],
+            ["a", _stub("r1"), "b", "I answered", "No credits left"],
+            id="its card's turn was refused, and the user went on",
+        ),
+        pytest.param(
+            [
+                _user("a", _TASK),
+                _said("b"),
+                _user("I answered", _WAKE),
+                _note("No credits left"),
+            ],
+            ["a", "b"],
+            id="the turn of the user's card was refused",
         ),
         pytest.param(
             [
@@ -142,6 +181,33 @@ def _followup(task_id: str) -> dict:
             ],
             None,
             id="its background work came back",
+        ),
+        pytest.param(
+            [
+                _user("a", _TASK),
+                _held("r1"),
+                _said("b"),
+                _user("I answered", _WAKE),
+                _user('{"background_task_id": "t1"}', _result_of("r1")),
+                _said("started"),
+                _user("done", _followup("t1")),
+                _said("c"),
+            ],
+            None,
+            id="background work it was allowed to start came back",
+        ),
+        pytest.param(
+            [
+                _user("mine"),
+                _held("r1"),
+                _user("a", _TASK),
+                _user('{"background_task_id": "t1"}', _result_of("r1")),
+                _said("b"),
+                _user("done", _followup("t1")),
+                _said("private"),
+            ],
+            ["a", '{"background_task_id": "t1"}', "b"],
+            id="background work the user was allowed to start came back",
         ),
         pytest.param(
             [
@@ -220,6 +286,70 @@ def test_a_message_before_the_answer_belongs_to_the_turn_that_runs_last(runs_las
         assert turn is None
     else:
         assert turn is not None and not turn.ended
+
+
+@pytest.mark.parametrize("runs_last", [False, True])
+@pytest.mark.parametrize(
+    "after",
+    [
+        pytest.param(
+            [
+                _user("I answered", _WAKE),
+                _user("ran", _result_of("r1")),
+                _user("ran", _result_of("r2")),
+                _said("both"),
+            ],
+            id="cards of both were answered at once",
+        ),
+        pytest.param(
+            [
+                _user("done", _followup("t2")),
+                _user("ran", _result_of("r1")),
+                _said("both"),
+            ],
+            id="its background work came back with a card of the user's",
+        ),
+        pytest.param(
+            [_user("I answered", _WAKE), _said("private")],
+            id="woken for a card nobody names",
+        ),
+    ],
+)
+def test_a_turn_that_can_be_the_users_too_leaves_the_task_unfinished(after, runs_last):
+    """What the task said before it is not its answer: it waits for something."""
+    rows = [
+        _user("mine"),
+        _held("r1"),
+        _user("a", _TASK),
+        _held("r2"),
+        _tool('{"background_task_id": "t2"}'),
+        _said("Waiting for your approval"),
+        *after,
+    ]
+
+    turn = delegated_turn(_loaded_from(0, rows), "delegator", runs_last=runs_last)
+
+    assert turn is not None and not turn.ended
+
+
+def test_text_that_looks_like_a_late_result_proves_nothing():
+    """Typed while the task ran, about background work from before it."""
+    typed = '<held_call_result review_id="r1">{"background_task_id": "t1"}'
+    rows = [
+        _user("mine"),
+        _tool('{"background_task_id": "t1"}'),
+        _user("a", _TASK),
+        _held("r1"),
+        _user(typed),
+        _said("b"),
+        _user("done", _followup("t1")),
+        _said("private"),
+    ]
+
+    turn = delegated_turn(_loaded_from(0, rows), "delegator", runs_last=True)
+
+    assert turn is not None and turn.ended
+    assert [row.content for row in turn.messages] == ["a", _stub("r1"), typed, "b"]
 
 
 @pytest.mark.parametrize(

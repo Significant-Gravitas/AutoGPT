@@ -17,7 +17,15 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from backend.copilot.active_turns import spawn_limit_message
+from backend.copilot.background_task import BACKGROUND_STAGE_KEY, BACKGROUND_TASK_KEY
 from backend.copilot.executor.utils import TurnPublishUnconfirmed
+from backend.copilot.gate import refusal_message
+from backend.copilot.gate.held import (
+    _WAKE_KEY,
+    WAKE_MESSAGE,
+    HeldCall,
+    _result_row,
+)
 from backend.copilot.markers import append_error_marker
 from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.sdk.session_waiter import SessionResult, TurnNotDispatched
@@ -28,7 +36,12 @@ from . import get_sub_session_result
 from .delegate_to_expert import DelegateToExpertTool
 from .expert_delegation import CALLER_NAME_LIMIT, DELEGATED_TASK_KEY, sent_from_metadata
 from .get_sub_session_result import GetSubSessionResultTool
-from .models import ErrorResponse, SubSessionStatusResponse, ToolResponseBase
+from .models import (
+    ApprovalRequiredResponse,
+    ErrorResponse,
+    SubSessionStatusResponse,
+    ToolResponseBase,
+)
 
 
 def _session(
@@ -432,6 +445,94 @@ class TestTheUserGoesOnInTheThread:
         assert isinstance(polled, SubSessionStatusResponse)
         assert (polled.status, polled.response) == ("error", None)
         assert polled.message == TURN_CANCELLED
+
+    @pytest.mark.asyncio
+    async def test_work_it_was_allowed_to_start_in_the_background_ends_the_task(
+        self, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        """Its subtask waited for approval, so the launch is told only in the
+        late result the gate writes."""
+        parent, thread = await _delegate(mock_sessions)
+        launched = SubSessionStatusResponse(
+            message="Subtask accepted in the background.",
+            status="queued",
+            sub_session_id="child",
+            background_task_id="task-1",
+        )
+        held = HeldCall(
+            review_id="review-1",
+            tool_name="run_sub_session",
+            tool_call_id="sdk-1",
+            args={},
+        )
+        late = _result_row(held, launched.model_dump_json(), "approved")
+        stub = ApprovalRequiredResponse(
+            message=refusal_message("It asks first.", "review-1"),
+            tool_name="run_sub_session",
+            reason="It asks first.",
+            review_id="review-1",
+        )
+        thread.messages = [
+            _task_from(parent),
+            ChatMessage(role="assistant", content="", tool_calls=[{"id": "toolu-1"}]),
+            ChatMessage(
+                role="tool", content=stub.model_dump_json(), tool_call_id="toolu-1"
+            ),
+            ChatMessage(role="assistant", content="Waiting for your approval"),
+            ChatMessage(role="user", content=WAKE_MESSAGE, metadata={_WAKE_KEY: True}),
+            ChatMessage(role="user", content=late.content, metadata=late.metadata),
+            ChatMessage(role="assistant", content="Started it in the background"),
+            ChatMessage(
+                role="user",
+                content="Background subtask completed",
+                metadata={
+                    BACKGROUND_TASK_KEY: "task-1",
+                    BACKGROUND_STAGE_KEY: "followup",
+                },
+            ),
+            ChatMessage(role="assistant", content="The answer you asked for"),
+        ]
+
+        polled = await _poll(parent, thread, monkeypatch)
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert (polled.status, polled.response) == (
+            "completed",
+            "The answer you asked for",
+        )
+
+    @pytest.mark.asyncio
+    async def test_an_approval_that_could_not_run_is_told_with_its_reason(
+        self, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        """What the task said while it waited is not its answer."""
+        parent, thread = await _delegate(mock_sessions)
+        stub = ApprovalRequiredResponse(
+            message=refusal_message("It asks first.", "review-1"),
+            tool_name="run_block",
+            reason="It asks first.",
+            review_id="review-1",
+        )
+        thread.messages = [
+            _task_from(parent),
+            ChatMessage(role="assistant", content="", tool_calls=[{"id": "toolu-1"}]),
+            ChatMessage(
+                role="tool", content=stub.model_dump_json(), tool_call_id="toolu-1"
+            ),
+            ChatMessage(role="assistant", content="Waiting for your approval"),
+            ChatMessage(role="user", content=WAKE_MESSAGE, metadata={_WAKE_KEY: True}),
+            ChatMessage(
+                role="assistant",
+                content="You are out of credits.",
+                metadata={_REFUSED_KEY: True},
+            ),
+        ]
+
+        polled = await _poll(parent, thread, monkeypatch)
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert (polled.status, polled.response) == ("error", None)
+        assert polled.message == "You are out of credits."
 
     @pytest.mark.asyncio
     async def test_a_task_too_far_back_says_so(
