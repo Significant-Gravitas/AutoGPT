@@ -185,6 +185,22 @@ class TestOpenAIIntegration:
         )
         assert r2.parsed_result["content"]  # Should have text response
 
+    @pytest.mark.asyncio
+    @pytest.mark.flaky(reruns=2)
+    async def test_tool_call_with_reasoning_effort(self, provider):
+        """GPT-5.2 is the newest model that accepts both in Chat Completions."""
+        from forge.llm.providers.openai import OpenAIModelName
+
+        result = await provider.create_chat_completion(
+            model_prompt=[ChatMessage.user("What's the weather in Oslo?")],
+            model_name=OpenAIModelName.GPT5_2,
+            completion_parser=_parse_to_dict,
+            functions=[SIMPLE_FUNCTION],
+            max_output_tokens=1000,
+            reasoning_effort="low",
+        )
+        assert result.parsed_result["tool_calls"][0]["name"] == "get_weather"
+
 
 # ---------------------------------------------------------------------------
 # Anthropic integration tests

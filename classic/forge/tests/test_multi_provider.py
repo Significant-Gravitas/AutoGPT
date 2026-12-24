@@ -7,9 +7,14 @@ import pytest
 from forge.llm.providers.anthropic import AnthropicModelName
 from forge.llm.providers.groq import GroqModelName
 from forge.llm.providers.multi import CHAT_MODELS, MultiProvider
-from forge.llm.providers.openai import OPEN_AI_CHAT_MODELS, OpenAIModelName
+from forge.llm.providers.openai import (
+    OPEN_AI_CHAT_MODELS,
+    OpenAIModelName,
+    OpenAIProvider,
+)
 from forge.llm.providers.schema import (
     ChatMessage,
+    CompletionModelFunction,
     ModelProviderBudget,
     ModelProviderConfiguration,
     ModelProviderName,
@@ -306,9 +311,32 @@ class TestOpenAIModelDefinitions:
             assert info.supports_reasoning_effort is True, f"{model} missing reasoning"
             assert info.has_function_call_api is True, f"{model} missing function calls"
             assert info.max_tokens in (
+                272_000,
                 400_000,
                 1_000_000,
             ), f"{model} unexpected context size {info.max_tokens}"
+
+    @pytest.mark.parametrize(
+        "model, with_tools, sent",
+        [
+            (OpenAIModelName.GPT5_2, True, True),
+            (OpenAIModelName.GPT5_4, False, True),
+            (OpenAIModelName.GPT5_4, True, False),
+            (OpenAIModelName.GPT5_4_MINI, True, False),
+        ],
+    )
+    def test_reasoning_effort_is_sent_where_openai_accepts_it(
+        self, monkeypatch, model, with_tools, sent
+    ):
+        monkeypatch.setenv("OPENAI_API_KEY", "test")
+        tool = CompletionModelFunction(name="ping", description="Ping", parameters={})
+        _, kwargs, _ = OpenAIProvider()._get_chat_completion_args(
+            prompt_messages=[ChatMessage.user("hi")],
+            model=model,
+            functions=[tool] if with_tools else None,
+            reasoning_effort="high",
+        )
+        assert kwargs.get("reasoning_effort") == ("high" if sent else None)
 
     def test_pro_models_cost_more_than_base(self):
         """Pro variants must cost more than their base counterparts."""

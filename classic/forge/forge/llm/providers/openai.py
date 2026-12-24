@@ -439,7 +439,7 @@ OPEN_AI_CHAT_MODELS = {
             provider_name=ModelProviderName.OPENAI,
             prompt_token_cost=0.75 / 1_000_000,
             completion_token_cost=4.50 / 1_000_000,
-            max_tokens=400_000,
+            max_tokens=272_000,  # of input; the 400K context includes the output
             has_function_call_api=True,
             supports_reasoning_effort=True,
         ),

@@ -81,7 +81,10 @@ class AppConfig(BaseConfig):
     reasoning_effort: Optional[Literal["low", "medium", "high"]] = UserConfigurable(
         default=None, from_env="REASONING_EFFORT"
     )
-    """Reasoning effort level for OpenAI o-series and GPT-5 models."""
+    """
+    Reasoning effort level for OpenAI o-series and GPT-5 models. Ignored for GPT-5.4,
+    which doesn't support it together with tools.
+    """
 
     # Run loop configuration
     continuous_mode: bool = True

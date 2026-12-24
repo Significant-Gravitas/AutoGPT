@@ -320,8 +320,15 @@ class BaseOpenAIChatProvider(
                 kwargs["max_tokens"] = max_output_tokens
 
         # Add reasoning_effort for o-series and GPT-5 models
-        if reasoning_effort and str(model).startswith(("o1", "o3", "o4", "gpt-5")):
-            kwargs["reasoning_effort"] = reasoning_effort  # type: ignore
+        if reasoning_effort and model.startswith(("o1", "o3", "o4", "gpt-5")):
+            if functions and model.startswith("gpt-5.4"):
+                # OpenAI rejects the combination in Chat Completions since GPT-5.4
+                self._logger.warning(
+                    "Ignoring the reasoning effort setting: GPT-5.4 models don't "
+                    "support it together with tools"
+                )
+            else:
+                kwargs["reasoning_effort"] = reasoning_effort  # type: ignore
 
         if functions:
             kwargs["tools"] = [  # pyright: ignore - it fails to infer the dict type
