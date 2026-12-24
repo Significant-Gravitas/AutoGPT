@@ -3,10 +3,10 @@ with.
 
 A chat is in one place: an organization, and one of its teams or the
 organization's own space, where the app opens. The person's experts are in a team
-of the organization, General as a rule. So in a chat that only its person is in,
-Otto works with their active experts anywhere in the same organization. The
-expert works in its own team wherever it was asked from, since a chat with an
-expert takes its place from the expert (`model.create_chat_session`).
+of the organization, General as a rule, or in that space too. So in a chat that
+only its person is in, Otto works with their active experts anywhere in the same
+organization. The expert works in its own place wherever it was asked from, since
+a chat with an expert takes its place from the expert (`model.create_chat_session`).
 
 In a chat with other people, what Otto brings in is read by all of them, so there
 it is only the experts of the chat's own team (`own_team_only`). The same goes for
@@ -63,9 +63,11 @@ async def reaches_expert(user_id: str, expert: Expert, session: ChatSession) -> 
 
 async def experts_elsewhere(
     user_id: str, session: ChatSession, *, expert_id: str | None = None
-) -> dict[str, str]:
-    """The experts *session* may work with that are in another team than its own,
-    or the one *expert_id* names, if it is: expert id to team id."""
+) -> dict[str, str | None]:
+    """The experts *session* may work with that are in another place than its own,
+    or the one *expert_id* names, if it is: expert id to team id, None for one in
+    the organization's own space. The same experts `reaches_expert` lets it hand
+    work to, or their answers could not be read."""
     if session.organization_id is None or own_team_only(session):
         return {}
     if expert_id is None:
@@ -75,30 +77,24 @@ async def experts_elsewhere(
     else:
         one = await experts_db().get_expert(user_id, expert_id, include_workflows=False)
         experts = [one] if one else []
-    others = [
-        (expert, expert.team_id)
-        for expert in experts
-        if expert.team_id not in (None, session.team_id)
-    ]
+    others = [expert for expert in experts if expert.team_id != session.team_id]
     reached = await asyncio.gather(
         *(
             works_in_organization(user_id, expert, session.organization_id)
-            for expert, _ in others
+            for expert in others
         )
     )
     return {
-        expert.id: team_id
-        for (expert, team_id), reaches in zip(others, reached)
-        if reaches and team_id is not None
+        expert.id: expert.team_id for expert, reaches in zip(others, reached) if reaches
     }
 
 
 def chat_in_reach(
-    chat: ChatSessionInfo, session: ChatSession, elsewhere: dict[str, str]
+    chat: ChatSessionInfo, session: ChatSession, elsewhere: dict[str, str | None]
 ) -> bool:
     """Whether what *session* does may touch *chat*, another chat of its person's:
     one in the same place, or one that only they are in, with an expert *elsewhere*
-    (`experts_elsewhere`), in that expert's team."""
+    (`experts_elsewhere`), in that expert's place."""
     if chat.organization_id != session.organization_id:
         return False
     if chat.team_id == session.team_id:

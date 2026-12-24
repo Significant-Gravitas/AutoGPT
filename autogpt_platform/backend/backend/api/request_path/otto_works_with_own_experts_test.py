@@ -183,6 +183,42 @@ async def test_otto_hands_one_a_task_and_reads_the_result(
     assert again["sub_session_id"] == thread.session_id, again
 
 
+async def test_what_an_expert_without_a_team_was_handed_is_read_too(
+    company: Company, place: Literal["home", "team"]
+) -> None:
+    """It works in the organization's own space, and its chats are there."""
+    solo = await _expert(company.person, company.org_id, None, "Solo")
+    handed = await _tool(
+        company.otto, "delegate_to_expert", expert_id=solo, prompt="Sum up the week."
+    )
+    assert handed["type"] != "error", handed
+    thread = await get_chat_session(handed["sub_session_id"])
+    assert thread is not None
+    assert (thread.organization_id, thread.team_id) == (company.org_id, None)
+    turn = company.turns.await_args
+    assert turn is not None
+    await _stored(**turn.kwargs)
+    await _said(thread, "The week was quiet.", sequence=1)
+
+    result = await _tool(
+        company.otto, "get_sub_session_result", sub_session_id=thread.session_id
+    )
+    assert "The week was quiet." in json.dumps(result)
+    assert await _reaches(company.otto, thread)
+
+    # With other people in the chat only the experts of its own place, both ways.
+    shared, near = company.shared(), place == "home"
+    company.turns.reset_mock()
+    again = await _tool(shared, "delegate_to_expert", expert_id=solo, prompt="Go.")
+    assert (again["type"] != "error") is near, again
+    assert company.turns.await_count == int(near)
+    assert await _reaches(shared, thread) is near
+    result = await _tool(
+        shared, "get_sub_session_result", sub_session_id=thread.session_id
+    )
+    assert ("The week was quiet." in json.dumps(result)) is near
+
+
 async def test_a_name_two_experts_share_is_asked_about(
     company: Company, accounts: Accounts
 ) -> None:
@@ -717,7 +753,7 @@ async def test_who_stays_out_of_reach(company: Company, accounts: Accounts) -> N
     assert not await reached(company.noor, company.otto)
 
 
-async def _expert(person: Account, org_id: str, team_id: str, name: str) -> str:
+async def _expert(person: Account, org_id: str, team_id: str | None, name: str) -> str:
     expert = await prisma.expert.create(
         data={
             "name": name,
