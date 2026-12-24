@@ -7,6 +7,7 @@ patches; no network access is required.
 """
 
 import json as stdlib_json
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -19,8 +20,12 @@ from backend.copilot.baseline.service import (
     _upload_final_transcript,
     should_upload_transcript,
 )
+from backend.copilot.graphiti.context_marker import mark_injected_memory_block
+from backend.copilot.graphiti.recall_fake_redis import FakeRedis, with_forget_record
+from backend.copilot.legacy_first_turn_memory_test_data import bucket_storage
 from backend.copilot.model import ChatMessage
 from backend.copilot.service import config
+from backend.copilot.session_cleanup import INTERRUPTED_TOOL_RESULT
 from backend.copilot.transcript import (
     STOP_REASON_END_TURN,
     STOP_REASON_TOOL_USE,
@@ -73,28 +78,31 @@ class TestResolveBaselineModel:
     Baseline reads the ``fast_*_model`` cells of the (path, tier) matrix
     and never falls through to the SDK-side ``thinking_*_model`` cells.
     Without a user_id (so no LD context) the resolver returns the
-    ``ChatConfig`` static default; per-user overrides are exercised in
-    ``copilot/model_router_test.py``.
+    ``ChatConfig`` static default stamped ``source="env"``; per-user
+    overrides are exercised in ``copilot/model_router_test.py``.
     """
 
     @pytest.mark.asyncio
     async def test_advanced_tier_selects_fast_advanced_model(self):
-        assert (
-            await _resolve_baseline_model("advanced", None)
-            == config.fast_advanced_model
+        assert await _resolve_baseline_model("advanced", None) == (
+            config.fast_advanced_model,
+            "env",
         )
 
     @pytest.mark.asyncio
     async def test_standard_tier_selects_fast_standard_model(self):
-        assert (
-            await _resolve_baseline_model("standard", None)
-            == config.fast_standard_model
+        assert await _resolve_baseline_model("standard", None) == (
+            config.fast_standard_model,
+            "env",
         )
 
     @pytest.mark.asyncio
     async def test_none_tier_selects_fast_standard_model(self):
         """Baseline users without a tier get the fast-standard default."""
-        assert await _resolve_baseline_model(None, None) == config.fast_standard_model
+        assert await _resolve_baseline_model(None, None) == (
+            config.fast_standard_model,
+            "env",
+        )
 
     def test_fast_standard_default_is_sonnet(self):
         """Shipped default: Sonnet on the baseline standard cell — the
@@ -105,7 +113,7 @@ class TestResolveBaselineModel:
 
         assert (
             ChatConfig.model_fields["fast_standard_model"].default
-            == "anthropic/claude-sonnet-4-6"
+            == "anthropic/claude-sonnet-5-6"
         )
 
     def test_fast_advanced_default_is_opus(self):
@@ -116,7 +124,7 @@ class TestResolveBaselineModel:
 
         assert (
             ChatConfig.model_fields["fast_advanced_model"].default
-            == "anthropic/claude-opus-4.7"
+            == "anthropic/claude-opus-5-6"
         )
 
     def test_standard_and_advanced_cells_differ_on_fast(self):
@@ -223,6 +231,86 @@ class TestLoadPriorTranscript:
         assert builder.last_entry_type == "assistant"
 
     @pytest.mark.asyncio
+    async def test_drops_the_memory_block_and_skill_hint_an_sdk_turn_kept(self):
+        """An SDK turn's session keeps its query's hints for the prompt cache;
+        the baseline engine has no such cache, so its restore keeps none,
+        however recent the SDK turn was."""
+        block = mark_injected_memory_block(
+            "<temporal_context>a fact</temporal_context>"
+        )
+        hint = (
+            "\n\n<matched_skills>\nPossible procedures for this request, "
+            "selected from your current skills.\n- skill:x: y\n</matched_skills>"
+        )
+        now = datetime.now(UTC).isoformat()
+        query, answer = (
+            stdlib_json.loads(line)
+            for line in _make_transcript_content("user", "assistant").splitlines()
+        )
+        query["message"]["content"][0]["text"] = f"user message 0{hint}\n\n{block}"
+        query["timestamp"] = answer["timestamp"] = now
+        stored = f"{stdlib_json.dumps(query)}\n{stdlib_json.dumps(answer)}\n"
+        # A record that would let the SDK engine keep the block.
+        began = datetime.now(UTC) - timedelta(days=3)
+        record = with_forget_record(FakeRedis(), "user-1", began=began)
+
+        with (
+            patch(
+                "backend.copilot.transcript.get_workspace_storage",
+                new=AsyncMock(return_value=bucket_storage(stored.encode())),
+            ),
+            patch(
+                "backend.copilot.graphiti.forget_marker.get_redis_async",
+                new=AsyncMock(return_value=record),
+            ),
+        ):
+            covers, dl = await _load_prior_transcript(
+                user_id="user-1",
+                session_id="session-1",
+                session_messages=_make_session_messages("user", "assistant", "user"),
+                transcript_builder=TranscriptBuilder(),
+            )
+
+        assert covers is True
+        assert dl is not None
+        assert "user message 0" in str(dl.content)
+        assert "a fact" not in str(dl.content)
+        assert "matched_skills" not in str(dl.content)
+
+    @pytest.mark.asyncio
+    async def test_a_call_a_current_transcript_ends_on_gets_its_result(self):
+        """The transcript was stored with an open call, and nothing came after."""
+        builder = TranscriptBuilder()
+        stored = TranscriptBuilder()
+        stored.append_user("one")
+        stored.append_assistant(
+            [{"type": "tool_use", "id": "a", "name": "t", "input": {}}]
+        )
+        restore = TranscriptDownload(
+            content=stored.to_jsonl().encode(), message_count=2, mode="baseline"
+        )
+
+        with patch(
+            "backend.copilot.baseline.service.download_transcript",
+            new=AsyncMock(return_value=restore),
+        ):
+            await _load_prior_transcript(
+                user_id="user-1",
+                session_id="session-1",
+                session_messages=_make_session_messages("user", "assistant", "user"),
+                transcript_builder=builder,
+            )
+
+        assert builder.entry_count == 3
+        assert builder.entries_as_dicts()[-1]["message"]["content"] == [
+            {
+                "type": "tool_result",
+                "tool_use_id": "a",
+                "content": INTERRUPTED_TOOL_RESULT,
+            }
+        ]
+
+    @pytest.mark.asyncio
     async def test_fills_gap_when_transcript_is_behind(self):
         """When transcript covers fewer messages than session, gap is filled from DB."""
         builder = TranscriptBuilder()
@@ -251,12 +339,104 @@ class TestLoadPriorTranscript:
         assert builder.entry_count == 4
 
     @pytest.mark.asyncio
-    async def test_missing_transcript_allows_upload(self):
-        """Nothing in GCS → upload is safe; the turn writes the first snapshot."""
+    async def test_a_note_kept_from_the_model_stays_out_of_the_transcript(self):
+        """A scheduled chat's note between turns is the owner's card. Written
+        into the transcript this turn uploads, every later turn would read it
+        back as the model's own earlier reply (SECRT-2879)."""
+        builder = TranscriptBuilder()
+        restore = TranscriptDownload(
+            content=_make_transcript_content("user", "assistant").encode("utf-8"),
+            message_count=2,
+            mode="baseline",
+        )
+        messages = _make_session_messages(
+            "user", "assistant", "assistant", "user", "assistant", "user"
+        )
+        messages[2] = ChatMessage(
+            role="assistant",
+            content="Skipped: daily usage limit reached",
+            sequence=2,
+            metadata={"kind": "scheduled_chat_notice", "hidden_from_model": True},
+        )
+
+        with patch(
+            "backend.copilot.baseline.service.download_transcript",
+            new=AsyncMock(return_value=restore),
+        ):
+            covers, dl = await _load_prior_transcript(
+                user_id="user-1",
+                session_id="session-1",
+                session_messages=messages,
+                transcript_builder=builder,
+            )
+
+        assert covers is True and dl is not None
+        # The two real gap rows go in; the note does not.
+        assert builder.entry_count == 4
+        assert "Skipped: daily usage limit reached" not in builder.to_jsonl()
+
+    @pytest.mark.asyncio
+    async def test_missing_transcript_seeds_prior_history_for_upload(self):
         builder = TranscriptBuilder()
         with patch(
             "backend.copilot.baseline.service.download_transcript",
             new=AsyncMock(return_value=None),
+        ):
+            upload_safe, dl = await _load_prior_transcript(
+                user_id="user-1",
+                session_id="session-1",
+                session_messages=_make_session_messages("user", "assistant", "user"),
+                transcript_builder=builder,
+            )
+
+        assert upload_safe is True
+        assert dl is None
+        assert builder.entry_count == 2
+        assert builder.last_entry_type == "assistant"
+        assert "user message 0" in builder.to_jsonl()
+        assert "assistant message 1" in builder.to_jsonl()
+        assert "user message 2" not in builder.to_jsonl()
+
+    @pytest.mark.asyncio
+    async def test_missing_transcript_seed_leaves_out_rows_hidden_from_model(self):
+        """A skipped-run note in the history is the platform talking to the
+        user: seeding it would make every later turn read it back."""
+        builder = TranscriptBuilder()
+        messages = _make_session_messages("user", "assistant", "assistant", "user")
+        messages[2] = ChatMessage(
+            role="assistant",
+            content="Skipped: daily usage limit reached",
+            sequence=2,
+            metadata={"hidden_from_model": True},
+        )
+        with patch(
+            "backend.copilot.baseline.service.download_transcript",
+            new=AsyncMock(return_value=None),
+        ):
+            upload_safe, _ = await _load_prior_transcript(
+                user_id="user-1",
+                session_id="session-1",
+                session_messages=messages,
+                transcript_builder=builder,
+            )
+
+        assert upload_safe is True
+        assert builder.entry_count == 2
+        assert "assistant message 1" in builder.to_jsonl()
+        assert "usage limit reached" not in builder.to_jsonl()
+
+    @pytest.mark.asyncio
+    async def test_invalid_transcript_allows_upload(self):
+        """Corrupt file in GCS → overwriting with a valid one is better."""
+        builder = TranscriptBuilder()
+        restore = TranscriptDownload(
+            content=b'{"type":"progress","uuid":"a"}\n',
+            message_count=1,
+            mode="sdk",
+        )
+        with patch(
+            "backend.copilot.baseline.service.download_transcript",
+            new=AsyncMock(return_value=restore),
         ):
             upload_safe, dl = await _load_prior_transcript(
                 user_id="user-1",
@@ -270,11 +450,16 @@ class TestLoadPriorTranscript:
         assert builder.is_empty
 
     @pytest.mark.asyncio
-    async def test_invalid_transcript_allows_upload(self):
-        """Corrupt file in GCS → overwriting with a valid one is better."""
+    async def test_transcript_it_cannot_scrub_allows_upload(self):
+        """A line the strip cannot parse makes the file as unusable as a
+        corrupt one, instead of failing the turn."""
         builder = TranscriptBuilder()
         restore = TranscriptDownload(
-            content=b'{"type":"progress","uuid":"a"}\n',
+            content=(
+                b'{"type":"assistant","uuid":"a1","message":{"role":"assistant",'
+                b'"content":[{"type":"text","text":"hi"}]}}\n'
+                b'{"type":"attachment","attachment":{"type":"file","con\n'
+            ),
             message_count=1,
             mode="sdk",
         )
@@ -804,9 +989,12 @@ class TestAppendGapToBuilder:
             "type": "function",
             "function": {"name": "my_tool", "arguments": '{"key":"val"}'},
         }
-        msgs = [ChatMessage(role="assistant", content=None, tool_calls=[tool_call])]
+        msgs = [
+            ChatMessage(role="assistant", content=None, tool_calls=[tool_call]),
+            ChatMessage(role="tool", tool_call_id="tc-1", content="done"),
+        ]
         _append_gap_to_builder(msgs, builder)
-        assert builder.entry_count == 1
+        assert builder.entry_count == 2
         jsonl = builder.to_jsonl()
         assert "tool_use" in jsonl
         assert "my_tool" in jsonl
@@ -822,9 +1010,10 @@ class TestAppendGapToBuilder:
         }
         msgs = [ChatMessage(role="assistant", content=None, tool_calls=[tool_call])]
         _append_gap_to_builder(msgs, builder)
-        assert builder.entry_count == 1
+        assert builder.entry_count == 2
         jsonl = builder.to_jsonl()
         assert '"input":{}' in jsonl
+        assert jsonl.count(INTERRUPTED_TOOL_RESULT) == 1
 
     def test_assistant_empty_content_and_no_tools_uses_fallback(self):
         """Assistant with no content and no tool_calls gets a fallback empty text block."""
@@ -865,6 +1054,58 @@ class TestAppendGapToBuilder:
             ChatMessage(role="assistant", content=None, tool_calls=[{"id": "tc-x"}])
         ]
         _append_gap_to_builder(msgs, builder)
-        assert builder.entry_count == 1
+        assert builder.entry_count == 2
         jsonl = builder.to_jsonl()
         assert "unknown" in jsonl
+        assert jsonl.count(INTERRUPTED_TOOL_RESULT) == 1
+
+    @pytest.mark.parametrize(
+        "transcript_results, gap_results, expected",
+        [
+            pytest.param([], [], ["a", "b"], id="no result anywhere"),
+            pytest.param([], ["b"], ["b", "a"], id="one in the gap"),
+            pytest.param([], ["a", "b"], ["a", "b"], id="both in the gap"),
+            pytest.param(["a"], ["a", "b"], ["a", "b"], id="one in both"),
+            pytest.param(["a", "b"], ["a"], ["a", "b"], id="none open"),
+        ],
+    )
+    def test_calls_the_transcript_ends_on_get_one_result_each(
+        self, transcript_results, gap_results, expected
+    ):
+        """Their real results when the gap has them, before its first message."""
+        builder = TranscriptBuilder()
+        builder.append_user("use tools")
+        for call in ("a", "b"):
+            builder.append_assistant(
+                [{"type": "tool_use", "id": call, "name": "t", "input": {}}]
+            )
+        for call in transcript_results:
+            builder.append_tool_result(call, f"{call} ran")
+        gap = [
+            *(
+                ChatMessage(role="tool", tool_call_id=call, content=f"{call} ran")
+                for call in gap_results
+            ),
+            ChatMessage(role="user", content="next"),
+        ]
+
+        _append_gap_to_builder(gap, builder)
+
+        sent = [entry["message"]["content"] for entry in builder.entries_as_dicts()]
+        results = [block for [block] in sent[3:-1]]
+        assert [block["tool_use_id"] for block in results] == expected
+        real = {*transcript_results, *gap_results}
+        assert [block["content"] for block in results] == [
+            f"{call} ran" if call in real else INTERRUPTED_TOOL_RESULT
+            for call in expected
+        ]
+        assert sent[-1] == "next"
+
+    def test_a_call_further_back_in_the_transcript_is_left_alone(self):
+        builder = TranscriptBuilder()
+        builder.append_assistant(
+            [{"type": "tool_use", "id": "a", "name": "t", "input": {}}]
+        )
+        builder.append_user("two")
+        _append_gap_to_builder([ChatMessage(role="user", content="three")], builder)
+        assert builder.entry_count == 3

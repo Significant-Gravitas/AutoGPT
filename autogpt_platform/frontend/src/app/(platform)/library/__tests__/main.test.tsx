@@ -1,6 +1,13 @@
-import { describe, expect, test } from "vitest";
-import { render, screen } from "@/tests/integrations/test-utils";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
 import { server } from "@/mocks/mock-server";
+import { getGetV2ListGrantsSharedWithMyTeamsMockHandler } from "@/app/api/__generated__/endpoints/grants/grants.msw";
 import {
   getGetV2ListLibraryAgentsMockHandler,
   getGetV2ListLibraryAgentsResponseMock,
@@ -10,10 +17,24 @@ import {
 import {
   getGetV2ListLibraryFoldersMockHandler,
   getGetV2ListLibraryFoldersResponseMock,
+  getGetV2GetFolderMockHandler,
+  getGetV2GetFolderResponseMock,
 } from "@/app/api/__generated__/endpoints/folders/folders.msw";
 import { getGetV1ListAllExecutionsMockHandler } from "@/app/api/__generated__/endpoints/graphs/graphs.msw";
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import LibraryPage from "../page";
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  useOrgTeamStore.setState({
+    activeOrgID: null,
+    activeTeamID: null,
+    orgs: [],
+    teams: [],
+    isLoaded: false,
+  });
+});
 
 function makeAgent(overrides: Partial<LibraryAgent> = {}): LibraryAgent {
   const base = getGetV2ListLibraryAgentsResponseMock().agents[0];
@@ -169,6 +190,157 @@ describe("LibraryPage", () => {
     expect(screen.getAllByTestId("library-folder")).toHaveLength(2);
   });
 
+  test.each([true, false])(
+    "only aggregates team folders when organization collaboration is enabled (%s)",
+    async (enabled) => {
+      vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", String(enabled));
+      setupHandlers({ agents: [] });
+      const requestedTeamIds: Array<string | null> = [];
+      let folderDetailsRequests = 0;
+      const foldersByTeam: Record<string, string> = {
+        "org-home": "Organization Folder",
+        "team-a": "Team A Folder",
+        "team-b": "Team B Folder",
+      };
+      server.use(
+        getGetV2GetFolderMockHandler(() => {
+          folderDetailsRequests += 1;
+          return getGetV2GetFolderResponseMock({
+            id: "folder-team-a",
+            name: "Selected Team A Folder",
+            organization_id: "org-1",
+            team_id: "team-a",
+          });
+        }),
+        getGetV2ListLibraryFoldersMockHandler(({ request }) => {
+          const teamId = request.headers.get("X-Team-Id");
+          requestedTeamIds.push(teamId);
+          const scope = teamId ?? "org-home";
+          return getGetV2ListLibraryFoldersResponseMock({
+            folders: [
+              {
+                id: `folder-${scope}`,
+                user_id: "test-user",
+                name: foldersByTeam[scope],
+                created_at: new Date(),
+                updated_at: new Date(),
+                organization_id: "org-1",
+                team_id: teamId,
+              },
+            ],
+            pagination: {
+              total_items: 1,
+              total_pages: 1,
+              current_page: 1,
+              page_size: 20,
+            },
+          });
+        }),
+      );
+      useOrgTeamStore.setState({
+        activeOrgID: "org-1",
+        activeTeamID: null,
+        teams: [
+          {
+            id: "team-a",
+            name: "Team A",
+            slug: "team-a",
+            isDefault: false,
+            joinPolicy: "private",
+            orgId: "org-1",
+          },
+          {
+            id: "team-b",
+            name: "Team B",
+            slug: "team-b",
+            isDefault: false,
+            joinPolicy: "private",
+            orgId: "org-1",
+          },
+        ],
+        isLoaded: true,
+      });
+
+      const view = render(<LibraryPage />);
+
+      expect(await screen.findByText("Organization Folder")).toBeDefined();
+      if (enabled) {
+        expect(screen.getByText("Team A Folder")).toBeDefined();
+        expect(screen.getByText("Team B Folder")).toBeDefined();
+        expect(new Set(requestedTeamIds)).toEqual(
+          new Set([null, "team-a", "team-b"]),
+        );
+        fireEvent.click(screen.getByText("Team A Folder"));
+        await waitFor(() => expect(folderDetailsRequests).toBe(1));
+        await screen.findByText("Selected Team A Folder");
+
+        vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "false");
+        view.rerender(<LibraryPage />);
+
+        expect(await screen.findByText("Organization Folder")).toBeDefined();
+        await waitFor(() =>
+          expect(screen.queryByText("Selected Team A Folder")).toBeNull(),
+        );
+        expect(screen.queryByText("Team A Folder")).toBeNull();
+      } else {
+        expect(screen.queryByText("Team A Folder")).toBeNull();
+        expect(screen.queryByText("Team B Folder")).toBeNull();
+        expect(new Set(requestedTeamIds)).toEqual(new Set([null]));
+      }
+    },
+  );
+
+  test("lists workflows shared with the person's teams in a team organization", async () => {
+    vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
+    setupHandlers();
+    server.use(
+      getGetV2ListGrantsSharedWithMyTeamsMockHandler([
+        {
+          id: "grant-1",
+          agent_graph_id: "graph-9",
+          agent_graph_version: 2,
+          follow_latest: true,
+          principal_id: "team-a",
+          capability: "EXECUTE",
+          credential_mode: "CONSUMER",
+          graph_name: "Ops Runbook",
+          graph_description: null,
+          created_at: new Date("2026-07-01T00:00:00Z"),
+        },
+      ]),
+    );
+    useOrgTeamStore.setState({
+      activeOrgID: "org-1",
+      activeTeamID: null,
+      orgs: [
+        {
+          id: "org-1",
+          name: "Acme",
+          slug: "acme",
+          avatarUrl: null,
+          isPersonal: false,
+          memberCount: 3,
+        },
+      ],
+      teams: [
+        {
+          id: "team-a",
+          name: "Team A",
+          slug: "team-a",
+          isDefault: false,
+          joinPolicy: "OPEN",
+          orgId: "org-1",
+        },
+      ],
+      isLoaded: true,
+    });
+
+    render(<LibraryPage />);
+
+    const section = await screen.findByTestId("shared-with-teams-section");
+    expect(await within(section).findByText("Ops Runbook")).toBeDefined();
+  });
+
   test("shows See tasks link on agent card", async () => {
     setupHandlers({
       agents: [makeAgent({ name: "Linked Agent", can_access_graph: true })],
@@ -224,6 +396,9 @@ describe("LibraryPage", () => {
 
     render(<LibraryPage />);
 
-    expect(await screen.findByText("Running Agent")).toBeDefined();
+    // The briefing panel's running list names it too, once executions load.
+    expect(
+      (await screen.findAllByText("Running Agent")).length,
+    ).toBeGreaterThan(0);
   });
 });

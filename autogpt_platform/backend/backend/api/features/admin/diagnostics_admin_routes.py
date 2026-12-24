@@ -4,7 +4,7 @@ from typing import List
 
 from autogpt_libs.auth import requires_admin_user
 from autogpt_libs.auth.models import User as AuthUser
-from fastapi import APIRouter, HTTPException, Security
+from fastapi import APIRouter, HTTPException, Query, Security
 from prisma.enums import AgentExecutionStatus
 from pydantic import BaseModel
 
@@ -12,6 +12,7 @@ from backend.api.features.admin.model import (
     AgentDiagnosticsResponse,
     ExecutionDiagnosticsResponse,
 )
+from backend.api.features.experts import experts_db
 from backend.data.diagnostics import (
     FailedExecutionDetail,
     OrphanedScheduleDetail,
@@ -37,10 +38,25 @@ from backend.data.diagnostics import (
     get_stuck_queued_executions_details,
     stop_all_long_running_executions,
 )
-from backend.data.execution import get_graph_executions
-from backend.executor.utils import add_graph_execution, stop_graph_execution
+from backend.data.execution import get_graph_execution_owners, get_graph_executions
+from backend.executor.utils import (
+    ExecutionNotRequeuedError,
+    add_graph_execution,
+    send_graph_execution_cancels,
+    stop_graph_execution,
+)
+from backend.util.concurrency import gather_bounded
 
 logger = logging.getLogger(__name__)
+
+# How many runs the bulk stop stops at a time.
+STOP_CONCURRENCY = 4
+# The most the bulk stop waits, under the web proxy's 30 s limit; a run still
+# stopping past it has been sent its cancel, and the response lists it.
+STOP_DEADLINE_SECONDS = 20.0
+# A run that wasn't running ends at its stop's first read; one that has started
+# since is waited on this long, then listed as still stopping.
+IDLE_STOP_WAIT_SECONDS = 1.0
 
 router = APIRouter(
     prefix="/admin",
@@ -80,6 +96,7 @@ class StopExecutionResponse(BaseModel):
 
     success: bool
     stopped_count: int = 0
+    still_stopping: list[str] = []
     message: str
 
 
@@ -241,9 +258,9 @@ async def list_orphaned_executions(
     summary="List Failed Executions",
 )
 async def list_failed_executions(
-    limit: int = 100,
-    offset: int = 0,
-    hours: int = 24,
+    limit: int = Query(100, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
+    hours: int = Query(24, ge=1, le=8760),
 ):
     """
     Get detailed list of failed executions.
@@ -415,13 +432,28 @@ async def requeue_single_execution(
     # Use add_graph_execution in requeue mode. ``bypass_paywall=True``
     # because admins are recovering stuck executions on behalf of users
     # who may now be on NO_TIER — the original run was already gated.
-    await add_graph_execution(
-        graph_id=execution.graph_id,
-        user_id=execution.user_id,
-        graph_version=execution.graph_version,
-        graph_exec_id=request.execution_id,  # Requeue existing execution
-        bypass_paywall=True,
-    )
+    try:
+        await add_graph_execution(
+            graph_id=execution.graph_id,
+            user_id=execution.user_id,
+            graph_version=execution.graph_version,
+            graph_exec_id=request.execution_id,  # Requeue existing execution
+            bypass_paywall=True,
+            admin_requeue=True,
+        )
+    except ExecutionNotRequeuedError as e:
+        return RequeueExecutionResponse(
+            success=False,
+            requeued_count=0,
+            message=str(e),
+        )
+    except experts_db.ExpertPrivateTenancyNotFoundError as e:
+        raise HTTPException(
+            status_code=503,
+            detail="The expert workspace is still being set up. Try again shortly.",
+        ) from e
+    except experts_db.ExpertNotFoundError as e:
+        raise HTTPException(status_code=404, detail="Expert not found") from e
 
     return RequeueExecutionResponse(
         success=True,
@@ -480,8 +512,12 @@ async def requeue_multiple_executions(
                 graph_version=exec.graph_version,
                 graph_exec_id=exec.id,  # Requeue existing
                 bypass_paywall=True,
+                admin_requeue=True,
             )
             return True
+        except ExecutionNotRequeuedError as e:
+            logger.info(f"Did not requeue {exec.id}: {e}")
+            return False
         except Exception as e:
             logger.error(f"Failed to requeue {exec.id}: {e}")
             return False
@@ -571,42 +607,61 @@ async def stop_multiple_executions(
         f"Admin {user.user_id} stopping {len(request.execution_ids)} executions"
     )
 
-    # Get executions by ID list
-    executions = await get_graph_executions(
-        execution_ids=request.execution_ids,
-    )
+    runs = await get_graph_execution_owners(request.execution_ids)
 
-    if not executions:
+    if not runs:
         return StopExecutionResponse(
             success=False,
             stopped_count=0,
             message="No executions found",
         )
 
-    # Stop all executions in parallel using robust stop_graph_execution
-    async def stop_one(exec) -> bool:
+    stopped: dict[str, bool] = {}
+
+    async def stop_one(exec_id: str, wait_timeout: float) -> None:
         try:
             await stop_graph_execution(
-                user_id=exec.user_id,
-                graph_exec_id=exec.id,
-                wait_timeout=15.0,
+                user_id=runs[exec_id].user_id,
+                graph_exec_id=exec_id,
+                wait_timeout=wait_timeout,
                 cascade=True,
             )
-            return True
+            stopped[exec_id] = True
+        except TimeoutError:
+            pass  # Its cancel has gone out, so it's listed as still stopping.
         except Exception as e:
-            logger.error(f"Failed to stop execution {exec.id}: {e}")
-            return False
+            logger.error(f"Failed to stop execution {exec_id}: {e}")
+            stopped[exec_id] = False
 
-    results = await asyncio.gather(
-        *[stop_one(exec) for exec in executions], return_exceptions=False
+    running = [
+        r for r, run in runs.items() if run.status == AgentExecutionStatus.RUNNING
+    ]
+    idle = [r for r, run in runs.items() if run.status != AgentExecutionStatus.RUNNING]
+    # Any other run ignores its cancel, so only its stop ends it, with no wait;
+    # those stops come first, so the deadline can cut off only running runs.
+    await gather_bounded(
+        (stop_one(r, IDLE_STOP_WAIT_SECONDS) for r in idle), STOP_CONCURRENCY
     )
+    try:
+        async with asyncio.timeout(STOP_DEADLINE_SECONDS):
+            await send_graph_execution_cancels(running)
+            await gather_bounded((stop_one(r, 15.0) for r in running), STOP_CONCURRENCY)
+    except TimeoutError:
+        logger.warning(
+            f"Admin {user.user_id}'s bulk stop stopped waiting after "
+            f"{STOP_DEADLINE_SECONDS:.0f}s"
+        )
 
-    stopped_count = sum(1 for success in results if success)
-
+    still_stopping = [r for r in runs if r not in stopped]
+    stopped_count = sum(stopped.values())
+    message = f"Stopped {stopped_count} of {len(request.execution_ids)} executions"
+    if still_stopping:
+        message += f"; {len(still_stopping)} still stopping"
     return StopExecutionResponse(
         success=stopped_count > 0,
         stopped_count=stopped_count,
-        message=f"Stopped {stopped_count} of {len(request.execution_ids)} executions",
+        still_stopping=still_stopping,
+        message=message,
     )
 
 
@@ -922,8 +977,12 @@ async def requeue_all_stuck_executions(
                 graph_version=exec.graph_version,
                 graph_exec_id=exec.id,  # Requeue existing
                 bypass_paywall=True,
+                admin_requeue=True,
             )
             return True
+        except ExecutionNotRequeuedError as e:
+            logger.info(f"Did not requeue {exec.id}: {e}")
+            return False
         except Exception as e:
             logger.error(f"Failed to requeue {exec.id}: {e}")
             return False

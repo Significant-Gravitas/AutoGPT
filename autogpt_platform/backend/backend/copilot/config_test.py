@@ -1,6 +1,7 @@
 """Unit tests for ChatConfig."""
 
 import pytest
+from pydantic import ValidationError
 
 from backend.util.clients import OPENROUTER_BASE_URL
 
@@ -41,7 +42,7 @@ _ENV_VARS_TO_CLEAR = (
     "CHAT_CLAUDE_AGENT_FALLBACK_MODEL",
     "CHAT_TITLE_MODEL",
     "CHAT_SIMULATION_MODEL",
-    "CHAT_RENDER_REASONING_IN_UI",
+    "CHAT_ONBOARDING_INTERVIEW_MODEL",
     "CHAT_STREAM_REPLAY_COUNT",
 )
 
@@ -245,7 +246,7 @@ class TestSdkModelVendorCompatibility:
             # aux check.
             aux_api_key="or-aux-key",
         )
-        assert cfg.thinking_standard_model == "anthropic/claude-sonnet-4-6"
+        assert cfg.thinking_standard_model == "anthropic/claude-sonnet-5-6"
 
     def test_openrouter_with_kimi_override_succeeds(self):
         """Kimi slug round-trips cleanly when OpenRouter is on — exercised
@@ -431,6 +432,8 @@ class TestTransportProfile:
         assert p.api_key_fallback_envs == ()
         assert p.inherit_fast_model_for_aux is True
         assert p.cost_log_provider == "ollama"
+        assert p.dispatch_provider == "ollama"
+        assert p.supports_flex_tier is False
 
     def test_openrouter_profile_shape(self):
         cfg = ChatConfig(
@@ -446,6 +449,8 @@ class TestTransportProfile:
         assert "OPENAI_API_KEY" in p.api_key_fallback_envs
         assert p.inherit_fast_model_for_aux is False
         assert p.cost_log_provider == "open_router"
+        assert p.dispatch_provider == "open_router"
+        assert p.supports_flex_tier is True
 
     def test_subscription_profile_shape(self):
         cfg = _make_direct_safe_config(use_claude_code_subscription=True)
@@ -456,6 +461,8 @@ class TestTransportProfile:
         assert p.api_key_fallback_envs == ()
         assert p.inherit_fast_model_for_aux is False
         assert p.cost_log_provider == "anthropic"
+        assert p.dispatch_provider == "anthropic"
+        assert p.supports_flex_tier is False
 
     def test_direct_anthropic_profile_shape(self):
         cfg = _make_direct_safe_config(
@@ -466,10 +473,12 @@ class TestTransportProfile:
         assert p.supports_sdk is True
         assert p.sdk_model_vendor_constraint == "anthropic"
         assert p.cost_log_provider == "anthropic"
+        assert p.dispatch_provider == "anthropic"
+        assert p.supports_flex_tier is False
 
     def test_thinking_available_alias_matches_profile(self):
         """``thinking_available`` is a backwards-compat alias used by
-        ``executor.processor.resolve_use_sdk_for_mode`` — must stay in
+        ``executor.processor.resolve_use_sdk`` — must stay in
         sync with ``transport.supports_sdk``."""
         for kwargs in (
             dict(use_local=True, api_key="ollama", base_url="http://h:11434/v1"),
@@ -494,7 +503,7 @@ class TestApiKeyFallback:
         self, monkeypatch: pytest.MonkeyPatch
     ):
         """Critical safety check: a stray ``OPENAI_API_KEY`` (set by users
-        for graphiti / embedders) must not silently bind to AutoPilot's
+        for graphiti / embedders) must not silently bind to Otto's
         local Ollama endpoint as the bearer token. The fallback chain
         for local is empty by design — and the
         ``_validate_local_transport_requirements`` guard surfaces the
@@ -584,15 +593,15 @@ class TestLocalAuxModels:
     def test_cloud_transport_does_not_inherit(self):
         """Cloud transports leave the per-field cloud defaults alone — an
         operator might genuinely want gpt-4o-mini for titles even though
-        their primary model is anthropic/claude-sonnet-4-6."""
+        their primary model is anthropic/claude-sonnet-5-6."""
         cfg = ChatConfig(
             use_openrouter=True,
             api_key="or-key",
             base_url="https://openrouter.ai/api/v1",
         )
-        assert cfg.title_model == "anthropic/claude-haiku-4-5"
+        assert cfg.title_model == "anthropic/claude-haiku-5.5"
         assert cfg.simulation_model == "google/gemini-2.5-flash-lite"
-        assert cfg.fast_advanced_model == "anthropic/claude-opus-4.7"
+        assert cfg.fast_advanced_model == "anthropic/claude-opus-5-6"
 
 
 class TestLocalRequirementsValidator:
@@ -600,7 +609,7 @@ class TestLocalRequirementsValidator:
     misconfig where ``CHAT_USE_LOCAL=true`` was set but the operator
     forgot to provide either an endpoint or an api key. Without it the
     base_url field validator silently fills the OpenRouter default and
-    AutoPilot's first turn 401s — much worse UX than a startup error
+    Otto's first turn 401s — much worse UX than a startup error
     pointing at the missing env var."""
 
     def test_explicit_base_url_and_api_key_succeeds(self):
@@ -643,7 +652,7 @@ class TestLocalTransport:
     Claude Agent SDK CLI speaks Anthropic's wire protocol and Ollama
     doesn't implement it. ``thinking_available`` reports this so the
     request layer can downgrade gracefully (see
-    ``executor.processor.resolve_use_sdk_for_mode``)."""
+    ``executor.processor.resolve_use_sdk``)."""
 
     def test_local_transport_overrides_subscription(self):
         """An operator opting into local self-hosting must not have their
@@ -726,27 +735,10 @@ class TestLocalTransport:
         assert cfg.effective_transport == "local"
 
 
-class TestRenderReasoningInUi:
-    """``render_reasoning_in_ui`` gates reasoning wire events globally."""
-
-    def test_defaults_to_true(self):
-        """Default must stay True — flipping it silences the reasoning
-        collapse for every user, which is an opt-in operator decision."""
-        cfg = ChatConfig()
-        assert cfg.render_reasoning_in_ui is True
-
-    def test_env_override_false(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("CHAT_RENDER_REASONING_IN_UI", "false")
-        cfg = ChatConfig()
-        assert cfg.render_reasoning_in_ui is False
-
-
 class TestStreamReplayCount:
-    """``stream_replay_count`` caps the SSE reconnect replay batch size."""
+    """``stream_replay_count`` is the SSE reconnect replay batch size."""
 
     def test_default_is_200(self):
-        """200 covers a full Kimi turn after coalescing (~150 events) while
-        bounding the replay storm from 1000+ chunks."""
         cfg = ChatConfig()
         assert cfg.stream_replay_count == 200
 
@@ -1195,3 +1187,82 @@ class TestHostMatches:
 
     def test_case_insensitive(self):
         assert _host_matches("https://API.ANTHROPIC.COM/", "anthropic.com")
+
+
+class TestSystemPromptCacheTTL:
+    def test_default_is_five_minutes(self):
+        # Read the field default, not an instance: backend/.env can set
+        # CHAT_SYSTEM_PROMPT_CACHE_TTL and mask it.
+        assert ChatConfig.model_fields["system_prompt_cache_ttl"].default == 300
+
+    def test_a_negative_ttl_is_rejected(self):
+        # A negative TTL would make every turn serve the cached copy forever,
+        # which is the unbounded staleness this field exists to avoid.
+        with pytest.raises(ValidationError, match="system_prompt_cache_ttl"):
+            ChatConfig(system_prompt_cache_ttl=-1)
+
+    @pytest.mark.parametrize(
+        "env_var", ["CHAT_SYSTEM_PROMPT_CACHE_TTL", "CHAT_LANGFUSE_PROMPT_CACHE_TTL"]
+    )
+    def test_is_read_from_the_new_and_the_legacy_env_var(
+        self, monkeypatch: pytest.MonkeyPatch, env_var: str
+    ) -> None:
+        monkeypatch.delenv("CHAT_SYSTEM_PROMPT_CACHE_TTL", raising=False)
+        monkeypatch.delenv("CHAT_LANGFUSE_PROMPT_CACHE_TTL", raising=False)
+        monkeypatch.setenv(env_var, "60")
+        assert ChatConfig(_env_file=None).system_prompt_cache_ttl == 60
+
+
+class TestPosthogBuiltinToolSpans:
+    def test_on_by_default(self):
+        assert ChatConfig.model_fields["posthog_builtin_tool_spans"].default is True
+
+    def test_env_turns_it_off(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("CHAT_POSTHOG_BUILTIN_TOOL_SPANS", "false")
+        assert ChatConfig().posthog_builtin_tool_spans is False
+
+
+class TestOnboardingInterviewModel:
+    """The interview's own floor: a fast model that every transport can
+    serve, checked at boot like the copilot's tiers."""
+
+    def test_the_floor_is_haiku_5_5_in_the_transport_spelling(self):
+        assert ChatConfig().onboarding_interview_model == "anthropic/claude-haiku-5.5"
+
+    def test_a_local_install_runs_the_interview_on_its_fast_model(self):
+        cfg = ChatConfig(
+            use_local=True,
+            api_key="ollama",
+            base_url="http://h:11434/v1",
+            fast_standard_model="llama3.1:8b-instruct-q4_K_M",
+        )
+        assert cfg.onboarding_interview_model == "llama3.1:8b-instruct-q4_K_M"
+
+    def test_a_local_install_keeps_its_own_interview_model(self):
+        cfg = ChatConfig(
+            use_local=True,
+            api_key="ollama",
+            base_url="http://h:11434/v1",
+            fast_standard_model="llama3.1:8b-instruct-q4_K_M",
+            onboarding_interview_model="qwen3:0.6b",
+        )
+        assert cfg.onboarding_interview_model == "qwen3:0.6b"
+
+    def test_direct_anthropic_refuses_a_non_anthropic_interview_model(self):
+        with pytest.raises(Exception, match="onboarding_interview_model"):
+            _make_direct_safe_config(
+                use_openrouter=False,
+                api_key=None,
+                base_url=None,
+                use_claude_code_subscription=False,
+                onboarding_interview_model="google/gemini-2.5-flash-lite",
+            )
+
+    def test_direct_anthropic_takes_the_default_floor(self):
+        cfg = _make_direct_safe_config(
+            use_openrouter=False,
+            api_key=None,
+            base_url=None,
+            use_claude_code_subscription=False,
+        )
+        assert cfg.onboarding_interview_model == "anthropic/claude-haiku-5.5"

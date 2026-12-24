@@ -3,6 +3,7 @@ from backend.sdk import (
     APIKeyCredentials,
     Block,
     BlockCategory,
+    BlockEffect,
     BlockOutput,
     BlockSchemaOutput,
     BlockType,
@@ -55,6 +56,7 @@ class PostToBlueskyBlock(Block):
             block_type=BlockType.AYRSHARE,
             input_schema=PostToBlueskyBlock.Input,
             output_schema=PostToBlueskyBlock.Output,
+            effect=BlockEffect.EXTERNAL,
         )
 
     async def run(

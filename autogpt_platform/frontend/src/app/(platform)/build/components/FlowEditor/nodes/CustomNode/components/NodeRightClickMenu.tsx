@@ -5,11 +5,18 @@ import {
   SecondaryMenuItem,
   SecondaryMenuSeparator,
 } from "@/components/molecules/SecondaryMenu/SecondaryMenu";
-import { ArrowSquareOutIcon, CopyIcon, TrashIcon } from "@phosphor-icons/react";
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import { useReactFlow } from "@xyflow/react";
 import { useEffect, useRef } from "react";
 import { CustomNode } from "../CustomNode";
+import {
+  Copy01Icon,
+  Delete02Icon,
+  LinkSquare01Icon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@/components/atoms/Icon/Icon";
+import { useBuilderTenantScope } from "@/app/(platform)/build/hooks/useBuilderTenantScope";
+import { getBuilderHref } from "@/services/org-team/builder";
 
 type Props = {
   nodeId: string;
@@ -20,6 +27,7 @@ type Props = {
 const DOUBLE_CLICK_TIMEOUT = 300;
 
 export function NodeRightClickMenu({ nodeId, subGraphID, children }: Props) {
+  const tenantScope = useBuilderTenantScope();
   const { deleteElements } = useReactFlow<CustomNode>();
   const lastRightClickTime = useRef<number>(0);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -71,32 +79,34 @@ export function NodeRightClickMenu({ nodeId, subGraphID, children }: Props) {
       </ContextMenu.Trigger>
       <SecondaryMenuContent>
         <SecondaryMenuItem onSelect={copyNode}>
-          <CopyIcon size={20} className="mr-2 dark:text-gray-100" />
-          <span className="dark:text-gray-100">Copy</span>
+          <Icon icon={Copy01Icon} size={20} className="mr-2" />
+          <span>Copy</span>
         </SecondaryMenuItem>
         <SecondaryMenuSeparator />
 
         {subGraphID && (
           <>
             <SecondaryMenuItem
-              onClick={() => window.open(`/build?flowID=${subGraphID}`)}
+              onClick={() =>
+                window.open(
+                  getBuilderHref({
+                    graphId: subGraphID,
+                    organizationId: tenantScope.organizationId,
+                    teamId: tenantScope.teamId,
+                  }),
+                )
+              }
             >
-              <ArrowSquareOutIcon
-                size={20}
-                className="mr-2 dark:text-gray-100"
-              />
-              <span className="dark:text-gray-100">Open agent</span>
+              <Icon icon={LinkSquare01Icon} size={20} className="mr-2" />
+              <span>Open workflow</span>
             </SecondaryMenuItem>
             <SecondaryMenuSeparator />
           </>
         )}
 
         <SecondaryMenuItem variant="destructive" onSelect={deleteNode}>
-          <TrashIcon
-            size={20}
-            className="mr-2 text-red-500 dark:text-red-400"
-          />
-          <span className="dark:text-red-400">Delete</span>
+          <Icon icon={Delete02Icon} size={20} tone="error" className="mr-2" />
+          <span>Delete</span>
         </SecondaryMenuItem>
       </SecondaryMenuContent>
     </ContextMenu.Root>

@@ -7,28 +7,32 @@ import { Text } from "@/components/atoms/Text/Text";
 import { Button } from "@/components/atoms/Button/Button";
 import { LoadingSpinner } from "@/components/atoms/LoadingSpinner/LoadingSpinner";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
-import { ImageIcon, SealCheckIcon } from "@phosphor-icons/react";
 import {
   postOauthAuthorize,
+  postOauthDenyAuthorization,
   useGetOauthGetOauthAppInfo,
 } from "@/app/api/__generated__/endpoints/oauth/oauth";
 import type { APIKeyPermission } from "@/app/api/__generated__/models/aPIKeyPermission";
-
-// Human-readable scope descriptions
-const SCOPE_DESCRIPTIONS: { [key in APIKeyPermission]: string } = {
-  IDENTITY: "View your user ID, e-mail, and timezone",
-  EXECUTE_GRAPH: "Run your agents",
-  READ_GRAPH: "View your agents and their configurations",
-  WRITE_GRAPH: "Create agent graphs",
-  WRITE_LIBRARY: "Add agents to your library",
-  EXECUTE_BLOCK: "Execute individual blocks",
-  READ_BLOCK: "View available blocks",
-  READ_STORE: "Access the Marketplace",
-  USE_TOOLS: "Use tools on your behalf",
-  MANAGE_INTEGRATIONS: "Set up new integrations",
-  READ_INTEGRATIONS: "View your connected integrations",
-  DELETE_INTEGRATIONS: "Remove connected integrations",
-};
+import { SCOPE_DESCRIPTIONS } from "@/lib/api-key-scopes";
+import { CheckmarkBadge01Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@/components/atoms/Icon/Icon";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import { ImpersonationState } from "@/lib/impersonation";
+import { AppLogo } from "./components/AppLogo";
+import { ClientIdentity } from "./components/ClientIdentity";
+import { ConnectThisComputer } from "./components/ConnectThisComputer";
+import { LocalAppNotice } from "./components/LocalAppNotice";
+import { SignedInAccount } from "./components/SignedInAccount";
+import { StartedHereNotice } from "./components/StartedHereNotice";
+import { UnreviewedAppNotice } from "./components/UnreviewedAppNotice";
+import {
+  appInfoErrorTitle,
+  connectsThisComputer,
+  requestedScopesOf,
+  staysOnThisDevice,
+} from "./helpers";
+import { useLogOutOfApproval } from "./useLogOutOfApproval";
 
 export default function AuthorizePage() {
   const searchParams = useSearchParams();
@@ -43,8 +47,7 @@ export default function AuthorizePage() {
     searchParams.get("code_challenge_method") || "S256";
   const responseType = searchParams.get("response_type") || "code";
 
-  // Parse requested scopes
-  const requestedScopes = scope?.split(" ").filter(Boolean) || [];
+  const requestedScopes = requestedScopesOf(scope);
 
   // Fetch application info using generated hook
   const {
@@ -52,15 +55,22 @@ export default function AuthorizePage() {
     isLoading,
     error,
     refetch,
-  } = useGetOauthGetOauthAppInfo(clientID || "", {
-    query: {
-      enabled: !!clientID,
-      staleTime: Infinity,
-      refetchOnMount: false,
-      refetchOnWindowFocus: false,
-      refetchOnReconnect: false,
+  } = useGetOauthGetOauthAppInfo(
+    encodeURIComponent(clientID || ""),
+    { redirect_uri: redirectURI },
+    {
+      query: {
+        enabled: !!clientID && !!redirectURI,
+        staleTime: Infinity,
+        refetchOnMount: false,
+        refetchOnWindowFocus: false,
+        refetchOnReconnect: false,
+        // Each attempt can count against the user's new-client limit, and a
+        // 429 or 503 already says to try again shortly.
+        retry: false,
+      },
     },
-  });
+  );
 
   const appInfo = appInfoResponse?.status === 200 ? appInfoResponse.data : null;
 
@@ -68,10 +78,17 @@ export default function AuthorizePage() {
   const missingParams: string[] = [];
   if (!clientID) missingParams.push("client_id");
   if (!redirectURI) missingParams.push("redirect_uri");
-  if (!scope) missingParams.push("scope");
+  if (requestedScopes.length === 0) missingParams.push("scope");
   if (!state) missingParams.push("state");
   if (!codeChallenge) missingParams.push("code_challenge");
 
+  // The account the approval is for. An admin acting as someone else
+  // approves for that person (the same read puts their id on the request),
+  // whose address the page does not have: it names nobody rather than the
+  // wrong account.
+  const signedInAs = useAuthStore((store) => store.user?.email ?? null);
+  const account = ImpersonationState.get() ? null : signedInAs;
+  const { isLoggingOut, handleLogOut } = useLogOutOfApproval();
   const [isAuthorizing, setIsAuthorizing] = useState(false);
   const [authorizeError, setAuthorizeError] = useState<string | null>(null);
 
@@ -107,14 +124,32 @@ export default function AuthorizePage() {
     }
   }
 
-  function handleDeny() {
-    // Redirect back to client with access_denied error
-    const params = new URLSearchParams({
-      error: "access_denied",
-      error_description: "User denied access",
-      state: state || "",
-    });
-    window.location.href = `${redirectURI}?${params.toString()}`;
+  async function handleDeny() {
+    // appInfo loads only once the backend accepts redirectURI for this client
+    if (!appInfo) return;
+    setIsAuthorizing(true);
+    setAuthorizeError(null);
+
+    try {
+      const response = await postOauthDenyAuthorization({
+        client_id: clientID!,
+        redirect_uri: redirectURI!,
+        state: state!,
+      });
+
+      if (response.status === 200 && response.data.redirect_url) {
+        window.location.href = response.data.redirect_url;
+      } else {
+        setAuthorizeError("Authorization denial failed");
+        setIsAuthorizing(false);
+      }
+    } catch (err) {
+      console.error("Authorization denial error:", err);
+      setAuthorizeError(
+        err instanceof Error ? err.message : "Authorization denial failed",
+      );
+      setIsAuthorizing(false);
+    }
   }
 
   // Show error if missing required parameters
@@ -142,7 +177,7 @@ export default function AuthorizePage() {
         <AuthCard title="Loading...">
           <div className="flex flex-col items-center gap-4 py-8">
             <LoadingSpinner size="large" />
-            <Text variant="body" className="text-center text-slate-500">
+            <Text variant="body" tone="secondary" className="text-center">
               Loading application information...
             </Text>
           </div>
@@ -151,11 +186,12 @@ export default function AuthorizePage() {
     );
   }
 
-  // Show error if app not found
+  // Unknown app or unregistered redirect_uri: never send the user to it
   if (error || !appInfo) {
+    const status = error instanceof ApiError ? error.status : undefined;
     return (
       <div className="flex h-full min-h-[85vh] flex-col items-center justify-center py-10">
-        <AuthCard title="Application Not Found">
+        <AuthCard title={appInfoErrorTitle(status)}>
           <ErrorCard
             context="application"
             responseError={
@@ -168,15 +204,6 @@ export default function AuthorizePage() {
             }
             onRetry={refetch}
           />
-          {redirectURI && (
-            <Button
-              variant="secondary"
-              onClick={handleDeny}
-              className="mt-4 w-full"
-            >
-              Return to Application
-            </Button>
-          )}
         </AuthCard>
       </div>
     );
@@ -199,14 +226,39 @@ export default function AuthorizePage() {
             hint="Please contact the administrator of the app that sent you here."
             isOurProblem={false}
           />
+          {authorizeError && (
+            <ErrorCard
+              context="authorization"
+              responseError={{ message: authorizeError }}
+            />
+          )}
           <Button
             variant="secondary"
             onClick={handleDeny}
+            disabled={isAuthorizing}
             className="mt-4 w-full"
           >
             Return to Application
           </Button>
         </AuthCard>
+      </div>
+    );
+  }
+
+  // A verified app's page asks the person to have started the sign-in: by
+  // its own notice when it comes back to this device, else by one line.
+  const onThisDevice = staysOnThisDevice(redirectURI!);
+
+  if (connectsThisComputer(appInfo, requestedScopes, redirectURI!)) {
+    return (
+      <div className="flex h-full min-h-[85vh] flex-col items-center justify-center py-10">
+        <ConnectThisComputer
+          account={account}
+          isWorking={isAuthorizing}
+          error={authorizeError}
+          onConnect={handleApprove}
+          onCancel={handleDeny}
+        />
       </div>
     );
   }
@@ -217,38 +269,51 @@ export default function AuthorizePage() {
         <div className="flex w-full flex-col gap-6">
           {/* App info */}
           <div className="flex flex-col items-center text-center">
-            {/* App logo */}
-            <div className="mb-4 flex size-16 items-center justify-center overflow-hidden rounded-xl border bg-slate-100">
-              {appInfo.logo_url ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={appInfo.logo_url}
-                  alt={`${appInfo.name} logo`}
-                  className="h-full w-full object-cover"
-                />
-              ) : (
-                <ImageIcon className="h-8 w-8 text-slate-400" />
-              )}
-            </div>
+            <AppLogo app={appInfo} />
             <Text variant="h4" className="mb-2">
               {appInfo.name}
             </Text>
+            {appInfo.client_host && (
+              <ClientIdentity
+                host={appInfo.client_host}
+                verified={!!appInfo.verified}
+              />
+            )}
+            {appInfo.verified && appInfo.client_host && !onThisDevice && (
+              <StartedHereNotice
+                appName={appInfo.name}
+                host={appInfo.client_host}
+                refuseLabel="Deny"
+              />
+            )}
             {appInfo.description && (
-              <Text variant="body" className="text-slate-600">
+              <Text variant="body" tone="secondary">
                 {appInfo.description}
               </Text>
             )}
           </div>
 
+          {appInfo.self_registered && !appInfo.verified && (
+            <UnreviewedAppNotice redirectURI={redirectURI!} />
+          )}
+          {appInfo.verified && onThisDevice && (
+            <LocalAppNotice appName={appInfo.name} redirectURI={redirectURI!} />
+          )}
+
           {/* Permissions */}
           <div>
-            <Text variant="body-medium" className="mb-3">
+            <Text variant="body" weight="medium" className="mb-3">
               This application is requesting permission to:
             </Text>
             <ul className="space-y-2">
               {requestedScopes.map((scopeKey) => (
                 <li key={scopeKey} className="flex items-start gap-3">
-                  <SealCheckIcon className="mt-0.5 text-green-600" />
+                  <Icon
+                    icon={CheckmarkBadge01Icon}
+                    tone="success"
+                    className="mt-0.5 shrink-0"
+                    aria-hidden="true"
+                  />
                   <Text variant="body">
                     {SCOPE_DESCRIPTIONS[scopeKey as APIKeyPermission] ||
                       scopeKey}
@@ -271,23 +336,34 @@ export default function AuthorizePage() {
             <Button
               variant="primary"
               onClick={handleApprove}
-              disabled={isAuthorizing}
-              className="w-full text-lg"
+              disabled={isAuthorizing || isLoggingOut}
+              textSize="body-md"
+              className="w-full"
             >
               {isAuthorizing ? "Authorizing..." : "Authorize"}
             </Button>
             <Button
               variant="secondary"
               onClick={handleDeny}
-              disabled={isAuthorizing}
-              className="w-full text-lg"
+              disabled={isAuthorizing || isLoggingOut}
+              textSize="body-md"
+              className="w-full"
             >
               Deny
             </Button>
           </div>
 
+          {account && (
+            <SignedInAccount
+              email={account}
+              isLoggingOut={isLoggingOut}
+              disabled={isAuthorizing}
+              onLogOut={handleLogOut}
+            />
+          )}
+
           {/* Warning */}
-          <Text variant="small" className="text-center text-slate-500">
+          <Text variant="small" tone="secondary" className="text-center">
             By authorizing, you allow this application to access your AutoGPT
             account with the permissions listed above.
           </Text>

@@ -1,3 +1,10 @@
+---
+description: Get the duration of a video or audio file, for planning and conditional logic in media workflows.
+layout:
+  description:
+    visible: false
+---
+
 # Video Duration
 <!-- MANUAL: file_description -->
 This block retrieves the duration of video or audio files, useful for planning and conditional logic in media workflows.

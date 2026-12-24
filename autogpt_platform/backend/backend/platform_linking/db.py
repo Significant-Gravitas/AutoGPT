@@ -14,8 +14,13 @@ from prisma.errors import UniqueViolationError
 from prisma.models import PlatformLink, PlatformLinkToken, PlatformUserLink
 
 from backend.copilot.db import get_chat_session_metadata
-from backend.data.db import transaction
+from backend.data.db import query_raw_with_schema, transaction
 from backend.data.workspace import get_workspace, get_workspace_file
+from backend.data.workspace_scope import (
+    WorkspaceAccessDeniedError,
+    WorkspaceScope,
+    resolve_expert_workspace_scope,
+)
 from backend.util.exceptions import (
     LinkAlreadyExistsError,
     LinkFlowMismatchError,
@@ -36,6 +41,7 @@ from .models import (
     LinkTokenResponse,
     LinkTokenStatusResponse,
     LinkType,
+    Platform,
     PlatformLinkInfo,
     PlatformUserLinkInfo,
     ResolveResponse,
@@ -51,20 +57,79 @@ def _link_base_url() -> str:
     return Settings().config.platform_link_base_url
 
 
+def _platform_link_scope(
+    platform: str,
+    platform_server_id: str | None,
+    platform_user_id: str,
+) -> str:
+    if platform_server_id is not None:
+        return f"platform-link:{platform}:server:{platform_server_id}"
+    return f"platform-link:{platform}:user:{platform_user_id}"
+
+
+async def _lock_platform_link_scope(
+    tx,
+    platform: str,
+    platform_server_id: str | None,
+    platform_user_id: str,
+    *,
+    shared: bool,
+) -> None:
+    scope = _platform_link_scope(platform, platform_server_id, platform_user_id)
+    lock = "pg_advisory_xact_lock_shared" if shared else "pg_advisory_xact_lock"
+    await tx.execute_raw(f"SELECT {lock}(hashtextextended($1, 0))", scope)
+
+
 # ── Owner lookups ─────────────────────────────────────────────────────
 # These return the owning AutoGPT user_id (or None). Using scalars instead
 # of Prisma models keeps everything RPC-safe — Prisma objects are rejected
 # by AppService's result validator.
 
 
-async def find_server_link_owner(platform: str, platform_server_id: str) -> str | None:
+# A link's owner unless their account is closed, in one query: the bot's
+# link guard asks this once a second for each conversation it streams
+# (`is_platform_link_owner`).
+_OPEN_SERVER_LINK_OWNER = """
+SELECT link."userId" AS user_id
+FROM {schema_prefix}"PlatformLink" link
+WHERE link.platform = $1::{schema_prefix}"PlatformType"
+  AND link."platformServerId" = $2
+  AND NOT EXISTS (
+    SELECT 1 FROM {schema_prefix}"AccountDeletionRequest" closed
+    WHERE closed."userId" = link."userId"
+  )
+"""
+_OPEN_USER_LINK_OWNER = """
+SELECT link."userId" AS user_id
+FROM {schema_prefix}"PlatformUserLink" link
+WHERE link.platform = $1::{schema_prefix}"PlatformType"
+  AND link."platformUserId" = $2
+  AND NOT EXISTS (
+    SELECT 1 FROM {schema_prefix}"AccountDeletionRequest" closed
+    WHERE closed."userId" = link."userId"
+  )
+"""
+
+
+async def find_server_link_owner(
+    platform: str, platform_server_id: str, *, open_only: bool = False
+) -> str | None:
+    """The user who linked the server; with *open_only*, None for a closed
+    account, read in the same query."""
+    if open_only:
+        return await _open_owner(_OPEN_SERVER_LINK_OWNER, platform, platform_server_id)
     link = await PlatformLink.prisma().find_first(
         where={"platform": platform, "platformServerId": platform_server_id}
     )
     return link.userId if link else None
 
 
-async def find_user_link_owner(platform: str, platform_user_id: str) -> str | None:
+async def find_user_link_owner(
+    platform: str, platform_user_id: str, *, open_only: bool = False
+) -> str | None:
+    """The user who linked the DMs; *open_only* as in find_server_link_owner."""
+    if open_only:
+        return await _open_owner(_OPEN_USER_LINK_OWNER, platform, platform_user_id)
     link = await PlatformUserLink.prisma().find_unique(
         where={
             "platform_platformUserId": {
@@ -76,6 +141,11 @@ async def find_user_link_owner(platform: str, platform_user_id: str) -> str | No
     return link.userId if link else None
 
 
+async def _open_owner(query: str, platform: str, platform_id: str) -> str | None:
+    rows = await query_raw_with_schema(query, platform, platform_id)
+    return rows[0]["user_id"] if rows else None
+
+
 async def resolve_server_link(
     platform: str, platform_server_id: str
 ) -> ResolveResponse:
@@ -83,9 +153,35 @@ async def resolve_server_link(
     return ResolveResponse(linked=owner is not None)
 
 
-async def resolve_user_link(platform: str, platform_user_id: str) -> ResolveResponse:
-    owner = await find_user_link_owner(platform, platform_user_id)
-    return ResolveResponse(linked=owner is not None)
+async def resolve_user_link(
+    platform: str, platform_user_id: str, include_account: bool = False
+) -> ResolveResponse:
+    if not include_account:
+        owner = await find_user_link_owner(platform, platform_user_id)
+        return ResolveResponse(linked=owner is not None)
+    link = await PlatformUserLink.prisma().find_unique(
+        where={
+            "platform_platformUserId": {
+                "platform": platform,
+                "platformUserId": platform_user_id,
+            }
+        },
+        include={"User": True},
+    )
+    if not link:
+        return ResolveResponse(linked=False)
+    email = link.User.email if link.User else None
+    return ResolveResponse(linked=True, account_hint=mask_email(email))
+
+
+def mask_email(email: str | None) -> str | None:
+    """Mask an email for showing to its owner: 'bently@agpt.co' -> 'b***@agpt.co'."""
+    if not email or "@" not in email:
+        return None
+    local, domain = email.rsplit("@", 1)
+    if not local or not domain:
+        return None
+    return f"{local[0]}***@{domain}"
 
 
 # ── Token creation ────────────────────────────────────────────────────
@@ -244,7 +340,29 @@ async def get_link_token_info(token: str) -> LinkTokenInfoResponse:
 # ── Confirmation (user-facing, JWT-authed) ────────────────────────────
 
 
-async def confirm_server_link(token: str, user_id: str) -> ConfirmLinkResponse:
+def _enforce_verified_identity(
+    token_platform_user_id: str, verified_platform_user_id: str | None
+) -> None:
+    """When the caller carries a platform-verified identity (Telegram
+    login_url payload), the token must have been minted for that same
+    platform user — a forwarded/leaked link URL then fails instead of
+    binding to whoever opened it.
+
+    A DM link may come without one: the bot falls back to a plain URL button
+    when Telegram refuses the sign-in button (its domain isn't registered with
+    @BotFather, or the link isn't HTTPS). Requiring one there would not stop
+    an attacker, who can send on the URL their own tap opened, signed identity
+    and all, and it would break DM linking. A group's link does need it
+    (`confirm_server_link`)."""
+    if verified_platform_user_id is not None and (
+        token_platform_user_id != verified_platform_user_id
+    ):
+        raise NotAuthorizedError("This link was created for a different platform user.")
+
+
+async def confirm_server_link(
+    token: str, user_id: str, verified_platform_user_id: str | None = None
+) -> ConfirmLinkResponse:
     link_token = await PlatformLinkToken.prisma().find_unique(where={"token": token})
 
     if not link_token:
@@ -257,6 +375,18 @@ async def confirm_server_link(token: str, user_id: str) -> ConfirmLinkResponse:
         raise LinkTokenExpiredError("This link has expired.")
     if not link_token.platformServerId:
         raise LinkFlowMismatchError("Server token missing server ID.")
+    if (
+        link_token.platform == Platform.TELEGRAM.value
+        and verified_platform_user_id is None
+    ):
+        # The bot posts a group's link in the group itself, so only the
+        # identity Telegram signs onto the button tells the admin who ran
+        # /setup apart from any other member who opens it.
+        raise NotAuthorizedError(
+            "Open this link with the button in your Telegram group, so "
+            "Telegram can confirm it's you."
+        )
+    _enforce_verified_identity(link_token.platformUserId, verified_platform_user_id)
 
     owner = await find_server_link_owner(
         link_token.platform, link_token.platformServerId
@@ -308,7 +438,9 @@ async def confirm_server_link(token: str, user_id: str) -> ConfirmLinkResponse:
     )
 
 
-async def confirm_user_link(token: str, user_id: str) -> ConfirmUserLinkResponse:
+async def confirm_user_link(
+    token: str, user_id: str, verified_platform_user_id: str | None = None
+) -> ConfirmUserLinkResponse:
     link_token = await PlatformLinkToken.prisma().find_unique(where={"token": token})
 
     if not link_token:
@@ -319,6 +451,7 @@ async def confirm_user_link(token: str, user_id: str) -> ConfirmUserLinkResponse
         raise LinkTokenExpiredError("This link has already been used.")
     if link_token.expiresAt.replace(tzinfo=timezone.utc) < datetime.now(timezone.utc):
         raise LinkTokenExpiredError("This link has expired.")
+    _enforce_verified_identity(link_token.platformUserId, verified_platform_user_id)
 
     owner = await find_user_link_owner(link_token.platform, link_token.platformUserId)
     if owner:
@@ -454,7 +587,20 @@ async def delete_server_link(link_id: str, user_id: str) -> DeleteLinkResponse:
     if link.userId != user_id:
         raise NotAuthorizedError("Not your link.")
 
-    await PlatformLink.prisma().delete(where={"id": link_id})
+    async with transaction() as tx:
+        await _lock_platform_link_scope(
+            tx,
+            link.platform,
+            link.platformServerId,
+            link.ownerPlatformUserId,
+            shared=False,
+        )
+        current = await PlatformLink.prisma(tx).find_unique(where={"id": link_id})
+        if current is None:
+            raise NotFoundError("Link not found.")
+        if current.userId != user_id:
+            raise NotAuthorizedError("Not your link.")
+        await PlatformLink.prisma(tx).delete(where={"id": link_id})
     logger.info(
         "Unlinked %s server %s from user ...%s",
         link.platform,
@@ -471,7 +617,20 @@ async def delete_user_link(link_id: str, user_id: str) -> DeleteLinkResponse:
     if link.userId != user_id:
         raise NotAuthorizedError("Not your link.")
 
-    await PlatformUserLink.prisma().delete(where={"id": link_id})
+    async with transaction() as tx:
+        await _lock_platform_link_scope(
+            tx,
+            link.platform,
+            None,
+            link.platformUserId,
+            shared=False,
+        )
+        current = await PlatformUserLink.prisma(tx).find_unique(where={"id": link_id})
+        if current is None:
+            raise NotFoundError("Link not found.")
+        if current.userId != user_id:
+            raise NotAuthorizedError("Not your link.")
+        await PlatformUserLink.prisma(tx).delete(where={"id": link_id})
     logger.info("Unlinked %s DMs from AutoGPT user ...%s", link.platform, user_id[-8:])
     return DeleteLinkResponse(success=True)
 
@@ -494,7 +653,9 @@ async def fetch_workspace_artifact(
     The session→user→workspace→file chain is load-bearing: the LLM emits
     arbitrary ``workspace://`` URIs in the chat stream, so we must never
     serve a file just because the bot claimed an ID — only files owned by
-    the same user the session belongs to are returned.
+    the same user the session belongs to are returned. An expert session is
+    further confined to that expert's file scope, exactly like the copilot
+    tools; a file outside it is treated as not found.
     """
     session = await get_chat_session_metadata(session_id)
     if session is None:
@@ -506,8 +667,13 @@ async def fetch_workspace_artifact(
             "fetch_workspace_artifact: no workspace for session %s", session_id
         )
         return None
-    file = await get_workspace_file(file_id, workspace.id)
-    if file is None:
+    file = await get_workspace_file(
+        file_id,
+        workspace.id,
+        session.organization_id,
+        session.team_id,
+    )
+    if file is None or file.session_id != session_id:
         # File isn't owned by the session's user — expected when the LLM emits
         # a stale or hallucinated workspace URI, so debug rather than warn.
         logger.debug(
@@ -525,11 +691,29 @@ async def fetch_workspace_artifact(
         )
         return None
 
+    scope: WorkspaceScope | None = None
+    if session.expert_id is not None:
+        scope = await resolve_expert_workspace_scope(session.user_id, session.expert_id)
+        scope = scope.with_session(session_id)
     manager = WorkspaceManager(
-        user_id=session.user_id, workspace_id=workspace.id, session_id=session_id
+        user_id=session.user_id,
+        workspace_id=workspace.id,
+        session_id=session_id,
+        organization_id=session.organization_id,
+        team_id=session.team_id,
+        access="execute",
+        scope=scope,
     )
     try:
         content = await manager.read_file_by_id(file_id)
+    except WorkspaceAccessDeniedError:
+        logger.warning(
+            "fetch_workspace_artifact: file %s is outside the scope of expert "
+            "session %s",
+            file_id,
+            session_id,
+        )
+        return None
     except FileNotFoundError:
         # DB row exists but the storage blob is gone — genuinely unexpected,
         # so keep this one at warning level.

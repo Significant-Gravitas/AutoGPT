@@ -31,8 +31,17 @@
 --   nodes_walltime    DECIMAL      Wall time across all nodes
 --   execution_cost    DECIMAL      Credit cost of this execution
 --   correctness_score FLOAT        AI correctness score (if available)
---   possibly_ai       BOOLEAN      True if agent has sensitive_action_safe_mode enabled
 --   groupedErrorMessage TEXT       Scrubbed error string (IDs/URLs replaced with wildcards)
+--   expertId          TEXT         Hired expert the run is attributed to (nullable)
+--   triggerSource     TEXT         How the run started: manual | api | schedule | webhook |
+--                                  copilot | subgraph | admin. NULL for rows created
+--                                  before the column existed (Sept 2026).
+--   triggerRef        TEXT         What started it: schedule id, webhook id, chat session id,
+--                                  'api_key'/'oauth', or the UI surface ('library', 'builder')
+--   failureReason     TEXT         Structured failure reason (e.g. insufficient_balance)
+--   isDryRun          BOOLEAN      LLM-simulated run; exclude from task counts
+--   isSubgraphRun     BOOLEAN      Nested run started by a parent run; exclude from task counts
+--   endedAt           TIMESTAMPTZ  When the run reached a terminal state (nullable)
 --
 -- WINDOW
 --   Rolling 90 days (createdAt > CURRENT_DATE - 90 days)
@@ -61,10 +70,21 @@ SELECT
     ge."agentGraphId"                                              AS agentGraphId,
     ge."agentGraphVersion"                                         AS agentGraphVersion,
     CASE
-        WHEN jsonb_exists(ge."stats"::jsonb, 'error')
+        -- Keep these legacy message predicates synchronized with
+        -- backend/backend/util/exceptions.py and _LEGACY_BALANCE_CORPUS in its
+        -- test module. New rows use failure_reason.
+        WHEN CAST(ge."executionStatus" AS TEXT) = 'FAILED'
          AND (
-               (ge."stats"::jsonb->>'error') ILIKE '%insufficient balance%'
-            OR (ge."stats"::jsonb->>'error') ILIKE '%you have no credits left%'
+                ge."stats"::jsonb->>'failure_reason' = 'insufficient_balance'
+             OR (
+                    ge."stats"::jsonb->>'failure_reason' IS NULL
+                AND (
+                       ge."stats"::jsonb->>'error' = 'You have no credits left to run an agent.'
+                    OR ge."stats"::jsonb->>'error' ~ '^Insufficient balance of \$-?[0-9]+(\.[0-9]+)?, where this will cost \$-?[0-9]+(\.[0-9]+)?$'
+                    OR ge."stats"::jsonb->>'error' ~ '^Insufficient balance to run [A-Za-z_][A-Za-z0-9_]*: dynamic-cost blocks require a positive balance\.$'
+                    OR ge."stats"::jsonb->>'error' ~ '^Organization has -?[0-9]+ credits but needs [0-9]+$'
+                   )
+                )
              )
         THEN 'NO_CREDITS'
         ELSE CAST(ge."executionStatus" AS TEXT)
@@ -80,7 +100,6 @@ SELECT
     (ge."stats"::jsonb->>'nodes_walltime')::decimal                AS nodes_walltime,
     (ge."stats"::jsonb->>'cost')::decimal                          AS execution_cost,
     (ge."stats"::jsonb->>'correctness_score')::float               AS correctness_score,
-    COALESCE(la.possibly_ai, FALSE)                                AS possibly_ai,
     REGEXP_REPLACE(
         REGEXP_REPLACE(
             TRIM(BOTH '"' FROM ge."stats"::jsonb->>'error'),
@@ -88,18 +107,21 @@ SELECT
             '\1\2/...', 'gi'
         ),
         '[a-zA-Z0-9_:-]*\d[a-zA-Z0-9_:-]*', '*', 'g'
-    )                                                              AS groupedErrorMessage
+    )                                                              AS groupedErrorMessage,
+    -- Columns below were appended later; CREATE OR REPLACE VIEW only allows
+    -- adding columns at the end, so keep new ones here. They are quoted so
+    -- the column names stay camelCase as documented (an unquoted alias folds
+    -- to lowercase); groupedErrorMessage above predates this and cannot be
+    -- renamed in place.
+    ge."expertId"                                                  AS "expertId",
+    ge."triggerSource"                                             AS "triggerSource",
+    ge."triggerRef"                                                AS "triggerRef",
+    ge."stats"::jsonb->>'failure_reason'                           AS "failureReason",
+    COALESCE((ge."stats"::jsonb->>'is_dry_run')::boolean, FALSE)   AS "isDryRun",
+    ge."parentGraphExecutionId" IS NOT NULL                        AS "isSubgraphRun",
+    ge."endedAt"                                                   AS "endedAt"
 FROM platform."AgentGraphExecution" ge
 LEFT JOIN platform."AgentGraph" g
        ON ge."agentGraphId" = g."id"
       AND ge."agentGraphVersion" = g."version"
-LEFT JOIN (
-    SELECT DISTINCT ON ("userId", "agentGraphId")
-           "userId", "agentGraphId",
-           ("settings"::jsonb->>'sensitive_action_safe_mode')::boolean AS possibly_ai
-    FROM platform."LibraryAgent"
-    WHERE "isDeleted"  = FALSE
-      AND "isArchived" = FALSE
-    ORDER BY "userId", "agentGraphId", "agentGraphVersion" DESC
-) la ON la."userId" = ge."userId" AND la."agentGraphId" = ge."agentGraphId"
 WHERE ge."createdAt" > CURRENT_DATE - INTERVAL '90 days'

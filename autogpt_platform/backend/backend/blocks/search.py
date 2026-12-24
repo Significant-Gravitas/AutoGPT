@@ -1,11 +1,13 @@
 from typing import Literal
 from urllib.parse import quote
 
+import aiohttp
 from pydantic import SecretStr
 
 from backend.blocks._base import (
     Block,
     BlockCategory,
+    BlockEffect,
     BlockOutput,
     BlockSchemaInput,
     BlockSchemaOutput,
@@ -18,7 +20,7 @@ from backend.data.model import (
     SchemaField,
 )
 from backend.integrations.providers import ProviderName
-from backend.util.request import DEFAULT_USER_AGENT
+from backend.util.request import DEFAULT_USER_AGENT, HTTPClientError, HTTPServerError
 
 
 class GetWikipediaSummaryBlock(Block, GetRequest):
@@ -43,6 +45,7 @@ class GetWikipediaSummaryBlock(Block, GetRequest):
             test_mock={
                 "get_request": lambda url, headers, json: {"extract": "summary content"}
             },
+            effect=BlockEffect.READ,
         )
 
     async def run(self, input_data: Input, **kwargs) -> BlockOutput:
@@ -134,16 +137,26 @@ class GetWeatherInformationBlock(Block, GetRequest):
                 }
             },
             test_credentials=TEST_CREDENTIALS,
+            effect=BlockEffect.READ,
         )
 
     async def run(
         self, input_data: Input, *, credentials: APIKeyCredentials, **kwargs
     ) -> BlockOutput:
         units = "metric" if input_data.use_celsius else "imperial"
-        api_key = credentials.api_key
+        api_key = credentials.api_key.get_secret_value()
         location = input_data.location
-        url = f"http://api.openweathermap.org/data/2.5/weather?q={quote(location)}&appid={api_key}&units={units}"
-        weather_data = await self.get_request(url, json=True)
+        url = f"https://api.openweathermap.org/data/2.5/weather?q={quote(location)}&appid={api_key}&units={units}"
+        try:
+            weather_data = await self.get_request(url, json=True)
+        except (HTTPClientError, HTTPServerError) as error:
+            # Drop aiohttp's cause: its text quotes the whole request URL.
+            raise type(error)(str(error), error.status_code, error.body) from None
+        except (aiohttp.ClientError, TimeoutError) as error:
+            # A connect timeout's text quotes the whole request URL too.
+            raise ConnectionError(
+                f"Could not reach OpenWeatherMap: {type(error).__name__}"
+            ) from None
 
         if "main" in weather_data and "weather" in weather_data:
             yield "temperature", str(weather_data["main"]["temp"])

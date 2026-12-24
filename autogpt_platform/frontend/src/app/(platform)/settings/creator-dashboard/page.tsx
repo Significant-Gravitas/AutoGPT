@@ -1,7 +1,5 @@
 "use client";
 
-import { useEffect } from "react";
-
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { EditAgentModal } from "@/components/contextual/EditAgentModal/EditAgentModal";
 
@@ -14,10 +12,6 @@ import { SubmissionsList } from "./components/SubmissionsList/SubmissionsList";
 import { useCreatorDashboardPage } from "./useCreatorDashboardPage";
 
 export default function SettingsCreatorDashboardPage() {
-  useEffect(() => {
-    document.title = "Creator dashboard – AutoGPT Platform";
-  }, []);
-
   const {
     submissions,
     visibleSubmissions,
@@ -40,6 +34,7 @@ export default function SettingsCreatorDashboardPage() {
     editState,
     onViewSubmission,
     onEditSubmission,
+    onEditFromReview,
     onEditSuccess,
     onEditClose,
     onDeleteSubmission,
@@ -73,6 +68,7 @@ export default function SettingsCreatorDashboardPage() {
         publishState={publishState}
         onPublishStateChange={onPublishStateChange}
         onOpenSubmit={openPublishModal}
+        onRequestEdit={onEditFromReview}
       />
 
       {isEmpty ? (

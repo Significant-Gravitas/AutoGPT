@@ -1,8 +1,11 @@
+import asyncio
 import base64
 import hashlib
 import logging
 import secrets
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
+from copy import copy
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -17,33 +20,41 @@ from backend.data.model import (
     OAuthState,
     UserIntegrations,
     UserPasswordCredentials,
+    is_platform_funded_managed,
+    is_refused_sdk_default,
+    is_sdk_default,
 )
 from backend.data.redis_client import get_redis_async
+from backend.integrations.credential_scope import (
+    PersonalConnectionsClosedError,
+    acting_team_expert,
+    credential_organization_id,
+)
+from backend.integrations.providers import canonical_provider
 from backend.util.cache import thread_cached
+from backend.util.exceptions import InvalidInputError
 from backend.util.settings import Settings
 
 settings = Settings()
 logger = logging.getLogger(__name__)
 
+# Per-account limits for stored credentials and pending sign-ins, set here
+# because every route reaches the store. A real credential is a few KiB.
+MAX_STORED_ITEM_BYTES = 64 * 1024
+MAX_CREDENTIALS_PER_USER = 100
+MAX_PENDING_OAUTH_STATES_PER_USER = 100
+# The web callback page sends a sign-in whose state carries this prefix back to
+# the mobile app. `token_urlsafe` never emits ".", so the prefix can't collide.
+NATIVE_STATE_PREFIX = "native."
+
 
 def provider_matches(stored: str, expected: str) -> bool:
     """Compare provider strings, handling Python 3.13 ``str(StrEnum)`` bug.
 
-    On Python 3.13, ``str(ProviderName.MCP)`` returns ``"ProviderName.MCP"``
-    instead of ``"mcp"``.  OAuth states persisted with the buggy format need
-    to match when ``expected`` is the canonical value (e.g. ``"mcp"``).
+    OAuth states persisted with the buggy format need to match when
+    ``expected`` is the canonical value (e.g. ``"mcp"``).
     """
-    if stored == expected:
-        return True
-    if stored.startswith("ProviderName."):
-        member = stored.removeprefix("ProviderName.")
-        from backend.integrations.providers import ProviderName
-
-        try:
-            return ProviderName[member].value == expected
-        except KeyError:
-            pass
-    return False
+    return stored == expected or canonical_provider(stored) == expected
 
 
 # This is an overrride since ollama doesn't actually require an API key, but the creddential system enforces one be attached
@@ -55,20 +66,6 @@ ollama_credentials = APIKeyCredentials(
     expires_at=None,
 )
 
-revid_credentials = APIKeyCredentials(
-    id="fdb7f412-f519-48d1-9b5f-d2f73d0e01fe",
-    provider="revid",
-    api_key=SecretStr(settings.secrets.revid_api_key),
-    title="Use Credits for Revid",
-    expires_at=None,
-)
-ideogram_credentials = APIKeyCredentials(
-    id="760f84fc-b270-42de-91f6-08efe1b512d0",
-    provider="ideogram",
-    api_key=SecretStr(settings.secrets.ideogram_api_key),
-    title="Use Credits for Ideogram",
-    expires_at=None,
-)
 replicate_credentials = APIKeyCredentials(
     id="6b9fc200-4726-4973-86c9-cd526f5ce5db",
     provider="replicate",
@@ -258,8 +255,6 @@ elevenlabs_credentials = APIKeyCredentials(
 
 DEFAULT_CREDENTIALS = [
     ollama_credentials,
-    revid_credentials,
-    ideogram_credentials,
     replicate_credentials,
     openai_credentials,
     aiml_api_credentials,
@@ -288,23 +283,80 @@ DEFAULT_CREDENTIALS = [
 ]
 
 
+# The platform's own keys come from two places. The list above predates the
+# block SDK; providers built with the SDK register theirs through
+# ``ProviderBuilder.with_api_key`` as ``"{provider}-default"`` (see
+# ``backend.sdk.registry``). Both are the platform's key, billed in credits, and
+# must behave the same everywhere: ask "is this ours?" with
+# ``is_system_credential`` / ``is_system_provider``, never with these sets.
 SYSTEM_CREDENTIAL_IDS = {cred.id for cred in DEFAULT_CREDENTIALS}
 
-# Set of providers that have system credentials available
+# Set of providers that have built-in system credentials available
 SYSTEM_PROVIDERS = {cred.provider for cred in DEFAULT_CREDENTIALS}
+
+# The platform's own keys that it no longer supplies, with what to do instead.
+# Saved nodes can still name one, and a run says this rather than "unknown
+# credentials".
+RETIRED_SYSTEM_CREDENTIALS: dict[str, str] = {
+    # Ideogram: users bring their own key; images on credits run on Replicate.
+    "760f84fc-b270-42de-91f6-08efe1b512d0": (
+        "Ideogram can no longer run on credits. Connect your own Ideogram API "
+        "key, or use the AI Image Generator block to create images with credits."
+    ),
+}
+
+
+def retired_system_credential_message(credential_id: str) -> str | None:
+    """What to tell the user whose saved node names a retired platform key."""
+    return RETIRED_SYSTEM_CREDENTIALS.get(credential_id)
 
 
 def is_system_credential(credential_id: str) -> bool:
-    """Check if a credential ID belongs to a system-managed credential."""
-    return credential_id in SYSTEM_CREDENTIAL_IDS
+    """Whether this is one of the platform's own keys rather than a user's.
+
+    True for the built-in system credentials and for the SDK default key of a
+    provider whose shared key may run (Firecrawl, DataForSEO, Tavily and the
+    rest of ``RUNNABLE_SDK_DEFAULT_PROVIDERS``). An SDK default for any other
+    provider is refused wherever it is used, so it is not one of ours to offer.
+    """
+    return credential_id in SYSTEM_CREDENTIAL_IDS or (
+        is_sdk_default(credential_id) and not is_refused_sdk_default(credential_id)
+    )
+
+
+def system_providers() -> set[str]:
+    """Providers the platform supplies a usable key for."""
+    from backend.sdk.registry import AutoRegistry
+
+    return SYSTEM_PROVIDERS | {
+        str(getattr(cred.provider, "value", cred.provider))
+        for cred in AutoRegistry.get_all_credentials()
+        if is_system_credential(cred.id)
+    }
 
 
 def is_system_provider(provider: str) -> bool:
     """Check if a provider has system-managed credentials available."""
-    return provider in SYSTEM_PROVIDERS
+    return provider in system_providers()
 
 
 class IntegrationCredentialsStore:
+    def __init__(self):
+        self._organization_id: str | None = None
+        self._scope_bound = False
+
+    @property
+    def organization_id(self) -> str | None:
+        return (
+            self._organization_id if self._scope_bound else credential_organization_id()
+        )
+
+    def scoped(self, organization_id: str | None) -> "IntegrationCredentialsStore":
+        store = copy(self)
+        store._organization_id = organization_id
+        store._scope_bound = True
+        return store
+
     @thread_cached
     async def locks(self) -> AsyncRedisKeyedMutex:
         # Per-thread: copilot executor runs worker threads with separate event
@@ -314,6 +366,14 @@ class IntegrationCredentialsStore:
 
     @property
     def db_manager(self):
+        """Every read and write of somebody's own connections goes through
+        here, so none is made for a team's expert.
+
+        Raises:
+            PersonalConnectionsClosedError: the work is a team's expert's.
+        """
+        if acting_team_expert() is not None:
+            raise PersonalConnectionsClosedError()
         if prisma.is_connected():
             from backend.data import user
 
@@ -330,14 +390,30 @@ class IntegrationCredentialsStore:
     ) -> list[Credentials]:
         """Return only the persisted (user-stored) credentials — no side effects.
 
-        **Caller must already hold ``locked_user_integrations(user_id)``.**
+        Reads the IntegrationCredential table (source of truth since the
+        blob→table migration; the UserIntegrations blob is retained only
+        as a rollback artifact).
+
+        Reads may call this without the lock. A writer must call it under
+        ``locked_user_integrations(user_id)``, so the list it writes back
+        can't drop a concurrent write.
         """
-        return list((await self._get_user_integrations(user_id)).credentials)
+        return list(
+            await self.db_manager.get_user_credentials(
+                user_id=user_id, organization_id=self.organization_id
+            )
+        )
 
     async def add_creds(self, user_id: str, credentials: Credentials) -> None:
+        check_storable_size(credentials)
+        if credentials.is_managed:
+            # Managed credentials are written only by `add_managed_credential`.
+            raise InvalidInputError("Only user-owned credentials can be added")
+        if is_platform_funded_managed(credentials.id):
+            raise InvalidInputError("Cannot create credentials with a reserved ID")
         async with await self.locked_user_integrations(user_id):
             # Check system/managed IDs without triggering provisioning
-            if credentials.id in SYSTEM_CREDENTIAL_IDS:
+            if is_system_credential(credentials.id):
                 raise ValueError(
                     f"Can not re-create existing credentials #{credentials.id} "
                     f"for user #{user_id}"
@@ -348,29 +424,23 @@ class IntegrationCredentialsStore:
                     f"Can not re-create existing credentials #{credentials.id} "
                     f"for user #{user_id}"
                 )
+            _check_credential_count(persisted)
             await self._set_user_integration_creds(user_id, [*persisted, credentials])
 
     async def get_all_creds(self, user_id: str) -> list[Credentials]:
-        """Public entry point — acquires lock, then delegates."""
-        async with await self.locked_user_integrations(user_id):
-            return await self._get_all_creds_unlocked(user_id)
+        """Return all credentials for *user_id*, without taking the lock.
 
-    async def _get_all_creds_unlocked(self, user_id: str) -> list[Credentials]:
-        """Return all credentials for *user_id*.
-
-        **Caller must already hold ``locked_user_integrations(user_id)``.**
+        A full-list replace commits in one transaction, so a read sees the
+        list from before it or after it, never a mix of the two. Taking
+        the lock here would queue a page load's concurrent reads behind each
+        other and behind every write or token refresh for the user.
         """
-        user_integrations = await self._get_user_integrations(user_id)
-        all_credentials = list(user_integrations.credentials)
+        all_credentials = await self._get_persisted_user_creds_unlocked(user_id)
 
         # These will always be added
         all_credentials.append(ollama_credentials)
 
         # These will only be added if the API key is set
-        if settings.secrets.revid_api_key:
-            all_credentials.append(revid_credentials)
-        if settings.secrets.ideogram_api_key:
-            all_credentials.append(ideogram_credentials)
         if settings.secrets.groq_api_key:
             all_credentials.append(groq_credentials)
         if settings.secrets.replicate_api_key:
@@ -438,18 +508,13 @@ class IntegrationCredentialsStore:
         credentials = await self.get_all_creds(user_id)
         return [c for c in credentials if provider_matches(c.provider, provider)]
 
-    async def get_authorized_providers(self, user_id: str) -> list[str]:
-        credentials = await self.get_all_creds(user_id)
-        return list(set(c.provider for c in credentials))
-
     async def update_creds(self, user_id: str, updated: Credentials) -> None:
-        if updated.id in SYSTEM_CREDENTIAL_IDS:
+        if is_system_credential(updated.id):
             raise ValueError(
                 f"System credential #{updated.id} cannot be updated directly"
             )
         async with await self.locked_user_integrations(user_id):
-            persisted = await self._get_persisted_user_creds_unlocked(user_id)
-            current = next((c for c in persisted if c.id == updated.id), None)
+            persisted, current = await self._persisted_with(user_id, updated.id)
             if not current:
                 raise ValueError(
                     f"Credentials with ID {updated.id} "
@@ -459,6 +524,10 @@ class IntegrationCredentialsStore:
                 raise ValueError(
                     f"AutoGPT-managed credential #{updated.id} cannot be updated"
                 )
+            # Measured against what is already stored, so a token refresh of
+            # an item saved before this bound existed still goes through as
+            # long as it does not grow.
+            check_storable_size(updated, allowance=stored_size(current))
             if type(current) is not type(updated):
                 raise TypeError(
                     f"Can not update credentials with ID {updated.id} "
@@ -478,14 +547,89 @@ class IntegrationCredentialsStore:
                     f"to more restrictive set of scopes {updated.scopes}"
                 )
 
-            # Update only persisted credentials — no side-effectful provisioning
-            updated_credentials_list = [
-                updated if c.id == updated.id else c for c in persisted
+            await self._store_updated_creds(user_id, persisted, updated)
+
+    async def _persisted_with(
+        self, user_id: str, credentials_id: str
+    ) -> tuple[list[Credentials], Credentials | None]:
+        """The persisted list `_store_updated_creds` writes back, read under
+        the caller's lock, and the item *credentials_id* in it.
+        `SharedCredentialsStore` reads only that item, as it writes only that
+        row. The two go together: an override returning less than the whole
+        list must override `_store_updated_creds` too, or the base one writes
+        that partial list back as the whole."""
+        persisted = await self._get_persisted_user_creds_unlocked(user_id)
+        return persisted, next((c for c in persisted if c.id == credentials_id), None)
+
+    async def _store_updated_creds(
+        self, user_id: str, persisted: list[Credentials], updated: Credentials
+    ) -> None:
+        """Write *updated*, already checked against the stored copy, back.
+        A person's list is replaced whole; `SharedCredentialsStore` writes the
+        one row."""
+        # Update only persisted credentials — no side-effectful provisioning
+        updated_credentials_list = [
+            updated if c.id == updated.id else c for c in persisted
+        ]
+        await self._set_user_integration_creds(user_id, updated_credentials_list)
+
+    async def upsert_single_provider_creds(
+        self,
+        user_id: str,
+        credentials: Credentials,
+    ) -> Credentials:
+        check_storable_size(credentials)
+        if (
+            is_system_credential(credentials.id)
+            or credentials.is_managed
+            or is_platform_funded_managed(credentials.id)
+        ):
+            raise ValueError("Single-provider upsert requires user-owned credentials")
+
+        async with await self.locked_user_integrations(user_id):
+            persisted = await self._get_persisted_user_creds_unlocked(user_id)
+            matching = [
+                credential
+                for credential in persisted
+                if provider_matches(credential.provider, credentials.provider)
             ]
-            await self._set_user_integration_creds(user_id, updated_credentials_list)
+            if any(credential.is_managed for credential in matching):
+                raise ValueError("Cannot replace a managed credential")
+            if not matching:
+                _check_credential_count(persisted)
+
+            replacement = credentials
+            compatible = next(
+                (
+                    credential
+                    for credential in matching
+                    if type(credential) is type(credentials)
+                ),
+                None,
+            )
+            if compatible is not None:
+                replacement = credentials.model_copy(
+                    update={
+                        "id": compatible.id,
+                        "title": compatible.title or credentials.title,
+                    }
+                )
+                # The kept stored title can grow the item past the check above.
+                check_storable_size(replacement, allowance=stored_size(compatible))
+
+            kept = [
+                credential
+                for credential in persisted
+                if not provider_matches(credential.provider, credentials.provider)
+            ]
+            await self._set_user_integration_creds(
+                user_id,
+                [*kept, replacement],
+            )
+            return replacement
 
     async def delete_creds_by_id(self, user_id: str, credentials_id: str) -> None:
-        if credentials_id in SYSTEM_CREDENTIAL_IDS:
+        if is_system_credential(credentials_id):
             raise ValueError(f"System credential #{credentials_id} cannot be deleted")
         async with await self.locked_user_integrations(user_id):
             persisted = await self._get_persisted_user_creds_unlocked(user_id)
@@ -501,11 +645,8 @@ class IntegrationCredentialsStore:
 
     async def has_managed_credential(self, user_id: str, provider: str) -> bool:
         """Check if a managed credential exists for *provider*."""
-        user_integrations = await self._get_user_integrations(user_id)
-        return any(
-            c.provider == provider and c.is_managed
-            for c in user_integrations.credentials
-        )
+        persisted = await self._get_persisted_user_creds_unlocked(user_id)
+        return any(c.provider == provider and c.is_managed for c in persisted)
 
     async def add_managed_credential(
         self, user_id: str, credential: Credentials
@@ -517,13 +658,14 @@ class IntegrationCredentialsStore:
         """
         if not credential.is_managed:
             raise ValueError("credential.is_managed must be True")
-        async with self.edit_user_integrations(user_id) as user_integrations:
-            user_integrations.credentials = [
+        async with await self.locked_user_integrations(user_id):
+            persisted = await self._get_persisted_user_creds_unlocked(user_id)
+            kept = [
                 c
-                for c in user_integrations.credentials
+                for c in persisted
                 if not (c.provider == credential.provider and c.is_managed)
             ]
-            user_integrations.credentials.append(credential)
+            await self._set_user_integration_creds(user_id, [*kept, credential])
 
     # ===================== OAUTH STATES ===================== #
 
@@ -533,14 +675,19 @@ class IntegrationCredentialsStore:
         provider: str,
         scopes: list[str],
         use_pkce: bool = False,
+        expires_in_seconds: int = 600,
         # New parameters for external API OAuth flows
         callback_url: Optional[str] = None,
         state_metadata: Optional[dict] = None,
         initiated_by_api_key_id: Optional[str] = None,
         credential_id: Optional[str] = None,
+        native: bool = False,
+        server: Optional[str] = None,
     ) -> tuple[str, str]:
         token = secrets.token_urlsafe(32)
-        expires_at = datetime.now(timezone.utc) + timedelta(minutes=10)
+        if native:
+            token = NATIVE_STATE_PREFIX + token
+        expires_at = datetime.now(timezone.utc) + timedelta(seconds=expires_in_seconds)
 
         (code_challenge, code_verifier) = self._generate_code_challenge()
 
@@ -551,14 +698,26 @@ class IntegrationCredentialsStore:
             expires_at=int(expires_at.timestamp()),
             scopes=scopes,
             credential_id=credential_id,
+            organization_id=self.organization_id,
             # External API OAuth flow fields
             callback_url=callback_url,
             state_metadata=state_metadata or {},
             initiated_by_api_key_id=initiated_by_api_key_id,
+            server=server,
         )
+        check_storable_size(state)
 
         async with self.edit_user_integrations(user_id) as user_integrations:
-            user_integrations.oauth_states.append(state)
+            # The single writer of `oauth_states`, so expired ones go here.
+            now = datetime.now(timezone.utc).timestamp()
+            pending = [s for s in user_integrations.oauth_states if s.expires_at > now]
+            if len(pending) >= MAX_PENDING_OAUTH_STATES_PER_USER:
+                raise InvalidInputError(
+                    f"An account holds at most "
+                    f"{MAX_PENDING_OAUTH_STATES_PER_USER} pending sign-ins; "
+                    "finish or abandon one before starting another"
+                )
+            user_integrations.oauth_states = [*pending, state]
 
         return token, code_challenge
 
@@ -602,6 +761,70 @@ class IntegrationCredentialsStore:
 
         return None
 
+    async def peek_state_token(
+        self, user_id: str, token: str, provider: str
+    ) -> Optional[OAuthState]:
+        """Validate a state token WITHOUT consuming it.
+
+        Used by the device-auth polling loop: the state must survive many
+        poll attempts and is only consumed once auth reaches a terminal
+        state (approved / denied / expired).
+
+        Deliberately lock-free. A poll loop calls this every ~5s for up to ten
+        minutes, and taking the per-user write lock on a pure read serialized
+        the user's other credential operations behind ~120 acquisitions per
+        flow. Racing a concurrent `consume` can only mean seeing the state or
+        not seeing it, which are both valid poll outcomes; single-use
+        consumption is still enforced under the lock in `consume_state_token`.
+        """
+        user_integrations = await self._get_user_integrations(user_id)
+
+        now = datetime.now(timezone.utc)
+        return next(
+            (
+                state
+                for state in user_integrations.oauth_states
+                if secrets.compare_digest(state.token, token)
+                and provider_matches(state.provider, provider)
+                and state.expires_at > now.timestamp()
+            ),
+            None,
+        )
+
+    async def consume_state_token(
+        self, user_id: str, token: str, provider: str
+    ) -> Optional[OAuthState]:
+        """Validate and remove a state token (one-time consumption).
+
+        Used when the device-auth flow reaches a terminal state so the
+        token cannot be reused.
+        """
+        async with await self.locked_user_integrations(user_id):
+            user_integrations = await self._get_user_integrations(user_id)
+            oauth_states = user_integrations.oauth_states
+
+            now = datetime.now(timezone.utc)
+            valid_state = next(
+                (
+                    state
+                    for state in oauth_states
+                    if secrets.compare_digest(state.token, token)
+                    and provider_matches(state.provider, provider)
+                    and state.expires_at > now.timestamp()
+                ),
+                None,
+            )
+
+            if valid_state:
+                oauth_states.remove(valid_state)
+                user_integrations.oauth_states = oauth_states
+                await self.db_manager.update_user_integrations(
+                    user_id, user_integrations
+                )
+                return valid_state
+
+        return None
+
     # =================== GET/SET HELPERS =================== #
 
     @asynccontextmanager
@@ -616,11 +839,11 @@ class IntegrationCredentialsStore:
     async def _set_user_integration_creds(
         self, user_id: str, credentials: list[Credentials]
     ) -> None:
-        integrations = await self._get_user_integrations(user_id)
         # Remove default credentials from the list
         credentials = [c for c in credentials if c not in DEFAULT_CREDENTIALS]
-        integrations.credentials = credentials
-        await self.db_manager.update_user_integrations(user_id, integrations)
+        await self.db_manager.set_user_credentials(
+            user_id, credentials, organization_id=self.organization_id
+        )
 
     async def _get_user_integrations(self, user_id: str) -> UserIntegrations:
         return await self.db_manager.get_user_integrations(user_id=user_id)
@@ -635,9 +858,85 @@ class IntegrationCredentialsStore:
         ``_get_user_integrations`` or the edit-as-read trick, which would
         otherwise trigger a spurious DB write + Redis lock round-trip.
         """
-        return await self._get_user_integrations(user_id)
+        integrations = await self._get_user_integrations(user_id)
+        if not await self.is_personal_scope(user_id):
+            integrations = integrations.model_copy(deep=True)
+            integrations.credentials = []
+            integrations.managed_credentials.ayrshare_profile_key = None
+        return integrations
+
+    async def is_personal_scope(self, user_id: str) -> bool:
+        if self.organization_id is None:
+            return True
+        personal_org_id = await self.db_manager.get_user_personal_organization_id(
+            user_id=user_id
+        )
+        return self.organization_id == personal_org_id
 
     async def locked_user_integrations(self, user_id: str):
         key = (f"user:{user_id}", "integrations")
         locks = await self.locks()
         return locks.locked(key)
+
+
+class CredentialsSnapshot:
+    """One user's credentials, loaded on the first lookup and shared by every
+    later or concurrent lookup; a failed load is shared the same way."""
+
+    def __init__(self, load: Callable[[], Awaitable[list[Credentials]]]):
+        self._load = load
+        self._loaded: asyncio.Task[dict[str, Credentials]] | None = None
+
+    async def get(self, credentials_id: str) -> Credentials | None:
+        if self._loaded is None:
+            self._loaded = asyncio.ensure_future(self._by_id())
+        return (await asyncio.shield(self._loaded)).get(credentials_id)
+
+    @property
+    def failed(self) -> bool:
+        """Whether a lookup loaded the credentials and the load raised: the
+        store, or the call to it, couldn't be read."""
+        loaded = self._loaded
+        return (
+            loaded is not None
+            and loaded.done()
+            and not loaded.cancelled()
+            and loaded.exception() is not None
+        )
+
+    async def _by_id(self) -> dict[str, Credentials]:
+        by_id: dict[str, Credentials] = {}
+        for credentials in await self._load():
+            # First match wins, as in IntegrationCredentialsStore.get_creds_by_id.
+            by_id.setdefault(credentials.id, credentials)
+        return by_id
+
+
+def check_storable_size(item: Credentials | OAuthState, *, allowance: int = 0) -> None:
+    """Refuse an item larger than `MAX_STORED_ITEM_BYTES`.
+
+    `allowance` is the size the item being replaced already occupies: a
+    rewrite that does not grow an item stored before this bound existed is not
+    what the bound is for, and refusing it would strand a token refresh.
+    """
+    limit = max(MAX_STORED_ITEM_BYTES, allowance)
+    item_bytes = stored_size(item)
+    if item_bytes > limit:
+        raise InvalidInputError(
+            f"{type(item).__name__} is too large: at most "
+            f"{limit} bytes are allowed, got {item_bytes}"
+        )
+
+
+def _check_credential_count(persisted: list[Credentials]) -> None:
+    owned = sum(1 for credential in persisted if not credential.is_managed)
+    if owned >= MAX_CREDENTIALS_PER_USER:
+        raise InvalidInputError(
+            f"An account holds at most {MAX_CREDENTIALS_PER_USER} "
+            "credentials; delete one before connecting another"
+        )
+
+
+def stored_size(item: Credentials | OAuthState) -> int:
+    """How many bytes this item takes in the user's stored integrations."""
+    return len(item.model_dump_json().encode())

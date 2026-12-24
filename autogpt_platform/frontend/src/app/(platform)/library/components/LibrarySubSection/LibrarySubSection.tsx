@@ -10,13 +10,16 @@ import type { LibraryTab, AgentStatusFilter, FleetSummary } from "../../types";
 import LibraryFolderCreationDialog from "../LibraryFolderCreationDialog/LibraryFolderCreationDialog";
 import { LibrarySortMenu } from "../LibrarySortMenu/LibrarySortMenu";
 import { AgentFilterMenu } from "../AgentFilterMenu/AgentFilterMenu";
+import { Icon } from "@/components/atoms/Icon/Icon";
 
 interface Props {
   tabs: LibraryTab[];
   activeTab: string;
   onTabChange: (tabId: string) => void;
-  allCount: number;
+  /** Null while the workflows are still loading. */
+  allCount: number | null;
   favoritesCount: number;
+  librarySort: LibraryAgentSort;
   setLibrarySort: (value: LibraryAgentSort) => void;
   statusFilter?: AgentStatusFilter;
   onStatusFilterChange?: (filter: AgentStatusFilter) => void;
@@ -29,6 +32,7 @@ export function LibrarySubSection({
   onTabChange,
   allCount,
   favoritesCount,
+  librarySort,
   setLibrarySort,
   statusFilter = "all",
   onStatusFilterChange,
@@ -46,7 +50,7 @@ export function LibrarySubSection({
 
   function getTabLabel(tab: LibraryTab) {
     if (tab.id === "all") {
-      return `${tab.title} ${allCount}`;
+      return allCount === null ? tab.title : `${tab.title} ${allCount}`;
     }
     if (tab.id === "favorites") {
       return favoritesCount > 0 ? `${tab.title} ${favoritesCount}` : tab.title;
@@ -56,9 +60,11 @@ export function LibrarySubSection({
 
   return (
     <div className="flex items-center justify-between gap-4">
-      <span data-testid="agents-count" className="sr-only">
-        {allCount}
-      </span>
+      {allCount === null ? null : (
+        <span data-testid="agents-count" className="sr-only">
+          {allCount}
+        </span>
+      )}
       <TabsLine value={activeTab} onValueChange={onTabChange}>
         <TabsLineList>
           {tabs.map((tab) => (
@@ -66,11 +72,12 @@ export function LibrarySubSection({
               key={tab.id}
               value={tab.id}
               ref={tab.id === "favorites" ? favoritesRef : undefined}
-              className="inline-flex items-center gap-1.5"
               disabled={tab.id === "favorites" && favoritesCount === 0}
             >
-              <tab.icon size={16} />
-              {getTabLabel(tab)}
+              <span className="inline-flex items-center gap-1.5">
+                <Icon icon={tab.icon} size={16} />
+                {getTabLabel(tab)}
+              </span>
             </TabsLineTrigger>
           ))}
         </TabsLineList>
@@ -84,7 +91,10 @@ export function LibrarySubSection({
             summary={fleetSummary}
           />
         )}
-        <LibrarySortMenu setLibrarySort={setLibrarySort} />
+        <LibrarySortMenu
+          librarySort={librarySort}
+          setLibrarySort={setLibrarySort}
+        />
       </div>
     </div>
   );

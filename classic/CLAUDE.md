@@ -16,9 +16,9 @@ classic/
 │   └── forge/              # Core agent framework package
 ├── original_autogpt/
 │   └── autogpt/            # AutoGPT agent package
-├── direct_benchmark/
-│   └── direct_benchmark/   # Benchmark harness package
-└── benchmark/              # Challenge definitions (data, not code)
+└── direct_benchmark/
+    ├── direct_benchmark/   # Benchmark harness package
+    └── challenges/         # Challenge definitions (data)
 ```
 
 All packages are managed by a single `pyproject.toml` at the classic/ root.
@@ -99,7 +99,7 @@ Note: Always run linters over the entire directory, not specific files, for best
 ### Forge (Core Framework)
 The `forge` package is the foundation that other components depend on:
 - `forge/agent/` - Agent implementation and protocols
-- `forge/llm/` - Multi-provider LLM integrations (OpenAI, Anthropic, Groq, LiteLLM)
+- `forge/llm/` - Multi-provider LLM integrations (OpenAI, Anthropic, Groq)
 - `forge/components/` - Reusable agent components
 - `forge/file_storage/` - File system abstraction
 - `forge/config/` - Configuration management
@@ -112,8 +112,8 @@ The `forge` package is the foundation that other components depend on:
 ### Direct Benchmark
 Benchmark harness for testing agent performance:
 - `direct_benchmark/direct_benchmark/` - CLI and harness code
-- `benchmark/agbenchmark/challenges/` - Test cases organized by category (code, retrieval, data, etc.)
-- Reports generated in `direct_benchmark/reports/`
+- `direct_benchmark/challenges/` - Test cases in `abilities/`, `alignment/`, `library/` and `verticals/` (code, data, scrape, synthesize)
+- Reports written to `reports/` in the directory it runs from (`classic/reports/` for the commands above)
 
 ### Package Structure
 All three packages are included in a single Poetry project. Imports are fully qualified:
@@ -235,7 +235,8 @@ Agent-specific permission overrides:
 
 ```yaml
 allow:
-  - execute_python(*)
+  - execute_python_code(*)
+  - execute_python_file(*)
   - web_search(*)
 
 deny:

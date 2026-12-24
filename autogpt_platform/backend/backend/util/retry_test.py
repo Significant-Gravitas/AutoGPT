@@ -4,16 +4,36 @@ import time
 from unittest.mock import Mock, patch
 
 import pytest
+from tenacity import RetryError
 
+from backend.util import retry as retry_module
 from backend.util.retry import (
     ALERT_RATE_LIMIT_SECONDS,
-    _alert_rate_limiter,
+    _interruptible_async_sleep,
+    _interruptible_sleep,
     _rate_limiter_lock,
     _send_critical_retry_alert,
+    _shutdown_event,
     conn_retry,
+    continuous_retry,
     create_retry_decorator,
+    is_shutting_down,
     should_send_alert,
+    stop_retry_loops,
 )
+
+# Only catches a loop or sleep that ignored the shutdown and waited out its
+# 30 s; a passing run returns at once, and a CI runner can stall a test for
+# seconds.
+_HANG_SECONDS = 10
+
+
+@pytest.fixture(autouse=True)
+def _reset_shutdown_event():
+    """Keep the process-wide shutdown flag from leaking between tests."""
+    _shutdown_event.clear()
+    yield
+    _shutdown_event.clear()
 
 
 def test_conn_retry_sync_function():
@@ -60,13 +80,132 @@ async def test_conn_retry_async_function():
         assert str(e.value) == "Test error"
 
 
+def test_conn_retry_sync_aborts_on_shutdown():
+    """A shutdown request must stop the retry loop instead of exhausting it."""
+    attempts = 0
+
+    @conn_retry("Test", "Test function", max_retry=100, max_wait=30)
+    def test_function():
+        nonlocal attempts
+        attempts += 1
+        stop_retry_loops()  # signal shutdown mid-flight
+        raise ConnectionError("Redis down")
+
+    start = time.monotonic()
+    with pytest.raises(ConnectionError):
+        test_function()
+    # Bails out near-immediately rather than running ~101 attempts / waiting 30s.
+    assert attempts < 5
+    assert time.monotonic() - start < _HANG_SECONDS
+
+
+@pytest.mark.asyncio
+async def test_conn_retry_async_aborts_on_shutdown():
+    attempts = 0
+
+    @conn_retry("Test", "Test function", max_retry=100, max_wait=30)
+    async def test_function():
+        nonlocal attempts
+        attempts += 1
+        stop_retry_loops()
+        raise ConnectionError("Redis down")
+
+    start = time.monotonic()
+    with pytest.raises(ConnectionError):
+        await test_function()
+    assert attempts < 5
+    assert time.monotonic() - start < _HANG_SECONDS
+
+
+def test_create_retry_decorator_aborts_on_shutdown():
+    attempts = 0
+
+    @create_retry_decorator(max_attempts=100, max_wait=30)
+    def always_failing_function():
+        nonlocal attempts
+        attempts += 1
+        stop_retry_loops()
+        raise ValueError("persistent failure")
+
+    with pytest.raises(ValueError):
+        always_failing_function()
+    assert attempts < 5
+
+
+def test_a_wait_passed_in_replaces_the_backoff(monkeypatch):
+    slept: list[float] = []
+    monkeypatch.setattr(retry_module, "_interruptible_sleep", slept.append)
+
+    @create_retry_decorator(
+        max_attempts=3, wait=lambda retry_state: 10.0 * retry_state.attempt_number
+    )
+    def always_failing_function():
+        raise ValueError("persistent failure")
+
+    with pytest.raises(ValueError, match="persistent failure"):
+        always_failing_function()
+
+    assert slept == [10.0, 20.0]
+
+
+def test_interruptible_sleep_returns_early_on_shutdown():
+    stop_retry_loops()
+    assert is_shutting_down()
+    start = time.monotonic()
+    _interruptible_sleep(30)
+    assert time.monotonic() - start < _HANG_SECONDS
+
+
+@pytest.mark.asyncio
+async def test_interruptible_async_sleep_returns_early_on_shutdown():
+    stop_retry_loops()
+    start = time.monotonic()
+    await _interruptible_async_sleep(30)
+    assert time.monotonic() - start < _HANG_SECONDS
+
+
+def test_continuous_retry_sync_stops_on_shutdown():
+    """The infinite continuous_retry loop must exit when shutdown is requested."""
+    attempts = 0
+
+    @continuous_retry(retry_delay=30)
+    def always_failing_function():
+        nonlocal attempts
+        attempts += 1
+        stop_retry_loops()
+        raise RuntimeError("never recovers")
+
+    start = time.monotonic()
+    # Returns instead of looping forever; no exception propagates.
+    assert always_failing_function() is None
+    assert attempts < 5
+    assert time.monotonic() - start < _HANG_SECONDS
+
+
+@pytest.mark.asyncio
+async def test_continuous_retry_async_stops_on_shutdown():
+    attempts = 0
+
+    @continuous_retry(retry_delay=30)
+    async def always_failing_function():
+        nonlocal attempts
+        attempts += 1
+        stop_retry_loops()
+        raise RuntimeError("never recovers")
+
+    start = time.monotonic()
+    assert await always_failing_function() is None
+    assert attempts < 5
+    assert time.monotonic() - start < _HANG_SECONDS
+
+
 class TestRetryRateLimiting:
     """Test the rate limiting functionality for critical retry alerts."""
 
     def setup_method(self):
         """Reset rate limiter state before each test."""
         with _rate_limiter_lock:
-            _alert_rate_limiter.clear()
+            retry_module._alert_rate_limiter.clear()
 
     def test_should_send_alert_allows_first_occurrence(self):
         """Test that the first occurrence of an error allows alert."""
@@ -126,7 +265,7 @@ class TestRetryRateLimiting:
 
         # Mock time to simulate passage of rate limit window
         current_time = time.time()
-        with patch("backend.util.retry.time.time") as mock_time:
+        with patch("backend.util.retry.time") as mock_time:
             # Simulate time passing beyond rate limit window
             mock_time.return_value = current_time + ALERT_RATE_LIMIT_SECONDS + 1
             assert should_send_alert("test_func", exc, "test_context") is True
@@ -249,3 +388,96 @@ class TestRetryRateLimiting:
 
         # Should have sent exactly one alert at the threshold
         assert mock_client.discord_system_alert.call_count == 1
+
+
+def test_a_retry_a_stop_ended_is_reported_then_raises_its_error(monkeypatch):
+    """`gave_up` hears of retries a stop ended, once, after the last attempt,
+    and the last attempt's error is raised as it would be without it, even
+    when reporting fails. An error that isn't retried isn't reported."""
+    monkeypatch.setattr(retry_module, "_interruptible_sleep", lambda _seconds: None)
+    reported: list[tuple[int, str]] = []
+
+    def gave_up(retry_state) -> None:
+        reported.append(
+            (retry_state.attempt_number, str(retry_state.outcome.exception()))
+        )
+        raise RuntimeError("the report failed too")
+
+    attempts = 0
+
+    @create_retry_decorator(
+        max_attempts=3,
+        retry_if=lambda error: isinstance(error, ConnectionError),
+        gave_up=gave_up,
+    )
+    def call(kind: type[Exception]) -> None:
+        nonlocal attempts
+        attempts += 1
+        raise kind(f"refused {attempts}")
+
+    with pytest.raises(ConnectionError, match="refused 3"):
+        call(ConnectionError)
+    assert (attempts, reported) == (3, [(3, "refused 3")])
+
+    attempts = 0
+    with pytest.raises(ValueError, match="refused 1"):
+        call(ValueError)
+    assert (attempts, reported) == (1, [(3, "refused 3")])
+
+
+def test_a_retry_that_doesnt_reraise_still_raises_retry_error_once_reported(
+    monkeypatch,
+):
+    """With ``reraise=False``, retries a stop ended raise tenacity's
+    ``RetryError``, holding the last attempt, as they do without `gave_up`,
+    after `gave_up` has heard of them."""
+    monkeypatch.setattr(retry_module, "_interruptible_sleep", lambda _seconds: None)
+    reported: list[int] = []
+
+    @create_retry_decorator(
+        max_attempts=2,
+        reraise=False,
+        gave_up=lambda retry_state: reported.append(retry_state.attempt_number),
+    )
+    def call() -> None:
+        raise ConnectionError("refused")
+
+    with pytest.raises(RetryError) as raised:
+        call()
+    assert (reported, str(raised.value.last_attempt.exception())) == ([2], "refused")
+
+
+@pytest.mark.parametrize("posts", [True, False], ids=["posted", "post-failed"])
+def test_a_critical_alert_goes_out_from_a_thread_of_its_own(monkeypatch, posts):
+    """The alert is posted by a thread of its own, so the code that raised it
+    never waits on the notification service; the thread's client is closed
+    as it ends, whether the post went out or not."""
+    from backend.util.metrics import DiscordChannel
+
+    posted: list[tuple[str, DiscordChannel, str]] = []
+    closed: list[str] = []
+
+    class Notifications:
+        def discord_system_alert(self, message: str, channel: DiscordChannel):
+            if not posts:
+                raise ConnectionError("notification service out of reach")
+            posted.append((message, channel, threading.current_thread().name))
+
+        def close(self) -> None:
+            closed.append(threading.current_thread().name)
+
+    monkeypatch.setattr(
+        "backend.util.clients.get_notification_manager_client",
+        lambda: Notifications(),
+    )
+
+    retry_module.send_critical_alert_in_background("calls kept failing").join(
+        timeout=_HANG_SECONDS
+    )
+
+    assert posted == (
+        [("calls kept failing", DiscordChannel.PLATFORM, "critical-alert")]
+        if posts
+        else []
+    )
+    assert closed == ["critical-alert"]

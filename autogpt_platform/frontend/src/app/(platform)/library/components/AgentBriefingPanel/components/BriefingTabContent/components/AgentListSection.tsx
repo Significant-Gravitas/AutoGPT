@@ -6,8 +6,13 @@ import { useState } from "react";
 import { getAgentStatusLabel, MAX_VISIBLE } from "../helpers";
 import { EmptyMessage } from "./EmptyMessage";
 import { AgentStatusFilter } from "@/app/(platform)/library/types";
-import { useAgentStatusMap } from "@/app/(platform)/library/hooks/useAgentStatus";
+import {
+  getAgentStatus,
+  useAgentStatusMap,
+} from "@/app/(platform)/library/hooks/useAgentStatus";
 import { SitrepItem } from "@/app/(platform)/library/components/SitrepItem/SitrepItem";
+import { SchedulesUnavailableNotice } from "@/components/contextual/SchedulesUnavailableNotice/SchedulesUnavailableNotice";
+import { hasUnknownSchedules } from "@/services/schedules/scheduler-availability";
 
 interface Props {
   activeTab: AgentStatusFilter;
@@ -19,13 +24,21 @@ export function AgentListSection({ activeTab, agents }: Props) {
   const statusMap = useAgentStatusMap(agents);
 
   const filtered = agents.filter((agent) => {
-    const status = statusMap.get(agent.graph_id)?.status;
+    const status = getAgentStatus(statusMap, agent).status;
     if (activeTab === "listening") return status === "listening";
     if (activeTab === "scheduled") return status === "scheduled";
     if (activeTab === "idle") return status === "idle";
     return false;
   });
 
+  // Without the scheduler, scheduled workflows read as idle: neither tab can
+  // be listed, and an empty one would claim there are none.
+  if (
+    (activeTab === "scheduled" || activeTab === "idle") &&
+    hasUnknownSchedules(agents)
+  ) {
+    return <SchedulesUnavailableNotice className="mt-2" />;
+  }
   if (filtered.length === 0) return <EmptyMessage tab={activeTab} />;
 
   const status =
@@ -56,6 +69,8 @@ export function AgentListSection({ activeTab, agents }: Props) {
               priority: status,
               message: getAgentStatusLabel(activeTab, agent),
               status,
+              organizationId: agent.organization_id ?? null,
+              teamId: agent.team_id ?? null,
             }}
           />
         ))}

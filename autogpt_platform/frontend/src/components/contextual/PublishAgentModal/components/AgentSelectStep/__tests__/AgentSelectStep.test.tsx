@@ -4,8 +4,8 @@ import { render } from "@/tests/integrations/test-utils";
 import { server } from "@/mocks/mock-server";
 import { http, HttpResponse } from "msw";
 
-vi.mock("@/lib/supabase/hooks/useSupabase", () => ({
-  useSupabase: () => ({ isLoggedIn: true }),
+vi.mock("@/lib/auth/hooks/useAuth", () => ({
+  useAuth: () => ({ isLoggedIn: true }),
 }));
 
 import { AgentSelectStep } from "../AgentSelectStep";
@@ -151,6 +151,8 @@ describe("AgentSelectStep", () => {
       "graph-1",
       1,
       expect.objectContaining({ name: "Agent 1" }),
+      null,
+      null,
     );
   });
 
@@ -205,7 +207,7 @@ describe("AgentSelectStep", () => {
 
     expect(
       await screen.findByText(
-        "No publishable agents yet",
+        "No publishable workflows yet",
         {},
         { timeout: 3000 },
       ),
@@ -229,7 +231,7 @@ describe("AgentSelectStep", () => {
     await screen.findByText("Agent 1", {}, { timeout: 3000 });
 
     fireEvent.change(
-      screen.getByRole("searchbox", { name: "Search your agents" }),
+      screen.getByRole("searchbox", { name: "Search your workflows" }),
       { target: { value: "invoice" } },
     );
 
@@ -256,7 +258,7 @@ describe("AgentSelectStep", () => {
     await screen.findByText("Agent 1", {}, { timeout: 3000 });
 
     fireEvent.change(
-      screen.getByRole("searchbox", { name: "Search your agents" }),
+      screen.getByRole("searchbox", { name: "Search your workflows" }),
       { target: { value: "unknown" } },
     );
 
@@ -332,7 +334,7 @@ describe("AgentSelectStep", () => {
 
     expect(
       await screen.findByText(
-        "We could not load your agents",
+        "We could not load your workflows",
         {},
         { timeout: 3000 },
       ),

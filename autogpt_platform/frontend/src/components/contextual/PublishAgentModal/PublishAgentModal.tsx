@@ -5,23 +5,33 @@ import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { AgentSelectStep } from "./components/AgentSelectStep/AgentSelectStep";
 import { AgentInfoStep } from "./components/AgentInfoStep/AgentInfoStep";
 import { AgentReviewStep } from "./components/AgentReviewStep";
+import {
+  ListingCheckFailed,
+  ListingCheckPending,
+} from "./components/ListingCheckState";
 import { StepStrip } from "./components/StepStrip";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
-import { Skeleton } from "@/components/__legacy__/ui/skeleton";
+import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Button } from "@/components/atoms/Button/Button";
 import { Props, usePublishAgentModal } from "./usePublishAgentModal";
-import { useSupabase } from "@/lib/supabase/hooks/useSupabase";
+import { useAuth } from "@/lib/auth/hooks/useAuth";
+import { SubmissionStatus } from "@/app/api/__generated__/models/submissionStatus";
+import { getApprovedMarketplaceUrl } from "@/lib/utils";
 import {
   PublishAuthPrompt,
   PublishAuthPromptSkeleton,
 } from "./components/PublishAuthPrompt";
+import { duration, ease } from "@/components/styles/motion";
 
 export function PublishAgentModal({
   trigger,
   targetState,
   onStateChange,
+  onRequestEdit,
   preSelectedAgentId,
   preSelectedAgentVersion,
+  preSelectedOrganizationId,
+  preSelectedTeamId,
   showTrigger = true,
 }: Props) {
   const {
@@ -31,6 +41,13 @@ export function PublishAgentModal({
     initialData,
     selectedAgentId,
     selectedAgentVersion,
+    selectedAgentOrganizationId,
+    selectedAgentTeamId,
+    creatorUsername,
+    isMarketplaceUpdate,
+    isInfoFormReady,
+    isCheckingListing,
+    listingCheckFailed,
     // Handlers
     handleClose,
     handleAgentSelect,
@@ -39,14 +56,17 @@ export function PublishAgentModal({
     handleGoToBuilder,
     handleSuccessFromInfo,
     handleBack,
+    handleRetryListingCheck,
   } = usePublishAgentModal({
     targetState,
     onStateChange,
     preSelectedAgentId,
     preSelectedAgentVersion,
+    preSelectedOrganizationId,
+    preSelectedTeamId,
   });
 
-  const { user, isUserLoading } = useSupabase();
+  const { user, isUserLoading } = useAuth();
   const shouldReduceMotion = useReducedMotion();
 
   const stepOrder = React.useMemo(
@@ -77,32 +97,64 @@ export function PublishAgentModal({
             onCancel={handleClose}
             onNext={handleNextFromSelect}
             onOpenBuilder={handleGoToBuilder}
+            isCheckingListing={isCheckingListing}
+            listingCheckFailed={listingCheckFailed}
           />
         );
       case "info":
+        if (!isInfoFormReady) {
+          return listingCheckFailed ? (
+            <ListingCheckFailed
+              onRetry={handleRetryListingCheck}
+              onCancel={handleClose}
+            />
+          ) : (
+            <ListingCheckPending />
+          );
+        }
         return (
           <AgentInfoStep
             onBack={handleBack}
             onSuccess={handleSuccessFromInfo}
             selectedAgentId={selectedAgentId}
             selectedAgentVersion={selectedAgentVersion}
+            selectedAgentOrganizationId={selectedAgentOrganizationId}
+            selectedAgentTeamId={selectedAgentTeamId}
             initialData={initialData}
-            isMarketplaceUpdate={!!currentState.submissionData}
+            isMarketplaceUpdate={isMarketplaceUpdate}
           />
         );
-      case "review":
-        return currentState.submissionData &&
-          currentState.submissionData.name ? (
+      case "review": {
+        const submission = currentState.submissionData;
+        const marketplaceUrl = getApprovedMarketplaceUrl({
+          creatorUsername,
+          slug: submission?.slug,
+          isApproved: submission?.status === SubmissionStatus.APPROVED,
+        });
+        const onEdit =
+          onRequestEdit &&
+          submission &&
+          submission.status !== SubmissionStatus.APPROVED
+            ? () => onRequestEdit(submission)
+            : undefined;
+        return submission && submission.name ? (
           <AgentReviewStep
-            agentName={currentState.submissionData.name}
-            subheader={currentState.submissionData.sub_heading}
-            description={currentState.submissionData.description || ""}
-            thumbnailSrc={currentState.submissionData.image_urls?.[0]}
-            status={currentState.submissionData.status}
-            reviewComments={currentState.submissionData.review_comments}
+            agentName={submission.name}
+            subheader={submission.sub_heading}
+            description={submission.description || ""}
+            thumbnailSrc={submission.image_urls?.[0]}
+            status={submission.status}
+            reviewComments={submission.review_comments}
+            version={submission.listing_version}
+            category={submission.categories?.[0]}
+            submittedAt={submission.submitted_at}
+            reviewedAt={submission.reviewed_at}
+            runCount={submission.run_count}
+            marketplaceUrl={marketplaceUrl}
             onClose={handleClose}
             onDone={handleClose}
             onViewProgress={() => handleGoToDashboard()}
+            onEdit={onEdit}
           />
         ) : (
           <div className="flex min-h-[60vh] flex-col items-center justify-center gap-8 space-y-2">
@@ -114,12 +166,14 @@ export function PublishAgentModal({
             <Skeleton className="h-8 w-full" />
           </div>
         );
+      }
     }
   }
 
   return (
     <>
       <Dialog
+        title="Publish Workflow"
         styling={{
           maxWidth: "48rem",
           marginRight: "0.5rem",
@@ -141,7 +195,7 @@ export function PublishAgentModal({
       >
         {showTrigger && (
           <Dialog.Trigger>
-            {trigger || <Button size="small">Publish Agent</Button>}
+            {trigger || <Button size="small">Publish Workflow</Button>}
           </Dialog.Trigger>
         )}
         <Dialog.Content>
@@ -154,7 +208,7 @@ export function PublishAgentModal({
               transition={{
                 layout: shouldReduceMotion
                   ? { duration: 0 }
-                  : { duration: 0.32, ease: [0.16, 1, 0.3, 1] },
+                  : { duration: duration.slow, ease: ease.emphasized },
               }}
               className="overflow-hidden"
             >
@@ -171,16 +225,16 @@ export function PublishAgentModal({
                       opacity: 1,
                       x: 0,
                       transition: {
-                        duration: shouldReduceMotion ? 0 : 0.24,
-                        ease: [0.16, 1, 0.3, 1],
+                        duration: shouldReduceMotion ? 0 : duration.base,
+                        ease: ease.emphasized,
                       },
                     },
                     exit: (dir: number) => ({
                       opacity: 0,
                       x: shouldReduceMotion ? 0 : dir * -40,
                       transition: {
-                        duration: shouldReduceMotion ? 0 : 0.16,
-                        ease: [0.4, 0, 1, 1],
+                        duration: shouldReduceMotion ? 0 : duration.fast,
+                        ease: ease.in,
                       },
                     }),
                   }}

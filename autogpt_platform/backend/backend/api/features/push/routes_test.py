@@ -52,7 +52,15 @@ def test_get_vapid_public_key_empty(mocker):
     assert data["public_key"] == ""
 
 
-def test_subscribe_push(mocker, test_user_id):
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://fcm.googleapis.com/fcm/send/abc123",
+        "https://jmt17.google.com/fcm/send/abc123",
+        "https://wns2-par02p.notify.windows.com/w/?token=abc123",
+    ],
+)
+def test_subscribe_push(mocker, test_user_id, endpoint):
     mock_upsert = mocker.patch(
         "backend.api.features.push.routes.upsert_push_subscription",
         new_callable=AsyncMock,
@@ -61,7 +69,7 @@ def test_subscribe_push(mocker, test_user_id):
     response = client.post(
         "/subscribe",
         json={
-            "endpoint": "https://fcm.googleapis.com/fcm/send/abc123",
+            "endpoint": endpoint,
             "keys": {
                 "p256dh": "test-p256dh-key",
                 "auth": "test-auth-key",
@@ -73,7 +81,7 @@ def test_subscribe_push(mocker, test_user_id):
     assert response.status_code == 204
     mock_upsert.assert_awaited_once_with(
         user_id=test_user_id,
-        endpoint="https://fcm.googleapis.com/fcm/send/abc123",
+        endpoint=endpoint,
         p256dh="test-p256dh-key",
         auth="test-auth-key",
         user_agent="Mozilla/5.0 Test",
@@ -238,3 +246,176 @@ def test_subscribe_push_surfaces_cap_as_400(mocker):
 
     assert response.status_code == 400
     assert "Subscription limit" in response.json()["detail"]
+
+
+EXPO_TOKEN = "ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]"
+
+
+@pytest.fixture
+def session_jwt(test_user_id):
+    from autogpt_libs.auth.jwt_utils import get_jwt_payload
+
+    def override_get_jwt_payload() -> dict[str, str]:
+        return {
+            "sub": test_user_id,
+            "sid": "test-session-id",
+            "role": "user",
+            "email": "test@example.com",
+        }
+
+    app.dependency_overrides[get_jwt_payload] = override_get_jwt_payload
+
+
+@pytest.mark.parametrize("token", [EXPO_TOKEN, "ExpoPushToken[abcdefghij_-0123456789]"])
+def test_register_mobile_device(mocker, test_user_id, session_jwt, token):
+    mock_register = mocker.patch(
+        "backend.api.features.push.routes.register_mobile_push_device",
+        new_callable=AsyncMock,
+    )
+
+    response = client.post(
+        "/devices",
+        json={
+            "expo_push_token": token,
+            "platform": "ios",
+            "app_version": "0.3.0",
+            "show_previews": False,
+        },
+    )
+
+    assert response.status_code == 204
+    mock_register.assert_awaited_once_with(
+        user_id=test_user_id,
+        auth_session_id="test-session-id",
+        expo_push_token=token,
+        platform="ios",
+        app_version="0.3.0",
+        show_previews=False,
+    )
+
+
+def test_register_mobile_device_defaults(mocker, test_user_id, session_jwt):
+    mock_register = mocker.patch(
+        "backend.api.features.push.routes.register_mobile_push_device",
+        new_callable=AsyncMock,
+    )
+
+    response = client.post(
+        "/devices",
+        json={"expo_push_token": EXPO_TOKEN, "platform": "android"},
+    )
+
+    assert response.status_code == 204
+    mock_register.assert_awaited_once_with(
+        user_id=test_user_id,
+        auth_session_id="test-session-id",
+        expo_push_token=EXPO_TOKEN,
+        platform="android",
+        app_version=None,
+        show_previews=True,
+    )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"expo_push_token": "not-a-token", "platform": "ios"},
+        {"expo_push_token": "ExponentPushToken[short]", "platform": "ios"},
+        {"expo_push_token": "ExponentPushToken[has space here]", "platform": "ios"},
+        {"expo_push_token": "https://fcm.googleapis.com/fcm/send/x", "platform": "ios"},
+        {"expo_push_token": EXPO_TOKEN, "platform": "web"},
+        {"platform": "ios"},
+    ],
+)
+def test_register_mobile_device_rejects_bad_body(mocker, session_jwt, body):
+    mock_register = mocker.patch(
+        "backend.api.features.push.routes.register_mobile_push_device",
+        new_callable=AsyncMock,
+    )
+
+    response = client.post("/devices", json=body)
+
+    assert response.status_code == 422
+    mock_register.assert_not_awaited()
+
+
+def test_register_mobile_device_surfaces_value_error_as_400(mocker, session_jwt):
+    mocker.patch(
+        "backend.api.features.push.routes.register_mobile_push_device",
+        new_callable=AsyncMock,
+        side_effect=ValueError("Device limit of 10 per user reached"),
+    )
+
+    response = client.post(
+        "/devices",
+        json={"expo_push_token": EXPO_TOKEN, "platform": "ios"},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Device limit of 10 per user reached"
+
+
+def test_register_mobile_device_without_session_claim_is_401(mocker):
+    mock_register = mocker.patch(
+        "backend.api.features.push.routes.register_mobile_push_device",
+        new_callable=AsyncMock,
+    )
+
+    response = client.post(
+        "/devices",
+        json={"expo_push_token": EXPO_TOKEN, "platform": "ios"},
+    )
+
+    assert response.status_code == 401
+    mock_register.assert_not_awaited()
+
+
+def test_unregister_mobile_device(mocker, test_user_id):
+    mock_delete = mocker.patch(
+        "backend.api.features.push.routes.delete_mobile_push_device",
+        new_callable=AsyncMock,
+    )
+
+    response = client.request(
+        "DELETE", "/devices", json={"expo_push_token": EXPO_TOKEN}
+    )
+
+    assert response.status_code == 204
+    mock_delete.assert_awaited_once_with(test_user_id, EXPO_TOKEN)
+
+
+def test_unregister_mobile_device_rejects_bad_token(mocker):
+    mock_delete = mocker.patch(
+        "backend.api.features.push.routes.delete_mobile_push_device",
+        new_callable=AsyncMock,
+    )
+
+    response = client.request("DELETE", "/devices", json={"expo_push_token": "x"})
+
+    assert response.status_code == 422
+    mock_delete.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "method,body",
+    [
+        ("POST", {"expo_push_token": EXPO_TOKEN, "platform": "ios"}),
+        ("DELETE", {"expo_push_token": EXPO_TOKEN}),
+    ],
+)
+def test_mobile_device_routes_require_auth(mocker, method, body):
+    mock_register = mocker.patch(
+        "backend.api.features.push.routes.register_mobile_push_device",
+        new_callable=AsyncMock,
+    )
+    mock_delete = mocker.patch(
+        "backend.api.features.push.routes.delete_mobile_push_device",
+        new_callable=AsyncMock,
+    )
+    app.dependency_overrides.clear()
+
+    response = client.request(method, "/devices", json=body)
+
+    assert response.status_code == 401
+    mock_register.assert_not_awaited()
+    mock_delete.assert_not_awaited()

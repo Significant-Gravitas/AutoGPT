@@ -28,10 +28,10 @@ New to the codebase? Here are shortcuts to common tasks:
 ### I need to make a new page
 
 1. Create page in `src/app/(platform)/your-feature/page.tsx`
-2. If it has logic, create `usePage.ts` hook next to it
+2. If it has logic, create `usePageName.ts` hook next to it
 3. Create sub-components in `components/` folder
 4. Use generated API hooks for data fetching
-5. If page needs auth, ensure it's in the `(platform)` route group
+5. If page needs auth, add its path to `PROTECTED_PAGES` in `src/lib/auth/helpers.ts`; the `(platform)` route group alone does not protect it
 
 **Example structure:**
 
@@ -91,9 +91,9 @@ See [Data fetching patterns](#-data-fetching-patterns) for more examples.
 4. If logic exists, create `useComponentName.ts`
 5. Create `ComponentName.stories.tsx` for Storybook
 6. Use Tailwind + design tokens (avoid hardcoded values)
-7. Only use Phosphor icons
+7. Only use Hugeicons via the `Icon` atom
 8. Test in Storybook: `pnpm storybook`
-9. Verify in Chromatic after PR
+9. Attach before/after screenshots (1440 and 390 px) to the PR; Chromatic is off
 
 **Example structure:**
 
@@ -120,7 +120,7 @@ See [Component structure](#-component-structure) and [Styling](#-styling) sectio
 
 If a feature will ship across multiple PRs, guard it with a flag so we can merge iteratively.
 
-- Use [LaunchDarkly](https://www.launchdarkly.com) based flags (see Feature Flags below)
+- See Feature Flags below
 - Avoid long-lived feature branches
 
 ### 3) Open PR and get reviews ✅
@@ -129,7 +129,7 @@ Before requesting review:
 
 - [x] Code follows architecture and conventions here
 - [x] `pnpm format && pnpm lint && pnpm types` pass
-- [x] Relevant tests pass locally: `pnpm test` (and/or Storybook tests)
+- [x] Relevant tests pass locally: `pnpm test:unit` (and/or Storybook tests)
 - [x] If touching UI, validate against our design system and stories
 
 ### 4) Merge to `dev`
@@ -182,9 +182,9 @@ While server components and actions are cool and cutting-edge, they introduce a 
 
 - [Tailwind CSS](https://tailwindcss.com/docs) + [shadcn/ui](https://ui.shadcn.com/) ([Radix Primitives](https://www.radix-ui.com/docs/primitives/overview/introduction) under the hood)
 - Use the design system under `src/components` for primitives and building blocks
-- Do not use anything under `src/components/_legacy__`; migrate away from it when touching old code
-- Reference the design system catalog on Chromatic: [`https://dev--670f94474adee5e32c896b98.chromatic.com/`](https://dev--670f94474adee5e32c896b98.chromatic.com/)
-- Use the [`tailwind-scrollbar`](https://www.npmjs.com/package/tailwind-scrollbar) plugin utilities for scrollbar styling
+- Do not use anything under `src/components/__legacy__`; migrate away from it when touching old code (`design-system/no-legacy-import` fails new imports)
+- Browse the design system in Storybook (`pnpm storybook`); the rules and the lint that enforces them are in [`docs/engineering/design-system.md`](../../docs/engineering/design-system.md)
+- Use the `scrollbar-*` utilities for scrollbar styling: [`tailwind-scrollbar`](https://www.npmjs.com/package/tailwind-scrollbar) 3's classes, ported to `@utility` in `src/app/globals.css`
 
 ---
 
@@ -273,18 +273,19 @@ When separating logic into a custom hook:
 
 ```tsx
 // useStatsPanel.ts
-export function useStatsPanel() {
-  const [data, setData] = useState<Stats[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+import { useGetV2GetCopilotUsage } from "@/app/api/__generated__/endpoints/chat/chat";
 
-  useEffect(() => {
-    fetchStats().then(setData);
-  }, []);
+export function useStatsPanel() {
+  const { data, isLoading, refetch } = useGetV2GetCopilotUsage({
+    query: {
+      select: (res) => (res.status === 200 ? res.data : undefined),
+    },
+  });
 
   return {
     data,
     isLoading,
-    refresh: () => fetchStats().then(setData),
+    refresh: refetch,
   };
 }
 ```
@@ -327,6 +328,7 @@ Prefer the generated React Query hooks (via Orval + React Query):
 
 ```tsx
 import { useGetV1GetNotificationPreferences } from "@/app/api/__generated__/endpoints/auth/auth";
+import { Text } from "@/components/atoms/Text/Text";
 
 export function PreferencesPanel() {
   const { data, isLoading, isError } = useGetV1GetNotificationPreferences({
@@ -337,7 +339,11 @@ export function PreferencesPanel() {
 
   if (isLoading) return null;
   if (isError) throw new Error("Failed to load preferences");
-  return <pre>{JSON.stringify(data, null, 2)}</pre>;
+  return (
+    <Text variant="small" as="pre" mono>
+      {JSON.stringify(data, null, 2)}
+    </Text>
+  );
 }
 ```
 
@@ -349,12 +355,13 @@ import {
   useDeleteV2DeleteStoreSubmission,
   getGetV2ListMySubmissionsQueryKey,
 } from "@/app/api/__generated__/endpoints/store/store";
+import { Button } from "@/components/atoms/Button/Button";
 
-export function DeleteSubmissionButton({
-  submissionId,
-}: {
+interface Props {
   submissionId: string;
-}) {
+}
+
+export function DeleteSubmissionButton({ submissionId }: Props) {
   const queryClient = useQueryClient();
   const { mutateAsync: deleteSubmission, isPending } =
     useDeleteV2DeleteStoreSubmission({
@@ -372,9 +379,9 @@ export function DeleteSubmissionButton({
   }
 
   return (
-    <button disabled={isPending} onClick={onClick}>
+    <Button variant="destructive" loading={isPending} onClick={onClick}>
       Delete
-    </button>
+    </Button>
   );
 }
 ```
@@ -428,15 +435,16 @@ The app has multiple error handling strategies depending on the type of error:
 Use `<ErrorCard />` to display render or runtime errors gracefully:
 
 ```tsx
-import { ErrorCard } from "@/components/molecules/ErrorCard";
+import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
+import { Text } from "@/components/atoms/Text/Text";
 
 export function DataPanel() {
   const { data, isLoading, isError, error } = useGetData();
 
   if (isLoading) return <Skeleton />;
-  if (isError) return <ErrorCard error={error} />;
+  if (isError) return <ErrorCard responseError={{ message: error.message }} />;
 
-  return <div>{data.content}</div>;
+  return <Text variant="body">{data.content}</Text>;
 }
 ```
 
@@ -445,7 +453,7 @@ export function DataPanel() {
 Display mutation errors using toast notifications:
 
 ```tsx
-import { useToast } from "@/components/ui/use-toast";
+import { useToast } from "@/components/molecules/Toast/use-toast";
 
 export function useUpdateSettings() {
   const { toast } = useToast();
@@ -497,29 +505,35 @@ You don't need to wrap components in error boundaries manually unless you need c
 
 ## 🚩 Feature Flags
 
-- Flags are powered by [LaunchDarkly](https://docs.launchdarkly.com/)
+- The browser reads its flags from the backend (`GET /api/feature-flags`), which answers from PostHog; see `docs/engineering/feature-flags.md`
 - Use the helper APIs under `src/services/feature-flags`
 
 Check a flag in a client component:
 
 ```tsx
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
+import { Text } from "@/components/atoms/Text/Text";
 
-export function AgentActivityPanel() {
-  const enabled = useGetFlag(Flag.AGENT_ACTIVITY);
+export function VoiceControls() {
+  const enabled = useGetFlag(Flag.COPILOT_VOICE_MODE);
   if (!enabled) return null;
-  return <div>Feature is enabled!</div>;
+  return <Text variant="body">Feature is enabled!</Text>;
 }
 ```
 
 Protect a route or page component:
 
 ```tsx
-import { withFeatureFlag } from "@/services/feature-flags/with-feature-flag";
+import { Flag, useFlagStatus } from "@/services/feature-flags/use-get-flag";
+import { notFound } from "next/navigation";
+import { Text } from "@/components/atoms/Text/Text";
 
-export const MyFeaturePage = withFeatureFlag(function Page() {
-  return <div>My feature page</div>;
-}, "my-feature-flag");
+export default function MyFeaturePage() {
+  const { enabled, ready } = useFlagStatus(Flag.MY_FEATURE);
+  if (!ready) return <Text variant="body">Loading…</Text>;
+  if (!enabled) notFound();
+  return <Text variant="h1">My feature page</Text>;
+}
 ```
 
 Local dev and Playwright:
@@ -528,9 +542,9 @@ Local dev and Playwright:
 
 Adding new flags:
 
-1. Add the flag to the `Flag` enum and `FlagValues` type
-2. Provide a mock value in the mock map
-3. Configure the flag in LaunchDarkly
+1. Add the flag to `FrontendFlag` in `backend/backend/util/feature_flag/frontend.py`; the frontend's `Flag` is generated from it (`pnpm generate:api`)
+2. Give it a default in `defaultFlags` (`use-get-flag.ts`); `tsc` fails until you do
+3. Create the flag in both PostHog projects, Dev and Prod, before review, in the state that matches its default; CI fails until both define it (`docs/engineering/feature-flags.md`, "Adding a flag"). The backend evaluates it there and serves it through `/api/feature-flags`
 
 ---
 
@@ -617,14 +631,15 @@ Control flow:
 ## 🎨 Styling
 
 - Use Tailwind utilities; prefer semantic, composable class names
-- Use shadcn/ui components as building blocks when available
-- Use the `tailwind-scrollbar` utilities for scrollbar styling
-- Keep responsive and dark-mode behavior consistent with the design system
+- Use the design-system components in `src/components` (listed in `COMPONENTS.md`) as building blocks
+- Use the `scrollbar-*` utilities (`@utility` in `src/app/globals.css`) for scrollbar styling
+- The theme is CSS-first: the colour roles, type scale, radii and the app's own utilities are in `src/app/globals.css` (`@theme`, `@utility`); `tailwind.config.ts` keeps the spacing, shadows and motion. There is no colour palette: colours are the roles in `src/app/tokens/theme.css`, and `bg-red-500` generates nothing. Tailwind CSS 4 runs with Tailwind 3's theme and output (`TAILWIND_3_THEME` in `tailwind.config.ts`, `src/app/tailwind-v3-preflight.css`, `postcss.tailwind3-compat.cjs`), so every other class keeps its Tailwind 3 value. Look values up in the [Tailwind 3 docs](https://v3.tailwindcss.com/docs): `shadow-sm` is still the small shadow, a bare `ring` is 3px and `outline-none` draws a transparent outline. Names that exist only in Tailwind 4, such as `shadow-xs`, `rounded-xs` or `blur-xs`, generate nothing
+- Keep responsive behavior consistent with the design system; never write `dark:` or `light:` classes, they never render and the role tokens carry the theme
 
 Additional requirements:
 
 - Do not import shadcn primitives directly in feature code; only use components exposed in our design system under `src/components`. shadcn is a low-level skeleton we style on top of and is not meant to be consumed directly.
-- Prefer design tokens over Tailwind's default theme whenever possible (e.g., color, spacing, radius, and typography tokens). Avoid hardcoded values and default palette if a token exists.
+- Use design tokens (e.g., color, spacing, radius, and typography tokens), never a hardcoded value or a palette class; if the token you need does not exist, add one as `DESIGN.md` describes.
 
 ---
 
@@ -658,6 +673,7 @@ Example: simple store with selectors
 
 ```ts
 import { create } from "zustand";
+import { Button } from "@/components/atoms/Button/Button";
 
 interface WizardState {
   step: number;
@@ -689,8 +705,10 @@ function WizardFooter() {
 
   return (
     <div className="flex items-center gap-2">
-      <button onClick={back} disabled={step === 0}>Back</button>
-      <button onClick={next}>Next</button>
+      <Button variant="secondary" onClick={back} disabled={step === 0}>
+        Back
+      </Button>
+      <Button onClick={next}>Next</Button>
     </div>
   );
 }
@@ -726,22 +744,37 @@ export function useFeatureX() {
 
 ## 🖼 Icons
 
-- Only use Phosphor Icons. Treat all other icon libraries as deprecated for new code.
-  - Package: `@phosphor-icons/react`
-  - Site: [`https://phosphoricons.com/`](https://phosphoricons.com/)
+- Only use Hugeicons, always through the `Icon` atom. Treat all other icon libraries as deprecated for new code.
+  - Icon data: `@hugeicons/core-free-icons` (stroke-rounded variants)
+  - Renderer: `src/components/atoms/Icon/Icon.tsx`
+  - Site: [`https://hugeicons.com/icons/stroke-rounded`](https://hugeicons.com/icons/stroke-rounded)
+
+The `Icon` atom applies the design-system stroke width (2px) and defaults to `1em`
+so icons scale with their surrounding text. Do not render `HugeiconsIcon` directly.
 
 Example usage:
 
 ```tsx
-import { Plus } from "@phosphor-icons/react";
+import { PlusSignIcon } from "@hugeicons/core-free-icons";
+import { Button } from "@/components/atoms/Button/Button";
+import { Icon } from "@/components/atoms/Icon/Icon";
 
 export function CreateButton() {
-  return (
-    <button type="button" className="inline-flex items-center gap-2">
-      <Plus size={16} />
-      Create
-    </button>
-  );
+  return <Button leadingIcon={PlusSignIcon}>Create</Button>;
+}
+
+export function AddMarker() {
+  return <Icon icon={PlusSignIcon} size={16} tone="muted" />;
+}
+```
+
+To type a prop or config entry that carries an icon, use `IconSvgElement`:
+
+```tsx
+import type { IconSvgElement } from "@hugeicons/react";
+
+interface Props {
+  icon: IconSvgElement;
 }
 ```
 
@@ -789,7 +822,7 @@ import LibraryPage from "../page";
 test("renders agent list", async () => {
   server.use(getGetV2ListLibraryAgentsMockHandler200());
   render(<LibraryPage />);
-  expect(await screen.findByText("My Agents")).toBeDefined();
+  expect(await screen.findByText("All Workflows")).toBeDefined();
 });
 ```
 
@@ -816,9 +849,12 @@ Common scripts (see `package.json` for full list):
 - `pnpm dev` — Start Next.js dev server (generates API client first)
 - `pnpm build` — Build for production
 - `pnpm start` — Start production server
-- `pnpm lint` — ESLint + Prettier check
+- `pnpm lint` — ESLint, oxlint (including the `design-system/*` rules) and Prettier check
 - `pnpm format` — Format code
 - `pnpm types` — Type-check
+- `pnpm knip:check` — Fail on unused files, exports and dependencies that `knip-baseline.txt` does not list, as CI's `knip` job does (run `pnpm generate:api` first). If something is used where knip cannot see it, add it to `entry` or `ignore` in `knip.json`, or tag the export `/** @public */`
+- `pnpm knip:baseline` — Rewrite `knip-baseline.txt` from what knip finds now: after you delete code it lists, or when what uses your new code lands in a later pull request of your stack
+- `pnpm lint:ds-baseline` — Rewrite `scripts/eslint-rules/design-system-baseline.json`, the per-file counts of existing design-system violations that `pnpm lint` grandfathers (run it after removing violations, or moving, renaming or splitting a file)
 - `pnpm test:unit` — Run integration/unit tests (Vitest + RTL + MSW)
 - `pnpm test:unit:watch` — Watch mode for integration tests
 - `pnpm test` — Run Playwright E2E tests
@@ -834,7 +870,7 @@ Generated API client:
 
 - Client-first: server components only for SEO or extreme TTFB needs
 - Uses generated API hooks; no new `BackendAPI` usages
-- UI uses `src/components` primitives; no new `_legacy__` components
+- UI uses `src/components` primitives; no new `__legacy__` components
 - Logic is separated into `use*.ts` and `helpers.ts` when non-trivial
 - Reusable logic extracted to `src/services/` or `src/lib/utils.ts` when appropriate
 - Navigation uses the Next.js router
@@ -848,7 +884,7 @@ Generated API client:
 
 When touching legacy code:
 
-- Replace usages of `src/components/_legacy__/*` with the modern design system components under `src/components`
+- Replace usages of `src/components/__legacy__/*` with the modern design system components under `src/components`
 - Replace `BackendAPI` or `src/lib/autogpt-server-api/*` with generated API hooks
 - Move presentational logic into render files and data/behavior into hooks
 - Keep one-off transformations in local `helpers.ts`; move reusable logic to `src/services/` or `src/lib/utils.ts`
@@ -857,6 +893,6 @@ When touching legacy code:
 
 ## 📚 References
 
-- Design system (Chromatic): [`https://dev--670f94474adee5e32c896b98.chromatic.com/`](https://dev--670f94474adee5e32c896b98.chromatic.com/)
+- Design system rules: [`docs/engineering/design-system.md`](../../docs/engineering/design-system.md); components in Storybook (`pnpm storybook`)
 - Project README for setup and API client examples: `autogpt_platform/frontend/README.md`
 - Conventional Commits: [conventionalcommits.org](https://www.conventionalcommits.org/)

@@ -1,7 +1,16 @@
+---
+description: Send, receive, reply to, forward and manage email messages with AgentMail.
+layout:
+  description:
+    visible: false
+---
+
 # Agent Mail Messages
 <!-- MANUAL: file_description -->
 Blocks for sending, receiving, replying to, forwarding, and managing email messages via AgentMail. Messages are individual emails within conversation threads.
 <!-- END MANUAL -->
+
+[AgentMail on AutoGPT](https://agpt.co/integrations/agentmail/)
 
 ## Agent Mail Forward Message
 

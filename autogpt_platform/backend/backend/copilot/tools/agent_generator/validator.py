@@ -5,7 +5,17 @@ import logging
 import re
 from typing import Any
 
-from backend.data.dynamic_fields import DICT_SPLIT
+from backend.blocks import get_block
+from backend.blocks._base import BlockType
+from backend.data.dynamic_fields import (
+    DICT_SPLIT,
+    LIST_SPLIT,
+    OBJC_SPLIT,
+    assert_safe_pin_name,
+    extract_base_field_name,
+    is_dynamic_field,
+    parse_dynamic_field,
+)
 
 from .helpers import (
     AGENT_EXECUTOR_BLOCK_ID,
@@ -17,21 +27,49 @@ from .helpers import (
     are_types_compatible,
     get_defined_property_type,
 )
+from .limits import log_limit_hit
 
 logger = logging.getLogger(__name__)
+
+# uiType values (from BlockType) of blocks that start an agent on an external
+# event. A trigger node makes an agent runnable without a user-facing input.
+TRIGGER_UI_TYPES = frozenset({BlockType.WEBHOOK.value, BlockType.WEBHOOK_MANUAL.value})
+
+
+class _TooManyErrors(Exception):
+    """The error list is full; there is no point in checking further."""
 
 
 class AgentValidator:
     """
     A comprehensive validator for AutoGPT agents that provides detailed error
     reporting for LLM-based fixes.
+
+    Indexes a graph by node and link ids, so it takes a graph that
+    ``resolve_agent_json_or_error`` has passed: an unhashable id raises here.
     """
+
+    # Errors listed per run, and the length of each; past these, more detail
+    # doesn't help whoever reads the list.
+    MAX_ERRORS = 200
+    MAX_ERROR_LENGTH = 2000
 
     def __init__(self):
         self.errors: list[str] = []
+        # Set when the cap ended the run: ``errors`` then carries its own
+        # summary line, and the agent holds more errors than were listed.
+        self.truncated = False
 
     def add_error(self, error_message: str) -> None:
-        """Add an error message to the validation errors list."""
+        """Add an error message to the validation errors list.
+
+        Raises ``_TooManyErrors`` once ``MAX_ERRORS`` are listed, which ends
+        the run of checks in ``validate``.
+        """
+        if len(self.errors) >= self.MAX_ERRORS:
+            raise _TooManyErrors
+        if len(error_message) > self.MAX_ERROR_LENGTH:
+            error_message = error_message[: self.MAX_ERROR_LENGTH] + "..."
         self.errors.append(error_message)
 
     def _values_equal(self, val1: Any, val2: Any) -> bool:
@@ -76,6 +114,16 @@ class AgentValidator:
                     f"This block may have been deprecated, removed, or "
                     f"the ID is incorrect. Please use a valid block from "
                     f"the blocks library."
+                )
+                valid = False
+                continue
+
+            # Saving a workflow refuses a switched-off block, so say which
+            # block to use instead while the agent can still be changed.
+            if (block := get_block(str(block_id))) is not None and block.disabled:
+                self.add_error(
+                    f"Node '{node_id}' (block_id '{block_id}') can't be saved: "
+                    f"{block.disabled_message()}"
                 )
                 valid = False
 
@@ -148,6 +196,15 @@ class AgentValidator:
 
         block_lookup = {b.get("id", ""): b for b in blocks}
 
+        # The inputs each node gets from a link. A link into part of an input
+        # (files_$_0, config_#_key) provides it.
+        linked_inputs_by_node: dict[str, set[str]] = {}
+        for link in agent.get("links", []):
+            if isinstance(link.get("sink_name"), str):
+                linked_inputs_by_node.setdefault(link.get("sink_id"), set()).add(
+                    extract_base_field_name(link["sink_name"])
+                )
+
         for node in agent.get("nodes", []):
             block_id = node.get("block_id")
             block = block_lookup.get(block_id)
@@ -156,14 +213,19 @@ class AgentValidator:
                 continue
 
             required_inputs = block.get("inputSchema", {}).get("required", [])
+            # AgentExecutorBlock / MCPToolBlock carry their real input
+            # requirements in the node's dynamic schema (the sub-agent's /
+            # MCP tool's), not the static block schema — a required dynamic
+            # argument must not slip through validation.
+            dynamic_required = _dynamic_required_inputs(node)
+            if dynamic_required:
+                required_inputs = [
+                    *required_inputs,
+                    *[r for r in dynamic_required if r not in required_inputs],
+                ]
             input_defaults = node.get("input_default", {})
             node_id = node.get("id")
-
-            linked_inputs = set(
-                link.get("sink_name")
-                for link in agent.get("links", [])
-                if link.get("sink_id") == node_id and link.get("sink_name")
-            )
+            linked_inputs = linked_inputs_by_node.get(node_id, set())
 
             for req_input in required_inputs:
                 if (
@@ -291,8 +353,9 @@ class AgentValidator:
             if not isinstance(prompt_text, str):
                 continue
 
-            # Find all double curly brace patterns with spaces
-            matches = re.finditer(r"\{\{([^}]+)\}\}", prompt_text)
+            # Find all double curly brace patterns with spaces. A placeholder
+            # holds no brace of either kind.
+            matches = re.finditer(r"\{\{([^{}]+)\}\}", prompt_text)
 
             for match in matches:
                 content = match.group(1)
@@ -325,7 +388,7 @@ class AgentValidator:
 
         Checks that for each link, the source_name field references a valid
         output property in the source block's outputSchema. Also handles nested
-        outputs with _#_ notation.
+        outputs with _#_, _$_ and _@_ notation.
 
         Args:
             agent: The agent dictionary to validate
@@ -383,73 +446,16 @@ class AgentValidator:
             else:
                 output_props = block_output_schemas.get(block_id, {})
 
-            # Handle nested source names (with _#_ notation)
-            if DICT_SPLIT in source_name:
-                parent, child = source_name.split(DICT_SPLIT, 1)
-
-                parent_schema = output_props.get(parent)
-                if not parent_schema:
+            if is_dynamic_field(source_name):
+                detail = _check_nested_chain(output_props, source_name, is_output=True)
+                if detail:
                     self.add_error(
-                        f"Invalid source output field '{source_name}' "
-                        f"in link '{link_id}' from node '{source_id}' "
-                        f"(block '{block_name}' - {block_id}): Parent "
-                        f"property '{parent}' does not exist in the "
-                        f"block's output schema."
+                        f"Invalid nested source output field "
+                        f"'{source_name}' in link '{link_id}' from "
+                        f"node '{source_id}' (block "
+                        f"'{block_name}' - {block_id}): {detail}"
                     )
                     valid = False
-                    continue
-
-                # Check if additionalProperties is allowed either directly
-                # or via anyOf
-                allows_additional_properties = parent_schema.get(
-                    "additionalProperties", False
-                )
-                if not allows_additional_properties and "anyOf" in parent_schema:
-                    any_of_schemas = parent_schema.get("anyOf", [])
-                    if isinstance(any_of_schemas, list):
-                        for schema_option in any_of_schemas:
-                            if isinstance(schema_option, dict) and schema_option.get(
-                                "additionalProperties"
-                            ):
-                                allows_additional_properties = True
-                                break
-                            # Also allow when items have
-                            # additionalProperties (array of objects)
-                            if (
-                                isinstance(schema_option, dict)
-                                and "items" in schema_option
-                            ):
-                                items_schema = schema_option.get("items")
-                                if isinstance(items_schema, dict) and items_schema.get(
-                                    "additionalProperties"
-                                ):
-                                    allows_additional_properties = True
-                                    break
-
-                # Only require child in properties when
-                # additionalProperties is not allowed
-                if not allows_additional_properties:
-                    if not (
-                        isinstance(parent_schema, dict)
-                        and "properties" in parent_schema
-                        and isinstance(parent_schema["properties"], dict)
-                        and child in parent_schema["properties"]
-                    ):
-                        available_props = (
-                            list(parent_schema.get("properties", {}).keys())
-                            if isinstance(parent_schema, dict)
-                            else []
-                        )
-                        self.add_error(
-                            f"Invalid nested source output field "
-                            f"'{source_name}' in link '{link_id}' from "
-                            f"node '{source_id}' (block "
-                            f"'{block_name}' - {block_id}): Child "
-                            f"property '{child}' does not exist in "
-                            f"parent '{parent}' output schema. "
-                            f"Available properties: {available_props}"
-                        )
-                        valid = False
             else:
                 # Check simple (non-nested) source name
                 if source_name not in output_props:
@@ -479,7 +485,7 @@ class AgentValidator:
         Checks that for each link the sink_name references a valid input
         property in the sink block's inputSchema, and that every key in a
         node's input_default is a recognised input property. Also handles
-        nested inputs with _#_ notation and dynamic schemas for
+        nested inputs with _#_, _$_ and _@_ notation and dynamic schemas for
         AgentExecutorBlock.
 
         Args:
@@ -504,9 +510,14 @@ class AgentValidator:
 
         def get_input_props(node: dict[str, Any]) -> dict[str, Any]:
             block_id = node.get("block_id", "")
-            if block_id == AGENT_EXECUTOR_BLOCK_ID:
+            if block_id in (AGENT_EXECUTOR_BLOCK_ID, MCP_TOOL_BLOCK_ID):
                 input_default = node.get("input_default", {})
-                dynamic_input_schema = input_default.get("input_schema", {})
+                dynamic_input_schema_field = (
+                    "input_schema"
+                    if block_id == AGENT_EXECUTOR_BLOCK_ID
+                    else "tool_input_schema"  # MCPToolBlock
+                )
+                dynamic_input_schema = input_default.get(dynamic_input_schema_field, {})
                 if not isinstance(dynamic_input_schema, dict):
                     dynamic_input_schema = {}
                 dynamic_props = dynamic_input_schema.get("properties", {})
@@ -523,56 +534,17 @@ class AgentValidator:
             block_name: str,
             block_id: str,
         ) -> bool:
-            parent, child = field_name.split(DICT_SPLIT, 1)
-            parent_schema = input_props.get(parent)
-            if not parent_schema:
+            detail = _check_nested_chain(input_props, field_name)
+            if detail:
                 self.add_error(
-                    f"{context}: Parent property '{parent}' does not "
-                    f"exist in block '{block_name}' ({block_id}) input "
-                    f"schema."
+                    f"{context}: {detail} "
+                    f"(block '{block_name}' - {block_id} input schema)"
                 )
                 return False
-
-            allows_additional = parent_schema.get("additionalProperties", False)
-            # Only anyOf is checked here because Pydantic's JSON schema
-            # emits optional/union fields via anyOf. allOf and oneOf are
-            # not currently used by any block's dict-typed inputs, so
-            # false positives from them are not a concern in practice.
-            if not allows_additional and "anyOf" in parent_schema:
-                for schema_option in parent_schema.get("anyOf", []):
-                    if not isinstance(schema_option, dict):
-                        continue
-                    if schema_option.get("additionalProperties"):
-                        allows_additional = True
-                        break
-                    items_schema = schema_option.get("items")
-                    if isinstance(items_schema, dict) and items_schema.get(
-                        "additionalProperties"
-                    ):
-                        allows_additional = True
-                        break
-
-            if not allows_additional:
-                if not (
-                    isinstance(parent_schema, dict)
-                    and "properties" in parent_schema
-                    and isinstance(parent_schema["properties"], dict)
-                    and child in parent_schema["properties"]
-                ):
-                    available = (
-                        list(parent_schema.get("properties", {}).keys())
-                        if isinstance(parent_schema, dict)
-                        else []
-                    )
-                    self.add_error(
-                        f"{context}: Child property '{child}' does not "
-                        f"exist in parent '{parent}' of block "
-                        f"'{block_name}' ({block_id}) input schema. "
-                        f"Available properties: {available}"
-                    )
-                    return False
             return True
 
+        # Built once per node: merging a node's dynamic properties copies them all.
+        sink_input_props: dict[str, dict[str, Any]] = {}
         for link in agent.get("links", []):
             sink_id = link.get("sink_id")
             sink_name = link.get("sink_name", "")
@@ -589,14 +561,16 @@ class AgentValidator:
 
             block_id = sink_node.get("block_id", "")
             block_name = block_names.get(block_id, "Unknown Block")
-            input_props = get_input_props(sink_node)
+            if sink_id not in sink_input_props:
+                sink_input_props[sink_id] = get_input_props(sink_node)
+            input_props = sink_input_props[sink_id]
 
             context = (
                 f"Invalid sink input field '{sink_name}' in link "
                 f"'{link_id}' to node '{sink_id}'"
             )
 
-            if DICT_SPLIT in sink_name:
+            if is_dynamic_field(sink_name):
                 if not check_nested_input(
                     input_props, sink_name, context, block_name, block_id
                 ):
@@ -638,7 +612,7 @@ class AgentValidator:
                     f"has unknown input_default key '{key}'"
                 )
 
-                if DICT_SPLIT in key:
+                if is_dynamic_field(key):
                     if not check_nested_input(
                         input_props, key, context, block_name, block_id
                     ):
@@ -657,21 +631,24 @@ class AgentValidator:
 
     def _collect_io_block_ids(
         self, blocks: list[dict[str, Any]]
-    ) -> tuple[set[str], set[str]]:
+    ) -> tuple[set[str], set[str], set[str]]:
         """
-        Build sets of all input/output block IDs from the blocks registry.
+        Build sets of all input/output/trigger block IDs from the blocks
+        registry.
 
-        Input/output blocks are identified by ``uiType`` (populated from
-        ``Block.block_type`` at registration time). Specialized subclasses
-        like ``AgentGoogleDriveFileInputBlock`` count as input blocks even
-        though they have their own block IDs — this matches the runtime
-        behavior, where any subclass of ``AgentInputBlock`` exposes a
-        user-facing input. The literal base IDs are always included so the
-        function works even when called with a minimal blocks list (e.g.
-        unit tests).
+        Input/output/trigger blocks are identified by ``uiType`` (populated
+        from ``Block.block_type`` at registration time). Specialized
+        subclasses like ``AgentGoogleDriveFileInputBlock`` count as input
+        blocks even though they have their own block IDs — this matches the
+        runtime behavior, where any subclass of ``AgentInputBlock`` exposes a
+        user-facing input. The literal base input/output IDs are always
+        included so the function works even when called with a minimal blocks
+        list (e.g. unit tests). Trigger blocks have no single base ID, so the
+        blocks list must carry their ``uiType`` to detect them.
         """
         input_ids: set[str] = {AGENT_INPUT_BLOCK_ID}
         output_ids: set[str] = {AGENT_OUTPUT_BLOCK_ID}
+        trigger_ids: set[str] = set()
         for block in blocks:
             block_id = block.get("id")
             if not block_id:
@@ -681,41 +658,56 @@ class AgentValidator:
                 input_ids.add(block_id)
             elif ui_type == "Output":
                 output_ids.add(block_id)
-        return input_ids, output_ids
+            elif ui_type in TRIGGER_UI_TYPES:
+                trigger_ids.add(block_id)
+        return input_ids, output_ids, trigger_ids
 
     def validate_io_blocks(
         self, agent: AgentDict, blocks: list[dict[str, Any]] | None = None
     ) -> bool:
         """
-        Validate that the agent has at least one input block and one output
-        block. These blocks define the agent's interface.
+        Validate that the agent has a way to be started and one output block.
+        These define the agent's interface.
 
-        Any block whose ``uiType`` is ``"Input"`` satisfies the input
-        requirement — including specialized variants like
-        ``AgentGoogleDriveFileInputBlock``, ``AgentDropdownInputBlock``,
-        ``AgentTableInputBlock``, etc. The equivalent applies for outputs.
-        This prevents the validator from forcing agents to keep a throwaway
-        base ``AgentInputBlock`` alongside a real specialized input.
+        Input requirement — satisfied by EITHER at least one input block OR at
+        least one trigger block:
+        - Any block whose ``uiType`` is ``"Input"`` (including specialized
+          variants like ``AgentGoogleDriveFileInputBlock``,
+          ``AgentDropdownInputBlock``, ``AgentTableInputBlock``, etc.).
+        - Any trigger block whose ``uiType`` is ``"Webhook"`` /
+          ``"Webhook (manual)"``. A triggered agent is started by an external
+          event and needs no user-facing input block, but may carry input
+          blocks beside the trigger for values the payload does not supply.
 
-        Returns True if both are present, False otherwise.
+        Output requirement — satisfied by at least one output block (any block
+        whose ``uiType`` is ``"Output"``). This matches the runtime behavior,
+        where any subclass of ``AgentOutputBlock`` surfaces an output, so the
+        validator never forces a throwaway base block alongside a real one.
+
+        Returns True if both requirements are met, False otherwise.
         """
         valid = True
-        input_ids, output_ids = self._collect_io_block_ids(blocks or [])
+        input_ids, output_ids, trigger_ids = self._collect_io_block_ids(blocks or [])
         node_block_ids = {
             node.get("block_id")
             for node in agent.get("nodes", [])
             if node.get("block_id")
         }
 
-        if not node_block_ids & input_ids:
+        has_input = bool(node_block_ids & input_ids)
+        has_trigger = bool(node_block_ids & trigger_ids)
+        if not has_input and not has_trigger:
             self.add_error(
-                f"Agent is missing an input block. Every agent must have at "
-                f"least one input block to define user-facing inputs. Add a "
-                f"node using the base AgentInputBlock (block_id: "
-                f"'{AGENT_INPUT_BLOCK_ID}') or any specialized input block "
-                f"subclass (e.g. AgentGoogleDriveFileInputBlock, "
-                f"AgentDropdownInputBlock, AgentShortTextInputBlock). Set "
-                f"input_default with 'name' and optionally 'title'."
+                f"Agent is missing an input or trigger block. Every agent must "
+                f"have at least one input block to define user-facing inputs, "
+                f"or one trigger block to be started by an external event. For "
+                f"a regular agent, add a node using the base AgentInputBlock "
+                f"(block_id: '{AGENT_INPUT_BLOCK_ID}') or any specialized input "
+                f"block subclass (e.g. AgentGoogleDriveFileInputBlock, "
+                f"AgentDropdownInputBlock, AgentShortTextInputBlock) and set "
+                f"input_default with 'name' and optionally 'title'. For a "
+                f"triggered agent, add a webhook trigger block; input blocks "
+                f"may sit beside it for values the event payload does not carry."
             )
             valid = False
 
@@ -768,6 +760,13 @@ class AgentValidator:
         if library_agents:
             library_agent_lookup = {la.get("graph_id", ""): la for la in library_agents}
 
+        # Linked and provided inputs per node id and sub-agent, found once even
+        # when nodes share both.
+        links_by_sink: dict[str, list[dict[str, Any]]] = {}
+        for link in links:
+            links_by_sink.setdefault(link.get("sink_id"), []).append(link)
+        linked_inputs: dict[tuple[str | None, str], tuple[set[str], set[str]]] = {}
+
         for node in nodes:
             if node.get("block_id") != AGENT_EXECUTOR_BLOCK_ID:
                 continue
@@ -815,12 +814,20 @@ class AgentValidator:
             sub_agent_properties = sub_agent_input_schema.get("properties", {})
 
             # Get all linked inputs to this node
-            linked_sub_agent_inputs: set[str] = set()
-            for link in links:
-                if link.get("sink_id") == node_id:
+            if (node_id, graph_id) not in linked_inputs:
+                linked_inputs[(node_id, graph_id)] = (set(), set())
+                for link in links_by_sink.get(node_id, []):
                     sink_name = link.get("sink_name", "")
                     if sink_name in sub_agent_properties:
-                        linked_sub_agent_inputs.add(sink_name)
+                        linked_inputs[(node_id, graph_id)][0].add(sink_name)
+                    # A link into part of an input (items_$_0) provides it too.
+                    if isinstance(sink_name, str):
+                        linked_inputs[(node_id, graph_id)][1].add(
+                            extract_base_field_name(sink_name)
+                        )
+            linked_sub_agent_inputs, provided_sub_agent_inputs = linked_inputs[
+                (node_id, graph_id)
+            ]
 
             # Check for hardcoded inputs that should be linked
             hardcoded_inputs = input_default.get("inputs", {})
@@ -868,7 +875,7 @@ class AgentValidator:
                 hardcoded_inputs if isinstance(hardcoded_inputs, dict) else {}
             )
             for req_input in sub_agent_required_inputs:
-                if req_input in linked_sub_agent_inputs:
+                if req_input in provided_sub_agent_inputs:
                     continue
                 # Check if fixer populated it with a schema default value
                 if req_input in hardcoded_inputs_dict:
@@ -993,6 +1000,15 @@ class AgentValidator:
             node_lookup = self._build_node_lookup(agent)
         non_tool_block_ids = {AGENT_INPUT_BLOCK_ID, AGENT_OUTPUT_BLOCK_ID}
 
+        # The nodes with a "tools" link to a downstream block
+        nodes_with_tools = {
+            link.get("source_id")
+            for link in links
+            if link.get("source_name") == "tools"
+            and node_lookup.get(link.get("sink_id", ""), {}).get("block_id")
+            not in non_tool_block_ids
+        }
+
         for node in nodes:
             if node.get("block_id") != TOOL_ORCHESTRATOR_BLOCK_ID:
                 continue
@@ -1044,15 +1060,7 @@ class AgentValidator:
                 )
                 valid = False
 
-            has_tools = any(
-                link.get("source_id") == node_id
-                and link.get("source_name") == "tools"
-                and node_lookup.get(link.get("sink_id", ""), {}).get("block_id")
-                not in non_tool_block_ids
-                for link in links
-            )
-
-            if not has_tools:
+            if node_id not in nodes_with_tools:
                 self.add_error(
                     f"OrchestratorBlock node '{customized_name}' "
                     f"({node_id}) has no downstream tool blocks connected. "
@@ -1111,6 +1119,7 @@ class AgentValidator:
         agent: AgentDict,
         blocks: list[dict[str, Any]],
         library_agents: list[dict[str, Any]] | None = None,
+        user_id: str | None = None,
     ) -> tuple[bool, str | None]:
         """
         Comprehensive validation of an agent against available blocks.
@@ -1123,7 +1132,50 @@ class AgentValidator:
         """
         logger.info("Validating agent...")
         self.errors = []
+        self.truncated = False
 
+        try:
+            all_passed = self._run_checks(agent, blocks, library_agents)
+        except _TooManyErrors:
+            all_passed = False
+            self.truncated = True
+            log_limit_hit(
+                "validation_errors",
+                user_id=user_id,
+                measured=len(self.errors),
+                cap=self.MAX_ERRORS,
+            )
+            self.errors.append(
+                f"More than {self.MAX_ERRORS} errors found; the rest are not "
+                f"listed. Fix the errors above and validate again."
+            )
+
+        if all_passed:
+            logger.info("Agent validation successful.")
+            return True, None
+        else:
+            error_message = "Workflow validation failed with the following errors:\n\n"
+            for i, error in enumerate(self.errors, 1):
+                error_message += f"{i}. {error}\n"
+
+            logger.warning(f"Agent validation failed: {error_message}")
+            return False, error_message
+
+    @property
+    def listed_error_count(self) -> int:
+        """Errors listed, without the summary line the cap appends.
+
+        A floor on the agent's errors when ``truncated``: the run stopped there.
+        """
+        return len(self.errors) - 1 if self.truncated else len(self.errors)
+
+    def _run_checks(
+        self,
+        agent: AgentDict,
+        blocks: list[dict[str, Any]],
+        library_agents: list[dict[str, Any]] | None = None,
+    ) -> bool:
+        """Run every check of ``validate``. Returns True if all of them pass."""
         # Build node lookup once and share across validation methods
         node_lookup = self._build_node_lookup(agent)
 
@@ -1186,15 +1238,200 @@ class AgentValidator:
                 )
             )
 
-        all_passed = all(check[1] for check in checks)
+        return all(check[1] for check in checks)
 
-        if all_passed:
-            logger.info("Agent validation successful.")
-            return True, None
+
+def _check_nested_chain(
+    props: dict[str, Any], field_name: str, *, is_output: bool = False
+) -> str | None:
+    """Walk a dynamic field's ``_#_`` / ``_@_`` / ``_$_`` chain through declared
+    schema levels, parsed the way the executor parses it.
+
+    Returns an error detail string, or None when the chain is valid or can
+    only be resolved at runtime. Levels that declare ``properties`` or are
+    arrays are verified strictly; levels that allow additional properties, or
+    are untyped (``Any`` / object without declared properties), accept any
+    remaining chain — the executor's dynamic field delivery resolves those
+    at run time.
+    """
+    try:
+        # Graph save's own check, at every depth: size, attribute names, indices.
+        assert_safe_pin_name(field_name, is_output=is_output)
+        parsed = parse_dynamic_field(field_name)
+    except ValueError as e:
+        return f"'{field_name}' is not a valid field path: {e}"
+    if parsed is None:
+        return f"'{field_name}' is not a valid field path"
+    base, steps = parsed
+    schema = props.get(base)
+    if schema is None:
+        return (
+            f"Parent property '{base}' does not exist. "
+            f"Available properties: {list(props)}"
+        )
+
+    path = base
+    for delimiter, step in steps:
+        if not isinstance(schema, dict):
+            return None
+        # The run passes an object as a dict: _@_ reads None from it, and a write
+        # replaces it with a bare object.
+        if delimiter == OBJC_SPLIT and "object" in _schema_types(schema):
+            return (
+                f"'{path}' is an object, which the run passes as a dict, so "
+                f"'{OBJC_SPLIT}{step}' can't reach it; use '{path}{DICT_SPLIT}{step}'"
+            )
+        if delimiter == LIST_SPLIT:
+            schema, error = _list_item_schema(schema, path, step)
         else:
-            error_message = "Agent validation failed with the following errors:\n\n"
-            for i, error in enumerate(self.errors, 1):
-                error_message += f"{i}. {error}\n"
+            schema, error = _child_schema(schema, path, step)
+        if schema is None:
+            return error
+        path = f"{path}{delimiter}{step}"
+    return None
 
-            logger.warning(f"Agent validation failed: {error_message}")
-            return False, error_message
+
+def _child_schema(
+    schema: dict[str, Any], path: str, child: str
+) -> tuple[dict[str, Any] | None, str | None]:
+    """One ``_#_`` / ``_@_`` step: the child's schema, or (None, why not);
+    (None, None) when only the run can tell."""
+    if _allows_additional_properties(schema):
+        return None, None
+    schema = _resolve_optional_union(schema) or schema
+    declared = schema.get("properties")
+    if isinstance(declared, dict) and declared:
+        if child not in declared:
+            return None, (
+                f"Child property '{child}' does not exist in parent "
+                f"'{path}'. Available properties: {list(declared)}"
+            )
+        return declared[child], None
+    if _is_scalar_schema(schema):
+        return None, (
+            f"Parent '{path}' has type '{_schema_display_type(schema)}' "
+            f"and has no extractable sub-fields"
+        )
+    return None, None
+
+
+def _list_item_schema(
+    schema: dict[str, Any], path: str, index: str
+) -> tuple[dict[str, Any] | None, str | None]:
+    """One ``_$_`` step: the list's item schema, or (None, why not);
+    (None, None) when only the run can tell."""
+    if not (index.isascii() and index.isdigit()):
+        return None, f"List index '{index}' after '{path}' is not a whole number"
+    # Optional[Any] resolves to an untyped {}, which is falsy but not "no branch".
+    resolved = _resolve_optional_union(schema)
+    schema = schema if resolved is None else resolved
+    if schema.get("type") == "array":
+        return schema.get("items", {}), None
+    types = _schema_types(schema)
+    if not types or "array" in types:
+        return None, None
+    return None, f"Parent '{path}' has type '{' | '.join(types)}' and is not a list"
+
+
+def _allows_additional_properties(schema: dict[str, Any]) -> bool:
+    """True when *schema* accepts arbitrary keys (directly or via anyOf).
+
+    Only anyOf is checked because Pydantic's JSON schema emits optional /
+    union fields via anyOf; allOf and oneOf are not used by any block's
+    dict-typed fields.
+    """
+    if schema.get("additionalProperties"):
+        return True
+    for option in schema.get("anyOf", []):
+        if not isinstance(option, dict):
+            continue
+        if option.get("additionalProperties"):
+            return True
+        items = option.get("items")
+        if isinstance(items, dict) and items.get("additionalProperties"):
+            return True
+    return False
+
+
+def _is_scalar_schema(schema: dict[str, Any]) -> bool:
+    """True when *schema* is a concrete non-object type (no sub-fields)."""
+    schema_type = schema.get("type")
+    if isinstance(schema_type, str) and schema_type in (
+        "string",
+        "integer",
+        "number",
+        "boolean",
+        "array",
+    ):
+        return True
+    if "anyOf" in schema:
+        options = [
+            option
+            for option in schema["anyOf"]
+            if isinstance(option, dict) and option.get("type") != "null"
+        ]
+        return bool(options) and all(_is_scalar_schema(o) for o in options)
+    return False
+
+
+def _resolve_optional_union(schema: dict[str, Any]) -> dict[str, Any] | None:
+    """Pick the single non-null branch of an optional-union schema.
+
+    Pydantic emits ``Optional[X]`` as ``anyOf: [X, {type: null}]``. Descending
+    into the X branch keeps declared object properties strictly validated
+    instead of the whole level being treated as untyped (which would accept
+    nonexistent children). Multi-branch unions keep the permissive fallback —
+    they cannot be verified statically.
+    """
+    options = [
+        o
+        for o in schema.get("anyOf", [])
+        if isinstance(o, dict) and o.get("type") != "null"
+    ]
+    if len(options) == 1:
+        return options[0]
+    return None
+
+
+def _dynamic_required_inputs(node: dict[str, Any]) -> list[str]:
+    """Required argument names from a node's dynamic input schema.
+
+    AgentExecutorBlock nodes carry the sub-agent's input schema in
+    ``input_default["input_schema"]``; MCPToolBlock nodes carry the MCP
+    tool's schema in ``input_default["tool_input_schema"]``. Their static
+    block schemas say nothing about these per-node requirements.
+    """
+    block_id = node.get("block_id", "")
+    if block_id not in (AGENT_EXECUTOR_BLOCK_ID, MCP_TOOL_BLOCK_ID):
+        return []
+    schema_field = (
+        "input_schema" if block_id == AGENT_EXECUTOR_BLOCK_ID else "tool_input_schema"
+    )
+    schema = node.get("input_default", {}).get(schema_field, {})
+    if not isinstance(schema, dict):
+        return []
+    required = schema.get("required")
+    if not isinstance(required, list):
+        return []
+    return [name for name in required if isinstance(name, str)]
+
+
+def _schema_display_type(schema: dict[str, Any]) -> str:
+    """Human-readable type label for error messages.
+
+    anyOf schemas have no direct ``type`` key — render the union of their
+    branch types (e.g. ``string | null``) instead of the literal ``None``.
+    """
+    return " | ".join(_schema_types(schema)) or "unknown"
+
+
+def _schema_types(schema: dict[str, Any]) -> list[str]:
+    """The type names a schema declares, directly or across its anyOf branches."""
+    schema_type = schema.get("type")
+    if isinstance(schema_type, str):
+        return [schema_type]
+    return [
+        o["type"]
+        for o in schema.get("anyOf", [])
+        if isinstance(o, dict) and isinstance(o.get("type"), str)
+    ]

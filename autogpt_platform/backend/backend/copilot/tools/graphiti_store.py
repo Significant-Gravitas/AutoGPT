@@ -3,8 +3,12 @@
 import logging
 from typing import Any
 
-from backend.copilot.graphiti.config import is_enabled_for_user
-from backend.copilot.graphiti.ingest import enqueue_episode
+from backend.copilot.graphiti.client import derive_org_group_id, derive_team_group_id
+from backend.copilot.graphiti.ingest import (
+    MAX_EPISODE_BODY_BYTES,
+    enqueue_episode,
+    resolve_user_name,
+)
 from backend.copilot.graphiti.memory_model import (
     MemoryEnvelope,
     MemoryKind,
@@ -14,7 +18,21 @@ from backend.copilot.graphiti.memory_model import (
     RuleMemory,
     SourceKind,
 )
+from backend.copilot.graphiti.multiplayer import MULTIPLAYER_MEMORY_OFF
+from backend.copilot.graphiti.rollout import (
+    SHARED_MEMORY_DISABLED,
+    shared_memory_enabled,
+)
+from backend.copilot.graphiti.scope_resolution import resolve_memory_scope
+from backend.copilot.graphiti.tiers import (
+    TierError,
+    can_write_org_memory,
+    hold_buffer_enabled,
+    is_org_admin,
+    resolve_store_team,
+)
 from backend.copilot.model import ChatSession
+from backend.data.tenancy import ResourceAccess
 
 from .base import BaseTool
 from .models import ErrorResponse, MemoryStoreResponse, ToolResponseBase
@@ -23,7 +41,7 @@ logger = logging.getLogger(__name__)
 
 
 class MemoryStoreTool(BaseTool):
-    """Store a memory/fact in the user's temporal knowledge graph."""
+    """Store a fact in the current assistant's temporal knowledge graph."""
 
     @property
     def name(self) -> str:
@@ -32,7 +50,8 @@ class MemoryStoreTool(BaseTool):
     @property
     def description(self) -> str:
         return (
-            "Store a memory or fact about the user for future recall. "
+            "Store a memory or fact about the user for this assistant to recall "
+            "in future sessions. "
             "Use when the user shares preferences, business context, decisions, "
             "relationships, or other important information worth remembering "
             "across sessions. Supports optional metadata for scoping and classification."
@@ -50,6 +69,23 @@ class MemoryStoreTool(BaseTool):
                 "content": {
                     "type": "string",
                     "description": "The information to remember. Be concise but complete.",
+                },
+                "tier": {
+                    "type": "string",
+                    "enum": ["personal", "team", "org"],
+                    "description": (
+                        "Where to store: 'personal' (default, private), 'team' "
+                        "(shared with a team), or 'org' (org-wide). Non-admin "
+                        "team/org stores may be held for admin review."
+                    ),
+                    "default": "personal",
+                },
+                "team_id": {
+                    "type": "string",
+                    "description": (
+                        "Team id for tier='team' when you're in more than one "
+                        "team; defaults to the session's team."
+                    ),
                 },
                 "source_description": {
                     "type": "string",
@@ -152,6 +188,10 @@ class MemoryStoreTool(BaseTool):
     def requires_auth(self) -> bool:
         return True
 
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "create"
+
     async def _execute(
         self,
         user_id: str | None,
@@ -163,6 +203,8 @@ class MemoryStoreTool(BaseTool):
         source_kind: str = "user_asserted",
         scope: str = "real:global",
         memory_kind: str = "fact",
+        tier: str = "personal",
+        team_id: str = "",
         rule: dict | None = None,
         procedure: dict | None = None,
         **kwargs,
@@ -172,16 +214,25 @@ class MemoryStoreTool(BaseTool):
                 message="Authentication required to store memories.",
                 session_id=session.session_id,
             )
-
-        if not await is_enabled_for_user(user_id):
+        if session.is_multiplayer:
             return ErrorResponse(
-                message="Memory features are not enabled for your account.",
+                message=MULTIPLAYER_MEMORY_OFF,
                 session_id=session.session_id,
             )
 
         if not name or not content:
             return ErrorResponse(
                 message="Both 'name' and 'content' are required.",
+                session_id=session.session_id,
+            )
+
+        try:
+            memory_scope = await resolve_memory_scope(
+                user_id, session.expert_id, session.organization_id
+            )
+        except ValueError:
+            return ErrorResponse(
+                message="Invalid user ID for memory operations.",
                 session_id=session.session_id,
             )
 
@@ -214,24 +265,133 @@ class MemoryStoreTool(BaseTool):
         except ValueError:
             resolved_kind = MemoryKind.fact
 
+        # Richer provenance grain so the ratification loop can find the
+        # originating message, not just the originating session
+        # (audit §6.12 / §6.15 #6).  The latest message in the session
+        # is the user turn that triggered the tool call.
+        latest_seq: int | None = None
+        if session.messages:
+            latest_seq = session.messages[-1].sequence
+        if latest_seq is not None:
+            provenance = f"session:{session.session_id}#msg:{latest_seq}"
+        else:
+            provenance = f"session:{session.session_id}"
+
+        # --- Tier routing + write governance ---
+        # Personal (default): private group, always active — unchanged path.
+        # Shared tiers (team/org): governed by membership role + the org's
+        # hold-buffer setting. Non-admin writes land 'tentative' (a review
+        # buffer) when the buffer is on; admins — and everyone when the
+        # buffer is off — land 'active'. The governed status is stamped onto
+        # the edge (edge_metadata) so admin review can query it natively.
+        resolved_tier = tier if tier in ("personal", "team", "org") else "personal"
+        if resolved_tier != "personal" and not await shared_memory_enabled(user_id):
+            return ErrorResponse(
+                message=SHARED_MEMORY_DISABLED, session_id=session.session_id
+            )
+        memory_status = MemoryStatus.active
+        target_group_id: str | None = None  # None → personal path in enqueue
+        resource_org_id: str | None = None
+        resource_team_id: str | None = None
+
+        if resolved_tier == "org":
+            org_id = session.organization_id
+            if not org_id:
+                return ErrorResponse(
+                    message=(
+                        "Storing to organization memory requires a session "
+                        "attached to an organization."
+                    ),
+                    session_id=session.session_id,
+                )
+            # Re-verify ACTIVE org membership: session.organization_id is only
+            # checked at session creation, so a revoked/stale membership must
+            # not reach the org write path (mirrors the team tier below).
+            if not await can_write_org_memory(user_id, org_id):
+                return ErrorResponse(
+                    message=(
+                        "You do not have resource access to this organization, so "
+                        "you cannot store to its organization memory."
+                    ),
+                    session_id=session.session_id,
+                )
+            admin = await is_org_admin(user_id, org_id)
+            held = (not admin) and await hold_buffer_enabled(org_id)
+            memory_status = MemoryStatus.tentative if held else MemoryStatus.active
+            target_group_id = derive_org_group_id(org_id)
+            resource_org_id = org_id
+
+        elif resolved_tier == "team":
+            org_id = session.organization_id
+            if not org_id:
+                return ErrorResponse(
+                    message=(
+                        "Storing to team memory requires a session attached to "
+                        "an organization."
+                    ),
+                    session_id=session.session_id,
+                )
+            try:
+                membership = await resolve_store_team(
+                    user_id, org_id, session.team_id, team_id or None
+                )
+            except TierError as exc:
+                return ErrorResponse(message=exc.message, session_id=session.session_id)
+            admin = membership.is_admin
+            held = (not admin) and await hold_buffer_enabled(org_id)
+            memory_status = MemoryStatus.tentative if held else MemoryStatus.active
+            target_group_id = derive_team_group_id(membership.team_id)
+            resource_org_id = org_id
+            resource_team_id = membership.team_id
+
         envelope = MemoryEnvelope(
+            user=await resolve_user_name(user_id),
             content=content,
             source_kind=resolved_source,
             scope=scope,
             memory_kind=resolved_kind,
-            status=MemoryStatus.active,
-            provenance=session.session_id,
+            status=memory_status,
+            provenance=provenance,
             rule=rule_model,
             procedure=procedure_model,
         )
 
+        edge_metadata = {
+            "status": memory_status.value,
+            "source_kind": resolved_source.value,
+            "scope": scope,
+            "confidence": None,
+            "provenance": provenance,
+        }
+
+        episode_body = envelope.model_dump_json()
+
+        # ``enqueue_episode`` returns False for BOTH the oversized-body
+        # rejection (permanent) and a full queue (transient). Pre-check
+        # the size here so the LLM gets an actionable, non-retryable
+        # message instead of the retryable queue-full one — retrying an
+        # oversized store_memory call can never succeed.
+        if len(episode_body.encode("utf-8")) > MAX_EPISODE_BODY_BYTES:
+            return ErrorResponse(
+                message=(
+                    "Memory content is too large to store. Do not retry with "
+                    "the same content — split it into smaller, more focused "
+                    "memories and store each one separately."
+                ),
+                session_id=session.session_id,
+            )
+
         queued = await enqueue_episode(
-            user_id,
+            memory_scope,
             session.session_id,
             name=name,
-            episode_body=envelope.model_dump_json(),
+            episode_body=episode_body,
             source_description=source_description,
             is_json=True,
+            group_id=target_group_id,
+            edge_metadata=edge_metadata,
+            organization_id=resource_org_id,
+            team_id=resource_team_id,
         )
 
         if not queued:
@@ -240,8 +400,18 @@ class MemoryStoreTool(BaseTool):
                 session_id=session.session_id,
             )
 
+        if memory_status == MemoryStatus.tentative:
+            message = (
+                f"Memory '{name}' submitted to {resolved_tier} memory and is "
+                f"pending admin review before it becomes active."
+            )
+        elif resolved_tier == "personal":
+            message = f"Memory '{name}' queued for storage."
+        else:
+            message = f"Memory '{name}' queued for storage in {resolved_tier} memory."
+
         return MemoryStoreResponse(
-            message=f"Memory '{name}' queued for storage.",
+            message=message,
             session_id=session.session_id,
             memory_name=name,
         )

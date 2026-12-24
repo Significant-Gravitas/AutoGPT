@@ -258,7 +258,7 @@ class TestMakeHashable:
 
     def test_list_returns_tuple(self):
         result = _make_hashable([1, 2, 3])
-        assert result == (1, 2, 3)
+        assert result == ("list", (1, 2, 3))
 
     def test_same_dict_same_hash(self):
         assert _make_hashable({"a": 1, "b": 2}) == _make_hashable({"a": 1, "b": 2})
@@ -274,16 +274,60 @@ class TestMakeHashable:
 
     def test_tuple_hashable(self):
         result = _make_hashable((1, 2, 3))
-        assert result == (1, 2, 3)
+        assert result == ("list", (1, 2, 3))
         hash(result)
 
     def test_boolean(self):
-        result = _make_hashable(True)
-        assert result is True
+        assert _make_hashable(True) == ("bool", True)
 
     def test_float(self):
         result = _make_hashable(3.14)
         assert result == 3.14
+
+
+@pytest.mark.parametrize(
+    "compare",
+    [
+        _deduplicate_list,
+        lambda items: ListDifferenceBlock()._compute_difference(items, items[:1]),
+        lambda items: ListDifferenceBlock()._compute_symmetric_difference(
+            items, items[:1]
+        ),
+        lambda items: ListIntersectionBlock()._compute_intersection(items, items[1:]),
+    ],
+)
+def test_items_are_found_by_key_not_compared_with_each_other(compare):
+    compared = 0
+
+    class Number(int):
+        def __hash__(self):
+            return 0
+
+        def __eq__(self, other):
+            nonlocal compared
+            compared += 1
+            return int.__eq__(self, other)
+
+    compare([[Number(k)] for k in range(300)])
+
+    assert compared == 0
+
+
+def test_equal_numbers_are_duplicates():
+    items = [1, 1.0, 0, -0.0, 2**62, float(2**62), 0.5, 0.5]
+
+    assert _deduplicate_list(items) == [1, 0, 2**62, 0.5]
+
+
+def test_equal_sets_are_duplicates_whatever_their_order():
+    # {8, 16} and {16, 8} share a hash slot, so they iterate in different orders.
+    assert _deduplicate_list([{8, 16}, {16, 8}]) == [{8, 16}]
+
+
+def test_numbers_too_long_for_repr_are_deduplicated():
+    big = 10**5000
+
+    assert _deduplicate_list([big, big, -big]) == [big, -big]
 
 
 class TestFilterNoneValues:
@@ -364,6 +408,22 @@ class TestInterleaveListsHelper:
         """All-None inputs should return empty list, not crash."""
         assert _interleave_lists([None, None, None]) == []  # type: ignore[arg-type]
 
+    def test_empty_lists_are_not_visited_per_position(self):
+        lengths_read = 0
+
+        class CountingList(list):
+            def __len__(self):
+                nonlocal lengths_read
+                lengths_read += 1
+                return super().__len__()
+
+        empties = [CountingList() for _ in range(1000)]
+        result = _interleave_lists([list(range(1000)), *empties])
+
+        assert result == list(range(1000))
+        # One read per empty list; visiting each at every position is 1,000,000.
+        assert lengths_read <= 2 * len(empties)
+
 
 class TestComputeNestingDepthEdgeCases:
     """Tests for _compute_nesting_depth with deeply nested input."""
@@ -393,6 +453,47 @@ class TestMakeHashableMixedKeys:
         d1 = {1: "a", "b": 2}
         d2 = {1: "a", "b": 2}
         assert _make_hashable(d1) == _make_hashable(d2)
+
+
+class TestMakeHashableDistinctTypes:
+    """_make_hashable must not map JSON-distinct values onto the same key."""
+
+    def test_bool_distinct_from_int(self):
+        assert _make_hashable(True) != _make_hashable(1)
+        assert _make_hashable(False) != _make_hashable(0)
+
+    def test_empty_list_distinct_from_empty_dict(self):
+        assert _make_hashable([]) != _make_hashable({})
+
+    def test_dict_distinct_from_list_of_pairs(self):
+        assert _make_hashable({"a": 1}) != _make_hashable([["a", 1]])
+
+    def test_dict_and_bool_distinct_from_lists_spelling_their_tag(self):
+        assert _make_hashable({}) != _make_hashable(["dict", []])
+        assert _make_hashable(True) != _make_hashable(["bool", 1])
+        assert _make_hashable(False) != _make_hashable(["bool", 0])
+
+    def test_dedupe_keeps_distinct_values(self):
+        items = [[], {}, 1, True, {"a": 1}, [["a", 1]], 0, False]
+        assert _deduplicate_list(items) == items
+
+    def test_dedupe_keeps_lists_spelling_a_tag(self):
+        items = [{}, ["dict", []], True, ["bool", 1], {"a": True}, {"a": ["bool", 1]}]
+        assert _deduplicate_list(items) == items
+
+    def test_dedupe_still_merges_equal_values(self):
+        assert _deduplicate_list([True, True, {"a": [1]}, {"a": [1]}]) == [
+            True,
+            {"a": [1]},
+        ]
+
+    def test_difference_does_not_match_distinct_values(self):
+        block = ListDifferenceBlock()
+        assert block._compute_difference([1, 0, {}], [True, False, []]) == [1, 0, {}]
+
+    def test_intersection_does_not_match_distinct_values(self):
+        block = ListIntersectionBlock()
+        assert block._compute_intersection([1, 0, {}], [True, False, []]) == []
 
 
 class TestZipListsNoneHandling:
@@ -579,6 +680,20 @@ class TestConcatenateListsBlockManual:
         ):
             results[name] = value
         assert results["concatenated_list"] == [3, 1, 2, 4]
+
+    @pytest.mark.asyncio
+    async def test_deduplication_keeps_values_of_different_kinds(self):
+        """[] and {}, 1 and True, a dict and its pairs all stay; 1.0 merges into 1."""
+        results = {}
+        async for name, value in self.block.run(
+            ConcatenateListsBlock.Input(
+                lists=[[[], {}], [1, True, 1.0], [{"a": 1}, [["a", 1]]]],
+                deduplicate=True,
+            )
+        ):
+            results[name] = value
+        assert results["concatenated_list"] == [[], {}, 1, True, {"a": 1}, [["a", 1]]]
+        assert results["length"] == 6
 
     @pytest.mark.asyncio
     async def test_remove_none_enabled(self):

@@ -21,10 +21,15 @@ import {
   DropdownMenuTrigger,
 } from "@/components/molecules/DropdownMenu/DropdownMenu";
 import { useToast } from "@/components/molecules/Toast/use-toast";
-import { DotsThreeVertical } from "@phosphor-icons/react";
+import {
+  getTenantRequestInit,
+  getTeamScopedQueryKey,
+} from "@/components/contextual/TeamPicker/helpers";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { CreateTemplateModal } from "../../../selected-views/SelectedRunView/components/CreateTemplateModal/CreateTemplateModal";
+import { MoreVerticalIcon } from "@hugeicons/core-free-icons";
+import { Icon } from "@/components/atoms/Icon/Icon";
 
 interface Props {
   agent: LibraryAgent;
@@ -38,11 +43,17 @@ export function TaskActionsDropdown({ agent, run, onDeleted }: Props) {
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const [isCreateTemplateModalOpen, setIsCreateTemplateModalOpen] =
     useState(false);
+  const organizationId = agent.organization_id ?? null;
+  const teamId = agent.team_id ?? null;
 
   const { mutateAsync: deleteRun, isPending: isDeletingRun } =
-    useDeleteV1DeleteGraphExecution();
+    useDeleteV1DeleteGraphExecution({
+      request: getTenantRequestInit(organizationId, teamId),
+    });
 
-  const { mutateAsync: createPreset } = usePostV2CreateANewPreset();
+  const { mutateAsync: createPreset } = usePostV2CreateANewPreset({
+    request: getTenantRequestInit(organizationId, teamId),
+  });
 
   async function handleDeleteRun() {
     try {
@@ -51,7 +62,11 @@ export function TaskActionsDropdown({ agent, run, onDeleted }: Props) {
       toast({ title: "Task deleted" });
 
       await queryClient.refetchQueries({
-        queryKey: getGetV1ListGraphExecutionsQueryKey(agent.graph_id),
+        queryKey: getTeamScopedQueryKey(
+          getGetV1ListGraphExecutionsQueryKey(agent.graph_id),
+          organizationId,
+          teamId,
+        ),
       });
 
       setShowDeleteDialog(false);
@@ -70,7 +85,8 @@ export function TaskActionsDropdown({ agent, run, onDeleted }: Props) {
 
   async function handleCreateTemplate(name: string, description: string) {
     try {
-      const res = await createPreset({
+      // A failed save throws: the API client raises on any non-2xx answer.
+      await createPreset({
         data: {
           name,
           description,
@@ -78,19 +94,19 @@ export function TaskActionsDropdown({ agent, run, onDeleted }: Props) {
         },
       });
 
-      if (res.status === 200) {
-        toast({
-          title: "Template created",
-        });
+      toast({
+        title: "Template created",
+      });
 
-        queryClient.invalidateQueries({
-          queryKey: getGetV2ListPresetsQueryKey({
-            graph_id: agent.graph_id,
-          }),
-        });
+      queryClient.invalidateQueries({
+        queryKey: getTeamScopedQueryKey(
+          getGetV2ListPresetsQueryKey({ graph_id: agent.graph_id }),
+          organizationId,
+          teamId,
+        ),
+      });
 
-        setIsCreateTemplateModalOpen(false);
-      }
+      return true;
     } catch (error: unknown) {
       toast({
         title: "Failed to create template",
@@ -100,6 +116,7 @@ export function TaskActionsDropdown({ agent, run, onDeleted }: Props) {
             : "An unexpected error occurred.",
         variant: "destructive",
       });
+      return false;
     }
   }
 
@@ -108,11 +125,11 @@ export function TaskActionsDropdown({ agent, run, onDeleted }: Props) {
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <button
-            className="ml-auto shrink-0 rounded p-1 hover:bg-gray-100"
+            className="ml-auto shrink-0 rounded p-1 text-foreground-subtle hover:bg-surface-hover"
             onClick={(e) => e.stopPropagation()}
             aria-label="More actions"
           >
-            <DotsThreeVertical className="h-5 w-5 text-gray-400" />
+            <Icon icon={MoreVerticalIcon} className="h-5 w-5" />
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
@@ -121,7 +138,6 @@ export function TaskActionsDropdown({ agent, run, onDeleted }: Props) {
               e.stopPropagation();
               setIsCreateTemplateModalOpen(true);
             }}
-            className="flex items-center gap-2"
           >
             Save as template
           </DropdownMenuItem>
@@ -131,7 +147,6 @@ export function TaskActionsDropdown({ agent, run, onDeleted }: Props) {
               e.stopPropagation();
               setShowDeleteDialog(true);
             }}
-            className="flex items-center gap-2"
           >
             Delete task
           </DropdownMenuItem>

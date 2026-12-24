@@ -10,8 +10,9 @@ from strenum import StrEnum
 import backend.data.integrations as integrations
 from backend.data.model import Credentials
 from backend.integrations.providers import ProviderName
-from backend.util.exceptions import MissingConfigError
+from backend.util.exceptions import MissingConfigError, WebhookRegistrationError
 from backend.util.settings import Config
+from backend.util.url_redaction import mask_credential
 
 from .utils import webhook_ingress_url
 
@@ -22,11 +23,17 @@ WT = TypeVar("WT", bound=StrEnum)
 
 
 class BaseWebhooksManager(ABC, Generic[WT]):
-    # --8<-- [start:BaseWebhooksManager1]
     PROVIDER_NAME: ClassVar[ProviderName]
-    # --8<-- [end:BaseWebhooksManager1]
 
     WebhookType: WT
+
+    # Whether finding or making a webhook can change one already live with its
+    # provider, as Telegram updates a bot's one webhook in place. A triggered
+    # preset sets up such a webhook inside its write's check, so a write the
+    # check refuses changes nothing with the provider
+    # (`backend.api.features.library.triggers`); any other registers first,
+    # holding none of the scope's locks while the provider answers.
+    CHANGES_LIVE_WEBHOOK_IN_PLACE: ClassVar[bool] = False
 
     async def get_suitable_auto_webhook(
         self,
@@ -35,6 +42,8 @@ class BaseWebhooksManager(ABC, Generic[WT]):
         webhook_type: WT,
         resource: str,
         events: list[str],
+        organization_id: str | None = None,
+        team_id: str | None = None,
     ) -> integrations.Webhook:
         if not app_config.platform_base_url:
             raise MissingConfigError(
@@ -46,9 +55,12 @@ class BaseWebhooksManager(ABC, Generic[WT]):
             credentials_id=credentials.id,
             webhook_type=webhook_type,
             resource=resource,
+            organization_id=organization_id,
+            team_id=team_id,
             events=events,
         ):
-            return webhook
+            if self._matches_tenancy(webhook, organization_id, team_id):
+                return webhook
 
         return await self._create_webhook(
             user_id=user_id,
@@ -56,6 +68,8 @@ class BaseWebhooksManager(ABC, Generic[WT]):
             events=events,
             resource=resource,
             credentials=credentials,
+            organization_id=organization_id,
+            team_id=team_id,
         )
 
     async def get_manual_webhook(
@@ -65,6 +79,9 @@ class BaseWebhooksManager(ABC, Generic[WT]):
         events: list[str],
         graph_id: Optional[str] = None,
         preset_id: Optional[str] = None,
+        *,
+        organization_id: str,
+        team_id: str | None = None,
     ) -> integrations.Webhook:
         """
         Tries to find an existing webhook tied to `graph_id`/`preset_id`,
@@ -76,6 +93,13 @@ class BaseWebhooksManager(ABC, Generic[WT]):
         If an existing webhook is found, we check if the events match and update them
         if necessary. We do this rather than creating a new webhook
         to avoid changing the webhook URL for existing manual webhooks.
+
+        The lookup is tenancy-tolerant on purpose: the webhook's org/team must
+        follow the graph/preset it triggers, so when the parent's tenancy moved
+        (e.g. an expert preset rehomed to the owner's personal org) the row is
+        rehomed to `organization_id`/`team_id` in place. Minting a replacement
+        instead would change the ingress URL and silently break the external
+        system that keeps POSTing to the old one.
         """
         if (graph_id or preset_id) and (
             current_webhook := await integrations.find_webhook_by_graph_and_props(
@@ -86,6 +110,12 @@ class BaseWebhooksManager(ABC, Generic[WT]):
                 preset_id=preset_id,
             )
         ):
+            if not self._matches_tenancy(current_webhook, organization_id, team_id):
+                current_webhook = await integrations.set_webhook_tenancy(
+                    current_webhook.id,
+                    organization_id=organization_id,
+                    team_id=team_id,
+                )
             if set(current_webhook.events) != set(events):
                 current_webhook = await integrations.update_webhook(
                     current_webhook.id, events=events
@@ -97,26 +127,68 @@ class BaseWebhooksManager(ABC, Generic[WT]):
             webhook_type=webhook_type,
             events=events,
             register=False,
+            organization_id=organization_id,
+            team_id=team_id,
         )
+
+    @staticmethod
+    def _matches_tenancy(
+        webhook: integrations.Webhook,
+        organization_id: str | None,
+        team_id: str | None,
+    ) -> bool:
+        return webhook.organization_id == organization_id and webhook.team_id == team_id
 
     async def prune_webhook_if_dangling(
         self, user_id: str, webhook_id: str, credentials: Optional[Credentials]
     ) -> bool:
-        webhook = await integrations.get_webhook(webhook_id, include_relations=True)
-        if webhook.triggered_nodes or webhook.triggered_presets:
+        webhook = await integrations.get_webhook(webhook_id)
+        if await integrations.webhooks_have_triggers([webhook_id]):
             # Don't prune webhook if in use
             logger.info(
-                f"Webhook #{webhook_id} kept as it has triggers in other graphs"
+                f"Webhook #{mask_credential(webhook_id)} kept as it has triggers in other graphs"
             )
             return False
 
         if credentials:
             await self._deregister_webhook(webhook, credentials)
         await integrations.delete_webhook(user_id, webhook.id)
-        logger.info(f"Webhook #{webhook_id} deleted as it had no remaining triggers")
+        logger.info(
+            f"Webhook #{mask_credential(webhook_id)} deleted as it had no remaining triggers"
+        )
         return True
 
-    # --8<-- [start:BaseWebhooksManager3]
+    @classmethod
+    def signature_needs_triggers(cls, webhook: integrations.Webhook) -> bool:
+        """Whether `verify_signature` reads its secret from the triggers attached
+        to `webhook`, so ingress must load them before calling it."""
+        return False
+
+    @classmethod
+    async def verify_signature(
+        cls,
+        webhook: integrations.Webhook,
+        request: Request,
+    ) -> None:
+        """
+        Verify the authenticity of an incoming webhook request.
+
+        Default is a no-op: not every provider's webhook protocol supports
+        signing, so unsigned providers (e.g. Compass) don't override
+        this. Providers whose protocol does sign deliveries (GitHub, Telegram,
+        Exa, Airtable) override and raise `fastapi.HTTPException(403)` on
+        missing or invalid signatures, using `hmac.compare_digest` for any
+        secret comparison.
+
+        Params:
+            webhook: Configured webhook including stored `secret` / config. It is
+                an `integrations.WebhookWithRelations`, with its triggers loaded,
+                only where `signature_needs_triggers` returns True.
+            request: Incoming FastAPI `Request`. Read with `await request.body()`
+                for HMAC computation; Starlette caches the body so a second
+                read inside `validate_payload` is safe.
+        """
+
     @classmethod
     @abstractmethod
     async def validate_payload(
@@ -137,9 +209,6 @@ class BaseWebhooksManager(ABC, Generic[WT]):
             str: The event type associated with the payload
         """
 
-    # --8<-- [end:BaseWebhooksManager3]
-
-    # --8<-- [start:BaseWebhooksManager5]
     async def trigger_ping(
         self, webhook: integrations.Webhook, credentials: Credentials | None
     ) -> None:
@@ -149,10 +218,8 @@ class BaseWebhooksManager(ABC, Generic[WT]):
         Raises:
             NotImplementedError: if the provider doesn't support pinging
         """
-        # --8<-- [end:BaseWebhooksManager5]
         raise NotImplementedError(f"{self.__class__.__name__} doesn't support pinging")
 
-    # --8<-- [start:BaseWebhooksManager2]
     @abstractmethod
     async def _register_webhook(
         self,
@@ -180,15 +247,10 @@ class BaseWebhooksManager(ABC, Generic[WT]):
         """
         ...
 
-    # --8<-- [end:BaseWebhooksManager2]
-
-    # --8<-- [start:BaseWebhooksManager4]
     @abstractmethod
     async def _deregister_webhook(
         self, webhook: integrations.Webhook, credentials: Credentials
     ) -> None: ...
-
-    # --8<-- [end:BaseWebhooksManager4]
 
     async def _create_webhook(
         self,
@@ -198,6 +260,8 @@ class BaseWebhooksManager(ABC, Generic[WT]):
         resource: str = "",
         credentials: Optional[Credentials] = None,
         register: bool = True,
+        organization_id: str | None = None,
+        team_id: str | None = None,
     ) -> integrations.Webhook:
         if not app_config.platform_base_url:
             raise MissingConfigError(
@@ -211,23 +275,43 @@ class BaseWebhooksManager(ABC, Generic[WT]):
         if register:
             if not credentials:
                 raise TypeError("credentials are required if register = True")
-            provider_webhook_id, config = await self._register_webhook(
-                credentials, webhook_type, resource, events, ingress_url, secret
-            )
+            try:
+                provider_webhook_id, config = await self._register_webhook(
+                    credentials, webhook_type, resource, events, ingress_url, secret
+                )
+            except Exception as e:
+                if isinstance(e, WebhookRegistrationError):
+                    raise
+                raise WebhookRegistrationError(
+                    f"Failed to register webhook: {e}"
+                ) from e
         else:
             provider_webhook_id, config = "", {}
 
-        return await integrations.create_webhook(
-            integrations.Webhook(
-                id=id,
-                user_id=user_id,
-                provider=provider_name,
-                credentials_id=credentials.id if credentials else "",
-                webhook_type=webhook_type,
-                resource=resource,
-                events=events,
-                provider_webhook_id=provider_webhook_id,
-                config=config,
-                secret=secret,
-            )
+        webhook = integrations.Webhook(
+            id=id,
+            user_id=user_id,
+            provider=provider_name,
+            credentials_id=credentials.id if credentials else "",
+            webhook_type=webhook_type,
+            resource=resource,
+            events=events,
+            provider_webhook_id=provider_webhook_id,
+            config=config,
+            secret=secret,
+            organization_id=organization_id,
+            team_id=team_id,
         )
+        try:
+            return await integrations.create_webhook(webhook)
+        except Exception:
+            if register and credentials:
+                try:
+                    await self._deregister_webhook(webhook, credentials)
+                except Exception:
+                    logger.error(
+                        "Failed to compensate provider webhook registration for %s",
+                        id,
+                        exc_info=True,
+                    )
+            raise

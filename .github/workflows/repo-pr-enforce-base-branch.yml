@@ -1,21 +1,185 @@
 name: Repo - Enforce dev as base branch
+
+# Moves pull requests opened against master or gitbook over to dev. master
+# takes only this repository's dev (a release) and hotfix/* branches.
+#
+# Runs on a timer, not on a pull request event. GitHub blocks
+# pull_request_target in public repositories by default, and a pull_request
+# run for a fork gets a read-only token, which can't change a base. On a
+# timer, nothing a PR author does starts a run, and the code that runs is
+# always the default branch's.
 on:
-  pull_request_target:
-    branches: [ master ]
-    types: [ opened ]
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Log which pull requests would move, without moving or commenting on them
+        type: boolean
+        default: true
+      pr_number:
+        description: Check only this pull request (leave empty to check them all)
+        type: string
+        required: false
+
+permissions: {}
+
+concurrency:
+  group: enforce-base-branch
+  cancel-in-progress: false
 
 jobs:
-  check_pr_target:
+  move-to-dev:
+    if: github.repository == 'Significant-Gravitas/AutoGPT'
     runs-on: ubuntu-latest
+    # Runs share one queue, so a hung call must not hold it for long.
+    timeout-minutes: 10
     permissions:
-      pull-requests: write
+      pull-requests: write # read the open PRs, change their base and comment on them
     steps:
-      - name: Check if PR is from dev or hotfix
-        if: ${{ !(startsWith(github.event.pull_request.head.ref, 'hotfix/') || github.event.pull_request.head.ref == 'dev') }}
-        run: |
-          gh pr comment ${{ github.event.number }} --repo "$REPO" \
-            --body $'This PR targets the `master` branch but does not come from `dev` or a `hotfix/*` branch.\n\nAutomatically setting the base branch to `dev`.'
-          gh pr edit ${{ github.event.number }} --base dev --repo "$REPO"
+      - name: Move pull requests opened against master or gitbook to dev
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         env:
-          GITHUB_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
+          DRY_RUN_INPUT: ${{ inputs.dry_run }}
+          PR_NUMBER_INPUT: ${{ inputs.pr_number }}
+          MASTER_MESSAGE: |-
+            This PR targets the `master` branch but does not come from `dev` or a `hotfix/*` branch.
+
+            Automatically setting the base branch to `dev`.
+          # `gitbook` is a copy of master's docs/ that only docs-gitbook-sync.yml
+          # writes, so nothing is merged into it. A branch cut from it holds only
+          # docs/, which is why the comment says how to move the commits onto dev.
+          GITBOOK_MESSAGE: |-
+            This PR targets the `gitbook` branch, which is an automated copy of the docs on `master` and does not take pull requests. Docs changes go to `dev`.
+
+            Automatically setting the base branch to `dev`.
+
+            If you created this branch from `gitbook`, it holds only `docs/`, and the pull request will now show the rest of the repository as deleted. Move your commits onto `dev` to fix that, replacing `upstream` with your name for this repository's remote:
+
+            ```shell
+            git fetch upstream dev gitbook
+            git rebase --onto upstream/dev upstream/gitbook
+            git push --force-with-lease
+            ```
+        with:
+          # Retries a call that failed on GitHub's side, the network or a rate limit. github-script
+          # never retries 400, 401, 403, 404 or 422, so a refused move still reaches the 422 check.
+          retries: 3
+          script: |
+            const { owner, repo } = context.repo;
+            // A run started by hand only logs, unless dry_run is turned off.
+            const dryRun = context.eventName === 'workflow_dispatch' && process.env.DRY_RUN_INPUT !== 'false';
+            const onlyNumber = (process.env.PR_NUMBER_INPUT || '').trim();
+            if (onlyNumber && !/^[1-9][0-9]*$/.test(onlyNumber)) {
+              core.setFailed(`pr_number takes a pull request number, not ${JSON.stringify(onlyNumber)}.`);
+              return;
+            }
+
+            const messages = new Map([
+              ['master', process.env.MASTER_MESSAGE],
+              ['gitbook', process.env.GITBOOK_MESSAGE],
+            ]);
+
+            // One query lists every open PR into a base with what the checks below need, so a
+            // run costs a couple of API calls however many PRs there are. Base changes count
+            // whoever made them: this workflow, the author, a maintainer, Dependabot, or GitHub
+            // when a stacked PR's base branch was deleted.
+            const fields = `
+              number
+              state
+              baseRefName
+              headRefName
+              headRepository { nameWithOwner }
+              timelineItems(itemTypes: [BASE_REF_CHANGED_EVENT, AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT]) {
+                filteredCount
+              }
+            `;
+            const prs = [];
+            if (onlyNumber) {
+              const { repository } = await github.graphql(
+                `query($owner: String!, $repo: String!, $number: Int!) {
+                  repository(owner: $owner, name: $repo) { pullRequest(number: $number) { ${fields} } }
+                }`,
+                { owner, repo, number: Number(onlyNumber) },
+              );
+              prs.push(repository.pullRequest);
+            } else {
+              for (const base of messages.keys()) {
+                let cursor = null;
+                do {
+                  const { repository } = await github.graphql(
+                    `query($owner: String!, $repo: String!, $base: String!, $cursor: String) {
+                      repository(owner: $owner, name: $repo) {
+                        pullRequests(states: OPEN, baseRefName: $base, first: 100, after: $cursor) {
+                          pageInfo { hasNextPage endCursor }
+                          nodes { ${fields} }
+                        }
+                      }
+                    }`,
+                    { owner, repo, base, cursor },
+                  );
+                  const page = repository.pullRequests;
+                  prs.push(...page.nodes);
+                  cursor = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
+                } while (cursor);
+              }
+            }
+
+            // A fork's branch named dev is not a release, so dev counts only from this repository.
+            const belongsOnMaster = (pr) =>
+              pr.headRefName.startsWith('hotfix/') ||
+              (pr.headRefName === 'dev' && pr.headRepository?.nameWithOwner === `${owner}/${repo}`);
+
+            let moved = 0;
+            let refused = 0;
+            for (const pr of prs) {
+              const base = pr.baseRefName;
+              if (pr.state !== 'OPEN' || !messages.has(base)) {
+                core.info(`#${pr.number} is not an open pull request into master or gitbook.`);
+                continue;
+              }
+              if (base === 'master' && belongsOnMaster(pr)) {
+                core.info(`#${pr.number} stays on master: it comes from ${pr.headRefName}.`);
+                continue;
+              }
+              // Only a PR still on the base it was opened against moves, as when this workflow
+              // ran on opened. Once anyone has changed the base, this workflow included, it stays.
+              if (pr.timelineItems.filteredCount > 0) {
+                core.info(`#${pr.number} stays on ${base}: its base was changed after it was opened.`);
+                continue;
+              }
+              if (dryRun) {
+                core.info(`Dry run: would move #${pr.number} from ${base} to dev.`);
+                moved++;
+                continue;
+              }
+              // Move, then comment: a moved PR is never picked up again, so it is told only once.
+              try {
+                await github.rest.pulls.update({ owner, repo, pull_number: pr.number, base: 'dev' });
+              } catch (error) {
+                // A 422 is about this one PR, such as dev already holding all its commits, so the
+                // others still move. Anything else, such as the token's permissions, ends the run.
+                if (error.status !== 422) throw error;
+                refused++;
+                core.warning(`GitHub would not move #${pr.number} to dev: ${error.message}`);
+                continue;
+              }
+              try {
+                await github.rest.issues.createComment({
+                  owner, repo, issue_number: pr.number, body: messages.get(base),
+                });
+              } catch (error) {
+                // Later runs skip a PR once it has moved, so name this one for someone to post the
+                // comment by hand. Stop here, as for a failed move: if the token can't comment,
+                // carrying on would move every other PR without a word.
+                core.error(`Moved #${pr.number} from ${base} to dev, but could not comment on it: ${error.message}`);
+                throw error;
+              }
+              moved++;
+              core.info(`Moved #${pr.number} from ${base} to dev.`);
+            }
+            core.info(
+              `Checked ${prs.length} pull request${prs.length === 1 ? '' : 's'}: ` +
+                `${dryRun ? 'would move' : 'moved'} ${moved}` +
+                (refused ? `, and GitHub would not move ${refused}` : '') + '.',
+            );

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { deriveAuthMethods } from "@/hooks/useCredentials";
 import {
   countSupportedTypes,
   getSupportedTypes,
@@ -18,6 +19,7 @@ import {
   addHeaderPairToList,
   removeHeaderPairFromList,
   updateHeaderPairInList,
+  getApiKeyWording,
 } from "../helpers";
 
 describe("countSupportedTypes", () => {
@@ -72,6 +74,14 @@ describe("getSupportedTypes", () => {
       "host_scoped",
     ]);
   });
+
+  // A device-code provider shipped with no branch here, so its blocks offered
+  // no connect method at all and "Add account" fell through to OAuth.
+  it("returns device_code when supportsDeviceCode is true", () => {
+    expect(getSupportedTypes(false, false, false, false, true)).toEqual([
+      "device_code",
+    ]);
+  });
 });
 
 describe("getCredentialTypeLabel", () => {
@@ -118,6 +128,15 @@ describe("getActionButtonText", () => {
       expect(getActionButtonText(true, false, false, false, true)).toBe(
         "Connect another account",
       );
+    });
+
+    it("uses ChatGPT sign-in copy for the internal Codex provider", () => {
+      expect(
+        getActionButtonText(true, false, false, false, false, "codex"),
+      ).toBe("Sign in with ChatGPT");
+      expect(
+        getActionButtonText(true, false, false, false, true, "codex"),
+      ).toBe("Reconnect ChatGPT");
     });
   });
 
@@ -209,6 +228,12 @@ describe("isSystemCredential", () => {
 
   it("returns false when is_system is false and no title", () => {
     expect(isSystemCredential({ is_system: false })).toBe(false);
+  });
+
+  it("trusts is_system: false over a title that says system", () => {
+    expect(
+      isSystemCredential({ is_system: false, title: "Production system key" }),
+    ).toBe(false);
   });
 
   it("returns false when title is null", () => {
@@ -330,7 +355,9 @@ describe("processCredentialDeletion", () => {
   });
 
   it("sets shouldUnselectCurrent when deleting the selected credential", async () => {
-    const deleteFn = vi.fn().mockResolvedValue({ deleted: true });
+    const deleteFn = vi
+      .fn()
+      .mockResolvedValue({ deleted: true, webhooks_left: true });
     const state = await processCredentialDeletion(
       cred,
       "cred-1",
@@ -339,6 +366,7 @@ describe("processCredentialDeletion", () => {
     );
 
     expect(state.shouldUnselectCurrent).toBe(true);
+    expect(state.webhooksLeft).toBe(true);
     expect(state.credentialToDelete).toBeNull();
   });
 
@@ -462,6 +490,19 @@ describe("resolveActionTarget", () => {
     expect(resolveActionTarget(false, true, false, false, false)).toBe("oauth");
   });
 
+  it("returns device_code when only device auth is supported", () => {
+    expect(resolveActionTarget(false, false, false, false, false, true)).toBe(
+      "device_code",
+    );
+  });
+
+  // Device auth is only reachable if it also counts toward the multi-type
+  // check — otherwise a provider offering device auth plus an API key would
+  // silently skip the selector and open the API-key modal.
+  it("counts device auth toward the multi-type selector", () => {
+    expect(countSupportedTypes(false, true, false, false, true)).toBe(2);
+  });
+
   it("returns api_key when only API key is supported", () => {
     expect(resolveActionTarget(false, false, true, false, false)).toBe(
       "api_key",
@@ -478,6 +519,25 @@ describe("resolveActionTarget", () => {
     expect(resolveActionTarget(false, false, false, false, true)).toBe(
       "host_scoped",
     );
+  });
+
+  // A device-code provider advertises both types: the grant yields an
+  // oauth2-shaped credential, so `oauth2` must stay in the schema for saved
+  // credentials to match. `resolveActionTarget` checks OAuth first, so the
+  // device-code route depends on `deriveAuthMethods` shadowing `oauth2` out.
+  it("routes a provider advertising both types to device auth, not oauth", () => {
+    const methods = deriveAuthMethods(["oauth2", "device_code"]);
+
+    expect(
+      resolveActionTarget(
+        false,
+        methods.supportsOAuth2,
+        methods.supportsApiKey,
+        methods.supportsUserPassword,
+        methods.supportsHostScoped,
+        methods.supportsDeviceCode,
+      ),
+    ).toBe("device_code");
   });
 
   it("returns null when nothing is supported", () => {
@@ -550,5 +610,40 @@ describe("updateHeaderPairInList", () => {
     const pairs = [{ key: "a", value: "1" }];
     updateHeaderPairInList(pairs, 0, "key", "b");
     expect(pairs[0].key).toBe("a");
+  });
+});
+
+describe("GitHub personal access token wording", () => {
+  it("calls the secret a personal access token for GitHub only", () => {
+    expect(getApiKeyWording("github").title).toBe("Personal Access Token");
+    expect(getApiKeyWording("github").lower).toBe("personal access token");
+    expect(getApiKeyWording("openai").title).toBe("API Key");
+    expect(getApiKeyWording(undefined).lower).toBe("API key");
+  });
+
+  it("labels a GitHub api_key credential a Personal Access Token", () => {
+    expect(getCredentialTypeLabel("api_key", "github")).toBe(
+      "Personal Access Token",
+    );
+    expect(getCredentialTypeLabel("api_key", "openai")).toBe("API Key");
+    expect(getCredentialTypeLabel("oauth2", "github")).toBe("OAuth");
+  });
+
+  it("words the action button for GitHub, and leaves other providers alone", () => {
+    expect(
+      getActionButtonText(false, true, false, false, false, "github"),
+    ).toBe("Add personal access token");
+    expect(getActionButtonText(false, true, false, false, true, "github")).toBe(
+      "Use a new personal access token",
+    );
+    expect(
+      getActionButtonText(false, true, false, false, false, "openai"),
+    ).toBe("Add API key");
+  });
+
+  it("links to where GitHub hands out tokens", () => {
+    expect(getApiKeyWording("github").helpUrl).toBe(
+      "https://github.com/settings/tokens",
+    );
   });
 });

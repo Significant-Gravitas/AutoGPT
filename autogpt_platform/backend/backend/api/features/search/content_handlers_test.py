@@ -2,6 +2,10 @@
 Tests for content handlers (blocks, store agents, documentation).
 """
 
+import logging
+import os
+import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -11,11 +15,13 @@ from prisma.enums import ContentType
 from backend.api.features.search.content_handlers import (
     CONTENT_HANDLERS,
     BlockHandler,
+    ChatSessionHandler,
     DocumentationHandler,
     LibraryAgentHandler,
     StoreAgentHandler,
     _get_enabled_blocks,
 )
+from backend.copilot.model import ONBOARDING_INTERVIEW_KIND
 
 
 @pytest.fixture(autouse=True)
@@ -222,6 +228,85 @@ async def test_block_handler_get_missing_items_splits_camelcase():
 
             assert len(items) == 1
             assert "AI Text Generator Block" in items[0].searchable_text
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_block_handler_reembeds_stale_searchable_text():
+    """Blocks whose stored searchableText no longer matches their current
+    definition (e.g. renamed blocks) are returned for re-embedding, while
+    up-to-date blocks are skipped."""
+    handler = BlockHandler()
+
+    blocks = {
+        "renamed-block": _make_block_class(
+            name="OrchestratorBlock", description="Orchestrates tools"
+        ),
+        "fresh-block": _make_block_class(
+            name="CalculatorBlock", description="Performs calculations"
+        ),
+    }
+
+    with patch(
+        "backend.api.features.search.content_handlers.get_blocks", return_value=blocks
+    ):
+        # First pass with nothing embedded to learn the current text
+        with patch(
+            "backend.api.features.search.content_handlers.query_raw_with_schema",
+            return_value=[],
+        ):
+            baseline = await handler.get_missing_items(batch_size=10)
+        current_text = {item.content_id: item.searchable_text for item in baseline}
+        assert set(current_text) == {"renamed-block", "fresh-block"}
+
+        # Second pass: one row is stale (pre-rename text), one is current
+        with patch(
+            "backend.api.features.search.content_handlers.query_raw_with_schema",
+            return_value=[
+                {
+                    "contentId": "renamed-block",
+                    "searchableText": "Smart Decision Maker Block Uses AI to decide",
+                },
+                {
+                    "contentId": "fresh-block",
+                    "searchableText": current_text["fresh-block"],
+                },
+            ],
+        ):
+            items = await handler.get_missing_items(batch_size=10)
+
+    assert [item.content_id for item in items] == ["renamed-block"]
+
+
+def test_block_searchable_text_is_identical_across_processes():
+    """The stale check compares stored text with freshly built text, so text that
+    varies with the interpreter's hash seed re-embeds the block in every process."""
+    runs = [
+        subprocess.Popen(
+            [sys.executable, "-c", _BUILD_MULTI_CATEGORY_BLOCK_TEXT],
+            env={**os.environ, "PYTHONHASHSEED": seed},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for seed in ("0", "1", "2", "3")
+    ]
+    texts = set()
+    for run in runs:
+        out, err = run.communicate(timeout=120)
+        assert run.returncode == 0, err
+        texts.add(out)
+
+    assert len(texts) == 1, texts
+
+
+# Three categories, which these four seeds iterate in three different orders.
+_BUILD_MULTI_CATEGORY_BLOCK_TEXT = """
+from backend.api.features.search.content_handlers import _build_block_content_item
+from backend.blocks.text_to_speech_block import UnrealTextToSpeechBlock
+block = UnrealTextToSpeechBlock()
+assert len(block.categories) == 3, block.categories
+print(_build_block_content_item("block-id", block).searchable_text)
+"""
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -441,6 +526,45 @@ async def test_documentation_handler_get_missing_items(tmp_path, mocker):
 
 
 @pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "target, target_exists",
+    [
+        ("CONTRIBUTING.md", False),
+        ("CONTRIBUTING.md", True),
+        ("docs/moved.md", False),
+    ],
+    ids=["dangling-outside", "resolves-outside", "dangling-inside"],
+)
+async def test_documentation_handler_lists_only_readable_pages_in_the_root(
+    tmp_path, caplog, target, target_exists
+):
+    """The image copies docs/ alone, so a link out of it dangles there; no such
+    link may be listed, and a dangling one must not warn on every pass."""
+    handler = DocumentationHandler()
+    docs_root = tmp_path / "docs"
+    docs_root.mkdir()
+    (docs_root / "guide.md").write_text("# Guide\n\nA real page.")
+    if target_exists:
+        (tmp_path / target).write_text("# Contributing")
+    (docs_root / "contributing.md").symlink_to(tmp_path / target)
+
+    with (
+        patch.object(handler, "_get_docs_root", return_value=docs_root),
+        patch(
+            "backend.api.features.search.content_handlers.query_raw_with_schema",
+            return_value=[],
+        ),
+        caplog.at_level(logging.WARNING),
+    ):
+        items = await handler.get_missing_items(batch_size=10)
+        valid_ids = await handler.get_valid_content_ids()
+
+    assert [item.content_id for item in items] == ["guide.md::0"]
+    assert valid_ids == {"guide.md::0"}
+    assert not [r for r in caplog.records if "Failed to read" in r.getMessage()]
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_documentation_handler_get_stats(tmp_path, mocker):
     """Test DocumentationHandler returns correct stats."""
     handler = DocumentationHandler()
@@ -563,6 +687,8 @@ async def test_content_handlers_registry():
     assert ContentType.BLOCK in CONTENT_HANDLERS
     assert ContentType.DOCUMENTATION in CONTENT_HANDLERS
     assert ContentType.LIBRARY_AGENT in CONTENT_HANDLERS
+    assert ContentType.WORKSPACE_FILE not in CONTENT_HANDLERS
+    assert ContentType.CHAT_SESSION not in CONTENT_HANDLERS
 
     assert isinstance(CONTENT_HANDLERS[ContentType.STORE_AGENT], StoreAgentHandler)
     assert isinstance(CONTENT_HANDLERS[ContentType.BLOCK], BlockHandler)
@@ -579,6 +705,10 @@ async def test_library_agent_handler_emits_user_scoped_items():
         {
             "id": "la-1",
             "userId": "user-a",
+            "organizationId": "org-a",
+            "teamId": "team-a",
+            "agentGraphId": "graph-a",
+            "agentGraphVersion": 1,
             "name": "Email Bot",
             "description": "Summarises emails",
             "instructions": "Run nightly",
@@ -586,6 +716,10 @@ async def test_library_agent_handler_emits_user_scoped_items():
         {
             "id": "la-2",
             "userId": "user-b",
+            "organizationId": "org-b",
+            "teamId": None,
+            "agentGraphId": "graph-b",
+            "agentGraphVersion": 2,
             "name": "Inbox Triage",
             "description": "",
             "instructions": None,
@@ -601,6 +735,10 @@ async def test_library_agent_handler_emits_user_scoped_items():
     assert len(items) == 2
     assert items[0].content_id == "la-1"
     assert items[0].user_id == "user-a"
+    assert items[0].organization_id == "org-a"
+    assert items[0].team_id == "team-a"
+    assert items[0].source_graph_id == "graph-a"
+    assert items[0].source_graph_version == 1
     assert items[0].content_type == ContentType.LIBRARY_AGENT
     assert "Email Bot" in items[0].searchable_text
     assert "Summarises emails" in items[0].searchable_text
@@ -629,3 +767,75 @@ async def test_library_agent_handler_stats():
     assert stats["total"] == 10
     assert stats["with_embeddings"] == 4
     assert stats["without_embeddings"] == 6
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_chat_session_handler_excludes_dream_sessions_in_every_query():
+    """Dream-pass sessions are titled pipeline artifacts — every
+    ChatSessionHandler query (backfill, stats, cleanup validity) must carry
+    the null-safe dream exclusion so nightly dream sessions are neither
+    embedded nor treated as valid embedding owners."""
+    captured: list[str] = []
+
+    async def fake_query_raw(sql: str, *args, **kwargs):
+        captured.append(sql)
+        if "COUNT" in sql.upper():
+            return [{"count": 0}]
+        return []
+
+    with patch(
+        "backend.api.features.search.content_handlers.query_raw_with_schema",
+        side_effect=fake_query_raw,
+    ):
+        handler = ChatSessionHandler()
+        await handler.get_missing_items(batch_size=10)
+        await handler.get_stats()
+        await handler.get_valid_content_ids()
+
+    assert len(captured) == 4
+    for sql in captured:
+        assert "IS DISTINCT FROM 'dream'" in sql, f"missing dream filter in: {sql}"
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_chat_session_handler_leaves_out_the_onboarding_interview_everywhere():
+    """The sign-up interview is not a chat to find again: no query embeds it,
+    counts it, or keeps an embedding of it as valid."""
+    captured: list[str] = []
+
+    async def fake_query_raw(sql: str, *args, **kwargs):
+        captured.append(sql)
+        if "COUNT" in sql.upper():
+            return [{"count": 0}]
+        return []
+
+    with patch(
+        "backend.api.features.search.content_handlers.query_raw_with_schema",
+        side_effect=fake_query_raw,
+    ):
+        handler = ChatSessionHandler()
+        await handler.get_missing_items(batch_size=10)
+        await handler.get_stats()
+        await handler.get_valid_content_ids()
+
+    assert len(captured) == 4
+    for sql in captured:
+        assert (
+            f"IS DISTINCT FROM '{ONBOARDING_INTERVIEW_KIND}'" in sql
+        ), f"missing interview filter in: {sql}"
+
+
+@pytest.mark.asyncio
+async def test_documentation_handler_degrades_without_bundled_docs():
+    """A docs-less deployment must no-op (empty results), not crash the
+    indexer — get_docs_root returns None and every consumer guards."""
+    handler = DocumentationHandler()
+    with patch(
+        "backend.api.features.search.content_handlers.get_docs_root",
+        return_value=None,
+    ):
+        assert handler._get_docs_root() is None
+        assert await handler.get_missing_items(batch_size=10) == []
+        assert await handler.get_valid_content_ids() == set()
+        stats = await handler.get_stats()
+    assert stats == {"total": 0, "with_embeddings": 0, "without_embeddings": 0}

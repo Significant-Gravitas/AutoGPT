@@ -3,6 +3,7 @@ from backend.sdk import (
     APIKeyCredentials,
     Block,
     BlockCategory,
+    BlockEffect,
     BlockOutput,
     BlockSchemaOutput,
     BlockType,
@@ -55,6 +56,7 @@ class PostToTelegramBlock(Block):
             block_type=BlockType.AYRSHARE,
             input_schema=PostToTelegramBlock.Input,
             output_schema=PostToTelegramBlock.Output,
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     async def run(

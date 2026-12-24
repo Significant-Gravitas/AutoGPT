@@ -1,31 +1,81 @@
 import asyncio
 import contextlib
+import inspect
+import logging
+import re
+import sys
+import threading
 import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 from functools import cached_property
-from typing import Any, Protocol, cast
-from unittest.mock import Mock
+from typing import Annotated, Any, Protocol, cast
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import orjson
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from prisma.errors import DataError, UniqueViolationError
-from pydantic import TypeAdapter
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from backend.data.model import User
-from backend.util.exceptions import GraphValidationError
+from backend.util import exceptions as shared_errors
+from backend.util import retry as retry_module
+from backend.util import service as service_module
+from backend.util import service_rpc_models_test_support as rpc_models
+from backend.util import tracing
+from backend.util.exceptions import (
+    ConflictError,
+    ExpertNotFoundError,
+    ExpertPrivateTenancyNotFoundError,
+    GraphValidationError,
+    NotFoundError,
+    OrganizationBusyError,
+    ScopeLocksBusyError,
+)
+from backend.util.process import AppProcess
 from backend.util.service import (
     AppService,
     AppServiceClient,
     HTTPClientError,
     HTTPServerError,
     RemoteCallError,
+    UnhealthyServiceError,
+    _build_return_adapter,
+    _usable_adapter,
     endpoint_to_async,
     expose,
     get_service_client,
+    resolve_type_hints,
 )
+from backend.util.service_auth import internal_auth_headers
 
 TEST_SERVICE_PORT = 8765
+
+
+class ReviewLike(BaseModel):
+    """Stand-in for a model that only the service module can name.
+
+    Referenced by ``ServiceTest.list_reviews`` as a forward reference, which is
+    what backend.data.human_review does for PendingHumanReviewModel.
+    """
+
+    id: str
+    name: str = "review"
+
+
+class _NotAPydanticType:
+    """Resolvable name that pydantic cannot build a schema for."""
+
+    def __init__(self, value: Any):
+        self.value = value
+
+
+def _returns_at_most_one_review() -> Annotated[list["ReviewLike"], Field(max_length=1)]:
+    """Forward reference under Annotated: the constraint is part of the contract."""
+    return [ReviewLike(id="0")]
 
 
 class _SupportsGetReturn(Protocol):
@@ -79,8 +129,14 @@ class ServiceTest(AppService):
         return self.run_and_wait(add_async(a, b))
 
     @expose
+    def list_reviews(self, count: int) -> list["ReviewLike"]:
+        """Quoted return annotation: unresolvable from backend.util.service."""
+        return [ReviewLike(id=str(i)) for i in range(count)]
+
+    @expose
     def failing_add(self, a: int, b: int) -> int:
-        """Method that fails 2 times then succeeds - for testing retry logic"""
+        """Fails its first two calls, then adds: a retrying client that sent a
+        method's error again would have its sum on the third attempt."""
         self.fail_count += 1
         if self.fail_count <= 2:
             raise RuntimeError(f"Intended error for testing {self.fail_count}/2")
@@ -90,6 +146,11 @@ class ServiceTest(AppService):
     def always_failing_add(self, a: int, b: int) -> int:
         """Method that always fails - for testing no retry when disabled"""
         raise RuntimeError("Intended error for testing")
+
+    # Exposed functions defined in another module that uses
+    # ``from __future__ import annotations`` (string annotations).
+    echo_record = expose(rpc_models.echo_record)
+    list_records = expose(rpc_models.list_records)
 
 
 class ServiceTestClient(AppServiceClient):
@@ -102,20 +163,159 @@ class ServiceTestClient(AppServiceClient):
     fun_with_async = ServiceTest.fun_with_async
     failing_add = ServiceTest.failing_add
     always_failing_add = ServiceTest.always_failing_add
-
+    list_reviews = ServiceTest.list_reviews
     add_async = endpoint_to_async(ServiceTest.add)
+    list_reviews_async = endpoint_to_async(ServiceTest.list_reviews)
     subtract_async = endpoint_to_async(ServiceTest.subtract)
+    echo_record = endpoint_to_async(ServiceTest.echo_record)
+    list_records = endpoint_to_async(ServiceTest.list_records)
+
+
+@pytest.fixture(scope="module")
+def running_service_test(server):
+    """One ``ServiceTest`` process for the tests that only call it.
+
+    Each start is a cold process launch of several seconds, and none of these
+    tests stops or restarts the service. Only
+    ``test_a_method_error_is_its_answer_and_sent_once`` calls ``failing_add``,
+    whose fail count lives in this process.
+    """
+    with ServiceTest():
+        yield
 
 
 @pytest.mark.asyncio
-async def test_service_creation(server):
-    with ServiceTest():
-        client = get_service_client(ServiceTestClient)
-        assert client.add(5, 3) == 8
-        assert client.subtract(10, 4) == 6
-        assert client.fun_with_async(5, 3) == 8
-        assert await client.add_async(5, 3) == 8
-        assert await client.subtract_async(10, 4) == 6
+async def test_rpc_resolves_future_annotations_for_request_and_return(
+    running_service_test,
+):
+    """A model-valued argument and a ``Model | None`` return declared with
+    string annotations in another module must round-trip as models, not
+    raw dicts, and ``None`` must survive."""
+    client = get_service_client(ServiceTestClient)
+    echoed = await client.echo_record(rpc_models.SampleRecord(id="r1", count=2))
+    assert isinstance(echoed, rpc_models.SampleRecord)
+    assert echoed.count == 3
+    assert await client.echo_record(rpc_models.SampleRecord(id="missing")) is None
+    listed = await client.list_records(["a", "b"])
+    assert [r.id for r in listed] == ["a", "b"]
+    assert all(isinstance(r, rpc_models.SampleRecord) for r in listed)
+
+
+@pytest.mark.asyncio
+async def test_service_creation(running_service_test):
+    client = get_service_client(ServiceTestClient)
+    assert client.add(5, 3) == 8
+    assert client.subtract(10, 4) == 6
+    assert client.fun_with_async(5, 3) == 8
+    assert await client.add_async(5, 3) == 8
+    assert await client.subtract_async(10, 4) == 6
+
+
+def test_a_failed_health_check_is_a_503_logged_once(caplog):
+    """A 503, not the 400 every ``ValueError`` gets; and the error, which logs
+    itself when raised, is not logged again by the handler."""
+    app = FastAPI()
+    AppService._register_exception_handlers(app)
+
+    @app.get("/health_check")
+    async def health_check():
+        raise UnhealthyServiceError("Database is not connected", log=False)
+
+    with contextlib.closing(TestClient(app, raise_server_exceptions=False)) as raw:
+        with caplog.at_level(logging.WARNING, logger=service_module.logger.name):
+            response = raw.get("/health_check")
+
+    assert response.status_code == 503
+    assert response.json()["type"] == "UnhealthyServiceError"
+    assert [r for r in caplog.records if r.name == service_module.logger.name] == []
+
+
+def test_expert_lookup_errors_preserve_rpc_status_and_type():
+    app = FastAPI()
+    AppService._register_exception_handlers(app)
+
+    @app.get("/missing-expert")
+    def missing_expert():
+        raise ExpertNotFoundError("expert-1")
+
+    @app.get("/missing-expert-tenancy")
+    def missing_expert_tenancy():
+        raise ExpertPrivateTenancyNotFoundError("expert-1")
+
+    raw = TestClient(app, raise_server_exceptions=False)
+    missing_expert_response = raw.get("/missing-expert")
+    missing_tenancy_response = raw.get("/missing-expert-tenancy")
+
+    assert missing_expert_response.status_code == 404
+    assert missing_expert_response.json()["type"] == "ExpertNotFoundError"
+    assert missing_tenancy_response.status_code == 503
+    assert (
+        missing_tenancy_response.json()["type"] == "ExpertPrivateTenancyNotFoundError"
+    )
+
+    client = cast(
+        _SupportsHandleCallMethodResponse,
+        get_service_client(ServiceTestClient, request_retry=False),
+    )
+    with pytest.raises(ExpertNotFoundError, match="Expert expert-1 not found"):
+        client._handle_call_method_response(
+            response=missing_expert_response,
+            method_name="resolve_private_expert_tenancy",
+        )
+    with pytest.raises(
+        ExpertPrivateTenancyNotFoundError,
+        match="Private tenancy for expert expert-1 not found",
+    ):
+        client._handle_call_method_response(
+            response=missing_tenancy_response,
+            method_name="resolve_private_expert_tenancy",
+        )
+
+
+def test_a_conflict_is_answered_as_a_409_not_a_server_error():
+    """A conflict is the caller's to resolve, as a 409. Left to the catch-all
+    it was a 500: logged as an error, and the server dropped the connection
+    after it, which failed the caller's next call on that pooled connection."""
+    app = FastAPI()
+    AppService._register_exception_handlers(app)
+
+    @app.post("/add_graph_execution_schedule")
+    def add_graph_execution_schedule():
+        raise ConflictError("Taken")
+
+    response = TestClient(app, raise_server_exceptions=False).post(
+        "/add_graph_execution_schedule"
+    )
+
+    assert response.status_code == 409
+    assert response.json()["type"] == "ConflictError"
+    client = cast(
+        _SupportsHandleCallMethodResponse,
+        get_service_client(ServiceTestClient, request_retry=False),
+    )
+    with pytest.raises(ConflictError, match="Taken"):
+        client._handle_call_method_response(
+            response=response, method_name="add_graph_execution_schedule"
+        )
+
+
+def test_a_change_the_organization_was_too_busy_for_is_a_503():
+    """Busy, not broken: the change was rolled back, so the server answers
+    503, its message for the person who made it, rather than the catch-all's
+    500."""
+    app = FastAPI()
+    AppService._register_exception_handlers(app)
+
+    @app.post("/busy")
+    def busy():
+        raise OrganizationBusyError()
+
+    response = TestClient(app, raise_server_exceptions=False).post("/busy")
+
+    assert (response.status_code, response.json()["type"]) == (
+        503,
+        "OrganizationBusyError",
+    )
 
 
 class TestDynamicClientConnectionHealing:
@@ -366,30 +566,30 @@ def test_cached_property_behavior():
     assert resource1 != resource3
 
 
-def test_service_with_runtime_error_retries(server):
-    """Test a real service method that throws RuntimeError and gets retried"""
-    with ServiceTest():
-        # Get client with retry enabled
-        client = get_service_client(ServiceTestClient, request_retry=True)
+def test_a_method_error_is_its_answer_and_sent_once(running_service_test):
+    """A method's error, answered 500, is the call's answer: the retrying
+    client raises it from the first attempt, where sending the call again
+    would have had it succeed on the third."""
+    client = get_service_client(ServiceTestClient, request_retry=True)
 
-        # This should succeed after retries (fails 2 times, succeeds on 3rd try)
-        result = client.failing_add(5, 3)
-        assert result == 8
+    with pytest.raises(RuntimeError, match="Intended error for testing 1/2"):
+        client.failing_add(5, 3)
 
 
-def test_service_no_retry_when_disabled(server):
+def test_service_no_retry_when_disabled(running_service_test):
     """Test that retry doesn't happen when disabled"""
-    with ServiceTest():
-        # Get client with retry disabled
-        client = get_service_client(ServiceTestClient, request_retry=False)
+    # Get client with retry disabled
+    client = get_service_client(ServiceTestClient, request_retry=False)
 
-        # This should fail immediately without retry
-        with pytest.raises(RuntimeError, match="Intended error for testing"):
-            client.always_failing_add(5, 3)
+    # This should fail immediately without retry
+    with pytest.raises(RuntimeError, match="Intended error for testing"):
+        client.always_failing_add(5, 3)
 
 
 class TestHTTPErrorRetryBehavior:
-    """Test that HTTP client errors (4xx) are not retried but server errors (5xx) can be."""
+    """A 4xx or 5xx answer whose error the client can't rebuild is raised as
+    one of its own; neither is sent again unless the server said to ask
+    again (`ASK_AGAIN_HEADER`)."""
 
     # Note: These tests access private methods for testing internal behavior
     # Type ignore comments are used to suppress warnings about accessing private methods
@@ -417,8 +617,8 @@ class TestHTTPErrorRetryBehavior:
         assert exc_info.value.status_code == 404
         assert "404" in str(exc_info.value)
 
-    def test_http_server_error_can_be_retried(self):
-        """Test that 5xx errors are wrapped as HTTPServerError and can be retried."""
+    def test_http_server_error_is_wrapped(self):
+        """Test that 5xx errors are wrapped as HTTPServerError."""
         # Create a mock response with 500 status
         mock_response = Mock()
         mock_response.status_code = 500
@@ -779,15 +979,21 @@ async def test_service():
     service = TestGracefulShutdownService()
     service.start(background=True)
 
-    base_url = f"http://localhost:{service.get_port()}"
+    # `wait_until_service_ready` raises when the port never answers. Without
+    # the `finally`, the already-started child is orphaned: nothing stops it,
+    # and `multiprocessing`'s atexit handler then joins it forever — so the
+    # session prints its summary line and the process still never exits.
+    try:
+        base_url = f"http://localhost:{service.get_port()}"
+        await wait_until_service_ready(base_url)
+        yield service, base_url
+    finally:
+        service.stop()
 
-    await wait_until_service_ready(base_url)
-    yield service, base_url
 
-    service.stop()
-
-
-async def wait_until_service_ready(base_url: str, timeout: float = 10):
+# CI has no forkserver preload, so each child imports the backend cold: up to
+# ~9.5 s on a runner. 90 s keeps ~10x margin; a ready service passes at once.
+async def wait_until_service_ready(base_url: str, timeout: float = 90):
     start_time = time.time()
     while time.time() - start_time <= timeout:
         async with httpx.AsyncClient(timeout=5) as client:
@@ -804,7 +1010,7 @@ async def wait_until_service_ready(base_url: str, timeout: float = 10):
 
 async def send_slow_request(base_url: str) -> dict:
     """Send a slow request and return the result"""
-    async with httpx.AsyncClient(timeout=30) as client:
+    async with httpx.AsyncClient(timeout=30, headers=internal_auth_headers()) as client:
         response = await client.post(f"{base_url}/slow_endpoint", json={"duration": 5})
         assert response.status_code == 200
         return response.json()
@@ -830,7 +1036,9 @@ async def test_graceful_shutdown(test_service):
 
     # Try to send a new request - should be rejected or connection refused
     try:
-        async with httpx.AsyncClient(timeout=5) as client:
+        async with httpx.AsyncClient(
+            timeout=5, headers=internal_auth_headers()
+        ) as client:
             response = await client.post(f"{test_service_url}/fast_endpoint", json={})
             # Should get 503 Service Unavailable during shutdown
             assert response.status_code == 503
@@ -886,9 +1094,108 @@ async def test_health_check_during_shutdown(test_service):
         pass
 
 
+def test_cleanup_of_a_service_stopped_before_run_finishes_the_chain(mocker):
+    """A SIGTERM in a deploy's first moments reaches `cleanup()` before `run()`
+    has created the shared loop (Sentry AUTOGPT-SERVER-ABN, A85, A7H, A54)."""
+    process_cleanup = mocker.patch.object(AppProcess, "cleanup")
+
+    _LoopService().cleanup()
+
+    process_cleanup.assert_called_once_with()
+
+
+def test_cleanup_stops_the_loop_run_created(mocker):
+    process_cleanup = mocker.patch.object(AppProcess, "cleanup")
+    service = _LoopService()
+    service.shared_event_loop = asyncio.new_event_loop()
+    loop_thread = threading.Thread(target=service._run_shared_event_loop, daemon=True)
+    loop_thread.start()
+
+    service.cleanup()
+    loop_thread.join(timeout=30)
+
+    assert not loop_thread.is_alive()
+    assert service.shared_event_loop.is_closed()
+    process_cleanup.assert_called_once_with()
+
+
+class _LoopService(AppService):
+    @classmethod
+    def get_port(cls) -> int:
+        return 0
+
+
 # ============================================================================
 # Unit tests for DynamicClient._get_return
 # ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_a_pooled_call_survives_a_server_freeze_past_its_idle_time(
+    keep_alive_service,
+):
+    """A call written into a pooled connection while the server is frozen past
+    that connection's idle time is answered, not reset (httpx.ReadError)."""
+    client = get_service_client(KeepAliveServiceClient)
+    await asyncio.gather(*(client.ping() for _ in range(3)))
+    # The service freezes from 4 s to 7 s of idle, across uvicorn's default 5 s
+    # keep-alive, which it must outlive; the calls arrive mid-freeze.
+    await get_service_client(KeepAliveServiceClient).hold_gil(after=4.0, seconds=3.0)
+    await asyncio.sleep(5.5)
+
+    assert await asyncio.gather(*(client.ping() for _ in range(3))) == [1, 1, 1]
+
+
+@pytest.fixture
+async def keep_alive_service():
+    service = KeepAliveService()
+    service.start(background=True)
+    try:
+        await wait_until_service_ready(f"http://localhost:{service.get_port()}")
+        yield service
+    finally:
+        service.stop()
+
+
+class KeepAliveService(AppService):
+    @classmethod
+    def get_port(cls) -> int:
+        return 18998
+
+    @expose
+    def ping(self) -> int:
+        return 1
+
+    @expose
+    def hold_gil(self, after: float, seconds: float) -> int:
+        """Freeze every other thread for *seconds*, starting *after* seconds from
+        now, as a full gen2 GC does: the event loop is then idle in select()."""
+        timer = threading.Timer(after, _spin_holding_gil, args=(seconds,))
+        timer.daemon = True
+        timer.start()
+        return 1
+
+
+class KeepAliveServiceClient(AppServiceClient):
+    @classmethod
+    def get_service_type(cls):
+        return KeepAliveService
+
+    ping = endpoint_to_async(KeepAliveService.ping)
+    hold_gil = endpoint_to_async(KeepAliveService.hold_gil)
+
+
+def _spin_holding_gil(seconds: float) -> None:
+    # A spinning thread keeps the GIL until another has waited a whole switch
+    # interval for it, so an interval this long hands it over only at the end.
+    previous = sys.getswitchinterval()
+    sys.setswitchinterval(seconds)
+    try:
+        deadline = time.perf_counter() + seconds
+        while time.perf_counter() < deadline:
+            pass
+    finally:
+        sys.setswitchinterval(previous)
 
 
 class TestGetReturn:
@@ -927,3 +1234,597 @@ class TestGetReturn:
 
         result = client._get_return(adapter, invalid_dict)
         assert result == invalid_dict
+
+
+class TestForwardRefReturnAnnotation:
+    """Regression tests for list["Model"] return annotations over the RPC.
+
+    ``backend.data.human_review.get_pending_reviews_for_user`` is annotated
+    ``-> list["PendingHumanReviewModel"]``. The client builds the TypeAdapter in
+    backend.util.service, where that name does not exist, so before the fix the
+    adapter was never fully defined and every call raised PydanticUserError inside
+    ``_get_return`` and handed callers raw dicts.
+    """
+
+    @property
+    def annotation(self):
+        """The unresolved ``list["ReviewLike"]`` as the client sees it."""
+        return inspect.signature(ServiceTest.list_reviews).return_annotation
+
+    def test_annotation_is_unresolvable_from_the_service_module(self):
+        """Guards the premise of the fix.
+
+        Pydantic resolves a forward reference against the namespace of whoever
+        builds the adapter. Built from backend.util.service — where the client
+        builds it — the name is not in scope and there is no usable adapter.
+        """
+        assert _usable_adapter(self.annotation) is None
+
+    def test_resolvable_annotation_is_adapted_without_resolution(self):
+        """The ordinary case: nothing to resolve, so the annotation is used as-is."""
+        adapter = _build_return_adapter(ServiceTest.add, int, "add")
+
+        assert adapter is not None
+        assert adapter.validate_python("3") == 3
+
+    def test_build_return_adapter_resolves_the_forward_ref(self):
+        """The declaring module's namespace is what makes the name resolvable."""
+        adapter = _build_return_adapter(
+            ServiceTest.list_reviews, self.annotation, "list_reviews"
+        )
+        assert adapter is not None
+        assert adapter.validate_python([{"id": "1"}]) == [ReviewLike(id="1")]
+
+    def test_build_return_adapter_resolves_through_an_async_stub(self):
+        """endpoint_to_async wraps the endpoint, so resolution must unwrap it."""
+        stub = ServiceTestClient.list_reviews_async
+        adapter = _build_return_adapter(
+            stub, inspect.signature(stub).return_annotation, "list_reviews"
+        )
+        assert adapter is not None
+        assert adapter.validate_python([{"id": "1"}]) == [ReviewLike(id="1")]
+
+    def test_get_return_deserializes_the_forward_ref_payload(self):
+        """_get_return with that adapter returns models, not the raw dicts."""
+        adapter = _build_return_adapter(
+            ServiceTest.list_reviews, self.annotation, "list_reviews"
+        )
+        client = cast(_SupportsGetReturn, get_service_client(ServiceTestClient))
+        result = client._get_return(adapter, [{"id": "1", "name": "first"}])
+        assert result == [ReviewLike(id="1", name="first")]
+
+    def test_unresolvable_annotation_yields_no_adapter(self):
+        """A name nothing can resolve degrades to unvalidated results, not an error."""
+
+        def never_defined() -> "NeverDefinedModel": ...  # type: ignore[name-defined] # noqa: F821
+
+        annotation = inspect.signature(never_defined).return_annotation
+        assert (
+            _build_return_adapter(never_defined, list[annotation], "never_defined")
+            is None
+        )
+
+    def test_annotated_metadata_survives_the_hint_resolution(self):
+        """``get_type_hints`` drops Annotated metadata unless asked to keep it.
+
+        Losing it here would hand back an adapter with a *different* validation
+        contract — the max_length below would silently stop being enforced.
+        """
+        annotation = inspect.signature(_returns_at_most_one_review).return_annotation
+        adapter = _build_return_adapter(
+            _returns_at_most_one_review, annotation, "at_most_one_review"
+        )
+
+        assert adapter is not None
+        assert adapter.validate_python([{"id": "0"}]) == [ReviewLike(id="0")]
+        with pytest.raises(ValidationError):
+            adapter.validate_python([{"id": "0"}, {"id": "1"}])
+
+        resolved = resolve_type_hints(_returns_at_most_one_review)["return"]
+        with pytest.raises(ValidationError):
+            TypeAdapter(resolved).validate_python([{"id": "0"}, {"id": "1"}])
+
+    def test_annotation_without_a_schema_yields_no_adapter(self, caplog):
+        """Resolvable, but pydantic cannot build a schema: warn once, skip validation."""
+
+        def returns_unschemable() -> "_NotAPydanticType": ...
+
+        with caplog.at_level(logging.WARNING, logger="backend.util.service"):
+            adapter = _build_return_adapter(
+                returns_unschemable, _NotAPydanticType, "returns_unschemable"
+            )
+
+        assert adapter is None
+        assert "has no usable TypeAdapter" in caplog.text
+
+
+def _client_with_canned_response(payload: Any):
+    """A real client whose HTTP transport answers every call with *payload*.
+
+    Exercises the whole client path — adapter construction in ``__getattr__``,
+    the HTTP round trip and ``_get_return`` — without a service process.
+    """
+    client = get_service_client(ServiceTestClient)
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=payload))
+    inner = cast(Any, client)
+    inner._sync_clients[ServiceTest.__name__] = httpx.Client(
+        transport=transport, base_url=inner.base_url
+    )
+    inner._async_clients[None] = httpx.AsyncClient(
+        transport=transport, base_url=inner.base_url
+    )
+    return client
+
+
+def test_forward_ref_return_is_deserialized_over_the_rpc():
+    """The sync client must hand back models, not the raw JSON list."""
+    served = ServiceTest.list_reviews(cast(Any, None), 2)
+    client = _client_with_canned_response([r.model_dump() for r in served])
+
+    reviews = client.list_reviews(2)
+
+    assert reviews == [ReviewLike(id="0"), ReviewLike(id="1")]
+    assert all(isinstance(review, ReviewLike) for review in reviews)
+
+
+@pytest.mark.asyncio
+async def test_forward_ref_return_is_deserialized_over_the_async_rpc():
+    """Same contract through the async stub, which wraps the endpoint."""
+    client = _client_with_canned_response([{"id": "0"}])
+    inner = cast(Any, client)
+    # The async client is keyed by running event loop; reuse the mocked one.
+    inner._async_clients[asyncio.get_running_loop()] = inner._async_clients[None]
+
+    reviews = await client.list_reviews_async(1)
+
+    assert reviews == [ReviewLike(id="0")]
+    assert isinstance(reviews[0], ReviewLike)
+
+
+def _client_recording_requests(
+    loop: asyncio.AbstractEventLoop | None = None,
+) -> tuple[Any, list[httpx.Request]]:
+    """A client built as in production, with only its network layer swapped
+    for one that records each request and answers 8."""
+    sent: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200, json=8)
+
+    client = get_service_client(ServiceTestClient)
+    inner = cast(Any, client)
+    sync_client = inner._create_sync_client()
+    sync_client._transport = httpx.MockTransport(answer)
+    inner._sync_clients[ServiceTest.__name__] = sync_client
+    async_client = inner._create_async_client()
+    async_client._transport = httpx.MockTransport(answer)
+    inner._async_clients[loop] = async_client
+    return client, sent
+
+
+def test_an_rpc_carries_the_callers_trace(sentry_transactions):
+    client, sent = _client_recording_requests()
+
+    with tracing.start_transaction("executor.node", "Block") as transaction:
+        assert client.add(5, 3) == 8
+
+    [request] = sent
+    assert request.headers["sentry-trace"].startswith(transaction.trace_id)
+    assert f"sentry-trace_id={transaction.trace_id}" in request.headers["baggage"]
+
+
+@pytest.mark.asyncio
+async def test_an_async_rpc_carries_the_callers_trace(sentry_transactions):
+    client, sent = _client_recording_requests(asyncio.get_running_loop())
+
+    with tracing.start_transaction("executor.node", "Block") as transaction:
+        assert await client.add_async(5, 3) == 8
+
+    [request] = sent
+    assert request.headers["sentry-trace"].startswith(transaction.trace_id)
+
+
+def test_an_untraced_rpc_carries_no_trace(sentry_transactions):
+    """Without a transaction the service starts a trace of its own rather than
+    joining whatever trace the calling thread last saw."""
+    client, sent = _client_recording_requests()
+
+    assert client.add(5, 3) == 8
+
+    [request] = sent
+    assert "sentry-trace" not in request.headers
+    assert "baggage" not in request.headers
+
+
+async def test_an_app_service_freezes_its_heap_after_its_own_startup(mocker):
+    order: list[str] = []
+    mocker.patch("backend.util.service.redis_client.get_redis_async", AsyncMock())
+    mocker.patch("backend.util.service.redis_client.disconnect_async", AsyncMock())
+    mocker.patch(
+        "backend.util.service.freeze_startup_heap", lambda: order.append("freeze")
+    )
+    app = _StartupRecordingService(order).build_fastapi_app()
+
+    async with app.router.lifespan_context(app):
+        pass
+
+    assert order == ["subclass startup", "freeze"]
+
+
+class _StartupRecordingService(AppService):
+    def __init__(self, order: list[str]):
+        super().__init__()
+        self.order = order
+
+    @classmethod
+    def get_port(cls) -> int:
+        return 0
+
+    @contextlib.asynccontextmanager
+    async def lifespan(self, app: FastAPI):
+        async with super().lifespan(app):
+            self.order.append("subclass startup")
+            yield
+
+
+# ============================================================================
+# A client that meets a server from the previous release, during a rollout
+# ============================================================================
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("call_path", ["sync", "async"])
+async def test_a_call_to_a_route_the_old_server_lacks_waits_for_the_new_one(
+    previous_release, call_path
+):
+    client = get_service_client(RolloutServiceClient, request_retry=True)
+    if call_path == "sync":
+        call = asyncio.create_task(asyncio.to_thread(client.added_in_release))
+    else:
+        call = asyncio.create_task(client.added_in_release_async())
+    await asyncio.sleep(1.5)
+    assert not call.done()
+
+    previous_release.stop()
+    with RolloutServiceNewRelease():
+        assert await asyncio.wait_for(call, timeout=60) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("call_path", ["sync", "async"])
+@pytest.mark.parametrize("transport_error_at", [None, 100.0])
+async def test_each_call_is_sent_again_for_300_s_from_its_first_attempt(
+    fake_clock, call_path, transport_error_at
+):
+    """A route the server lacks is waited for, a transport error between the
+    404s with it: the call has one deadline, counted from its first attempt."""
+    attempts: list[float] = []
+    transport_errors: list[float] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        attempts.append(fake_clock.now)
+        if fake_clock.now > 1000:  # ends a wait that is never cut off
+            return httpx.Response(200, json=2)
+        failing = (
+            transport_error_at is not None and fake_clock.now >= transport_error_at
+        )
+        if failing and not transport_errors:
+            transport_errors.append(fake_clock.now)
+            raise httpx.ConnectError("connection refused", request=request)
+        return httpx.Response(404, json={"detail": "Not Found"})
+
+    client = await _rollout_client_answered_by(answer)
+    for _ in range(2):
+        attempts.clear()
+        with pytest.raises(HTTPClientError) as exc_info:
+            if call_path == "sync":
+                call = asyncio.to_thread(client.added_in_release)
+            else:
+                call = client.added_in_release_async()
+            await asyncio.wait_for(call, timeout=30)
+
+        assert exc_info.value.status_code == 404
+        assert 240 <= attempts[-1] - attempts[0] < 300
+    assert bool(transport_errors) == (transport_error_at is not None)
+
+
+@pytest.mark.asyncio
+async def test_a_not_found_raised_by_the_method_is_not_retried(
+    previous_release, monkeypatch
+):
+    monkeypatch.setattr(service_module.config, "rpc_call_deadline_seconds", 2)
+    client = get_service_client(RolloutServiceClient, request_retry=True)
+
+    with pytest.raises(NotFoundError, match="record-1"):
+        await asyncio.wait_for(client.lookup(), timeout=30)
+
+    assert await client.lookup_calls() == 1
+
+
+@pytest.fixture
+def fake_clock(monkeypatch) -> "FakeClock":
+    clock = FakeClock()
+    monkeypatch.setattr(service_module, "monotonic", clock.monotonic)
+    monkeypatch.setattr(retry_module, "_interruptible_sleep", clock.sleep)
+    monkeypatch.setattr(retry_module, "_interruptible_async_sleep", clock.async_sleep)
+    return clock
+
+
+class FakeClock:
+    """The retries' clock and sleep, where a sleep only moves the clock on."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+    async def async_sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+async def _rollout_client_answered_by(
+    answer: Callable[[httpx.Request], httpx.Response]
+):
+    client = get_service_client(RolloutServiceClient, request_retry=True)
+    transport = httpx.MockTransport(answer)
+    inner = cast(Any, client)
+    inner._sync_clients[RolloutServiceNewRelease.__name__] = httpx.Client(
+        transport=transport, base_url=inner.base_url
+    )
+    inner._async_clients[asyncio.get_running_loop()] = httpx.AsyncClient(
+        transport=transport, base_url=inner.base_url
+    )
+    return client
+
+
+@pytest.fixture
+async def previous_release():
+    service = RolloutServicePreviousRelease()
+    service.start(background=True)
+    try:
+        await wait_until_service_ready(f"http://localhost:{service.get_port()}")
+        yield service
+    finally:
+        service.stop()
+
+
+class RolloutServicePreviousRelease(AppService):
+    def __init__(self):
+        super().__init__()
+        self.lookups = 0
+
+    @classmethod
+    def get_port(cls) -> int:
+        return 18996
+
+    @expose
+    def lookup(self) -> int:
+        self.lookups += 1
+        raise NotFoundError("record-1 not found")
+
+    @expose
+    def lookup_calls(self) -> int:
+        return self.lookups
+
+
+class RolloutServiceNewRelease(RolloutServicePreviousRelease):
+    # Only the class's own exposed methods are served.
+    lookup = RolloutServicePreviousRelease.lookup
+    lookup_calls = RolloutServicePreviousRelease.lookup_calls
+
+    @expose
+    def added_in_release(self) -> int:
+        return 2
+
+    def __enter__(self):
+        super().__enter__()
+        get_service_client(RolloutServiceClient, request_retry=True).health_check()
+        return self
+
+
+class RolloutServiceClient(AppServiceClient):
+    @classmethod
+    def get_service_type(cls):
+        return RolloutServiceNewRelease
+
+    added_in_release = RolloutServiceNewRelease.added_in_release
+    added_in_release_async = endpoint_to_async(
+        RolloutServiceNewRelease.added_in_release
+    )
+    lookup = endpoint_to_async(RolloutServicePreviousRelease.lookup)
+    lookup_calls = endpoint_to_async(RolloutServicePreviousRelease.lookup_calls)
+
+
+def test_tests_post_no_alert_for_a_call_that_gives_up():
+    """Every test runs with the given-up alert replaced and the alerts' rate
+    limit fresh (`backend.conftest.no_given_up_alerts`): a call that gives up
+    in one starts no thread, makes no notification call and leaves no limit
+    for the next."""
+    assert (
+        service_module._send_critical_alert
+        is not retry_module.send_critical_alert_in_background
+    )
+    assert retry_module._alert_rate_limiter == {}
+
+
+@pytest.mark.asyncio
+async def test_retries_stopped_for_shutdown_are_not_reported(
+    fake_clock, alerts, caplog, monkeypatch
+):
+    """A process told to stop ends its calls' retries at once: the call
+    raises its error, and nothing is logged or alerted as giving up."""
+    told_to_stop = threading.Event()
+    told_to_stop.set()
+    monkeypatch.setattr(retry_module, "_shutdown_event", told_to_stop)
+    asked_again = _answer_raised(shared_errors.RedisError("cache out of reach"))
+    sent = 0
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        nonlocal sent
+        sent += 1
+        return asked_again()
+
+    client = await _rollout_client_answered_by(answer)
+    try:
+        with caplog.at_level(logging.ERROR, logger=service_module.logger.name):
+            with pytest.raises(shared_errors.RedisError):
+                await asyncio.wait_for(client.lookup(), timeout=30)
+    finally:
+        await client.aclose()
+
+    assert sent == 1
+    assert [r for r in map(_gave_up_report, caplog.records) if r] == []
+    assert alerts == []
+
+
+@pytest.mark.asyncio
+async def test_a_call_stopped_at_its_busy_limit_is_a_warning_and_an_answer_is_not(
+    fake_clock, alerts, caplog
+):
+    """Busy answers on locks a change held that use up their three tries end
+    the call while its deadline still allowed more: logged as giving up, as a
+    warning, and not alerted, since a few busy answers are one organization's
+    contention. A method's own error is its answer, not a call that gave up."""
+    busy = _answer_raised(ScopeLocksBusyError("held"))
+    a_bug = _answer_raised(RuntimeError("a bug"))
+    client = await _rollout_client_answered_by(
+        lambda request: busy() if request.url.path == "/lookup" else a_bug()
+    )
+    try:
+        with caplog.at_level(logging.WARNING, logger=service_module.logger.name):
+            with pytest.raises(ScopeLocksBusyError):
+                await asyncio.wait_for(client.lookup(), timeout=30)
+            with pytest.raises(RuntimeError, match="a bug"):
+                await asyncio.wait_for(client.lookup_calls(), timeout=30)
+    finally:
+        await client.aclose()
+
+    reports = [r for r in map(_gave_up_report, caplog.records) if r]
+    assert [(r["call"], r["limit"], r["attempts"], r["level"]) for r in reports] == [
+        ("RolloutServiceNewRelease.lookup", "busy limit", "3", "WARNING")
+    ]
+    assert alerts == []
+
+
+@pytest.fixture
+def alerts(monkeypatch) -> list[str]:
+    """The critical alerts calls that gave up send, each one's message, with
+    the alerts' rate limit fresh for the test."""
+    sent: list[str] = []
+    monkeypatch.setattr(retry_module, "_alert_rate_limiter", {})
+    monkeypatch.setattr(service_module, "_send_critical_alert", sent.append)
+    return sent
+
+
+def _gave_up_report(record: logging.LogRecord) -> dict[str, str] | None:
+    """The parts of a "gave up" log, its level among them, or None for any
+    other record."""
+    found = re.fullmatch(
+        r"(?P<call>\S+) gave up at its (?P<limit>deadline|busy limit) after "
+        r"(?P<attempts>\d+) attempts in (?P<seconds>\d+) s: (?P<error>.*)",
+        record.getMessage(),
+    )
+    if found is None:
+        return None
+    return {**found.groupdict(), "level": record.levelname}
+
+
+@pytest.mark.asyncio
+async def test_a_forged_error_class_imports_nothing_and_is_sent_once(fake_clock):
+    unloaded = "backend.util.service_unloaded_error_test_support"
+    assert unloaded not in sys.modules
+    forged = {"type": "Refusal", "module": unloaded, "args": ["no"]}
+
+    attempts = await _attempts_until_raised(
+        lambda: httpx.Response(500, json=forged), HTTPServerError
+    )
+
+    assert attempts == 1
+    assert unloaded not in sys.modules
+
+
+@pytest.mark.asyncio
+async def test_a_method_error_answered_404_is_not_a_missing_route(fake_clock):
+    unknown = {"type": "Gone", "module": "backend.t803_never_loaded", "args": []}
+
+    attempts = await _attempts_until_raised(
+        lambda: httpx.Response(404, json=unknown), HTTPClientError
+    )
+
+    assert attempts == 1
+
+
+def _answer_raised(error: Exception) -> Callable[..., httpx.Response]:
+    """The answer, its status, headers and body, that a service's own error
+    handlers (`AppService._register_exception_handlers`) give for *error*,
+    raised by a method; made with or without the request it answers."""
+    app = FastAPI()
+    AppService._register_exception_handlers(app)
+
+    @app.post("/lookup")
+    def lookup() -> None:
+        raise error
+
+    with contextlib.closing(TestClient(app, raise_server_exceptions=False)) as raw:
+        answer = raw.post("/lookup")
+    return lambda *_request: httpx.Response(
+        answer.status_code, headers=answer.headers, content=answer.content
+    )
+
+
+async def _attempts_until_raised(
+    answer: Callable[[], httpx.Response], expected: type[BaseException]
+) -> int:
+    attempts = 0
+
+    def count(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        return answer()
+
+    client = await _rollout_client_answered_by(count)
+    try:
+        with pytest.raises(expected):
+            await asyncio.wait_for(client.lookup(), timeout=30)
+    finally:
+        await client.aclose()
+    return attempts
+
+
+def test_shared_event_loop_runs_shutdown_asyncgens_before_close(caplog):
+    from unittest.mock import MagicMock
+
+    loop = MagicMock()
+    loop.shutdown_asyncgens.return_value = "coro"
+    service = MagicMock(shared_event_loop=loop)
+
+    AppService._run_shared_event_loop(service)
+
+    loop.run_forever.assert_called_once()
+    loop.run_until_complete.assert_called_once_with("coro")
+    loop.close.assert_called_once()
+    assert [c[0] for c in loop.mock_calls] == [
+        "run_forever",
+        "shutdown_asyncgens",
+        "run_until_complete",
+        "close",
+    ]
+
+
+def test_shared_event_loop_logs_and_closes_when_shutdown_asyncgens_fails(caplog):
+    from unittest.mock import MagicMock
+
+    loop = MagicMock()
+    loop.shutdown_asyncgens.return_value = "coro"
+    loop.run_until_complete.side_effect = RuntimeError("boom")
+    service = MagicMock(shared_event_loop=loop)
+
+    AppService._run_shared_event_loop(service)
+
+    assert "shutdown_asyncgens failed during teardown" in caplog.text
+    loop.close.assert_called_once()
