@@ -84,7 +84,9 @@ def _mock_sandbox(
     sb.kill = AsyncMock()
     sb.commands.run = AsyncMock()
     stamped = (owner or SandboxOwner(kind="session", id=_SESSION_ID)).metadata()
-    sb.get_info = AsyncMock(return_value=MagicMock(metadata=stamped))
+    sb.get_info = AsyncMock(
+        return_value=MagicMock(metadata=stamped, sandbox_id=sandbox_id)
+    )
     _STAMPS[sandbox_id] = sb.get_info.return_value
     return sb
 
