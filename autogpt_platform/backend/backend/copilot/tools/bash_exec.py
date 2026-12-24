@@ -504,7 +504,8 @@ class BashExecTool(BaseTool):
                 # profile so commits made in the sandbox are attributed
                 # correctly; not for a run whose ceiling leaves GitHub out,
                 # which may not use it.
-                # Nor for a team's expert whose shell gets no connection.
+                # Nor for a team's expert whose shell gets no key, for GitHub or
+                # any other: the name would be on commits it can't push.
                 kept = await connections_kept_from_the_shell(prepared_pinned)
                 if (providers is None or "github" in providers) and not kept:
                     git_identity = await get_github_user_git_identity(
@@ -568,9 +569,7 @@ class BashExecTool(BaseTool):
                 ).from_outside(str(exc))
             response = _run_response(run, timeout, secret_values, session_id)
             if response.exit_code and kept:
-                response.message += (
-                    f". {shell_note(kept)} If the command needed it, say so plainly."
-                )
+                response.message = f"{response.message.rstrip('.')}. {shell_note(kept)} If the command needed it, say so plainly."
             return response
 
 

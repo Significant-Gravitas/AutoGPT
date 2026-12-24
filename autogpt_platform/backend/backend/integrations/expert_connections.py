@@ -58,9 +58,13 @@ async def team_expert_actor(
     expert, or None for a person's own, whose checks ask for its owner and so
     find no team's.
 
+    One that is gone was a person's own: a team's is only ever archived, and its
+    row keeps the team from being deleted. Its work goes on as a person's, and
+    what asks for its connections finds no expert.
+
     Raises:
         ExpertNotFoundError: a team owns it and *user_id*, or nobody, may not
-            start work with it; it's gone; or nothing can say whose it is.
+            start work with it; or nothing can say whose it is.
     """
     if expert_id is None or not await _is_teams(user_id, expert_id):
         return None
@@ -71,17 +75,16 @@ async def team_expert_actor(
 
 async def _is_teams(user_id: str | None, expert_id: str) -> bool:
     try:
-        teams = await _is_team_expert(expert_id)
+        return bool(await _is_team_expert(expert_id))
     except MissingRouteError:
         # An older database manager can't say whose the expert is, but it knows
         # the person's own. Any other might be a team's, so its work is refused.
         own = user_id and await experts_db().get_expert(
             user_id, expert_id, include_workflows=False, include_archived=True
         )
-        teams = False if own else None
-    if teams is None:
-        raise ExpertNotFoundError(expert_id)
-    return teams
+        if not own:
+            raise ExpertNotFoundError(expert_id)
+        return False
 
 
 def _worth_another_try(error: BaseException) -> bool:
@@ -90,11 +93,11 @@ def _worth_another_try(error: BaseException) -> bool:
     )
 
 
-# Asked by every tool call, step and turn of every expert, so a lost answer is
-# asked for again. Here, not by the client, which would go on asking an older
+# Asked by every tool call, step and turn of every expert, a person's own too, so
+# a lost answer is asked for again, once and soon. Here, not by the client, which would go on asking an older
 # database manager for a route it lacks.
 @cached(maxsize=10_000, ttl_seconds=_OWNER_TYPE_CACHE_SECONDS, cache_none=False)
-@create_retry_decorator(max_attempts=5, max_wait=5, retry_if=_worth_another_try)
+@create_retry_decorator(max_attempts=2, max_wait=0.5, retry_if=_worth_another_try)
 async def _is_team_expert(expert_id: str) -> bool | None:
     return await team_expert_connections_db(should_retry=False).is_team_expert(
         expert_id
