@@ -146,7 +146,10 @@ def test_npm_told_of_another_package_in_a_way_not_read_names_none(words):
         ("--no-color= test", ["pretest", "test", "posttest"]),
         ("run build --loglevel error", ["prebuild", "build", "postbuild"]),
         ("run", []),
+        # Nor what runs before or after one of these.
         ("version patch", []),
+        ("publish --access public", []),
+        ("pack", []),
     ],
 )
 def test_the_scripts_a_command_of_npm_runs_are_told_by_their_names(words, scripts):

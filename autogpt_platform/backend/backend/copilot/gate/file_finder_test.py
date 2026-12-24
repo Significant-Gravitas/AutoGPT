@@ -399,13 +399,14 @@ def test_a_line_joined_by_a_backslash_hides_nothing(command):
         "ls | xargs --version bash x.sh",
         # Checking the syntax of files runs none of them.
         "node --check src/*.js test/*.js",
-        "ls | xargs node --check",
+        "ls | xargs -n1 node --check",
         "ls | xargs -n1 bash -n",
         "ls | xargs -I{} php -l {}",
         'find "$X" -exec php -l {} \\;',
         "find . -execdir sh -n {} +",
-        # What is done to the files is in the code, and an item is taken for no option.
-        "ls | xargs node -e 'x()'",
+        # What is done to the files is in the code. One at a time is taken for no option,
+        # and Perl has none that runs a file.
+        "ls | xargs -n1 node -e 'x()'",
         "ls | xargs perl -pi -e 's/a/b/'",
         "ls | xargs -n1 perl -ne print",
         "find . -name '*.sh' -exec wc -l {} +",
@@ -527,10 +528,14 @@ def test_other_commands_name_nothing(command):
         "ls | xargs bash -s",
         "ls | xargs tsx watch",
         "ls | xargs -n1 node",
+        "ls | xargs node -e 'x()'",
         "ls | xargs node -i -e 'x()'",
+        "ls | xargs node --check",
+        "ls | xargs php -l",
+        "ls | xargs bash -n",
         "ls | xargs bash -nu",
         "ls | xargs bash -nc",
-        "ls | xargs bash -n +o noexec",
+        "ls | xargs -n1 bash -n +o noexec",
         # So is one item, where the code or the script should be.
         "ls | xargs -n1 bash",
         "ls | xargs -n1 bash -c",

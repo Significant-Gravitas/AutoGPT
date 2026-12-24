@@ -28,8 +28,10 @@ def after_xargs(command: SimpleCommand) -> SimpleCommand | None:
         given.words = [word.replace(mark, ITEM) for word in given.words]
         given.as_code = [code and code.replace(mark, ITEM) for code in given.as_code]
     else:
-        given.words.append(ITEMS)
-        given.as_code.append(None)
+        # The items come last: all that there is room for, or one at a time.
+        items, code = (ITEM, ITEM) if _one_at_a_time(options) else (ITEMS, None)
+        given.words.append(items)
+        given.as_code.append(code)
     # It gives the command no stdin, unless it reads the items from a file.
     if not any(option.name in _ARG_FILE for option in options):
         given.stdin = []
@@ -49,6 +51,13 @@ def _mark(options: list[Option]) -> str | None:
                 raise Unclear(option.name)
             mark = mark if int(option.value or "") == 1 else None
     return mark
+
+
+def _one_at_a_time(options: list[Option]) -> bool:
+    """Whether each command is given one item: the last limit counts, and a line can have
+    several."""
+    limits = [o for o in options if o.name in _BY_LINES | _BY_COUNT]
+    return bool(limits) and limits[-1].name in _BY_COUNT and limits[-1].value == "1"
 
 
 def find_execs(

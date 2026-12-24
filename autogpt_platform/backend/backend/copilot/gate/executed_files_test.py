@@ -118,6 +118,16 @@ from backend.copilot.gate.shell_syntax import SimpleCommand, read_syntax
         ("bash -ni ./x.sh", ["./x.sh"]),
         # Node loads its modules to check a file too.
         ("node --check -r ./hook.js x.js", ["./hook.js"]),
+        # Its debugger runs the file, whatever options come before it.
+        ("node inspect x.js", ["x.js"]),
+        ("node --check inspect x.js", ["x.js"]),
+        ("node -e 1 inspect x.js", ["x.js"]),
+        ("node -p 1 inspect --port=0 x.js", ["x.js"]),
+        ("node -- inspect --port=0 x.js", ["x.js"]),
+        ("node --check -- inspect -r ./hook.js x.js", ["./hook.js", "x.js"]),
+        # In another folder, a program of that name may do more than check.
+        ("./bash -n ./x.sh", ["./x.sh"]),
+        ("~/bin/node --check x.js", ["x.js"]),
         # Perl runs some of a script to check it.
         ("perl -c x.pl", ["x.pl"]),
         # Every test file named runs, in whichever order the options come.
@@ -233,7 +243,11 @@ def test_a_shell_finds_a_script_by_its_name_or_is_given_code(command, run):
         "node --check x.js",
         "node -c server",
         "node -i --check x.js",
+        "/usr/bin/node --check x.js",
+        "/bin/bash -n x.sh",
         "php -l x.php",
+        # Here it is a file of that name.
+        "node --check ./inspect x.js",
         # Node looks for the tests itself, as `npm test` does.
         "node --test",
         "node --test tests/",
@@ -300,8 +314,12 @@ def test_a_run_that_cannot_be_told_is_unclear(command):
 @pytest.mark.parametrize(
     "command, given",
     [
-        # The items come after the command's own words.
-        ("xargs -n1 -P 4 ./x.sh a", [["./x.sh", "a", ITEMS]]),
+        # The items come after the command's own words, or one of them at a time.
+        ("xargs -P 4 ./x.sh a", [["./x.sh", "a", ITEMS]]),
+        ("xargs -n1 -P 4 ./x.sh a", [["./x.sh", "a", "{}"]]),
+        ("xargs -L 2 --max-args=1 bash", [["bash", "{}"]]),
+        ("xargs -n 1 -L 1 bash", [["bash", ITEMS]]),
+        ("xargs -n1 -n 2 bash", [["bash", ITEMS]]),
         ("xargs -d '\\n' -E end -s 9 -L 2 bash", [["bash", ITEMS]]),
         (
             "sudo -n xargs -0 --max-procs 2 --delimiter=, env A=1 ./x.sh",

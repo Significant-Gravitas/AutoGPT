@@ -63,6 +63,7 @@ def npm_package(words: list[str]) -> Package | None:
     while at < len(words) and words[at] != "--":
         word, at = words[at], at + 1
         if not word.startswith("-"):
+            # Which of the words is the command cannot be told then, so none of them is.
             given.append("" if may_be_a_value else word)
             continue
         name, attached, value = word.lstrip("-").partition("=")

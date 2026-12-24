@@ -34,8 +34,11 @@ OptionKind = Literal[
     "tests",
     # The file is read for its syntax, and none of it runs (``node --check x.js``).
     "check",
+    # No option, but a word before the file that is not it (``node inspect x.js``).
+    "subcommand",
 ]
 _TAKE_A_VALUE = frozenset({"valued", "module", "file", "eval", "script"})
+_LOADS = frozenset({"module", "file", "script"})
 # Stands after a command for the words it is given that are not in it: the items that
 # `xargs` reads. No word a shell reads is this one.
 ITEMS = "$\0"
@@ -234,18 +237,21 @@ def read_options(
     while index < len(words):
         word = words[index]
         if word == ITEMS:
-            # They are taken for files to check, or for words that the code is given.
-            if options and options[-1].kind in ("check", "eval"):
-                break
-            raise Unclear(word)  # One may be an option, with what that takes.
+            has_code = any(option.kind == "eval" for option in options)
+            if has_code and _LOADS.isdisjoint(program.kinds.values()):
+                break  # They are for the code: none of its options runs a file.
+            raise Unclear(word)  # An item may be an option, with what that takes.
         if word in program.subcommands:
+            options.append(Option(name=word, kind="subcommand"))
             index += 1
             continue
         if not word.startswith(("-", "+")):
             break
         index += 1
         if word == "--" or (word == "-" and program.shell):
-            break
+            if program.subcommands.isdisjoint(words[index : index + 1]):
+                break
+            continue
         for option in _options_in(word, program):
             following = words[index] if index < len(words) else ""
             if option.kind == "print":

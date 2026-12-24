@@ -18,9 +18,9 @@ reads from a pipe, a heredoc, a substitution or a redirect outside its command, 
 as a module, by its name (``python3 -m x``), or for a variable (``BASH_ENV``, ``PS4``).
 Nor is what an item that ``xargs`` or ``find`` puts into such code runs
 (``xargs -I{} sh -c 'ls {}'``), or has a program load because it is one of its options
-(``xargs node --check``). Code for ``sh`` is read as bash reads it, so what only ``sh``
-runs (``sh -c '((./x.sh))'``) is not found either. Nor is one that runs because a word
-that the shell fills in comes out empty (``env -u $X A ./x.sh``), or as an option.
+(``xargs -n1 node --check``). Code for ``sh`` is read as bash reads it, so what only
+``sh`` runs (``sh -c '((./x.sh))'``) is not found either. Nor is one that runs because a
+word that the shell fills in comes out empty (``env -u $X A ./x.sh``), or as an option.
 """
 
 import asyncio
@@ -141,8 +141,9 @@ class _Finder:
         self.chars_left = _MAX_CHARS_READ
         # The files named so far, by the shell they were looked for in and the one that
         # runs them, and how they are looked for and read on: a command can run one
-        # script thousands of times.
-        self.named: set[tuple[object, ...]] = set()
+        # script thousands of times. And the packages, by their folder and scripts.
+        self.named: set[tuple[Shell, Shell, tuple[str, ...], str, bool, str]] = set()
+        self.named_packages: set[tuple[Shell, Shell, str, tuple[str, ...]]] = set()
 
     @property
     def too_many(self) -> bool:
@@ -204,8 +205,8 @@ class _Finder:
         searched = shell.on_path if run.on_path else ()
         if searched is None:
             raise Unclear("PATH")
-        how = (tuple(run.files), run.on_path, run.path_first, run.reads)
-        named = (shell, started, *how)
+        files = tuple(run.files)
+        named = (shell, started, files, run.on_path, run.path_first, run.reads)
         if named in self.named:
             return []
         first = len(self.targets)
@@ -232,12 +233,13 @@ class _Finder:
     def _name_package(self, package: Package, shell: Shell, started: Shell) -> None:
         """Names the ``package.json`` whose scripts ``npm`` runs, in shells that are as
         ``started``: the one in its folder, or else the nearest above that."""
-        file = posixpath.join(package.folder or "", "package.json")
+        folder = package.folder or ""
+        file = posixpath.join(folder, "package.json")
         paths = resolve_path(shell.folders, file, shell.new_home)
-        named = (shell, started, package.folder, package.scripts)
-        if paths is None or named in self.named:
+        named = (shell, started, folder, package.scripts)
+        if paths is None or named in self.named_packages:
             return
-        self.named.add(named)
+        self.named_packages.add(named)
         follow = Follow(kind="package", scripts=package.scripts, shell=started)
         for path in sorted(paths):
             self.package_places += 1 if package.folder else path.count("/")

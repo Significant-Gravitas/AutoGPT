@@ -13,7 +13,6 @@ from .package_scripts import Package, npm_package
 from .program_options import (
     INTERPRETERS,
     ITEM,
-    ITEMS,
     PREFIXES,
     Option,
     ProgramOptions,
@@ -50,8 +49,6 @@ _NUMBER = re.compile(r"\d[\d.]*[smhd]?")
 # What the shell fills in or makes other words of, so the word is not the name that
 # runs. A `[` alone is a test.
 FILLED_IN = re.compile(r"[$`{*?]|\[.")
-# What `xargs` and `find` put in is taken for a file to check, and for no option.
-_ITEM = frozenset({ITEM, ITEMS})
 # A module by its path; any other name is a package's, or built in.
 _MODULE_PATH = re.compile(r"[./~$`{]|file:")
 # Settings of PHP, each a file to run with the one it is given.
@@ -118,7 +115,7 @@ def run_of(command: SimpleCommand) -> Run:
     name = known_as(posixpath.basename(words[0]))
     program = INTERPRETERS.get(name)
     if program is not None:
-        run = _interpreted(words[1:], program, command)
+        run = _interpreted(words, program, command)
         run.reads = "shell" if name in _READ_AS_HERE else ""
         return run
     if name in _GIVEN:
@@ -229,14 +226,14 @@ def _interpreted(
 ) -> Run:
     """What an interpreter runs: what its options load, then what it is given, else
     what feeds its stdin."""
-    options, given = read_options(words, program)
+    options, given = read_options(words[1:], program)
     kinds = {option.kind for option in options}
+    if "subcommand" in kinds:
+        # That runs its file whatever comes before it: `node -e 1 inspect x.js`.
+        kinds -= {"check", "eval"}
     files = [file for option in options for file in _loaded(option, program)]
     script = _spelled_out(given[0], program) if given and "inline" not in kinds else []
-    # A check of syntax runs none of its file. An option can have something run after all:
-    # `bash -n +o noexec x.sh`, or in the place of the file `+n` or `--require=./y.js`.
-    is_file = not given or given[0] in _ITEM or not FILLED_IN.match(given[0])
-    if "check" in kinds and is_file and (not program.shell or kinds == {"check"}):
+    if "check" in kinds and _checks_only(words[0], given, kinds, program):
         return Run(files=files)
     if "interactive" in kinds:
         return Run(files=files + script + _feeding(command.stdin))
@@ -261,6 +258,18 @@ def _interpreted(
     if not program.shell or "/" in given[0]:
         return Run(files=files + script)
     return Run(files=files + script, on_path=given[0], path_first=program.path_first)
+
+
+def _checks_only(
+    name: str, given: list[str], kinds: set[str], program: ProgramOptions
+) -> bool:
+    """Whether a program told to check a file's syntax runs none of it. An option can have
+    something run after all: ``bash -n +o noexec x.sh``, or in the place of the file, ``+n``
+    or ``--require=./y.js``, which a word that the shell fills in may be. One item of
+    ``xargs`` or ``find`` counts as a file. A ``./bash`` may do more than check."""
+    is_file = not given or given[0] == ITEM or not FILLED_IN.match(given[0])
+    is_known = "/" not in _BIN.sub("", name)
+    return is_file and is_known and (not program.shell or kinds == {"check"})
 
 
 def _loaded(option: Option, program: ProgramOptions) -> list[str]:

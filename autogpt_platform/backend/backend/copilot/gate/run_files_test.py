@@ -269,6 +269,10 @@ def _texts(files: dict[str, bytes | Exception]) -> dict[str, str]:
             "./run.sh",
             {"run.sh": b"#! /usr/bin/env sh\n./lib.sh\n", "lib.sh": b"date\n"},
         ),
+        (
+            "./run.sh",
+            {"run.sh": b"#!/usr/local/bin/bash\n./lib.sh\n", "lib.sh": b"date\n"},
+        ),
         ("./run.sh", {"run.sh": b"./lib.sh\n", "lib.sh": b"date\n"}),
         ("./run.sh", {"run.sh": b"./empty.sh\n", "empty.sh": b""}),
         # From the folder it runs in, which a `cd` of its own moves.
@@ -304,7 +308,7 @@ async def test_the_files_that_a_script_runs_in_turn_are_read_too(command, files)
 
 @pytest.mark.parametrize(
     "first_line",
-    ["#!/usr/bin/env python3", "#!/usr/bin/node", "#!/bin/zsh", "#!/bin/bashful"],
+    ["#!/usr/bin/env python3", "#!/opt/bin/node", "#!/bin/zsh", "#!/bin/bashful"],
 )
 async def test_a_program_that_no_shell_runs_is_not_read_on(first_line):
     program = f"{first_line}\n./lib.sh\n".encode()
