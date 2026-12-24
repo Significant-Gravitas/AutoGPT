@@ -102,7 +102,7 @@ def scripts_code(text: str, names: tuple[str, ...]) -> list[str]:
     try:
         scripts = json.loads(text).get("scripts", {})
         codes = [scripts[name] for name in names if name in scripts]
-    except (ValueError, AttributeError, TypeError):
+    except (ValueError, AttributeError, TypeError, RecursionError):
         return []
     # Without a script to start it, npm runs a package's server.
     if "start" in names and "start" not in scripts:

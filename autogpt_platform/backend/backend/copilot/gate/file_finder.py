@@ -131,9 +131,9 @@ class _Finder:
         self.places: set[str] = set()
         self.unclear: list[str] = []
         self.chars_left = _MAX_CHARS_READ
-        # The files named so far, by the shell they were looked for in and how: a
-        # command can run one script thousands of times.
-        self.named: set[tuple[Shell, tuple[str, ...], str, bool, bool]] = set()
+        # The files named so far, by the shell they were looked for in, and how they
+        # are looked for and read on: a command can run one script thousands of times.
+        self.named: set[tuple[Shell, str]] = set()
 
     @property
     def too_many(self) -> bool:
@@ -189,7 +189,8 @@ class _Finder:
         searched = shell.on_path if run.on_path else ()
         if searched is None:
             raise Unclear("PATH")
-        named = (shell, tuple(run.files), run.on_path, run.path_first, run.above)
+        how = (run.files, run.on_path, run.path_first, run.reads)
+        named = (shell, repr((how, run.scripts)))
         if named in self.named:
             return []
         first = len(self.targets)

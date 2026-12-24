@@ -10,7 +10,7 @@ supervisor still reads the script that names them.
 """
 
 import asyncio
-import contextlib
+import logging
 import posixpath
 import re
 from collections.abc import Awaitable, Callable, Iterable
@@ -21,6 +21,7 @@ from .executed_files import RunFiles
 from .file_finder import Follow, Target, run_targets, run_targets_in_time
 from .package_scripts import scripts_code
 
+logger = logging.getLogger(__name__)
 # The start of the file at a path, None for one that is not there; raises when that
 # cannot be told.
 Read = Callable[[str], Awaitable[bytes | None]]
@@ -57,10 +58,16 @@ async def read_run_files(command: str, read: Read) -> RunFiles:
     )
     if files.unclear or files.too_many or files.cut or files.unreadable:
         return files  # Held, whatever else it runs.
-    with contextlib.suppress(TimeoutError):
+    try:
         async with asyncio.timeout_at(started + FURTHER_SECONDS):
             room = FURTHER_CHARS - len(command)
             await _read_in_turn(targets.targets, reading, files.texts, room)
+    except TimeoutError:
+        pass
+    except Exception as error:
+        # A fault here must not refuse a call that is judged without these files.
+        # Not the error itself, which may quote a file.
+        logger.warning(f"Could not read on from a command's files: {type(error)}")
     return files
 
 

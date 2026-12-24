@@ -423,6 +423,15 @@ async def test_a_script_that_names_more_places_than_are_looked_in_is_not_read_on
     assert (f"{_HOME}/0" in read.texts) is (runs == 400)
 
 
+async def test_a_fault_in_reading_on_takes_no_ones_answer(monkeypatch):
+    """The call is judged on the files it runs itself, as it was before."""
+    monkeypatch.setattr(run_files, "_run_by", lambda sources: [][1])
+    box = _Box({f"{_HOME}/run.sh": b"./lib.sh\n", f"{_HOME}/lib.sh": b"date\n"})
+    read = await read_run_files("bash run.sh", box.read)
+    assert read.texts == {f"{_HOME}/run.sh": "./lib.sh\n"}
+    assert not (read.unclear or read.unreadable or read.too_many)
+
+
 async def test_a_script_under_sudo_is_read_on_with_roots_home():
     """Which is not the one read here, so what it runs from there is left out."""
     box = _Box({f"{_HOME}/run.sh": b"~/x.sh; ./lib.sh\n", f"{_HOME}/lib.sh": b"date\n"})

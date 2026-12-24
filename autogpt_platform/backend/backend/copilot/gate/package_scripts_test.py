@@ -177,6 +177,11 @@ def test_the_code_of_a_packages_scripts_is_read_from_its_file(text, names, codes
     assert scripts_code(text, names) == codes
 
 
+def test_a_package_nested_too_deep_to_read_runs_nothing():
+    """An error here would refuse the call."""
+    assert scripts_code("[" * 100_000, ("build",)) == []
+
+
 @pytest.mark.parametrize(
     "command", "install i add ci clean-install install-test it cit".split()
 )

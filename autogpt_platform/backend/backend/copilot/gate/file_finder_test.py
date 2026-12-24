@@ -171,8 +171,19 @@ def test_a_script_given_to_both_is_looked_for_as_each_does():
     assert set(by_source.paths) == {*by_bash.paths, *by_bash.then}
     by_python, by_bash = run_targets("python3 x.sh; bash x.sh").targets
     assert by_bash.then and not by_python.then
+    as_stdin, by_name = run_targets("bash < x.sh; bash x.sh").targets
+    assert by_name.then and not as_stdin.then
     by_node, by_npm = run_targets("node package.json; npm test").targets
     assert by_npm.then and not by_node.then
+
+
+def test_a_file_run_in_two_ways_is_read_on_as_each_takes_it():
+    by_python, by_itself = run_targets("python3 ./x.sh; ./x.sh").targets
+    assert by_python.follow is None
+    assert by_itself.follow is not None and by_itself.follow.kind == "program"
+    build, test = run_targets("npm run build; npm test").targets
+    assert build.follow is not None and test.follow is not None
+    assert "build" in build.follow.scripts and "test" in test.follow.scripts
 
 
 def test_only_the_script_given_by_its_name_alone_is_looked_for_on_path():
