@@ -80,6 +80,10 @@ class GustoOAuthHandler(BaseOAuthHandler):
     ) -> OAuth2Credentials:
         info = decode(await get(env, tokens.access_token, "token_info"), _TokenInfo)
         granted = parse_granted_scopes(info.scope, fallback=[])
+        if env == "demo" and "public" in granted:
+            # Gusto assigns an app its own scopes at review. Until then its demo
+            # app has `public`, which reads companies and payrolls.
+            granted = list(dict.fromkeys([*granted, *self.DEFAULT_SCOPES]))
         if not set(self.DEFAULT_SCOPES).issubset(granted):
             raise ValueError(
                 "Gusto did not grant this app companies:read and payrolls:read. "

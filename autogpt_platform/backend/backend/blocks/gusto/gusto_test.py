@@ -298,6 +298,43 @@ async def test_the_latest_end_date_is_accepted_and_the_day_after_is_not(
     http.assert_awaited_once()
 
 
+DEMO_APP = "public webhook_subscriptions:read webhook_subscriptions:write"
+
+
+async def test_a_demo_app_connects_with_its_public_scope_and_can_run_both_blocks(http):
+    """Gusto assigns companies:read and payrolls:read at review; a demo app has
+    `public`, which reads both."""
+    http.side_effect = [
+        response(TOKEN),
+        response({**INFO, "scope": DEMO_APP}),
+        response({"uuid": COMPANY, "name": "A"}),
+        response({"uuid": COMPANY, "name": "A"}),
+        response([], pages=1),
+    ]
+
+    credential = await handler().exchange_code_for_tokens("code", [], None)
+
+    assert set(credential.scopes) == {
+        *DEMO_APP.split(),
+        "companies:read",
+        "payrolls:read",
+    }
+    await execute(payrolls.GustoGetCompanyBlock(), credential)
+    await execute(payrolls.GustoListPayrollsBlock(), credential)
+
+
+async def test_the_public_scope_is_not_enough_in_production(http, monkeypatch):
+    monkeypatch.setenv("GUSTO_USE_DEMO", "false")
+    http.side_effect = [
+        response(TOKEN),
+        response({**INFO, "scope": DEMO_APP}),
+        response({}),
+    ]
+
+    with pytest.raises(ValueError, match="did not grant"):
+        await handler().exchange_code_for_tokens("code", [], None)
+
+
 async def test_a_refresh_never_takes_another_companys_token(http):
     http.return_value = response({**TOKEN, "resource_uuid": OTHER})
     with pytest.raises(ValueError, match="different company"):
