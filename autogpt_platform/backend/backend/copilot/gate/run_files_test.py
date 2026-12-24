@@ -333,7 +333,7 @@ async def test_a_script_is_read_on_only_so_many_times():
 
 @pytest.mark.parametrize(
     "lib",
-    [PermissionError(), b"x" * run_files.FURTHER_CHARS],
+    [PermissionError(), b"x" * run_files.FURTHER_BYTES],
     ids=["cannot be read", "longer than there is room for"],
 )
 async def test_a_turn_that_is_not_read_whole_adds_nothing_and_holds_no_call(lib):
@@ -351,7 +351,7 @@ async def test_a_turn_that_is_not_read_whole_adds_nothing_and_holds_no_call(lib)
 @pytest.mark.parametrize("room, read_on", [(0, True), (1, False)])
 async def test_files_are_read_on_only_while_all_of_them_have_room(room, read_on):
     command = "bash run.sh"
-    script = b"./lib.sh #" + b"x" * (run_files.FURTHER_CHARS - len(command) - 15 + room)
+    script = b"./lib.sh #" + b"x" * (run_files.FURTHER_BYTES - len(command) - 15 + room)
     box = _Box({f"{_HOME}/run.sh": script, f"{_HOME}/lib.sh": b"date\n"})
     read = await read_run_files(command, box.read)
     assert (f"{_HOME}/lib.sh" in read.texts) is read_on
@@ -360,10 +360,33 @@ async def test_files_are_read_on_only_while_all_of_them_have_room(room, read_on)
 
 async def test_a_script_longer_than_there_is_room_for_is_not_read_on():
     """Its own length is the supervisor's to turn down, as before."""
-    script = b"./lib.sh #" + b"x" * run_files.FURTHER_CHARS
+    script = b"./lib.sh #" + b"x" * run_files.FURTHER_BYTES
     box = _Box({f"{_HOME}/run.sh": script, f"{_HOME}/lib.sh": b"date\n"})
     await read_run_files("bash run.sh", box.read)
     assert box.asked == [f"{_HOME}/run.sh"]
+
+
+_WIDE = "漢" * (run_files.FURTHER_BYTES // 3)
+
+
+@pytest.mark.parametrize(
+    "command, lib",
+    [("bash run.sh", f"# {_WIDE}"), (f"bash run.sh # {_WIDE}", "date")],
+    ids=["a file", "the command"],
+)
+async def test_room_is_counted_in_bytes_as_the_supervisors_limit_is(command, lib):
+    """Text of three bytes a character takes three times the room."""
+    box = _Box({f"{_HOME}/run.sh": b"./lib.sh\n", f"{_HOME}/lib.sh": lib.encode()})
+    read = await read_run_files(command, box.read)
+    assert read.texts == {f"{_HOME}/run.sh": "./lib.sh\n"}
+    assert not (read.unclear or read.unreadable or read.cut or read.too_many)
+
+
+async def test_a_command_with_half_a_character_is_read_on_like_any_other():
+    """Text that cannot be put in bytes as it is must not end the reading on."""
+    box = _Box({f"{_HOME}/run.sh": b"./lib.sh\n", f"{_HOME}/lib.sh": b"date\n"})
+    read = await read_run_files("bash run.sh # \ud83d", box.read)
+    assert list(read.texts) == [f"{_HOME}/run.sh", f"{_HOME}/lib.sh"]
 
 
 async def test_reading_on_stops_when_its_time_is_up(monkeypatch):

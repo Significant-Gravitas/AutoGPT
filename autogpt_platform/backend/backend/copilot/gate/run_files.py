@@ -35,9 +35,9 @@ SCRIPTS_READ_SECONDS = 10.0
 # The files that those run in turn are read for this long, from the start: half of what
 # all of a call's inputs have in shadow mode, where a call that takes longer is not
 # judged. And only while the command and all its files come to no more than this, a
-# third of what the supervisor takes whole.
+# third of what the supervisor takes whole: in bytes, as that is counted.
 FURTHER_SECONDS = 0.75
-FURTHER_CHARS = 12_000
+FURTHER_BYTES = 12_000
 # How many times over a file is read on: `npm run a` runs `npm run b`, which runs a
 # script, which runs another.
 _MAX_TURNS = 5
@@ -61,7 +61,7 @@ async def read_run_files(command: str, read: Read) -> RunFiles:
         return files  # Held, whatever else it runs.
     try:
         async with asyncio.timeout_at(started + FURTHER_SECONDS):
-            room = FURTHER_CHARS - len(command)
+            room = FURTHER_BYTES - len(command.encode(errors="replace"))
             await _read_in_turn(targets.targets, reading, files.texts, room)
     except TimeoutError:
         pass
@@ -101,7 +101,7 @@ async def _read_in_turn(
 
 
 def _size(texts: dict[str, str | None]) -> int:
-    return sum(len(text or "") for text in texts.values())
+    return sum(len((text or "").encode()) for text in texts.values())
 
 
 def _run_by(sources: list[tuple[Follow, str, str]]) -> list[Target]:
