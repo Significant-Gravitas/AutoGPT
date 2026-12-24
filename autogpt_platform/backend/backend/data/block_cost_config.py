@@ -753,14 +753,12 @@ def _e2b_costs() -> list[BlockCost]:
 
 
 def _fal_video_costs() -> list[BlockCost]:
-    # FAL video generation: Veo/Seedance tier $0.25-0.30/s, Lite tier
-    # ~$0.05-0.10/s. 15 cr/s (~$0.15/s) covers the Lite tier with 1.5x
-    # margin; higher tiers still slightly under-bill until the block
-    # surfaces per-call provider_cost and we migrate to COST_USD.
+    # The block reports fal's price for the clip it asked for (model x length) as
+    # provider_cost once fal accepts the job; 150 cr/$ is the usual 1.5x margin.
     return [
         BlockCost(
-            cost_amount=15,
-            cost_type=BlockCostType.SECOND,
+            cost_amount=150,
+            cost_type=BlockCostType.COST_USD,
             cost_filter={"credentials": _cred_filter(fal_credentials)},
         )
     ]

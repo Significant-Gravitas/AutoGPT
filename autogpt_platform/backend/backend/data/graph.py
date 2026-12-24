@@ -16,8 +16,9 @@ from typing import (
     get_args,
 )
 
+from autogpt_libs.auth.permissions import TeamAccess
 from prisma import Prisma
-from prisma.enums import SubmissionStatus
+from prisma.enums import GrantCapability, OwnerType, SubmissionStatus
 from prisma.errors import ForeignKeyViolationError
 from prisma.models import (
     AgentGraph,
@@ -27,6 +28,8 @@ from prisma.models import (
     AgentNodeLink,
     AgentPreset,
     LibraryAgent,
+    Organization,
+    OrgMember,
     StoreListingVersion,
 )
 from prisma.types import (
@@ -50,16 +53,24 @@ from pydantic import (
 from pydantic.fields import computed_field
 
 from backend.blocks import get_block, get_block_definition, get_blocks
-from backend.blocks._base import Block, BlockType, EmptySchema
+from backend.blocks._base import Block, BlockSchemaInput, BlockType, EmptySchema
 from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.io import AgentInputBlock, AgentOutputBlock
 from backend.blocks.own_model_lists import own_model_replacements
+from backend.data import ownership
+from backend.data.grants import grant_covers_version, resolve_graph_grants
 from backend.data.llm_registry.llm_models import (
     LEGACY_MODEL_MAPPINGS,
     LLMModel,
     is_llm_model_field,
 )
-from backend.data.tenancy import get_user_team_ids, visibility_filter
+from backend.data.personal_scope import canonical_personal_scope, personal_org_ids
+from backend.data.tenancy import (
+    agent_graph_attachment_barriers,
+    get_user_team_ids,
+    tenancy_for_new_row,
+    visibility_filter,
+)
 from backend.integrations.providers import ProviderName
 from backend.util import type as type_utils
 from backend.util.cron import normalize_recommended_schedule
@@ -115,9 +126,6 @@ class GraphSettings(BaseModel):
     human_in_the_loop_safe_mode: Annotated[
         bool, BeforeValidator(lambda v: v if v is not None else True)
     ] = True
-    sensitive_action_safe_mode: Annotated[
-        bool, BeforeValidator(lambda v: v if v is not None else False)
-    ] = False
     builder_chat_session_id: str | None = None
 
 
@@ -256,6 +264,8 @@ class NodeModel(Node):
         # as the model it runs, so the builder shows, and saves, that one.
         if moved := own_model_replacements(node.agentBlockId, input_default):
             input_default = {**input_default, **moved}
+        if block := get_block_definition(node.agentBlockId):
+            input_default = block.input_schema.fill_omitted_input(input_default)
         obj = NodeModel(
             id=node.id,
             block_id=node.agentBlockId,
@@ -418,13 +428,6 @@ class BaseGraph(GraphBaseMeta):
             node.block_id
             for node in self.nodes
             if node.block.block_type == BlockType.HUMAN_IN_THE_LOOP
-        )
-
-    @computed_field
-    @property
-    def has_sensitive_action(self) -> bool:
-        return any(
-            node.block_id for node in self.nodes if node.block.is_irreversible_action
         )
 
     @property
@@ -670,12 +673,23 @@ class GraphMeta(GraphBaseMeta):
 
     id: str  # type: ignore
     version: int  # type: ignore
-    user_id: str
+    # The owning person; None when its team or organization owns it.
+    user_id: str | None
+    owner_type: OwnerType = OwnerType.USER
+    # Who saved this version; kept when they leave a shared workflow's team.
+    created_by_user_id: str | None = None
     created_at: datetime
     # Org/team tenancy from the graph row. Resources bound to a graph
     # (webhooks, presets) inherit THIS tenant, not the caller's active org.
     organization_id: str | None = None
     team_id: str | None = None
+
+    @property
+    def owner_key(self) -> str:
+        """Its owner as `ownership.owner_key` names it."""
+        return ownership.owner_key(
+            self.owner_type, self.user_id, self.organization_id, self.team_id
+        )
 
     @classmethod
     def from_db(cls, graph: "AgentGraph") -> Self:
@@ -690,6 +704,8 @@ class GraphMeta(GraphBaseMeta):
             forked_from_id=graph.forkedFromId,
             forked_from_version=graph.forkedFromVersion,
             user_id=graph.userId,
+            owner_type=graph.ownerType,
+            created_by_user_id=graph.createdByUserId,
             created_at=graph.createdAt,
             organization_id=graph.organizationId,
             team_id=graph.teamId,
@@ -697,7 +713,7 @@ class GraphMeta(GraphBaseMeta):
 
 
 def _mappable_discriminator_default(
-    input_schema: "AnyBlockSchema",
+    input_schema: type[BlockSchemaInput],
     field_info: CredentialsFieldInfo,
 ) -> Any:
     """The discriminator's schema default, or None if it can't discriminate.
@@ -969,16 +985,20 @@ class GraphModel(Graph, GraphMeta):
         }
 
     def reassign_ids(
-        self, user_id: str, reassign_graph_id: bool = False
+        self,
+        user_id: str,
+        reassign_graph_id: bool = False,
+        new_graph_id: str | None = None,
     ) -> dict[str, str]:
         """
         Reassigns all IDs in the graph to new UUIDs.
         This method can be used before storing a new graph to the database.
         Returns each new node ID mapped to the node ID it replaced.
+        With *reassign_graph_id*, the graph takes *new_graph_id* when given.
         """
         if reassign_graph_id:
             graph_id_map = {
-                self.id: str(uuid.uuid4()),
+                self.id: new_graph_id or str(uuid.uuid4()),
                 **{sub_graph.id: str(uuid.uuid4()) for sub_graph in self.sub_graphs},
             }
         else:
@@ -1505,6 +1525,8 @@ class GraphModel(Graph, GraphMeta):
         return cls(
             id=graph.id,
             user_id=graph.userId if not for_export else "",
+            owner_type=graph.ownerType,
+            created_by_user_id=graph.createdByUserId if not for_export else None,
             version=graph.version,
             forked_from_id=graph.forkedFromId,
             forked_from_version=graph.forkedFromVersion,
@@ -1536,6 +1558,21 @@ class GraphModel(Graph, GraphMeta):
         """
         return GraphModelWithoutNodes.model_validate(self, from_attributes=True)
 
+    def owned_as(self, saved: GraphMeta) -> Self:
+        """This graph with the owner and place *saved*, its stored version,
+        has. A graph built from a request only knows who sent it; who owns it
+        and where it lives are decided as it is saved."""
+        return self.model_copy(
+            update={
+                "user_id": saved.user_id,
+                "owner_type": saved.owner_type,
+                "created_by_user_id": saved.created_by_user_id,
+                "created_at": saved.created_at,
+                "organization_id": saved.organization_id,
+                "team_id": saved.team_id,
+            }
+        )
+
     def shared_copy(
         self, stripped_sub_graphs: dict[int, BaseGraph] | None = None
     ) -> Self:
@@ -1552,6 +1589,7 @@ class GraphModel(Graph, GraphMeta):
         return self.model_copy(
             update={
                 "user_id": "",
+                "created_by_user_id": None,
                 "organization_id": None,
                 "team_id": None,
                 "nodes": [node.stripped_for_export() for node in self.nodes],
@@ -1737,6 +1775,7 @@ async def list_graphs_paginated(
     page_size: int = 25,
     filter_by: Literal["active"] | None = "active",
     organization_id: str | None = None,
+    team_id_restriction: str | None = None,
 ) -> tuple[list[GraphMeta], Pagination]:
     """
     Retrieves paginated graph metadata objects.
@@ -1759,7 +1798,12 @@ async def list_graphs_paginated(
         team_ids = await get_user_team_ids(user_id, organization_id)
         where_clause = cast(
             AgentGraphWhereInput,
-            visibility_filter(user_id, organization_id, team_ids),
+            visibility_filter(
+                user_id,
+                organization_id,
+                team_ids,
+                team_id_restriction=team_id_restriction,
+            ),
         )
     else:
         where_clause: AgentGraphWhereInput = {"userId": user_id}
@@ -1790,7 +1834,9 @@ async def list_graphs_paginated(
     )
 
 
-async def get_graph_metadata(graph_id: str, version: int | None = None) -> Graph | None:
+async def get_graph_metadata(
+    graph_id: str, version: int | None = None
+) -> GraphMeta | None:
     where_clause: AgentGraphWhereInput = {
         "id": graph_id,
     }
@@ -1806,13 +1852,24 @@ async def get_graph_metadata(graph_id: str, version: int | None = None) -> Graph
     if not graph:
         return None
 
-    return Graph(
-        id=graph.id,
-        name=graph.name or "",
-        description=graph.description or "",
-        version=graph.version,
-        is_active=graph.isActive,
+    return GraphMeta.from_db(graph)
+
+
+async def owned_graph_exists_exact_scope(
+    graph_id: str,
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+) -> bool:
+    graph = await AgentGraph.prisma().find_first(
+        where={
+            "id": graph_id,
+            "userId": user_id,
+            "organizationId": organization_id,
+            "teamId": team_id,
+        }
     )
+    return graph is not None
 
 
 async def get_copied_graph_ids(graph_ids: list[str]) -> list[str]:
@@ -1836,6 +1893,7 @@ async def get_graph(
     skip_access_check: bool = False,
     team_id: str | None = None,
     organization_id: str | None = None,
+    caller_team_ids: list[str] | None = None,
 ) -> GraphModel | None:
     """
     Retrieves a graph from the DB.
@@ -1850,6 +1908,15 @@ async def get_graph(
     With ``organization_id`` (from a membership-verified RequestContext),
     org/team visibility rules apply — a member can open any graph the
     list endpoints show them (own + org-home + member-team graphs).
+    ``caller_team_ids``: the caller's teams there (`get_user_team_ids`), read
+    earlier in the same request, which then stand for the caller's teams as
+    of that read; read here otherwise. Pass them only where that can't let a
+    change slip by: while the request holds its scope's shared live-tenancy
+    locks (`backend.data.tenancy`), which every team membership change waits
+    for, so none committed since; or in a view, which writes nothing, so a
+    change committed since shows in the request's next read, as with a view
+    whose scope's locks were let go after its check. Never for a read a write
+    acts on without those locks held.
 
     ``skip_access_check=True`` is for callers that authorized the read
     themselves: the executor, and the marketplace install/download paths,
@@ -1861,6 +1928,7 @@ async def get_graph(
     Returns `None` if the record is not found or not accessible.
     """
     graph = None
+    team_ids: list[str] = []
 
     # Only search graph directly on owned graph (or access check is skipped)
     if skip_access_check or user_id is not None or team_id is not None:
@@ -1873,11 +1941,20 @@ async def get_graph(
         # adds to the predicate when set.
         if not skip_access_check:
             if organization_id is not None and user_id is not None:
-                team_ids = await get_user_team_ids(user_id, organization_id)
+                team_ids = (
+                    await get_user_team_ids(user_id, organization_id)
+                    if caller_team_ids is None
+                    else caller_team_ids
+                )
                 graph_where_clause["AND"] = [
                     cast(
                         AgentGraphWhereInput,
-                        visibility_filter(user_id, organization_id, team_ids),
+                        visibility_filter(
+                            user_id,
+                            organization_id,
+                            team_ids,
+                            team_id_restriction=team_id,
+                        ),
                     )
                 ]
             elif user_id is not None:
@@ -1897,7 +1974,17 @@ async def get_graph(
     # execute can never be looser than read. See the invariant note there.
     if graph is None and user_id is not None and not skip_access_check:
         library_agent = await LibraryAgent.prisma().find_first(
-            where=graph_in_library_filter(user_id, graph_id, version),
+            where=graph_in_library_filter(
+                user_id,
+                graph_id,
+                version,
+                organization_id=organization_id,
+                team_ids=team_ids if organization_id is not None else [],
+                team_id_restriction=team_id,
+                personal_organization_ids=(
+                    await personal_org_ids(user_id) if organization_id is None else None
+                ),
+            ),
             include={"AgentGraph": {"include": AGENT_GRAPH_INCLUDE}},
             order={"agentGraphVersion": "desc"},
         )
@@ -1908,9 +1995,41 @@ async def get_graph(
             graph is not None
             and organization_id is not None
             and graph.userId == user_id
-            and graph.organizationId not in (organization_id, None)
+            and graph.organizationId != organization_id
         ):
             graph = None
+
+    # Fall back to a team grant (share-with-team): pinned grants open exactly
+    # the pinned version; followLatest grants open the current active version.
+    if graph is None and user_id is not None:
+        grants = await resolve_graph_grants(
+            user_id,
+            graph_id,
+            capability=GrantCapability.VIEW,
+            organization_id=organization_id,
+            team_id_restriction=team_id,
+        )
+        if version is not None:
+            grants = [grant for grant in grants if grant_covers_version(grant, version)]
+        for grant in grants:
+            # Constrain to the grant's org: a followLatest grant must not
+            # follow a graph that has since moved to a different organization.
+            grant_where: AgentGraphWhereInput = {
+                "id": graph_id,
+                "organizationId": grant.organizationId,
+            }
+            if grant.followLatest:
+                grant_where["isActive"] = True
+            else:
+                grant_where["version"] = grant.agentGraphVersion
+            candidate = await AgentGraph.prisma().find_first(
+                where=grant_where,
+                include=AGENT_GRAPH_INCLUDE,
+                order={"version": "desc"},
+            )
+            if candidate is not None and version in (None, candidate.version):
+                graph = candidate
+                break
 
     if graph is None:
         return None
@@ -1925,11 +2044,21 @@ async def get_graph(
     else:
         graph_model = GraphModel.from_db(graph, for_export)
 
-    if user_id is not None and not skip_access_check and graph.userId != user_id:
-        # Only the owner sees the files they picked and the credentials
-        # embedded in them. Marketplace readers and teammates pick their own.
+    if user_id is not None and not skip_access_check and not _picked_by(graph, user_id):
+        # Only whoever picked them sees the files picked in a version and the
+        # credentials embedded in them. Marketplace readers and teammates pick
+        # their own.
         graph_model.clear_auto_credentials()
     return graph_model
+
+
+def _picked_by(graph: AgentGraph, user_id: str) -> bool:
+    """Whether the files picked in this version, and the credentials they
+    carry, are *user_id*'s: they own it, or saved this version of a graph its
+    team or organization owns."""
+    if ownership.is_shared(graph.ownerType):
+        return graph.createdByUserId == user_id
+    return graph.userId == user_id
 
 
 # PENDING is included so admin review can open a not-yet-approved submission
@@ -1943,9 +2072,21 @@ _SUBMITTED_STATUSES: Final = list(SUBMITTED_TO_MARKETPLACE)
 
 
 def graph_in_library_filter(
-    user_id: str, graph_id: str, version: int | None
+    user_id: str,
+    graph_id: str,
+    version: int | None,
+    *,
+    organization_id: str | None = None,
+    team_ids: list[str] | None = None,
+    team_id_restriction: str | None = None,
+    personal_organization_ids: list[str] | None = None,
 ) -> LibraryAgentWhereInput:
     """Non-owner read access: version in the user's library AND submitted.
+
+    With no ``organization_id``, the entry must be in one of
+    ``personal_organization_ids``: every entry carries an organization, and a
+    caller naming none reaches the person's personal one, where their entries
+    from before organizations are.
 
     One joined query, not two: `AgentGraph` here is the exact `(id, version)`
     pair, so separate queries could match the library row and the submission
@@ -1973,6 +2114,20 @@ def graph_in_library_filter(
     }
     if version is not None:
         where["agentGraphVersion"] = version
+    if organization_id is not None:
+        where["AND"] = [
+            cast(
+                LibraryAgentWhereInput,
+                visibility_filter(
+                    user_id,
+                    organization_id,
+                    team_ids or [],
+                    team_id_restriction=team_id_restriction,
+                ),
+            )
+        ]
+    else:
+        where["organizationId"] = {"in": personal_organization_ids or []}
     return where
 
 
@@ -1996,6 +2151,8 @@ async def get_store_listed_graphs(graph_ids: list[str]) -> dict[str, GraphModel]
             "agentGraphId": {"in": list(graph_ids)},
             "submissionStatus": SubmissionStatus.APPROVED,
             "isDeleted": False,
+            "isAvailable": True,
+            "StoreListing": {"is": {"isDeleted": False}},
         },
         include={"AgentGraph": {"include": AGENT_GRAPH_INCLUDE}},
         distinct=["agentGraphId"],
@@ -2130,9 +2287,16 @@ async def get_sub_graphs_of_each(
             list(
                 dict.fromkeys(
                     ref
-                    # A sub-graph counts only if the root graph's owner owns it
+                    # A sub-graph counts only if the root graph's owner owns it,
+                    # in the root graph's own organization and team
                     for ref in (
-                        (graph_id, graph_version, root.userId)
+                        (
+                            graph_id,
+                            graph_version,
+                            root.userId,
+                            root.organizationId,
+                            root.teamId,
+                        )
                         for graph in frontier
                         for graph_id, graph_version in _sub_graph_refs(
                             graph, agent_block_id
@@ -2171,13 +2335,30 @@ async def get_sub_graphs_of_each(
             rows = await AgentGraph.prisma(client).find_many(
                 where={
                     "OR": [
-                        {"id": graph_id, "version": graph_version, "userId": user_id}
-                        for graph_id, graph_version, user_id in missing
+                        {
+                            "id": graph_id,
+                            "version": graph_version,
+                            "userId": user_id,
+                            "organizationId": organization_id,
+                            "teamId": team_id,
+                        }
+                        for graph_id, graph_version, user_id, organization_id, team_id in missing
                     ]
                 },
                 include=include,
             )
-            fetched.update({(row.id, row.version, row.userId): row for row in rows})
+            fetched.update(
+                {
+                    (
+                        row.id,
+                        row.version,
+                        row.userId,
+                        row.organizationId,
+                        row.teamId,
+                    ): row
+                    for row in rows
+                }
+            )
 
         for i, level in enumerate(levels):
             # Walk every version a level references, as get_sub_graphs always
@@ -2219,7 +2400,11 @@ async def foreign_sub_graph_refs(graph: AgentGraph) -> list[tuple[str, int]]:
         seen |= refs
         budget.count_names(len(refs))
         sizes = await _sub_graph_sizes(
-            (graph_id, version, graph.userId) for graph_id, version in refs
+            (
+                (graph_id, version, graph.userId, None, None)
+                for graph_id, version in refs
+            ),
+            placed=False,
         )
         budget.take(sizes.values())
         frontier = await AgentGraph.prisma().find_many(
@@ -2269,8 +2454,9 @@ def _too_large() -> str:
 
 _LIMIT_HIT = "A read hit the sub-workflow bound"
 
-# A stored graph version, with the owner a read looks it up for.
-SubGraphRef = tuple[str, int, str]
+# A stored graph version, with the owner, organization and team a read looks
+# it up in. A team's or organization's own graph has no owner.
+SubGraphRef = tuple[str, int, str | None, str | None, str | None]
 
 
 class SubGraphSize(BaseModel):
@@ -2280,9 +2466,10 @@ class SubGraphSize(BaseModel):
 
 
 class SubGraphBudget(BaseModel):
-    """What one read has taken of the sub-graphs it loads, for one graph."""
+    """What one read has taken of the sub-graphs it loads, for one graph. A
+    team's or organization's own graph has no owner (*user_id* None)."""
 
-    user_id: str
+    user_id: str | None
     graph_id: str
     graphs: int = 0
     rows: int = 0
@@ -2321,37 +2508,75 @@ class SubGraphBudget(BaseModel):
 
 
 async def _sub_graph_sizes(
-    refs: Iterable[SubGraphRef], client: Prisma | None = None
+    refs: Iterable[SubGraphRef],
+    client: Prisma | None = None,
+    *,
+    placed: bool = True,
 ) -> dict[SubGraphRef, SubGraphSize]:
     """The size of each stored graph in *refs*, measured in the database without
-    loading it. A ref to no stored graph is left out."""
+    loading it, keyed by the ref it answers. A ref to no stored graph is left
+    out. A ref matches its graph's owner and, when *placed*, the organization
+    and team it lives in too, as the read that loads it looks it up."""
     refs = list(refs)
     if not refs:
         return {}
+    # None goes as '' (`_NONE`), which the query reads back as NULL: an array
+    # holding nothing but NULLs reaches Postgres typed as Prisma guessed it, and
+    # the statement it prepared from that call then reads a later call's text
+    # values wrongly ("insufficient data left in message").
     rows = await query_raw_with_schema(
         _SIZES_QUERY,
-        [graph_id for graph_id, _, _ in refs],
-        [version for _, version, _ in refs],
-        [user_id for _, _, user_id in refs],
+        [graph_id for graph_id, _, _, _, _ in refs],
+        [version for _, version, _, _, _ in refs],
+        [user_id or _NONE for _, _, user_id, _, _ in refs],
+        [organization_id or _NONE for _, _, _, organization_id, _ in refs],
+        [team_id or _NONE for _, _, _, _, team_id in refs],
+        placed,
         client=client,
     )
     return {
-        (row["id"], row["version"], row["userId"]): SubGraphSize(
+        (
+            row["id"],
+            row["version"],
+            row["userId"],
+            row["organizationId"],
+            row["teamId"],
+        ): SubGraphSize(
             nodes=int(row["nodes"]), links=int(row["links"]), bytes=int(row["bytes"])
         )
         for row in rows
     }
 
 
+_NONE = ""
+"""How `_sub_graph_sizes` sends a ref's missing owner, organization or team:
+no id is empty, so the query reads it back as NULL unambiguously."""
+
+
 # A link counts toward the graph of its source node, which holds while no link
 # joins two graphs' nodes; a reference to a row this query does not return (not
-# stored, or another owner's) is counted by name and never sized or walked.
+# stored, or another owner's, or placed elsewhere) is counted by name and never
+# sized or walked. Each row carries the ref it answers, owner and placement as
+# the ref named them: (id, version) names one stored row, and a ref matches it
+# only with that row's owner (none for a team's or organization's graph) and,
+# with $6, its organization and team.
 _SIZES_QUERY = """
-WITH "graphs" AS (
-    SELECT g."id", g."version", g."userId"
+WITH "refs" AS (
+    SELECT r."id", r."version",
+           NULLIF(r."userId", '') AS "userId",
+           NULLIF(r."organizationId", '') AS "organizationId",
+           NULLIF(r."teamId", '') AS "teamId"
+      FROM unnest($1::text[], $2::int[], $3::text[], $4::text[], $5::text[])
+           AS r("id", "version", "userId", "organizationId", "teamId")
+), "graphs" AS (
+    SELECT g."id", g."version", r."userId", r."organizationId", r."teamId"
       FROM {schema_prefix}"AgentGraph" g
-      JOIN unnest($1::text[], $2::int[], $3::text[]) AS r("id", "version", "userId")
-        ON g."id" = r."id" AND g."version" = r."version" AND g."userId" = r."userId"
+      JOIN "refs" r
+        ON g."id" = r."id" AND g."version" = r."version"
+       AND g."userId" IS NOT DISTINCT FROM r."userId"
+       AND (NOT $6::boolean
+            OR (g."organizationId" IS NOT DISTINCT FROM r."organizationId"
+                AND g."teamId" IS NOT DISTINCT FROM r."teamId"))
 ), "nodes" AS (
     SELECT n."id", n."agentGraphId", n."agentGraphVersion",
            octet_length(n."constantInput"::text) + octet_length(n."metadata"::text)
@@ -2373,7 +2598,7 @@ WITH "graphs" AS (
       JOIN "nodes" n ON l."agentNodeSourceId" = n."id"
      GROUP BY n."agentGraphId", n."agentGraphVersion"
 )
-SELECT g."id", g."version", g."userId",
+SELECT g."id", g."version", g."userId", g."organizationId", g."teamId",
        COALESCE(nt."nodes", 0) AS "nodes",
        COALESCE(lt."links", 0) AS "links",
        COALESCE(nt."bytes", 0) + COALESCE(lt."bytes", 0) AS "bytes"
@@ -2429,9 +2654,9 @@ async def clear_sub_graph_refs_owned_by(
     return len(cleared)
 
 
-async def _sub_graph_ids_named_by(graph_id: str) -> set[str]:
+async def _sub_graph_ids_named_by(graph_id: str, tx: Prisma | None = None) -> set[str]:
     """The graph IDs that sub-graph nodes in any version of *graph_id* name."""
-    nodes = await AgentNode.prisma().find_many(
+    nodes = await AgentNode.prisma(tx).find_many(
         where={"agentGraphId": graph_id, "agentBlockId": AgentExecutorBlock().id}
     )
     return {
@@ -2444,8 +2669,8 @@ async def _sub_graph_ids_named_by(graph_id: str) -> set[str]:
 def graph_model_reusing_sub_graph_models(
     graph: AgentGraph,
     sub_graphs: Sequence[AgentGraph],
-    converted_sub_graphs: dict[tuple[str, int, str], GraphModel],
-    user_id: str,
+    converted_sub_graphs: dict[tuple[str, int, str | None], GraphModel],
+    user_id: str | None,
 ) -> GraphModel:
     """One of several graphs read together, with its *sub_graphs*, as *user_id*
     sees it: whether the files picked in the graph and in each sub-graph are
@@ -2467,7 +2692,7 @@ def graph_model_reusing_sub_graph_models(
     return model
 
 
-def _graph_model_seen_by(graph: AgentGraph, user_id: str) -> GraphModel:
+def _graph_model_seen_by(graph: AgentGraph, user_id: str | None) -> GraphModel:
     model = GraphModel.from_db(graph)
     if model.user_id != user_id:
         # Only the owner sees the files they picked and the credentials in them.
@@ -2535,81 +2760,140 @@ async def get_connected_output_nodes(node_id: str) -> list[tuple[Link, Node]]:
     ]
 
 
-async def set_graph_active_version(graph_id: str, version: int, user_id: str) -> None:
-    # Activate the requested version if it exists and is owned by the user.
+async def set_graph_active_version(
+    graph_id: str,
+    version: int,
+    user_id: str,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+) -> None:
+    # Activate the requested version if it exists and is the user's, or is a
+    # team's or organization's whose role there lets them edit it.
+    owner = await _owner_where(graph_id, version, user_id)
+    where: AgentGraphWhereInput = {"id": graph_id, "version": version, **owner}
+    if organization_id is not None:
+        where["organizationId"] = organization_id
+        where["teamId"] = team_id
     updated_count = await AgentGraph.prisma().update_many(
         data={"isActive": True},
-        where={
-            "id": graph_id,
-            "version": version,
-            "userId": user_id,
-        },
+        where=where,
     )
     if updated_count == 0:
         raise Exception(f"Graph #{graph_id} v{version} not found or not owned by user")
 
     # Deactivate all other versions.
+    other_versions: AgentGraphWhereInput = {
+        "id": graph_id,
+        "version": {"not": version},
+        **owner,
+        "isActive": True,
+    }
+    if organization_id is not None:
+        other_versions["organizationId"] = organization_id
+        other_versions["teamId"] = team_id
     await AgentGraph.prisma().update_many(
         data={"isActive": False},
-        where={
-            "id": graph_id,
-            "version": {"not": version},
-            "userId": user_id,
-            "isActive": True,
-        },
+        where=other_versions,
     )
 
 
-async def get_graph_version_owners(graph_id: str) -> set[tuple[str, str | None]]:
-    """The user and organization of each of a graph's versions, None standing
-    for an untagged one. Every owner's versions count."""
+async def _owner_where(
+    graph_id: str, version: int, user_id: str
+) -> AgentGraphWhereInput:
+    """The versions of the graph that *user_id* may change: their own, or,
+    once their role is checked, those of a graph its team or organization
+    owns.
+
+    Raises:
+        NotFoundError: on a shared graph, they aren't in its org or team.
+        NotAuthorizedError: on a shared graph, their role refuses editing.
+    """
+    graph = await AgentGraph.prisma().find_unique(
+        where={"graphVersionId": {"id": graph_id, "version": version}}
+    )
+    if graph is None or not ownership.is_shared(graph.ownerType):
+        return {"userId": user_id}
+    await require_shared_graph_role(graph, user_id, ownership.SharedAction.EDIT)
+    return {"ownerType": graph.ownerType}
+
+
+async def get_graph_version_owners(
+    graph_id: str,
+) -> set[tuple[str | None, str | None]]:
+    """The owning user and the organization of each of a graph's versions:
+    None for the user of a version its team or organization owns. Every
+    owner's versions count."""
     versions = await AgentGraph.prisma().find_many(where={"id": graph_id})
     return {(version.userId, version.organizationId) for version in versions}
 
 
 async def is_graph_version_owner(graph_id: str, version: int, user_id: str) -> bool:
-    """Whether *user_id* saved this version of the graph."""
+    """Whether *user_id* saved this version of the graph: owns it, or, on a
+    graph its team or organization owns, saved this version of it."""
     return (
         await AgentGraph.prisma().count(
-            where={"id": graph_id, "version": version, "userId": user_id}
+            where={
+                "id": graph_id,
+                "version": version,
+                "OR": [{"userId": user_id}, {"createdByUserId": user_id}],
+            }
         )
         > 0
     )
 
 
-async def get_owned_graph_organizations(
+async def get_owned_graph_scopes(
     user_id: str, graph_ids: list[str]
-) -> dict[str, str | None]:
-    """The organization of the version of each of these graphs that
-    ``get_graph(version=None)`` gives its owner, in one read of the tags.
+) -> dict[str, tuple[str | None, str | None]]:
+    """The organization and team of the version of each of these graphs that
+    ``get_graph(version=None)`` gives its owner: the user, or the team or
+    organization that owns it where they are an active member. One read of
+    the tags, after one of their memberships.
 
     Graphs the user has no version of are left out.
     """
     if not graph_ids:
         return {}
+    organization_ids = await ownership.member_organization_ids(user_id)
     graphs = await AgentGraph.prisma().find_many(
-        where={"id": {"in": graph_ids}, "userId": user_id},
+        where={
+            "id": {"in": graph_ids},
+            "OR": [
+                {"userId": user_id},
+                {"userId": None, "organizationId": {"in": organization_ids}},
+            ],
+        },
         order=_active_else_newest_order(None),
         distinct=["id"],
     )
-    return {graph.id: graph.organizationId for graph in graphs}
+    return {graph.id: (graph.organizationId, graph.teamId) for graph in graphs}
 
 
 async def assert_graph_within(
     graph_id: str, user_id: str, organization_ids: Collection[str | None]
 ) -> None:
-    """Refuse to change a graph unless every version of it is *user_id*'s and
-    in *organization_ids*.
+    """Refuse to change a graph unless every version of it is in
+    *organization_ids* and is *user_id*'s, or every version is its team's or
+    organization's and their role there lets them edit it.
 
     A version saved or activated on it becomes the active one for all of its
     versions, and moves the library entries and webhook presets that follow
     the graph. On a graph that reaches another organization it would change
     what that organization runs; on one a colleague has added a version to,
     it would deactivate theirs with the caller's credentials.
+
+    Raises:
+        NotAuthorizedError: it isn't theirs to change from here.
+        NotFoundError: it's a team's or organization's they aren't in.
     """
     owners = await get_graph_version_owners(graph_id)
+    if all(
+        owner == user_id and organization_id in organization_ids
+        for owner, organization_id in owners
+    ):
+        return
     if any(
-        owner != user_id or organization_id not in organization_ids
+        owner is not None or organization_id not in organization_ids
         for owner, organization_id in owners
     ):
         raise NotAuthorizedError(
@@ -2617,6 +2901,9 @@ async def assert_graph_within(
             "organization; change it as its owner, with a credential for the "
             "organization it belongs to"
         )
+    shared = await AgentGraph.prisma().find_first(where={"id": graph_id})
+    if shared is not None:
+        await require_shared_graph_role(shared, user_id, ownership.SharedAction.EDIT)
 
 
 async def get_graph_all_versions(
@@ -2647,7 +2934,7 @@ async def get_graph_all_versions(
     if not loaded:
         raise SubGraphsTooLargeError(_too_large())
     # Versions often name the same sub-graph; each is converted once for all.
-    converted_sub_graphs: dict[tuple[str, int, str], GraphModel] = {}
+    converted_sub_graphs: dict[tuple[str, int, str | None], GraphModel] = {}
     return [
         graph_model_reusing_sub_graph_models(
             graph, loaded[i], converted_sub_graphs, user_id
@@ -2658,13 +2945,17 @@ async def get_graph_all_versions(
 
 
 async def get_active_graph_version(
-    graph_id: str, user_id: str, organization_id: str | None = None
+    graph_id: str,
+    user_id: str,
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> int | None:
     """The version marked active, or None. `get_graph(version=None)` falls back
-    to the newest version when none is active."""
+    to the newest version when none is active. ``team_id`` holds the lookup to
+    that team, as in `get_graph_all_versions`."""
     graph = await AgentGraph.prisma().find_first(
         where={
-            **await _graph_versions_where(graph_id, user_id, None, organization_id),
+            **await _graph_versions_where(graph_id, user_id, team_id, organization_id),
             "isActive": True,
         },
     )
@@ -2672,10 +2963,13 @@ async def get_active_graph_version(
 
 
 async def count_graph_versions(
-    graph_id: str, user_id: str, organization_id: str | None = None
+    graph_id: str,
+    user_id: str,
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> int:
     return await AgentGraph.prisma().count(
-        where=await _graph_versions_where(graph_id, user_id, None, organization_id)
+        where=await _graph_versions_where(graph_id, user_id, team_id, organization_id)
     )
 
 
@@ -2694,7 +2988,12 @@ async def _graph_versions_where(
         where_clause["AND"] = [
             cast(
                 AgentGraphWhereInput,
-                visibility_filter(user_id, organization_id, team_ids),
+                visibility_filter(
+                    user_id,
+                    organization_id,
+                    team_ids,
+                    team_id_restriction=team_id,
+                ),
             )
         ]
     elif team_id is not None:
@@ -2705,18 +3004,20 @@ async def _graph_versions_where(
 
 
 def _owned_graph_where(
-    graph_id: str, user_id: str, organization_id: str | None
+    graph_id: str,
+    user_id: str,
+    organization_id: str | None,
+    team_id_restriction: str | None = None,
 ) -> AgentGraphWhereInput:
     where: AgentGraphWhereInput = {"id": graph_id, "userId": user_id}
-    if organization_id is not None:
-        # Scope the delete to the caller's active org. Tenant-less rows
-        # (created before org tagging, not yet backfilled) stay deletable
-        # by their owner — only rows tagged with a DIFFERENT org are
-        # protected from cross-org deletion.
-        where["OR"] = [
-            {"organizationId": organization_id},
-            {"organizationId": None},
-        ]
+    if organization_id is None:
+        return where
+    if team_id_restriction is not None:
+        where["organizationId"] = organization_id
+        where["teamId"] = team_id_restriction
+        return where
+    # Rows tagged with another org are protected from cross-org deletion.
+    where["organizationId"] = organization_id
     return where
 
 
@@ -2724,10 +3025,11 @@ async def delete_graph(
     graph_id: str,
     user_id: str,
     organization_id: str | None = None,
+    team_id_restriction: str | None = None,
     *,
     tx: Prisma | None = None,
 ) -> int:
-    where = _owned_graph_where(graph_id, user_id, organization_id)
+    where = _owned_graph_where(graph_id, user_id, organization_id, team_id_restriction)
     entries_count = await AgentGraph.prisma(tx).delete_many(where=where)
     if entries_count:
         logger.info(f"Deleted {entries_count} graph entries for Graph #{graph_id}")
@@ -2735,11 +3037,14 @@ async def delete_graph(
 
 
 async def user_owns_graph(
-    graph_id: str, user_id: str, organization_id: str | None = None
+    graph_id: str,
+    user_id: str,
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
 ) -> bool:
     """Whether the user owns any version of the graph, scoped the same way
     `delete_graph` scopes its delete."""
-    where = _owned_graph_where(graph_id, user_id, organization_id)
+    where = _owned_graph_where(graph_id, user_id, organization_id, team_id_restriction)
     return bool(await AgentGraph.prisma().count(where=where))
 
 
@@ -2759,7 +3064,8 @@ async def owned_graph_scopes(
 # (the StoreListingVersion → AgentGraph FK is RESTRICT whoever owns the
 # listing, and expert workflows hang off listing versions). Mirrors the
 # shared-agent predicate used for account deletion (#15487), minus its
-# sub-agent recursion: deleting this graph doesn't touch its sub-agents.
+# sub-agent recursion: deleting this graph doesn't touch its sub-agents. A
+# team grant (AgentGraphGrant → AgentGraph is RESTRICT too) blocks it as well.
 # $1 = graph id, $2 = owner user id.
 _GRAPH_SHARED_QUERY = """
     SELECT
@@ -2772,7 +3078,10 @@ _GRAPH_SHARED_QUERY = """
       AS "shared",
       EXISTS (SELECT 1 FROM {schema_prefix}"StoreListingVersion" v
                WHERE v."agentGraphId" = $1)
-      AS "listed"
+      AS "listed",
+      EXISTS (SELECT 1 FROM {schema_prefix}"AgentGraphGrant" g
+               WHERE g."agentGraphId" = $1)
+      AS "granted"
 """
 
 
@@ -2793,6 +3102,11 @@ async def assert_graph_deletable(
             f"Workflow #{graph_id} has been submitted to the store and can't be "
             "permanently deleted; remove it from your library instead."
         )
+    if row.get("granted"):
+        raise GraphInUseError(
+            f"Workflow #{graph_id} is shared with a team and can't be "
+            "permanently deleted; stop sharing it first."
+        )
     if row.get("shared"):
         raise GraphInUseError(
             f"Workflow #{graph_id} is in use by other users and can't be "
@@ -2807,16 +3121,128 @@ _LOCK_GRAPH_ROWS_QUERY = """
 """
 
 
-async def delete_graph_permanently(
-    graph_id: str, user_id: str, organization_id: str | None = None
-) -> int:
-    """Delete all versions of the user's graph in the org, together with the
-    user's own library entries (soft-deleted ones included) and presets on
-    those versions, in one transaction. Nodes and the owner's runs cascade with the graph.
+# What keeps a graph its team or organization owns from being deleted:
+# anything of another organization's pointing at it (only a marketplace
+# install or a grant can), a store listing or a team grant. Its own members'
+# entries, presets and runs go with it. $1 = graph id, $2 = its organization.
+_SHARED_GRAPH_IN_USE_QUERY = """
+    SELECT
+      EXISTS (SELECT 1 FROM {schema_prefix}"LibraryAgent" la
+               WHERE la."agentGraphId" = $1
+                 AND la."organizationId" IS DISTINCT FROM $2)
+      OR EXISTS (SELECT 1 FROM {schema_prefix}"AgentPreset" p
+                  WHERE p."agentGraphId" = $1
+                    AND p."organizationId" IS DISTINCT FROM $2)
+      OR EXISTS (SELECT 1 FROM {schema_prefix}"AgentGraphExecution" e
+                  WHERE e."agentGraphId" = $1
+                    AND e."organizationId" IS DISTINCT FROM $2)
+      AS "shared",
+      EXISTS (SELECT 1 FROM {schema_prefix}"StoreListingVersion" v
+               WHERE v."agentGraphId" = $1)
+      AS "listed",
+      EXISTS (SELECT 1 FROM {schema_prefix}"AgentGraphGrant" g
+               WHERE g."agentGraphId" = $1)
+      AS "granted"
+"""
 
-    Raises `GraphInUseError` if other users or a store listing reference the
-    graph; nothing is deleted then. Schedules, webhooks and trigger agents are
-    the caller's to clean up first (see
+
+async def shared_graph_placement(graph_id: str) -> tuple[str, str | None] | None:
+    """Where a graph its team or organization owns lives, as (organization,
+    team); None for a person's graph, or no graph."""
+    first = await AgentGraph.prisma().find_first(where={"id": graph_id})
+    if first is None or first.organizationId is None:
+        return None
+    if not ownership.is_shared(first.ownerType):
+        return None
+    return first.organizationId, first.teamId
+
+
+async def assert_shared_graph_deletable(
+    graph_id: str, organization_id: str, *, tx: Prisma | None = None
+) -> None:
+    """Raise `GraphInUseError` if a store listing, a team grant or another
+    organization's entry, preset or run references this graph its team or
+    organization owns."""
+    rows = await query_raw_with_schema(
+        _SHARED_GRAPH_IN_USE_QUERY, graph_id, organization_id, client=tx
+    )
+    row = rows[0] if rows else {}
+    if row.get("listed"):
+        raise GraphInUseError(
+            f"Workflow #{graph_id} has been submitted to the store and can't be "
+            "permanently deleted; remove it from the library instead."
+        )
+    if row.get("granted"):
+        raise GraphInUseError(
+            f"Workflow #{graph_id} is shared with a team and can't be "
+            "permanently deleted; stop sharing it first."
+        )
+    if row.get("shared"):
+        raise GraphInUseError(
+            f"Workflow #{graph_id} is in use outside its organization and can't "
+            "be permanently deleted; remove it from the library instead."
+        )
+
+
+async def delete_shared_graph_permanently(
+    graph_id: str, organization_id: str, team_id: str | None
+) -> int:
+    """Delete every version of a graph its team or organization owns, with the
+    library entries and presets on them in its organization, in one
+    transaction; nodes and runs cascade with the versions.
+
+    The caller checks the deleter's role (`require_shared_graph_role`) and
+    stops what drives the graph first. Raises `GraphInUseError` when
+    `assert_shared_graph_deletable` would; nothing is deleted then.
+    """
+    try:
+        async with transaction() as tx:
+            await query_raw_with_schema(_LOCK_GRAPHS_QUERY, [graph_id], client=tx)
+            await assert_shared_graph_deletable(graph_id, organization_id, tx=tx)
+            where: AgentGraphWhereInput = {
+                "id": graph_id,
+                "userId": None,
+                "organizationId": organization_id,
+                "teamId": team_id,
+            }
+            versions = [
+                graph.version
+                for graph in await AgentGraph.prisma(tx).find_many(where=where)
+            ]
+            if not versions:
+                return 0
+            version_filter: dict = {
+                "agentGraphId": graph_id,
+                "agentGraphVersion": {"in": versions},
+                "organizationId": organization_id,
+            }
+            await AgentNodeExecutionInputOutput.prisma(tx).delete_many(
+                where={"AgentPreset": {"is": version_filter}}
+            )
+            await AgentPreset.prisma(tx).delete_many(where=version_filter)
+            await LibraryAgent.prisma(tx).delete_many(where=version_filter)
+            return await AgentGraph.prisma(tx).delete_many(where=where)
+    except ForeignKeyViolationError as e:
+        raise GraphInUseError(
+            f"Workflow #{graph_id} is still referenced elsewhere and can't be "
+            "permanently deleted."
+        ) from e
+
+
+async def delete_graph_permanently(
+    graph_id: str,
+    user_id: str,
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
+) -> int:
+    """Delete all versions of the user's graph in the org (and team, when
+    given), together with the user's own library entries (soft-deleted ones
+    included) and presets on those versions, in one transaction. Nodes and the
+    owner's runs cascade with the graph.
+
+    Raises `GraphInUseError` if other users, a team grant or a store listing
+    reference the graph; nothing is deleted then. Schedules, webhooks and
+    trigger agents are the caller's to clean up first (see
     `library_db.cleanup_graph_for_permanent_delete`).
     """
     try:
@@ -2829,7 +3255,9 @@ async def delete_graph_permanently(
                 _LOCK_GRAPH_ROWS_QUERY, graph_id, user_id, client=tx
             )
             await assert_graph_deletable(graph_id, user_id, tx=tx)
-            where = _owned_graph_where(graph_id, user_id, organization_id)
+            where = _owned_graph_where(
+                graph_id, user_id, organization_id, team_id_restriction
+            )
             versions = [
                 graph.version
                 for graph in await AgentGraph.prisma(tx).find_many(where=where)
@@ -2850,7 +3278,9 @@ async def delete_graph_permanently(
             )
             await AgentPreset.prisma(tx).delete_many(where=version_filter)
             await LibraryAgent.prisma(tx).delete_many(where=version_filter)
-            return await delete_graph(graph_id, user_id, organization_id, tx=tx)
+            return await delete_graph(
+                graph_id, user_id, organization_id, team_id_restriction, tx=tx
+            )
     except ForeignKeyViolationError as e:
         # Backstop: a reference created after the check (e.g. a concurrent
         # store install) still blocks the delete; report it as a conflict.
@@ -2861,7 +3291,11 @@ async def delete_graph_permanently(
 
 
 async def get_graph_settings(
-    user_id: str, graph_id: str, graph_version: int | None = None
+    user_id: str,
+    graph_id: str,
+    graph_version: int | None = None,
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> GraphSettings:
     """Settings of the library entry for the version being run.
 
@@ -2871,7 +3305,11 @@ async def get_graph_settings(
     """
     # Archived entries stay eligible -- an archived agent still runs -- but the
     # running version's own entry wins, so a hidden version can never turn the
-    # user's sensitive_action_safe_mode back off.
+    # user's human_in_the_loop_safe_mode back off.
+    if organization_id is None:
+        # Every entry carries an organization: a caller naming none reads the
+        # personal one's.
+        organization_id, team_id = await tenancy_for_new_row(user_id, None)
     lib = None
     if graph_version is not None:
         lib = await LibraryAgent.prisma().find_first(
@@ -2880,6 +3318,8 @@ async def get_graph_settings(
                 "agentGraphId": graph_id,
                 "agentGraphVersion": graph_version,
                 "isDeleted": False,
+                "organizationId": organization_id,
+                "teamId": team_id,
             },
         )
     if lib is None:
@@ -2888,6 +3328,8 @@ async def get_graph_settings(
                 "userId": user_id,
                 "agentGraphId": graph_id,
                 "isDeleted": False,
+                "organizationId": organization_id,
+                "teamId": team_id,
             },
             order=[{"isArchived": "asc"}, {"agentGraphVersion": "desc"}],
         )
@@ -2898,7 +3340,8 @@ async def get_graph_settings(
         return GraphSettings.model_validate(lib.settings)
     except Exception:
         logger.warning(
-            f"Malformed settings for LibraryAgent user={user_id} graph={graph_id}"
+            f"Malformed settings for LibraryAgent user={user_id} graph={graph_id} "
+            f"version={graph_version} organization={organization_id} team={team_id}"
         )
         return GraphSettings()
 
@@ -2907,8 +3350,10 @@ async def validate_graph_execution_permissions(
     user_id: str,
     graph_id: str,
     graph_version: int,
-    parent_graph_exec_id: str | None = None,
     is_sub_graph: bool = False,
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
+    parent_graph_exec_id: str | None = None,
 ) -> None:
     """
     Validate that a user has permission to execute a specific graph.
@@ -2926,9 +3371,11 @@ async def validate_graph_execution_permissions(
        SECRT-1125 and the INVARIANT comment in the body below.
 
     A sub-agent named by a graph someone else owns must also be one that
-    owner could use: see `_validate_sub_graph_of_other_owner()`. A sub-agent of
-    the user's own must be in the organization its parent run belongs to, unless
-    it is published in the marketplace, which no organization scopes.
+    owner could use: see `_validate_sub_graph_of_other_owner()`. A graph a
+    team or organization owns is theirs to run while their role there allows
+    it, its own library entry standing in for theirs.
+    An owned sub-workflow must also be in the parent run's organization,
+    unless it is published in the marketplace.
 
     Args:
         graph_id: The ID of the graph to check
@@ -2948,6 +3395,13 @@ async def validate_graph_execution_permissions(
         NotAuthorizedError: If the user lacks execution permissions for other reasons
     """
     is_sub_graph = is_sub_graph or parent_graph_exec_id is not None
+    team_ids = []
+    if organization_id is not None:
+        team_ids = (
+            [team_id_restriction]
+            if team_id_restriction is not None
+            else await get_user_team_ids(user_id, organization_id)
+        )
     graph, library_agent, any_live_library_entry, parent_run_scope = (
         await asyncio.gather(
             AgentGraph.prisma().find_unique(
@@ -2956,31 +3410,85 @@ async def validate_graph_execution_permissions(
             # The read gate's own predicate, reused rather than restated, so the
             # two can't drift apart.
             LibraryAgent.prisma().find_first(
-                where=graph_in_library_filter(user_id, graph_id, graph_version)
+                where=graph_in_library_filter(
+                    user_id,
+                    graph_id,
+                    graph_version,
+                    organization_id=organization_id,
+                    team_ids=team_ids,
+                    team_id_restriction=team_id_restriction,
+                )
             ),
             # Only the owner branch reads this, but an owner running their own
             # unpublished agent never matches the filter above, so fetching it
             # here keeps the common case at one round trip instead of two.
             LibraryAgent.prisma().find_first(
                 where={
-                    "userId": user_id,
                     "agentGraphId": graph_id,
                     "isDeleted": False,
+                    "organizationId": organization_id,
+                    # Two ORs, so each under AND: as sibling keys the second
+                    # would replace the first.
+                    "AND": [
+                        # Their own entry, or the one their team or
+                        # organization keeps for a graph it owns.
+                        {"OR": [{"userId": user_id}, {"userId": None}]},
+                        (
+                            {"teamId": team_id_restriction}
+                            if team_id_restriction is not None
+                            else {
+                                "OR": [{"teamId": None}, {"teamId": {"in": team_ids}}]
+                            }
+                        ),
+                    ],
                 }
             ),
             _parent_run_scope(user_id, parent_graph_exec_id),
         )
     )
-    parent_graph_owner_id, parent_run_org_id = parent_run_scope
+    parent_graph_owner, parent_run_org_id = parent_run_scope
 
-    # Step 1: Check if user owns this graph
-    owned_graph = graph if graph is not None and graph.userId == user_id else None
-    user_owns_graph = owned_graph is not None
-    # A sub-graph runs and bills in its parent run's organization, so ownership
-    # grants access only there.
-    owner_grants_access = owned_graph is not None and (
-        parent_run_org_id is None
-        or owned_graph.organizationId in (parent_run_org_id, None)
+    graph_in_context = bool(
+        graph
+        and (
+            organization_id is None
+            or (
+                graph.organizationId == organization_id
+                and (
+                    graph.teamId == team_id_restriction
+                    if team_id_restriction is not None
+                    else graph.teamId is None or graph.teamId in team_ids
+                )
+            )
+        )
+    )
+    # A graph their team or organization owns is theirs to run as their role
+    # there allows.
+    user_owns_graph = bool(
+        graph_in_context
+        and graph
+        and (
+            graph.userId == user_id
+            or (
+                ownership.is_shared(graph.ownerType)
+                and await ownership.shared_role_refusal(
+                    user_id,
+                    graph.organizationId,
+                    graph.teamId,
+                    ownership.SharedAction.RUN,
+                )
+                is None
+            )
+        )
+    )
+
+    owner_grants_access = bool(
+        user_owns_graph
+        and graph
+        and (
+            parent_run_org_id is None
+            or graph.organizationId in (parent_run_org_id, None)
+        )
     )
 
     # Step 2: Check if the exact graph version is readable from the library.
@@ -2989,6 +3497,26 @@ async def validate_graph_execution_permissions(
     # remains; non-owners stay version-specific.
     owner_has_live_library_entry = version_readable_from_library or (
         user_owns_graph and any_live_library_entry is not None
+    )
+
+    # Step 3: Check for a team EXECUTE grant on this exact version. Pinned
+    # grants cover only the pinned version; followLatest grants require the
+    # executed version to be the graph's active one. Granted agents live
+    # outside the consumer's library, so a grant satisfies the library
+    # requirement below too.
+    exec_grants = await resolve_graph_grants(
+        user_id,
+        graph_id,
+        capability=GrantCapability.EXECUTE,
+        organization_id=organization_id,
+        team_id_restriction=team_id_restriction,
+    )
+    user_has_exec_grant = graph is not None and any(
+        graph.organizationId == grant.organizationId
+        and (team_id_restriction is None or grant.principalId == team_id_restriction)
+        and grant_covers_version(grant, graph_version)
+        and (not grant.followLatest or graph.isActive)
+        for grant in exec_grants
     )
 
     # Step 3: Apply permission logic
@@ -3000,6 +3528,7 @@ async def validate_graph_execution_permissions(
     # would let them reconstruct a non-public graph.
     if not (
         owner_grants_access
+        or user_has_exec_grant
         # The owner's own library entry is scoped the same way, because the read
         # path scopes it too (`get_graph()`); a non-owner's stands on its own.
         or (version_readable_from_library and not user_owns_graph)
@@ -3016,13 +3545,16 @@ async def validate_graph_execution_permissions(
             "version, and not available in the Marketplace"
         )
     elif not (
-        version_readable_from_library or owner_has_live_library_entry or is_sub_graph
+        version_readable_from_library
+        or owner_has_live_library_entry
+        or user_has_exec_grant
+        or is_sub_graph
     ):
         raise GraphNotInLibraryError(f"Workflow #{graph_id} is not in your library")
 
-    if parent_graph_owner_id is not None and parent_graph_owner_id != user_id:
+    if parent_graph_owner is not None and parent_graph_owner != _person(user_id):
         await _validate_sub_graph_of_other_owner(
-            user_id, parent_graph_owner_id, graph, graph_id, graph_version
+            user_id, parent_graph_owner, graph, graph_id, graph_version
         )
 
     # Step 4: Check execution-specific permissions (raises generic NotAuthorizedError)
@@ -3050,12 +3582,23 @@ async def _parent_run_scope(
     )
     if graph_exec is None or graph_exec.AgentGraph is None:
         raise GraphNotAccessibleError(f"Workflow run #{graph_exec_id} not found")
-    return graph_exec.AgentGraph.userId, graph_exec.organizationId
+    return _owner_key_of(graph_exec.AgentGraph), graph_exec.organizationId
+
+
+def _owner_key_of(graph: AgentGraph) -> str:
+    return ownership.owner_key(
+        graph.ownerType, graph.userId, graph.organizationId, graph.teamId
+    )
+
+
+def _person(user_id: str) -> str:
+    """The owner key of *user_id* as a person."""
+    return ownership.owner_key(OwnerType.USER, user_id, None, None)
 
 
 async def _validate_sub_graph_of_other_owner(
     user_id: str,
-    parent_graph_owner_id: str,
+    parent_graph_owner: str,
     graph: AgentGraph | None,
     graph_id: str,
     graph_version: int,
@@ -3068,15 +3611,17 @@ async def _validate_sub_graph_of_other_owner(
     their library, say): with their identity, credentials and credits, and its
     outputs go back to the owner's graph. So the node may name the owner's own
     graphs, or versions published in the marketplace, and never one of the
-    user's own, published or not.
+    user's own, published or not. The owner of a team's or organization's
+    graph is that team or organization: any member there may have written the
+    node, so it names their graphs or published ones, never the runner's.
     """
-    target_owner_id = graph.userId if graph else None
-    if target_owner_id == user_id:
+    target_owner = _owner_key_of(graph) if graph else None
+    if target_owner == _person(user_id):
         raise GraphNotAccessibleError(
             f"Workflow #{graph_id} is one of yours, so a workflow someone else "
             "created can't run it"
         )
-    if target_owner_id == parent_graph_owner_id:
+    if target_owner == parent_graph_owner:
         return
     if not await is_graph_published_in_marketplace(graph_id, graph_version):
         raise GraphNotAccessibleError(
@@ -3095,6 +3640,10 @@ async def is_graph_published_in_marketplace(graph_id: str, graph_version: int) -
 
     Returns:
         True if the graph is published and approved in the marketplace, False otherwise
+
+    A listing's sub-workflows count, as upstream: approval publishes each with
+    `isAvailable` False, so they aren't listed on their own but its installers'
+    runs can start them.
     """
     marketplace_listing = await StoreListingVersion.prisma().find_first(
         where={
@@ -3102,6 +3651,7 @@ async def is_graph_published_in_marketplace(graph_id: str, graph_version: int) -
             "agentGraphVersion": graph_version,
             "submissionStatus": SubmissionStatus.APPROVED,
             "isDeleted": False,
+            "StoreListing": {"is": {"isDeleted": False}},
         }
     )
     return marketplace_listing is not None
@@ -3113,17 +3663,29 @@ async def create_graph(
     *,
     organization_id: str | None = None,
     team_id: str | None = None,
+    save_key: str | None = None,
 ) -> GraphModel:
-    async with transaction() as tx:
-        await __create_graph(
-            tx,
-            graph,
-            user_id,
-            organization_id=organization_id,
-            team_id=team_id,
-        )
+    """Save *graph*, numbered after its latest version. *save_key*, when
+    given, is stored on the version saved (not its sub-graphs'): one save of
+    a version, which a second save under the same key is refused as
+    (`UniqueViolationError`). Without an organization it is saved in the
+    user's personal organization and its default team (`tenancy_for_new_row`)."""
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
+    await _create_graph_with_barriers(
+        graph,
+        user_id,
+        organization_id=organization_id,
+        team_id=team_id,
+        save_key=save_key,
+    )
 
-    if created_graph := await get_graph(graph.id, graph.version, user_id=user_id):
+    # The exact version this call saved: the caller's, or their team's or
+    # organization's, which has no userId to find it by.
+    if created_graph := await get_graph(
+        graph.id, graph.version, user_id=user_id, skip_access_check=True
+    ):
         return created_graph
 
     raise ValueError(f"Created graph {graph.id} v{graph.version} is not in DB")
@@ -3136,11 +3698,20 @@ async def fork_graph(
     *,
     organization_id: str | None = None,
     team_id: str | None = None,
+    source_organization_id: str | None = None,
+    source_team_id: str | None = None,
 ) -> GraphModel:
     """
-    Forks a graph by copying it and all its nodes and links to a new graph.
+    Forks a graph into the target tenancy while resolving access in its source tenancy.
     """
-    graph = await get_graph(graph_id, graph_version, user_id=user_id, for_export=True)
+    graph = await get_graph(
+        graph_id,
+        graph_version,
+        user_id=user_id,
+        organization_id=source_organization_id,
+        team_id=source_team_id,
+        for_export=True,
+    )
     if not graph:
         raise ValueError(f"Graph {graph_id} v{graph_version} not found")
 
@@ -3151,15 +3722,17 @@ async def fork_graph(
     await clear_sub_graph_refs_owned_by(graph, user_id)
     graph.validate_graph(for_run=False)
 
-    async with transaction() as tx:
-        await __create_graph(
-            tx,
-            graph,
-            user_id,
-            organization_id=organization_id,
-            team_id=team_id,
-        )
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
+    await _create_graph_with_barriers(
+        graph,
+        user_id,
+        organization_id=organization_id,
+        team_id=team_id,
+    )
 
+    graph.organization_id, graph.team_id = organization_id, team_id
     return graph
 
 
@@ -3182,9 +3755,21 @@ async def copy_graph(
     Copies a graph to a (possibly different) team within an org.
 
     Unlike fork_graph, copy_graph preserves the original graph name
-    and accepts a target_team_id for cross-team copying.
+    and accepts a target_team_id for cross-team copying, which needs the
+    organization the team is in. The source is read in the org and team it is
+    copied from, where the user can see it (their own, or a listing in their
+    library there).
     """
-    graph = await get_graph(graph_id, graph_version, user_id=user_id, for_export=True)
+    if target_team_id and not organization_id:
+        raise ValueError("A copy into a team needs the team's organization")
+    graph = await get_graph(
+        graph_id,
+        graph_version,
+        user_id=user_id,
+        organization_id=organization_id,
+        team_id=team_id,
+        for_export=True,
+    )
     if not graph:
         raise ValueError(f"Graph {graph_id} v{graph_version} not found")
 
@@ -3195,18 +3780,41 @@ async def copy_graph(
     await clear_sub_graph_refs_owned_by(graph, user_id)
     graph.validate_graph(for_run=False)
 
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
     dest_team = target_team_id or team_id
 
-    async with transaction() as tx:
-        await __create_graph(
-            tx,
-            graph,
-            user_id,
-            organization_id=organization_id,
-            team_id=dest_team,
-        )
+    await _create_graph_with_barriers(
+        graph,
+        user_id,
+        organization_id=organization_id,
+        team_id=dest_team,
+    )
 
+    graph.organization_id, graph.team_id = organization_id, dest_team
     return graph
+
+
+async def _create_graph_with_barriers(
+    graph: Graph,
+    user_id: str,
+    *,
+    organization_id: str,
+    team_id: str | None,
+    save_key: str | None = None,
+) -> None:
+    graph_ids = {entry.id for entry in [graph, *graph.sub_graphs]}
+    async with agent_graph_attachment_barriers(graph_ids):
+        async with transaction() as tx:
+            await __create_graph(
+                tx,
+                graph,
+                user_id,
+                organization_id=organization_id,
+                team_id=team_id,
+                save_key=save_key,
+            )
 
 
 def _fit_names(graphs: Iterable[BaseGraph]) -> None:
@@ -3229,8 +3837,9 @@ async def __create_graph(
     graph: Graph,
     user_id: str,
     *,
-    organization_id: str | None = None,
+    organization_id: str,
     team_id: str | None = None,
+    save_key: str | None = None,
 ):
     if len(graph.sub_graphs) > MAX_SUB_GRAPHS_PER_SAVE:
         raise ValueError(
@@ -3258,6 +3867,9 @@ async def __create_graph(
             g.recommended_schedule_cron
         )
 
+    # As the database stores it, so the exact checks below agree with it.
+    _, team_id = await canonical_personal_scope(organization_id, team_id, tx)
+
     # Reject unsafe dynamic pin names before anything is written, so no save
     # path (route, fork, copy, copilot) can persist one. The use-site guards in
     # dynamic_fields stay the backstop for names already in the DB.
@@ -3269,17 +3881,29 @@ async def __create_graph(
             assert_safe_pin_name(link.source_name, is_output=True)
             assert_safe_pin_name(link.sink_name)
 
-    # A graph ID has one owner: refuse anyone else's, and number the version
-    # after the latest stored one.
+    # A graph ID has one owner, in one workspace: refuse a version of it saved
+    # from another organization or team, or by anyone but its owner (see
+    # `_owner_type_of_next_version`), and number the version after the latest
+    # stored one. A new ID gets the owner new work gets there.
+    owner_types: dict[str, OwnerType] = {}
     for g in graphs:
-        owner_id = await graph_owner_id(g.id, tx)
-        if owner_id is not None and owner_id != user_id:
-            raise NotFoundError(f"Workflow #{g.id} not found")
-
-        latest = await AgentGraph.prisma(tx).find_first(
+        existing_versions = await AgentGraph.prisma(tx).find_many(
             where={"id": g.id},
             order={"version": "desc"},
         )
+        if await _in_another_workspace(
+            tx, existing_versions, user_id, organization_id, team_id
+        ):
+            raise GraphNotAccessibleError(
+                f"Graph ID {g.id} belongs to a different owner or workspace"
+            )
+        owner_types[g.id] = (
+            await _owner_type_of_next_version(existing_versions[-1], user_id, tx)
+            if existing_versions
+            else await _owner_type_of_new_graph(user_id, organization_id, team_id, tx)
+        )
+
+        latest = existing_versions[0] if existing_versions else None
         if latest and (next_version := latest.version + 1) != g.version:
             logger.warning(
                 f"Saving graph {g.id} as v{next_version} rather than the "
@@ -3296,14 +3920,20 @@ async def __create_graph(
                 description=graph.description,
                 recommendedScheduleCron=graph.recommended_schedule_cron,
                 isActive=graph.is_active,
-                userId=user_id,
+                userId=(
+                    None if ownership.is_shared(owner_types[graph.id]) else user_id
+                ),
+                ownerType=owner_types[graph.id],
+                createdByUserId=user_id,
                 forkedFromId=graph.forked_from_id,
                 forkedFromVersion=graph.forked_from_version,
-                # Tenancy dual-write fields
                 organizationId=organization_id,
                 teamId=team_id,
+                # The save that made it, on the version saved, not its
+                # sub-graphs': unique per graph id.
+                saveKey=save_key if index == 0 else None,
             )
-            for graph in graphs
+            for index, graph in enumerate(graphs)
         ]
     )
 
@@ -3356,12 +3986,352 @@ async def __create_graph(
             raise SubGraphsTooLargeError(_too_large())
 
 
-async def graph_owner_id(graph_id: str, tx: Prisma | None = None) -> str | None:
-    """The owner of the graph ID's first version, or None when it has none."""
+async def is_others_graph(
+    graph_id: str, user_id: str, tx: Prisma | None = None
+) -> bool:
+    """Whether the graph ID exists and *user_id* may not save versions of it:
+    another person's graph, or a team's or organization's they hold no role
+    to edit. Saving such a graph saves the caller's copy of it instead."""
     first_version = await AgentGraph.prisma(tx).find_first(
         where={"id": graph_id}, order={"version": "asc"}
     )
-    return first_version.userId if first_version else None
+    if first_version is None:
+        return False
+    if not ownership.is_shared(first_version.ownerType):
+        return first_version.userId != user_id
+    refusal = await ownership.shared_role_refusal(
+        user_id,
+        first_version.organizationId,
+        first_version.teamId,
+        ownership.SharedAction.EDIT,
+        tx,
+    )
+    return refusal is not None
+
+
+async def reads_as_owner(
+    user_id: str,
+    owner_type: OwnerType,
+    owner_user_id: str | None,
+    organization_id: str | None,
+    team_id: str | None,
+) -> bool:
+    """Whether *user_id* reads a graph with this owner whole, as its owner
+    does: it's theirs, or it's its team's or organization's and their role
+    there lets them see it as one of its own. Anyone else gets
+    `GraphModel.shared_copy`, without its owner's ids, secrets and picked
+    files, and so does someone who only views a team they aren't in
+    (`ownership.shared_access`). Plain arguments, so the database manager can
+    answer it for other processes.
+
+    An export comes back with its owner and place blanked, so even an owner's
+    own export reads as a shared copy. That is harmless only as long as
+    `shared_copy` removes nothing an export keeps.
+    """
+    if not ownership.is_shared(owner_type):
+        return owner_user_id == user_id
+    access = await ownership.shared_access(user_id, organization_id, team_id)
+    return access is TeamAccess.MEMBER
+
+
+async def _owner_type_of_new_graph(
+    user_id: str, organization_id: str | None, team_id: str | None, tx: Prisma
+) -> OwnerType:
+    """The owner of a new graph ID: whoever new work there belongs to. One its
+    team or organization owns names no person, so the database can't check
+    the saver belongs there, as it does a person's: their role is checked
+    here instead.
+
+    Raises:
+        NotFoundError: the saver isn't in that org, or team.
+        NotAuthorizedError: their role there refuses creating workflows.
+    """
+    owner_type = await ownership.owner_type_for_new_row(organization_id, team_id, tx)
+    if ownership.is_shared(owner_type):
+        refusal = await ownership.shared_role_refusal(
+            user_id, organization_id, team_id, ownership.SharedAction.EDIT, tx
+        )
+        if refusal in (ownership.NOT_A_MEMBER, ownership.NOT_IN_THE_TEAM):
+            raise NotFoundError("Workspace not found")
+        if refusal is not None:
+            raise NotAuthorizedError(refusal)
+    return owner_type
+
+
+async def _in_another_workspace(
+    tx: Prisma,
+    versions: list[AgentGraph],
+    user_id: str,
+    organization_id: str,
+    team_id: str | None,
+) -> bool:
+    """Whether a stored version of a graph is in another workspace than the
+    one a new version of it is saved in. A version of the user's own from
+    before orgs, with neither org nor team, is in their personal org's
+    default team, where the org bootstrap tags it and where a save naming no
+    org puts the next one (`tenancy_for_new_row`). Another person's own
+    version, from before orgs or in a personal org, is left to the owner
+    check (`_owner_type_of_next_version`), which refuses a save of someone
+    else's graph as one that isn't there."""
+    elsewhere = [
+        version
+        for version in versions
+        if (version.organizationId, version.teamId) != (organization_id, team_id)
+    ]
+    others = [
+        version
+        for version in elsewhere
+        if version.userId not in (None, user_id)
+        and not ownership.is_shared(version.ownerType)
+    ]
+    if others:
+        personal_org_ids = {
+            org.id
+            for org in await Organization.prisma(tx).find_many(
+                where={
+                    "id": {
+                        "in": [v.organizationId for v in others if v.organizationId]
+                    },
+                    "isPersonal": True,
+                }
+            )
+        }
+        theirs_alone = {
+            version.version
+            for version in others
+            if version.organizationId is None
+            or version.organizationId in personal_org_ids
+        }
+        elsewhere = [v for v in elsewhere if v.version not in theirs_alone]
+    if not elsewhere:
+        return False
+    if any(
+        version.organizationId or version.teamId or version.userId != user_id
+        for version in elsewhere
+    ):
+        return True
+    personal = await OrgMember.prisma(tx).find_first(
+        where={
+            "orgId": organization_id,
+            "userId": user_id,
+            "isOwner": True,
+            "Org": {"is": {"isPersonal": True, "deletedAt": None}},
+        }
+    )
+    if personal is None:
+        return True
+    _, default_team_id = await canonical_personal_scope(organization_id, None, tx)
+    return team_id != default_team_id
+
+
+async def _owner_type_of_next_version(
+    first_version: AgentGraph, user_id: str, tx: Prisma
+) -> OwnerType:
+    """The owner of a new version of an existing graph ID: the owner of its
+    first version. Only its person saves a person's graph; a member whose
+    role there allows editing saves a team's or organization's.
+
+    Raises:
+        NotFoundError: the caller can't save it, or see it, there.
+        NotAuthorizedError: they can see it, but their role refuses editing.
+    """
+    if not ownership.is_shared(first_version.ownerType):
+        if first_version.userId != user_id:
+            raise NotFoundError(f"Workflow #{first_version.id} not found")
+        return OwnerType.USER
+    await require_shared_graph_role(
+        first_version, user_id, ownership.SharedAction.EDIT, tx
+    )
+    return first_version.ownerType
+
+
+async def require_shared_graph_role(
+    graph: AgentGraph,
+    user_id: str,
+    action: ownership.SharedAction,
+    client: Prisma | None = None,
+) -> None:
+    """Refuse *action* on a graph its team or organization owns unless the
+    user's role where it lives allows it. To someone outside the org or team
+    it reports the graph as not found, as their reads do.
+
+    Raises:
+        NotFoundError: they aren't in the org, or in the team that owns it.
+        NotAuthorizedError: their role there refuses the action.
+    """
+    refusal = await ownership.shared_role_refusal(
+        user_id, graph.organizationId, graph.teamId, action, client
+    )
+    if refusal in (ownership.NOT_A_MEMBER, ownership.NOT_IN_THE_TEAM):
+        raise NotFoundError(f"Workflow #{graph.id} not found")
+    if refusal is not None:
+        raise NotAuthorizedError(refusal)
+
+
+async def move_graph_to_organization(
+    graph_id: str,
+    *,
+    source_organization_id: str,
+    target_organization_id: str,
+    new_owner_id: str,
+    tx: Prisma,
+) -> int:
+    """Give every version of a graph ID to another organization and owner, for
+    an approved transfer between organizations.
+
+    The ID keeps one owner: nothing moves unless each of its versions is in the
+    source organization. They land at the target's organization home (no team),
+    visible to its members, and owned by the new owner, whoever owned them in
+    the source organization. Returns how many versions moved.
+    """
+    versions = await tx.agentgraph.find_many(where={"id": graph_id})
+    if not versions or any(
+        version.organizationId != source_organization_id for version in versions
+    ):
+        return 0
+    return await tx.agentgraph.update_many(
+        where={"id": graph_id, "organizationId": source_organization_id},
+        data={
+            "userId": new_owner_id,
+            "ownerType": OwnerType.USER,
+            "organizationId": target_organization_id,
+            "teamId": None,
+            "visibility": "ORG",
+        },
+    )
+
+
+# $1 = the graphs, $2 = the person who owns them, $3 = their new owner type.
+# Who saved each version stays recorded; a version saved before that was
+# recorded is put down to the person it moves from.
+_GIVE_GRAPHS_TO_TEAM = """
+    UPDATE {schema_prefix}"AgentGraph"
+       SET "createdByUserId" = COALESCE("createdByUserId", "userId"),
+           "userId" = NULL,
+           "ownerType" = $3::{schema_prefix}"OwnerType"
+     WHERE "id" = ANY($1::text[]) AND "userId" = $2
+"""
+
+# $1 = the graphs, $2 = their former owner, $3 = the new owner type, $4 = the
+# organization, $5 = the team or NULL. Folders are a person's, so the entries
+# leave theirs.
+# A team's entry points at no one's builder chat: each member's is found among
+# their own chats (`copilot.model.get_or_create_builder_session`).
+_GIVE_LIBRARY_ENTRIES_TO_TEAM = """
+    UPDATE {schema_prefix}"LibraryAgent"
+       SET "userId" = NULL,
+           "ownerType" = $3::{schema_prefix}"OwnerType",
+           "folderId" = NULL,
+           "settings" = "settings" - 'builder_chat_session_id'
+     WHERE "agentGraphId" = ANY($1::text[]) AND "userId" = $2
+       AND "organizationId" = $4 AND "teamId" IS NOT DISTINCT FROM $5::text
+"""
+
+_LOCK_GRAPHS_QUERY = """
+    SELECT 1 FROM {schema_prefix}"AgentGraph"
+     WHERE "id" = ANY($1::text[])
+     FOR UPDATE
+"""
+
+
+async def give_graph_to_team(
+    graph_id: str, *, user_id: str, organization_id: str
+) -> OwnerType:
+    """Give one of the user's graphs in *organization_id* to the team it lives
+    in, or to the organization for one in the org's home, with the graphs it
+    runs that they own there. Every version moves, and so do their library
+    entries for them there. Their presets, schedules and triggers stay theirs.
+    A graph its team or organization already owns stays as it is. Returns
+    the graph's owner type.
+
+    Raises:
+        NotFoundError: it isn't the user's graph in this organization.
+        NotAuthorizedError: the organization is personal, or the user's role
+            where the graph lives doesn't let them create workflows.
+    """
+    async with transaction() as tx:
+        await query_raw_with_schema(_LOCK_GRAPHS_QUERY, [graph_id], client=tx)
+        versions = await AgentGraph.prisma(tx).find_many(where={"id": graph_id})
+        if versions and all(ownership.is_shared(v.ownerType) for v in versions):
+            await require_shared_graph_role(
+                versions[0], user_id, ownership.SharedAction.VIEW, tx
+            )
+            return versions[0].ownerType
+        if not versions or any(
+            version.userId != user_id or version.organizationId != organization_id
+            for version in versions
+        ):
+            raise NotFoundError(f"Workflow #{graph_id} not found")
+        team_id = versions[0].teamId
+        owner_type = await ownership.owner_type_for_new_row(
+            organization_id, team_id, tx
+        )
+        if not ownership.is_shared(owner_type):
+            raise NotAuthorizedError(
+                "A workflow in a personal organization stays yours; move it to "
+                "a shared organization first"
+            )
+        await ownership.require_shared_role(
+            user_id, organization_id, team_id, ownership.SharedAction.EDIT, tx
+        )
+        graph_ids = await _own_graphs_it_runs(
+            graph_id, user_id, organization_id, team_id, tx
+        )
+        await query_raw_with_schema(_LOCK_GRAPHS_QUERY, graph_ids, client=tx)
+        await execute_raw_with_schema(
+            _GIVE_GRAPHS_TO_TEAM, graph_ids, user_id, owner_type.value, client=tx
+        )
+        await execute_raw_with_schema(
+            _GIVE_LIBRARY_ENTRIES_TO_TEAM,
+            graph_ids,
+            user_id,
+            owner_type.value,
+            organization_id,
+            team_id,
+            client=tx,
+        )
+        await tx.auditlog.create(
+            data={
+                "organizationId": organization_id,
+                "teamId": team_id,
+                "actorUserId": user_id,
+                "entityType": "AgentGraph",
+                "entityId": graph_id,
+                "action": "GRAPH_GIVEN_TO_TEAM",
+                "beforeJson": SafeJson({"ownerType": "USER", "userId": user_id}),
+                "afterJson": SafeJson(
+                    {"ownerType": owner_type.value, "graphIds": graph_ids}
+                ),
+            }
+        )
+        return owner_type
+
+
+async def _own_graphs_it_runs(
+    graph_id: str,
+    user_id: str,
+    organization_id: str,
+    team_id: str | None,
+    tx: Prisma,
+) -> list[str]:
+    """*graph_id* and every graph its sub-graph nodes name, through theirs in
+    turn, that *user_id* owns in this organization and team: what moves with
+    it, so the team's graph never runs one that goes with a person."""
+    found = [graph_id]
+    pending = [graph_id]
+    while pending:
+        named = await _sub_graph_ids_named_by(pending.pop(), tx)
+        for candidate in sorted(named - set(found)):
+            versions = await AgentGraph.prisma(tx).find_many(where={"id": candidate})
+            if versions and all(
+                version.userId == user_id
+                and version.organizationId == organization_id
+                and version.teamId == team_id
+                for version in versions
+            ):
+                found.append(candidate)
+                pending.append(candidate)
+    return found
 
 
 # ------------------------ UTILITIES ------------------------ #
@@ -3633,4 +4603,80 @@ async def hand_over_graphs(
     with this (`account_erasure/shared_agents.py`)."""
     return await execute_raw_with_schema(
         _HAND_OVER_GRAPHS, to_user_id, from_user_id, graph_ids, client=tx
+    )
+
+
+# $1 = who has them, $2 = the graphs, $3 = the orgs they leave, $4 = who takes
+# them, $5 and $6 = that account's org and team.
+_GRAPHS_LEAVE_ORGS = """
+    UPDATE {schema_prefix}"AgentGraph"
+       SET "userId" = $4, "ownerType" = 'USER', "organizationId" = $5,
+           "teamId" = $6
+     WHERE ("userId" = $1 OR "userId" IS NULL) AND "id" = ANY($2::text[])
+       AND "organizationId" = ANY($3::text[])
+"""
+
+
+async def move_graphs_out_of_orgs(
+    graph_ids: list[str],
+    *,
+    from_user_id: str,
+    leaving: list[str],
+    to_user_id: str,
+    to_organization_id: str,
+    to_team_id: str | None,
+    tx: Prisma,
+) -> int:
+    """Give every version of these graphs in the orgs *leaving* names to
+    another account, in its own org and team, in the caller's transaction:
+    those `from_user_id` owns, and those a team or one of those orgs owns.
+    Account erasure takes the agents others use out of the orgs that go with
+    the account this way (`account_erasure/shared_agents.py`)."""
+    return await execute_raw_with_schema(
+        _GRAPHS_LEAVE_ORGS,
+        from_user_id,
+        graph_ids,
+        leaving,
+        to_user_id,
+        to_organization_id,
+        to_team_id,
+        client=tx,
+    )
+
+
+# $1 = who takes them, $2 = who has them, $3 = the graphs, $4 = their org,
+# $5 = their team or NULL, $6 = whether they leave that team for the org's home.
+_HAND_OVER_GRAPHS_IN_ORG = """
+    UPDATE {schema_prefix}"AgentGraph"
+       SET "userId" = $1,
+           "teamId" = CASE WHEN $6::boolean THEN NULL ELSE "teamId" END
+     WHERE "userId" = $2 AND "id" = ANY($3::text[])
+       AND "organizationId" = $4 AND "teamId" IS NOT DISTINCT FROM $5::text
+"""
+
+
+async def hand_over_graphs_in_org(
+    graph_ids: list[str],
+    *,
+    from_user_id: str,
+    to_user_id: str,
+    organization_id: str,
+    team_id: str | None,
+    to_org_home: bool,
+    tx: Prisma,
+) -> int:
+    """Give every version of these graphs in one org and team to someone
+    there, in the caller's transaction; with *to_org_home*, they move to the
+    org's home. Only rows `from_user_id` still owns move. Erasing an account
+    and removing a member hand the agents others in an org use to someone
+    there with this (`account_erasure/shared_agents.py`)."""
+    return await execute_raw_with_schema(
+        _HAND_OVER_GRAPHS_IN_ORG,
+        to_user_id,
+        from_user_id,
+        graph_ids,
+        organization_id,
+        team_id,
+        to_org_home,
+        client=tx,
     )

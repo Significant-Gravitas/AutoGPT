@@ -122,6 +122,49 @@ def test_stop_returns_even_when_a_real_child_ignores_sigterm(monkeypatch):
             child.join(timeout=10)
 
 
+def _drain_then_end(ready, drain_seconds):
+    """A child that, told to stop, finishes its work for *drain_seconds*, then
+    ends of itself."""
+
+    def drain(signum, frame):
+        time.sleep(drain_seconds)
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, drain)
+    ready.set()
+    while True:
+        time.sleep(0.05)
+
+
+class _DrainingProcess(_NoopProcess):
+    drain_seconds = 30
+
+
+def test_stop_waits_out_the_drain_before_it_kills(monkeypatch):
+    """A process that drains its work once told to stop, as an RPC service
+    does (`AppService.drain_seconds`), gets its drain on top of the stop's own
+    wait: a real child still draining after that wait ends of itself, not
+    killed. Its 3 s drain outlasts the stop's own 1 s wait here, and is a
+    tenth of the 31 s the stop gives it."""
+    monkeypatch.setattr(process_module, "STOP_TIMEOUT_SECONDS", 1)
+    service = _DrainingProcess()
+    ready = multiprocessing.Event()
+    child = multiprocessing.Process(
+        target=_drain_then_end, args=(ready, 3), daemon=True
+    )
+    child.start()
+    assert ready.wait(timeout=30), "the child never came up draining on SIGTERM"
+    service.process = child
+
+    try:
+        service.stop()
+        assert child.exitcode == 0
+    finally:
+        if child.is_alive():
+            child.kill()
+            child.join(timeout=10)
+
+
 def test_stop_is_a_noop_without_a_process():
     service = _NoopProcess()
     assert service.process is None

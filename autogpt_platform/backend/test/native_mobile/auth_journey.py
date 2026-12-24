@@ -327,7 +327,9 @@ async def test_native_session_bearer_requires_its_signature(
     "path,lookup_target",
     [
         (
-            "/api/store/search?query=private&content_types=CHAT_SESSION",
+            # Store search answers public content types only (anything else is
+            # refused before the lookup), so it is asked for listings here.
+            "/api/store/search?query=private&content_types=STORE_AGENT",
             "backend.api.features.store.routes.search_engine.unified_hybrid_search",
         ),
         (
