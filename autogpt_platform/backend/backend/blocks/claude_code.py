@@ -359,6 +359,7 @@ class ClaudeCodeBlock(Block):
 
         sandbox = None
         sandbox_id = ""
+        force_dispose = False
         # The box this run is counted on (``hold_sandbox``) while it keeps it.
         held = ""
         token = ""
@@ -564,14 +565,19 @@ class ClaudeCodeBlock(Block):
             )
 
         except Exception as e:
+            force_dispose = True
             # Wrap exception with sandbox_id so caller can access/cleanup
             # the preserved sandbox when dispose_sandbox=False
             raise ClaudeCodeExecutionError(str(e), sandbox_id) from e
 
+        except BaseException:
+            force_dispose = True
+            raise
+
         finally:
             if token:
                 await revoke_relay_token(token)
-            if dispose_sandbox and sandbox:
+            if (dispose_sandbox or force_dispose) and sandbox:
                 await kill_sandbox(sandbox)
             elif held:
                 await release_sandbox(held, sandbox, api_key=e2b_api_key)

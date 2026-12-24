@@ -154,6 +154,9 @@ class MessageType(StrEnum):
     COMPUTER_TOOL_CALL = "COMPUTER_TOOL_CALL"
     COMPUTER_TOOL_RESULT = "COMPUTER_TOOL_RESULT"
     ACK = "ACK"
+    # The shim's new access token, sent on the open connection before the
+    # old one runs out (see PROTOCOL.md → Token renewal).
+    REAUTH = "REAUTH"
     ERROR = "ERROR"
     PING = "PING"
     PONG = "PONG"
@@ -335,6 +338,10 @@ class HelloAckPayload(_Payload):
     max_file_size_bytes: int = Field(default=10 * 1024 * 1024, gt=0)
     command_timeout_seconds: int = Field(default=30, gt=0)
     max_concurrent: int = Field(default=4, gt=0)
+    # When the access token this connection was made with stops being
+    # accepted (Unix seconds). Sent only to a shim that advertised
+    # `token_refresh`, which renews the token before then (REAUTH).
+    access_token_expires_at: int | None = Field(default=None, gt=0)
     # Highest wire-protocol version this platform supports. "major.minor".
     # Effective negotiated version = same major, min(shim_minor, plat_minor).
     protocol_version: str = VERSION
@@ -456,6 +463,12 @@ class FileWritePayload(_Payload):
 
 class AckPayload(_Payload):
     ok: bool = True
+    # Set on the answer to a REAUTH: when the new token runs out (Unix seconds).
+    access_token_expires_at: int | None = Field(default=None, gt=0)
+
+
+class ReauthPayload(_Payload):
+    access_token: str = Field(min_length=1, max_length=8 * 1024, repr=False)
 
 
 class FileStatPayload(_Payload):
@@ -1047,6 +1060,11 @@ class AckMessage(_Envelope):
     payload: AckPayload
 
 
+class ReauthMessage(_Envelope):
+    type: Literal[MessageType.REAUTH] = MessageType.REAUTH
+    payload: ReauthPayload
+
+
 class FileStatMessage(_Envelope):
     type: Literal[MessageType.FILE_STAT] = MessageType.FILE_STAT
     payload: FileStatPayload
@@ -1216,6 +1234,7 @@ Message = Annotated[
     | FileContentsMessage
     | FileWriteMessage
     | AckMessage
+    | ReauthMessage
     | FileStatMessage
     | FileStatResponseMessage
     | FileListMessage
@@ -1466,6 +1485,10 @@ def make_ack(msg_id: str, ok: bool = True) -> AckMessage:
     return AckMessage(id=msg_id, ts=now_ts(), payload=AckPayload(ok=ok))
 
 
+def make_reauth(access_token: str) -> ReauthMessage:
+    return ReauthMessage(id=new_id(), ts=now_ts(), payload=ReauthPayload(access_token=access_token))
+
+
 def make_pong(msg_id: str) -> PongMessage:
     return PongMessage(id=msg_id, ts=now_ts(), payload=PingPongPayload())
 
@@ -1477,6 +1500,9 @@ __all__ = [
     "Arch",
     "AckMessage",
     "AckPayload",
+    "ReauthMessage",
+    "ReauthPayload",
+    "make_reauth",
     "ActivateSessionMessage",
     "ActivateSessionPayload",
     "ApplyRecordingReviewMessage",

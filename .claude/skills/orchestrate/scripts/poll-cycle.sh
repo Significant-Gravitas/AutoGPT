@@ -16,6 +16,22 @@ set -euo pipefail
 STATE_FILE="${ORCHESTRATOR_STATE_FILE:-$HOME/.claude/orchestrator-state.json}"
 SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CLASSIFY="$SCRIPTS_DIR/classify-pane.sh"
+# shellcheck source=injection-reports.sh
+. "$SCRIPTS_DIR/injection-reports.sh"
+
+# with_injection_reports AGENT_JSON WINDOW → AGENT_JSON with .injection_reports updated
+# from the report log the worker writes; each new report is notified once. The pane is
+# never read for reports: it also shows text commenters wrote, so anyone could forge one.
+with_injection_reports() {
+  local agent="$1" window="$2" known found merged
+  known=$(echo "$agent" | jq -c '.injection_reports // []')
+  found=$(agent_report_log_text "$agent" | find_injection_reports)
+  # Notified before the state file is saved, so a poll that dies before the
+  # write can send the same report again. Delivery is at least once.
+  notify_new_injection_reports "$window" "$known" "$found"
+  merged=$(merge_injection_reports "$known" "$found")
+  attach_injection_reports "$agent" "$merged"
+}
 
 # Cross-platform md5: always outputs just the hex digest
 md5_hash() {
@@ -92,7 +108,11 @@ while IFS= read -r agent; do
     continue
   fi
 
-  # Pass-through terminal-state agents
+  # Pass-through terminal-state agents. A pending_evaluation agent may still have written a
+  # report after ORCHESTRATOR:DONE, so its log is read on every poll while it awaits evaluation.
+  if [[ "$STATE" == "pending_evaluation" ]]; then
+    agent=$(with_injection_reports "$agent" "$WINDOW" || echo "$agent")
+  fi
   if [[ "$STATE" == "done" || "$STATE" == "escalated" || "$STATE" == "complete" || "$STATE" == "pending_evaluation" ]]; then
     UPDATED_AGENTS=$(echo "$UPDATED_AGENTS" | jq --argjson a "$agent" '. + [$a]')
     continue
@@ -129,6 +149,9 @@ while IFS= read -r agent; do
       --argjson found "$FOUND_CPS" \
       '($existing + $found) | unique' 2>/dev/null || echo "$EXISTING_CPS")
   fi
+
+  # --- Injection-attempt reports ---
+  agent=$(with_injection_reports "$agent" "$WINDOW" || echo "$agent")
 
   # Compute content hash for stuck-detection (only for running agents)
   CURRENT_HASH=""

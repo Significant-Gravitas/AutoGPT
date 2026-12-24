@@ -191,6 +191,21 @@ model User {
   // IP or billing country). Like an opt-out, it keeps the account out of
   // MailerLite for good (backend/notifications/consent.py).
   marketingExcludedCountry String?
+  // The visitor's Cookiebot answer for marketing cookies, as the account's
+  // browsers last reported it, and when they gave it (null for an answer
+  // Cookiebot gave for them). The PostHog person carries it as
+  // `marketing_consent` (backend/data/cookie_consent.py); unrelated to the
+  // email opt-out above.
+  cookieMarketingConsent   Boolean?
+  cookieMarketingConsentAt DateTime?
+
+  // Whether the account's sign-up has been reported: `signup_completed`, its
+  // PostHog properties and its lifecycle sync (backend/data/user.py). NULL for
+  // a row from before this column, which keeps the old rule: the call that
+  // made the row or its personal org reports. false, every new row's default:
+  // the account owes the report, which only POST /api/auth/user claims. true:
+  // reported, or never owed (a seeded account).
+  signupReported Boolean? @default(false)
 
   // Default AutoPilot connection for chats the caller didn't route explicitly
   // (bot links, schedules, a fresh /copilot session). NULL means "automatic" —
@@ -211,13 +226,15 @@ model User {
 
   // Relations
 
-  AgentGraphs          AgentGraph[]
+  AgentGraphs          AgentGraph[]             @relation("AgentGraphOwner")
+  AgentGraphsCreated   AgentGraph[]             @relation("AgentGraphCreatedBy")
   AgentGraphExecutions AgentGraphExecution[]
   AnalyticsDetails     AnalyticsDetails[]
   AnalyticsMetrics     AnalyticsMetrics[]
   UserBalance          UserBalance?
   ChatSessions         ChatSession[]
   ChatParticipations   ChatSessionParticipant[]
+  ChatMessagesAuthored ChatMessage[]            @relation("ChatMessageAuthor")
   ChatMessageFeedback  ChatMessageFeedback[]
   UserBriefings        UserBriefing[]
   ActivityEvents       ActivityEvent[]
@@ -256,6 +273,7 @@ model User {
   AlertConditions       AlertCondition[]
   PushSubscriptions     PushSubscription[]
   MobilePushDevices     MobilePushDevice[]
+  ExpertNotificationMutes ExpertNotificationMute[]
   FeedbackPrompts       FeedbackPrompt[]
   PendingHumanReviews   PendingHumanReview[]
   Workspace             UserWorkspace?
@@ -912,12 +930,13 @@ model UserWorkspaceFile {
 
   metadata Json @default("{}")
 
-  // The organization and team the file belongs to, and the chat or run that
-  // made it.
-  organizationId String?
-  teamId         String?
-  sessionId      String?
-  executionId    String?
+  organizationId     String?
+  teamId             String?
+  sessionId          String?
+  executionId        String?
+  scopeKey           String  @default("__scope__")
+  scopeResolved      Boolean @default(true)
+  isUserGlobalConfig Boolean @default(false)
 
   // Otto's own working file (a parked tool output, its build scratchpad),
   // kept out of the user's file lists. Decided once at write time; see
@@ -932,10 +951,10 @@ model UserWorkspaceFile {
   SharedExecutionFiles SharedExecutionFile[]
   SharedChatFiles      SharedChatFile[]
 
-  // Paths are unique among LIVE files, which Prisma cannot express: the rule is
-  // a partial unique index created in migrations
-  // ("UserWorkspaceFile_workspaceId_path_live_key"). A soft-deleted row keeps
-  // the path it was deleted at.
+  // Live paths are unique per workspace scope, which Prisma cannot express:
+  // the rule is a partial unique index created in migrations
+  // ("UserWorkspaceFile_workspace_scope_path_live_key"). A soft-deleted row
+  // keeps the path it was deleted at.
   @@index([workspaceId, isDeleted])
   @@index([workspaceId, organizationId, teamId, isDeleted])
   @@index([sessionId])
@@ -958,6 +977,8 @@ model UserWorkspaceFolder {
 
   organizationId String?
   teamId         String?
+  scopeKey       String  @default("__scope__")
+  scopeResolved  Boolean @default(true)
 
   // Null = a folder at the workspace root.
   parentId String?
@@ -1008,7 +1029,7 @@ model BuilderSearchHistory {
   User   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   // Tenancy
-  organizationId String?
+  organizationId String
 
   // The team the search was made in.
   teamId String?
@@ -1063,10 +1084,10 @@ model ChatSession {
   Expert   Expert? @relation(fields: [expertId], references: [id])
 
   // Tenancy
-  organizationId String?
+  organizationId String
   teamId         String?
   visibility     ResourceVisibility @default(PRIVATE)
-  Team           Team?              @relation(fields: [teamId], references: [id], onDelete: SetNull)
+  Team           Team?              @relation(fields: [teamId], references: [id], onDelete: Restrict)
 
   // When true, the session is pinned to the top of the user's sidebar
   // list, surfacing ahead of unpinned sessions regardless of recency.
@@ -1093,8 +1114,11 @@ model ChatSession {
   SharedChatFiles  SharedChatFile[]
   ChatLinkedShares ChatLinkedShare[]
 
-  // The people in a chat several people share.
-  Participants ChatSessionParticipant[]
+  // A chat several people talk in: everyone in ChatSessionParticipant can
+  // read it and message Otto, and each turn runs as whoever sent it.
+  // userId stays the person who created it. Set once, never cleared.
+  isMultiplayer Boolean                  @default(false)
+  Participants  ChatSessionParticipant[]
 
   // Single compound index covers (a) the cap-count (count by userId +
   // chatStatus), (b) the queue-list ORDER BY updatedAt asc, AND (c) the
@@ -1231,6 +1255,7 @@ model ChatMessage {
   // Prisma can't express ("ChatMessage_authorUserId_partial_idx", migration
   // 20261218120313_chat_message_author_index).
   authorUserId String?
+  Author       User?   @relation("ChatMessageAuthor", fields: [authorUserId], references: [id], onDelete: SetNull)
 
   Feedback ChatMessageFeedback[]
 
@@ -1242,10 +1267,10 @@ enum ChatParticipantRole {
   MEMBER
 }
 
-// A person in a chat several people share. The creator has an OWNER row;
-// everyone added gets a MEMBER row and reads the whole chat, because Otto's
-// context is the whole chat. Leaving or being removed sets leftAt; the row
-// stays so history keeps who said what.
+// A person in a multiplayer chat (ChatSession.isMultiplayer). The creator has
+// an OWNER row; everyone they or another member add gets a MEMBER row and
+// reads the whole chat, because Otto's context is the whole chat. Leaving or
+// being removed sets leftAt; the row stays so history keeps who said what.
 model ChatSessionParticipant {
   id        String      @id @default(uuid())
   sessionId String
@@ -1310,13 +1335,15 @@ model AgentGraph {
 
   isActive Boolean @default(true)
 
-  // Link to User model
-  userId String
-  // FIX: Do not cascade delete the agent when the user is deleted
-  // This allows us to delete user data with deleting the agent which maybe in use by other users
-  User   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
-  // Who saved this version.
+  // Who owns it (see OwnerType). The owning person when a person owns it;
+  // null when its team or organization does, so it stays when anyone leaves
+  // or deletes their account.
+  userId    String?
+  User      User?     @relation("AgentGraphOwner", fields: [userId], references: [id], onDelete: Cascade)
+  ownerType OwnerType @default(USER)
+  // Who saved this version. Kept when they leave; cleared with their account.
   createdByUserId String?
+  CreatedBy       User?   @relation("AgentGraphCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
 
   forkedFromId      String?
   forkedFromVersion Int?
@@ -1336,11 +1363,11 @@ model AgentGraph {
   StoreListingVersions StoreListingVersion[]
   Grants               AgentGraphGrant[]
 
-  // Tenancy columns (nullable until cutover migration backfills existing data)
-  organizationId String?
+  // Tenancy
+  organizationId String
   teamId         String?
   visibility     ResourceVisibility @default(PRIVATE)
-  Team           Team?              @relation(fields: [teamId], references: [id], onDelete: SetNull)
+  Team           Team?              @relation(fields: [teamId], references: [id], onDelete: Restrict)
 
   @@id(name: "graphVersionId", [id, version])
   @@unique([id, saveKey])
@@ -1401,10 +1428,10 @@ model AgentPreset {
   isDeleted Boolean @default(false)
 
   // Tenancy
-  organizationId String?
+  organizationId String
   teamId         String?
   visibility     ResourceVisibility @default(PRIVATE)
-  Team           Team?              @relation(fields: [teamId], references: [id], onDelete: SetNull)
+  Team           Team?              @relation(fields: [teamId], references: [id], onDelete: Restrict)
 
   @@index([userId])
   @@index([agentGraphId, agentGraphVersion])
@@ -1482,11 +1509,12 @@ model AlertCondition {
   userId String
   User   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  // The organization, team and run a resource's alert comes from. An alert
-  // about the account itself leaves these null.
+  // Immutable authorization provenance for resource-derived alerts. Personal
+  // account alerts leave these null.
   organizationId         String?
   teamId                 String?
   sourceGraphExecutionId String?
+  SourceGraphExecution   AgentGraphExecution? @relation(fields: [sourceGraphExecutionId], references: [id], onDelete: Cascade)
 
   cause    AlertCause
   // Stable identity of the underlying problem (e.g. "auth_expired:gmail:<graph
@@ -1536,7 +1564,7 @@ model UserNotificationBatch {
   Notifications NotificationEvent[]
 
   // Tenancy
-  organizationId String?
+  organizationId String
   teamId         String?
 
   // Each user can only have one batch of a notification type at a time
@@ -1618,6 +1646,29 @@ model MobilePushDevice {
   @@index([authSessionId])
 }
 
+// A notification switch a person turned off for one expert. No row means
+// on. Keyed by the person, not stored on the expert, because a shared expert
+// notifies each teammate who chats with it. ALL is the per-expert switch; a
+// later scope can name one kind of notification (finished, needs you).
+model ExpertNotificationMute {
+  createdAt DateTime @default(now())
+
+  userId String
+  User   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  expertId String
+  Expert   Expert @relation(fields: [expertId], references: [id], onDelete: Cascade)
+
+  scope ExpertNotificationScope @default(ALL)
+
+  @@id([userId, expertId, scope])
+  @@index([expertId])
+}
+
+enum ExpertNotificationScope {
+  ALL
+}
+
 // For the library page
 // It is a user controlled list of agents, that they will see in their library
 model LibraryAgent {
@@ -1626,8 +1677,11 @@ model LibraryAgent {
   updatedAt DateTime  @default(now()) @updatedAt
   lastRunAt DateTime?
 
-  userId String
-  User   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // Owned like its workflow (see OwnerType): the owning person, or null for
+  // the one entry a team or organization keeps for its own workflow.
+  userId    String?
+  User      User?     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  ownerType OwnerType @default(USER)
 
   imageUrl String?
 
@@ -1660,14 +1714,13 @@ model LibraryAgent {
   ExpertWorkflows ExpertWorkflow[]
 
   // Tenancy
-  organizationId String?
+  organizationId String
   teamId         String?
-  // The organization and team as one key, for keys unique per place.
-  scopeKey       String?
+  scopeKey       String             @default("__scope__")
   visibility     ResourceVisibility @default(PRIVATE)
-  Team           Team?              @relation(fields: [teamId], references: [id], onDelete: SetNull)
+  Team           Team?              @relation(fields: [teamId], references: [id], onDelete: Restrict)
 
-  @@unique([userId, agentGraphId, agentGraphVersion])
+  @@unique([userId, agentGraphId, agentGraphVersion, scopeKey])
   @@index([agentGraphId, agentGraphVersion])
   @@index([creatorId])
   @@index([folderId])
@@ -1696,16 +1749,18 @@ model LibraryFolder {
   LibraryAgents LibraryAgent[]
 
   // Tenancy
-  organizationId String?
+  organizationId String
   teamId         String?
   visibility     ResourceVisibility @default(PRIVATE)
-  Team           Team?              @relation(fields: [teamId], references: [id], onDelete: SetNull)
+  Team           Team?              @relation(fields: [teamId], references: [id], onDelete: Restrict)
 
   // Names are unique among LIVE siblings, which Prisma cannot express: both
-  // rules are partial unique indexes created in migration
+  // rules are partial unique indexes, created in migrations
   // 20261008180000_library_folder_name_unique_partial
-  // ("LibraryFolder_userId_parentId_name_live_key" and
-  // "LibraryFolder_userId_name_root_live_key").
+  // ("LibraryFolder_userId_parentId_name_live_key") and
+  // 20261219120000_base_keys_and_views
+  // ("LibraryFolder_userId_scope_name_root_live_key", roots per organization
+  // and team).
   @@index([organizationId])
 }
 
@@ -1764,6 +1819,14 @@ model Expert {
   // Spend is tracked per ISO week in Redis and reconciled from
   // CreditTransaction via the execution's expertId.
   weeklyBudget      Int?
+  // Optional shorter caps in credits, null = no limit. Daily is the UTC day.
+  // Five-hour windows run back to back from the Unix epoch (UTC), so each
+  // is five hours long, their start times move through the day, and one a
+  // day spans midnight. Unlike the weekly cap, hitting one blocks new runs
+  // until the window rolls over (or the owner resets it); it never pauses
+  // the schedules.
+  dailyBudget       Int?
+  fiveHourBudget    Int?
   // Set when a budget breach (or archive) paused this expert's schedules
   // and triggers. Chat is never paused. Cleared by the resume endpoint.
   schedulesPausedAt DateTime?
@@ -1801,6 +1864,7 @@ model Expert {
   Routines        ExpertRoutine[]
   DreamPasses     DreamPass[]
   MemorySchedule  MemoryScopeSchedule?
+  NotificationMutes ExpertNotificationMute[]
 
   // Owner-scoped grouping into named "pods" (distinct from org-tenancy Team).
   podId String?
@@ -1810,11 +1874,11 @@ model Expert {
   organizationId String?
   teamId         String?
   visibility     ResourceVisibility @default(PRIVATE)
-  Team           Team?              @relation(fields: [teamId], references: [id], onDelete: SetNull)
+  Team           Team?              @relation(fields: [teamId], references: [id], onDelete: Restrict)
 
-  // Hire idempotency: one hired copy per (user, template). Postgres allows
+  // Hire idempotency: one hired copy per (user, organization, template). Postgres allows
   // multiple NULL ownerUserId rows, so templates are unaffected.
-  @@unique([ownerUserId, sourceTemplateId])
+  @@unique([ownerUserId, organizationId, sourceTemplateId])
   @@index([ownerUserId, isArchived])
   @@index([isTemplate, isArchived])
   @@index([teamId])
@@ -1908,8 +1972,8 @@ model ExpertRoutine {
   userId String?
   User   User?   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  // The organization an account's own routine belongs to.
   organizationId String?
+  Organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   // Roster/shared slug, and the key `_sync_routines` matches on. Null when the
   // expert authored this one in conversation; Postgres treats NULLs as
@@ -2345,7 +2409,7 @@ model ExpertPod {
   Experts Expert[]
 
   // Doubles as the userId lookup index for list_pods.
-  @@unique([userId, name])
+  @@unique([userId, organizationId, name])
 }
 
 // One row per memory scope (the account, or one hired expert) that the
@@ -2563,12 +2627,13 @@ model AgentGraphExecution {
   sharedVia            SharedVia?
   SharedExecutionFiles SharedExecutionFile[]
   ChatLinkedShares     ChatLinkedShare[]
+  AlertConditions      AlertCondition[]
 
-  // Tenancy (nullable until cutover migration backfills existing data)
-  organizationId String?
+  // Tenancy
+  organizationId String
   teamId         String?
   visibility     ResourceVisibility @default(PRIVATE)
-  Team           Team?              @relation(fields: [teamId], references: [id], onDelete: SetNull)
+  Team           Team?              @relation(fields: [teamId], references: [id], onDelete: Restrict)
 
   @@index([agentGraphId, agentGraphVersion])
   @@index([userId, isDeleted, createdAt])
@@ -2682,7 +2747,7 @@ model PendingHumanReview {
   User User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   // Tenancy
-  organizationId String?
+  organizationId String
   teamId         String?
 
   @@unique([nodeExecId]) // One pending review per node execution
@@ -2715,10 +2780,10 @@ model IntegrationWebhook {
   AgentPresets AgentPreset[]
 
   // Tenancy
-  organizationId String?
+  organizationId String
   teamId         String?
   visibility     ResourceVisibility @default(PRIVATE)
-  Team           Team?              @relation(fields: [teamId], references: [id], onDelete: SetNull)
+  Team           Team?              @relation(fields: [teamId], references: [id], onDelete: Restrict)
 
   @@index([organizationId])
 }
@@ -2802,6 +2867,16 @@ enum ResourceVisibility {
   ORG
 }
 
+// Who owns a row: a person (its userId), the team it lives in (its teamId),
+// or its organization (its organizationId, in the org's home, teamId null).
+// A row a team or the organization owns has no userId, so it never goes with
+// a person's account; members act on it by their role there.
+enum OwnerType {
+  USER
+  TEAM
+  ORG
+}
+
 enum CredentialScope {
   USER
   TEAM
@@ -2861,7 +2936,7 @@ enum GrantCapability {
   EXECUTE
 }
 
-// Whose credentials a granted workflow runs with; room for a RESTRICTED mode.
+// Whose credentials a granted agent runs with; room for a RESTRICTED mode.
 enum GrantCredentialMode {
   CONSUMER
   OWNER
@@ -2881,6 +2956,10 @@ model CreditTransaction {
 
   runningBalance Int?
 
+  // Inactive top-ups are also indexed by creation time, for the paid top-up
+  // reconciliation job, by a partial index Prisma can't express
+  // ("CreditTransaction_inactive_top_up_createdAt_idx", migration
+  // 20261219080000_credit_transaction_inactive_top_up_index).
   isActive Boolean @default(true)
   metadata Json?
 
@@ -3100,6 +3179,7 @@ view StoreSubmission {
   review_avg_rating Float
 
   organization_id String?
+  team_id         String?
 }
 
 // StoreCreator view — like Creator but with org_name for org-owned listings
@@ -3187,11 +3267,12 @@ model StoreListing {
   // Relations
   Versions StoreListingVersion[] @relation("ListingVersions")
 
-  // Tenancy — owningOrgId will be NOT NULL after cutover migration
-  owningOrgId String?
-  OwningOrg   Organization? @relation("OrgStoreListings", fields: [owningOrgId], references: [id])
+  // Tenancy
+  owningOrgId String
+  OwningOrg   Organization  @relation("OrgStoreListings", fields: [owningOrgId], references: [id])
 
   @@unique([owningUserId, slug])
+  @@unique([owningOrgId, slug])
   // Used in the view query
   @@index([isDeleted, hasApprovedVersion])
   @@index([owningOrgId])
@@ -3258,7 +3339,7 @@ model StoreListingVersion {
   // Use contentType=STORE_AGENT and contentId=storeListingVersionId
 
   // Tenancy
-  organizationId String?
+  organizationId String
 
   // The team of the listed workflow version.
   teamId String?
@@ -3277,6 +3358,7 @@ model StoreListingVersion {
 // that model's agentGraphId is required and its StoreAgent view exposes the
 // graph as non-null.
 model SkillListing {
+  organizationId String?
   id        String   @id @default(uuid())
   createdAt DateTime @default(now())
   updatedAt DateTime @default(now()) @updatedAt
@@ -3558,7 +3640,7 @@ model APIKey {
   User   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   // Tenancy
-  organizationId    String?
+  organizationId    String
   teamId            String?
   ownerType         CredentialOwnerType?
   teamIdRestriction String?
@@ -3772,8 +3854,9 @@ model Organization {
   // at most one live personal org per user — created via SQL migration
   // 20260713120000_org_one_personal_per_user (Prisma can't model partial indexes).
 
-  memoryOwners PersonalMemoryOrganization[]
-  memoryScopes MemoryScopeRegistry[]
+  memoryOwners   PersonalMemoryOrganization[]
+  memoryScopes   MemoryScopeRegistry[]
+  ExpertRoutines ExpertRoutine[]
 }
 
 model OrganizationAlias {
@@ -3910,8 +3993,9 @@ model TeamMember {
 }
 
 // When a member last used a team, which orders their teams in the sidebar.
-// Not a column on TeamMember, so recording a use never writes the membership
-// row. A row exists only beside its membership and is deleted with it.
+// Not a column on TeamMember: every write to a membership row takes the
+// organization's exclusive tenancy lock (its trigger a_lock_live_tenancy_change).
+// A row exists only beside its membership and is deleted with it.
 model TeamMemberUse {
   teamId     String
   userId     String
@@ -3981,6 +4065,10 @@ model AgentGraphGrant {
   @@index([agentGraphId, agentGraphVersion])
 }
 
+// A team organization's plan. An AutoGPT admin sets it for a sales-led plan
+// (backend/data/org_plan.py); its members use paid features under planTier
+// while status is "active" and endsAt has not passed. seats caps active
+// members plus pending invitations.
 model OrganizationSubscription {
   organizationId       String    @id
   planCode             String?
@@ -3991,9 +4079,8 @@ model OrganizationSubscription {
   renewalAt            DateTime?
   cancelAt             DateTime?
   entitlements         Json      @default("{}")
-  // Seats an admin-set plan pays for, when it ends (null: until an admin ends
-  // it) and the admin's note.
   seats                Int       @default(1)
+  // The last moment the plan counts; null when it runs until an admin ends it.
   endsAt               DateTime?
   note                 String?
   createdAt            DateTime  @default(now())
@@ -4043,7 +4130,8 @@ model OrgCreditTransaction {
 
   @@id(name: "orgCreditTransactionIdentifier", [transactionKey, orgId])
   @@index([orgId, createdAt])
-  // A member's own charges, and a team's, within the organization.
+  // A member's own charges, and their teams', within the organization: what
+  // most members read (credit_history/queries.py).
   @@index([orgId, initiatedByUserId, createdAt])
   @@index([orgId, teamId, createdAt])
   @@index([initiatedByUserId])
@@ -4320,6 +4408,44 @@ model OrganizationAccess {
   viaUserId       String?
   note            String?
   createdAt       DateTime     @default(now())
+}
+
+// What an admin sold to a buyer's email address, waiting until it can be put on
+// the buyer's team organization; see backend/data/org_customer_setup.py. A row
+// exists only while it waits: applying or canceling a setup deletes it.
+model OrgCustomerSetup {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Trimmed and lowercased, so one address has one setup.
+  email    String    @unique
+  planTier String
+  seats    Int
+  endsAt   DateTime?
+  note     String?
+
+  credits         Int?
+  creditReference String?
+
+  // Where it goes, as the admin chose: this organization of theirs (its id, no
+  // foreign key, as one deleted meanwhile leaves the setup waiting), or a new
+  // one of this name. With neither, the one they create.
+  organizationId   String?
+  organizationName String?
+
+  // The admin who saved it last; kept when that account goes away.
+  setByUserId     String
+  // The account that proved the address and now has organization access, while
+  // the setup waits for it to create its organization.
+  claimedByUserId String?
+  // That access came from this setup, so canceling it takes it back.
+  gaveAccess      Boolean @default(false)
+  // An admin took back the account's organization access while this waited: it
+  // is applied only after an admin saves it again.
+  accessRevoked   Boolean @default(false)
+
+  @@index([claimedByUserId])
 }
 
 // The personal organization a person's private memory belongs to, recorded
