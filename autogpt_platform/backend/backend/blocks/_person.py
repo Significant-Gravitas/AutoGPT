@@ -118,7 +118,7 @@ def refusal_for_a_teams_expert(block: "Block[Any, Any]") -> str | None:
         return None
     return (
         f'An expert a team owns can\'t use the "{block.display_name}" step, because '
-        "it works with one person's own account. Say so plainly."
+        "it works with one person's own account."
     )
 
 

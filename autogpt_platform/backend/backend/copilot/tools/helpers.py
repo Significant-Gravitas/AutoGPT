@@ -1779,7 +1779,9 @@ def block_run_refusal(
     if acting_team_expert() is not None:
         if refusal := refusal_for_a_teams_expert(block):
             return ErrorResponse(
-                message=refusal, error="not_for_team_experts", session_id=session_id
+                message=f"{refusal} Say so plainly.",
+                error="not_for_team_experts",
+                session_id=session_id,
             ).from_outside()
     if denied := _permission_denied(block_id, block.name, session_id):
         return denied

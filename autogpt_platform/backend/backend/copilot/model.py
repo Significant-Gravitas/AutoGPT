@@ -1948,8 +1948,6 @@ async def _resolve_new_session_autopilot_mode(
     not looked up for one.
     """
     if team_expert and expert_id is not None:
-        if not await is_feature_enabled(Flag.COPILOT_AUTO_MODE, user_id, default=False):
-            return None
         teams = await team_expert_chats_db().team_expert_autopilot_mode(
             user_id, expert_id
         )

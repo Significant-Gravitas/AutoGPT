@@ -256,6 +256,86 @@ async def test_a_member_chooses_a_stricter_mode_and_never_a_looser_one(
     assert await turn(another) == "auto"
 
 
+async def test_with_no_mode_set_the_platforms_is_the_loosest(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    path = (
+        f"/api/orgs/{scene.org_id}/workspaces/{scene.squad}"
+        f"/experts/{scene.expert_id}/mode"
+    )
+    await prisma.teammember.update_many(
+        where={"teamId": scene.squad, "userId": scene.member.user_id},
+        data={"isAdmin": True},
+    )
+    unset = await api.patch(
+        path, json={"autopilot_mode": None}, headers=scene.headers(scene.member)
+    )
+    assert unset.status_code == 200, unset.text
+    assert unset.json()["expert"]["autopilot_mode"] is None
+
+    assert (await _chat(api, scene)).metadata.autopilot_mode == "auto"
+    looser = await _start(api, scene, scene.member, autopilot_mode="unsupervised")
+    assert looser.status_code == 409, looser.text
+
+
+async def test_the_persons_otto_doesnt_read_it(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It holds what the team's accounts answered, and their Otto works with
+    their own accounts and memory."""
+    _nothing_asks_first(monkeypatch)
+    person = scene.member.user_id
+    place = {"organization_id": scene.org_id, "team_id": scene.squad}
+    otto = await create_chat_session(person, dry_run=False, **place)
+    own = await prisma.expert.create(
+        data={
+            "name": "Max",
+            "role": "Assistant",
+            "identity": "You are Max.",
+            "ownerUserId": person,
+            "organizationId": scene.org_id,
+            "teamId": scene.squad,
+        }
+    )
+    theirs = await create_chat_session(person, dry_run=False, expert_id=own.id)
+    teams = await _chat(api, scene)
+    gone = await _chat(api, scene)
+    for chat in (theirs, teams, gone):
+        await chat_db.add_chat_message(
+            session_id=chat.session_id,
+            role="assistant",
+            sequence=0,
+            content=f"Said in {chat.session_id}",
+        )
+    # As when the expert's organization is deleted: the mark stays.
+    await prisma.chatsession.update(
+        where={"id": gone.session_id}, data={"expertId": None}
+    )
+    await invalidate_session_cache(gone.session_id)
+
+    async def told(name: str, **call: Any) -> str:
+        return json.dumps(await _tool(otto, name, call))
+
+    listed = await told("list_expert_chats")
+    assert theirs.session_id in listed
+    assert teams.session_id not in listed
+    # The newest is the team's, so a page of one has none to show, and says so.
+    first = json.loads(await told("list_expert_chats", limit=1))
+    assert first["next_offset"] == 1 and teams.session_id not in json.dumps(first)
+    assert theirs.session_id in await told("list_expert_chats", limit=1, offset=1)
+
+    read = await told("read_expert_chat", session_id=theirs.session_id)
+    assert f"Said in {theirs.session_id}" in read
+    for chat in (teams, gone):
+        for name, key in (
+            ("read_expert_chat", "session_id"),
+            ("get_sub_session_result", "sub_session_id"),
+        ):
+            refused = await told(name, **{key: chat.session_id})
+            assert "Said in" not in refused, name
+            assert '"type": "error"' in refused, name
+
+
 async def test_the_persons_otto_neither_finds_nor_writes_into_it(
     api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -407,6 +487,11 @@ async def test_who_only_sees_the_team_is_told_to_join_and_nobody_else_finds_it(
 
     assert looked.status_code == 409
     assert looked.json()["detail"].endswith("Join the team to chat with it.")
+    seen = await api.get(
+        f"/api/orgs/{scene.org_id}/workspaces/{scene.squad}/experts",
+        headers=scene.headers(scene.owner),
+    )
+    assert seen.json()["permissions"]["can_chat"] is False
     assert unknown.status_code == 404
     assert not await prisma.chatsession.count(where={"expertId": scene.expert_id})
 
