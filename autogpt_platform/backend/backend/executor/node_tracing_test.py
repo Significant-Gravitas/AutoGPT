@@ -154,6 +154,8 @@ def test_how_a_node_run_ended_is_recorded(
 def _db_client() -> MagicMock:
     client = MagicMock()
     client.get_node = AsyncMock(return_value=MagicMock(block=_AI_BLOCK))
+    # The node runs while its user still has live access to the run's workspace.
+    client.has_live_resource_access = AsyncMock(return_value=True)
     return client
 
 

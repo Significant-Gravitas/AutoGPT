@@ -25,7 +25,6 @@ const AGENT: LibraryAgent = {
   credentials_input_schema: null,
   has_external_trigger: false,
   has_human_in_the_loop: false,
-  has_sensitive_action: false,
   new_output: false,
   can_access_graph: true,
   is_latest_version: true,

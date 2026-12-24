@@ -28,6 +28,8 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse, ws } from "msw";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { onboardingCard, onboardingTurn } from "./onboardingFixtures";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import { ExpertChatDrawer } from "../ExpertChatDrawer";
 
 const USER_ID = "user-1";
@@ -38,6 +40,7 @@ const RETRY_SESSION_ID = "session-zara-retry";
 const ERROR_SESSION_ID = "session-zara-error";
 const SETUP_SESSION_ID = "session-zara-setup";
 const NEW_TASK_SESSION_ID = "session-zara-new-task";
+const MOVED_SESSION_ID = "session-zara-moved";
 const WAIT_MS = 3_000;
 
 function deferred() {
@@ -124,7 +127,10 @@ beforeEach(() => {
   });
 });
 
+const orgTeamState = useOrgTeamStore.getState();
+
 afterEach(() => {
+  useOrgTeamStore.setState(orgTeamState, true);
   useAuthStore.setState({ user: null, hasLoadedUser: false });
 });
 
@@ -158,6 +164,155 @@ describe("ExpertChatDrawer", () => {
     sessionsRequest.resolve();
     await waitFor(() => expect(createBodies.length).toBe(1));
     expect(await screen.findByText("Hi, I'm Zara.")).toBeDefined();
+  });
+
+  test.each([
+    ["resumes", true, "Welcome back."],
+    ["doesn't onboard the expert again over", false, "What can I do for you?"],
+  ])(
+    "%s the chat in the expert's organization while another one is open",
+    async (_does, resumeLatest, shown) => {
+      useOrgTeamStore.setState({
+        activeOrgID: PERSONAL.id,
+        activeTeamID: null,
+        isLoaded: true,
+      });
+      const createBodies: unknown[] = [];
+      server.use(
+        // As the server does, each organization lists its own chats only.
+        http.get("*/api/chat/sessions", ({ request }) => {
+          const isAcme = request.headers.get("X-Org-Id") === ACME.id;
+          const chat = {
+            id: SESSION_ID,
+            created_at: "2026-09-27T18:00:00Z",
+            updated_at: "2026-09-27T18:01:00Z",
+            is_processing: false,
+            expert_id: EXPERT_ID,
+          };
+          return HttpResponse.json(
+            isAcme
+              ? { sessions: [chat], total: 1 }
+              : { sessions: [], total: 0 },
+          );
+        }),
+        getPostV2CreateSessionMockHandler200(async (info) => {
+          createBodies.push(await info.request.clone().json());
+          return getPostV2CreateSessionResponseMock200({ id: SESSION_ID });
+        }),
+        getGetV2GetSessionMockHandler200(
+          getGetV2GetSessionResponseMock200({
+            id: SESSION_ID,
+            organization_id: ACME.id,
+            team_id: null,
+            expert_id: EXPERT_ID,
+            messages: [
+              {
+                id: "row-1",
+                role: "assistant",
+                content: "Welcome back.",
+                sequence: 1,
+              },
+            ],
+            active_stream: null,
+          }),
+        ),
+      );
+
+      render(
+        <ExpertChatDrawer
+          target={{ ...ZARA, organizationId: ACME.id, teamId: null }}
+          onClose={() => {}}
+          resumeLatest={resumeLatest}
+        />,
+      );
+
+      expect(await screen.findByText(shown)).toBeDefined();
+      await waitFor(() =>
+        expect(getKickoffStatus(USER_ID, EXPERT_ID)).toBe("done"),
+      );
+      expect(createBodies).toEqual([]);
+    },
+  );
+
+  test("follows a chat with open setup questions out of a team it isn't in", async () => {
+    // Hired without a team, then again with one open: the expert is in the
+    // team, and its chat stays where it was until its next turn moves it.
+    let chatTeam: string | null = null;
+    const rows = [
+      {
+        id: "row-1",
+        role: "assistant",
+        content: "Before the move.",
+        sequence: 1,
+      },
+    ];
+    const cardsReadIn: (string | null)[] = [];
+    let refused = 0;
+    function inChat(request: Request, answer: () => Response) {
+      const team = request.headers.get("X-Team-Id");
+      if (
+        request.headers.get("X-Org-Id") === ACME.id &&
+        (team === null || team === chatTeam)
+      )
+        return answer();
+      refused += 1;
+      return HttpResponse.json({ detail: "not found" }, { status: 404 });
+    }
+    markKickoffDone(USER_ID, EXPERT_ID, markKickoffPending(USER_ID, EXPERT_ID));
+    server.use(
+      http.get("*/api/experts/:expertId/onboarding", () =>
+        HttpResponse.json({ session_id: MOVED_SESSION_ID }),
+      ),
+      http.get(`*/api/chat/sessions/${MOVED_SESSION_ID}`, ({ request }) =>
+        inChat(request, () =>
+          HttpResponse.json(
+            getGetV2GetSessionResponseMock200({
+              id: MOVED_SESSION_ID,
+              organization_id: ACME.id,
+              team_id: chatTeam,
+              expert_id: EXPERT_ID,
+              messages: rows,
+              active_stream: null,
+            }),
+          ),
+        ),
+      ),
+      http.get(`*/api/review/session/${MOVED_SESSION_ID}/answered`, () =>
+        HttpResponse.json([]),
+      ),
+      http.get(`*/api/review/session/${MOVED_SESSION_ID}`, ({ request }) =>
+        inChat(request, () => {
+          cardsReadIn.push(request.headers.get("X-Team-Id"));
+          return HttpResponse.json([]);
+        }),
+      ),
+    );
+
+    render(
+      <ExpertChatDrawer
+        target={{ ...ZARA, organizationId: ACME.id, teamId: "team-sales" }}
+        onClose={() => {}}
+        resumeLatest={false}
+      />,
+    );
+    expect(await screen.findByText("Before the move.")).toBeDefined();
+    await waitFor(() => expect(cardsReadIn).toContain(null));
+
+    chatTeam = "team-sales";
+    rows.push(
+      { id: "row-2", role: "user", content: "Go on.", sequence: 2 },
+      {
+        id: "row-3",
+        role: "assistant",
+        content: "After the move.",
+        sequence: 3,
+      },
+    );
+    fireEvent(window, new Event("visibilitychange"));
+
+    expect(await screen.findByText("After the move.")).toBeDefined();
+    await waitFor(() => expect(cardsReadIn).toContain("team-sales"));
+    expect(refused).toBe(0);
   });
 
   test("waits for a fresh session list before starting onboarding", async () => {
@@ -645,7 +800,9 @@ describe("ExpertChatDrawer", () => {
     ).toBeDefined();
     expect(
       screen.getByRole("link", { name: "Open in Chat" }).getAttribute("href"),
-    ).toBe(`/copilot?sessionId=${SESSION_ID}`);
+    ).toBe(
+      `/copilot?sessionId=${SESSION_ID}&organizationId=__personal__&teamId=__org_home__`,
+    );
   });
 
   test("a hire's onboarding card is a live form, not a settled row", async () => {

@@ -6,3 +6,5 @@ public
 Dockerfile
 .prettierignore
 .env*
+# Written by `pnpm knip:baseline`; prettier has no parser for it.
+knip-baseline.txt

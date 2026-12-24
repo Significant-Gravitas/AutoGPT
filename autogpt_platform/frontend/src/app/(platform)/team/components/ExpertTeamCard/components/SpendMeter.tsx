@@ -10,13 +10,23 @@ interface Props {
   /** Tints the track and fill with darker shades of this colour (e.g. the
    *  expert's cover) instead of grey. */
   color?: string;
+  /** The window the meter covers, as in "Weekly spend". Defaults to weekly. */
+  span?: { label: string; period: string };
 }
 
-export function SpendMeter({ spent, budget, muted, color }: Props) {
+const WEEKLY = { label: "Weekly spend", period: "this week" };
+
+export function SpendMeter({
+  spent,
+  budget,
+  muted,
+  color,
+  span = WEEKLY,
+}: Props) {
   const ratio = budget > 0 ? Math.min(Math.max(spent / budget, 0), 1) : 0;
   const isOverBudget = spent > budget;
   const clampedSpent = Math.min(Math.max(spent, 0), Math.max(budget, 0));
-  const valueText = `${creditsToUsdLabel(spent)} of ${creditsToUsdLabel(budget)} spent this week${
+  const valueText = `${creditsToUsdLabel(spent)} of ${creditsToUsdLabel(budget)} spent ${span.period}${
     isOverBudget ? " (over budget)" : ""
   }`;
 
@@ -25,7 +35,7 @@ export function SpendMeter({ spent, budget, muted, color }: Props) {
     <Progress
       value={ratio * 100}
       role="progressbar"
-      aria-label="Weekly spend"
+      aria-label={span.label}
       aria-valuenow={clampedSpent}
       aria-valuemin={0}
       aria-valuemax={budget}

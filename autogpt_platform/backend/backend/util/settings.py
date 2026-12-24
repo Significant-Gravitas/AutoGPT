@@ -6,6 +6,7 @@ import os
 import re
 from enum import Enum
 from typing import Any, Dict, Generic, List, Literal, Self, Set, Tuple, Type, TypeVar
+from urllib.parse import urlsplit
 
 from pydantic import (
     AliasChoices,
@@ -87,6 +88,31 @@ def _is_port(port: str | None) -> bool:
     return port is None or 0 < int(port) <= 65535
 
 
+_DEFAULT_PORTS = {"http": ":80", "https": ":443"}
+_HOST_AND_PORT = re.compile(r"(?P<name>.*?)(?P<port>:\d*)?")
+
+
+def host_authority(host: str) -> str:
+    """A Host header's host and port as compared: lowercase, without a
+    trailing dot on the name, and without port 80 or 443. A client may send
+    a default port or leave it out, and behind a proxy the header doesn't
+    say which scheme it came in on."""
+    host = host.lower()
+    match = _HOST_AND_PORT.fullmatch(host)
+    if match is None:
+        return host
+    port = match["port"] or ""
+    return match["name"].rstrip(".") + (
+        "" if port in ("", ":", ":80", ":443") else port
+    )
+
+
+def url_authority(url: str) -> str:
+    """The host and port a request to `url` names, as `host_authority` puts
+    them."""
+    return host_authority(urlsplit(url).netloc.rpartition("@")[2])
+
+
 def get_service_name():
     return _SERVICE_NAME
 
@@ -134,10 +160,6 @@ class UpdateTrackingModel(BaseModel, Generic[T]):
         if name in UpdateTrackingModel.model_fields:
             self._updated_fields.add(name)
         super().__setattr__(name, value)
-
-    def mark_updated(self, field_name: str) -> None:
-        if field_name in UpdateTrackingModel.model_fields:
-            self._updated_fields.add(field_name)
 
     def clear_updates(self) -> None:
         self._updated_fields.clear()
@@ -284,7 +306,16 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
     )
     pyro_client_comm_retry: int = Field(
         default=100,
-        description="The default number of retries for Pyro client connections.",
+        description="How many times creating a service client is tried. A "
+        "call's retries are bounded by its deadline "
+        "(rpc_call_deadline_seconds), not by this.",
+    )
+    rpc_call_deadline_seconds: int = Field(
+        default=300,
+        ge=1,
+        description="How long a retrying service client sends a call again, "
+        "in all, from its first attempt. A stack without some service sets it "
+        "short, so a call to that service fails fast.",
     )
     pyro_client_max_wait: float = Field(
         default=30.0,
@@ -330,6 +361,14 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         description="Whether the platform is paid for: an account without a plan "
         "is paywalled and the billing pages offer plans. Off for self-hosted "
         "installs; the hosted platform sets it.",
+    )
+    org_plan_grace_days: int = Field(
+        default=0,
+        ge=0,
+        le=365,
+        description="Days a team organization keeps full access after its "
+        "plan's end date, under a banner saying until when. 0 makes it "
+        "read-only at the end date.",
     )
     mobile_min_app_version: str = Field(
         default="",
@@ -484,7 +523,7 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         default=[],
         description=(
             "Outside services this stack does not use, so the account erasure "
-            "may skip their step: a JSON list of any of buckets, falkordb, "
+            "may skip their step: a JSON list of any of buckets, e2b, falkordb, "
             'posthog, mailerlite, stripe, e.g. \'["posthog", "mailerlite"]\'. '
             "A step skipped for a service not listed stops the erasure before "
             "the account's rows go, and the request stays open."
@@ -610,6 +649,123 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         "client of the server can't read them.",
     )
 
+    voice_relay_host: str = Field(
+        default="0.0.0.0",
+        description="The host the onboarding voice interview's relay "
+        "(voice-relay) listens on",
+    )
+
+    voice_relay_port: int = Field(
+        default=8015,
+        description="The port the voice relay serves its call socket "
+        "(/voice/call) and its probes (/healthz, /readyz) on",
+    )
+
+    voice_relay_metrics_port: int = Field(
+        default=8016,
+        description="The port the voice relay serves its Prometheus metrics on "
+        "when ENABLE_METRICS is set: never the call port, so a caller can't read "
+        "them.",
+    )
+
+    voice_relay_public_url: str = Field(
+        default="ws://localhost:8015/voice",
+        description="The voice relay's base URL as the browser reaches it, such "
+        "as wss://<API host>/voice. The voice interview's start route hands the "
+        "browser this URL plus /call. Blank turns voice interviews off.",
+    )
+
+    voice_relay_drain_max_s: float = Field(
+        default=330.0,
+        ge=0,
+        description="On SIGTERM the voice relay refuses new calls and waits up to "
+        "this long for live ones to finish, then ends what is left with reason "
+        "server_restart. Keep it under the pod's termination grace period.",
+    )
+
+    voice_relay_max_calls: int = Field(
+        default=40,
+        ge=1,
+        description="Live calls one voice relay process takes at once; past it a "
+        "new call is refused with close code 1013.",
+    )
+
+    voice_interview_max_concurrent: int = Field(
+        default=25,
+        ge=0,
+        description="Live onboarding voice interviews across the platform; past "
+        "it the start route answers 503 with Retry-After and the voice relay "
+        "refuses a call with 1013. Set it the same on rest and voice-relay, and "
+        "track the Gemini Live tier's session limit.",
+    )
+
+    voice_interview_daily_budget_usd: float = Field(
+        default=25.0,
+        ge=0,
+        description="What onboarding voice interviews may spend across the "
+        "platform in one UTC day; past it the start route answers 503 until the "
+        "day turns.",
+    )
+
+    voice_interview_user_budget_usd: float = Field(
+        default=0.50,
+        ge=0,
+        description="What one account may spend on onboarding voice "
+        "interviews in all, calls and their transcripts together. It does not "
+        "come back with time: once too little is left for a call, the start "
+        "route answers 429, and a live call ends when the account's total "
+        "reaches it. Set it the same on rest and voice-relay.",
+    )
+
+    voice_interview_hourly_starts: int = Field(
+        default=10,
+        ge=1,
+        description="Onboarding voice call starts one person may make in an "
+        "hour, counted at the start route whether or not the call goes live; "
+        "past it the route answers 429 with Retry-After. A call can take two "
+        "starts.",
+    )
+
+    voice_interview_daily_starts: int = Field(
+        default=30,
+        ge=1,
+        description="Onboarding voice call starts one person may make in a "
+        "UTC day, counted as the hourly ones are.",
+    )
+
+    voice_interview_model: str = Field(
+        default="gemini-3.8-live",
+        description="The Gemini Live model the onboarding voice interview runs "
+        "on. It must have a price in backend.voice_relay.config.PRICES.",
+    )
+
+    voice_interview_voice: str = Field(
+        default="Puck",
+        description="The Gemini Live voice Otto speaks with in the onboarding "
+        "voice interview",
+    )
+
+    voice_interview_spool_dir: str = Field(
+        default="/tmp/voice-spool",
+        description="Where the voice relay spools a call's recording before it "
+        "is uploaded",
+    )
+
+    livekit_url: str = Field(
+        default="",
+        description="The LiveKit Cloud project's wss:// URL, whose rooms carry "
+        "the audio of every onboarding voice interview call",
+    )
+
+    voice_livekit_project_exclusive: bool = Field(
+        default=False,
+        description="Whether this deployment is the only one on its LiveKit "
+        "project. When true, the voice relay's sweep adopts and closes call "
+        "rooms its registry has no entry for once they are older than any "
+        "call's room can live; leave it false on a project other deployments "
+        "share, such as the previews'.",
+    )
+
     execution_manager_port: int = Field(
         default=8002,
         description="The port for execution manager daemon to run on",
@@ -708,6 +864,19 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         default="",
         description="Must be set so the application knows where it's hosted at. "
         "This is necessary to make sure webhooks find their way.",
+    )
+
+    mcp_base_url: str = Field(
+        default="",
+        description="An origin of the MCP server's own, such as "
+        "https://mcp.agpt.co, where it answers at /mcp and serves nothing else. "
+        "Empty: it answers at {platform_base_url}/api/v2/mcp only.",
+    )
+
+    quickbooks_use_sandbox: bool = Field(
+        default=False,
+        description="Connect QuickBooks Online sandbox companies, which an Intuit "
+        "app's development keys reach, instead of real ones.",
     )
 
     claude_code_key_in_sandbox: bool = Field(
@@ -856,6 +1025,11 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         description="Legacy single GCS bucket for public media and private user "
         "data. Split deployments should configure public_site_media_bucket and "
         "private_user_data_bucket.",
+    )
+
+    media_storage_dir: str = Field(
+        default="",
+        description="Local media directory used when GCS is not configured",
     )
 
     public_site_media_bucket: str = Field(
@@ -1198,10 +1372,12 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
     )
 
     expert_avatar_model: str = Field(
-        default="gpt-image-2-2026-04-21",
+        default="gemini-nano-banana-3",
         description=(
-            "OpenAI image-edit model for brand-constrained Expert avatar candidates; "
-            "the design system pins this dated snapshot"
+            "Image model for brand-constrained Expert avatar candidates. A "
+            "gemini-* model runs on the Gemini API (GEMINI_API_KEY); any other "
+            "name is an OpenAI image-edit model (OPENAI_API_KEY). Either must "
+            "take several reference images and return an opaque PNG"
         ),
     )
 
@@ -1347,6 +1523,16 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         ),
     )
 
+    stripe_top_up_reconcile_interval_minutes: int = Field(
+        default=15,
+        ge=1,
+        le=1440,
+        description=(
+            "Minutes between runs of the job that finishes paid top-ups whose "
+            "credits were never activated (1-1440 minutes)"
+        ),
+    )
+
     scheduler_startup_embedding_backfill: bool = Field(
         default=True,
         description=(
@@ -1413,7 +1599,7 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         "times out; if False, the execution fails",
     )
 
-    @field_validator("platform_base_url", "frontend_base_url")
+    @field_validator("platform_base_url", "frontend_base_url", "mcp_base_url")
     @classmethod
     def validate_platform_base_url(cls, v: str, info: ValidationInfo) -> str:
         if not v:
@@ -1426,6 +1612,56 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         if v.endswith("/"):
             return v.rstrip("/")  # Remove trailing slash
         return v
+
+    @field_validator("mcp_base_url")
+    @classmethod
+    def validate_mcp_base_url(cls, v: str) -> str:
+        """An origin only, since the server's path on it is fixed. It's kept as
+        clients name it, lowercase and without its scheme's default port, and
+        its host must be in ASCII with no trailing dot, as a Host header
+        carries it."""
+        if not v:
+            return v
+        parts = urlsplit(v)
+        host = parts.hostname or ""
+        if (
+            not host
+            or "@" in parts.netloc
+            or parts.path
+            or parts.query
+            or parts.fragment
+        ):
+            raise ValueError(
+                "mcp_base_url must be an origin, such as https://mcp.example.com"
+            )
+        if not v.isascii() or host.endswith("."):
+            raise ValueError(
+                "mcp_base_url must name its host in ASCII (xn--… for an "
+                "internationalised name) and without a trailing dot"
+            )
+        scheme = parts.scheme.lower()
+        netloc = parts.netloc.lower().removesuffix(_DEFAULT_PORTS[scheme])
+        return f"{scheme}://{netloc}"
+
+    @model_validator(mode="after")
+    def validate_mcp_host_is_its_own(self) -> Self:
+        """The MCP server's host serves nothing else, so the API or the
+        frontend on that host would answer 404 to everything. Hosts are
+        compared as `MCPHostMiddleware` compares them, so a default port
+        written out doesn't make the same host another."""
+        if not self.mcp_base_url:
+            return self
+        taken = {
+            url_authority(url)
+            for url in (self.platform_base_url, self.frontend_base_url)
+            if url
+        }
+        if url_authority(self.mcp_base_url) in taken:
+            raise ValueError(
+                "mcp_base_url must be a host of its own, not the platform's "
+                "or the frontend's"
+            )
+        return self
 
     app_env: AppEnvironment = Field(
         default=AppEnvironment.LOCAL,
@@ -1447,6 +1683,13 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
                 f"{UserNotificationsAudience.SUBSCRIBERS.value}"
             )
             return UserNotificationsAudience.SUBSCRIBERS
+
+    posthog_prompts_label: str = Field(
+        default="",
+        description="PostHog prompt label the AutoPilot and onboarding prompts "
+        "are read at. Empty reads 'production' in production and the latest "
+        "version elsewhere; 'latest' reads the latest version.",
+    )
 
     posthog_flag_definition_cache: FlagDefinitionCacheBackend = Field(
         default=FlagDefinitionCacheBackend.REDIS,
@@ -1878,7 +2121,6 @@ class Secrets(UpdateTrackingModel["Secrets"], BaseSettings):
 
     replicate_api_key: str = Field(default="", description="Replicate API Key")
     unreal_speech_api_key: str = Field(default="", description="Unreal Speech API Key")
-    ideogram_api_key: str = Field(default="", description="Ideogram API Key")
     jina_api_key: str = Field(default="", description="Jina API Key")
 
     fal_api_key: str = Field(default="", description="FAL API key")
@@ -1887,6 +2129,28 @@ class Secrets(UpdateTrackingModel["Secrets"], BaseSettings):
     nvidia_api_key: str = Field(default="", description="Nvidia API key")
     mem0_api_key: str = Field(default="", description="Mem0 API key")
     elevenlabs_api_key: str = Field(default="", description="ElevenLabs API key")
+
+    gemini_api_key: str = Field(
+        default="",
+        description="Gemini Developer API key for the onboarding voice interview "
+        "(the live call and its scope classifier) and for Expert avatar "
+        "generation (EXPERT_AVATAR_MODEL)",
+    )
+    livekit_api_key: str = Field(
+        default="",
+        description="LiveKit Cloud API key, which signs the onboarding voice "
+        "interview's room tokens",
+    )
+    livekit_api_secret: str = Field(
+        default="",
+        description="LiveKit Cloud API secret paired with LIVEKIT_API_KEY",
+    )
+    voice_relay_signing_key: str = Field(
+        default="",
+        description="HMAC key for the onboarding voice interview's start tokens "
+        "and resume tickets: the same value on rest and voice-relay, at least 32 "
+        "characters. Blank turns voice interviews off.",
+    )
 
     copilot_linear_api_key: str = Field(
         default="", description="Linear API key for system-level operations"
@@ -1932,6 +2196,13 @@ class Secrets(UpdateTrackingModel["Secrets"], BaseSettings):
     todoist_client_id: str = Field(default="", description="Todoist client ID")
     todoist_client_secret: str = Field(default="", description="Todoist client secret")
 
+    quickbooks_client_id: str = Field(
+        default="", description="Intuit app client ID for QuickBooks Online"
+    )
+    quickbooks_client_secret: str = Field(
+        default="", description="Intuit app client secret for QuickBooks Online"
+    )
+
     stripe_api_key: str = Field(default="", description="Stripe API Key")
     stripe_webhook_secret: str = Field(default="", description="Stripe Webhook Secret")
 
@@ -1959,13 +2230,6 @@ class Secrets(UpdateTrackingModel["Secrets"], BaseSettings):
     ayrshare_api_key: str = Field(default="", description="Ayrshare API Key")
     ayrshare_jwt_key: str = Field(default="", description="Ayrshare private Key")
 
-    # Langfuse prompt management (no tracing, see backend/util/langfuse_prompts.py)
-    langfuse_public_key: str = Field(default="", description="Langfuse public key")
-    langfuse_secret_key: str = Field(default="", description="Langfuse secret key")
-    langfuse_host: str = Field(
-        default="https://cloud.langfuse.com", description="Langfuse host URL"
-    )
-
     # PostHog analytics
     posthog_api_key: str = Field(default="", description="PostHog API key")
     posthog_host: str = Field(
@@ -1977,6 +2241,25 @@ class Secrets(UpdateTrackingModel["Secrets"], BaseSettings):
         "Feature Flags), for local flag evaluation; without it flag reads fall back "
         "to a remote /flags call. A personal API key also works, but PostHog is "
         "deprecating that use.",
+    )
+    # PostHog Prompts (backend/util/posthog_prompts.py)
+    posthog_prompts_api_key: str = Field(
+        default="",
+        description="PostHog personal API key (phx_...) with only the "
+        "llm_prompt:read scope, for reading the AutoPilot and onboarding prompts; "
+        "best created on a dedicated service member. Without it the prompts in "
+        "code are used.",
+    )
+    posthog_prompts_project_api_key: str = Field(
+        default="",
+        description="Project API key (phc_...) of the PostHog project the prompts "
+        "are read from. Defaults to POSTHOG_API_KEY; set it to read another "
+        "project's prompts, e.g. prod's from dev.",
+    )
+    posthog_prompts_host: str = Field(
+        default="https://eu.posthog.com",
+        description="PostHog app host the prompts are read from (not the "
+        "ingestion host)",
     )
     # Account deletion removes the PostHog person through the private API,
     # which the project key above cannot call.

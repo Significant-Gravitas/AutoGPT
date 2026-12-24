@@ -8,6 +8,7 @@ Otto and each hired expert serialize their own writes independently.
 import asyncio
 import logging
 import weakref
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from typing import Any
 
@@ -21,15 +22,27 @@ from backend.copilot.chat_platform_header import (
 )
 from backend.copilot.dream.ratification import _promote_if_tentative
 from backend.copilot.dream.registry import ensure_scope_scheduled
+from backend.data.db_accessors import (
+    credit_db,
+    detached_context,
+    memory_db,
+)
 from backend.util.background import spawn_background_task
 
 from . import marked_write
 from .client import ensure_indices_once, get_graphiti_client
-from .memory_model import MemoryEnvelope, MemoryKind, MemoryStatus, SourceKind
+from .memory_model import MemoryEnvelope, MemoryStatus
 from .recall_citations import Citations, rests_on_a_forget
 from .recall_ingest import previous_episode_uuids
+from .rollout import shared_memory_enabled
 from .scope import MemoryScope
 from .scope_lock import INGEST_LOCK_WAIT_SECONDS, LockState, graph_write_lock
+from .scope_resolution import (
+    memory_organization_id,
+    owns_memory_scope,
+    resolve_memory_scope,
+)
+from .tiers import get_team_membership, hold_buffer_enabled, is_org_admin
 from .types import EDGE_TYPE_MAP, EDGE_TYPES, ENTITY_TYPES
 
 logger = logging.getLogger(__name__)
@@ -306,13 +319,154 @@ async def _stamp_edge_metadata(
         )
 
 
-async def _ingestion_worker(user_id: str, group_id: str, queue: asyncio.Queue) -> None:
+async def _process_ingestion_payload(
+    user_id: str,
+    group_id: str,
+    payload: dict[str, Any],
+    *,
+    queue: asyncio.Queue | None = None,
+    completion: IngestionCompletion | None = None,
+    waits: int = 0,
+) -> bool:
+    """Authorize one episode for this worker's graph, then write it holding
+    the graph's write lock (``_write_or_requeue``); True when it went back on
+    *queue* to wait for that lock.
+
+    ``_memory_scope`` names the private scope a personal write is for: it
+    must be the actor's and this worker's graph, and still the actor's
+    (``owns_memory_scope``); an organization's private graph is never written
+    without one. ``_resource_scope`` names the organization (and team) of a
+    shared-tier write, which also needs the organization rollout. Every write
+    to an organization's memory needs the actor's live access to it, checked
+    on each try once the graph's lock is won (``_authorized_write``). An
+    episode dropped for any of these is counted failed on *completion*.
+    """
+    if payload.get("group_id") != group_id:
+        raise MemoryScopeViolationError("Ingestion payload memory group mismatch")
+    memory_scope_data = payload.pop("_memory_scope", None)
+    memory_scope = (
+        MemoryScope.model_validate(memory_scope_data)
+        if memory_scope_data is not None
+        else None
+    )
+    if memory_scope is not None and (
+        memory_scope.owner_user_id != user_id or memory_scope.group_id != group_id
+    ):
+        raise MemoryScopeViolationError(
+            "Ingestion payload owner or organization mismatch"
+        )
+    if memory_scope is None and group_id.startswith("private_"):
+        raise MemoryScopeViolationError("Organization memory payload scope is missing")
+    resource_scope = payload.pop("_resource_scope", None)
+    if (
+        resource_scope is not None or group_id.startswith(("org_", "team_"))
+    ) and not await shared_memory_enabled(user_id):
+        logger.info("Dropping shared-memory episode while organization rollout is off")
+        _count_failed(completion)
+        return False
+    if memory_scope is not None and not await owns_memory_scope(memory_scope):
+        _count_failed(completion)
+        return False
+
+    async def write() -> bool:
+        return await _authorized_write(
+            user_id, group_id, payload, completion, memory_scope, resource_scope
+        )
+
+    # Taken off the payload above; a requeued episode carries them again.
+    sidecars = {
+        "_actor_user_id": user_id,
+        "_memory_scope": memory_scope_data,
+        "_resource_scope": resource_scope,
+    }
+    return await _write_or_requeue(
+        queue, payload, completion, waits, write=write, sidecars=sidecars
+    )
+
+
+async def _authorized_write(
+    user_id: str,
+    group_id: str,
+    payload: dict[str, Any],
+    completion: IngestionCompletion | None,
+    memory_scope: MemoryScope | None,
+    resource_scope: dict[str, Any] | None,
+) -> bool:
+    """One try at the write (``_write_locked``): False, writing nothing, when
+    the graph's write lock stayed another writer's; True once it was
+    written, or dropped because the actor's access to the episode's
+    organization is gone.
+
+    That access is a plain check made once the lock is won, so a long wait
+    for the lock never leaves it stale, and nothing holds it after: an
+    episode under way finishes, and a removal never waits for one. A
+    shared-tier write is held for review as the organization's governance
+    stands then (``_apply_current_governance``), read beside the check."""
+    if resource_scope is not None:
+        organization_id = resource_scope["organization_id"]
+        team_id = resource_scope["team_id"]
+    elif memory_scope is not None:
+        organization_id = await memory_organization_id(memory_scope)
+        team_id = None
+    else:
+        return await _write_locked(user_id, group_id, payload, completion)
+
+    async def still_allowed() -> bool:
+        if not await credit_db().has_live_resource_access(
+            user_id, organization_id, team_id, "create"
+        ):
+            if resource_scope is not None:
+                logger.warning(
+                    "Dropping shared-memory episode after resource access was revoked"
+                )
+            _count_failed(completion)
+            return False
+        if resource_scope is not None:
+            await _apply_current_governance(user_id, payload, resource_scope)
+        return True
+
+    return await _write_locked(
+        user_id, group_id, payload, completion, still_allowed=still_allowed
+    )
+
+
+async def _apply_current_governance(
+    user_id: str, payload: dict[str, Any], resource_scope: dict[str, Any]
+) -> None:
+    """Hold a shared-tier write for admin review (``tentative``) while the
+    organization's hold buffer is on and the actor is no admin of the
+    organization (or of the team it is for), as both stand when it is
+    written, not when it was queued."""
+    organization_id = resource_scope["organization_id"]
+    if not await hold_buffer_enabled(organization_id):
+        return
+    team_id = resource_scope["team_id"]
+    if team_id is None:
+        admin = await is_org_admin(user_id, organization_id)
+    else:
+        membership = await get_team_membership(user_id, team_id, organization_id)
+        admin = bool(membership and membership.is_admin)
+    if admin:
+        return
+
+    envelope = MemoryEnvelope.model_validate_json(payload["episode_body"])
+    if envelope.status != MemoryStatus.active:
+        return
+    envelope.status = MemoryStatus.tentative
+    payload["episode_body"] = envelope.model_dump_json()
+    edge_metadata = payload.get("_edge_metadata")
+    if edge_metadata is not None:
+        edge_metadata["status"] = MemoryStatus.tentative.value
+
+
+async def _ingestion_worker(group_id: str, queue: asyncio.Queue) -> None:
     """Process episodes sequentially for one resolved memory namespace.
 
     Exits after ``_WORKER_IDLE_TIMEOUT`` seconds of inactivity so that
     idle workers don't leak memory indefinitely. ``group_id`` is resolved by
     the enqueuer and is never re-derived here; this is what prevents an expert
-    write from falling back into the owning user's Otto graph.
+    write from falling back into the owning user's Otto graph. The same
+    per-group serialization applies to personal, team, and org tiers.
     """
     # Snapshot the loop-local state at task start so cleanup always runs
     # against the same state dict the worker was registered in, even if the
@@ -348,15 +502,21 @@ async def _ingestion_worker(user_id: str, group_id: str, queue: asyncio.Queue) -
             # up front so it is signalled in the finally below even if the
             # graph write raises. See ``IngestionCompletion``.
             completion: IngestionCompletion | None = payload.pop("_completion", None)
+            actor_user_id = payload.pop("_actor_user_id", None)
             waits = int(payload.pop("_lock_waits", 0))
             requeued = False
             try:
-                if payload.get("group_id") != group_id:
+                if not isinstance(actor_user_id, str) or not actor_user_id:
                     raise MemoryScopeViolationError(
-                        "Ingestion payload memory group mismatch"
+                        "Ingestion payload actor is missing"
                     )
-                requeued = await _write_or_requeue(
-                    user_id, group_id, queue, payload, completion, waits
+                requeued = await _process_ingestion_payload(
+                    actor_user_id,
+                    group_id,
+                    payload,
+                    queue=queue,
+                    completion=completion,
+                    waits=waits,
                 )
             except MemoryScopeViolationError:
                 _count_failed(completion)
@@ -364,15 +524,15 @@ async def _ingestion_worker(user_id: str, group_id: str, queue: asyncio.Queue) -
                     "MEMORY ISOLATION VIOLATION: ingestion payload for user %s "
                     "targeted group %r but the worker owns group %r — "
                     "episode dropped",
-                    user_id[:12],
+                    actor_user_id[:12] if isinstance(actor_user_id, str) else "unknown",
                     payload.get("group_id"),
                     group_id,
                 )
             except Exception:
                 _count_failed(completion)
                 logger.warning(
-                    "Graphiti ingestion failed for user %s",
-                    user_id[:12],
+                    "Graphiti ingestion failed for group %s",
+                    group_id[:20],
                     exc_info=True,
                 )
             finally:
@@ -384,7 +544,7 @@ async def _ingestion_worker(user_id: str, group_id: str, queue: asyncio.Queue) -
                 if completion is not None and not requeued:
                     completion.complete_one()
     except asyncio.CancelledError:
-        logger.debug("Ingestion worker cancelled for user %s", user_id[:12])
+        logger.debug("Ingestion worker cancelled for group %s", group_id[:20])
         raise
     finally:
         # Cancellation and unexpected exits also clean up, but only when this
@@ -400,8 +560,9 @@ async def _ingestion_worker(user_id: str, group_id: str, queue: asyncio.Queue) -
                     state.group_workers.pop(group_id, None)
                 else:
                     state.group_workers[group_id] = asyncio.create_task(
-                        _ingestion_worker(user_id, group_id, queue),
+                        _ingestion_worker(group_id, queue),
                         name=f"graphiti-ingest-{group_id[:12]}",
+                        context=detached_context(),
                     )
 
 
@@ -410,6 +571,8 @@ async def _write_locked(
     group_id: str,
     payload: dict[str, Any],
     completion: IngestionCompletion | None,
+    *,
+    still_allowed: Callable[[], Awaitable[bool]] | None = None,
 ) -> bool:
     """Write one episode holding the graph's write lock (``scope_lock.py``),
     so no forget lands between what graphiti reads and what it saves over
@@ -420,11 +583,16 @@ async def _write_locked(
     written is recorded after it
     (``marked_write.py``), so a forget waiting for the lock finds them. A
     user's chat turn promotes the tentative facts it states under the same
-    lock (``_promote_restated``)."""
+    lock (``_promote_restated``).
+
+    *still_allowed* is asked once the lock is won, before anything is read
+    or written under it: an episode it refuses is dropped (True)."""
     wait = INGEST_LOCK_WAIT_SECONDS
     async with graph_write_lock(group_id, wait_seconds=wait) as lock:
         if lock is LockState.BUSY:
             return False
+        if still_allowed is not None and not await still_allowed():
+            return True
         client = await get_graphiti_client(group_id)
         # Sidecars (not add_episode kwargs): the citations and the edge
         # metadata come only with a dream write, the restatement only with a
@@ -487,7 +655,7 @@ async def _promote_restated(client: Graphiti, result: AddEpisodeResults) -> None
     """Promote each tentative fact a user's chat turn states, new or merged
     into, to ``active`` with a ``ratified_at`` stamp (the ratification
     loop's promotion, ``dream.ratification``). Tentative is probation for
-    what the system inferred, a dream proposal or an assistant's finding,
+    what the system inferred, such as a dream proposal,
     and the user saying it ends it; their own statement is not put on
     probation because graphiti's model labelled it tentative. Only the facts
     whose ``episodes`` include the turn's: the ones graphiti invalidated are
@@ -551,26 +719,36 @@ async def _dropped_as_forgotten(
 
 
 async def _write_or_requeue(
-    user_id: str,
-    group_id: str,
-    queue: asyncio.Queue,
+    queue: asyncio.Queue | None,
     payload: dict[str, Any],
     completion: IngestionCompletion | None,
     waits: int,
+    *,
+    write: Callable[[], Awaitable[bool]],
+    sidecars: dict[str, Any],
 ) -> bool:
-    """Write the episode holding its graph's lock (``_write_locked``); True
-    when, the lock held by another writer for a whole wait, the episode went
-    to the back of the queue instead, after a pause (``_pause_before_retry``).
-    Waiters take turns at the lock (``scope_lock.py``), so contention delays
-    an episode but never drops it while the process runs. With no room in
-    the queue behind the others, it is tried again here, holding no slot."""
-    while not await _write_locked(user_id, group_id, payload, completion):
+    """Write the episode holding its graph's lock (*write*: one authorized
+    try of ``_write_locked``); True when, the lock held by another writer for
+    a whole wait, the episode went to the back of the queue instead, after a
+    pause (``_pause_before_retry``), carrying the *sidecars* the worker took
+    off it. Waiters take turns at the lock (``scope_lock.py``), so contention
+    delays an episode but never drops it while the process runs. With no
+    room in the queue behind the others, or no queue (a direct call), it is
+    tried again here, holding no slot."""
+    while not await write():
         waits += 1
         _note_lock_wait(payload, waits)
         await _pause_before_retry(waits)
+        if queue is None:
+            continue
         try:
             queue.put_nowait(
-                {**payload, "_lock_waits": waits, "_completion": completion}
+                {
+                    **payload,
+                    **sidecars,
+                    "_lock_waits": waits,
+                    "_completion": completion,
+                }
             )
         except asyncio.QueueFull:
             continue
@@ -646,8 +824,8 @@ async def enqueue_conversation_turn(
     user_id: str,
     session_id: str,
     user_msg: str,
-    assistant_msg: str = "",
     expert_id: str | None = None,
+    organization_id: str | None = None,
     *,
     bridge_origin: bool = False,
 ) -> None:
@@ -657,15 +835,14 @@ async def enqueue_conversation_turn(
     ``add_episode()`` call (which triggers LLM entity extraction)
     runs in a background worker task.
 
-    If ``assistant_msg`` is provided and contains substantive findings
-    (not just acknowledgments), a separate derived-finding episode is
-    queued with ``source_kind=assistant_derived`` and ``status=tentative``.
+    Only the user's words are ingested. What the assistant concluded is
+    saved by its own ``memory_store`` call, never from its reply.
     """
     if not user_id:
         return
 
     try:
-        scope = MemoryScope.build(user_id, expert_id)
+        scope = await resolve_memory_scope(user_id, expert_id, organization_id)
     except ValueError:
         logger.warning("Invalid memory scope for ingestion: %s", user_id[:12])
         return
@@ -698,6 +875,7 @@ async def enqueue_conversation_turn(
             "source_description": source_description,
             "reference_time": datetime.now(timezone.utc),
             "group_id": group_id,
+            "_memory_scope": scope.model_dump(),
             "custom_extraction_instructions": CUSTOM_EXTRACTION_INSTRUCTIONS,
             # Sidecar: the user's own words, so the worker promotes the
             # tentative facts they state (``_promote_restated``).
@@ -711,33 +889,6 @@ async def enqueue_conversation_turn(
         )
         return
 
-    # --- Derived-finding lane ---
-    # If the assistant response is substantive, distill it into a
-    # structured finding with tentative status.
-    if assistant_msg and _is_finding_worthy(assistant_msg):
-        finding = _distill_finding(assistant_msg)
-        if finding:
-            envelope = MemoryEnvelope(
-                user=user_display_name,
-                content=finding,
-                source_kind=SourceKind.assistant_derived,
-                memory_kind=MemoryKind.finding,
-                status=MemoryStatus.tentative,
-                provenance=f"session:{session_id}",
-            )
-            await _enqueue_payload(
-                scope,
-                {
-                    "name": f"finding_{session_id}",
-                    "episode_body": envelope.model_dump_json(),
-                    "source": EpisodeType.json,
-                    "source_description": f"Assistant-derived finding in session {session_id}",
-                    "reference_time": datetime.now(timezone.utc),
-                    "group_id": group_id,
-                    "custom_extraction_instructions": CUSTOM_EXTRACTION_INSTRUCTIONS,
-                },
-            )
-
 
 async def enqueue_episode(
     scope: MemoryScope,
@@ -750,11 +901,14 @@ async def enqueue_episode(
     edge_metadata: dict | None = None,
     completion: IngestionCompletion | None = None,
     citations: Citations | None = None,
+    group_id: str | None = None,
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> bool:
     """Enqueue an arbitrary episode for background ingestion in ``scope``.
 
     Used by ``MemoryStoreTool`` so that explicit memory-store calls go
-    through the same memory-group serialization queue as conversation turns.
+    through the same per-group serialization queue as conversation turns.
 
     Args:
         is_json: When ``True``, ingest as ``EpisodeType.json`` (for
@@ -763,10 +917,8 @@ async def enqueue_episode(
         edge_metadata: Optional ``{status, source_kind, scope, confidence,
             provenance}`` (Cypher-serializable scalars) stamped onto the
             edges this episode newly creates, AFTER ingestion. Dream
-            writes pass this so their envelope metadata lands on the edge
-            deterministically (graphiti's extractor can't recover it from
-            the episode text). ``None`` (conversation turns / memory-store)
-            leaves edges at MemoryFact defaults — no behavior change.
+            writes and explicit shared-tier stores pass this so their
+            envelope metadata lands on the edge deterministically.
         completion: Optional ``IngestionCompletion`` the worker signals once
             this episode is processed. Dream-pass apply passes one so it can
             await ONLY its own episodes (scoped drain), not everything on the
@@ -780,6 +932,14 @@ async def enqueue_episode(
             on the facts only dream episodes state (``recall_derivation.py``),
             so a later forget of one retracts them (``recall_cascade.py``).
             ``None`` for chat / memory-store writes.
+        group_id: Explicit target group for a shared-tier write
+            (``team_<id>`` / ``org_<id>``). ``None`` derives the user's
+            assistant-specific personal group — the default path.
+            Only the personal path registers dream-system schedules;
+            shared tiers have no per-user dream curation.
+        organization_id / team_id: The organization (and team) a shared-tier
+            write is for; the worker checks the actor's live access to it
+            and applies its review governance when it writes.
 
     Returns ``True`` if the episode was queued, ``False`` if it was dropped.
     The caller registers the episode on ``completion`` iff this returns
@@ -787,7 +947,10 @@ async def enqueue_episode(
     completes it.
     """
     user_id = scope.owner_user_id
-    group_id = scope.group_id
+    is_personal = group_id is None
+    if not is_personal and not await shared_memory_enabled(user_id):
+        return False
+    resolved_group_id = scope.group_id if is_personal else group_id
 
     body_bytes = len(episode_body.encode("utf-8"))
     if body_bytes > MAX_EPISODE_BODY_BYTES:
@@ -808,7 +971,8 @@ async def enqueue_episode(
             "source": source,
             "source_description": source_description,
             "reference_time": datetime.now(timezone.utc),
-            "group_id": group_id,
+            "group_id": resolved_group_id,
+            "_memory_scope": scope.model_dump() if is_personal else None,
             "custom_extraction_instructions": CUSTOM_EXTRACTION_INSTRUCTIONS,
             # Sidecar — popped by the worker before the add_episode
             # spread; carries dream metadata for post-write stamping.
@@ -816,9 +980,15 @@ async def enqueue_episode(
             # Sidecar — the worker calls ``complete_one`` on it after
             # processing so a scoped-drain caller can await this episode.
             "_completion": completion,
+            "_resource_scope": (
+                {"organization_id": organization_id, "team_id": team_id}
+                if organization_id is not None
+                else None
+            ),
             # Sidecar — popped and checked by the worker under the lock.
             "_citations": citations,
         },
+        shared_group_id=None if is_personal else resolved_group_id,
     )
     if not queued:
         logger.warning(
@@ -854,12 +1024,21 @@ async def wait_for_ingestion(
     return await completion.wait(timeout_seconds)
 
 
-async def _enqueue_payload(scope: MemoryScope, payload: dict) -> bool:
+async def _enqueue_payload(
+    scope: MemoryScope, payload: dict, *, shared_group_id: str | None = None
+) -> bool:
     """Atomically select a group worker and enqueue one payload.
 
     Queue selection, worker creation, and ``put_nowait`` share
     ``workers_lock`` with idle retirement. A caller can therefore never put
     work onto a queue after its worker has unregistered it.
+
+    The payload goes to *scope*'s graph, or to the shared-tier graph
+    *shared_group_id* names, written as *scope*'s owner (the worker reads
+    the actor off each payload: a shared graph's queue serves every member).
+    A payload naming the private scope it is for (``_memory_scope``) must
+    name this owner's and this graph; the scope is recorded
+    (``MemoryScopeRegistry``), so the account's crons find it.
 
     Creating a group's queue also registers the scope's own dream-system
     crons (the flag-gated nightly ones) and claims its registry row, which
@@ -870,7 +1049,13 @@ async def _enqueue_payload(scope: MemoryScope, payload: dict) -> bool:
     and idempotent; see ``_register_dream_schedules``.
     """
     user_id = scope.owner_user_id
-    group_id = scope.group_id
+    group_id = shared_group_id or scope.group_id
+    memory_scope_data = payload.get("_memory_scope")
+    if memory_scope_data is not None:
+        payload_scope = MemoryScope.model_validate(memory_scope_data)
+        if payload_scope.owner_user_id != user_id or payload_scope.group_id != group_id:
+            raise MemoryScopeViolationError("Ingestion scope does not match its owner")
+        await memory_db().register_memory_scope(payload_scope)
     state = _get_loop_state()
     is_new_group_for_this_process = False
     async with state.workers_lock:
@@ -883,18 +1068,20 @@ async def _enqueue_payload(scope: MemoryScope, payload: dict) -> bool:
         worker = state.group_workers.get(group_id)
         if worker is None or worker.done():
             state.group_workers[group_id] = asyncio.create_task(
-                _ingestion_worker(user_id, group_id, queue),
+                _ingestion_worker(group_id, queue),
                 name=f"graphiti-ingest-{group_id[:12]}",
+                context=detached_context(),
             )
         try:
+            payload["_actor_user_id"] = user_id
             queue.put_nowait(payload)
         except asyncio.QueueFull:
             return False
 
-    if is_new_group_for_this_process:
+    if is_new_group_for_this_process and shared_group_id is None:
         # Outside the workers_lock so the registry's RPCs can't hold up
         # ingestion.
-        _register_dream_schedules(state, scope)
+        _register_dream_schedules(state, _scheduled_scope(scope))
 
     return True
 
@@ -922,6 +1109,16 @@ def _register_dream_schedules(state: _LoopIngestState, scope: MemoryScope) -> No
     task.add_done_callback(_drop)
 
 
+def _scheduled_scope(scope: MemoryScope) -> MemoryScope:
+    """The scope whose crons maintain *scope*: its own for a personal scope
+    (the account, or an expert of the owner's personal organization); the
+    account's for a saved organization's, which has no crons of its own and
+    is run by the account's (``maintenance.py``)."""
+    if scope.organization_id is None:
+        return scope
+    return MemoryScope.for_user(scope.owner_user_id)
+
+
 async def resolve_user_name(user_id: str) -> str:
     """Get the user's display name from BusinessUnderstanding, or fall back to 'User'."""
     try:
@@ -933,58 +1130,3 @@ async def resolve_user_name(user_id: str) -> str:
     except Exception:
         logger.debug("Could not resolve user name for %s", user_id[:12])
     return "User"
-
-
-# --- Derived-finding distillation ---
-
-# Phrases that indicate workflow chatter, not substantive findings.
-_CHATTER_PREFIXES = (
-    "done",
-    "got it",
-    "sure, i",
-    "sure!",
-    "ok",
-    "okay",
-    "i've created",
-    "i've updated",
-    "i've sent",
-    "i'll ",
-    "let me ",
-    "a sign-in button",
-    "please click",
-)
-
-# Minimum length for an assistant message to be considered finding-worthy.
-_MIN_FINDING_LENGTH = 150
-
-
-def _is_finding_worthy(assistant_msg: str) -> bool:
-    """Heuristic gate: is this assistant response worth distilling into a finding?
-
-    Skips short acknowledgments, workflow chatter, and UI prompts.
-    Only passes through responses that likely contain substantive
-    factual content (research results, analysis, conclusions).
-    """
-    if len(assistant_msg) < _MIN_FINDING_LENGTH:
-        return False
-
-    lower = assistant_msg.lower().strip()
-    for prefix in _CHATTER_PREFIXES:
-        if lower.startswith(prefix):
-            return False
-
-    return True
-
-
-def _distill_finding(assistant_msg: str) -> str | None:
-    """Extract the core finding from an assistant response.
-
-    For now, uses a simple truncation approach. Phase 3+ could use
-    a lightweight LLM call for proper distillation.
-    """
-    # Take the first 500 chars as the finding content.
-    # Strip markdown formatting artifacts.
-    content = assistant_msg.strip()
-    if len(content) > 500:
-        content = content[:500] + "..."
-    return content if content else None
