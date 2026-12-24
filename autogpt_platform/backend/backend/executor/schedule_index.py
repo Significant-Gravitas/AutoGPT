@@ -102,21 +102,23 @@ class ScheduleIndex:
 
     def insert_if_missing(self, entry: ScheduleIndexEntry) -> None:
         """Repair a missing row without replacing one from a later create."""
+        # Looked for first: most replays find it there, and an insert the
+        # primary key refuses is logged by Postgres as an error.
         for attempt in (1, 2):
+            with self._engine.connect() as conn:
+                indexed = conn.scalar(
+                    select(self._table.c.job_id).where(
+                        self._table.c.job_id == entry.job_id
+                    )
+                )
+            if indexed is not None:
+                return
             try:
                 with self._engine.begin() as conn:
                     conn.execute(insert(self._table), _entry_values(entry))
                 return
             except IntegrityError:
-                # Check after rollback so we can see the row committed by its writer.
-                with self._engine.connect() as conn:
-                    existing_id = conn.scalar(
-                        select(self._table.c.job_id).where(
-                            self._table.c.job_id == entry.job_id
-                        )
-                    )
-                if existing_id is not None:
-                    return
+                # Another create got in between; the next look finds its row.
                 if attempt == 2:
                     raise
 

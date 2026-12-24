@@ -48,8 +48,10 @@ def test_insert_if_missing_preserves_the_indexed_replacement():
     index = _index()
     index.upsert(_entry("j1", graph_id="replacement-graph"))
 
-    index.insert_if_missing(_entry("j1"))
+    with patch.object(index._engine, "begin") as write:
+        index.insert_if_missing(_entry("j1"))
 
+    write.assert_not_called()
     assert index.candidate_job_ids(graph_id="graph-1") == []
     assert index.candidate_job_ids(graph_id="replacement-graph") == ["j1"]
 
