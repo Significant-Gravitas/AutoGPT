@@ -263,6 +263,89 @@ By default the application for different services run on the following ports:
 - Backend Websocket Server: 8001
 - Execution API Rest Server: 8006
 
+### Upgrading from a release before v0.12.7
+
+`git describe --tags` names the release you run.
+
+An install from before `autogpt-platform-beta-v0.7.0` can't take the steps
+below. It still runs on the Supabase stack, so moving its data off it and
+changing its keys have to happen in a particular order. Keep your stack as it
+is and ask for help on [Discord](https://discord.gg/autogpt) or in a
+[GitHub issue](https://github.com/Significant-Gravitas/AutoGPT/issues). (One
+from before `autogpt-platform-beta-v0.6.67` also has no organizations yet,
+and must start `autogpt-platform-beta-v0.12.4` once before any newer
+migration.) Ask too if an upgrade already stopped at
+`20261211120100_org_tenancy_required` with "Rows without an organization
+remain", and keep the stack stopped meanwhile.
+
+Any other install older than `autogpt-platform-beta-v0.12.7` upgrades in two
+steps, first to `autogpt-platform-beta-v0.12.12`, then to the release you
+want, so that
+[the data check before the tenancy keys](#upgrading-check-your-data-before-the-tenancy-keys)
+can read its data before the second. Run everything from `autogpt_platform/`,
+starting with the version you have now still running:
+
+1. Empty RabbitMQ's queues with steps 1 to 3 of
+   [Upgrading: service passwords are generated per install](#upgrading-service-passwords-are-generated-per-install).
+   RabbitMQ keeps queued work only in its container, and an install from
+   before `autogpt-platform-beta-v0.12.3` gets a new one on this upgrade.
+2. Back up the database with the first command block of
+   [Upgrading: check your data before the tenancy keys](#upgrading-check-your-data-before-the-tenancy-keys),
+   or the PowerShell block after it. Then give the backup a name of its own,
+   so that the backup before your second upgrade doesn't replace it, and copy
+   your `.env` files next to it: the first upgrade can generate a new
+   `ENCRYPTION_KEY`, and the connected services in this backup open only
+   with the old one. Leave out any of the three files you don't have:
+
+   ```bash
+   umask 077
+   mv ~/autogpt-before-upgrade.dump ~/autogpt-before-v0.12.12.dump
+   cp .env ~/autogpt-before-v0.12.12.env
+   cp backend/.env ~/autogpt-before-v0.12.12.backend.env
+   cp frontend/.env ~/autogpt-before-v0.12.12.frontend.env
+   ```
+
+   In PowerShell, run the same commands without `umask 077`: your home
+   folder is private to you already.
+
+   The upgrade to v0.12.12 already runs migrations that change your data, and
+   once they have run, your old release can't run on the database: these
+   files are your only way back to it. Keep them until the second upgrade
+   works. Going back means restoring both: copy the `.env` files back where
+   they were, give the dump its old name and use that section's restore
+   commands. An install with no `backend/.env` ran on
+   `backend/.env.default`, which checking out your old release brings back.
+   Before the old release starts, move away (don't delete) any of the three
+   files that the upgrade created and your copy doesn't have, because the old
+   release would use that file's new keys and passwords in place of the
+   defaults it ran on.
+3. Note the branch you're on, which the first command prints (nothing if
+   you're on a release's tag), then check out v0.12.12. A release's tag has
+   no branch, so `git pull` would fail on it:
+
+   ```bash
+   git branch --show-current
+   git fetch --tags
+   git checkout autogpt-platform-beta-v0.12.12
+   ```
+
+   Then upgrade as the sections below that apply to your install say, all
+   but the data check, without their queue steps, which step 1 did, and
+   without their `git pull`. If none of them applies,
+   `docker compose up -d --build` is the whole upgrade.
+4. Once v0.12.12 runs, upgrade to the release you want by following the
+   sections below that apply now, the data check included. Don't repeat
+   steps 1 to 3: from v0.12.12 on, RabbitMQ keeps its container, and the data
+   check takes its own backup while your first keeps its name. Where those
+   sections say `git pull`, check out the branch or release you want instead,
+   such as the branch you noted in step 3, and pull only a branch. For
+   `master`, the newest:
+
+   ```bash
+   git checkout master
+   git pull
+   ```
+
 ### Upgrading: secrets are generated per install
 
 `ENCRYPTION_KEY`, `UNSUBSCRIBE_SECRET_KEY` and `BETTER_AUTH_SECRET` used to
@@ -606,19 +689,9 @@ The version that adds the database migration
 account erasure left behind, then makes the database refuse data that breaks
 the organization rules. A few rare leftovers can't be cleaned up on their own,
 and they stop that upgrade at `20261222120300_tenancy_keys_validate`. So before
-you upgrade an install that is on the organizations release or later and
-doesn't have that migration yet, run the read-only check that comes with the
-new version, `backend/scripts/check_before_tenancy_keys.sql`. It changes
-nothing.
-
-An install from before the organizations release can't hold what the check
-looks for, so skip the check there and upgrade. If you aren't sure which you
-have, run it: on an older install it stops at its first query with
-`ERROR: column ... does not exist`, which means the same. It finds the
-schema your `DB_SCHEMA` names by itself. `ERROR: relation ... does not exist`
-is different: it found no platform tables, so it isn't connected to the
-platform's database. Don't skip the check for that; run it against the
-platform's database.
+you upgrade an install that doesn't have that migration yet, run the read-only
+check that comes with the new version,
+`backend/scripts/check_before_tenancy_keys.sql`. It changes nothing.
 
 With Docker Compose, run it from `autogpt_platform/` after `git pull` and
 before you build and start the new version, with the rest of the stack
@@ -640,12 +713,41 @@ Get-Content backend/scripts/check_before_tenancy_keys.sql | docker compose exec 
 For the single container, see
 [Upgrade and rollback](single-container.md#upgrade-and-rollback).
 
+Its first `env` line names the database schema it read: the one that holds
+Prisma's `_prisma_migrations` table, `platform` first if more than one does.
+The check doesn't read `DB_SCHEMA`, so make sure the name after
+`tables read with search_path` is your `DB_SCHEMA` (`platform` unless you set
+it). If it isn't, don't rely on the counts, and ask for help as below. If
+there is no such line (`(0 rows)`), the database has no platform tables: run
+the check against the platform's database.
+
+The check reads tables that `autogpt-platform-beta-v0.12.7` added, so on an
+older install it stops at its first query, with
+`ERROR: relation ... does not exist` or `ERROR: column ... does not exist`.
+Two migrations in the schema it named tell you which release the install is
+on (put your schema in place of `platform`). Look for these two by name: the
+newest name doesn't tell, because migrations don't arrive in name order.
+
+```bash
+docker compose exec -T db psql -U postgres -d postgres -c "SELECT migration_name FROM platform._prisma_migrations WHERE finished_at IS NOT NULL AND migration_name IN ('20260404000000_add_org_team_tables', '20261219120000_base_keys_and_views')"
+```
+
+Without `20261219120000_base_keys_and_views`, the install is from before
+`autogpt-platform-beta-v0.12.7`, whose data the check can't read: upgrade it
+in steps, as
+[Upgrading from a release before v0.12.7](#upgrading-from-a-release-before-v0127)
+says, then come back to this version and run the check. That section sends
+an install from before `autogpt-platform-beta-v0.7.0`, still on the Supabase
+stack, to ask for help first; without `20260404000000_add_org_team_tables`
+too, the install is that old.
+
 Each line it prints is a section, a description and a count. Every line whose
 description starts with `must be 0:` has to be 0 before you upgrade. If one
 isn't, don't upgrade yet: keep running the version you have, which nothing
 has changed, and ask for help on [Discord](https://discord.gg/autogpt) or in a
 [GitHub issue](https://github.com/Significant-Gravitas/AutoGPT/issues), with
-the check's output (it holds only counts). The other lines say what the upgrade
+the check's output (it holds only counts, the Postgres version and the
+schema's name, which you can blank out). The other lines say what the upgrade
 will change, such as how many leftover rows the clean-up moves or deletes.
 
 Then build the new version and run its database migrations on their own,
@@ -719,6 +821,11 @@ docker compose up -d --build
 ```
 
 ### Upgrading an existing (Supabase-based) installation
+
+To upgrade an install that still runs on Supabase (any release before
+`autogpt-platform-beta-v0.7.0`) to this release, ask for help first, as
+[Upgrading from a release before v0.12.7](#upgrading-from-a-release-before-v0127)
+says: the steps below alone don't cover it.
 
 Older versions of the platform ran authentication on a bundled Supabase
 stack. If you self-hosted before the switch to the built-in auth service,
