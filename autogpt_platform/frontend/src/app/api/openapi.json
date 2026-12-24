@@ -18603,6 +18603,177 @@
         }
       }
     },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/connections": {
+      "get": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "List a team expert's connections",
+        "operationId": "list_team_expert_connections",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamExpertConnectionList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "Give a team's expert a connection",
+        "description": "Give it one of the team's or the organization's own connections.",
+        "operationId": "give_team_expert_connection",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GiveTeamExpertConnectionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamExpertConnectionList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/connections/{credential_id}": {
+      "delete": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "Take a connection from a team's expert",
+        "operationId": "take_team_expert_connection",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "credential_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Credential Id" }
+          }
+        ],
+        "responses": {
+          "204": { "description": "Successful Response" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/pause": {
       "post": {
         "tags": ["v2", "orgs", "experts"],
@@ -33604,6 +33775,19 @@
         "type": "object",
         "title": "GiveCredentialRequest"
       },
+      "GiveTeamExpertConnectionRequest": {
+        "properties": {
+          "credential_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Credential Id"
+          }
+        },
+        "type": "object",
+        "required": ["credential_id"],
+        "title": "GiveTeamExpertConnectionRequest"
+      },
       "GlobalSearchResponse": {
         "properties": {
           "agents": {
@@ -46029,6 +46213,12 @@
             ],
             "description": "Null for someone who only looks at the team."
           },
+          "connected_providers": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Connected Providers",
+            "description": "Services it may use now, for their logos; each once."
+          },
           "paused_at": {
             "anyOf": [
               { "type": "string", "format": "date-time" },
@@ -46069,6 +46259,7 @@
           "boundaries",
           "workflows",
           "budgets",
+          "connected_providers",
           "paused_at",
           "setup_status",
           "setup_failures"
@@ -46110,6 +46301,63 @@
         "required": ["weekly", "daily", "five_hour"],
         "title": "TeamExpertBudgets",
         "description": "The spending limits in force, in credits; null means no limit. Setting a\nweekly one to null puts back the platform's default, and to 0 removes it."
+      },
+      "TeamExpertConnection": {
+        "properties": {
+          "id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Id",
+            "description": "Null, as its title is, for someone outside the team."
+          },
+          "title": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Title"
+          },
+          "provider": { "type": "string", "title": "Provider" },
+          "type": { "type": "string", "title": "Type" },
+          "service": { "type": "string", "title": "Service" },
+          "service_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Service Name"
+          },
+          "service_icon": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Service Icon"
+          },
+          "owner": {
+            "type": "string",
+            "enum": ["team", "organization"],
+            "title": "Owner"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "provider",
+          "type",
+          "service",
+          "service_name",
+          "service_icon",
+          "owner"
+        ],
+        "title": "TeamExpertConnection",
+        "description": "A connection a team's expert may use, never with its secret."
+      },
+      "TeamExpertConnectionList": {
+        "properties": {
+          "connections": {
+            "items": { "$ref": "#/components/schemas/TeamExpertConnection" },
+            "type": "array",
+            "title": "Connections"
+          },
+          "permissions": {
+            "$ref": "#/components/schemas/TeamExpertPermissions"
+          }
+        },
+        "type": "object",
+        "required": ["connections", "permissions"],
+        "title": "TeamExpertConnectionList"
       },
       "TeamExpertDetail": {
         "properties": {

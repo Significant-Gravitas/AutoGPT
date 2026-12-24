@@ -88,11 +88,17 @@ from backend.executor.input_depth import (
 from backend.executor.nesting import nested_context, resumed_chain
 from backend.executor.run_credentials import RunCredentials
 from backend.executor.run_started import report_started_run
+from backend.integrations.credential_scope import acting_as, acting_team_expert
 from backend.integrations.credentials_store import (
     CredentialsSnapshot,
+    IntegrationCredentialsStore,
     is_system_credential,
     provider_matches,
     retired_system_credential_message,
+)
+from backend.integrations.expert_connections import (
+    team_expert_actor,
+    turn_connections,
 )
 from backend.monitoring.instrumentation import record_graph_execution
 from backend.util import product_analytics
@@ -1006,21 +1012,27 @@ async def _validate_node_input_credentials(
 
 def _credentials_snapshot(user_id: str) -> CredentialsSnapshot:
     """One user's credentials, loaded once however many lookups need them."""
-    return CredentialsSnapshot(
-        lambda: get_integration_credentials_store().get_all_creds(user_id)
-    )
+    return CredentialsSnapshot(lambda: _connections_store().get_all_creds(user_id))
 
 
 def _run_credentials(user_id: str, organization_id: str | None) -> RunCredentials:
     """The run's starter's own credentials in *organization_id*, where the run
-    is, and the team's and the organization's they may use there. Named here, as
-    a schedule or a webhook starts a run outside any request that would."""
-    store = get_integration_credentials_store().scoped(organization_id)
+    is, and the team's and the organization's they may use there; for a team's
+    expert, those it was granted. Named here, as a schedule or a webhook starts a
+    run outside any request that would."""
+    store = _connections_store().scoped(organization_id)
     return RunCredentials(
         lambda: store.get_all_creds(user_id),
         user_id,
         organization_id,
     )
+
+
+def _connections_store() -> IntegrationCredentialsStore:
+    """The run's starter's own store, or a team's expert's."""
+    if acting_team_expert() is not None:
+        return turn_connections().store
+    return get_integration_credentials_store()
 
 
 def credentials_fit_field(
@@ -1953,27 +1965,29 @@ async def add_graph_execution(
     run that has already left QUEUED.
     """
     try:
-        result = await _add_graph_execution(
-            graph_id=graph_id,
-            user_id=user_id,
-            inputs=inputs,
-            preset_id=preset_id,
-            graph_version=graph_version,
-            graph_credentials_inputs=graph_credentials_inputs,
-            nodes_input_masks=nodes_input_masks,
-            execution_context=execution_context,
-            graph_exec_id=graph_exec_id,
-            dry_run=dry_run,
-            organization_id=organization_id,
-            team_id=team_id,
-            expert_id=expert_id,
-            schedule_id=schedule_id,
-            webhook_id=webhook_id,
-            bypass_paywall=bypass_paywall,
-            trigger=trigger,
-            trigger_ref=trigger_ref,
-            admin_requeue=admin_requeue,
-        )
+        # As a team's expert, the run is checked against what it was granted.
+        with acting_as(await team_expert_actor(user_id, expert_id)):
+            result = await _add_graph_execution(
+                graph_id=graph_id,
+                user_id=user_id,
+                inputs=inputs,
+                preset_id=preset_id,
+                graph_version=graph_version,
+                graph_credentials_inputs=graph_credentials_inputs,
+                nodes_input_masks=nodes_input_masks,
+                execution_context=execution_context,
+                graph_exec_id=graph_exec_id,
+                dry_run=dry_run,
+                organization_id=organization_id,
+                team_id=team_id,
+                expert_id=expert_id,
+                schedule_id=schedule_id,
+                webhook_id=webhook_id,
+                bypass_paywall=bypass_paywall,
+                trigger=trigger,
+                trigger_ref=trigger_ref,
+                admin_requeue=admin_requeue,
+            )
     except GraphValidationError:
         record_graph_execution(
             graph_id=graph_id, status="validation_error", user_id=user_id
