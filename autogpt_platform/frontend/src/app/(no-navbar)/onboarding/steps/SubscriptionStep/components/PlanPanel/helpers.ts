@@ -65,12 +65,12 @@ export function roleHeard({
   const copy = ROLE_COPY[role];
   if (skippedDump && usesTools) {
     if (!copy) {
-      return `You skipped telling us about your work, so this plan is built from the tools you already use. ${SHARPEN_WORK}`;
+      return `You skipped the questions about your work, so this plan is built from the tools you already use. ${SHARPEN_WORK}`;
     }
-    return `${copy.label}. You skipped telling us about your work, so this plan is built from your role and the tools you already use. ${SHARPEN_BUSINESS}`;
+    return `${copy.label}. You skipped the questions about your work, so this plan is built from your role and the tools you already use. ${SHARPEN_BUSINESS}`;
   }
   const skipped = skippedDump
-    ? "You skipped telling us about your work, so this"
+    ? "You skipped the questions about your work, so this"
     : "This";
   if (!copy) return `${skipped} is a first plan to get going. ${SHARPEN_WORK}`;
   const plan = `${skipped} is a first plan for ${withArticle(copy.noun)}.`;

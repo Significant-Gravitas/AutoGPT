@@ -164,7 +164,7 @@ describe("PlanPanel heard card", () => {
     expect(screen.getByText("Based on your role")).toBeDefined();
     expect(
       screen.getByText(
-        "Engineering. You skipped telling us about your work, so this is a first plan for an engineer. Tell me about your business once you're in and I'll sharpen it.",
+        "Engineering. You skipped the questions about your work, so this is a first plan for an engineer. Tell me about your business once you're in and I'll sharpen it.",
       ),
     ).toBeDefined();
     expect(screen.queryByText("What I heard")).toBeNull();
@@ -182,7 +182,7 @@ describe("PlanPanel heard card", () => {
 
     expect(
       screen.getByText(
-        "Founder / CEO. You skipped telling us about your work, so this is a first plan for a founder. Tell me about your business once you're in and I'll sharpen it.",
+        "Founder / CEO. You skipped the questions about your work, so this is a first plan for a founder. Tell me about your business once you're in and I'll sharpen it.",
       ),
     ).toBeDefined();
   });
@@ -199,7 +199,7 @@ describe("PlanPanel heard card", () => {
 
     expect(
       screen.getByText(
-        "You skipped telling us about your work, so this is a first plan to get going. Tell me about your work once you're in and I'll sharpen it.",
+        "You skipped the questions about your work, so this is a first plan to get going. Tell me about your work once you're in and I'll sharpen it.",
       ),
     ).toBeDefined();
   });
@@ -221,7 +221,7 @@ describe("PlanPanel heard card", () => {
       ),
     ).toBeDefined();
     expect(
-      screen.queryByText(/You skipped telling us about your work/),
+      screen.queryByText(/You skipped the questions about your work/),
     ).toBeNull();
   });
 
@@ -496,7 +496,7 @@ describe("PlanPanel task cards", () => {
     expect(screen.getByText("Based on your role & tools")).toBeDefined();
     expect(
       screen.getByText(
-        "Founder / CEO. You skipped telling us about your work, so this plan is built from your role and the tools you already use. Tell me about your business once you're in and I'll sharpen it.",
+        "Founder / CEO. You skipped the questions about your work, so this plan is built from your role and the tools you already use. Tell me about your business once you're in and I'll sharpen it.",
       ),
     ).toBeDefined();
   });
