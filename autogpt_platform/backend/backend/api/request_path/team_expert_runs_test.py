@@ -396,6 +396,7 @@ async def test_the_chat_names_the_workflows_the_team_gave_it(scene: Scene) -> No
             scene.expert_id,
             organization_id=scene.org_id,
             team_id=scene.squad,
+            others_read=False,
         )
     workflows = next(b for b in blocks if b.tag == "expert_workflows")
     assert scene.graph_id in workflows.items[0]
