@@ -9,6 +9,7 @@ import datetime
 import importlib.util
 import io
 import json
+import math
 import os
 import pathlib
 import re
@@ -139,6 +140,7 @@ class FakeServices:
         discord=(),
         exchange=(),
         expire_after=None,
+        oidc=(),
     ):
         self.flags = list(flags)
         self.activity = list(activity)
@@ -147,6 +149,7 @@ class FakeServices:
         self.activity_status = activity_status
         self.discord = list(discord)
         self.exchange = list(exchange)  # answers to give the exchange first
+        self.oidc = list(oidc)  # answers GitHub's OIDC issuer gives first
         self.expire_after = expire_after
         self.requests: list[tuple[str, str, dict, bytes | None]] = []
         self.posts: list[dict] = []
@@ -160,6 +163,8 @@ class FakeServices:
         if url.startswith(OIDC_URL):
             assert method == "GET", method
             assert headers["Authorization"] == f"Bearer {OIDC_REQUEST_TOKEN}"
+            if self.oidc:
+                return self.oidc.pop(0)
             token = f"0idc{len(self.oidc_tokens) + 1}." + "j" * 40
             self.oidc_tokens.append(token)
             return rr.Response(200, json.dumps({"count": 1, "value": token}).encode())
@@ -1625,13 +1630,105 @@ class TestSheet(RepoCase):
 
         self.assertEqual(code, 0)
         self.assertIn("- beta-flag | internal: employees only", services.texts[0])
-        self.assertGreater(len(services.trades), 1)
+        # One trade at the start, then one for each 401 and no more: every
+        # token served its two requests before the next was traded.
+        api = [url for _, url, _, _ in services.requests if url.startswith(POSTHOG_API)]
+        renewals = len(services.trades) - 1
+        served = len(api) - renewals
+        self.assertGreater(renewals, 0)
+        self.assertEqual(len(services.trades), math.ceil(served / 2))
         # Each trade asked GitHub for a fresh OIDC token.
         self.assertEqual(
             [trade["subject_token"] for trade in services.trades],
             services.oidc_tokens,
         )
         self.assertEqual(len(set(services.oidc_tokens)), len(services.oidc_tokens))
+
+    def test_a_401_for_a_fresh_token_fails_after_one_more_trade(self):
+        self.collect()
+        services = posthog_for_the_fixture()
+        services.expire_after = 0
+
+        code, _ = self.report(services)
+
+        self.assertEqual(code, 1)
+        self.assertEqual(len(services.trades), 2)
+        self.assertEqual(
+            services.texts,
+            [
+                "```\nThe sheet could not be built: PostHog's flag list: the answer "
+                "was 401. Run: https://github.com/Significant-Gravitas/AutoGPT/actions/runs/42\n```"
+            ],
+        )
+
+    def test_github_is_asked_once_per_attempt_and_only_a_busy_answer_is_retried(self):
+        self.collect()
+        for oidc, code, sleeps, text in (
+            # A server error, then a token: one wait, then on as usual.
+            ([rr.Response(503, b"")], 0, [2.0], None),
+            # A refusal is not worth asking again.
+            (
+                [rr.Response(403, b"")],
+                1,
+                [],
+                "GitHub answered 403 to the OIDC token request.",
+            ),
+            # Busy three times: three requests in all, not three per attempt.
+            (
+                [rr.Response(503, b"")] * 3,
+                1,
+                [2.0, 2.0],
+                "GitHub answered 503 to the OIDC token request.",
+            ),
+        ):
+            with self.subTest(oidc=[answer.status for answer in oidc]):
+                services = posthog_for_the_fixture()
+                services.oidc = list(oidc)
+
+                result, waited = self.report_with_sleeps(services)
+
+                self.assertEqual(result, code)
+                self.assertEqual(waited, sleeps)
+                asked = [
+                    u for _, u, _, _ in services.requests if u.startswith(OIDC_URL)
+                ]
+                self.assertEqual(len(asked), len(oidc) + (code == 0))
+                if text:
+                    self.assertIn(f"could not be built: {text} Run:", services.texts[0])
+
+    def test_a_token_that_isnt_one_line_is_neither_masked_nor_used(self):
+        self.collect()
+        for where, answer, text in (
+            (
+                "oidc",
+                {"value": "0idc." + "j" * 40 + "\nsecond line"},
+                "GitHub's OIDC token answer held no usable token.",
+            ),
+            (
+                "exchange",
+                {"access_token": "phA_" + "a" * 40 + "\nsecond line"},
+                "PostHog's token exchange answer held no usable token.",
+            ),
+        ):
+            with self.subTest(where):
+                services = posthog_for_the_fixture()
+                setattr(
+                    services, where, [rr.Response(200, json.dumps(answer).encode())]
+                )
+
+                code, lines = self.report(services)
+
+                self.assertEqual(code, 1)
+                self.assertIn(f"could not be built: {text} Run:", services.texts[0])
+                self.assertFalse(any("second line" in line for line in lines))
+                self.assertEqual(
+                    [
+                        url
+                        for _, url, _, _ in services.requests
+                        if url.startswith(POSTHOG_API)
+                    ],
+                    [],
+                )
 
     def test_tokens_that_keep_running_out_stop_the_read(self):
         self.collect()
@@ -2697,15 +2794,42 @@ class TestWorkflow(unittest.TestCase):
 # --- The CI flag check (feature_flag_check.py) reads the same flags ---------------------
 
 
+def load_the_check():
+    spec = importlib.util.spec_from_file_location(
+        "feature_flag_check", SCRIPTS / "feature_flag_check.py"
+    )
+    check = importlib.util.module_from_spec(spec)
+    # Registered only while it loads: no module outlives the test.
+    with mock.patch.dict(sys.modules, {spec.name: check}):
+        spec.loader.exec_module(check)
+    return check
+
+
+class TestSameWorkloadIdentityAsTheCheck(unittest.TestCase):
+    def test_both_scripts_trade_tokens_the_same_way(self):
+        # Each script stands alone for its sparse checkout, so each keeps its
+        # own copy; they must not drift apart.
+        check = load_the_check()
+
+        for name in (
+            "POSTHOG_HOST",
+            "POSTHOG_TOKEN_URL",
+            "TOKEN_EXCHANGE",
+            "ID_TOKEN",
+            "NOT_TRUSTED",
+        ):
+            with self.subTest(name):
+                self.assertEqual(getattr(rr, name), getattr(check, name))
+        for name in ("WORKLOAD_ERROR_RE", "TOKEN_RE"):
+            with self.subTest(name):
+                self.assertEqual(
+                    getattr(rr, name).pattern, getattr(check, name).pattern
+                )
+
+
 class TestSameFlagsAsTheCheck(unittest.TestCase):
     def test_both_readers_find_the_same_keys(self):
-        spec = importlib.util.spec_from_file_location(
-            "feature_flag_check", SCRIPTS / "feature_flag_check.py"
-        )
-        check = importlib.util.module_from_spec(spec)
-        # Registered only while it loads: no module outlives the test.
-        with mock.patch.dict(sys.modules, {spec.name: check}):
-            spec.loader.exec_module(check)
+        check = load_the_check()
 
         # Both read one commit's files, so neither an edit not yet committed
         # nor a commit made meanwhile can set them apart: the rollout reader

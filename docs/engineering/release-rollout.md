@@ -162,17 +162,27 @@ a job names without any rules, so set the rule before adding the trusted
 workload. Only the report job is in an environment; the collect job, which
 reads git history, can't ask for an OIDC token at all.
 
+Never add one of these trusted workloads without its environment condition.
+Other workflows in this repository can ask for an OIDC token, some on pull
+request branches, and a condition their jobs can meet would hand them this
+project's flags. For a tighter fit, a workload can also pin `job_workflow_ref`
+to `Significant-Gravitas/AutoGPT/.github/workflows/platform-release-rollout.yml@refs/heads/master`.
+
 Each environment holds one secret, `DISCORD_ROLLOUT_WEBHOOK_URL`: the
 channel's webhook. Discord has nothing like workload identity. Without the
 webhook, the report job reads nothing from PostHog, posts nothing and passes.
 The collect job still runs first: it reads git and, for a digest, GitHub's
 release list, and the run fails if that does. The weekly schedule uses
-`release-rollout`, so it starts posting once that secret exists.
+`release-rollout`, so it starts posting once that secret exists. Add the
+webhook last, after the trusted workload: with the webhook but no workload,
+each run posts a failure line to the channel.
 
 To rotate the webhook, make a new one, replace the secret, then delete the old
 one. Nothing needs rotating on the PostHog side: each token lasts minutes, and
 disabling or deleting the trusted workload stops its tokens within about ten
-seconds.
+seconds, as PostHog's
+[trusted workloads page](https://posthog.com/docs/workload-identity/trusted-workloads)
+says.
 
 The Dev project has no employees cohort, so a test run shows an
 employees-only flag as beta.

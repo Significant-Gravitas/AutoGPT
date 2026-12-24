@@ -38,12 +38,15 @@ POSTHOG_HOST = "https://eu.posthog.com"
 # PostHog's workload identity: the job asks GitHub for an OIDC token whose
 # audience is PostHog, and trades it here (RFC 8693) for a token that reads
 # one project with the scopes of the trusted workload PostHog matched.
+# release_rollout.py keeps the same constants; its tests keep them equal.
 POSTHOG_TOKEN_URL = f"{POSTHOG_HOST}/oauth/token/"
 TOKEN_EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange"
 ID_TOKEN = "urn:ietf:params:oauth:token-type:id_token"
 WORKLOAD_ERROR_RE = re.compile(r"workload_[a-z_]{1,60}|temporarily_unavailable")
 # PostHog answers these when no trusted workload matches the job yet.
 NOT_TRUSTED = ("workload_no_matching_policy", "workload_policy_request_pending")
+# A token is one line of URL-safe characters, so masking it hides all of it.
+TOKEN_RE = re.compile(r"[A-Za-z0-9._~+/=-]{16,8192}")
 SNAPSHOT_ENVIRONMENT = "feature-flag-check"
 USER_AGENT = "autogpt-feature-flag-check"
 # Key: (label, PostHog project id). Prod first: it is the project users meet.
@@ -432,9 +435,9 @@ def workload_token(
     data = response.json()
     if response.status == 200:
         token = data.get("access_token") if isinstance(data, dict) else None
-        if not isinstance(token, str) or not token:
+        if not isinstance(token, str) or not TOKEN_RE.fullmatch(token):
             raise SnapshotError(
-                f"PostHog's token exchange for the {label} project held no token."
+                f"PostHog's token exchange for the {label} project held no usable token."
             )
         out(f"::add-mask::{token}")
         return token
@@ -484,8 +487,8 @@ def _oidc_token(env: Mapping[str, str], transport: Transport) -> str:
         )
     data = response.json()
     token = data.get("value") if isinstance(data, dict) else None
-    if not isinstance(token, str) or not token:
-        raise SnapshotError("GitHub's OIDC token answer held no token.")
+    if not isinstance(token, str) or not TOKEN_RE.fullmatch(token):
+        raise SnapshotError("GitHub's OIDC token answer held no usable token.")
     return token
 
 
@@ -574,11 +577,11 @@ def snapshot(
             except NotTrusted as error:
                 untrusted.append(str(error))
         if untrusted and not tokens:
-            # Trusted in neither project: not set up yet, or switched off on
-            # purpose. Nothing is written, and the pull request check warns
-            # and passes once the last snapshot is a day old.
+            # Trusted in neither project: not set up yet, or switched off. A
+            # warning, not a failure: nothing is written, and the pull request
+            # check warns and passes once the last snapshot is a day old.
             for line in untrusted:
-                out(f"::notice::{line}")
+                out(f"::warning::{line}")
             out("No snapshot was written.")
             return 0
         if untrusted:

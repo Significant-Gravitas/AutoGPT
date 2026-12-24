@@ -4,10 +4,10 @@ PostHog is faked at the transport, so nothing here touches the network.
 """
 
 import datetime
+import io
 import json
 import pathlib
 import re
-import io
 import tempfile
 import unittest
 import urllib.error
@@ -814,10 +814,10 @@ class TestSnapshot(unittest.TestCase):
                 self.assertEqual(
                     [line for line in run.lines if not line.startswith("::add-mask::")],
                     [
-                        f"::notice::PostHog doesn't trust this job for the Prod project ({code}): "
+                        f"::warning::PostHog doesn't trust this job for the Prod project ({code}): "
                         "add a trusted workload to project 117338 for "
                         "Significant-Gravitas/AutoGPT in the feature-flag-check environment.",
-                        f"::notice::PostHog doesn't trust this job for the Dev project ({code}): "
+                        f"::warning::PostHog doesn't trust this job for the Dev project ({code}): "
                         "add a trusted workload to project 281733 for "
                         "Significant-Gravitas/AutoGPT in the feature-flag-check environment.",
                         "No snapshot was written.",
@@ -915,6 +915,37 @@ class TestSnapshot(unittest.TestCase):
         self.assertEqual(
             run.lines, ["::error::GitHub answered 500 to the OIDC token request."]
         )
+
+    def test_a_token_that_isnt_one_line_is_neither_masked_nor_used(self):
+        oidc = "0idc." + "j" * 40 + "\nsecond line"
+        access = "phA_" + "a" * 40 + "\nsecond line"
+        for where, expected in (
+            ("oidc", "::error::GitHub's OIDC token answer held no usable token."),
+            (
+                "exchange",
+                "::error::PostHog's token exchange for the Prod project held no "
+                "usable token.",
+            ),
+        ):
+            with self.subTest(where):
+                posthog = FakePostHog(
+                    {},
+                    exchange=[
+                        ffc.Response(200, json.dumps({"access_token": access}).encode())
+                    ],
+                )
+
+                def transport(url, headers, body=None):
+                    if where == "oidc" and url.startswith(OIDC_URL):
+                        return ffc.Response(200, json.dumps({"value": oidc}).encode())
+                    return posthog(url, headers, body)
+
+                run = Run(self.env, transport=transport)
+
+                self.assertEqual(run.code, 1)
+                self.assertEqual(run.lines[-1], expected)
+                self.assertNotIn("second line", run.text)
+                self.assertEqual(posthog.requests, [])
 
     def test_a_snapshot_it_writes_is_one_check_reads(self):
         Run(self.env, transport=self.posthog)

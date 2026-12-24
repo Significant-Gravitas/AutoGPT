@@ -46,12 +46,15 @@ DISCORD_API = "https://discord.com/api/v10"
 # PostHog's workload identity: the job asks GitHub for an OIDC token whose
 # audience is PostHog, and trades it here (RFC 8693) for a token that reads
 # one project with the scopes of the trusted workload PostHog matched.
+# feature_flag_check.py keeps the same constants; a test keeps them equal.
 POSTHOG_TOKEN_URL = f"{POSTHOG_HOST}/oauth/token/"
 TOKEN_EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange"
 ID_TOKEN = "urn:ietf:params:oauth:token-type:id_token"
 WORKLOAD_ERROR_RE = re.compile(r"workload_[a-z_]{1,60}|temporarily_unavailable")
 # PostHog answers these when no trusted workload matches the job yet.
 NOT_TRUSTED = ("workload_no_matching_policy", "workload_policy_request_pending")
+# A token is one line of URL-safe characters, so masking it hides all of it.
+TOKEN_RE = re.compile(r"[A-Za-z0-9._~+/=-]{16,8192}")
 # PostHog's token lasts at most 10 minutes and never past GitHub's, which
 # lasts about 5, so a long run trades again. This bounds how often.
 MAX_TRADES = 5
@@ -840,39 +843,46 @@ class WorkloadToken:
                 f"Stopped after trading for {MAX_TRADES} PostHog tokens in one run."
             )
         self.trades += 1
-        status = None
+        failure = ""
         waited = 0.0
         for attempt in range(TRIES):
             # A fresh OIDC token for each offer: one PostHog turned away may
-            # count as used.
-            response = self._offer(self._oidc_token())
+            # count as used. Each attempt asks GitHub once, so only this loop
+            # tries again.
+            oidc_token, failure = self._oidc_token()
             wait = RETRY_WAIT
-            if response is not None:
-                status = response.status
-                data = response.json()
-                if status == 200:
-                    token = data.get("access_token") if isinstance(data, dict) else None
-                    if not isinstance(token, str) or not token:
-                        raise RolloutError(
-                            "PostHog's token exchange answer held no token."
+            if oidc_token is not None:
+                response = self._offer(oidc_token)
+                failure = "PostHog's token exchange: no answer."
+                if response is not None:
+                    status = response.status
+                    data = response.json()
+                    if status == 200:
+                        token = (
+                            data.get("access_token") if isinstance(data, dict) else None
                         )
-                    self.out(f"::add-mask::{token}")
-                    self.value = token
-                    return token
-                if status != 429 and status < 500:
-                    raise RolloutError(self._refusal(status, data))
-                if status == 429:
-                    # PostHog says how long its rate limit lasts.
-                    wait = response.retry_after(RETRY_WAIT)
+                        if not isinstance(token, str) or not TOKEN_RE.fullmatch(token):
+                            raise RolloutError(
+                                "PostHog's token exchange answer held no usable token."
+                            )
+                        self.out(f"::add-mask::{token}")
+                        self.value = token
+                        return token
+                    if status != 429 and status < 500:
+                        raise RolloutError(self._refusal(status, data))
+                    failure = f"PostHog's token exchange: the answer was {status}."
+                    if status == 429:
+                        # PostHog says how long its rate limit lasts.
+                        wait = response.retry_after(RETRY_WAIT)
             if attempt + 1 == TRIES or waited + wait > RATE_LIMIT_BUDGET:
                 break
             self.sleep(wait)
             waited += wait
-        if status is None:
-            raise RolloutError("PostHog's token exchange: no answer.")
-        raise RolloutError(f"PostHog's token exchange: the answer was {status}.")
+        raise RolloutError(failure)
 
-    def _oidc_token(self) -> str:
+    def _oidc_token(self) -> tuple[str | None, str]:
+        """A fresh OIDC token from one request to GitHub, or None and why
+        not when GitHub's answer is worth trying again."""
         if not self.request_url.startswith("https://") or not self.request_token:
             raise RolloutError(
                 "The job can't ask GitHub for an OIDC token: it needs the id-token: write permission."
@@ -888,12 +898,22 @@ class WorkloadToken:
             "Accept": "application/json",
             "User-Agent": API_USER_AGENT,
         }
-        data = get_json(self.transport, self.sleep, url, headers, "GitHub's OIDC token")
+        try:
+            response = self.transport("GET", url, headers, None)
+        except TransportError:
+            return None, "GitHub didn't answer the OIDC token request."
+        if response.status == 429 or response.status >= 500:
+            return None, f"GitHub answered {response.status} to the OIDC token request."
+        if response.status != 200:
+            raise RolloutError(
+                f"GitHub answered {response.status} to the OIDC token request."
+            )
+        data = response.json()
         token = data.get("value") if isinstance(data, dict) else None
-        if not isinstance(token, str) or not token:
-            raise RolloutError("GitHub's OIDC token answer held no token.")
+        if not isinstance(token, str) or not TOKEN_RE.fullmatch(token):
+            raise RolloutError("GitHub's OIDC token answer held no usable token.")
         self.out(f"::add-mask::{token}")
-        return token
+        return token, ""
 
     def _offer(self, oidc_token: str) -> Response | None:
         """PostHog's answer to one trade, or None if it gave none."""
