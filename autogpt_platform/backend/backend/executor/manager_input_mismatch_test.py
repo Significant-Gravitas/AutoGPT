@@ -4,19 +4,24 @@ Before, the executor left such a node unqueued with only a log line, and the
 run still finished COMPLETED without saying which block was skipped or why.
 """
 
+import logging
 import threading
 from contextlib import asynccontextmanager
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from prisma.enums import ReviewStatus
 
 from backend.blocks.ai_image_generator_block import AIImageGeneratorBlock, ImageGenModel
 from backend.blocks.anysearch.search import AnySearchBlock
+from backend.blocks.helpers.review import HITLReviewHelper, ReviewDecision
 from backend.blocks.llm import AITextGeneratorBlock
+from backend.blocks.maths import CalculatorBlock, Operation
 from backend.blocks.orchestrator import OrchestratorBlock
 from backend.data.execution import ExecutionContext, ExecutionStatus, NodeExecutionEntry
 from backend.data.graph import Link, Node
+from backend.data.human_review import ReviewResult
 from backend.data.model import GraphExecutionStats, NodeExecutionStats
 from backend.executor.manager import (
     ExecutionProcessor,
@@ -223,6 +228,52 @@ def test_a_dry_run_still_tolerates_a_schema_mismatch():
     )
 
     assert data is not None
+
+
+def _calculator_node() -> Node:
+    return Node(id="calc-node", block_id=CalculatorBlock().id, input_default={})
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("bad", ["abc", "48 pallets", "1,200", ""])
+def test_a_malformed_number_is_an_input_error(bad: str, dry_run: bool):
+    data, error = validate_exec(
+        _calculator_node(),
+        {"operation": Operation.ADD.value, "a": bad, "b": 2},
+        dry_run=dry_run,
+    )
+
+    assert data is None
+    assert error is not None
+    assert "`a`" in error
+
+
+@pytest.mark.parametrize("raise_on_mismatch", [False, True])
+def test_a_malformed_number_is_named_but_not_quoted_in_the_log(
+    caplog: pytest.LogCaptureFixture, raise_on_mismatch: bool
+):
+    """The step's own error quotes the value, for the person who sent it."""
+    bad = {"operation": Operation.ADD.value, "a": "my secret", "b": 2}
+
+    if raise_on_mismatch:
+        with pytest.raises(InputMismatchError) as raised:
+            validate_exec(_calculator_node(), bad, raise_on_mismatch=True)
+        shown, logged = str(raised.value), raised.value.log_message
+    else:
+        _, shown = validate_exec(_calculator_node(), bad)
+        logged = caplog.text
+
+    assert "`a`" in shown and "my secret" in shown
+    assert "`a`" in logged and "my secret" not in logged
+
+
+def test_a_valid_number_string_still_runs():
+    data, _ = validate_exec(
+        _calculator_node(), {"operation": Operation.ADD.value, "a": "1e1", "b": "2.5"}
+    )
+
+    assert data is not None
+    assert data["a"] == 10.0 and data["b"] == 2.5
 
 
 def test_a_list_into_a_text_input_is_still_converted():
@@ -635,6 +686,85 @@ async def test_a_dry_run_skips_a_required_input_that_arrives_as_none(pin: str):
     )
 
     assert queued == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "a, b, approved, status, output",
+    [
+        ("my secret", 2, None, ExecutionStatus.FAILED, "the value 'my secret'"),
+        # A None that was sent skips the node instead.
+        ("my secret", None, None, ExecutionStatus.COMPLETED, "missing or mismatch"),
+        # The number a reviewer put in place of a good one.
+        (1, 2, "my secret", ExecutionStatus.FAILED, "the value 'my secret'"),
+    ],
+    ids=["fails", "skipped", "approved-edit"],
+)
+async def test_running_a_node_logs_a_malformed_number_without_its_value(
+    caplog: pytest.LogCaptureFixture,
+    a: int | str,
+    b: int | None,
+    approved: str | None,
+    status: ExecutionStatus,
+    output: str,
+):
+    """The person who sent it gets the value back in the step's error."""
+    db = MagicMock()
+    db.get_node = AsyncMock(return_value=_calculator_node())
+    db.upsert_execution_output = AsyncMock()
+    db.get_node_execution = AsyncMock(return_value=None)
+    db.has_live_resource_access = AsyncMock(return_value=True)
+    inputs = {"operation": Operation.ADD.value, "a": a, "b": b}
+    entry = _entry(inputs).model_copy(
+        update={"node_id": "calc-node", "block_id": CalculatorBlock().id}
+    )
+    decision = None
+    if approved is not None:
+        entry.redispatched_from = ExecutionStatus.REVIEW
+        entry.execution_context = ExecutionContext(graph_exec_id=entry.graph_exec_id)
+        decision = ReviewDecision.from_result(
+            ReviewResult(
+                data={**inputs, "a": approved},
+                status=ReviewStatus.APPROVED,
+                message="",
+                processed=True,
+                node_exec_id=entry.node_exec_id,
+            )
+        )
+    written = AsyncMock()
+    processor = ExecutionProcessor()
+    processor.creds_manager = MagicMock()
+
+    with (
+        caplog.at_level(logging.DEBUG),
+        patch(f"{_MOD}.get_db_async_client", return_value=db),
+        patch(f"{_MOD}.async_update_node_execution_status", new=written),
+        patch(f"{_MOD}.async_update_graph_execution_state", new=AsyncMock()),
+        patch(f"{_MOD}.log_system_credential_cost", new=AsyncMock()),
+        patch(f"{_MOD}.activity_events.log_node_integration_activity", new=AsyncMock()),
+        patch(
+            f"{_MOD}.billing.charge_reconciled_usage",
+            new=AsyncMock(return_value=(0, 0)),
+        ),
+        patch.object(
+            HITLReviewHelper,
+            "handle_review_decision",
+            new=AsyncMock(return_value=decision),
+        ),
+    ):
+        await processor.on_node_execution(
+            node_exec=entry,
+            node_exec_progress=NodeExecutionProgress(),
+            nodes_input_masks=None,
+            graph_stats_pair=(GraphExecutionStats(), threading.Lock()),
+        )
+
+    assert written.await_args is not None
+    assert written.await_args.kwargs["status"] == status
+    shown = db.upsert_execution_output.await_args.kwargs
+    assert shown["output_name"] == "error" and output in shown["output_data"]
+    assert "`a`" in caplog.text
+    assert "my secret" not in caplog.text
 
 
 @pytest.mark.asyncio

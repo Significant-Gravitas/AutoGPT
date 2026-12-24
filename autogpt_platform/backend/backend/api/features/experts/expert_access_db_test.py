@@ -3,9 +3,13 @@ real database: their own expert, archived or not, someone else's, a template,
 one whose visibility isn't PRIVATE, one in an organization they have left, and
 an id that names nothing.
 
-Nothing hires a TEAM or ORG expert yet, so those rows are written here directly.
-Most calls refuse them. The few that match a row by its owner alone are listed
-as reaching them, so giving a team its own experts has to decide each of those.
+A person's expert is never TEAM or ORG in the app, so those rows are written here
+directly. Most calls refuse them. The few that match a row by its owner alone are
+listed as reaching them.
+
+An expert a team owns is another matter: these calls all serve a person's own, so
+each answers it as it does someone else's, whoever asks. Its own calls are in
+`team_experts`, tested end to end in `api/request_path/team_experts_test.py`.
 """
 
 import uuid
@@ -39,6 +43,12 @@ from backend.copilot.scheduled_chats.forget import owned_routines
 from backend.data import expert_attribution
 from backend.data.db import prisma as db_client
 from backend.data.execution import create_graph_execution
+from backend.data.expert_access import (
+    ExpertAccess,
+    expert_access,
+    team_expert_standing,
+    team_experts_where,
+)
 from backend.data.skill_scope import resolve_skill_registry_scope
 from backend.data.user import get_or_create_user
 from backend.data.workspace_scope import resolve_expert_workspace_scope
@@ -46,6 +56,9 @@ from backend.data.workspace_scope import resolve_expert_workspace_scope
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 KINDS = ("live", "archived", "foreign", "template", "team", "org", "left", "absent")
+# Who asks for an expert a private team owns, in an organization of someone
+# else's that all but the outsider are in.
+TEAM_STANDINGS = ("team admin", "team member", "organization admin", "outsider")
 FOUND = "found"
 NOTHING = "nothing"
 NOT_FOUND = "ExpertNotFoundError"
@@ -591,6 +604,69 @@ async def test_who_reaches_an_expert(case: Case, world: "World"):
     }
 
 
+@pytest.mark.parametrize("standing", TEAM_STANDINGS)
+@pytest.mark.parametrize("case", CASES, ids=lambda case: case.name)
+async def test_nobody_reaches_a_teams_expert_as_their_own(
+    case: Case, standing: str, world: "World"
+):
+    """Not its team's admin or a member, the organization's admin or anyone
+    outside, though the row and its workflow are the team's to see. Those who
+    may work with it are told what the team gave it, which is nothing here."""
+    scene = await world.team_scene(standing)
+
+    refused = case.otherwise.get("foreign", case.refused)
+    works_with_it = standing in ("team admin", "team member")
+    asks_its_grants = case.name == "expert_allowed_credential_ids"
+    assert await _answer(case, scene) == (
+        FOUND if works_with_it and asks_its_grants else refused
+    )
+    if works_with_it and asks_its_grants:
+        assert not await credentials.expert_allowed_credential_ids(
+            scene.user_id, scene.expert_id
+        )
+
+
+@pytest.mark.parametrize("standing", TEAM_STANDINGS)
+async def test_a_teams_expert_gives_each_person_their_standing(
+    standing: str, world: "World"
+):
+    """The rule itself, by the row and as a filter."""
+    scene = await world.team_scene(standing)
+    row = await prisma.models.Expert.prisma().find_unique_or_raise(
+        where={"id": scene.expert_id}
+    )
+
+    theirs = await team_expert_standing(
+        scene.user_id, scene.organization_id, scene.team_id
+    )
+
+    expected = {
+        "team admin": (ExpertAccess.TEAM_ADMIN, True, True),
+        "team member": (ExpertAccess.TEAM_MEMBER, False, False),
+        "organization admin": (ExpertAccess.VIEW, False, True),
+        "outsider": None,
+    }[standing]
+    assert expert_access(scene.user_id, row) is None
+    if theirs is None:
+        assert expected is None
+        return
+    assert (theirs.access, theirs.may_manage, theirs.may_stop) == expected
+    assert expert_access(scene.user_id, row, theirs) is theirs.access
+    elsewhere = theirs.model_copy(update={"team_id": world.team_id})
+    assert expert_access(scene.user_id, row, elsewhere) is None
+    for columns in (
+        {"ownerUserId": scene.user_id},
+        {"visibility": prisma.enums.ResourceVisibility.PRIVATE},
+        {"ownerType": prisma.enums.OwnerType.ORG},
+        {"isTemplate": True},
+    ):
+        disagreeing = row.model_copy(update=columns)
+        assert expert_access(scene.user_id, disagreeing, theirs) is None
+    where = team_experts_where(theirs)
+    found = await prisma.models.Expert.prisma().find_many(where=where)
+    assert [expert.id for expert in found] == [row.id]
+
+
 async def test_a_run_starts_only_for_a_live_private_expert(world: "World"):
     """An expert the runner doesn't own is refused as one that isn't there."""
     answers: dict[str, str] = {}
@@ -794,6 +870,82 @@ class World:
             routine_id=str(uuid.uuid4()) if kind == "absent" else routine.id,
         )
 
+    async def team_scene(self, standing: str) -> Scene:
+        """An expert a private team owns, in the organization the first person
+        has left, as *standing* sees it: the first person is let back in."""
+        organization_id, general = self.left_place
+        team = await prisma.models.Team.prisma().create(
+            data={
+                "name": f"Squad {uuid.uuid4().hex[:8]}",
+                "orgId": organization_id,
+                "joinPolicy": prisma.enums.TeamJoinPolicy.PRIVATE,
+            }
+        )
+        if standing != "outsider":
+            await self._join(organization_id, general)
+        if standing == "organization admin":
+            await prisma.models.OrgMember.prisma().update_many(
+                where={"orgId": organization_id, "userId": self.user_id},
+                data={"isAdmin": True},
+            )
+        if standing.startswith("team"):
+            await prisma.models.TeamMember.prisma().create(
+                data={
+                    "teamId": team.id,
+                    "userId": self.user_id,
+                    "isAdmin": standing == "team admin",
+                }
+            )
+        teams = {
+            "ownerType": prisma.enums.OwnerType.TEAM,
+            "organizationId": organization_id,
+            "teamId": team.id,
+        }
+        graph = await prisma.models.AgentGraph.prisma().create(
+            data={"name": "Sort", "description": "", **teams}
+        )
+        entry = await prisma.models.LibraryAgent.prisma().create(
+            data={"agentGraphId": graph.id, "agentGraphVersion": 1, **teams}
+        )
+        expert = await prisma.models.Expert.prisma().create(
+            data={
+                "name": "Scout",
+                "role": "Research",
+                "identity": "You are Scout.",
+                "skills": ["filing"],
+                "autopilotMode": "auto",
+                "visibility": prisma.enums.ResourceVisibility.TEAM,
+                "createdByUserId": self.user_id,
+                "setupStatus": prisma.enums.ExpertSetupStatus.FAILED,
+                **teams,
+            }
+        )
+        workflow = await prisma.models.ExpertWorkflow.prisma().create(
+            data={
+                "expertId": expert.id,
+                "libraryAgentId": entry.id,
+                "scheduleCron": "0 9 * * *",
+            }
+        )
+        routine = await prisma.models.ExpertRoutine.prisma().create(
+            data={
+                "expertId": expert.id,
+                "key": "morning",
+                "title": "Morning",
+                "prompt": "x",
+            }
+        )
+        return Scene(
+            user_id=self.user_id,
+            expert_id=expert.id,
+            organization_id=organization_id,
+            team_id=team.id,
+            graph_id=graph.id,
+            library_agent_id=entry.id,
+            workflow_id=workflow.id,
+            routine_id=routine.id,
+        )
+
     async def _join(self, organization_id: str, team_id: str) -> None:
         await prisma.models.OrgMember.prisma().create(
             data={"orgId": organization_id, "userId": self.user_id}
@@ -817,7 +969,23 @@ class World:
                 "OR": [
                     {"ownerUserId": {"in": people}},
                     {"id": {"in": self._templates}},
+                    {
+                        "ownerType": prisma.enums.OwnerType.TEAM,
+                        "organizationId": self.left_place[0],
+                    },
                 ]
+            }
+        )
+        # A team's workflows name nobody.
+        teams: prisma.types.LibraryAgentWhereInput = {
+            "ownerType": prisma.enums.OwnerType.TEAM,
+            "organizationId": self.left_place[0],
+        }
+        await prisma.models.LibraryAgent.prisma().delete_many(where=teams)
+        await prisma.models.AgentGraph.prisma().delete_many(
+            where={
+                "ownerType": prisma.enums.OwnerType.TEAM,
+                "organizationId": self.left_place[0],
             }
         )
         await prisma.models.User.prisma().delete_many(where={"id": {"in": people}})
@@ -882,18 +1050,19 @@ async def world() -> AsyncIterator[World]:
     connected_here = not db_client.is_connected()
     if connected_here:
         await db_client.connect()
-    people = [
-        await get_or_create_user(
-            {
-                "sub": str(uuid.uuid4()),
-                "email": f"expert-access-{uuid.uuid4().hex[:8]}@example.com",
-                "name": name,
-            }
-        )
-        for name in ("Asker", "Somebody Else")
-    ]
-    made = World(people[0].id, people[1].id)
+    made = World(str(uuid.uuid4()), str(uuid.uuid4()))
     try:
+        for user_id, name in (
+            (made.user_id, "Asker"),
+            (made.other_id, "Somebody Else"),
+        ):
+            await get_or_create_user(
+                {
+                    "sub": user_id,
+                    "email": f"expert-access-{uuid.uuid4().hex[:8]}@example.com",
+                    "name": name,
+                }
+            )
         await made.settle()
         yield made
     finally:

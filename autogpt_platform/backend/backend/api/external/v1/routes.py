@@ -282,7 +282,11 @@ async def create_graph(
         async with agent_graph_attachment_barrier(graph_model.id):
             # Validate BEFORE persisting so a credential issue can't leave the graph
             # and library agent half-saved.
-            graph_model = await before_graph_activate(graph_model, user_id=auth.user_id)
+            graph_model = await before_graph_activate(
+                graph_model,
+                user_id=auth.user_id,
+                organization_id=auth.organization_id,
+            )
 
             # Dual-write org/team tenancy to BOTH the graph and the library entry,
             # matching the internal create route. An org- or team-scoped API key must
