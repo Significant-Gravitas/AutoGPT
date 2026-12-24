@@ -97,7 +97,9 @@ export function useDeleteIntegration() {
           .join(", ");
         toast({
           title: `${successCount} integrations removed`,
-          description: webhooksLeft ?? (previewNames || undefined),
+          description:
+            [previewNames, webhooksLeft].filter(Boolean).join(". ") ||
+            undefined,
           variant: "success",
         });
       }

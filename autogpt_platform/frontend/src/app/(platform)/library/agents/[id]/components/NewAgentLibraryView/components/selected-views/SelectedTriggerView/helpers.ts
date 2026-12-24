@@ -72,6 +72,23 @@ export function hasLostLogin(args: {
   return getDeletedKeys({ login }, args.allProviders).length > 0;
 }
 
+/**
+ * Whether the form's logins are others than the stored ones. A field its picker
+ * emptied because the login is gone is no change: sent along, it would have a
+ * new name refused.
+ */
+export function hasChangedLogins(args: {
+  stored: StoredKeys;
+  form: Record<string, NonNullable<StoredKeys>[string] | undefined>;
+  allProviders: CredentialsProvidersContextType | null;
+}): boolean {
+  const form = { ...args.form };
+  for (const { field } of getDeletedKeys(args.stored, args.allProviders)) {
+    form[field] ??= args.stored?.[field];
+  }
+  return JSON.stringify(form) !== JSON.stringify(args.stored ?? {});
+}
+
 // A graph input may use the prefix too; only an object under it is the config.
 function isTriggerMask(key: string, value: unknown) {
   return (

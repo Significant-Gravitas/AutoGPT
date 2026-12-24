@@ -140,7 +140,7 @@ async def _before_graph_activate(graph: "GraphModel", user_id: str) -> "GraphMod
 
 
 async def _connected_elsewhere(user_id: str, missing: list[str]) -> set[str]:
-    """Those of *missing* the user has connected in another organization. None
+    """Those of *missing* the user has connected in another organization. Empty
     when that can't be read: only the refusal's words depend on it."""
     if not missing:
         return set()

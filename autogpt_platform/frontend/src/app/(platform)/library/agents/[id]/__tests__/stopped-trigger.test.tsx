@@ -74,7 +74,18 @@ function renderPage(args: {
         organization_id: null,
         team_id: null,
         input_schema: { type: "object", properties: {}, required: [] },
-        credentials_input_schema: { properties: {}, required: [] },
+        credentials_input_schema: {
+          type: "object",
+          properties: {
+            github_credentials: {
+              title: "GitHub",
+              type: "object",
+              credentials_provider: ["github"],
+              credentials_types: ["api_key"],
+            },
+          },
+          required: ["github_credentials"],
+        },
         trigger_setup_info: {
           provider: "github",
           credentials_input_name: "credentials",
@@ -159,6 +170,27 @@ test("while its login is gone, a new name is saved without starting it", async (
   await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
 
   await waitFor(() => expect(patches).toEqual([{ name: "On push!" }]));
+});
+
+test("picking another login and saving starts it with that one", async () => {
+  const patches = renderPage({
+    trigger: makeTrigger(),
+    logins: [NEW_LOGIN, login("third-login")],
+    selected: true,
+  });
+
+  await userEvent.selectOptions(
+    await screen.findByRole("combobox", { name: /select .*credential/i }),
+    NEW_LOGIN.id,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+  await waitFor(() => expect(patches).toHaveLength(1));
+  // The server puts the login into the trigger's own settings.
+  expect(patches[0]).toEqual({
+    inputs: makeTrigger().inputs,
+    credentials: { github_credentials: NEW_LOGIN },
+  });
 });
 
 test("until the logins are known, a new name is saved without starting it", async () => {

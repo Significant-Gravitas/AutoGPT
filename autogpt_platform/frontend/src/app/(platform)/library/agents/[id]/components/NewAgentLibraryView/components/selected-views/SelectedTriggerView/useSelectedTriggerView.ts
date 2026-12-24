@@ -27,6 +27,7 @@ import {
 } from "../../modals/RunAgentInputs/helpers";
 import { useSeedPresetForm } from "../shared/useSeedPresetForm";
 import {
+  hasChangedLogins,
   hasLostLogin,
   mergeTriggerPresetInputs,
   splitTriggerPresetInputs,
@@ -202,9 +203,11 @@ export function useSelectedTriggerView({ triggerId, agent }: Args) {
     const inputsChanged =
       JSON.stringify(mergedInputs) !== JSON.stringify(query.data.inputs || {});
 
-    const credentialsChanged =
-      JSON.stringify(credentials) !==
-      JSON.stringify(query.data.credentials || {});
+    const credentialsChanged = hasChangedLogins({
+      stored: query.data.credentials ?? {},
+      form: credentials,
+      allProviders,
+    });
 
     // One that stopped is set up again from both, unless its login is gone, or
     // may be: with a login that is gone, not even a new name would be saved.

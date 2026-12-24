@@ -701,6 +701,45 @@ describe("SettingsIntegrationsPage — webhook the provider keeps", () => {
       }),
     );
   });
+
+  test("names the ones removed together, and the provider that kept a webhook", async () => {
+    server.use(
+      getGetV1ListCredentialsMockHandler([
+        makeCred({ id: "g1", provider: "github", title: "Personal" }),
+        makeCred({ id: "l1", provider: "linear", title: "Work" }),
+      ]),
+      http.delete(
+        "*/api/integrations/:provider/credentials/:id",
+        ({ params }) =>
+          HttpResponse.json({
+            deleted: true,
+            revoked: true,
+            webhooks_left: params.provider === "github",
+          }),
+      ),
+    );
+
+    render(<SettingsIntegrationsPage />);
+
+    fireEvent.click(
+      await screen.findByRole("checkbox", { name: /select personal/i }),
+    );
+    fireEvent.click(screen.getByRole("checkbox", { name: /select work/i }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: /delete selected/i }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: /^remove/i }));
+
+    await waitFor(() =>
+      expect(toastMock).toHaveBeenCalledWith({
+        title: "2 integrations removed",
+        description:
+          "Personal, Work. GitHub didn't let us remove the webhook, so it may still be listed there; it no longer starts anything.",
+        variant: "success",
+      }),
+    );
+  });
 });
 
 describe("SettingsIntegrationsPage — delete error path", () => {

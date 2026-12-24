@@ -151,6 +151,35 @@ async def test_webhooks_in_use_need_confirmation_and_nothing_is_deleted():
     lease.release.assert_awaited_once()
 
 
+@pytest.mark.asyncio
+async def test_a_webhook_attached_meanwhile_refuses_and_nothing_is_revoked():
+    """Its workflow wasn't locked, as nothing used the login when that was read."""
+    creds = _oauth2_cred()
+    handler = MagicMock(revoke_tokens=AsyncMock(return_value=True))
+    with (
+        patch(
+            f"{ROUTER}.get_all_webhooks_by_creds",
+            new=AsyncMock(side_effect=[[], [_hook(in_use=True)]]),
+        ),
+        patch(
+            f"{ROUTER}.remove_all_webhooks_for_credentials", new=AsyncMock()
+        ) as remove_webhooks,
+        patch(f"{ROUTER}.creds_manager") as manager,
+        patch(f"{ROUTER}._get_provider_oauth_handler", return_value=handler),
+    ):
+        lease = _held(manager, creds)
+        with pytest.raises(fastapi.HTTPException) as refused:
+            await delete_and_revoke_credentials(
+                USER_ID, creds, ProviderName.GITHUB, force=True
+            )
+
+    assert refused.value.status_code == 409
+    remove_webhooks.assert_not_awaited()
+    handler.revoke_tokens.assert_not_awaited()
+    lease.delete.assert_not_awaited()
+    lease.release.assert_awaited_once()
+
+
 def _hook_the_provider_refuses_to_delete() -> MagicMock:
     """A repo webhook GitHub answers with a 404 (repo gone) or 403 (admin lost)
     on every attempt."""
