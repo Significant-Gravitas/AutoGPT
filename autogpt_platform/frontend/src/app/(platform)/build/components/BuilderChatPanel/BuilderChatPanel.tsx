@@ -2,6 +2,7 @@
 
 import { ChatInput } from "@/app/(platform)/copilot/components/ChatInput/ChatInput";
 import { ChatMessagesContainer } from "@/app/(platform)/copilot/components/ChatMessagesContainer/ChatMessagesContainer";
+import { CopilotTenantScopeProvider } from "@/app/(platform)/copilot/CopilotTenantScopeContext";
 import { CopilotChatActionsProvider } from "@/app/(platform)/copilot/components/CopilotChatActionsProvider/CopilotChatActionsProvider";
 import { cn } from "@/lib/utils";
 import { useRef } from "react";
@@ -27,6 +28,7 @@ export function BuilderChatPanel({ className }: Props) {
     error,
     stop,
     onSend,
+    followBackendTurn,
     queuedMessages,
     isTurnSettling,
     isBootstrapping,
@@ -65,7 +67,11 @@ export function BuilderChatPanel({ className }: Props) {
       )}
     >
       {isOpen && (
-        <CopilotChatActionsProvider onSend={onSend} chatSurface="builder">
+        <CopilotChatActionsProvider
+          onSend={onSend}
+          onBackendTurn={followBackendTurn}
+          chatSurface="builder"
+        >
           <div
             ref={panelRef}
             role="complementary"
@@ -126,7 +132,10 @@ export function BuilderChatPanel({ className }: Props) {
                   </Text>
                 </div>
               ) : sessionId ? (
-                <>
+                <CopilotTenantScopeProvider
+                  organizationId={tenantScope.organizationId}
+                  teamId={tenantScope.teamId}
+                >
                   <div className="flex min-h-0 flex-1 flex-col">
                     <ChatMessagesContainer
                       messages={messages}
@@ -135,8 +144,6 @@ export function BuilderChatPanel({ className }: Props) {
                       isLoading={false}
                       sessionID={sessionId}
                       queuedMessages={queuedMessages}
-                      organizationId={tenantScope.organizationId}
-                      teamId={tenantScope.teamId}
                       isTurnSettling={isTurnSettling}
                     />
                   </div>
@@ -153,7 +160,7 @@ export function BuilderChatPanel({ className }: Props) {
                       hasSession={true}
                     />
                   </div>
-                </>
+                </CopilotTenantScopeProvider>
               ) : (
                 <div className="flex flex-1 items-center justify-center px-4 py-6">
                   <Text variant="body" leading="5" tone="muted" as="div">
