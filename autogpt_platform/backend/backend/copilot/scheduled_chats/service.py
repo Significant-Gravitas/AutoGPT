@@ -30,6 +30,7 @@ from backend.copilot.scheduled_chats.failure_notices import (
 from backend.copilot.scheduled_chats.forget import owned_routines, resolve_alert
 from backend.copilot.scheduled_chats.jobs import (
     jobs_paused,
+    pause_again,
     pause_jobs,
     resume_jobs,
     unpause,
@@ -41,6 +42,10 @@ from backend.copilot.scheduler_write_lock import scheduler_write_lock
 from backend.util.exceptions import ScheduledChatBusyError
 
 logger = logging.getLogger(__name__)
+
+# Passes a Resume makes over its pause. One is enough unless a run that lost
+# the lock adds its jobs to the pause meanwhile.
+_RESUME_PASSES = 3
 
 
 class ScheduledRun(BaseModel):
@@ -116,12 +121,12 @@ async def _record_scheduled_run(run: ScheduledRun) -> None:
     try:
         row = await _save(
             run,
+            row,
             streak,
             changed or [],
             title,
-            restarted=row is None or streak.failures == 1,
             told=told,
-            replaces_pause=saw_pause,
+            saw_pause=saw_pause,
         )
     except Exception:
         # A pause with no row behind it is never listed or resumed: the chat
@@ -131,7 +136,8 @@ async def _record_scheduled_run(run: ScheduledRun) -> None:
         raise
     if row is None:
         # Another run of this chat paused it after this one read the streak,
-        # and told the owner. That pause stands.
+        # and told the owner. That pause stands, and has the jobs this one
+        # paused.
         return
     if withdraw:
         # A new failure replaced the streak the owner was told about, or the
@@ -168,8 +174,7 @@ async def resume_scheduled_chat(user_id: str, schedule_key: str) -> bool:
             return True
         if row is None or row.pausedAt is None:
             return False
-        await resume_jobs(user_id, row.scheduleIds)
-        await ScheduledChatStreak.prisma().delete(where={"id": row.id})
+        await _resume_and_clear(user_id, row)
         await resolve_alert(user_id, schedule_key)
         if row.sessionId is not None:
             try:
@@ -235,6 +240,31 @@ async def _scheduled_chat_write_lock(
         if not held:
             raise ScheduledChatBusyError("Could not acquire scheduled chat write lock")
         yield
+
+
+async def _resume_and_clear(user_id: str, row: ScheduledChatStreak) -> None:
+    """Resume a pause's jobs, then clear its row as it was read. A run that
+    lost the lock can add its jobs to the row in between (``_join_pause``):
+    another pass resumes those too. If the scheduler refuses one, or more keep
+    coming, the jobs resumed so far are paused again."""
+    resumed: list[str] = []
+    for _ in range(_RESUME_PASSES):
+        try:
+            resumed += await resume_jobs(user_id, row.scheduleIds)
+        except Exception:
+            await pause_again(user_id, resumed)
+            raise
+        if await ScheduledChatStreak.prisma().delete_many(
+            where={"id": row.id, "scheduleIds": {"equals": row.scheduleIds}}
+        ):
+            return
+        latest = await ScheduledChatStreak.prisma().find_unique(where={"id": row.id})
+        if latest is None or latest.pausedAt is None:
+            # The pause ended some other way meanwhile.
+            return
+        row = latest
+    await pause_again(user_id, resumed)
+    raise ScheduledChatBusyError("The scheduled chat's pause kept changing")
 
 
 async def _still_paused(run: ScheduledRun) -> bool:
@@ -310,24 +340,24 @@ async def _schedule_of(run: ScheduledRun) -> tuple[list[str], str]:
 
 async def _save(
     run: ScheduledRun,
+    read: ScheduledChatStreak | None,
     streak: Streak,
     paused_ids: list[str],
     title: str,
     *,
-    restarted: bool,
     told: bool,
-    replaces_pause: bool,
+    saw_pause: bool,
 ) -> ScheduledChatStreak | None:
-    """A streak that restarted gets a new row, so its id names this streak
-    alone: the notes it posts are deduplicated on it. *told* stamps when the
-    owner was told, once.
+    """Save what the run made of the row it *read*. A streak that restarted
+    gets a new row, so its id names this streak alone: the notes it posts are
+    deduplicated on it. *told* stamps when the owner was told, once.
 
-    Two runs of an every-minute chat can finish together. A view of the
-    streak from before a pause never overwrites that pause: its jobs are
-    paused, and a row that says otherwise could never be resumed. Only a run
-    that saw the pause, and found the jobs firing again, replaces it
-    (*replaces_pause*). Returns None, having written nothing, when the pause
-    stands."""
+    Two runs of an every-minute chat can finish together, and one that lost
+    its lock can write long after the next. A view of the streak from before a
+    pause never overwrites that pause: its jobs are paused, and a row that
+    says otherwise could never be resumed. Only a run that saw the pause
+    (*saw_pause*), and found the jobs firing again, replaces it. Returns None
+    when the pause stands, *paused_ids* added to it."""
     now = datetime.now(tz=timezone.utc)
     fields = {
         "scheduleIds": paused_ids,
@@ -346,10 +376,12 @@ async def _save(
     where: ScheduledChatStreakWhereInput = {
         "userId": run.user_id,
         "scheduleKey": run.schedule_key,
+        "pausedAt": read.pausedAt if read is not None and saw_pause else None,
     }
-    if not (streak.paused or replaces_pause):
-        where["pausedAt"] = None
-    if not restarted:
+    if read is not None and streak.failures > 1:
+        if paused_ids:
+            # One started since the read has not failed often enough to pause.
+            where["id"] = read.id
         updated = await ScheduledChatStreak.prisma().update_many(
             where=where, data={**fields, **({"notifiedAt": now} if told else {})}
         )
@@ -357,6 +389,9 @@ async def _save(
             return await ScheduledChatStreak.prisma().find_unique(
                 where=_key(run.user_id, run.schedule_key)
             )
+        if paused_ids:
+            await _join_pause(run, paused_ids)
+            return None
     await ScheduledChatStreak.prisma().delete_many(where=where)
     try:
         return await ScheduledChatStreak.prisma().create(
@@ -370,6 +405,23 @@ async def _save(
     except UniqueViolationError:
         # The paused row the delete left in place.
         return None
+
+
+async def _join_pause(run: ScheduledRun, paused_ids: list[str]) -> None:
+    """The streak a run read is paused or gone by the time it saves its own
+    pause. If a pause stands, add the jobs this run paused, so Resume starts
+    them too. If none does, the chat was resumed or worked since, and a pause
+    saved now would stop it again: raise, so the caller puts the jobs back and
+    the run is sent again."""
+    if not await ScheduledChatStreak.prisma().update_many(
+        where={
+            "userId": run.user_id,
+            "scheduleKey": run.schedule_key,
+            "NOT": [{"pausedAt": None}],
+        },
+        data={"scheduleIds": {"push": paused_ids}},
+    ):
+        raise ScheduledChatBusyError("The streak ended while its chat was being paused")
 
 
 async def _raise_paused(

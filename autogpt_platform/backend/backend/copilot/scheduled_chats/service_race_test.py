@@ -55,7 +55,8 @@ async def test_concurrent_pause_writes_while_the_lease_is_held_or_expired(
     watch_scheduler_lock: Callable[[str, str], asyncio.Event],
     lease_expires: bool,
 ):
-    """Check contention with a live lease and successor writes after expiry."""
+    """Resume restores both runs' jobs, whether the second run waited for the
+    first or, after the first one's lease expired, saved its pause before it."""
     watchdog_seconds = 30
     lock_key = "copilot:scheduled_chat_lock:5:owner:routine-1"
     contention = watch_scheduler_lock("owner", "routine-1")
@@ -105,20 +106,37 @@ async def test_concurrent_pause_writes_while_the_lease_is_held_or_expired(
         notifiedAt=None,
     )
 
+    def matches(where) -> bool:
+        if row is None or where.get("id", row.id) != row.id:
+            return False
+        if "pausedAt" in where and row.pausedAt != where["pausedAt"]:
+            return False
+        if "NOT" in where and row.pausedAt is None:
+            return False
+        return where.get("scheduleIds", {"equals": row.scheduleIds}) == {
+            "equals": row.scheduleIds
+        }
+
     async def update_many(*, where, data) -> int:
         nonlocal row
-        assert row is not None
+        if row is None or not matches(where):
+            return 0
+        if isinstance(data["scheduleIds"], dict):
+            data = {"scheduleIds": [*row.scheduleIds, *data["scheduleIds"]["push"]]}
         row = row.model_copy(update=data)
         return 1
 
-    async def delete(*, where) -> None:
+    async def delete_many(*, where) -> int:
         nonlocal row
+        if not matches(where):
+            return 0
         row = None
+        return 1
 
     rows = MagicMock(
         find_unique=AsyncMock(side_effect=lambda **_: row),
         update_many=AsyncMock(side_effect=update_many),
-        delete=AsyncMock(side_effect=delete),
+        delete_many=AsyncMock(side_effect=delete_many),
         count=AsyncMock(return_value=1),
     )
     mocker.patch.object(ScheduledChatStreak, "prisma", return_value=rows)
@@ -136,7 +154,7 @@ async def test_concurrent_pause_writes_while_the_lease_is_held_or_expired(
     )
     mocker.patch.object(service.alerts, "raise_paused", new_callable=AsyncMock)
     mocker.patch.object(service, "resolve_alert", new_callable=AsyncMock)
-    mocker.patch.object(service, "post_notice", new_callable=AsyncMock)
+    told = mocker.patch.object(service, "post_notice", new_callable=AsyncMock)
 
     failed = RunOutcome(failure=DISCORD_FAILURE, whole_run=True)
 
@@ -167,12 +185,117 @@ async def test_concurrent_pause_writes_while_the_lease_is_held_or_expired(
                 rows.find_unique.assert_awaited_once()
             finish_first_pause.set()
 
-        # Following expiry, the first writer can still reach storage. The
-        # expired-lease case checks the successor's write before that happens.
-        if not lease_expires:
-            assert await resume_scheduled_chat("owner", "routine-1") is True
-            assert row is None
-            assert active == {"job-a", "job-b"}
+        assert active == set()
+        # One pause, told once, whichever run saved it.
+        told.assert_awaited_once()
+        assert await resume_scheduled_chat("owner", "routine-1") is True
+        assert row is None
+        assert active == {"job-a", "job-b"}
+
+
+@pytest.mark.asyncio
+async def test_a_pause_whose_streak_is_gone_is_put_back(
+    scheduler: MagicMock, mocker: MockerFixture
+):
+    """The chat was resumed or worked since the run read it. A pause saved now
+    would stop it again, so the run's job is resumed and the run sent again."""
+    mocker.patch.object(
+        scheduler_write_lock, "get_redis_async", return_value=FakeAtResetRedis()
+    )
+    row = ScheduledChatStreak.model_construct(
+        id="streak-1",
+        scheduleIds=[],
+        failureKey=DISCORD_FAILURE.key,
+        failureKind=DISCORD_FAILURE.kind,
+        provider=DISCORD_FAILURE.provider,
+        tool=DISCORD_FAILURE.tool,
+        failures=2,
+        wholeRunFailures=2,
+        pausedAt=None,
+        notifiedAt=None,
+    )
+    rows = MagicMock(
+        find_unique=AsyncMock(return_value=row),
+        update_many=AsyncMock(return_value=0),
+        create=AsyncMock(),
+    )
+    mocker.patch.object(ScheduledChatStreak, "prisma", return_value=rows)
+
+    with pytest.raises(ScheduledChatBusyError, match="streak ended"):
+        await record_scheduled_run(
+            scheduled_run(
+                "owner",
+                "session-1",
+                RunOutcome(failure=DISCORD_FAILURE, whole_run=True),
+            )
+        )
+
+    scheduler.pause_schedule.assert_awaited_once_with("sched-1", user_id="owner")
+    scheduler.resume_schedule.assert_awaited_once_with("sched-1", user_id="owner")
+    rows.create.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "resumes, error",
+    [
+        ([True, RuntimeError("scheduler down")], "scheduler down"),
+        ([True, True, True], "kept changing"),
+    ],
+    ids=["late-job-refused", "never-settles"],
+)
+async def test_a_resume_that_cannot_take_in_late_jobs_pauses_them_all_again(
+    scheduler: MagicMock, mocker: MockerFixture, resumes, error: str
+):
+    """Each pass finds a job that a run without the lock added meanwhile. Left
+    running, the first job's next run would end the pause without the rest."""
+    mocker.patch.object(
+        scheduler_write_lock, "get_redis_async", return_value=FakeAtResetRedis()
+    )
+    row = ScheduledChatStreak.model_construct(
+        id="streak-1",
+        scheduleIds=["job-0"],
+        sessionId=None,
+        pausedAt=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    )
+
+    async def join(*, where) -> int:
+        nonlocal row
+        assert where["scheduleIds"] == {"equals": row.scheduleIds}
+        added = f"job-{len(row.scheduleIds)}"
+        row = row.model_copy(update={"scheduleIds": [*row.scheduleIds, added]})
+        return 0
+
+    async def resume(schedule_id: str, *, user_id: str) -> bool:
+        if schedule_id in running:
+            return False
+        outcome = next(outcomes)
+        if isinstance(outcome, Exception):
+            raise outcome
+        running.add(schedule_id)
+        return outcome
+
+    async def pause(schedule_id: str, *, user_id: str) -> bool:
+        running.discard(schedule_id)
+        return True
+
+    running: set[str] = set()
+    outcomes = iter(resumes)
+    scheduler.resume_schedule.side_effect = resume
+    scheduler.pause_schedule.side_effect = pause
+    rows = MagicMock(
+        find_unique=AsyncMock(side_effect=lambda **_: row),
+        delete_many=AsyncMock(side_effect=join),
+    )
+    mocker.patch.object(ScheduledChatStreak, "prisma", return_value=rows)
+    resolved = mocker.patch.object(service, "resolve_alert", new_callable=AsyncMock)
+
+    with pytest.raises((RuntimeError, ScheduledChatBusyError), match=error):
+        await resume_scheduled_chat("owner", "sched-1")
+
+    # Still paused and still listed, so the owner can press Resume again.
+    assert running == set()
+    resolved.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -266,7 +389,8 @@ async def test_resume_checks_which_pause_it_observed(
         }
     )
     rows = MagicMock(
-        find_unique=AsyncMock(side_effect=[observed, row]), delete=AsyncMock()
+        find_unique=AsyncMock(side_effect=[observed, row]),
+        delete_many=AsyncMock(return_value=1),
     )
     mocker.patch.object(ScheduledChatStreak, "prisma", return_value=rows)
     resolved = mocker.patch.object(service, "resolve_alert", new_callable=AsyncMock)
@@ -275,9 +399,11 @@ async def test_resume_checks_which_pause_it_observed(
 
     if already_paused:
         scheduler.resume_schedule.assert_not_awaited()
-        rows.delete.assert_not_awaited()
+        rows.delete_many.assert_not_awaited()
         resolved.assert_not_awaited()
     else:
         scheduler.resume_schedule.assert_awaited_once_with("sched-1", user_id="owner")
-        rows.delete.assert_awaited_once_with(where={"id": "streak-1"})
+        rows.delete_many.assert_awaited_once_with(
+            where={"id": "streak-1", "scheduleIds": {"equals": ["sched-1"]}}
+        )
         resolved.assert_awaited_once_with("owner", "sched-1")

@@ -1367,7 +1367,7 @@ def get_service_client(
 # database connection, or a pool with no connection free (`DatabasePoolBusyError`,
 # one of them); a lock or request slot a call outside a request waited out
 # (`ScopeLocksBusyError`); Redis or a webhook's setup lock out of reach; a
-# scheduled chat's write lock held by another writer; an expert whose hire
+# scheduled chat's pause another writer is changing; an expert whose hire
 # couldn't reattach its triggers. Anything else a method raises is its answer,
 # and a new passing condition joins this.
 ASKED_AGAIN_ERRORS: tuple[type[Exception], ...] = (

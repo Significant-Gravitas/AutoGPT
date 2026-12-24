@@ -6,6 +6,8 @@ way the DatabaseManager writes them.
 
 import asyncio
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -39,7 +41,7 @@ from backend.copilot.scheduled_chats.service_fixtures import (
 from backend.copilot.scheduled_chats.service_fixtures import (
     watch_scheduler_lock_fixture as watch_scheduler_lock_fixture,
 )
-from backend.util.exceptions import NotFoundError
+from backend.util.exceptions import NotFoundError, ScheduledChatBusyError
 from backend.util.test import SpinTestServer
 
 logger = logging.getLogger(__name__)
@@ -422,6 +424,97 @@ async def test_two_runs_finishing_together_keep_the_pause(
         scheduler.pause_schedule.assert_awaited_once()
         assert len(await list_paused_scheduled_chats(user_id)) == 1
         assert len(await _notes(session_id)) == 1
+    finally:
+        await _cleanup(user_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("resumed", [False, True], ids=["paused", "resumed"])
+async def test_a_run_that_lost_its_lock_leaves_no_job_behind(
+    server: SpinTestServer, scheduler: MagicMock, mocker, resumed: bool
+):
+    """It paused one fire time and saves that late: after another run paused
+    the other one, or even after Resume. Both fire once Resume has run."""
+    active = {"job-a", "job-b"}
+    first_paused_a = asyncio.Event()
+    finish_first_pause = asyncio.Event()
+
+    async def pause(schedule_id: str, *, user_id: str) -> bool:
+        if schedule_id not in active:
+            return False
+        active.remove(schedule_id)
+        if schedule_id == "job-a":
+            first_paused_a.set()
+            await finish_first_pause.wait()
+        return True
+
+    async def resume(schedule_id: str, *, user_id: str) -> bool:
+        active.add(schedule_id)
+        return True
+
+    @asynccontextmanager
+    async def expired_lock(_key: str) -> AsyncIterator[bool]:
+        yield True
+
+    scheduler.pause_schedule.side_effect = pause
+    scheduler.resume_schedule.side_effect = resume
+    user_id, session_id = await _owner()
+    try:
+        routine = await _routine(user_id)
+        run = _routine_run(user_id, session_id, routine, "job-a")
+        for _ in range(2):
+            await record_scheduled_run(run)
+        mocker.patch(f"{_SERVICE}.scheduler_write_lock", new=expired_lock)
+
+        async with asyncio.timeout(30):
+            late = asyncio.create_task(record_scheduled_run(run))
+            await first_paused_a.wait()
+            await record_scheduled_run(run)
+            assert active == set()
+            if resumed:
+                assert await resume_scheduled_chat(user_id, routine.id) is True
+                # A run since, so the chat has a new streak of its own.
+                await record_scheduled_run(run)
+            finish_first_pause.set()
+            if resumed:
+                with pytest.raises(ScheduledChatBusyError):
+                    await late
+            else:
+                await late
+                assert len(await list_paused_scheduled_chats(user_id)) == 1
+                paused = [n.metadata["headline"] for n in await _notes(session_id)]
+                assert len(paused) == 1
+                assert await resume_scheduled_chat(user_id, routine.id) is True
+
+        assert active == {"job-a", "job-b"}
+        assert await list_paused_scheduled_chats(user_id) == []
+    finally:
+        await _cleanup(user_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_resume_starts_a_job_added_to_the_pause_since_it_was_read(
+    server: SpinTestServer, scheduler: MagicMock
+):
+    """A run that lost its lock adds its job while Resume is under way."""
+    user_id, session_id = await _owner()
+    try:
+        run = _run(user_id, session_id, RunOutcome(failure=_DISCORD, whole_run=True))
+        for _ in range(3):
+            await record_scheduled_run(run)
+
+        async def resume(schedule_id: str, *, user_id: str) -> bool:
+            if scheduler.resume_schedule.await_count == 1:
+                await service._join_pause(run, ["late-job"])
+            return True
+
+        scheduler.resume_schedule.side_effect = resume
+
+        assert await resume_scheduled_chat(user_id, "sched-1") is True
+
+        resumed = {c.args[0] for c in scheduler.resume_schedule.await_args_list}
+        assert resumed == {"sched-1", "late-job"}
+        assert await ScheduledChatStreak.prisma().count(where={"userId": user_id}) == 0
     finally:
         await _cleanup(user_id)
 
