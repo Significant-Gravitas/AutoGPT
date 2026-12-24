@@ -1959,8 +1959,6 @@ async def delete_session(
             detail=f"Session {session_id} not found or access denied",
         )
 
-    await drop_noted_messages(session_id, waiting)
-
     execution_target = session.metadata.execution_target
     if execution_target.kind == "local":
         try:
@@ -2001,6 +1999,9 @@ async def delete_session(
             ),
             name=f"e2b-session-kill-{session_id[:12]}",
         )
+
+    # Last, since what stays goes when a chat is made with the id, or expires.
+    await drop_noted_messages(session_id, waiting)
 
     return Response(status_code=204)
 

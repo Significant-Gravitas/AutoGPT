@@ -7,7 +7,7 @@ import contextlib
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -27,7 +27,9 @@ from backend.copilot.pending_messages import (
     stash_pending_for_persist,
 )
 from backend.data.db import prisma
+from backend.data.redis_client import get_redis_async
 from backend.util.exceptions import DatabaseError
+from backend.util.testing import cancel_left_running
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -35,6 +37,7 @@ SESSIONS = "/api/chat/sessions"
 OLD = PendingMessage(content="for the first chat")
 OLD_SHOWN = PendingMessage(content="the first chat's turn had read this one")
 NEW = PendingMessage(content="for the second chat")
+NEW_SHOWN = PendingMessage(content="the second chat's turn had read this one")
 
 
 @pytest.fixture(autouse=True)
@@ -173,36 +176,63 @@ async def test_a_chat_isnt_made_if_old_messages_cant_be_dropped(
     assert await prisma.chatsession.find_unique(where={"id": chat_id}) is None
 
 
+@pytest.mark.parametrize("silent_when", ["connecting", "deleting"])
 async def test_a_chat_isnt_made_while_redis_doesnt_answer(
-    api: httpx.AsyncClient, accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+    api: httpx.AsyncClient,
+    accounts: Accounts,
+    monkeypatch: pytest.MonkeyPatch,
+    silent_when: str,
 ) -> None:
     """The create gives up and lets go of its database connection, though the
-    call to Redis neither answers nor takes a cancel."""
+    call to Redis neither answers nor takes a cancel. An answer that comes after
+    all costs the chat made since then nothing."""
     person = await accounts.personal()
     chat_id = str(uuid.uuid4())
+    redis = await get_redis_async()
     answered = asyncio.Event()
 
-    async def no_answer(*_keys: str) -> None:
-        while not answered.is_set():
+    async def answer(when: str) -> None:
+        while when == silent_when and not answered.is_set():
             with contextlib.suppress(asyncio.CancelledError):
                 await answered.wait()
 
-    silent = MagicMock(delete=no_answer)
-    monkeypatch.setattr(pending_messages, "_EMPTY_QUEUES_SECONDS", 0.1)
-    with patch.object(
-        pending_messages, "get_redis_async", AsyncMock(return_value=silent)
-    ):
-        creating = asyncio.create_task(_start(api, person, chat_id))
-        try:
-            finished, _ = await asyncio.wait({creating}, timeout=20)
-            assert finished
-            assert isinstance(creating.exception(), DatabaseError)
-        finally:
-            answered.set()
+    async def delete(key: str) -> None:
+        await redis.delete(key)
+        await answer("deleting")
 
-    # Not blocked by a transaction that is still open.
-    assert await prisma.chatsession.find_unique(where={"id": chat_id}) is None
-    assert await _start(api, person, chat_id) == 200
+    async def connect() -> MagicMock:
+        await answer("connecting")
+        return MagicMock(delete=delete)
+
+    creating = asyncio.create_task(_start(api, person, chat_id))
+    try:
+        with monkeypatch.context() as silent:
+            silent.setattr(pending_messages, "_EMPTY_QUEUES_SECONDS", 0.1)
+            silent.setattr(pending_messages, "get_redis_async", connect)
+            finished, _ = await asyncio.wait({creating}, timeout=20)
+        assert finished
+        assert isinstance(creating.exception(), DatabaseError)
+        given_up = _tasks_emptying(chat_id)
+        assert len(given_up) == 1
+
+        # Not blocked by a transaction that is still open.
+        assert await prisma.chatsession.find_unique(where={"id": chat_id}) is None
+        assert await _start(api, person, chat_id) == 200
+        await push_pending_message(chat_id, NEW)
+        await stash_pending_for_persist(chat_id, [NEW_SHOWN])
+    finally:
+        answered.set()
+        await cancel_left_running(creating)
+
+    finished, _ = await asyncio.wait(given_up, timeout=20)
+    assert finished
+    assert await peek_pending_messages(chat_id) == [NEW]
+    assert await drain_pending_for_persist(chat_id) == [NEW_SHOWN]
+
+
+def _tasks_emptying(chat_id: str) -> list[asyncio.Task[Any]]:
+    name = f"empty-queues-{chat_id[:12]}"
+    return [task for task in asyncio.all_tasks() if task.get_name() == name]
 
 
 async def _chat_with_messages(api: httpx.AsyncClient, person: Account) -> str:

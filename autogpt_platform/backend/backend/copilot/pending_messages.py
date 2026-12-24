@@ -44,6 +44,7 @@ from backend.data.redis_helpers import (
     take_list_and_hold,
 )
 from backend.util.background import spawn_background_task
+from backend.util.dropped_cancel import raise_a_dropped_cancel
 
 logger = logging.getLogger(__name__)
 
@@ -658,8 +659,11 @@ async def empty_for_new_chat(session_id: str) -> None:
 
 async def _empty_queues(session_id: str) -> None:
     redis = await get_redis_async()
-    await redis.delete(_buffer_key(session_id))
-    await redis.delete(_persist_queue_key(session_id))
+    for key in (_buffer_key(session_id), _persist_queue_key(session_id)):
+        # Once the create has given up, another may have made the chat, and
+        # what waits by then is that chat's.
+        raise_a_dropped_cancel()
+        await redis.delete(key)
 
 
 async def note_waiting_messages(session_id: str) -> list[str]:
