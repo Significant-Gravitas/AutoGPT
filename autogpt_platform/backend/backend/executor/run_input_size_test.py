@@ -1,3 +1,4 @@
+import re
 from typing import cast
 from unittest.mock import AsyncMock
 
@@ -265,16 +266,40 @@ def test_credentials_copied_into_nodes_get_a_short_title(mocker: MockerFixture):
         {"x": -(2**63) - 1},  # below i64 min
         {"unused": 2**64},  # key no block reads
         {"x": {"nested": [2**64]}},  # nested
+        {"two\nlines (x)": 2**64},  # a name that would break a log line
     ],
 )
 async def test_a_whole_number_outside_64_bits_is_refused_as_bad_input(
     mocker: MockerFixture, construct: AsyncMock, graph_inputs: dict
 ):
     [name] = graph_inputs
-    with pytest.raises(InvalidInputError, match=f"Input `{name}` .* cannot be stored"):
+    expected = f"Input {name!r} holds a value that cannot be stored"
+    with pytest.raises(InvalidInputError, match=re.escape(expected)) as refused:
         await _validate(mocker, _inputs_named_x(1), graph_inputs)
 
+    assert "between -9223372036854775808 and 18446744073709551615" in str(refused.value)
     construct.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_such_a_number_in_a_node_input_override_is_refused_and_logged(
+    mocker: MockerFixture, construct: AsyncMock
+):
+    """Overrides are partly built by us, so the log keeps the original error."""
+    warning = mocker.patch.object(utils.logger, "warning")
+
+    with pytest.raises(InvalidInputError, match="One of the inputs for this run"):
+        await _validate(
+            mocker,
+            _inputs_named_x(1),
+            {},
+            nodes_input_masks={"input-0": {"value": 2**64}},
+        )
+
+    construct.assert_not_awaited()
+    [logged] = warning.call_args.args
+    assert "Integer exceeds 64-bit range" in logged
+    assert str(2**64) not in logged
 
 
 @pytest.mark.asyncio

@@ -1405,7 +1405,7 @@ def _run_input_sizes(
     mask_sizes: dict[str, int] = {}
 
     def graph_input_size(input_name: str, value: Any) -> int:
-        input_sizes[input_name] = _json_size(value, f"Input `{input_name[:100]}`")
+        input_sizes[input_name] = _json_size(value, input_name)
         return input_sizes[input_name]
 
     def node_input_mask_size(node_id: str, node_input_mask: Any) -> int:
@@ -1447,13 +1447,22 @@ def _json_mapping_sizes(
         yield (1 if i else 0) + _json_size(key) + 1 + value_size(key, value)
 
 
-def _json_size(value: Any, name: str = "One of the inputs for this run") -> int:
+def _json_size(value: Any, input_name: str | None = None) -> int:
     try:
         return len(json_dumps(value).encode("utf-8"))
     except (TypeError, OverflowError) as e:
-        # Such as a whole number outside the 64-bit range.
+        if input_name is None:
+            # Overrides and credentials are partly built here, so this could be
+            # a fault of ours. The error names a type or a limit, not the value.
+            logger.warning(f"Could not measure part of a run's input: {e}")
+        named = (
+            "One of the inputs for this run"
+            if input_name is None
+            else f"Input {input_name[:100]!r}"
+        )
         raise InvalidInputError(
-            f"{name} holds a value that cannot be stored: {e}"
+            f"{named} holds a value that cannot be stored. Whole numbers must be "
+            f"between {-(2**63)} and {2**64 - 1}."
         ) from e
 
 
