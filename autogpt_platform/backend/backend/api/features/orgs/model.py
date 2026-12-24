@@ -28,6 +28,13 @@ class CreateOrgRequest(BaseModel):
         pattern=r"^[a-z0-9][a-z0-9-]*$",
     )
     description: str | None = Field(default=None, max_length=MAX_DESCRIPTION_LENGTH)
+    for_team_plan: bool = Field(
+        default=False,
+        description=(
+            "Create it only together with the team plan AutoGPT set up for the "
+            "caller (`team_plan_waiting`); refused (409) when that can't start."
+        ),
+    )
 
 
 class UpdateOrgRequest(BaseModel):
@@ -141,6 +148,21 @@ class DefaultOrgResponse(OrgResponse):
             "than that paywall. Null otherwise, and with organizations off."
         ),
     )
+    team_plan_waiting: bool | None = Field(
+        default=False,
+        description=(
+            "AutoGPT set up a team plan for the caller, which starts when they "
+            "create their team organization. The paywall offers that first. "
+            "Null when that couldn't be read."
+        ),
+    )
+    team_plan_organization_name: str | None = Field(
+        default=None,
+        description=(
+            "The name that organization has to have, when the plan was set up "
+            "for one."
+        ),
+    )
 
 
 class OrgMemberResponse(BaseModel):
@@ -212,12 +234,17 @@ class CreateInvitationRequest(BaseModel):
     def _normalize_email(cls, email: str) -> str:
         # One address, stored lowercase: it goes to the email provider's To
         # field as it is, and the invitee's pending list matches it exactly.
-        email = email.strip().lower()
-        if not email:
-            raise ValueError("email must not be blank")
-        if not _one_address(email):
-            raise ValueError("email must be one email address")
-        return email
+        return one_email_address(email)
+
+
+def one_email_address(email: str) -> str:
+    """*email* trimmed and lowercased, refused unless it is one address."""
+    email = email.strip().lower()
+    if not email:
+        raise ValueError("email must not be blank")
+    if not _one_address(email):
+        raise ValueError("email must be one email address")
+    return email
 
 
 def _one_address(email: str) -> bool:

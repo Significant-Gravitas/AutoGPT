@@ -1,6 +1,7 @@
 import { postV2CancelSessionTask } from "@/app/api/__generated__/endpoints/chat/chat";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import type { UIMessage } from "ai";
+import { sendStop } from "./chatRequestOrder";
 import { resolveInProgressTools } from "./helpers";
 import type { CopilotTenantScope } from "./helpers";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
@@ -52,12 +53,14 @@ export function useCopilotStop({
 
     if (!sessionId) return null;
     try {
-      const res = await postV2CancelSessionTask(
-        sessionId,
-        getTenantRequestInit(
-          sessionTenantScope?.organizationId,
-          sessionTenantScope?.teamId,
-          sessionTenantScope !== undefined,
+      const res = await sendStop(sessionId, () =>
+        postV2CancelSessionTask(
+          sessionId,
+          getTenantRequestInit(
+            sessionTenantScope?.organizationId,
+            sessionTenantScope?.teamId,
+            sessionTenantScope !== undefined,
+          ),
         ),
       );
       if (

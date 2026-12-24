@@ -132,6 +132,13 @@ from backend.copilot.tools.skills import (
 )
 from backend.data.db import prisma as db_client
 from backend.data.db import query_raw_with_schema, transaction
+from backend.data.expert_access import (
+    OWNED_ROWS_SQL,
+    ExpertAccess,
+    expert_access,
+    owned_rows_where,
+    owner_access_where,
+)
 from backend.data.expert_attribution import (
     resolve_attributable_expert as resolve_attributable_expert_row,
 )
@@ -179,7 +186,7 @@ _SETUP_ATTEMPTS = 3
 _SETUP_RETRY_DELAY_SECONDS = 5
 
 
-def _raised_identity(name: str) -> str:
+def raised_identity(name: str) -> str:
     # f-string, not str.format on a template: user names may contain { or },
     # which str.format would choke on.
     return f"I'm {name}, an AI Expert created by you. I use your instructions to help with your work."
@@ -199,7 +206,7 @@ _WORKFLOW_ROW_INCLUDE: prisma.types.ExpertWorkflowInclude = {
     "LibraryAgent": {"include": {"AgentGraph": {"include": {"Nodes": True}}}},
     "StoreListingVersion": True,
 }
-_WORKFLOW_INCLUDE = {
+WORKFLOW_INCLUDE = {
     "Workflows": {
         "where": LIVE_WORKFLOWS,
         "include": _WORKFLOW_ROW_INCLUDE,
@@ -299,7 +306,7 @@ def _library_agent_labels(
     )
 
 
-def _to_model(
+def to_model(
     row: prisma.models.Expert,
     latest_run: prisma.models.AgentGraphExecution | None = None,
     weekly_spend: int = 0,
@@ -381,7 +388,7 @@ async def set_expert_learning_paused(
     updated = await prisma.models.Expert.prisma().update_many(
         where={
             "id": expert_id,
-            "ownerUserId": user_id,
+            **owned_rows_where(user_id),
             "isTemplate": False,
             "isArchived": False,
         },
@@ -455,19 +462,19 @@ async def list_all_templates(
         where=_template_where(search_query, category),
         include=_TEMPLATE_WORKFLOW_INCLUDE,
     )
-    return [_to_model(row) for row in rows]
+    return [to_model(row) for row in rows]
 
 
 async def get_template(template_id: str, user_id: str | None = None) -> Expert | None:
     """One live roster template, read by id rather than found in the roster."""
     row = await _visible_template(template_id, user_id, _TEMPLATE_WORKFLOW_INCLUDE)
-    return _to_model(row) if row else None
+    return to_model(row) if row else None
 
 
 async def _visible_template(
     template_id: str, user_id: str | None, include: prisma.types.ExpertInclude
 ) -> prisma.models.Expert | None:
-    row = await _template_row(template_id, include)
+    row = await template_row(template_id, include)
     if row is None or not await template_visible(row.isDraft, row.accessFlag, user_id):
         return None
     return row
@@ -479,19 +486,18 @@ async def get_held_template(template_id: str, user_id: str) -> Expert | None:
     again, which ``hire_expert`` allows."""
     held = await prisma.models.Expert.prisma().count(
         where={
-            "ownerUserId": user_id,
+            **owner_access_where(user_id),
             "sourceTemplateId": template_id,
             "isArchived": False,
-            "visibility": ResourceVisibility.PRIVATE,
         }
     )
     if not held:
         return None
-    row = await _template_row(template_id, _TEMPLATE_WORKFLOW_INCLUDE)
-    return _to_model(row) if row else None
+    row = await template_row(template_id, _TEMPLATE_WORKFLOW_INCLUDE)
+    return to_model(row) if row else None
 
 
-async def _template_row(
+async def template_row(
     template_id: str, include: prisma.types.ExpertInclude
 ) -> prisma.models.Expert | None:
     """One live template, hidden or not: callers filter it."""
@@ -617,6 +623,15 @@ async def _short_window_spends(
     return dict(await asyncio.gather(*(read(row) for row in wanted)))
 
 
+async def expert_team_names(user_id: str, expert_ids: list[str]) -> dict[str, str]:
+    """The name of the team each of these experts of *user_id*'s is in."""
+    rows = await prisma.models.Expert.prisma().find_many(
+        where={**owner_access_where(user_id), "id": {"in": expert_ids}},
+        include={"Team": True},
+    )
+    return {row.id: row.Team.name for row in rows if row.Team}
+
+
 async def list_experts(
     user_id: str,
     *,
@@ -635,9 +650,8 @@ async def list_experts(
     come back as their unset defaults (``None`` / ``0``) in that case.
     """
     where: prisma.types.ExpertWhereInput = {
-        "isTemplate": False,
+        **owner_access_where(user_id),
         "isArchived": False,
-        "visibility": ResourceVisibility.PRIVATE,
     }
     if organization_id is None:
         organization_id, _ = await get_user_default_team(user_id)
@@ -645,7 +659,6 @@ async def list_experts(
         user_id, organization_id, team_id_restriction, "view"
     ):
         return []
-    where["ownerUserId"] = user_id
     where["organizationId"] = organization_id
     if team_id_restriction is not None:
         where["teamId"] = team_id_restriction
@@ -654,14 +667,14 @@ async def list_experts(
         include=_ROSTER_WORKFLOW_INCLUDE,
     )
     if not with_metrics:
-        return [_to_model(row) for row in rows]
+        return [to_model(row) for row in rows]
     latest_runs = await _latest_runs([row.id for row in rows])
     weekly_spends = await _weekly_spends([row.id for row in rows])
     spend_read_at = spend_now()
     short_spends = await _short_window_spends(rows, spend_read_at)
     credential_providers = await _credential_providers(user_id, rows)
     return [
-        _to_model(
+        to_model(
             row,
             latest_runs.get(row.id),
             weekly_spends.get(row.id, 0),
@@ -704,10 +717,10 @@ async def list_expert_identities(
     Raw SQL rather than a Prisma projection: ``find_many`` has no partial
     ``select`` in prisma-client-py, so the ORM path would hydrate every Expert
     column (including the Soul text this endpoint exists to avoid) on every
-    copilot mount. Only ``{schema_prefix}`` is interpolated — a server-side
-    constant from settings, never request data — and ``user_id`` is bound as
-    ``$1``. ``experts_db_test.py`` asserts the selected columns so a
-    ``schema.prisma`` rename fails in CI instead of at runtime.
+    copilot mount. Only ``{schema_prefix}`` and ``OWNED_ROWS_SQL`` are
+    interpolated, both server-side constants and never request data, and
+    ``user_id`` is bound as ``$1``. ``experts_db_test.py`` asserts the selected
+    columns so a ``schema.prisma`` rename fails in CI instead of at runtime.
     """
     if organization_id is None:
         organization_id, _ = await get_user_default_team(user_id)
@@ -716,7 +729,7 @@ async def list_expert_identities(
     ):
         return []
     return await query_raw_with_schema(
-        """
+        f"""
         SELECT "id", "name", "avatarUrl" AS "avatar_url", "color", "role",
                "jobTitle" AS "job_title", "isArchived" AS "is_archived",
                CASE
@@ -725,8 +738,8 @@ async def list_expert_identities(
                    ELSE NULL
                END AS "autopilot_mode",
                "createdAt" AS "created_at"
-        FROM {schema_prefix}"Expert"
-        WHERE "ownerUserId" = $1 AND "isTemplate" = false AND "organizationId" = $2
+        FROM {{schema_prefix}}"Expert"
+        WHERE {OWNED_ROWS_SQL} AND "isTemplate" = false AND "organizationId" = $2
         """,
         user_id,
         organization_id,
@@ -756,10 +769,8 @@ async def active_expert_ids(user_id: str, expert_ids: set[str]) -> set[str]:
     rows = await prisma.models.Expert.prisma().find_many(
         where={
             "id": {"in": sorted(expert_ids)},
-            "ownerUserId": user_id,
-            "isTemplate": False,
+            **owner_access_where(user_id),
             "isArchived": False,
-            "visibility": ResourceVisibility.PRIVATE,
         }
     )
     accessible = {
@@ -820,9 +831,7 @@ async def get_expert(
     """
     where: prisma.types.ExpertWhereInput = {
         "id": expert_id,
-        "ownerUserId": user_id,
-        "isTemplate": False,
-        "visibility": ResourceVisibility.PRIVATE,
+        **owner_access_where(user_id),
     }
     if organization_id is None:
         organization_id, _ = await get_user_default_team(user_id)
@@ -834,7 +843,7 @@ async def get_expert(
         where["isArchived"] = False
     row = await prisma.models.Expert.prisma().find_first(
         where=where,
-        include=_WORKFLOW_INCLUDE if include_workflows else None,
+        include=WORKFLOW_INCLUDE if include_workflows else None,
     )
     if (
         row is None
@@ -847,7 +856,7 @@ async def get_expert(
     latest_runs = await _latest_runs([row.id])
     spend_read_at = spend_now()
     short_spends = await _short_window_spends([row], spend_read_at)
-    expert = _to_model(
+    expert = to_model(
         row,
         latest_runs.get(row.id),
         await get_weekly_spend(row.id),
@@ -875,12 +884,10 @@ async def list_expert_runs(
     expert = await prisma.models.Expert.prisma().find_first(
         where={
             "id": expert_id,
-            "ownerUserId": user_id,
-            "isTemplate": False,
+            **owner_access_where(user_id),
             "isArchived": False,
-            "visibility": ResourceVisibility.PRIVATE,
         },
-        include=_WORKFLOW_INCLUDE,
+        include=WORKFLOW_INCLUDE,
     )
     if expert is None:
         raise ExpertNotFoundError(expert_id)
@@ -1154,7 +1161,7 @@ async def expert_row_exists(user_id: str, expert_id: str) -> bool:
     count = await prisma.models.Expert.prisma().count(
         where={
             "id": expert_id,
-            "ownerUserId": user_id,
+            **owned_rows_where(user_id),
             "isTemplate": False,
         }
     )
@@ -1164,7 +1171,7 @@ async def expert_row_exists(user_id: str, expert_id: str) -> bool:
 async def expert_setup_status(user_id: str, expert_id: str) -> ExpertSetupStatus:
     """Where the owner's expert is in its hire setup; "ready" if not found."""
     row = await prisma.models.Expert.prisma().find_first(
-        where={"id": expert_id, "ownerUserId": user_id}
+        where={"id": expert_id, **owned_rows_where(user_id)}
     )
     return _setup_status(row) if row is not None else "ready"
 
@@ -1198,7 +1205,7 @@ async def check_private_expert(user_id: str, expert_id: str) -> CheckedExpert:
     row = await _active_private_expert_row(user_id, expert_id)
     organization_id, team_id = await _private_expert_owner_scope(user_id, row)
     return CheckedExpert(
-        expert=_to_model(row), organization_id=organization_id, team_id=team_id
+        expert=to_model(row), organization_id=organization_id, team_id=team_id
     )
 
 
@@ -1208,10 +1215,8 @@ async def _active_private_expert_row(
     expert = await prisma.models.Expert.prisma().find_first(
         where={
             "id": expert_id,
-            "ownerUserId": user_id,
-            "isTemplate": False,
+            **owner_access_where(user_id),
             "isArchived": False,
-            "visibility": ResourceVisibility.PRIVATE,
         }
     )
     if expert is None:
@@ -1265,7 +1270,7 @@ async def _hire_expert_impl(
     organization_id: str | None = None,
     via: HireVia | None = None,
 ) -> HireResult:
-    template = await _template_row(template_id, _WORKFLOW_INCLUDE)
+    template = await template_row(template_id, WORKFLOW_INCLUDE)
     if template is None:
         raise ExpertTemplateNotFoundError(template_id)
     # A template the user may not see takes no new hire, but a hire of it they
@@ -1278,37 +1283,13 @@ async def _hire_expert_impl(
         user_id, organization_id
     )
 
-    # Copy the plain description, never the template's sample envelope: a hire
-    # that skips the voice pick must not leave raw JSON in the prompt, and the
-    # pick (when made) overwrites this via the soul PATCH anyway.
-    presentation = template_presentation(template)
-    template_voice, _ = decode_voice_preferences(template.voicePreferences)
     create_data: prisma.types.ExpertCreateInput = {
+        **template_copy(template, name),
         "ownerUserId": user_id,
-        "name": name or template.name,
-        "avatarUrl": presentation["avatarUrl"],
-        "color": template.color,
-        "role": template.role,
-        "jobTitle": template.jobTitle,
-        "tagline": presentation["tagline"],
-        "bio": presentation["bio"],
-        # The bundled installs below record each name, so the row lists only
-        # skills the hire actually owns.
-        "skills": [],
-        "categories": template.categories or [],
-        # No dayOne: it is the template's pre-hire promise, not the hire's.
-        "identity": presentation["identity"],
-        "voicePreferences": template_voice,
-        "boundaries": template.boundaries,
-        "sourceTemplateId": template.id,
         "organizationId": organization_id,
         "teamId": team_id,
         "visibility": ResourceVisibility.PRIVATE,
     }
-    if template.toolProfile is not None:
-        create_data["toolProfile"] = template.toolProfile
-    create_data["setupStatus"] = prisma.enums.ExpertSetupStatus.INSTALLING
-    create_data["setupStartedAt"] = datetime.now(UTC)
 
     try:
         expert, state = await _reserve_hired_expert(
@@ -1346,7 +1327,7 @@ async def _hire_expert_impl(
         )
     # A hire that runs setup is counted by its job, once its preloads are
     # known; an idempotent re-hire of an already-active expert is not a hire.
-    if state == "created" or await _claim_setup(expert.id):
+    if state == "created" or await claim_setup(expert.id):
         spawn_background_task(
             _run_hire_setup(
                 user_id,
@@ -1362,7 +1343,42 @@ async def _hire_expert_impl(
             expert = await _reload_expert(expert)
     elif state == "revived":
         _emit_expert_hired(user_id, expert, template.id, 0, surface, via)
-    return HireResult.of(_to_model(expert), joined=state != "existing")
+    return HireResult.of(to_model(expert), joined=state != "existing")
+
+
+def template_copy(
+    template: prisma.models.Expert, name: str | None
+) -> prisma.types.ExpertCreateInput:
+    """What a new hire of *template* takes from it, its setup just started.
+    Who owns the hire and where it lives are the caller's to add."""
+    # Copy the plain description, never the template's sample envelope: a hire
+    # that skips the voice pick must not leave raw JSON in the prompt, and the
+    # pick (when made) overwrites this via the soul PATCH anyway.
+    presentation = template_presentation(template)
+    template_voice, _ = decode_voice_preferences(template.voicePreferences)
+    copied: prisma.types.ExpertCreateInput = {
+        "name": name or template.name,
+        "avatarUrl": presentation["avatarUrl"],
+        "color": template.color,
+        "role": template.role,
+        "jobTitle": template.jobTitle,
+        "tagline": presentation["tagline"],
+        "bio": presentation["bio"],
+        # The bundled installs record each name, so the row lists only skills
+        # the hire actually owns.
+        "skills": [],
+        "categories": template.categories or [],
+        # No dayOne: it is the template's pre-hire promise, not the hire's.
+        "identity": presentation["identity"],
+        "voicePreferences": template_voice,
+        "boundaries": template.boundaries,
+        "sourceTemplateId": template.id,
+        "setupStatus": prisma.enums.ExpertSetupStatus.INSTALLING,
+        "setupStartedAt": datetime.now(UTC),
+    }
+    if template.toolProfile is not None:
+        copied["toolProfile"] = template.toolProfile
+    return copied
 
 
 def _schedule_expert_memory(user_id: str, expert_id: str) -> None:
@@ -1402,12 +1418,12 @@ def _emit_expert_hired(
 
 async def _reload_expert(row: prisma.models.Expert) -> prisma.models.Expert:
     refreshed = await prisma.models.Expert.prisma().find_unique(
-        where={"id": row.id}, include=_WORKFLOW_INCLUDE
+        where={"id": row.id}, include=WORKFLOW_INCLUDE
     )
     return refreshed or row
 
 
-async def _claim_setup(expert_id: str) -> bool:
+async def claim_setup(expert_id: str) -> bool:
     """Take the setup lease of a hire whose setup failed or whose job died.
 
     One conditional update, so two concurrent re-hires start one job.
@@ -1468,8 +1484,8 @@ async def _run_hire_setup(
     if failures is None:
         failed_preloads = await _uninstalled_preloads(expert_id, template_id)
         failures = failed_preloads
-    settled = await prisma.models.Expert.prisma().update(
-        where={"id": expert_id},
+    settled = await prisma.models.Expert.prisma().update_many(
+        where={"id": expert_id, **owned_rows_where(user_id)},
         data={
             "setupStatus": (
                 prisma.enums.ExpertSetupStatus.READY
@@ -1479,9 +1495,12 @@ async def _run_hire_setup(
             "setupFailures": failures or [],
         },
     )
-    if count_hire and settled is not None:
+    if not count_hire or not settled:
+        return
+    hire = await prisma.models.Expert.prisma().find_unique(where={"id": expert_id})
+    if hire is not None:
         _emit_expert_hired(
-            user_id, settled, template_id, len(failed_preloads), surface, via
+            user_id, hire, template_id, len(failed_preloads), surface, via
         )
 
 
@@ -1489,7 +1508,7 @@ async def _uninstalled_preloads(expert_id: str, template_id: str) -> list[str]:
     """The template's preloads the hire still lacks, for a setup that never
     got far enough to name its failures."""
     template = await prisma.models.Expert.prisma().find_unique(
-        where={"id": template_id}, include=_WORKFLOW_INCLUDE
+        where={"id": template_id}, include=WORKFLOW_INCLUDE
     )
     installed = {
         w.storeListingVersionId
@@ -1510,7 +1529,7 @@ async def _install_hire_contents(
     """Install what the hire does not have yet; return the preloads, then
     the skills and routines, that still failed."""
     template = await prisma.models.Expert.prisma().find_unique(
-        where={"id": template_id}, include=_WORKFLOW_INCLUDE
+        where={"id": template_id}, include=WORKFLOW_INCLUDE
     )
     expert = await prisma.models.Expert.prisma().find_unique(
         where={"id": expert_id},
@@ -1564,17 +1583,17 @@ async def _reserve_hired_expert(
         await _lock_expert_creation(tx, user_id)
         existing = await tx.expert.find_first(
             where={
-                "ownerUserId": user_id,
+                **owned_rows_where(user_id),
                 "sourceTemplateId": template_id,
                 "organizationId": organization_id,
             },
-            include=_WORKFLOW_INCLUDE,
+            include=WORKFLOW_INCLUDE,
         )
         if existing is not None:
             # Fail closed on a hire that would resolve to a non-PRIVATE row:
             # idempotent re-hire must never hand back an expert the rest of
             # the API hides (mirrors get_expert's visibility filter).
-            if existing.visibility != ResourceVisibility.PRIVATE:
+            if expert_access(user_id, existing) is not ExpertAccess.OWNER:
                 raise ExpertNotFoundError(existing.id)
             if existing.organizationId not in (
                 None,
@@ -1592,7 +1611,7 @@ async def _reserve_hired_expert(
                     existing = await tx.expert.update(
                         where={"id": existing_id},
                         data=scope_data,
-                        include=_WORKFLOW_INCLUDE,
+                        include=WORKFLOW_INCLUDE,
                     )
                     if existing is None:
                         raise ExpertNotFoundError(existing_id)
@@ -1603,7 +1622,7 @@ async def _reserve_hired_expert(
             revived = await tx.expert.update(
                 where={"id": existing.id},
                 data={"isArchived": False, **scope_data},
-                include=_WORKFLOW_INCLUDE,
+                include=WORKFLOW_INCLUDE,
             )
             if revived is None:
                 raise ExpertNotFoundError(existing.id)
@@ -1614,7 +1633,7 @@ async def _reserve_hired_expert(
         await _ensure_active_expert_capacity(tx, user_id)
         created = await tx.expert.create(
             data=create_data,
-            include=_WORKFLOW_INCLUDE,
+            include=WORKFLOW_INCLUDE,
         )
         return created, "created"
 
@@ -1645,7 +1664,7 @@ async def _resume_revived_hire(row: prisma.models.Expert) -> prisma.models.Exper
     # Resume/reattach mutated pause state and workflow scheduleIds after `row`
     # was read — reload so the result isn't stale.
     refreshed = await prisma.models.Expert.prisma().find_unique(
-        where={"id": row.id}, include=_WORKFLOW_INCLUDE
+        where={"id": row.id}, include=WORKFLOW_INCLUDE
     )
     return refreshed or row
 
@@ -1660,8 +1679,8 @@ async def _rollback_revive(owner_user_id: str, expert_id: str) -> None:
         await scheduling.pause_expert_schedules(
             owner_user_id, expert_id, reason="Expert re-hire did not complete"
         )
-        await prisma.models.Expert.prisma().update(
-            where={"id": expert_id},
+        await prisma.models.Expert.prisma().update_many(
+            where={"id": expert_id, **owned_rows_where(owner_user_id)},
             data={"isArchived": True},
         )
         await scheduling.detach_expert_triggers(owner_user_id, expert_id)
@@ -1680,7 +1699,7 @@ async def _lock_expert_creation(tx: prisma.Prisma, user_id: str) -> None:
 async def _ensure_active_expert_capacity(tx: prisma.Prisma, user_id: str) -> None:
     active_count = await tx.expert.count(
         where={
-            "ownerUserId": user_id,
+            **owned_rows_where(user_id),
             "isTemplate": False,
             "isArchived": False,
         }
@@ -1693,7 +1712,7 @@ async def count_active_experts(user_id: str) -> int:
     """Active hired experts. Lock-free, for preview-time capacity checks only;
     the creation transaction re-enforces the cap."""
     return await prisma.models.Expert.prisma().count(
-        where={"ownerUserId": user_id, "isTemplate": False, "isArchived": False}
+        where={**owned_rows_where(user_id), "isTemplate": False, "isArchived": False}
     )
 
 
@@ -1701,7 +1720,7 @@ async def count_raised_experts(user_id: str) -> int:
     """Lifetime raised experts, archived included. Same preview-only caveat."""
     return await prisma.models.Expert.prisma().count(
         where={
-            "ownerUserId": user_id,
+            **owned_rows_where(user_id),
             "isTemplate": False,
             "sourceTemplateId": None,
         }
@@ -1791,7 +1810,7 @@ async def create_raised_expert(
                         s for s in (expert.skills or []) if s not in dropped_skills
                     ]
                 },
-                include=_WORKFLOW_INCLUDE,
+                include=WORKFLOW_INCLUDE,
             )
             or expert
         )
@@ -1812,7 +1831,7 @@ async def create_raised_expert(
         if hydrated is None:
             raise ExpertNotFoundError(expert.id)
     else:
-        hydrated = _to_model(expert)
+        hydrated = to_model(expert)
     return RaiseResult(expert=hydrated, failed_attachments=failed_attachments)
 
 
@@ -1839,7 +1858,7 @@ async def _write_drafted_profile(
             },
         )
         return (
-            await client.find_unique(where={"id": expert.id}, include=_WORKFLOW_INCLUDE)
+            await client.find_unique(where={"id": expert.id}, include=WORKFLOW_INCLUDE)
             or expert
         )
     except (prisma.errors.PrismaError, httpx.HTTPError):
@@ -1905,7 +1924,7 @@ async def _create_raised_expert_row(
         await _ensure_active_expert_capacity(tx, user_id)
         lifetime_raised_count = await tx.expert.count(
             where={
-                "ownerUserId": user_id,
+                **owned_rows_where(user_id),
                 "isTemplate": False,
                 "sourceTemplateId": None,
             }
@@ -1923,14 +1942,14 @@ async def _create_raised_expert_row(
                 "role": role or "",
                 "jobTitle": job_title,
                 "tagline": tagline,
-                "identity": about or _raised_identity(name),
+                "identity": about or raised_identity(name),
                 "voicePreferences": voice_preferences or "",
                 "boundaries": boundaries or "",
                 "weeklyBudget": weekly_budget,
                 "skills": skills or [],
                 "categories": categories or [],
             },
-            include=_WORKFLOW_INCLUDE,
+            include=WORKFLOW_INCLUDE,
         )
 
 
@@ -1966,10 +1985,8 @@ async def update_skills(
     row = await prisma.models.Expert.prisma().find_first(
         where={
             "id": expert_id,
-            "ownerUserId": user_id,
-            "isTemplate": False,
+            **owner_access_where(user_id),
             "isArchived": False,
-            "visibility": ResourceVisibility.PRIVATE,
         }
     )
     if row is None:
@@ -2096,7 +2113,7 @@ async def add_expert_skill_names(
     await _rewrite_skill_names(
         {
             "id": expert_id,
-            "ownerUserId": user_id,
+            **owned_rows_where(user_id),
             "isTemplate": False,
             "isArchived": False,
         },
@@ -2117,7 +2134,7 @@ def _with_names(current: list[str], names: list[str]) -> list[str]:
 async def remove_expert_skill_name(user_id: str, expert_id: str, name: str) -> None:
     """Forget a skill the expert no longer owns, in any spelling of its name."""
     await _rewrite_skill_names(
-        {"id": expert_id, "ownerUserId": user_id},
+        {"id": expert_id, **owned_rows_where(user_id)},
         lambda names: [n for n in names if skill_name_key(n) != skill_name_key(name)],
     )
 
@@ -2156,10 +2173,8 @@ async def _owned_active_expert(
     row = await prisma.models.Expert.prisma().find_first(
         where={
             "id": expert_id,
-            "ownerUserId": user_id,
-            "isTemplate": False,
+            **owner_access_where(user_id),
             "isArchived": False,
-            "visibility": ResourceVisibility.PRIVATE,
         }
     )
 
@@ -2180,7 +2195,7 @@ async def update_soul(user_id: str, expert_id: str, soul: ExpertSoulUpdate) -> E
     before = await prisma.models.Expert.prisma().find_first(
         where={
             "id": expert_id,
-            "ownerUserId": user_id,
+            **owned_rows_where(user_id),
             "isTemplate": False,
             "isArchived": False,
         },
@@ -2188,10 +2203,8 @@ async def update_soul(user_id: str, expert_id: str, soul: ExpertSoulUpdate) -> E
     updated = await prisma.models.Expert.prisma().update_many(
         where={
             "id": expert_id,
-            "ownerUserId": user_id,
-            "isTemplate": False,
+            **owner_access_where(user_id),
             "isArchived": False,
-            "visibility": ResourceVisibility.PRIVATE,
         },
         data={
             "name": soul.name,
@@ -2219,10 +2232,8 @@ async def update_avatar(user_id: str, expert_id: str, avatar_url: str | None) ->
     updated = await prisma.models.Expert.prisma().update_many(
         where={
             "id": expert_id,
-            "ownerUserId": user_id,
-            "isTemplate": False,
+            **owner_access_where(user_id),
             "isArchived": False,
-            "visibility": ResourceVisibility.PRIVATE,
         },
         data={"avatarUrl": avatar_url},
     )
@@ -2265,10 +2276,8 @@ async def update_budget(
     updated = await prisma.models.Expert.prisma().update_many(
         where={
             "id": expert_id,
-            "ownerUserId": user_id,
-            "isTemplate": False,
+            **owner_access_where(user_id),
             "isArchived": False,
-            "visibility": ResourceVisibility.PRIVATE,
         },
         data=data,
     )
@@ -2297,10 +2306,8 @@ async def reset_budget_window(
     owned = await prisma.models.Expert.prisma().find_first(
         where={
             "id": expert_id,
-            "ownerUserId": user_id,
-            "isTemplate": False,
+            **owner_access_where(user_id),
             "isArchived": False,
-            "visibility": ResourceVisibility.PRIVATE,
         }
     )
     if owned is None:
@@ -2348,10 +2355,8 @@ async def update_autopilot_mode(
     updated = await prisma.models.Expert.prisma().update_many(
         where={
             "id": expert_id,
-            "ownerUserId": user_id,
-            "isTemplate": False,
+            **owner_access_where(user_id),
             "isArchived": False,
-            "visibility": ResourceVisibility.PRIVATE,
         },
         data={"autopilotMode": mode},
     )
@@ -2408,10 +2413,8 @@ async def update_soul_if_current(
     updated = await prisma.models.Expert.prisma().update_many(
         where={
             "id": expert_id,
-            "ownerUserId": user_id,
-            "isTemplate": False,
+            **owner_access_where(user_id),
             "isArchived": False,
-            "visibility": ResourceVisibility.PRIVATE,
             "name": expected_name,
             "identity": expected_identity,
             "voicePreferences": expected_voice_preferences,
@@ -2477,7 +2480,7 @@ async def update_soul_fields(
     updated = await prisma.models.Expert.prisma().update_many(
         where={
             "id": expert_id,
-            "ownerUserId": user_id,
+            **owned_rows_where(user_id),
             "isTemplate": False,
             "isArchived": False,
         },
@@ -2531,7 +2534,7 @@ async def update_soul_fields_if_current(
     updated = await prisma.models.Expert.prisma().update_many(
         where={
             "id": expert_id,
-            "ownerUserId": user_id,
+            **owned_rows_where(user_id),
             "isTemplate": False,
             "isArchived": False,
             **comparisons,
@@ -2562,7 +2565,7 @@ async def _holds_soul(
     held = await prisma.models.Expert.prisma().find_first(
         where={
             "id": expert_id,
-            "ownerUserId": user_id,
+            **owned_rows_where(user_id),
             "isTemplate": False,
             "isArchived": False,
             # The update's fields as a filter: each is a plain string set
@@ -2724,10 +2727,8 @@ async def install_workflow(
     expert = await prisma.models.Expert.prisma().find_first(
         where={
             "id": expert_id,
-            "ownerUserId": user_id,
-            "isTemplate": False,
+            **owner_access_where(user_id),
             "isArchived": False,
-            "visibility": ResourceVisibility.PRIVATE,
         }
     )
     if expert is None:
@@ -2848,10 +2849,8 @@ async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> lis
     expert = await prisma.models.Expert.prisma().find_first(
         where={
             "id": expert_id,
-            "ownerUserId": user_id,
-            "isTemplate": False,
+            **owner_access_where(user_id),
             "isArchived": False,
-            "visibility": ResourceVisibility.PRIVATE,
         }
     )
     if expert is None:
@@ -2885,7 +2884,7 @@ async def get_workflow_label(
     row = await prisma.models.ExpertWorkflow.prisma().find_first(
         where={
             "id": workflow_id,
-            "Expert": {"is": {"ownerUserId": user_id, "isTemplate": False}},
+            "Expert": {"is": {**owned_rows_where(user_id), "isTemplate": False}},
         },
         include={
             "LibraryAgent": {"include": {"AgentGraph": True}},
@@ -2941,7 +2940,7 @@ async def resolve_expert_for_graph(
         where={
             "Expert": {
                 "is": {
-                    "ownerUserId": user_id,
+                    **owned_rows_where(user_id),
                     "isTemplate": False,
                     "isArchived": False,
                 }
@@ -2951,7 +2950,9 @@ async def resolve_expert_for_graph(
         include={"Expert": True},
     )
     for row in rows:
-        if row.Expert and row.Expert.visibility != ResourceVisibility.PRIVATE:
+        if row.Expert and (
+            expert_access(user_id, row.Expert) is not ExpertAccess.OWNER
+        ):
             raise ExpertNotFoundError(row.expertId)
     expert_ids = {row.expertId for row in rows}
     if len(expert_ids) != 1:
@@ -2986,10 +2987,8 @@ async def archive_expert(user_id: str, expert_id: str) -> None:
     updated = await prisma.models.Expert.prisma().update_many(
         where={
             "id": expert_id,
-            "ownerUserId": user_id,
-            "isTemplate": False,
+            **owner_access_where(user_id),
             "isArchived": False,
-            "visibility": ResourceVisibility.PRIVATE,
         },
         data={"isArchived": True},
     )
@@ -2997,9 +2996,7 @@ async def archive_expert(user_id: str, expert_id: str) -> None:
         already_archived = await prisma.models.Expert.prisma().find_first(
             where={
                 "id": expert_id,
-                "ownerUserId": user_id,
-                "isTemplate": False,
-                "visibility": ResourceVisibility.PRIVATE,
+                **owner_access_where(user_id),
             },
         )
         if already_archived is None:
@@ -3087,7 +3084,7 @@ async def assign_pod(user_id: str, expert_id: str, pod_id: str | None) -> Expert
         updated = await prisma.models.Expert.prisma().update_many(
             where={
                 "id": expert_id,
-                "ownerUserId": user_id,
+                **owned_rows_where(user_id),
                 "isTemplate": False,
                 "isArchived": False,
             },

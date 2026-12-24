@@ -1558,6 +1558,21 @@ class GraphModel(Graph, GraphMeta):
         """
         return GraphModelWithoutNodes.model_validate(self, from_attributes=True)
 
+    def owned_as(self, saved: GraphMeta) -> Self:
+        """This graph with the owner and place *saved*, its stored version,
+        has. A graph built from a request only knows who sent it; who owns it
+        and where it lives are decided as it is saved."""
+        return self.model_copy(
+            update={
+                "user_id": saved.user_id,
+                "owner_type": saved.owner_type,
+                "created_by_user_id": saved.created_by_user_id,
+                "created_at": saved.created_at,
+                "organization_id": saved.organization_id,
+                "team_id": saved.team_id,
+            }
+        )
+
     def shared_copy(
         self, stripped_sub_graphs: dict[int, BaseGraph] | None = None
     ) -> Self:
@@ -3045,8 +3060,8 @@ async def owned_graph_scopes(
 
 
 # Whether anything outside the owner's own rows still points at the graph:
-# another user's library entry, preset or run, or any store listing version
-# (the StoreListingVersion → AgentGraph FK is RESTRICT whoever owns the
+# another user's or a team's library entry, another user's preset or run, or
+# any store listing version (the StoreListingVersion → AgentGraph FK is RESTRICT whoever owns the
 # listing, and expert workflows hang off listing versions). Mirrors the
 # shared-agent predicate used for account deletion (#15487), minus its
 # sub-agent recursion: deleting this graph doesn't touch its sub-agents. A
@@ -3055,7 +3070,9 @@ async def owned_graph_scopes(
 _GRAPH_SHARED_QUERY = """
     SELECT
       EXISTS (SELECT 1 FROM {schema_prefix}"LibraryAgent" la
-               WHERE la."agentGraphId" = $1 AND la."userId" <> $2)
+               WHERE la."agentGraphId" = $1
+                 AND (la."userId" <> $2
+                      OR (la."userId" IS NULL AND la."ownerType" = 'TEAM')))
       OR EXISTS (SELECT 1 FROM {schema_prefix}"AgentPreset" p
                   WHERE p."agentGraphId" = $1 AND p."userId" <> $2)
       OR EXISTS (SELECT 1 FROM {schema_prefix}"AgentGraphExecution" e

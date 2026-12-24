@@ -95,8 +95,8 @@ vi.mock("../../../NewControlPanel/NewControlPanel", () => ({
     <div data-testid="control-panel" data-readonly={String(!!isReadOnly)} />
   ),
 }));
-vi.mock("../../../ReadOnlyBanner/ReadOnlyBanner", () => ({
-  ReadOnlyBanner: () => <div data-testid="read-only-banner" />,
+vi.mock("../../../ReadOnlyControls/ReadOnlyControls", () => ({
+  ReadOnlyControls: () => <div data-testid="read-only-banner" />,
 }));
 vi.mock("../../../BuilderActions/BuilderActions", () => ({
   BuilderActions: () => <div data-testid="builder-actions" />,

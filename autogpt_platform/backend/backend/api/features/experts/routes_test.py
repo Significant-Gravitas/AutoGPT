@@ -155,7 +155,7 @@ def _make_raised_expert(
         name=name,
         role=role,
         tagline=None,
-        identity=experts_db._raised_identity(name),
+        identity=experts_db.raised_identity(name),
         voice_preferences=voice_preferences,
         boundaries="",
         source_template_id=None,

@@ -20,7 +20,11 @@ from pydantic import SecretStr
 from sentry_sdk.integrations.asgi import SentryAsgiMiddleware
 
 from backend.api.features.chat import routes as chat_routes
-from backend.api.features.chat.routes import _strip_injected_context
+from backend.api.features.chat.routes import (
+    QueuePendingMessageRequest,
+    StreamChatRequest,
+    _strip_injected_context,
+)
 from backend.copilot import pending_messages as pending_messages_module
 from backend.copilot import transports as chat_transports
 from backend.copilot.at_reset import cancel_resume_at_reset_in_background
@@ -49,6 +53,7 @@ from backend.copilot.onboarding_interview import (
     INTERVIEW_TURN_CAP,
     InterviewTurnPlan,
 )
+from backend.copilot.pending_messages import PendingMessage
 from backend.copilot.rate_limit import SubscriptionTier, UserPaywalledError
 from backend.copilot.response_model import (
     StreamFinish,
@@ -64,6 +69,7 @@ from backend.copilot.tools.local_pc_machine import (
 )
 from backend.copilot.tools.local_pc_shim import ShimHello
 from backend.copilot.tools.models import ExpertSoulUpdatedResponse
+from backend.copilot.tree import ENVELOPE_KEY, HELD_IN_TREES_KEY, TREE_KEY
 from backend.data import db_accessors
 from backend.data.entitlement import paywall_message
 from backend.data.model import HostScopedCredentials, OAuth2Credentials
@@ -77,6 +83,7 @@ from backend.integrations.oauth.microsoft_365_copilot import (
     Microsoft365CopilotDeviceAuthHandler,
 )
 from backend.integrations.providers import ProviderName
+from backend.platform_linking.models import BotChatRequest
 from backend.util.exceptions import DatabaseError, NotFoundError
 from backend.util.sandbox_limits import SandboxLimitError
 from backend.util.settings import BehaveAs
@@ -1021,6 +1028,65 @@ def test_stream_chat_collapses_same_text_only_without_a_client_id(
 
     assert response.status_code == 200
     assert mocks.enqueue.await_args.kwargs["dedupe_content"] is dedupe_content
+
+
+# What only the server puts on a message: whose turn it starts, among others.
+_FORGED = {
+    TREE_KEY: "somebody-elses",
+    HELD_IN_TREES_KEY: ["somebody-elses"],
+    "from_session_id": "another-chat",
+    "delegated_task": True,
+    "queued_turn_refused": True,
+}
+
+
+@pytest.mark.parametrize(
+    "model", [StreamChatRequest, QueuePendingMessageRequest, BotChatRequest]
+)
+def test_a_sent_message_has_no_field_for_what_the_server_puts_on_it(model):
+    assert not {"metadata", "message_metadata", *_FORGED} & set(model.model_fields)
+
+
+@pytest.mark.parametrize(
+    "forged",
+    [_FORGED, {"metadata": _FORGED}, {"message_metadata": _FORGED}],
+    ids=["top level", "metadata", "message_metadata"],
+)
+def test_a_sent_message_carries_nothing_the_server_did_not_put_on_it(
+    forged: dict, mocker: pytest_mock.MockerFixture
+) -> None:
+    mocks = _mock_stream_internals(mocker)
+
+    response = client.post(
+        "/sessions/sess-1/stream", json={"message": "hello", **forged}
+    )
+
+    assert response.status_code == 200
+    assert mocks.enqueue.await_args.kwargs["message_metadata"] is None
+
+
+@pytest.mark.parametrize("forged", [_FORGED, {"metadata": _FORGED}])
+def test_a_follow_up_carries_nothing_the_server_did_not_put_on_it(
+    forged: dict, mocker: pytest_mock.MockerFixture
+) -> None:
+    _mock_stream_queue_internals(mocker)
+    push = mocker.patch(
+        "backend.copilot.pending_message_helpers.push_pending_message_if_session_running",
+        new_callable=AsyncMock,
+        return_value=1,
+    )
+
+    response = client.post(
+        "/sessions/sess-1/messages/pending", json={"message": "and Friday", **forged}
+    )
+
+    assert response.status_code == 200
+    [pushed] = [
+        value
+        for value in [*push.await_args.args, *push.await_args.kwargs.values()]
+        if isinstance(value, PendingMessage)
+    ]
+    assert pushed.metadata is None
 
 
 def test_stream_chat_canonicalizes_expert_kickoff(
@@ -3868,8 +3934,16 @@ def _make_expert(expert_id: str = "expert-1", *, is_archived: bool = False):
     )
 
 
-def _mock_get_expert(mocker: pytest_mock.MockerFixture, return_value):
-    """Mock experts_db.get_expert at the chat routes import site."""
+def _mock_get_expert(
+    mocker: pytest_mock.MockerFixture, return_value, refusal: str | None = None
+):
+    """Mock experts_db.get_expert at the chat routes import site, and what a
+    team's expert answers to an id it doesn't find."""
+    mocker.patch(
+        "backend.api.features.chat.routes.team_experts.chat_refusal",
+        new_callable=AsyncMock,
+        return_value=refusal,
+    )
     return mocker.patch(
         "backend.api.features.chat.routes.experts_db.get_expert",
         new_callable=AsyncMock,
@@ -3946,6 +4020,21 @@ def test_create_session_with_other_users_expert_returns_404(
     response = client.post("/sessions", json={"expert_id": "expert-other"})
 
     assert response.status_code == 404
+    mock_create.assert_not_called()
+
+
+def test_create_session_with_a_teams_expert_says_why_it_cannot(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mock_create = _mock_create_chat_session(mocker)
+    _mock_get_expert(mocker, None, refusal="Ada belongs to a team.")
+
+    response = client.post("/sessions", json={"expert_id": "expert-1"})
+
+    assert (response.status_code, response.json()["detail"]) == (
+        409,
+        "Ada belongs to a team.",
+    )
     mock_create.assert_not_called()
 
 
@@ -4640,6 +4729,22 @@ class TestStripInjectedContext:
     def _msg(role: str, content):
         return {"role": role, "content": content}
 
+    @pytest.mark.parametrize("role", ["user", "assistant"])
+    def test_hides_whose_turn_it_was(self, role: str) -> None:
+        """Only the server reads the trees. The saved message keeps them."""
+        metadata = {
+            "held_call": {"outcome": "approved"},
+            HELD_IN_TREES_KEY: ["task-tree"],
+            TREE_KEY: "task-tree",
+            ENVELOPE_KEY: {"tree_id": "task-tree", "tools": ["web_fetch"]},
+        }
+        message = {**self._msg(role, "Done"), "metadata": metadata}
+
+        result = _strip_injected_context(message)
+
+        assert result["metadata"] == {"held_call": {"outcome": "approved"}}
+        assert message["metadata"] is metadata and len(metadata) == 4
+
     def test_strips_well_formed_prefix(self) -> None:
 
         original = "<user_context>\nbiz ctx\n</user_context>\n\nhello world"
@@ -5231,13 +5336,21 @@ def test_delete_session_kills_sandbox_in_background(
         "ChatConfig",
         return_value=SimpleNamespace(e2b_active=True, e2b_api_key="test-e2b-key"),
     )
+    mocker.patch.object(
+        chat_routes, "cached_chat_sandbox_id", AsyncMock(return_value="sb-1")
+    )
+    # Forgotten before the response; only the kill waits.
+    forget = mocker.patch.object(chat_routes, "forget_chat_sandbox", AsyncMock())
     kill = mocker.patch.object(chat_routes, "kill_sandbox", new_callable=AsyncMock)
     spawn = mocker.patch.object(chat_routes, "spawn_background_task")
 
     response = client.delete("/sessions/sess-1")
 
     assert response.status_code == 204
-    kill.assert_called_once_with("sess-1", "test-e2b-key")
+    forget.assert_awaited_once_with("sess-1", "sb-1")
+    kill.assert_called_once_with(
+        "sess-1", "test-e2b-key", user_id=TEST_USER_ID, sandbox_id="sb-1"
+    )
     kill.assert_not_awaited()
     spawn.assert_called_once()
     assert spawn.call_args.kwargs["name"] == "e2b-session-kill-sess-1"
@@ -5468,6 +5581,95 @@ def test_cancel_session_dequeues_when_queued(
     assert data["reason"] == "dequeued"
 
 
+@pytest.mark.parametrize(
+    ("stored", "streams", "steps"),
+    [
+        ("running", True, ["hold", "subtasks of turn-1", "tell the executor"]),
+        # Not running after all, or waiting for a slot: the queue is asked.
+        ("running", False, ["hold", "subtasks", "queued?", "queued?"]),
+        ("queued", True, ["hold", "subtasks", "queued?", "queued?"]),
+    ],
+)
+def test_cancel_goes_straight_to_the_executor_only_for_a_running_turn(
+    mocker: pytest_mock.MockerFixture, stored: str, streams: bool, steps: list[str]
+) -> None:
+    """The steps for a queued chat match nothing on a running one, and each is
+    a wait between the user's Stop and the reply stopping. Subtasks are still
+    cancelled first: one could wake the chat as its turn ends."""
+    from backend.copilot.stream_registry import ActiveSession
+
+    _mock_validate_session(mocker)
+    chat_routes._validate_and_get_session.return_value.chat_status = stored
+    done: list[str] = []
+
+    def step(name: str, result: object = None) -> AsyncMock:
+        async def record(*args: object, **_: object) -> object:
+            turn = f" of {args[2]}" if name == "subtasks" and len(args) > 2 else ""
+            done.append(name + turn)
+            return result
+
+        return AsyncMock(side_effect=record)
+
+    mocker.patch.object(chat_routes, "stop_follow_ups", step("hold", []))
+    mocker.patch.object(chat_routes, "cancel_background_subtasks", step("subtasks"))
+    mocker.patch.object(
+        chat_routes,
+        "background_task_db",
+        return_value=MagicMock(
+            cancel_queued_background_followup=step("queued?", False)
+        ),
+    )
+    mocker.patch.object(
+        chat_routes.turn_queue, "cancel_queued_turn", step("queued?", False)
+    )
+    mocker.patch.object(chat_routes, "enqueue_cancel_task", step("tell the executor"))
+    mocker.patch.object(chat_routes, "_CANCEL_CONFIRM_POLL_INTERVAL_SECONDS", 0.01)
+    turn = ActiveSession(
+        session_id="sess-1",
+        user_id=TEST_USER_ID,
+        tool_call_id="chat_stream",
+        tool_name="chat",
+        turn_id="turn-1",
+    )
+    mocker.patch.object(
+        chat_routes.stream_registry,
+        "get_active_session",
+        AsyncMock(return_value=(turn if streams else None, "0-0")),
+    )
+    mocker.patch.object(
+        chat_routes.stream_registry, "get_session", AsyncMock(return_value=None)
+    )
+
+    response = client.post("/sessions/sess-1/cancel")
+
+    assert response.status_code == 200
+    assert response.json()["cancelled"] is True
+    assert done[: len(steps)] == steps
+    assert ("tell the executor" in done) is streams
+    if stored == "running" and streams:
+        assert done == steps
+
+
+def test_cancel_by_someone_whose_access_ended_stops_nothing(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    session = _make_session_info()
+    session.chat_status = "running"
+    mocker.patch.object(
+        chat_routes, "get_chat_session_metadata", AsyncMock(return_value=session)
+    )
+    access = mocker.patch.object(
+        chat_routes, "has_live_resource_access", AsyncMock(return_value=False)
+    )
+    stop = mocker.patch.object(chat_routes, "_cancel_session_task_live")
+
+    response = client.post("/sessions/sess-1/cancel")
+
+    assert response.status_code == 404
+    assert access.await_args.args[-1] == "execute"
+    stop.assert_not_called()
+
+
 def test_cancel_session_enqueues_cancel_and_confirms(
     mocker: pytest_mock.MockerFixture,
 ) -> None:
@@ -5509,7 +5711,8 @@ def test_cancel_session_enqueues_cancel_and_confirms(
 
     assert response.status_code == 200
     assert response.json()["cancelled"] is True
-    mock_enqueue.assert_called_once_with("sess-1")
+    # The executor ignores a cancel for a turn it no longer runs.
+    mock_enqueue.assert_called_once_with("sess-1", "turn-1")
 
 
 def test_cancel_session_timeout_completes_as_cancelled_not_as_an_error(
@@ -7025,6 +7228,7 @@ def test_get_session_computer_uses_the_expert_owner_for_expert_chats(
     assert response.status_code == 200
     assert response.json()["owner_kind"] == "expert"
     owner, mounts = describe.await_args.args
+    assert describe.await_args.kwargs == {"user_id": None}
     assert owner.kind == "expert" and owner.id == "exp-9"
     assert "/home/user/shared" in mounts
 
@@ -7048,6 +7252,7 @@ def test_get_session_computer_plain_chat_is_session_owned(
     )
     assert client.get("/sessions/sess-1/computer").status_code == 200
     owner, _mounts = describe.await_args.args
+    assert describe.await_args.kwargs == {"user_id": TEST_USER_ID}
     assert owner.kind == "session" and owner.id == "sess-1"
 
 

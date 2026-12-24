@@ -55,7 +55,7 @@ async def test_roster_skips_nodes_but_detail_loads_workflow_chain(with_metrics):
         patch.object(
             experts_db, "expert_credential_providers", new=AsyncMock(return_value={})
         ),
-        patch.object(experts_db, "_to_model", side_effect=convert),
+        patch.object(experts_db, "to_model", side_effect=convert),
     ):
         roster = await experts_db.list_experts(
             "owner-1", with_metrics=with_metrics, organization_id="org-1"

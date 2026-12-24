@@ -27,9 +27,9 @@ from backend.api.features.chat.routes import _CANCEL_CONFIRM_TIMEOUT_SECONDS
 from backend.copilot import rate_limit, usage_activation
 from backend.copilot.config import ChatConfig
 from backend.copilot.executor import processor
-from backend.copilot.executor.utils import CoPilotExecutionEntry
 from backend.copilot.gate import policy as gate_policy
 from backend.copilot.gate.policy import Effect
+from backend.copilot.markers import is_stopped_marker
 from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.rate_limit import SubscriptionTier
 from backend.copilot.sdk import service as sdk_service
@@ -39,7 +39,6 @@ from backend.copilot.sdk.tool_adapter import MCP_TOOL_PREFIX
 from backend.copilot.stream_registry import CANCELLED_MESSAGE
 from backend.copilot.tools.base import BaseTool
 from backend.copilot.tools.models import NoResultsResponse, ToolResponseBase
-from backend.copilot.tree import root_envelope
 from backend.copilot.turn_budget import TurnBudget
 from backend.data import db_accessors
 from backend.data.platform_cost import usd_to_microdollars
@@ -134,6 +133,7 @@ async def test_a_message_sent_right_after_a_stop_mid_reply_is_answered(
                     process.kill()
 
     assert executor.stopped_mid_reply, "the CLI never started its reply"
+    assert _stopped_markers(session) == 1
     assert executor.left_running == [], "the stopped turn ended with its CLI running"
     # Within the window the cancel route waits, after which it completes the
     # turn itself and admits the next one.
@@ -190,6 +190,7 @@ async def test_a_turn_stopped_after_a_tool_call_is_charged_for_that_call_once(
                     process.kill()
 
     assert executor.stopped_mid_reply, "the CLI never started its reply"
+    assert _stopped_markers(session) == 1
     assert len(provider.calls_in(1)) == 1, "the stopped turn never called the tool"
     stopped = sum(charge.microdollars for charge in ledger.spend_in(1))
     assert stopped > 0, "the stopped turn was charged nothing"
@@ -205,6 +206,10 @@ async def test_a_turn_stopped_after_a_tool_call_is_charged_for_that_call_once(
 async def _send(turns: SdkTurnsViaExecutor, session: ChatSession, text: str) -> None:
     session.messages.append(ChatMessage(role="user", content=text))
     await asyncio.wait_for(turns(session, text), timeout=60)
+
+
+def _stopped_markers(session: ChatSession) -> int:
+    return sum(is_stopped_marker(row) for row in session.messages)
 
 
 class _StoppedExecutor(Executor):
@@ -232,13 +237,7 @@ class _StoppedExecutor(Executor):
         self._stopped_at: float | None = None
 
     async def run(self, session: ChatSession, prompt: str) -> None:
-        entry = CoPilotExecutionEntry(
-            session_id=session.session_id,
-            turn_id=str(uuid.uuid4()),
-            user_id=session.user_id,
-            message=prompt,
-            envelope=root_envelope(str(uuid.uuid4()), session_id=session.session_id),
-        )
+        entry = self.register(session, prompt)
         cancel = threading.Event()
         worker = asyncio.ensure_future(
             asyncio.to_thread(self._processor.execute, entry, cancel, MagicMock())
