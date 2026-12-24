@@ -71,7 +71,7 @@ def delegated_turn(
             is_own = task.goes_on_with(row)
         if is_own:
             continue
-        last = rows[index - 1]
+        last = last_said(rows[start:index])
         return DelegatedTurn(
             messages=rows[start:index],
             ended=is_refusal_note(last)
@@ -82,12 +82,25 @@ def delegated_turn(
     return None
 
 
+def last_said(rows: list[ChatMessage]) -> ChatMessage:
+    """The last of *rows* that says or does something. What a model thought is saved
+    in rows too, for the page only, and can come after its last words."""
+    said = [row for row in rows if row.role != "reasoning"]
+    return next((r for r in reversed(said) if r.content or r.tool_calls), rows[-1])
+
+
 def task_message(
     thread: ChatSession, delegator_id: str, task_id: str | None = None
 ) -> ChatMessage | None:
     """The message that gave the task ``delegated_turn`` is about."""
     start = _asked_at(thread.messages, delegator_id, task_id)
     return thread.messages[start] if start is not None else None
+
+
+def task_name(message: ChatMessage | None) -> str | None:
+    """What names the task *message* gave. Older ones have no name."""
+    name = (message.metadata or {}).get(DELEGATED_TASK_KEY) if message else None
+    return name if isinstance(name, str) else None
 
 
 class _Task(BaseModel):

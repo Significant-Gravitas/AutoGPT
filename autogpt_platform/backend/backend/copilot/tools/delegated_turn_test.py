@@ -480,6 +480,16 @@ def test_a_task_older_than_the_loaded_messages_gives_nothing(rows):
     assert (turn.ended, turn.messages) == (False, [])
 
 
+@pytest.mark.parametrize("after", [[], [_user("mine"), _PRIVATE]])
+def test_what_it_thought_after_its_last_words_does_not_undo_them(after):
+    thought = ChatMessage(role="reasoning", content="hm")
+    rows = [_ASKED, _said("b"), thought, *after]
+
+    turn = delegated_turn(_loaded_from(0, rows), "delegator")
+
+    assert turn is None if not after else turn is not None and turn.ended
+
+
 @pytest.mark.parametrize(
     "task_id, kept", [("t-1", ["a", "b"]), ("t-2", None), (None, None), ("t-9", [])]
 )

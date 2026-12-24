@@ -12,7 +12,6 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from backend.copilot.gate.held import is_answer_row
 from backend.copilot.hidden_rows import visible_to_model
 from backend.copilot.markers import is_failure_marker
 from backend.copilot.model import (
@@ -26,7 +25,13 @@ from backend.copilot.turn_queue import is_refusal_note
 from backend.data.db_accessors import chat_db
 from backend.util import json
 
-from .delegated_turn import DelegatedTurn, delegated_turn, task_message
+from .delegated_turn import (
+    DelegatedTurn,
+    delegated_turn,
+    last_said,
+    task_message,
+    task_name,
+)
 from .models import ResponseType, WorkspaceFileInfoData
 from .run_sub_session import list_sub_workspace_files
 from .stopped_sub_session import was_stopped
@@ -78,46 +83,59 @@ async def saved_answer(
         thread = None
     if thread is None:
         return _refused(_unread(actor))
+    return answer_in(thread, delegator_id, actor, task_id)
+
+
+def answer_in(
+    thread: ChatSession, delegator_id: str, actor: str, task_id: str | None = None
+) -> SavedAnswer:
+    """What the task came to by *thread*: all it wrote, as long as its last words are
+    there. The one rule for every way to ask."""
     asked = delegated_turn(thread, delegator_id, task_id)
     if asked is not None and (refusal := no_answer(asked, actor)):
         return _refused(refusal)
-    answer = answer_in(asked.thread_then(thread) if asked else thread, actor)
-    return answer.model_copy(
-        update={
-            "task": task_message(thread, delegator_id, task_id),
-            "went_on": asked.went_on if asked else None,
-        }
-    )
-
-
-def answer_in(thread: ChatSession, actor: str) -> SavedAnswer:
-    """The answer in *thread*, whose rows from the task on are all its own: all it
-    wrote, as long as the last words of its last turn are there."""
-    last = thread.messages[-1] if thread.messages else None
-    if last is not None and is_failure_marker(last):
-        stopped = thread if was_stopped(thread) else None
-        return SavedAnswer(outcome="failed", result=SessionResult(), stopped=stopped)
-    if last is not None and is_refusal_note(last):
+    rows = _rows_of_the_task(thread, delegator_id, task_id)
+    if not rows:
+        return _refused(_unread(actor))
+    task, went_on = rows[0], asked.went_on if asked else None
+    last = last_said(rows)
+    if is_failure_marker(last):
+        part = thread.model_copy(update={"messages": rows})
+        return SavedAnswer(
+            outcome="failed",
+            result=SessionResult(),
+            stopped=part if was_stopped(part) else None,
+        )
+    if is_refusal_note(last):
         return _refused(last.content or "")
-    rows = _since_it_was_asked(thread)
     ends_with = _last_words(rows, actor)
     if ends_with is None:
         return _refused(_unread(actor))
-    texts = [row.content for row in rows if row.role == "assistant" and row.content]
+    seen = visible_to_model(rows)
+    texts = [row.content for row in seen if row.role == "assistant" and row.content]
     result = SessionResult(
         response_text="\n\n".join([*texts, *ends_with]),
         tool_calls=tool_call_entries(
-            [call for row in rows for call in row.tool_calls or []],
-            {row.tool_call_id: row.content for row in rows if row.role == "tool"},
+            [call for row in seen for call in row.tool_calls or []],
+            {row.tool_call_id: row.content for row in seen if row.role == "tool"},
         ),
     )
-    return SavedAnswer(outcome="completed", result=result)
+    return SavedAnswer(outcome="completed", result=result, task=task, went_on=went_on)
 
 
-def waits_for_the_user(thread: ChatSession, actor: str) -> bool:
-    """Whether the last turn in *thread* ended, without a word, on an approval card or
-    a question."""
-    return bool(_last_words(_since_it_was_asked(thread), actor))
+def has_last_words(thread: ChatSession, delegator_id: str, actor: str) -> bool:
+    """Whether the delegator's last task in *thread* got to an end: its last words, or
+    a card or a question it ended on."""
+    rows = _rows_of_the_task(thread, delegator_id, None)
+    return bool(rows) and _last_words(rows, actor) is not None
+
+
+def awaited_task(thread: ChatSession, delegator_id: str, actor: str) -> str | None:
+    """The name of the task a wait in *thread* is for. None when the last one there
+    has got to an end: what is waited for then is newer than this copy."""
+    if has_last_words(thread, delegator_id, actor):
+        return None
+    return task_name(task_message(thread, delegator_id))
 
 
 def no_answer(asked: DelegatedTurn, actor: str) -> str | None:
@@ -130,7 +148,7 @@ def no_answer(asked: DelegatedTurn, actor: str) -> str | None:
         )
     if asked.ended:
         # A task cancelled or refused in the queue ends on the note saying so.
-        last = asked.messages[-1]
+        last = last_said(asked.messages)
         return last.content if is_refusal_note(last) else None
     return (
         f"The user went on in {actor}'s thread before this task had an answer "
@@ -193,27 +211,26 @@ def _unread(actor: str) -> str:
     )
 
 
-def _since_it_was_asked(thread: ChatSession) -> list[ChatMessage]:
-    """The rows after the delegator's last message. An answered card and background
-    work that came back are user rows too, but the task goes on with them: what it
-    wrote before, such as a report it asked to send, is part of the answer."""
-    asked_at = max(
-        (
-            index
-            for index, row in enumerate(thread.messages)
-            if row.role == "user" and not is_answer_row(row)
-        ),
-        default=-1,
-    )
-    return visible_to_model(thread.messages[asked_at + 1 :])
+def _rows_of_the_task(
+    thread: ChatSession, delegator_id: str, task_id: str | None
+) -> list[ChatMessage]:
+    """From the message that gave the task to the end of its part. A later message of
+    the delegator's, an answered card and background work that came back are user rows
+    too, but the task goes on with them: what it wrote before stays in the answer."""
+    if asked := delegated_turn(thread, delegator_id, task_id):
+        return asked.messages
+    task = task_message(thread, delegator_id, task_id)
+    if task is None:
+        return []
+    start = next(i for i, row in enumerate(thread.messages) if row is task)
+    return thread.messages[start:]
 
 
 def _last_words(rows: list[ChatMessage], actor: str) -> list[str] | None:
     """What to add to the text of *rows*, or None when the last words are missing. A turn
     can also end, without a word, on what it waits for in that chat."""
-    said = [row for row in rows if row.role != "reasoning"]
-    last = next((row for row in reversed(said) if row.content or row.tool_calls), None)
-    if last is None or last.tool_calls:
+    last = last_said(rows)
+    if last.tool_calls:
         return None
     if last.role != "tool":
         return [] if last.role == "assistant" else None

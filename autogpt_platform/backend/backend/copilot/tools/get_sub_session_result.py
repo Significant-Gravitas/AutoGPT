@@ -59,12 +59,13 @@ from .base import BaseTool
 from .delegated_answer import (
     answer_after_waiting,
     answer_in,
+    awaited_task,
     files_of_the_task,
+    has_last_words,
     no_answer,
     tool_call_entries,
-    waits_for_the_user,
 )
-from .delegated_turn import delegated_turn, task_message
+from .delegated_turn import delegated_turn, task_message, task_name
 from .models import (
     DelegatedExpertInfo,
     ErrorResponse,
@@ -262,9 +263,10 @@ class GetSubSessionResultTool(BaseTool):
         result: SessionResult
         stopped: ChatSession | None = None
         waited = False
+        chat, delegator_id = sub, session.session_id
         # In a teammate's own chat, only the task this chat gave it.
-        asked = delegated_turn(sub, session.session_id) if borrowed else None
-        task = task_message(sub, session.session_id) if borrowed else None
+        asked = delegated_turn(chat, delegator_id) if borrowed else None
+        task = task_message(chat, delegator_id) if borrowed else None
         went_on = asked.went_on if asked is not None else None
         # The queue holds a turn whose message isn't in the chat yet. It may be
         # this chat's next task, so an earlier answer is not the one to give.
@@ -273,11 +275,13 @@ class GetSubSessionResultTool(BaseTool):
             sub, queued = asked.thread_then(sub), False
             terminal_result = _already_terminal_result(sub)
             refusal = no_answer(asked, actor)
-        ends_on_a_wait = (
+        # A wait is for one task: another can be given there before it is read.
+        awaited = awaited_task(chat, delegator_id, actor) if borrowed else None
+        is_over = (
             borrowed
             and not queued
-            and not turn_in_flight
-            and waits_for_the_user(sub, actor)
+            and (asked is not None or not turn_in_flight)
+            and has_last_words(chat, delegator_id, actor)
         )
         if registry_session is None and _nothing_reached(sub) and asked is None:
             return apply_delegated_expert(
@@ -311,7 +315,7 @@ class GetSubSessionResultTool(BaseTool):
         elif terminal_result is not None and borrowed:
             # The same rule as after a wait. This copy can hold an answer whose
             # save failed; its rows are cut as saved ones are.
-            answer = answer_in(sub, actor)
+            answer = answer_in(chat, delegator_id, actor)
             outcome, result, stopped = answer.outcome, answer.result, answer.stopped
         elif terminal_result is not None:
             # A turn that was stopped or failed has no answer to give back.
@@ -321,9 +325,10 @@ class GetSubSessionResultTool(BaseTool):
                 if is_failure_marker(sub.messages[-1])
                 else ("completed", terminal_result)
             )
-        elif ends_on_a_wait:
-            # Its turn is over, maybe since this copy was loaded: read as after a wait.
-            waited = True
+        elif is_over:
+            # It ended on a card or a question, maybe since this copy was loaded: read
+            # as after a wait.
+            waited, awaited = True, task_name(task)
             outcome, result = "completed", SessionResult()
         elif effective_wait > 0:
             waited = True
@@ -337,7 +342,12 @@ class GetSubSessionResultTool(BaseTool):
 
         if waited and borrowed:
             answer = await answer_after_waiting(
-                outcome, result, inner_session_id, session.session_id, actor
+                outcome,
+                result,
+                inner_session_id,
+                delegator_id,
+                actor,
+                task_id=awaited,
             )
             outcome, result, stopped = answer.outcome, answer.result, answer.stopped
             task, went_on = answer.task, answer.went_on

@@ -509,6 +509,107 @@ class TestTheUserGoesOnInTheThread:
         assert "second answer" not in told.model_dump_json()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("first", ["at work", "ended on a card"])
+    async def test_a_poll_never_gives_what_came_of_the_next_task(
+        self, first, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        """It waits for the task that was the last one when it began."""
+        parent, thread = await _delegate(mock_sessions)
+        done = ChatMessage(role="assistant", content="The first answer")
+        came = _held("review-1") if first == "ended on a card" else done
+        after = [
+            _task_from(parent, "t-2"),
+            ChatMessage(role="assistant", content="The second answer"),
+        ]
+        thread.messages = [_task_from(parent, "t-1")]
+        loaded = thread.model_copy()
+
+        async def streams(**_):
+            thread.messages = [*thread.messages, came, *after]
+            return "completed", SessionResult(response_text="Streamed")
+
+        if first == "ended on a card":
+            loaded.messages = [*thread.messages, came]
+            saved = thread.model_copy(update={"messages": [*loaded.messages, *after]})
+            monkeypatch.setattr(
+                delegated_answer,
+                "get_saved_chat_session",
+                AsyncMock(return_value=saved),
+            )
+            mock_sessions[:] = [loaded]
+
+        polled = await _poll(parent, loaded, monkeypatch, wait=streams)
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert "second answer" not in polled.model_dump_json()
+        assert (polled.status, polled.response) == (
+            ("completed", "The first answer")
+            if first == "at work"
+            # Its card was still open when the next task came.
+            else ("error", None)
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_poll_of_a_task_that_is_done_waits_for_the_next(
+        self, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        """The next one runs, and its message isn't in the loaded copy yet."""
+        parent, thread = await _delegate(mock_sessions)
+        rows = [
+            _task_from(parent, "t-1"),
+            ChatMessage(role="assistant", content="The first answer"),
+        ]
+        thread.messages = rows
+
+        async def streams(**_):
+            thread.messages = [
+                *rows,
+                _task_from(parent, "t-2"),
+                ChatMessage(role="assistant", content="The second answer"),
+            ]
+            return "completed", SessionResult(response_text="Streamed")
+
+        polled = await _poll(
+            parent,
+            thread,
+            monkeypatch,
+            registered=MagicMock(status="running", tool_call_id="any"),
+            wait=streams,
+        )
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert (polled.status, polled.response) == ("completed", "The second answer")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("wait_if_running", [0, 30])
+    @pytest.mark.parametrize("users_turn", [None, "running"])
+    async def test_a_thought_after_the_answer_does_not_hide_it(
+        self, users_turn, wait_if_running, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        parent, thread = await _delegate(mock_sessions)
+        thread.messages = [
+            _task_from(parent),
+            ChatMessage(role="assistant", content="The answer you asked for"),
+            ChatMessage(role="reasoning", content="hm"),
+            ChatMessage(role="user", content="between us", created_at=_ASKED_AT),
+            ChatMessage(role="assistant", content="Private"),
+        ]
+
+        polled = await _poll(
+            parent,
+            thread,
+            monkeypatch,
+            registered=users_turn and MagicMock(status=users_turn, tool_call_id="any"),
+            wait_if_running=wait_if_running,
+        )
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert (polled.status, polled.response) == (
+            "completed",
+            "The answer you asked for",
+        )
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("ends", ["completed", "failed"])
     async def test_a_failed_wait_is_not_told_as_the_stop_of_a_later_turn(
         self, ends, roster, mock_turn, mock_sessions, monkeypatch
@@ -966,13 +1067,13 @@ def _handed(turn: dict[str, Any]) -> ChatMessage:
     )
 
 
-def _task_from(parent: MagicMock) -> ChatMessage:
+def _task_from(parent: MagicMock, name: str | bool = True) -> ChatMessage:
     return ChatMessage(
         role="user",
         content="do it",
         metadata={
             **sent_from_metadata(parent),
-            DELEGATED_TASK_KEY: True,
+            DELEGATED_TASK_KEY: name,
             TREE_KEY: _TREE,
         },
         created_at=_ASKED_AT,

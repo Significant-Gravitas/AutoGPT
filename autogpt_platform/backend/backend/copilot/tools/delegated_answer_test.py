@@ -12,7 +12,7 @@ from backend.copilot.tree import HELD_IN_TREES_KEY, TREE_KEY, root_envelope
 from backend.copilot.turn_queue import _refusal
 
 from . import delegated_answer
-from .expert_delegation import DELEGATED_TASK_KEY
+from .expert_delegation import DELEGATED_TASK_KEY, SESSION_MESSAGE_OPENING
 from .models import ApprovalRequiredResponse, ClarificationNeededResponse
 
 _TREE = "task-tree"
@@ -94,8 +94,9 @@ async def test_the_answer_is_all_the_turn_wrote(
 
 
 @pytest.mark.asyncio
-async def test_what_it_thought_after_its_last_words_does_not_matter(monkeypatch):
-    got = await _answer(monkeypatch, [_TASK, _said("Found it"), _thought()])
+@pytest.mark.parametrize("after", [[], [_THEIRS, _said("Private")]])
+async def test_what_it_thought_after_its_last_words_does_not_matter(monkeypatch, after):
+    got = await _answer(monkeypatch, [_TASK, _said("Found it"), _thought(), *after])
 
     assert (got.outcome, got.result.response_text) == ("completed", "Found it")
 
@@ -200,6 +201,24 @@ async def test_a_report_from_before_the_tasks_card_stays_in_the_answer(monkeypat
     assert (got.outcome, got.result.response_text) == (
         "completed",
         "The report\n\nShall I send it?\n\nSent.",
+    )
+    assert len(got.result.tool_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_note_of_the_delegators_does_not_start_the_answer_anew(monkeypatch):
+    note = ChatMessage(
+        role="user",
+        content=f'{SESSION_MESSAGE_OPENING}"delegator">\nby the way\n</session_message>',
+        metadata={"from_session_id": "delegator"},
+    )
+    rows = [_TASK, _said("The report", _CALL), _found(), note, _said("Done.")]
+
+    got = await _answer(monkeypatch, rows)
+
+    assert (got.outcome, got.result.response_text) == (
+        "completed",
+        "The report\n\nDone.",
     )
     assert len(got.result.tool_calls) == 1
 
