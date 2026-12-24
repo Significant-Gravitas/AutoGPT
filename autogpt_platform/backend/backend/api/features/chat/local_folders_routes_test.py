@@ -35,8 +35,8 @@ ROOTS = {
     "dir-5": "/work/five",
     "dir-dup": "/work/one",
 }
-CTX = SimpleNamespace(org_id=None, team_id=None)
-_REAL_WRITABLE = chat_routes._validate_and_get_writable_session
+CTX = SimpleNamespace(org_id="org-1", team_id=None)
+_REAL_WRITABLE = chat_routes.get_writable_chat
 
 
 class _World:
@@ -143,7 +143,7 @@ class _World:
             "update_session_local_folders": AsyncMock(side_effect=_update_folders),
             "delete_chat_session": self.delete,
             "get_shim_manager": MagicMock(return_value=manager),
-            "_validate_and_get_writable_session": AsyncMock(side_effect=_owned),
+            "get_writable_chat": AsyncMock(side_effect=_owned),
         }.items():
             mocker.patch(base + name, value)
         mocker.patch(
@@ -425,8 +425,8 @@ async def test_a_delayed_delete_does_not_remove_a_replacement_folder(world: _Wor
     async def owned(session_id, user_id, ctx=None):
         return stale
 
-    previous = chat_routes._validate_and_get_writable_session
-    chat_routes._validate_and_get_writable_session = owned
+    previous = chat_routes.get_writable_chat
+    chat_routes.get_writable_chat = owned
     detached_before = list(world.detached)
     try:
         with pytest.raises(HTTPException) as refused:
@@ -434,7 +434,7 @@ async def test_a_delayed_delete_does_not_remove_a_replacement_folder(world: _Wor
                 session.session_id, "f1", "user-1", CTX
             )
     finally:
-        chat_routes._validate_and_get_writable_session = previous
+        chat_routes.get_writable_chat = previous
 
     assert refused.value.status_code == 404
     stored = row.metadata.local_folders
@@ -477,15 +477,13 @@ async def test_losing_workspace_access_cannot_add_or_remove_a_folder(
     row = world.rows[session.session_id]
     row.organization_id = "org-1"
     row.team_id = "team-1"
-    mocker.patch.object(
-        chat_routes, "_validate_and_get_writable_session", _REAL_WRITABLE
-    )
+    mocker.patch.object(chat_routes, "get_writable_chat", _REAL_WRITABLE)
     mocker.patch(
-        "backend.api.features.chat.routes.get_chat_session_metadata",
+        "backend.copilot.chats.sessions.get_chat_session_metadata",
         AsyncMock(return_value=row),
     )
     mocker.patch(
-        "backend.api.features.chat.routes.has_live_resource_access",
+        "backend.copilot.chats.sessions.has_live_resource_access",
         AsyncMock(return_value=False),
     )
     ctx = SimpleNamespace(org_id="org-1", team_id="team-1")

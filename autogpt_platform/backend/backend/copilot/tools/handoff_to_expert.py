@@ -28,6 +28,7 @@ from backend.api.features.experts.models import Expert
 from backend.copilot.active_turns import spawn_limit_message
 from backend.copilot.budget_signal import build_spawn_state_note
 from backend.copilot.context import get_current_permissions
+from backend.copilot.expert_reach import reaches_expert
 from backend.copilot.gate import child_autopilot_mode
 from backend.copilot.model import (
     ChatSession,
@@ -47,7 +48,6 @@ from backend.data.tenancy import ResourceAccess
 from .base import BaseTool
 from .expert_delegation import (
     chain_refusal,
-    expert_matches_session_workspace,
     resolve_target_expert,
     safe_caller_name,
     sent_from_metadata,
@@ -286,10 +286,10 @@ class HandoffToExpertTool(BaseTool):
                     user_id, target_id, session.expert_id, session
                 )
             )
-        if not await expert_matches_session_workspace(user_id, target, session):
+        if not await reaches_expert(user_id, target, session):
             raise _HandoffRefused(
-                f"No active expert with id {target_id} on this team. Pick an "
-                "active teammate from your team."
+                f"No active expert with id {target_id} you can work with here. "
+                "Pick an active teammate from your team context."
             )
         if target.schedules_paused_at is not None:
             raise _HandoffRefused(
@@ -313,9 +313,7 @@ class HandoffToExpertTool(BaseTool):
         except Exception as e:
             logger.warning(f"Handing-off expert lookup failed: {e}")
             return "a teammate"
-        if caller is None or not await expert_matches_session_workspace(
-            user_id, caller, session
-        ):
+        if caller is None or not await reaches_expert(user_id, caller, session):
             return "a teammate"
         return caller.name
 

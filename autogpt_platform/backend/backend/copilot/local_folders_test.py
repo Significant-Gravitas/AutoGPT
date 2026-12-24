@@ -9,8 +9,7 @@ from backend.copilot.model import ChatSessionMetadata
 def _metadata(*ids: int) -> ChatSessionMetadata:
     metadata = ChatSessionMetadata()
     metadata.local_folders = [
-        type("F", (), {"folder_id": f"f{n}"})()
-        for n in ids  # type: ignore[misc]
+        type("F", (), {"folder_id": f"f{n}"})() for n in ids  # type: ignore[misc]
     ]
     return metadata
 

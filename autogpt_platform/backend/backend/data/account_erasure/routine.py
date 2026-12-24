@@ -15,7 +15,7 @@ of the orgs that go with it, clears what other members who aren't active
 there still have in those orgs as their removal would (`other_members`),
 hands the agents other accounts still use to the
 "deleted user" account, removes what lives outside the account's rows
-(marketplace, files, memory, MailerLite), keeps a ban record if the account is
+(marketplace, files, computers, memory, MailerLite), keeps a ban record if the account is
 banned, and deletes its rows, then the PostHog person, then marks the request
 done. The rows go late because they are how the earlier steps find their data,
 so a step that fails leaves the account in place for a rerun to finish. PostHog
@@ -32,6 +32,7 @@ from collections.abc import Awaitable, Callable
 from functools import partial
 
 from backend.data.account_erasure.ban_record import keep_ban_record
+from backend.data.account_erasure.computers import end_computers
 from backend.data.account_erasure.database import delete_rows
 from backend.data.account_erasure.lease import (
     acquire_erasure_lease,
@@ -45,6 +46,7 @@ from backend.data.account_erasure.models import (
     AccountErasureBlocked,
     Blocker,
     ErasureReport,
+    ReportableStepError,
     StepReport,
     StepStatus,
     Subject,
@@ -64,6 +66,7 @@ from backend.data.account_erasure.shared_agents import (
     plan_transfer,
     transfer_shared_agents,
 )
+from backend.data.account_erasure.stops import clear_stop, record_stop
 from backend.data.account_erasure.storage import delete_files
 from backend.data.account_erasure.subscriptions import cancel_subscriptions
 from backend.data.account_erasure.third_parties import (
@@ -86,6 +89,7 @@ Step = Callable[..., Awaitable[StepReport]]
 _SERVICE_OF_STEP = {
     "subscriptions": "stripe",
     "files": "buckets",
+    "computers": "e2b",
     "memory": "falkordb",
     "posthog": "posthog",
     "mailerlite": "mailerlite",
@@ -105,6 +109,7 @@ _TRACEBACK_STEPS = {
     "shared_agents",
     "marketplace",
     "files",
+    "computers",
     "memory",
     "posthog",
     "ban_record",
@@ -186,10 +191,17 @@ async def _run(
         # Not even a dry run asks a step about it: an empty ID lists every
         # user's runs, and the placeholder's counts mean nothing.
         return report
+    clear_first = False
     if not dry_run and not await _claim(subject, report):
         if not subject.request_completed:
             return report
         steps = _repair_steps()
+    elif not dry_run:
+        # An earlier run's record could name a step this run gets past: if
+        # this one crashes, the page shows no step rather than that one. It
+        # goes once the lease is checked before the first step, so a run that
+        # lost the lease stops there and leaves it, as it leaves the steps.
+        clear_first = True
     for name, step in steps:
         if keepalive is not None and not await keepalive():
             # Another run may be on this account now: leave it to that one.
@@ -202,18 +214,37 @@ async def _run(
                 )
             )
             break
+        if clear_first:
+            await clear_stop(subject.user_id)
+            clear_first = False
         result = await _run_step(name, step, subject, dry_run)
         if not dry_run:
             result = _stop_on_a_missing_service(result)
         report.steps.append(result)
         if result.status == StepStatus.FAILED and not dry_run:
             break
+    await _keep_where_it_stopped(report, keepalive)
     logger.info(
         f"Account erasure of {subject.user_id}: dry_run={dry_run}, "
         f"complete={report.complete}, not_claimed={report.not_claimed}, "
         f"failed={report.failed}"
     )
     return report
+
+
+async def _keep_where_it_stopped(
+    report: ErasureReport, keepalive: KeepAlive | None
+) -> None:
+    """For the page about an erasure that started and did not finish
+    (`stops.py`): the step a claimed --apply stopped at, with its note. A run
+    that no longer holds the lease records nothing, so it can't replace the
+    record of the run that took the account over."""
+    if report.dry_run or report.not_claimed or not report.failed:
+        return
+    if keepalive is not None and not await keepalive():
+        return
+    stop = report.steps[-1]
+    await record_stop(report.user_id, f"{stop.name}: {stop.note}")
 
 
 async def _claim(subject: Subject, report: ErasureReport) -> bool:
@@ -267,6 +298,7 @@ def erasure_steps() -> list[tuple[str, Step]]:
         ("shared_agents", transfer_shared_agents),
         ("marketplace", delete_marketplace),
         ("files", delete_files),
+        ("computers", end_computers),
         ("memory", delete_memory),
         ("mailerlite", forget_mailerlite_subscriber),
         ("ban_record", keep_ban_record),
@@ -288,23 +320,31 @@ def _repair_steps() -> list[tuple[str, Step]]:
 async def _run_step(
     name: str, step: Step, subject: Subject, dry_run: bool
 ) -> StepReport:
-    """One step. A failure is reported by its exception type only: messages
-    can carry an email or a path, and the report is printed and logged."""
+    """One step. A failure is reported by its exception type only, as
+    messages can carry an email or a path, and the report is printed and
+    logged; a `ReportableStepError`'s message, which can't, is quoted too."""
     try:
         return await step(subject, dry_run=dry_run)
+    except ReportableStepError as e:
+        _log_step_failure(name, subject, e)
+        detail = f"{type(e).__name__}: {e}"
     except Exception as e:
-        trace = (
-            "\n" + "".join(traceback.format_exception(e))
-            if name in _TRACEBACK_STEPS
-            else ""
-        )
-        logger.error(
-            f"Account erasure step {name} failed for {subject.user_id}: "
-            f"{type(e).__name__}{trace}"
-        )
-        return StepReport(
-            name=name,
-            status=StepStatus.FAILED,
-            note=f"{type(e).__name__}; the log has the details. Run again to "
-            "retry from here.",
-        )
+        _log_step_failure(name, subject, e)
+        detail = f"{type(e).__name__}; the log has the details"
+    return StepReport(
+        name=name,
+        status=StepStatus.FAILED,
+        note=f"{detail}. Run again to retry from here.",
+    )
+
+
+def _log_step_failure(name: str, subject: Subject, e: Exception) -> None:
+    trace = (
+        "\n" + "".join(traceback.format_exception(e))
+        if name in _TRACEBACK_STEPS
+        else ""
+    )
+    logger.error(
+        f"Account erasure step {name} failed for {subject.user_id}: "
+        f"{type(e).__name__}{trace}"
+    )

@@ -242,6 +242,11 @@ def get_current_envelope() -> "TurnEnvelope | None":
     return _current_envelope.get()
 
 
+def set_current_envelope(envelope: "TurnEnvelope") -> None:
+    """Replace it with a narrower one, for the call that asks and what it starts."""
+    _current_envelope.set(envelope)
+
+
 def get_current_hidden_tools() -> frozenset[str]:
     """Short tool names hidden from the model this turn."""
     return _current_hidden_tools.get()

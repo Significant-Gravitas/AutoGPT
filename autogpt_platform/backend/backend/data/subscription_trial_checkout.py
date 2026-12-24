@@ -45,6 +45,7 @@ from backend.data.subscription_trial_config import (
 from backend.data.subscription_trial_eligibility import (
     verify_trial_eligibility as _verify_eligibility,
 )
+from backend.data.subscription_trial_payment import REFUSES_PREPAID_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -245,6 +246,7 @@ def trial_checkout_params(trial: TrialState, *, no_charge_copy: bool) -> dict:
         "trial_enrollment_id": trial.id,
         "trial_offer_version": trial.offer.version,
         "trial_checkout_attempt": str(trial.checkout_attempt),
+        REFUSES_PREPAID_KEY: "true",
     }
     params: dict[str, Any] = {
         "customer": trial.customer_id,
@@ -253,6 +255,9 @@ def trial_checkout_params(trial: TrialState, *, no_charge_copy: bool) -> dict:
         "success_url": trial.success_url,
         "cancel_url": trial.cancel_url,
         "allowed_payment_method_types": ["card"],
+        "payment_method_options": {
+            "card": {"restrictions": {"funding_types_blocked": ["prepaid"]}}
+        },
         "payment_method_collection": "always",
         "subscription_data": {
             "trial_period_days": trial.offer.duration_days,

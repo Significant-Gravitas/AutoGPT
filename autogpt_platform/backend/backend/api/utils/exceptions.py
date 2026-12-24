@@ -26,12 +26,14 @@ from backend.api.utils.validation_errors import (
     bounded_validation_errors,
     loggable_validation_errors,
 )
+from backend.copilot.graphiti.forget_marker import ForgetNoteError
 from backend.copilot.rate_limit import UserPaywalledError
 from backend.integrations.webhooks.graph_lifecycle_hooks import GraphActivationError
 from backend.util.clients import SCHEDULER_SUSTAINED_OUTAGE_SECONDS
 from backend.util.exceptions import (
     ConflictError,
     MissingConfigError,
+    NewChatUnavailableError,
     NotAuthorizedError,
     NotFoundError,
     OrgAccessRefusedError,
@@ -124,12 +126,18 @@ def add_exception_handlers(
         UnhealthyServiceError: _handle_error(
             status.HTTP_503_SERVICE_UNAVAILABLE, log_error=False
         ),
+        # An erase that could not record itself for the chats changed nothing.
+        ForgetNoteError: _handle_error(status.HTTP_503_SERVICE_UNAVAILABLE),
         MissingConfigError: _handle_error(
             status.HTTP_503_SERVICE_UNAVAILABLE,
             expose_detail=expose_missing_config_detail,
         ),
         # Written for the person who made the change, so shown on every API.
         OrganizationBusyError: _handle_error(
+            status.HTTP_503_SERVICE_UNAVAILABLE, log_error=False, expose_detail=True
+        ),
+        # The same, for the person who started the chat.
+        NewChatUnavailableError: _handle_error(
             status.HTTP_503_SERVICE_UNAVAILABLE, log_error=False, expose_detail=True
         ),
         # The same; the removal logs it where it is raised.
