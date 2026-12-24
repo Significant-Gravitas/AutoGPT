@@ -4,6 +4,8 @@ import { getExpertRoleLabel } from "@/services/experts/expert-role-label";
 
 import { ChatInput } from "@/app/(platform)/copilot/components/ChatInput/ChatInput";
 import { ChatMessagesContainer } from "@/app/(platform)/copilot/components/ChatMessagesContainer/ChatMessagesContainer";
+import { ChatUsageOrganizationContext } from "@/app/(platform)/copilot/ChatUsageOrganizationContext";
+import { CopilotTenantScopeProvider } from "@/app/(platform)/copilot/CopilotTenantScopeContext";
 import { CopilotChatActionsProvider } from "@/app/(platform)/copilot/components/CopilotChatActionsProvider/CopilotChatActionsProvider";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
@@ -90,12 +92,16 @@ export function ExpertChatDrawer({
       onClose={onClose}
     >
       {identity && target ? (
-        <ChatPanelBody
-          key={threadKey}
-          target={target}
-          identity={identity}
-          chat={chat}
-        />
+        <ChatUsageOrganizationContext value={chat.chatScope.organizationId}>
+          <CopilotTenantScopeProvider {...chat.chatScope}>
+            <ChatPanelBody
+              key={threadKey}
+              target={target}
+              identity={identity}
+              chat={chat}
+            />
+          </CopilotTenantScopeProvider>
+        </ChatUsageOrganizationContext>
       ) : null}
     </ExpertSidePanel>
   );
@@ -125,7 +131,10 @@ function ChatPanelBody({ target, identity, chat }: BodyProps) {
   const isStreaming = status === "streaming" || status === "submitted";
 
   return (
-    <CopilotChatActionsProvider onSend={onActionSend}>
+    <CopilotChatActionsProvider
+      onSend={onActionSend}
+      onBackendTurn={chat.followBackendTurn}
+    >
       <div className="flex min-h-0 flex-1 flex-col">
         {isResolvingSession ? (
           <div className="flex flex-1 items-center justify-center px-4 py-6">
