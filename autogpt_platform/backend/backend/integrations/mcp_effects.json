@@ -3793,7 +3793,6 @@
       "bulk_create_subscribers",
       "bulk_create_tags",
       "bulk_update_subscriber_custom_field_values",
-      "create_broadcast",
       "create_custom_field",
       "create_product",
       "create_sequence",
@@ -3802,7 +3801,6 @@
       "create_tag",
       "get_landing_page",
       "list_forms",
-      "update_broadcast",
       "update_colors",
       "update_custom_field",
       "update_product",
@@ -3818,6 +3816,7 @@
       "bulk_delete_tags",
       "bulk_remove_tags_from_subscribers",
       "bulk_tag_subscribers",
+      "create_broadcast",
       "create_landing_page",
       "create_sequence_email",
       "create_webhook",
@@ -3829,6 +3828,7 @@
       "remove_tag_from_subscriber",
       "tag_subscriber",
       "unsubscribe",
+      "update_broadcast",
       "update_landing_page",
       "update_sequence_email"
     ]

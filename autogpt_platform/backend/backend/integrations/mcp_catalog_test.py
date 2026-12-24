@@ -623,10 +623,13 @@ def test_every_regional_server_address_finds_its_service(name, urls):
         ("https://mcp.katanamrp.com", "api-write"),
         ("https://agent.recruitcrm.io/mcp", "execute_tool"),
         ("https://services.leadconnectorhq.com/mcp", "execute_operation"),
-        # A door opens.
+        # A door opens or locks.
         ("https://mcp.hospitable.com/mcp", "lock-smartlock"),
         ("https://mcp.hospitable.com/mcp", "unlock-smartlock"),
         # A message, post or booking change reaches customers or staff.
+        ("https://mcp.wrike.com/v2", "create_approval"),
+        ("https://app.kit.com/mcp", "create_broadcast"),
+        ("https://app.kit.com/mcp", "update_broadcast"),
         ("https://mcp.quo.com/mcp", "send-message"),
         ("https://mcp.quo.com/mcp", "start-agent-call"),
         ("https://mcp.hospitable.com/mcp", "send-reservation-message"),
