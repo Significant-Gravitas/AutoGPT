@@ -20,6 +20,7 @@ from backend.copilot import expert_reach, gate, tools
 from backend.copilot.context import set_execution_context
 from backend.copilot.executor.utils import CoPilotExecutionEntry
 from backend.copilot.expert_context import build_expert_context
+from backend.copilot.gate.held import _WAKE_KEY
 from backend.copilot.model import (
     ChatSession,
     create_chat_session,
@@ -45,7 +46,7 @@ from backend.copilot.tools.models import (
     ExpertHandoffTask,
     ExpertSummary,
 )
-from backend.copilot.tree import TurnEnvelope, root_envelope
+from backend.copilot.tree import HELD_IN_TREES_KEY, TurnEnvelope, root_envelope
 from backend.data.db import prisma
 from backend.data.model import OAuth2Credentials
 from backend.integrations.credential_scope import credential_scope
@@ -554,6 +555,60 @@ async def test_a_waited_for_answer_asks_again(
 
     assert answer["type"] == "error", answer
     assert "Clause 4" not in json.dumps(answer)
+
+
+@pytest.mark.parametrize("went_on", ["they wrote", "their own card was answered"])
+@pytest.mark.parametrize("change", ["nothing", "access was lost"])
+async def test_the_result_is_the_tasks_while_the_person_goes_on_there(
+    company: Company, monkeypatch: pytest.MonkeyPatch, went_on: str, change: str
+) -> None:
+    """In the expert's own team, where the person writes too: what they are told
+    there isn't Otto's to read, and nothing is once they lose the team."""
+    handed = await _tool(
+        company.otto,
+        "delegate_to_expert",
+        envelope=_a_turn_of(company.otto),
+        expert_id=company.noor,
+        prompt="Sum up the week.",
+    )
+    thread = await get_chat_session(handed["sub_session_id"])
+    assert thread is not None and thread.team_id == company.general
+    turn = company.turns.await_args
+    assert turn is not None
+    await _stored(**turn.kwargs)
+
+    async def meanwhile(**_: Any) -> tuple[str, SessionResult]:
+        await _said(thread, "The week was quiet.", sequence=1)
+        await chat_db.add_chat_message(
+            session_id=thread.session_id,
+            role="user",
+            sequence=2,
+            content="Between us",
+            metadata=(
+                {_WAKE_KEY: True, HELD_IN_TREES_KEY: ["a-turn-of-theirs"]}
+                if went_on == "their own card was answered"
+                else None
+            ),
+        )
+        await _said(thread, "Private", sequence=3)
+        if change == "access was lost":
+            await prisma.teammember.delete_many(
+                where={"teamId": company.general, "userId": company.person.user_id}
+            )
+        return "completed", SessionResult(response_text="Private")
+
+    monkeypatch.setattr(get_sub_session_result, "wait_for_session_result", meanwhile)
+    waited = {"sub_session_id": thread.session_id, "wait_if_running": 5}
+    later = {"sub_session_id": thread.session_id, "wait_if_running": 0}
+
+    for asked in (waited, later):
+        result = await _tool(company.otto, "get_sub_session_result", **asked)
+        assert "Private" not in json.dumps(result)
+        if change == "nothing":
+            assert result["response"] == "The week was quiet.", result
+        else:
+            assert "No sub-session" in result["message"]
+            assert "quiet" not in json.dumps(result)
 
 
 async def test_an_expert_answers_from_a_long_chat(
