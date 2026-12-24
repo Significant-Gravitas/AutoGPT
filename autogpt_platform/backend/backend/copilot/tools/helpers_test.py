@@ -15,6 +15,7 @@ from backend.blocks.apollo.models import Contact
 from backend.blocks.basic import StoreValueBlock
 from backend.blocks.exa.search import ExaSearchBlock
 from backend.blocks.google._drive import GoogleDriveFile
+from backend.blocks.time_blocks import GetCurrentTimeBlock
 from backend.copilot.constants import COPILOT_NODE_PREFIX, COPILOT_SESSION_PREFIX
 from backend.copilot.context import set_turn_unattended
 from backend.copilot.credential_selection import CredentialPin, set_turn_credential_pins
@@ -39,6 +40,7 @@ from backend.copilot.tools.models import (
     SetupRequirementsResponse,
 )
 from backend.data.model import (
+    USER_TIMEZONE_NOT_SET,
     APIKeyCredentials,
     CredentialsFieldInfo,
     CredentialsMetaInput,
@@ -892,6 +894,48 @@ async def test_coerce_json_string_to_dict():
 
 
 @pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "lookup",
+    [
+        AsyncMock(return_value=MagicMock(timezone=USER_TIMEZONE_NOT_SET)),
+        AsyncMock(side_effect=ValueError("User not found")),
+    ],
+    ids=["none-set", "no-such-user"],
+)
+async def test_a_chats_time_block_uses_its_own_timezone_when_the_profile_has_none(
+    lookup: AsyncMock,
+):
+    users = MagicMock(get_user_by_id=lookup)
+    block = GetCurrentTimeBlock()
+
+    with (
+        _patch_workspace(),
+        patch("backend.copilot.tools.helpers.user_db", return_value=users),
+    ):
+        response = await execute_block(
+            block=block,
+            block_id=block.id,
+            input_data={
+                "trigger": "go",
+                "format_type": {
+                    "discriminator": "strftime",
+                    "format": "%Z",
+                    "timezone": "Asia/Tokyo",
+                    "use_user_timezone": True,
+                },
+            },
+            user_id=_TEST_USER_ID,
+            session_id=_TEST_SESSION_ID,
+            node_exec_id="exec-time",
+            matched_credentials={},
+            dry_run=False,
+        )
+
+    assert isinstance(response, BlockOutputResponse), response
+    assert response.outputs == {"time": ["JST"]}
+
+
+@pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize("bad", ["violet-913", "48 violet-913 pallets", ""])
 async def test_malformed_number_is_an_error_not_zero(
     bad: str, caplog: pytest.LogCaptureFixture
@@ -934,6 +978,51 @@ async def test_malformed_number_is_an_error_not_zero(
     # What a person typed is for them to read, not for our logs.
     assert "Num Block was given an input" in caplog.text
     assert "violet-913" not in caplog.text
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_bad_number_and_an_unset_time_zone_are_each_handled_in_one_chat(
+    caplog: pytest.LogCaptureFixture,
+):
+    """The bad number is refused and kept out of the log; put right, the same
+    step runs and is told that the profile has no time zone."""
+    block = _make_coerce_block("num-block", "Num Block", {"count": int})
+    ran: list[tuple[int, str]] = []
+
+    async def run(input_data: dict, *, execution_context: Any, **_: Any):
+        ran.append((input_data["count"], execution_context.user_timezone))
+        yield "result", "ok"
+
+    block.execute = run
+    lookup = AsyncMock(return_value=MagicMock(timezone=USER_TIMEZONE_NOT_SET))
+
+    async def call(count: str):
+        return await execute_block(
+            block=block,
+            block_id="num-block",
+            input_data={"count": count},
+            user_id=_TEST_USER_ID,
+            session_id=_TEST_SESSION_ID,
+            node_exec_id="exec-num",
+            matched_credentials={},
+            dry_run=False,
+        )
+
+    with (
+        caplog.at_level("DEBUG"),
+        _patch_workspace(),
+        patch(
+            "backend.copilot.tools.helpers.user_db",
+            return_value=MagicMock(get_user_by_id=lookup),
+        ),
+    ):
+        refused, accepted = await call("48 secret pallets"), await call("48")
+
+    assert isinstance(refused, ErrorResponse) and "`count`" in refused.message
+    assert "Num Block" in caplog.text
+    assert "48 secret pallets" not in caplog.text
+    assert isinstance(accepted, BlockOutputResponse), accepted
+    assert ran == [(48, USER_TIMEZONE_NOT_SET)]
 
 
 @pytest.mark.asyncio(loop_scope="session")
