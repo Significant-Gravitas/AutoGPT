@@ -264,6 +264,18 @@ async def _run(
             **({"teamId": team_id} if team_id else {}),
         }
     )
+    # A run starts only from a workflow in the person's library, there.
+    await prisma.models.LibraryAgent.prisma().create(
+        data={
+            "userId": user_id,
+            "agentGraphId": graph_id,
+            "agentGraphVersion": 1,
+            "isCreatedByUser": True,
+            "useGraphIsActiveVersion": True,
+            "organizationId": organization_id,
+            **({"teamId": team_id} if team_id else {}),
+        }
+    )
     node = await prisma.models.AgentNode.prisma().create(
         data={
             "agentBlockId": AgentOutputBlock().id,
