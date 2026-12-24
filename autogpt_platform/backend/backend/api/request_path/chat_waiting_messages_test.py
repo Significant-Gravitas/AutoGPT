@@ -190,11 +190,15 @@ async def test_a_chat_isnt_made_while_redis_doesnt_answer(
 ) -> None:
     """The create gives up and lets go of its database connection, though the
     call to Redis neither answers nor takes a cancel. An answer that comes after
-    all costs the chat made since then nothing."""
+    all costs the chat made since then nothing: no other delete is sent.
+
+    One that was sent before can't be called back. Here it has reached Redis
+    by the time the chat is made again; if it came later still, it would take
+    what waits by then."""
     person = await accounts.personal()
     chat_id = str(uuid.uuid4())
     redis = await get_redis_async()
-    answered = asyncio.Event()
+    answered, deleted = asyncio.Event(), asyncio.Event()
 
     async def answer(when: str) -> None:
         while when == silent_when and not answered.is_set():
@@ -202,10 +206,9 @@ async def test_a_chat_isnt_made_while_redis_doesnt_answer(
                 await answered.wait()
 
     async def delete(key: str) -> None:
-        if silent_when == "deleting" and not answered.is_set():
-            await answer("deleting")
-        else:
-            await redis.delete(key)
+        await redis.delete(key)
+        deleted.set()
+        await answer("deleting")
 
     async def connect() -> MagicMock:
         await answer("connecting")
@@ -221,6 +224,8 @@ async def test_a_chat_isnt_made_while_redis_doesnt_answer(
         assert creating.result() == 503
         given_up = _tasks_emptying(chat_id)
         assert len(given_up) == 1
+        if silent_when == "deleting":
+            await asyncio.wait_for(deleted.wait(), timeout=20)
 
         # Not blocked by a transaction that is still open.
         assert await prisma.chatsession.find_unique(where={"id": chat_id}) is None
