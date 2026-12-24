@@ -1401,6 +1401,7 @@ async def test_a_missing_connection_is_said_plainly_with_no_card(
         ("in use", "already uses the team's connection to Notion", "no longer"),
         ("in use, but refused", "no longer works", "already uses"),
         ("picked for a file, and refused", "connection to Google this", "Notion"),
+        ("names no service", "connection to the service this needs", "None"),
     ],
 )
 async def test_a_card_about_the_teams_own_connection_asks_nobody_to_reconnect(
@@ -1414,7 +1415,12 @@ async def test_a_card_about_the_teams_own_connection_asks_nobody_to_reconnect(
         credential_id=scene.github,
         missing_scopes=["repo"] if "permission" in card else [],
     )
-    missing = {"provider_name": "GitHub", "credential_gap": gap.model_dump()}
+    missing: dict[str, Any] = {
+        "provider_name": "GitHub",
+        "credential_gap": gap.model_dump(),
+    }
+    if card == "names no service":
+        missing = {"provider": None}
     shown = SetupRequirementsResponse(
         message="Your account is connected. Use Reconnect to swap accounts.",
         setup_info=SetupInfo(

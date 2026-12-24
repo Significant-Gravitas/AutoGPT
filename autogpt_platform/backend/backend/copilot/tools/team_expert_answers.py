@@ -31,10 +31,7 @@ async def answer_for_team_expert(result: ToolResponseBase) -> ToolResponseBase:
     # login its service refused, which may name no field when a file picker chose it.
     if not missing and not readiness.ready_to_run and not result.rejection:
         return result
-    names = sorted({str(e.get("provider_name") or e.get("provider")) for e in missing})
-    if not names and result.rejection and not readiness.ready_to_run:
-        names = [result.rejection.provider.replace("_", " ").title()]
-    names = names or [result.setup_info.agent_name]
+    names = _services(result)
     gaps = [
         CredentialGap.model_validate(e["credential_gap"])
         for e in missing
@@ -90,6 +87,21 @@ async def answer_for_team_expert(result: ToolResponseBase) -> ToolResponseBase:
         error="team_connection_missing",
         session_id=result.session_id,
     )
+
+
+def _services(card: SetupRequirementsResponse) -> list[str]:
+    readiness = card.setup_info.user_readiness
+    missing = readiness.missing_credentials.values()
+    named = {e.get("provider_name") or e.get("provider") for e in missing}
+    if names := sorted(str(name) for name in named if name):
+        return names
+    if readiness.ready_to_run:
+        # Only an MCP server's card, which is called after the server. The others
+        # are called after the workflow or the block.
+        return [card.setup_info.agent_name]
+    if card.rejection:
+        return [card.rejection.provider.replace("_", " ").title()]
+    return ["the service this needs"]
 
 
 async def _behind_proxy() -> bool:
