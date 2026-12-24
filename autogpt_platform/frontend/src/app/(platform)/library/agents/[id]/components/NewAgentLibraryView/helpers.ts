@@ -11,6 +11,7 @@ import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import type { LibraryAgentPreset } from "@/app/api/__generated__/models/libraryAgentPreset";
 import { unpaginate } from "@/app/api/helpers";
 import type { InfiniteData, QueryClient } from "@tanstack/react-query";
+import { splitPresetInputs } from "./components/selected-views/SelectedTriggerView/helpers";
 
 export const AGENT_LIBRARY_SECTION_PADDING_X = "px-4";
 
@@ -66,9 +67,12 @@ export function activeItemParamFor(kind: TriggerKind, id: string): string {
   return `${TRIGGER_KIND_PREFIX[kind]}${id}`;
 }
 
-/** Presets with a webhook show under "Triggers"; the rest are templates. */
+/**
+ * Presets set up as a trigger show under "Triggers", also once their webhook is
+ * gone; the rest are templates.
+ */
 export function isWebhookPreset(preset: LibraryAgentPreset): boolean {
-  return !!preset.webhook_id;
+  return !!preset.webhook_id || !!splitPresetInputs(preset.inputs).maskKey;
 }
 
 /**

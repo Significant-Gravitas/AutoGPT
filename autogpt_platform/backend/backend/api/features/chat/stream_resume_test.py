@@ -45,7 +45,7 @@ def auth(mock_jwt_user):
 
 
 @pytest.fixture(autouse=True)
-def reader_keeps_access(mocker, chat_access_holds):
+def reader_keeps_access(mocker, chat_access_holds, chat_lookups_read_routes):
     """Each read re-checks live, against the membership tables, that the
     reader may still see the chat in its workspace; that access holds here."""
 

@@ -1,8 +1,8 @@
 """The experts a team owns. Mounted under ``/api/orgs/{org_id}/workspaces``.
 
-Hiring, raising, adding a workflow and resuming need the organization's plan.
-Reading, changing, pausing, archiving and removing don't, so a team whose plan
-has ended can still see and stop what it has.
+Hiring, raising, adding a workflow, giving a connection and resuming need the
+organization's plan. Reading, changing, pausing, archiving and removing don't, so a
+team whose plan has ended can still see and stop what it has.
 
 Each route checks the caller's own role in the team its path names
 (`team_expert_writes.changing_team_experts`, or `team_expert_standing` for a
@@ -17,6 +17,7 @@ from autogpt_libs.auth.models import RequestContext
 from fastapi import APIRouter, Depends, HTTPException, Security
 
 from backend.api.features.experts import (
+    team_expert_grants,
     team_expert_hiring,
     team_expert_workflows,
     team_experts,
@@ -32,13 +33,16 @@ from backend.api.features.experts.models import (
 )
 from backend.api.features.experts.team_expert_models import (
     AddTeamExpertWorkflowRequest,
+    GiveTeamExpertConnectionRequest,
     HireForTeamRequest,
     RaiseForTeamRequest,
     TeamExpertAvatarUpdate,
+    TeamExpertConnectionList,
     TeamExpertDetail,
     TeamExpertList,
 )
 from backend.api.features.orgs.rollout import require_org_collaboration
+from backend.api.org_rollout import org_rollout_cleanup
 from backend.data.entitlement import enforce_payment_paywall
 
 
@@ -49,6 +53,15 @@ async def caller_in_organization(
     """The caller's id, once organizations are on for them and the path's is
     the one the request is made in."""
     await require_org_collaboration(ctx.user_id)
+    return member_in_organization(org_id, ctx)
+
+
+def member_in_organization(
+    org_id: str,
+    ctx: Annotated[RequestContext, Security(get_request_context)],
+) -> str:
+    """The caller's id, also with organizations off for them: for taking away what
+    an expert may use (`org_rollout_cleanup`)."""
     if ctx.org_id != org_id:
         raise HTTPException(403, detail="Not a member of this organization")
     return ctx.user_id
@@ -212,6 +225,58 @@ async def remove_team_expert_workflow(
 ) -> None:
     await team_expert_workflows.remove_workflow(
         user_id, org_id, ws_id, expert_id, workflow_id
+    )
+
+
+@router.get(
+    "/{expert_id}/connections",
+    summary="List a team expert's connections",
+    operation_id="list_team_expert_connections",
+)
+async def list_team_expert_connections(
+    org_id: str, ws_id: str, expert_id: str, user_id: Caller
+) -> TeamExpertConnectionList:
+    return await team_expert_grants.list_connections(user_id, org_id, ws_id, expert_id)
+
+
+@router.post(
+    "/{expert_id}/connections",
+    summary="Give a team's expert a connection",
+    operation_id="give_team_expert_connection",
+    dependencies=[Depends(enforce_payment_paywall)],
+)
+async def give_team_expert_connection(
+    org_id: str,
+    ws_id: str,
+    expert_id: str,
+    request: GiveTeamExpertConnectionRequest,
+    user_id: Caller,
+) -> TeamExpertConnectionList:
+    """Give it one of the team's or the organization's own connections."""
+    await team_expert_grants.grant_connection(
+        user_id, org_id, ws_id, expert_id, request.credential_id
+    )
+    return await team_expert_grants.list_connections(user_id, org_id, ws_id, expert_id)
+
+
+@router.delete(
+    "/{expert_id}/connections/{credential_id}",
+    summary="Take a connection from a team's expert",
+    operation_id="take_team_expert_connection",
+    status_code=204,
+)
+# With organizations off for them, whoever manages the experts can still take
+# back what they gave.
+@org_rollout_cleanup
+async def take_team_expert_connection(
+    org_id: str,
+    ws_id: str,
+    expert_id: str,
+    credential_id: str,
+    user_id: Annotated[str, Security(member_in_organization)],
+) -> None:
+    await team_expert_grants.revoke_connection(
+        user_id, org_id, ws_id, expert_id, credential_id
     )
 
 
