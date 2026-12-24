@@ -21,9 +21,21 @@ import { getDefaultTypeIndex } from "../base/anyof/helpers";
  * Values, or options, given as a `$ref` are read through `resolve`, as rjsf
  * reads them, and the default goes on the definition the values name. The
  * value is one the option accepts where that is simple to know: its first
- * enum member, or a number inside its bounds.
+ * enum member, or a number inside its bounds. A schema this can't read, such
+ * as one with a `$ref` to nothing, is left as it is, to render as before.
  */
 export function withNewEntryDefault(
+  schema: RJSFSchema,
+  resolve: (reference: RJSFSchema) => RJSFSchema,
+): RJSFSchema {
+  try {
+    return addNewEntryDefault(schema, resolve);
+  } catch {
+    return schema;
+  }
+}
+
+function addNewEntryDefault(
   schema: RJSFSchema,
   resolve: (reference: RJSFSchema) => RJSFSchema,
 ): RJSFSchema {
@@ -35,7 +47,7 @@ export function withNewEntryDefault(
   if (!Array.isArray(options) || options.length === 0) return schema;
 
   const optionSchemas = options.map((option) => {
-    if (typeof option !== "object") return {};
+    if (!option || typeof option !== "object") return {};
     return "$ref" in option ? resolve(option) : option;
   });
   const value = newEntryValue(
@@ -70,23 +82,27 @@ function newEntryValue(option: StrictRJSFSchema): RJSFSchema["default"] {
 }
 
 /**
- * 0, or, when the option's bounds leave 0 out, the bound itself (rounded
- * inward when the option takes only whole numbers) or the next whole number
- * past an exclusive bound.
+ * 0, or else the first of the option's bounds that all of them allow: a bound
+ * itself, rounded inward when the option takes only whole numbers, or the
+ * next whole number past an exclusive bound. 0 when none of them fits.
  */
 function numberWithinBounds(option: StrictRJSFSchema, whole: boolean): number {
   const { minimum, maximum, exclusiveMinimum, exclusiveMaximum } = option;
-  if (typeof minimum === "number" && minimum > 0) {
-    return whole ? Math.ceil(minimum) : minimum;
-  }
-  if (typeof exclusiveMinimum === "number" && exclusiveMinimum >= 0) {
-    return Math.floor(exclusiveMinimum) + 1;
-  }
-  if (typeof maximum === "number" && maximum < 0) {
-    return whole ? Math.floor(maximum) : maximum;
-  }
-  if (typeof exclusiveMaximum === "number" && exclusiveMaximum <= 0) {
-    return Math.ceil(exclusiveMaximum) - 1;
-  }
-  return 0;
+  const at = (bound: number | undefined, round: (n: number) => number) =>
+    typeof bound === "number" ? (whole ? round(bound) : bound) : undefined;
+  const past = (bound: number | undefined, step: (n: number) => number) =>
+    typeof bound === "number" ? step(bound) : undefined;
+  const allowed = (n: number) =>
+    (typeof minimum !== "number" || n >= minimum) &&
+    (typeof maximum !== "number" || n <= maximum) &&
+    (typeof exclusiveMinimum !== "number" || n > exclusiveMinimum) &&
+    (typeof exclusiveMaximum !== "number" || n < exclusiveMaximum);
+  const candidates = [
+    0,
+    at(minimum, Math.ceil),
+    past(exclusiveMinimum, (n) => Math.floor(n) + 1),
+    at(maximum, Math.floor),
+    past(exclusiveMaximum, (n) => Math.ceil(n) - 1),
+  ];
+  return candidates.find((n) => n !== undefined && allowed(n)) ?? 0;
 }

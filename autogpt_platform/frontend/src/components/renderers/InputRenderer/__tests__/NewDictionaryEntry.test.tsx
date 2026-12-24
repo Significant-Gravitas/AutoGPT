@@ -172,8 +172,8 @@ describe("A new entry in a dictionary of mixed values", () => {
       "fixed",
     ],
     [
-      "as text for a oneOf",
-      { oneOf: [{ type: "string" }, { type: "integer" }] },
+      "as text for a oneOf that lists text second",
+      { oneOf: [{ type: "integer" }, { type: "string" }] },
       "New Value",
     ],
     ["at the values' own default", { ...MIXED_VALUES, default: 1 }, 1],
@@ -222,6 +222,16 @@ describe("A new entry in a dictionary of mixed values", () => {
       0.5,
     ],
     [
+      "inside two bounds that leave out 0 and 1",
+      {
+        anyOf: [
+          { type: "number", exclusiveMinimum: 0, maximum: 0.5 },
+          { type: "boolean" },
+        ],
+      },
+      0.5,
+    ],
+    [
       "empty, as before, for object values",
       {
         anyOf: [
@@ -239,6 +249,19 @@ describe("A new entry in a dictionary of mixed values", () => {
     await waitFor(() => {
       expect(stored()).toEqual({ model_inputs: { newKey: expected } });
     });
+    expect(screen.queryByDisplayValue("[object Object]")).toBeNull();
+  });
+
+  it.each<[string, RJSFSchema]>([
+    ["a $ref to nothing", { $ref: "#/$defs/Missing" }],
+    [
+      "a null option",
+      { anyOf: [null, { type: "string" }] } as unknown as RJSFSchema,
+    ],
+  ])("still renders a dictionary whose values have %s", (_, values) => {
+    render(<DictionaryForm values={values} />);
+
+    expect(screen.getByRole("button", { name: /^add item$/i })).toBeDefined();
   });
 
   it("starts as text in a dictionary that may also be left empty", async () => {
