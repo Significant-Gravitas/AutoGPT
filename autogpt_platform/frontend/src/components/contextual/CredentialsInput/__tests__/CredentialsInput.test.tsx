@@ -12,7 +12,9 @@ import type {
   CredentialsMetaInput,
   CredentialsMetaResponse,
 } from "@/lib/autogpt-server-api";
+import { http, HttpResponse } from "msw";
 import React from "react";
+import { server } from "@/mocks/mock-server";
 import { CredentialsInput } from "../CredentialsInput";
 
 // The default variant mounts ConnectCredentialDialog, which reads the pure
@@ -556,6 +558,50 @@ describe("CredentialsInput – device auth", () => {
     });
     expect(mockOpenOAuthPopup).not.toHaveBeenCalled();
     expect(mockPreOpenOAuthPopup).not.toHaveBeenCalled();
+  });
+
+  it("opens Microsoft's own sign-in view from a builder node", async () => {
+    server.use(
+      http.get("*/api/integrations/providers", () =>
+        HttpResponse.json([
+          {
+            name: "microsoft",
+            supported_auth_types: ["oauth2", "device_code"],
+          },
+        ]),
+      ),
+      http.get("*/api/integrations/:provider/credentials", () =>
+        HttpResponse.json([]),
+      ),
+    );
+    const schema = {
+      ...deviceSchema,
+      credentials_provider: ["microsoft"],
+    } as unknown as BlockIOCredentialsSubSchema;
+    mockUseCredentials.mockReturnValue(
+      makeCredentialsReturn({
+        provider: "microsoft",
+        providerName: "Microsoft",
+        schema,
+        supportsOAuth2: false,
+        supportsDeviceCode: true,
+      } as any),
+    );
+    render(
+      <CredentialsInput
+        schema={schema}
+        selectedCredentials={undefined}
+        onSelectCredentials={vi.fn()}
+        variant="node"
+      />,
+    );
+
+    fireEvent.click(screen.getByText("Add account"));
+
+    expect(
+      await screen.findByRole("button", { name: "Sign in with Microsoft" }),
+    ).toBeTruthy();
+    expect(screen.queryByText(/device authorization/i)).toBeNull();
   });
 });
 function StatefulCredentialsInput({

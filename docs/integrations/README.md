@@ -184,6 +184,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [JSON Decoder](block-integrations/data.md#json-decoder) | Decodes a JSON string into the value or data structure, it represents, e |
 | [JSON Encoder](block-integrations/data.md#json-encoder) | Encodes any value or data structure into a JSON string |
 | [Keyword Suggestion Extractor](block-integrations/dataforseo/keyword_suggestions.md#keyword-suggestion-extractor) | Extract individual fields from a KeywordSuggestion object |
+| [Outlook Read Events](block-integrations/outlook/read_calendar.md#outlook-read-events) | List events in your Outlook calendar over a range of days |
 | [Persist Information](block-integrations/data.md#persist-information) | Persists a key-value pair for use across multiple runs of an agent |
 | [Quick Books Create Invoice](block-integrations/quickbooks/invoices.md#quick-books-create-invoice) | Create a QuickBooks Online invoice for a customer from product or service lines, in the customer's currency |
 | [Quick Books Find Bills](block-integrations/quickbooks/bills.md#quick-books-find-bills) | Find QuickBooks Online bills from suppliers that are unpaid, overdue or paid, for one vendor, by number or by due date |
@@ -585,6 +586,16 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Gmail Reply](block-integrations/google/gmail.md#gmail-reply) | Reply to Gmail threads with automatic HTML detection and proper text formatting |
 | [Gmail Send](block-integrations/google/gmail.md#gmail-send) | Send emails via Gmail with automatic HTML detection and proper text formatting |
 | [Hub Spot Engagement](block-integrations/hubspot/engagement.md#hub-spot-engagement) | Manages HubSpot engagements - sends emails and tracks engagement metrics |
+| [Outlook Create Draft](block-integrations/outlook/write_mail.md#outlook-create-draft) | Save an email in your Outlook Drafts folder, with files if you like, for you to check and send yourself |
+| [Outlook Draft Reply](block-integrations/outlook/answer_mail.md#outlook-draft-reply) | Write a reply to an email and save it in your Outlook Drafts folder, in the same conversation and with the original quoted below, for you to check and send yourself |
+| [Outlook Find Emails](block-integrations/outlook/read_mail.md#outlook-find-emails) | Find and read Outlook emails by words, sender, folder, date or unread status |
+| [Outlook Forward](block-integrations/outlook/forward_mail.md#outlook-forward) | Forward an Outlook email to other people, with its files and a note of your own |
+| [Outlook Get Conversation](block-integrations/outlook/read_mail.md#outlook-get-conversation) | Read a whole Outlook email conversation, oldest message first, from every folder including Sent Items |
+| [Outlook List Folders](block-integrations/outlook/organize_mail.md#outlook-list-folders) | List the folders in your Outlook mailbox, with how many messages and unread messages each one holds |
+| [Outlook Mark Read](block-integrations/outlook/organize_mail.md#outlook-mark-read) | Mark an Outlook email as read or unread |
+| [Outlook Move Email](block-integrations/outlook/organize_mail.md#outlook-move-email) | Move an Outlook email to another folder, such as Archive or one of your own |
+| [Outlook Reply](block-integrations/outlook/answer_mail.md#outlook-reply) | Reply to an email in Outlook, in the same conversation and with the original quoted below |
+| [Outlook Send Email](block-integrations/outlook/write_mail.md#outlook-send-email) | Send an email from your Outlook account, with files if you like |
 | [Quick Books Send Invoice](block-integrations/quickbooks/invoices.md#quick-books-send-invoice) | Email a QuickBooks Online invoice to the customer, with QuickBooks' link to view and pay it |
 | [Send Email To Me](block-integrations/communication.md#send-email-to-me) | Email yourself: sends a message to your own inbox, at your account's email address, from the platform, with no email account to sign in to |
 | [Zendesk Add Internal Note](block-integrations/zendesk/comments.md#zendesk-add-internal-note) | Add an internal note to a Zendesk ticket: Zendesk agents see it, the requester does not |
@@ -728,6 +739,10 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Notion Read Page Markdown](block-integrations/notion/read_page_markdown.md#notion-read-page-markdown) | Read a Notion page and convert it to Markdown format with proper formatting for headings, lists, links, and rich text |
 | [Notion Search](block-integrations/notion/search.md#notion-search) | Search your Notion workspace for pages and databases by text query |
 | [Notion Update Page Properties](block-integrations/notion/update_page_properties.md#notion-update-page-properties) | Update an existing Notion page's properties, its title among them, its icon or cover, or whether it is in the trash |
+| [Outlook Cancel Event](block-integrations/outlook/change_calendar.md#outlook-cancel-event) | Cancel an event you organized in Outlook |
+| [Outlook Create Event](block-integrations/outlook/create_event.md#outlook-create-event) | Add an event to your Outlook calendar, with guests and a Teams meeting if you like |
+| [Outlook Find Free Times](block-integrations/outlook/free_times.md#outlook-find-free-times) | Find the free times in your Outlook calendar, within the hours you offer, and when you are busy |
+| [Outlook Update Event](block-integrations/outlook/change_calendar.md#outlook-update-event) | Change the title, time, length or place of an event you organized in Outlook, or invite more people |
 | [Todoist Close Task](block-integrations/todoist/tasks.md#todoist-close-task) | Closes a task in Todoist |
 | [Todoist Create Comment](block-integrations/todoist/comments.md#todoist-create-comment) | Creates a new comment on a Todoist task or project |
 | [Todoist Create Label](block-integrations/todoist/labels.md#todoist-create-label) | Creates a new label in Todoist, It will not work if same name already exists |

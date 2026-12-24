@@ -10,11 +10,13 @@ import {
 } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/helpers";
 import { getConnectableCredentialTypes } from "@/hooks/useCredentials";
 import { getDiscriminatorValue } from "@/components/renderers/InputRenderer/custom/CredentialField/helpers";
+import { MICROSOFT_PROVIDER } from "@/lib/microsoft-setup";
 import { getHostFromUrl } from "@/lib/utils/url";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import type { BlockIOCredentialsSubSchema } from "@/lib/autogpt-server-api/types";
 import { useState } from "react";
 import { ExistingCredentialsView } from "./components/ExistingCredentialsView/ExistingCredentialsView";
+import { MicrosoftConnectView } from "./components/MicrosoftConnectView/MicrosoftConnectView";
 import type { ExistingCredentialsOffer } from "./helpers";
 import { useConnectCredentialDialog } from "./useConnectCredentialDialog";
 import { credentialService } from "../../service-identity";
@@ -162,6 +164,7 @@ export function ConnectCredentialDialog({
         (method) => method === AuthType.oauth2 || method === AuthType.api_key,
       )) ||
     Boolean(service?.name);
+  const isMicrosoft = provider === MICROSOFT_PROVIDER;
 
   return (
     <Dialog
@@ -184,6 +187,8 @@ export function ConnectCredentialDialog({
               onSelect={setChosenId}
               purpose={existing?.purpose}
             />
+          ) : isMicrosoft ? (
+            <MicrosoftConnectView onDone={handleInlineConnectSuccess} />
           ) : (
             <ConnectMethodView
               workflowConnect={
@@ -246,6 +251,7 @@ export function ConnectCredentialDialog({
               </>
             ) : (
               !guided &&
+              !isMicrosoft &&
               showContinue && (
                 <Button
                   variant="primary"
