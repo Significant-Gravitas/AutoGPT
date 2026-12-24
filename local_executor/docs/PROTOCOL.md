@@ -1712,6 +1712,18 @@ session that completed its handshake has stayed up for a minute, so a
 session that drops after running reconnects promptly, while one the
 platform ends right after `HELLO_ACK` (closing with 1011 while
 overloaded, say, or cleanly) counts as a failed connect and the backoff keeps growing. On reconnect, shim sends a new `HELLO`. Platform re-issues `HELLO_ACK` with same session.
+A connect that nothing answered waits less when the platform is on this
+computer (`localhost` or a loopback address): where nothing listens at the
+address (connection refused, no route, a name that does not resolve), or
+whatever accepted the connection closed it before sending one byte of an HTTP
+answer (a port that is forwarded before the program behind it has started), the
+wait is capped at `reconnect_unanswered_max_delay` (5 s by default) plus the
+same jitter, and the count still grows. Retrying costs the platform nothing
+then, and a platform on the same computer that restarts is back within seconds.
+A remote platform keeps the long backoff for every failure, so a fleet of shims
+does not reconnect in a storm. So do a timeout, an HTTP answer (a cut-off one
+too), a TLS failure and a close after the connection opened: each came from a
+platform that is there, perhaps overloaded or misconfigured.
 The shim also closes a connection itself (1000) to send a new `HELLO`
 when one it sent left `computer_use` out only for want of the desktop's
 display (a Linux systemd service started at login, before the desktop
