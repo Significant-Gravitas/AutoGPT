@@ -706,3 +706,40 @@ async def test_expert_scoped_search_error_is_returned(tool):
         )
 
     assert result is error
+
+
+@pytest.mark.asyncio
+async def test_expert_search_loads_graphs_only_for_installed_workflows(tool):
+    scope = ExpertWorkflowScope(expert_id="expert-a", graph_ids=["graph-0"])
+    found = AgentsFoundResponse(
+        title="Found 1 agent",
+        message="Found 1 agent",
+        agents=[
+            AgentInfo(
+                id="lib-0",
+                graph_id="graph-0",
+                name="Agent 0",
+                description="",
+                source="library",
+            )
+        ],
+        count=1,
+    )
+    search = AsyncMock(return_value=found)
+    with (
+        patch(
+            "backend.copilot.tools.find_library_agent.session_workflow_scope",
+            AsyncMock(return_value=scope),
+        ),
+        patch.object(FindLibraryAgentTool, "_search", search),
+    ):
+        await tool._execute(
+            "owner",
+            ChatSession.new("owner", dry_run=False, expert_id="expert-a"),
+            include_graph=True,
+        )
+
+    assert [
+        (call.kwargs.get("scope"), call.kwargs["include_graph"])
+        for call in search.await_args_list
+    ] == [(None, False), (scope, True)]

@@ -158,12 +158,15 @@ class FindLibraryAgentTool(BaseTool):
             )
             if scope_error is not None:
                 return scope_error
+        # An expert's own workflows come from a second search, within its scope;
+        # this one only names what it could install, which needs no graphs.
+        names_only = bool(session.expert_id) and not (agent_id.strip() or for_creation)
         result = await self._search(
             user_id,
             session,
             query=query,
             agent_id=agent_id,
-            include_graph=include_graph,
+            include_graph=include_graph and not names_only,
             write_graph_to=write_graph_to,
             for_creation=for_creation,
             goal_summary=goal_summary,
