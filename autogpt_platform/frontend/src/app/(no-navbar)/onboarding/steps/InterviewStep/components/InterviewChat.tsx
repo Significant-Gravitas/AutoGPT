@@ -111,6 +111,9 @@ export function InterviewChat({
                 error={error}
                 isLoading={isHydrating}
                 sessionID={sessionId}
+                // The interview runs in the person's own organization.
+                organizationId={null}
+                teamId={null}
                 queuedMessages={queuedMessages}
                 isTurnSettling={isTurnSettling}
                 variant="compact"

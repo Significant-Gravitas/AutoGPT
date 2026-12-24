@@ -124,6 +124,7 @@ from backend.util.service import UNANSWERED_CALL_ERRORS
 from backend.util.workspace_storage import shutdown_workspace_storage
 
 from .scheduled_turn_alert import ScheduledTurnWatch
+from .stopped_reply import StoppedReply
 from .utils import CoPilotExecutionEntry, CoPilotLogMetadata
 
 if TYPE_CHECKING:
@@ -173,6 +174,7 @@ async def _guard_stream_with_live_access(
     user_id: str,
     organization_id: str | None,
     team_id: str | None,
+    on_event: Callable[[StreamBaseResponse], None] | None = None,
 ) -> AsyncGenerator[StreamBaseResponse, None]:
     """*stream*'s events while the user may still run things in the session's
     workspace: checked before the first, then once a second, and stopped at
@@ -198,6 +200,8 @@ async def _guard_stream_with_live_access(
                 event = await guard.run_step(anext(stream), context=provider_context)
             except StopAsyncIteration:
                 break
+            if on_event is not None:
+                on_event(event)
             yield event
     finally:
         await guard.stop_heartbeat()
@@ -352,7 +356,7 @@ async def _normalize_private_expert_session_tenancy(
     if session.expert_id is None:
         return session
 
-    from backend.copilot.model import upsert_chat_session
+    from backend.copilot.model import ChatDeletedError, upsert_chat_session
 
     check = await _read_private_expert_check(session.user_id, session.expert_id)
     remember_expert_check(session.user_id, session.expert_id, check)
@@ -363,7 +367,10 @@ async def _normalize_private_expert_session_tenancy(
     session.organization_id = organization_id
     session.team_id = team_id
     session.credentials = {}
-    return await upsert_chat_session(session, persist_tenancy=True)
+    try:
+        return await upsert_chat_session(session, persist_tenancy=True)
+    except ChatDeletedError as error:
+        raise RuntimeError("copilot_session_not_found") from error
 
 
 async def _wait_for_expert_setup(session: "ChatSession") -> bool:
@@ -879,6 +886,7 @@ class CoPilotProcessor:
         cost_context_stack = AsyncExitStack()
         scheduled_watch = ScheduledTurnWatch.for_entry(entry)
         credit_turn: CreditBilledTurn | None = None
+        stopped_reply: StoppedReply | None = None
 
         try:
             from backend.copilot.model import get_chat_session
@@ -1273,6 +1281,8 @@ class CoPilotProcessor:
                 credential_lease=credential_lease,
                 session=session,
             )
+            if engine in ("sdk", "baseline"):
+                stopped_reply = StoppedReply(session, entry.turn_id)
             # Surround the driver stream with a silence watchdog so the
             # FE shows escalating ``StreamStatus`` messages during long
             # silent gaps (deep thinking, slow tool execution, inter-tool
@@ -1282,6 +1292,7 @@ class CoPilotProcessor:
                 session.user_id,
                 session.organization_id,
                 session.team_id,
+                on_event=stopped_reply.observe if stopped_reply else None,
             )
             heartbeat_stream = wrap_stream_with_heartbeat(
                 _closing_at_model_output(guarded_stream, trial_reads)
@@ -1360,6 +1371,8 @@ class CoPilotProcessor:
             # passed on after the last one.
             deferred = DeferredCancel()
             try:
+                if stopped_reply is not None and cancel.is_set():
+                    await deferred.finish(stopped_reply.save_marker())
                 if credential_lease is not None:
                     try:
                         await deferred.finish(credential_lease.release())

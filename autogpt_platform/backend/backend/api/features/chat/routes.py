@@ -125,6 +125,7 @@ from backend.copilot.onboarding_interview import (
 )
 from backend.copilot.pending_message_helpers import (
     QueuePendingMessageResponse,
+    SomeoneElsesTurnError,
     StreamRegistryUnavailable,
     already_accepted_response,
     client_message_in_progress_error,
@@ -154,11 +155,14 @@ from backend.copilot.provider_tiers import (
 )
 from backend.copilot.rate_limit import (
     CoPilotUsagePublic,
+    CoPilotUsageStatus,
+    PlanChangedDuringRead,
     RateLimitExceeded,
     RateLimitUnavailable,
     acquire_reset_lock,
     get_daily_reset_count,
     increment_daily_reset_count,
+    read_under_one_plan,
     release_reset_lock,
 )
 from backend.copilot.reply_timing import is_answer_text, is_model_output
@@ -179,7 +183,11 @@ from backend.copilot.service import (
     strip_injected_context_for_display,
 )
 from backend.copilot.session_permissions import resolve_session_permissions
-from backend.copilot.tools.e2b_sandbox import kill_sandbox
+from backend.copilot.tools.e2b_sandbox import (
+    cached_chat_sandbox_id,
+    forget_chat_sandbox,
+    kill_sandbox,
+)
 from backend.copilot.tools.local_pc_machine import (
     MachineConnectionStaleError,
     MachineControlError,
@@ -291,7 +299,8 @@ config = ChatConfig()
 async def enforce_model_entitlement(
     model: CopilotLLMModel | None, session: ChatSessionInfo, user_id: str
 ) -> None:
-    """Refuse the Advanced tier to a user who doesn't hold it.
+    """Refuse the Advanced tier to a user who doesn't hold it in the chat's
+    organization and on its connection, whatever the request names.
 
     Microsoft 365 Copilot owns its model choice and ignores AutoGPT's tier.
     Every other route can spend platform-gated premium inference, so a client
@@ -302,7 +311,9 @@ async def enforce_model_entitlement(
     ):
         return
     try:
-        entitled = await advanced_tier_entitled(user_id)
+        entitled = await advanced_tier_entitled(
+            user_id, session.organization_id, session.metadata.llm_auth_provider
+        )
     except EntitlementUnavailable:
         raise HTTPException(
             status_code=503, detail="advanced_tier_unavailable"
@@ -448,11 +459,7 @@ async def _refuse_someone_elses_turn(session: ChatSessionInfo, user_id: str) -> 
     except (RedisError, RedisClusterException, ConnectionError, OSError) as exc:
         raise StreamRegistryUnavailable(str(exc)) from exc
     if active is not None and active.sender_id not in (None, user_id):
-        raise HTTPException(
-            status_code=409,
-            detail="Otto is still answering someone else in this chat. "
-            "Send this again once that reply finishes.",
-        )
+        raise SomeoneElsesTurnError()
 
 
 async def _validate_session_expert_writable_by_user(
@@ -1415,6 +1422,7 @@ async def list_chat_transports(
 )
 async def list_chat_connections(
     user_id: Annotated[str, Security(credential_user_id)],
+    ctx: Annotated[auth.RequestContext, Security(auth.get_request_context)],
 ) -> AIConnectionOffersResponse:
     """Every AI connection the user can chat over, described by the server.
 
@@ -1423,7 +1431,9 @@ async def list_chat_connections(
     what backs a run, the quality tiers, and the limitations that apply —
     so product and billing statements come from the side that enforces them.
     """
-    return AIConnectionOffersResponse(offers=await get_connection_offers(user_id))
+    return AIConnectionOffersResponse(
+        offers=await get_connection_offers(user_id, ctx.org_id)
+    )
 
 
 @router.get(
@@ -1809,6 +1819,8 @@ async def get_session_computer(
     return await describe_computer(
         computer_owner(session_id, session.expert_id),
         mounts_for(user_id, session.expert_id),
+        # An expert's computer is one box, whoever's turn made it.
+        user_id=None if session.expert_id else user_id,
     )
 
 
@@ -1873,7 +1885,22 @@ async def start_session_desktop(
         # The cause is in the server log; provider errors can carry sandbox
         # ids and infrastructure detail that the client has no use for.
         raise HTTPException(status_code=502, detail="Failed to start the desktop.")
+    finally:
+        if not session.expert_id:
+            spawn_background_task(
+                _end_computer_of_deleted_chat(session_id, user_id, api_key),
+                name=f"e2b-session-recheck-{session_id[:12]}",
+            )
     return stream
+
+
+async def _end_computer_of_deleted_chat(
+    session_id: str, user_id: str, api_key: str
+) -> None:
+    """The chat may have been deleted while its computer was still starting,
+    too late for the delete to find it."""
+    if await get_chat_session_metadata(session_id, user_id) is None:
+        await kill_sandbox(session_id, api_key, user_id=user_id)
 
 
 @router.delete(
@@ -1916,6 +1943,13 @@ async def delete_session(
             # the chat.
             if stop.reason == "cancel_published_not_confirmed":
                 raise HTTPException(status_code=409, detail=_TASK_NOT_STOPPED)
+        # Before the row goes: after that the id is free for another chat, whose
+        # messages and computer these could be.
+        await _clear_pending_best_effort(session_id)
+        e2b_cfg = ChatConfig()
+        sandbox_id = (
+            await cached_chat_sandbox_id(session_id) if e2b_cfg.e2b_active else None
+        )
         deleted = await delete_chat_session(
             session_id,
             user_id,
@@ -1957,13 +1991,19 @@ async def delete_session(
                 exc_info=True,
             )
 
-    # Best-effort cleanup of the E2B sandbox (if any), after the response.
-    # sandbox_id is in Redis; kill_sandbox() fetches it from there.
-    e2b_cfg = ChatConfig()
+    # The chat's E2B sandbox (if any) is forgotten before the response, so its
+    # id leads nowhere however long the kill takes, and killed after it.
     if e2b_cfg.e2b_active:
+        if sandbox_id:
+            await forget_chat_sandbox(session_id, sandbox_id)
         assert e2b_cfg.e2b_api_key  # guaranteed by e2b_active check
         spawn_background_task(
-            kill_sandbox(session_id, e2b_cfg.e2b_api_key),
+            kill_sandbox(
+                session_id,
+                e2b_cfg.e2b_api_key,
+                user_id=user_id,
+                sandbox_id=sandbox_id,
+            ),
             name=f"e2b-session-kill-{session_id[:12]}",
         )
 
@@ -2388,21 +2428,38 @@ async def get_copilot_usage(
     margins. Global defaults sourced from PostHog (falling back to
     config). Includes the user's rate-limit tier.
     """
+    try:
+        status = await _read_usage(user_id, ctx.org_id)
+    except PlanChangedDuringRead:
+        logger.warning(f"Plan kept changing while reading usage for user {user_id}")
+        raise HTTPException(
+            status_code=503,
+            detail="Your plan is changing. Try again in a moment.",
+            headers={"Retry-After": "3"},
+        ) from None
+    return CoPilotUsagePublic.from_status(status)
+
+
+async def _read_usage(user_id: str, org_id: str | None = None) -> CoPilotUsageStatus:
+    """The usage of *user_id* under the plan they have in *org_id*."""
+    return await read_under_one_plan(lambda: _read_usage_once(user_id, org_id))
+
+
+async def _read_usage_once(user_id: str, org_id: str | None) -> CoPilotUsageStatus:
     daily_limit, weekly_limit, tier = await get_global_rate_limits(
         user_id,
         config.daily_cost_limit_microdollars,
         config.weekly_cost_limit_microdollars,
-        ctx.org_id,
+        org_id,
     )
-    status = await get_usage_status(
+    return await get_usage_status(
         user_id=user_id,
         daily_cost_limit=daily_limit,
         weekly_cost_limit=weekly_limit,
         rate_limit_reset_cost=config.rate_limit_reset_cost,
         tier=tier,
-        org_id=ctx.org_id,
+        org_id=org_id,
     )
-    return CoPilotUsagePublic.from_status(status)
 
 
 class RateLimitResetResponse(BaseModel):
@@ -2587,14 +2644,14 @@ async def reset_copilot_usage(
     finally:
         await release_reset_lock(user_id)
 
-    # Return updated usage status (public schema — percentages only).
-    updated_usage = await get_usage_status(
-        user_id=user_id,
-        daily_cost_limit=daily_limit,
-        weekly_cost_limit=weekly_limit,
-        rate_limit_reset_cost=config.rate_limit_reset_cost,
-        tier=tier,
-    )
+    # Return updated usage status (public schema — percentages only). The
+    # person has paid and the counter is reset, so nothing past here may
+    # answer with an error: what the reset left stands in for a failed read.
+    try:
+        updated_usage = await _read_usage(user_id)
+    except Exception:
+        logger.exception(f"Could not read usage after a paid reset for {user_id[:8]}")
+        updated_usage = _usage_after_reset(usage_status, daily_limit)
 
     return RateLimitResetResponse(
         success=True,
@@ -2604,10 +2661,24 @@ async def reset_copilot_usage(
     )
 
 
+def _usage_after_reset(
+    before: CoPilotUsageStatus, daily_limit: int
+) -> CoPilotUsageStatus:
+    """What ``reset_daily_usage`` leaves of the usage read just before it."""
+    weekly_used = max(0, before.weekly.used - daily_limit)
+    return before.model_copy(
+        update={
+            "daily": before.daily.model_copy(update={"used": 0}),
+            "weekly": before.weekly.model_copy(update={"used": weekly_used}),
+            "reset_cost": config.rate_limit_reset_cost,
+        }
+    )
+
+
 # A delivered cancel has been measured missing this window while the executor
 # was still tearing the turn down, so timing out here is a normal outcome.
 _CANCEL_CONFIRM_TIMEOUT_SECONDS = 5.0
-_CANCEL_CONFIRM_POLL_INTERVAL_SECONDS = 0.5
+_CANCEL_CONFIRM_POLL_INTERVAL_SECONDS = 0.1
 _TASK_NOT_STOPPED = "This chat's task could not be stopped. Try again."
 
 
@@ -2666,6 +2737,8 @@ async def cancel_session_task(
       to the executor via RabbitMQ FANOUT, then poll Redis until the
       task status flips out of ``running`` or a 5 s timeout is hit.
     """
+    # The one check of the caller's live access: every one before the stop is
+    # time the reply runs on after the user's click.
     session = await _validate_and_get_session(
         session_id,
         user_id,
@@ -2673,23 +2746,30 @@ async def cancel_session_task(
         access="execute",
         participants=True,
     )
-    async with _live_chat_session_action(
-        session, user_id, "execute", participants=True
-    ):
-        # Anyone in a multiplayer chat may stop its reply. The chat's running
-        # slot, stream and queue are its creator's, so the stop acts on those.
-        return await _cancel_session_task_live(session_id, session.user_id)
+    # Anyone in a multiplayer chat may stop its reply. The chat's running
+    # slot, stream and queue are its creator's, so the stop acts on those.
+    return await _cancel_session_task_live(
+        session_id,
+        session.user_id,
+        running=session.chat_status == CHAT_STATUS_RUNNING,
+    )
 
 
 async def _cancel_session_task_live(
-    session_id: str,
-    user_id: str,
+    session_id: str, user_id: str, *, running: bool = False
 ) -> CancelSessionResponse:
+    """*running*: the chat's stored status, just read, was "running", so with a
+    stream to match there is nothing queued to look for first."""
 
     # Stop discards the follow-ups queued before it, which would otherwise feed
     # the next unrelated turn, and holds the queue closed in the same step, so a
     # send after it starts the next turn (``stream_chat_post``).
     discarded = await _stop_follow_ups_best_effort(session_id)
+
+    if running:
+        turn, _ = await stream_registry.get_active_session(session_id, user_id)
+        if turn is not None:
+            return await _stop_running_turn(session_id, user_id, turn, discarded)
 
     await cancel_background_subtasks(user_id, session_id)
 
@@ -2732,9 +2812,20 @@ async def _cancel_session_task_live(
             reason="no_active_session",
             discarded_messages=discarded,
         )
+    return await _stop_running_turn(session_id, user_id, active_session, discarded)
 
+
+async def _stop_running_turn(
+    session_id: str,
+    user_id: str,
+    active_session: stream_registry.ActiveSession,
+    discarded: list[str] | None,
+) -> CancelSessionResponse:
+    # Before the turn is told to stop: a subtask of its own could otherwise
+    # finish as it ends and wake the chat the user just stopped.
     await cancel_background_subtasks(user_id, session_id, active_session.turn_id)
-    await enqueue_cancel_task(session_id)
+    # Named, so a Stop that arrives late can't end the chat's next reply.
+    await enqueue_cancel_task(session_id, active_session.turn_id)
     logger.info(f"[CANCEL] Published cancel for session ...{session_id[-8:]}")
 
     # Poll until the executor confirms the task is no longer running.
@@ -3090,6 +3181,9 @@ async def stream_chat_post(
                     else None
                 ),
             )
+        except SomeoneElsesTurnError:
+            # Also a 409, but the message mustn't start a turn as those below do.
+            raise
         except HTTPException as exc:
             if exc.status_code != 409:
                 raise

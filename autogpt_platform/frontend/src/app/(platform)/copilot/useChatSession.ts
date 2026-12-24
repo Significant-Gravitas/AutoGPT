@@ -640,10 +640,11 @@ export function useChatSession({
     expertID: sessionId ? null : expertId,
     organizationID: requestOrganizationId,
   });
-  // Whose usage and plan the chat runs on. The server opens a chat only in
-  // the organization the request names, so until the chat loads, or if it
-  // can't, that is the one.
-  const usageOrganizationId = sessionId
+  // The one organization the chat runs in, whose plan and usage count: what a
+  // send, the picker and the plan notices go by. The server opens a chat only
+  // in the organization the request names, so until the chat loads, or if it
+  // can't or names none, that is the one.
+  const chatOrganizationId = sessionId
     ? (sessionOrganizationId ?? requestOrganizationId)
     : newChatOrganization.organizationID;
   // A link that names no organization asks for the chat in the open
@@ -705,8 +706,7 @@ export function useChatSession({
     sessionLlmCredentialId,
     chatLlmAuthProvider,
     sessionExpertId,
-    sessionOrganizationId,
-    usageOrganizationId,
+    chatOrganizationId,
     isUsageOrganizationPending,
     sessionTeamId,
     sessionTenantScope,
