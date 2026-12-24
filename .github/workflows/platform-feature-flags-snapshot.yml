@@ -93,6 +93,7 @@ jobs:
         env:
           FLAG_CHECK_MODE: check
           FLAG_CHECK_FINAL: "1" # PostHog was just read: nothing fresher to ask for
+          FLAG_CHECK_READ: own # the run's own read, which a re-run of this job reuses
           FLAG_SNAPSHOT_PATH: ${{ runner.temp }}/flag-snapshot/posthog-flag-keys.json
         run: python3 -I .github/workflows/scripts/feature_flag_check.py
 
