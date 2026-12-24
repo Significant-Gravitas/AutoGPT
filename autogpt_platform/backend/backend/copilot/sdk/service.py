@@ -5850,10 +5850,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 errorText=_LOCAL_PC_FOLDER_CHANGED, code="local_pc_folder_changed"
             )
         elif execution_target.kind == "local" and e2b_sandbox is None:
-            # Saved like the folder's marker, so a reloaded chat still says why
-            # the message has no reply. Retryable, as the web shows this error
-            # live: Try Again sends the message again, which works once the
-            # computer is connected.
+            # Saved so a reloaded chat still says why the message has no reply.
+            # Retryable because connecting the computer fixes it; the web's
+            # RETRYABLE_ERROR_CODES lists this code for the live card.
             _append_error_marker(session, _LOCAL_PC_NOT_CONNECTED, retryable=True)
             setup_failure = StreamError(
                 errorText=_LOCAL_PC_NOT_CONNECTED,

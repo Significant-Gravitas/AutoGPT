@@ -207,7 +207,7 @@ describe.each(STREAM_PATHS)(
       ).toBeDefined();
       await userEvent
         .setup()
-        .click(await screen.findByRole("button", { name: /try again/i }));
+        .click(await screen.findByRole("button", { name: "Try Again" }));
 
       await waitFor(() => expect(backend.sent).toEqual([PROMPT]));
     }, 20_000);
@@ -221,9 +221,9 @@ describe.each(STREAM_PATHS)(
         { timeout: 5000 },
       );
       expect(screen.getAllByText(PROMPT, { selector: "p" })).toHaveLength(2);
-      expect(
-        screen.getAllByRole("button", { name: /try again/i }),
-      ).toHaveLength(1);
+      expect(screen.getAllByRole("button", { name: "Try Again" })).toHaveLength(
+        1,
+      );
     }, 20_000);
   },
 );
@@ -245,7 +245,7 @@ describe("a Local PC chat whose computer isn't connected, as the refusal streams
       .click(
         await screen.findByRole(
           "button",
-          { name: /try again/i },
+          { name: "Try Again" },
           { timeout: 5000 },
         ),
       );
@@ -254,7 +254,7 @@ describe("a Local PC chat whose computer isn't connected, as the refusal streams
     await waitFor(() =>
       expect(screen.getAllByText(NOT_CONNECTED)).toHaveLength(2),
     );
-    expect(screen.getAllByRole("button", { name: /try again/i })).toHaveLength(
+    expect(screen.getAllByRole("button", { name: "Try Again" })).toHaveLength(
       1,
     );
     // Each card shown live is the row the backend saved, so the check at the

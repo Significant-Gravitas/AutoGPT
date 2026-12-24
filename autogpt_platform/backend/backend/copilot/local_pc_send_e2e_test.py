@@ -255,8 +255,10 @@ class _Pod:
             try:
                 yield pod
             finally:
-                await pod._idle()
-                pod.executor._executor.shutdown(wait=False)
+                try:
+                    await pod._idle()
+                finally:
+                    pod.executor._executor.shutdown(wait=False)
 
     async def publish_message(
         self, routing_key: str, message: str, exchange: Any
@@ -279,16 +281,25 @@ class _Pod:
         # The executor's threads finish on this loop, so wait, never join. A
         # turn leaves `active_tasks` before its done-callback hands on what it
         # deferred, and stays registered in `after_turn` until then.
+        busy: list[str] = []
+        registered: list[str] = []
+        active: list[str] = []
         for _ in range(300):
             busy = [
-                t
+                t.name
                 for t in threading.enumerate()
                 if t.name.startswith(("after-turn-", "close-rejected-"))
             ]
             registered = [t for t in self._turn_ids if after_turn.running_here(t)]
-            if not busy and not registered and not self.executor.active_tasks:
+            active = list(self.executor.active_tasks)
+            if not busy and not registered and not active:
                 return
             await asyncio.sleep(0.1)
+        # What is still running would carry into the next test.
+        pytest.fail(
+            f"The executor was still busy 30 s after the test: threads {busy}, "
+            f"turns {registered}, active tasks {active}"
+        )
 
 
 @asynccontextmanager
