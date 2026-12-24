@@ -26,3 +26,7 @@ def kept_to_the_teams(
     whoever manages the team's experts set (*teams*) is stricter."""
     wanted: list[AutopilotMode] = [mode for mode in asked if mode is not None]
     return strictest_mode(teams or DEFAULT_MODE, *wanted)
+
+
+def is_looser_than_the_teams(teams: AutopilotMode | None, asked: AutopilotMode) -> bool:
+    return kept_to_the_teams(teams, asked) != asked

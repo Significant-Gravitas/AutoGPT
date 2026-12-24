@@ -60,7 +60,7 @@ from backend.copilot.active_turns import (
     inflight_turn_limit_message,
 )
 from backend.copilot.at_reset import cancel_resume_at_reset_in_background
-from backend.copilot.autopilot_mode import kept_to_the_teams
+from backend.copilot.autopilot_mode import is_looser_than_the_teams
 from backend.copilot.background_delivery import (
     cancel_background_subtasks,
     cancel_orphaned_background_subtasks,
@@ -1555,18 +1555,11 @@ def _team_expert_route(
     return "platform", None
 
 
-async def _refuse_a_looser_mode(
-    user_id: str, expert_id: str, mode: AutopilotMode | None
-) -> None:
+async def _managers_refuse(user_id: str, expert_id: str, mode: AutopilotMode) -> bool:
     """A team's expert acts through the team's accounts, so whoever manages its
     experts says how much it may do without asking."""
-    if mode is None or not await is_feature_enabled(
-        Flag.COPILOT_AUTO_MODE, user_id, default=False
-    ):
-        return
     teams = await team_expert_chats.team_expert_autopilot_mode(user_id, expert_id)
-    if kept_to_the_teams(teams, mode) != mode:
-        raise HTTPException(status_code=409, detail=TEAM_EXPERT_MODE_IS_THE_LOOSEST)
+    return is_looser_than_the_teams(teams, mode)
 
 
 async def _resolve_new_session_llm_route(
@@ -1734,7 +1727,10 @@ async def create_session(
     if team_expert is not None:
         # Never the person's default sign-in, which *route* may be.
         route = _team_expert_route(request)
-        await _refuse_a_looser_mode(user_id, team_expert.expert_id, autopilot_mode)
+        if autopilot_mode and await _managers_refuse(
+            user_id, team_expert.expert_id, autopilot_mode
+        ):
+            raise HTTPException(status_code=409, detail=TEAM_EXPERT_MODE_IS_THE_LOOSEST)
     if isinstance(route, BaseException):
         raise route
     llm_auth_provider, llm_credential_id = route
@@ -2865,15 +2861,16 @@ async def _apply_autopilot_mode(
     """Persist a changed mode before the turn is scheduled, so the turn runs on it."""
     if mode is None or mode == session.metadata.autopilot_mode:
         return
-    if session.metadata.team_expert and session.expert_id is not None:
-        try:
-            await _refuse_a_looser_mode(user_id, session.expert_id, mode)
-        except HTTPException:
-            if mode == session.metadata.autopilot_mode_before:
-                # An open page still names the mode the managers have since
-                # tightened: its message goes through on theirs.
-                return
-            raise
+    if (
+        session.metadata.team_expert
+        and session.expert_id is not None
+        and await _managers_refuse(user_id, session.expert_id, mode)
+    ):
+        if mode == session.metadata.autopilot_mode_before:
+            # An open page still names the mode the managers have since tightened:
+            # its message goes through on theirs.
+            return
+        raise HTTPException(status_code=409, detail=TEAM_EXPERT_MODE_IS_THE_LOOSEST)
     if not await is_feature_enabled(Flag.COPILOT_AUTO_MODE, user_id, default=False):
         return
     await update_session_autopilot_mode(session.session_id, user_id, mode)

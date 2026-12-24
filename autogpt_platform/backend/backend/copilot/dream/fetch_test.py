@@ -14,7 +14,7 @@ from backend.copilot.legacy_first_turn_memory_test_data import (
     legacy_first_message,
     master_warm,
 )
-from backend.copilot.model import ChatMessage, ChatSessionInfo
+from backend.copilot.model import ChatMessage, ChatSessionInfo, ChatSessionMetadata
 
 from . import fetch as fetch_mod
 from . import hidden_sessions
@@ -32,6 +32,35 @@ async def test_autopilot_dream_fetches_only_unscoped_sessions(mocker):
     database.get_user_chat_sessions.assert_awaited_once_with(
         "user-1", limit=10, autopilot_only=True, organization_id="org-1"
     )
+
+
+@pytest.mark.asyncio
+async def test_a_chat_whose_teams_expert_is_gone_isnt_dreamt_of(mocker):
+    """It has no expert any more, and still isn't one with Otto."""
+    now = datetime.now(timezone.utc)
+    own, teams = [
+        ChatSessionInfo(
+            session_id=name,
+            user_id="user-1",
+            title=name,
+            usage=[],
+            started_at=now,
+            updated_at=now,
+            metadata=ChatSessionMetadata(team_expert=name == "teams"),
+        )
+        for name in ("own", "teams")
+    ]
+    database = SimpleNamespace(
+        get_user_chat_sessions=AsyncMock(return_value=[teams, own]),
+        get_chat_messages_paginated=AsyncMock(return_value=None),
+    )
+    mocker.patch.object(fetch_mod, "chat_db", return_value=database)
+
+    rows = await fetch_mod._fetch_recent_sessions(
+        MemoryScope.for_user("user-1"), now, 10
+    )
+
+    assert [row.session_id for row in rows] == ["own"]
 
 
 @pytest.mark.asyncio

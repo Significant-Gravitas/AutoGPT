@@ -427,6 +427,9 @@ def _in_caller_scope(sub: ChatSession, session: ChatSession) -> bool:
         session.team_id,
     ):
         return False
+    # The mark too: it stays on a chat whose team's expert is gone.
+    if sub.metadata.team_expert:
+        return False
     if sub.expert_id == session.expert_id:
         return True
     return (

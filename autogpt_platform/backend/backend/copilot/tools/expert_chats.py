@@ -5,6 +5,9 @@ thread and nothing in the session context carries it. These two tools give
 Otto the read the user already has in the UI: the same paginated query,
 so the same ownership check, and the same hidden-row and injected-context
 filtering the chat API applies before rendering.
+
+A chat with an expert a team owns isn't among them: it holds what the team's
+accounts answered, and Otto here works with the person's own.
 """
 
 import logging
@@ -130,14 +133,21 @@ class ListExpertChatsTool(BaseTool):
             )
 
         has_more = len(chats) > page_size
-        chats = chats[:page_size]
+        next_offset = start + page_size if has_more else None
+        chats = [chat for chat in chats[:page_size] if not chat.metadata.team_expert]
 
         names = await _expert_names(user_id, organization_id=session.organization_id)
         if not chats:
             who = names.get(one_expert, one_expert) if one_expert else "any expert"
             return ExpertChatListResponse(
-                message=f"No chats with {who} yet.",
+                message=(
+                    f"No chats with {who} yet."
+                    if next_offset is None
+                    else f"None you can read on this page. Pass offset {next_offset} "
+                    "for the next one."
+                ),
                 session_id=session.session_id,
+                next_offset=next_offset,
             )
 
         rows = [
@@ -158,7 +168,6 @@ class ListExpertChatsTool(BaseTool):
             f"updated {row.updated_at:%Y-%m-%d})"
             for row in rows
         )
-        next_offset = start + len(rows) if has_more else None
         more = (
             f" More chats follow — pass offset {next_offset} for the next page."
             if next_offset is not None
@@ -281,6 +290,7 @@ class ReadExpertChatTool(BaseTool):
             page is None
             or page.session.expert_id is None
             or page.session.metadata.kind == "dream"
+            or page.session.metadata.team_expert
         ):
             return ErrorResponse(
                 message=_NOT_FOUND.format(session_id=chat_id),
