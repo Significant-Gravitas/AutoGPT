@@ -8,10 +8,10 @@ and in the merge queue with FLAG_CHECK_MODE=check, holding no secret: it
 compares the flags the code declares with the newest snapshot of the flags
 PostHog defines. `.github/workflows/platform-feature-flags-snapshot.yml`
 writes that snapshot on dev and master with FLAG_CHECK_MODE=snapshot, the only
-mode that reads PostHog. A push hands it the newest earlier snapshot, which
-it reuses when that was read in the last 30 minutes; a reused copy goes out
-under its own artifact name, so only a PostHog read is ever published as
-`posthog-flag-keys`. No PostHog key is stored anywhere: the snapshot job
+mode that reads PostHog: once a day, by hand, or when a check asks for it.
+A first check that the snapshot can't settle exits 3, and
+`flag_snapshot_check.sh` then asks for a fresh read and checks again with
+FLAG_CHECK_FINAL=1. No PostHog key is stored anywhere: the snapshot job
 trades its GitHub OIDC token for a PostHog token that lasts minutes
 (PostHog's workload identity). The snapshot holds SHA-256 digests of flag
 keys and nothing else, because it is a public artifact.
@@ -57,15 +57,12 @@ PROJECTS = {"prod": ("Prod", 117338), "dev": ("Dev", 281733)}
 SNAPSHOT_VERSION = 1
 STAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 SNAPSHOT_MAX_AGE = datetime.timedelta(hours=24)
-# A snapshot read this recently is reused instead of asking PostHog again.
-# Only pushes offer one: the schedule, every 30 minutes, and manual runs read.
-REUSE_WITHIN = datetime.timedelta(minutes=30)
+# Runner clocks differ by seconds; a snapshot dated further ahead is bad.
+CLOCK_SKEW = datetime.timedelta(minutes=5)
 SNAPSHOT_WORKFLOW = "AutoGPT Platform - PostHog Flag Snapshot"
-# What the snapshot workflow publishes a snapshot as. Only a fresh read is
-# published under the first name, the one the pull request check and the next
-# push take; a reused copy only reaches its own run's drift job.
-SNAPSHOT_ARTIFACT = "posthog-flag-keys"
-REUSED_ARTIFACT = "posthog-flag-keys-reused"
+# The exit code of a first check (FLAG_CHECK_FINAL unset) that a fresh read
+# might settle: the snapshot lacks a declared flag, or there is no usable one.
+ASK_FOR_A_FRESH_READ = 3
 PAGE_SIZE = 200
 MAX_PAGES = 50
 HTTP_TIMEOUT = 30
@@ -579,22 +576,6 @@ def snapshot(
     if not path:
         out("::error::FLAG_SNAPSHOT_PATH is not set.")
         return 2
-    recent = _recent_snapshot(env.get("FLAG_SNAPSHOT_PREVIOUS_PATH", ""), now, out)
-    if recent is not None:
-        read_at, projects = recent
-        minutes = int((now - read_at).total_seconds() // 60)
-        out(
-            f"Reusing the snapshot read at {_stamp(read_at)}, {minutes} minutes "
-            "ago, so PostHog was not asked."
-        )
-        out(
-            "Nor was it asked whether it still trusts this job in both projects; "
-            "every run that reads PostHog checks that, the schedule included."
-        )
-        # Its own read time goes with it, so the check's 24-hour limit still
-        # counts from when PostHog was last read.
-        _write_snapshot(env, path, read_at, projects, out, REUSED_ARTIFACT)
-        return 0
     projects = {}
     try:
         tokens: dict[str, str] = {}
@@ -608,8 +589,9 @@ def snapshot(
                 untrusted[name] = str(error)
         if len(untrusted) == len(PROJECTS):
             # Trusted in neither project: not set up yet, or switched off. A
-            # warning, not a failure: nothing is written, and the pull request
-            # check warns and passes once the last snapshot is a day old.
+            # warning, not a failure: nothing is written, and once the last
+            # snapshot is a day old a check that asks for a fresh read gets
+            # none, so it warns and passes.
             for line in untrusted.values():
                 out(f"::warning::{line}")
             out("No snapshot was written.")
@@ -648,31 +630,8 @@ def snapshot(
             f"::error::Unexpected {type(error).__name__} while reading PostHog; no details are logged."
         )
         return 1
-    _write_snapshot(env, path, now, projects, out, SNAPSHOT_ARTIFACT)
+    _write_snapshot(env, path, now, projects, out)
     return 0
-
-
-def _recent_snapshot(
-    path: str, now: datetime.datetime, out: Callable[[str], None]
-) -> tuple[datetime.datetime, dict] | None:
-    """The earlier snapshot at *path*, if PostHog was read for it within
-    REUSE_WITHIN. Nothing is logged when there is none: the step that looks
-    for one says so."""
-    if not path or not Path(path).is_file():
-        return None
-    try:
-        read_at, projects = _parse_snapshot(path)
-    except ValueError:
-        out("The newest earlier snapshot is unreadable, so PostHog is read again.")
-        return None
-    if not datetime.timedelta(0) <= now - read_at <= REUSE_WITHIN:
-        out(
-            f"The newest earlier snapshot was read at {_stamp(read_at)}, not in "
-            f"the last {int(REUSE_WITHIN.total_seconds()) // 60} minutes, so "
-            "PostHog is read again."
-        )
-        return None
-    return read_at, projects
 
 
 def _write_snapshot(
@@ -681,7 +640,6 @@ def _write_snapshot(
     read_at: datetime.datetime,
     projects: dict,
     out: Callable[[str], None],
-    artifact: str,
 ) -> None:
     for name, (label, _) in PROJECTS.items():
         out(
@@ -705,7 +663,6 @@ def _write_snapshot(
         json.dumps(document, indent=1, sort_keys=True) + "\n", encoding="utf-8"
     )
     _set_output(env, "written", "true")
-    _set_output(env, "artifact", artifact)
     out("Snapshot written.")
 
 
@@ -728,7 +685,7 @@ def load_snapshot(path: str, now: datetime.datetime) -> tuple[dict | None, str]:
     if not path or not Path(path).is_file():
         return None, (
             "No PostHog flag snapshot was found, so this check compared nothing. "
-            "The snapshot job on dev may not have run yet."
+            "PostHog may not trust the snapshot job yet."
         )
     try:
         read_at, projects = _parse_snapshot(path)
@@ -740,6 +697,11 @@ def load_snapshot(path: str, now: datetime.datetime) -> tuple[dict | None, str]:
     if now - read_at > SNAPSHOT_MAX_AGE:
         return None, (
             "The newest PostHog flag snapshot is more than 24 hours old, so this "
+            "check compared nothing."
+        )
+    if read_at - now > CLOCK_SKEW:
+        return None, (
+            "The newest PostHog flag snapshot is dated in the future, so this "
             "check compared nothing."
         )
     return projects, ""
@@ -782,13 +744,28 @@ def check(
     out: Callable[[str], None],
 ) -> int:
     code = declared_flags(root)
+    projects, why = load_snapshot(env.get("FLAG_SNAPSHOT_PATH", ""), now)
+    if env.get("FLAG_CHECK_FINAL") != "1" and not code.errors:
+        # A first look. When a fresh read might settle it, say so and stop
+        # before any annotation, so a check the fresh read settles leaves none
+        # behind. Errors in the code itself stand whatever PostHog says.
+        if projects is None:
+            out(f"{why} PostHog is asked for a fresh read before this check decides.")
+            return ASK_FOR_A_FRESH_READ
+        missing, not_local = _compare(code.flags, projects)
+        if missing or not_local:
+            out(
+                f"The newest snapshot doesn't hold {len(missing) + len(not_local)} "
+                "declared flags in a form the backend can use, so PostHog is asked "
+                "for a fresh read before this check decides."
+            )
+            return ASK_FOR_A_FRESH_READ
     for path, line, message in code.errors:
         out(_annotation("error", path, line, message))
     if code.unparsed:
         out(
             f"::notice::{code.unparsed} backend files could not be parsed and were not scanned."
         )
-    projects, why = load_snapshot(env.get("FLAG_SNAPSHOT_PATH", ""), now)
     if projects is None:
         out(f"::warning::{why}")
         return 1 if code.errors else 0
@@ -866,8 +843,8 @@ def _missing_message(missing: list) -> list[str]:
         "Default on -> enabled, 100%, saved in one step.",
         "No PostHog access? Ask a maintainer on the PR. Not your flag? It was removed "
         "from PostHog; tell the team.",
-        f'The snapshot refreshes every 30 minutes; a maintainer can run "{SNAPSHOT_WORKFLOW}" to refresh it now. '
-        "Then re-run this check.",
+        "This check asked PostHog for a fresh read before failing, at most once every "
+        "10 minutes. Created the flag just now? Re-run this check in 10 minutes.",
         "See docs/engineering/feature-flags.md#adding-a-flag",
     ]
     return lines

@@ -6,52 +6,47 @@ name: AutoGPT Platform - PostHog Flag Snapshot
 # platform-feature-flags-ci.yml compares pull requests with the newest one.
 # Runbook: docs/engineering/feature-flags.md, "Adding a flag".
 #
+# PostHog is read once a day, by hand, and when a check asks for a fresh read
+# because the newest snapshot can't settle it (flag_snapshot_check.sh). A push
+# reads nothing: `push-check` compares the pushed code with the newest
+# snapshot and asks for a read only when it needs one.
+#
 # No PostHog key is stored anywhere. Only the `snapshot` job can ask GitHub
 # for an OIDC token, and PostHog's workload identity trusts this repository's
 # jobs in the feature-flag-check environment: it trades that token for one
 # that reads flags in one project for minutes. The environment allows
 # branches dev and master only, and the job's `if` says the same. The `drift`
-# job then checks this branch's code against the snapshot, so a flag deleted
-# in PostHog turns dev or master red.
-#
-# The schedule and manual runs always read PostHog. A push reuses the newest
-# earlier snapshot when PostHog was read for it in the last 30 minutes, and
-# reads PostHog only when it wasn't. A reused copy is published as
-# `posthog-flag-keys-reused`, for this run's drift job only: the pull request
-# check and the next push take `posthog-flag-keys`, which only a run that read
-# PostHog publishes. Such a run also checks that PostHog trusts the job: in
-# neither project, it writes nothing and passes; in only one, it fails. A push
-# that reuses a snapshot doesn't ask; the next scheduled or manual run does.
+# job then checks this branch's code against the fresh snapshot, so a flag
+# deleted in PostHog turns dev or master red. While PostHog trusts the job in
+# neither project, it writes nothing and passes; in only one, it fails.
 
 on:
   push:
     branches: [master, dev]
   schedule:
-    - cron: "*/30 * * * *"
+    - cron: "17 6 * * *"
   workflow_dispatch:
 
 permissions: {}
 
 concurrency:
-  # Per event too: a push replaces an older push on its branch, but never a
-  # scheduled or manual read, which it might only reuse.
+  # Per event too, so a push never cancels a read. A push replaces an older
+  # push on its branch; reads asked for by hand or by checks queue up.
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   snapshot:
-    if: github.repository == 'Significant-Gravitas/AutoGPT' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/master')
+    if: github.repository == 'Significant-Gravitas/AutoGPT' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/master') && github.event_name != 'push'
     name: Read the flags PostHog defines
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: feature-flag-check
     permissions:
       contents: read
-      actions: read # find and download the newest earlier snapshot
       id-token: write # traded with PostHog for a token that reads flags for minutes
     outputs:
       written: ${{ steps.read.outputs.written }}
-      artifact: ${{ steps.read.outputs.artifact }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -59,67 +54,18 @@ jobs:
           sparse-checkout: .github/workflows/scripts/feature_flag_check.py
           sparse-checkout-cone-mode: false
 
-      - name: Download the newest earlier snapshot
-        # Only a push looks for one to reuse. This is the pull request check's
-        # own script, so the same snapshot counts: of the newest uploads from
-        # runs on dev or master by a push, the schedule or a manual run, the
-        # one PostHog was read for last. The next step reuses it only if that
-        # read was in the last 30 minutes.
-        if: github.event_name == 'push'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SNAPSHOT_DIR: ${{ runner.temp }}/flag-snapshot-previous
-        run: |
-          eligible=$(gh run list --repo "$GITHUB_REPOSITORY" \
-            --workflow platform-feature-flags-snapshot.yml --status completed --limit 200 \
-            --json databaseId,headBranch,event,startedAt \
-            --jq '[.[] | select((.headBranch == "dev" or .headBranch == "master") and (.event == "push" or .event == "schedule" or .event == "workflow_dispatch")) | {key: (.databaseId | tostring), value: .startedAt}] | from_entries') \
-            || eligible="{}"
-          if listed=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=posthog-flag-keys&per_page=100" \
-            --jq '.artifacts[] | select(.expired | not) | {run: .workflow_run.id, at: .created_at}'); then
-            candidates=$(printf '%s\n' "$listed" \
-              | jq -rn --argjson started "$eligible" '[inputs | select($started[.run | tostring])] | group_by(.run) | map(max_by(.at)) | sort_by(.at) | reverse | .[:5][] | .run') \
-              || candidates=""
-          else
-            # The artifact list failed: try the newest eligible runs themselves.
-            candidates=$(jq -rn --argjson started "$eligible" '$started | to_entries | sort_by(.value) | reverse | .[:5][] | .key') \
-              || candidates=""
-          fi
-          best=""
-          best_read=""
-          for run_id in $candidates; do
-            attempt="$RUNNER_TEMP/flag-snapshot-from-$run_id"
-            if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
-              --name posthog-flag-keys --dir "$attempt"; then
-              read_at=$(jq -r '.read_at' "$attempt/posthog-flag-keys.json" 2>/dev/null) || read_at=""
-              if [[ "$read_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
-                && [[ "$read_at" > "$best_read" ]]; then
-                best="$attempt"
-                best_read="$read_at"
-              fi
-            fi
-          done
-          if [ -n "$best" ] && mkdir -p "$SNAPSHOT_DIR" && mv "$best/posthog-flag-keys.json" "$SNAPSHOT_DIR/"; then
-            echo "Using the snapshot PostHog was read for at $best_read."
-          else
-            echo "No snapshot could be downloaded."
-          fi
-
-      - name: Read the flag lists, or reuse a recent snapshot
+      - name: Read the flag lists
         id: read
         env:
           FLAG_CHECK_MODE: snapshot
           FLAG_SNAPSHOT_PATH: ${{ runner.temp }}/flag-snapshot/posthog-flag-keys.json
-          FLAG_SNAPSHOT_PREVIOUS_PATH: ${{ runner.temp }}/flag-snapshot-previous/posthog-flag-keys.json
         run: python3 -I .github/workflows/scripts/feature_flag_check.py
 
       - name: Publish the snapshot
         if: steps.read.outputs.written == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          # posthog-flag-keys for a fresh read, posthog-flag-keys-reused for a
-          # reused one, so a reused copy never outranks a newer read.
-          name: ${{ steps.read.outputs.artifact }}
+          name: posthog-flag-keys
           path: ${{ runner.temp }}/flag-snapshot/posthog-flag-keys.json
           retention-days: 3
           if-no-files-found: error
@@ -140,11 +86,30 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ${{ needs.snapshot.outputs.artifact }}
+          name: posthog-flag-keys
           path: ${{ runner.temp }}/flag-snapshot
 
-      - name: Check this branch against the snapshot
+      - name: Check this branch against the fresh snapshot
         env:
           FLAG_CHECK_MODE: check
+          FLAG_CHECK_FINAL: "1" # PostHog was just read: nothing fresher to ask for
           FLAG_SNAPSHOT_PATH: ${{ runner.temp }}/flag-snapshot/posthog-flag-keys.json
         run: python3 -I .github/workflows/scripts/feature_flag_check.py
+
+  push-check:
+    if: github.repository == 'Significant-Gravitas/AutoGPT' && github.event_name == 'push'
+    name: PostHog defines every flag the pushed code declares
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write # find and download the snapshot, and ask for a fresh read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Check the pushed code against the newest snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/workflows/scripts/flag_snapshot_check.sh
