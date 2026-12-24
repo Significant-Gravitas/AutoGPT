@@ -8,6 +8,7 @@ import threading
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -16,12 +17,11 @@ from pydantic import BaseModel
 from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.response_model import StreamError
 from backend.copilot.transcript import (
-    cleanup_stale_project_dirs,
     clear_project_dir,
     cli_session_path,
-    remove_cleared_project_dirs,
 )
 from backend.copilot.transcript_builder import TranscriptBuilder
+from backend.util.testing import cancel_left_running
 
 from .retry_scenarios_test import _make_sdk_patches
 from .service import (
@@ -31,6 +31,7 @@ from .service import (
 )
 
 _SVC = "backend.copilot.sdk.service"
+_TRANSCRIPT = "backend.copilot.transcript"
 
 
 class Folders(BaseModel):
@@ -110,23 +111,16 @@ async def test_a_delete_that_outlives_its_turn_spares_the_next_one(
     """A stop ends the turn, not the thread that deletes for it."""
     deleting, go_on, deleted = (threading.Event() for _ in range(3))
 
-    def slow_delete() -> None:
+    def slow_rmtree(path: str, ignore_errors: bool) -> None:
         deleting.set()
         go_on.wait(timeout=30)
-        remove_cleared_project_dirs()
-        deleted.set()
+        try:
+            shutil.rmtree(path, ignore_errors)
+        finally:
+            deleted.set()
 
-    with patch(f"{_SVC}.remove_cleared_project_dirs", slow_delete):
-        stopped = asyncio.create_task(
-            _restore_cli_session_for_turn(
-                "user-1",
-                folders.chat_id,
-                _session("hi"),
-                folders.sdk_cwd,
-                TranscriptBuilder(),
-                "[t]",
-            )
-        )
+    with patch(f"{_SVC}.shutil", SimpleNamespace(rmtree=slow_rmtree)):
+        stopped = asyncio.create_task(_first_turn(folders))
         try:
             assert await asyncio.to_thread(deleting.wait, 20)
             stopped.cancel()
@@ -137,20 +131,43 @@ async def test_a_delete_that_outlives_its_turn_spares_the_next_one(
             folders.transcript.write_text("the next turn's")
         finally:
             go_on.set()
+            await cancel_left_running(stopped)
+            if deleting.is_set():
+                assert await asyncio.to_thread(deleted.wait, 20)
 
-    assert await asyncio.to_thread(deleted.wait, 20)
     assert folders.transcript.read_text() == "the next turn's"
     assert _put_aside(folders) == []
 
 
-def test_any_chats_sweep_deletes_what_a_stopped_server_left(folders: Folders) -> None:
-    assert clear_project_dir(folders.transcript.parent.name)
-    assert len(_put_aside(folders)) == 1
+async def test_a_first_turn_starts_even_if_the_folder_cant_be_renamed(
+    folders: Folders,
+) -> None:
+    with patch(f"{_TRANSCRIPT}.os.rename", side_effect=PermissionError):
+        await _first_turn(folders)
 
-    cleanup_stale_project_dirs(folders.another_chats.parent.name)
-
-    assert _put_aside(folders) == []
+    assert not folders.transcript.exists()
     assert folders.another_chats.exists()
+
+
+async def test_a_first_turn_deletes_only_what_it_put_aside(folders: Folders) -> None:
+    """It doesn't wait for what a stopped server left of other chats."""
+    left = clear_project_dir(folders.another_chats.parent.name)
+    assert left
+
+    await _first_turn(folders)
+
+    assert _put_aside(folders) == [Path(left)]
+
+
+async def _first_turn(folders: Folders) -> None:
+    await _restore_cli_session_for_turn(
+        "user-1",
+        folders.chat_id,
+        _session("hi"),
+        folders.sdk_cwd,
+        TranscriptBuilder(),
+        "[t]",
+    )
 
 
 def _put_aside(folders: Folders) -> list[Path]:

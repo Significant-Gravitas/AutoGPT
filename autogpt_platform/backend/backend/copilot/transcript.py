@@ -544,36 +544,30 @@ _MAX_PROJECT_DIRS_TO_SWEEP = 50  # limit per sweep to avoid long pauses
 _CLEARED_MARK = ".cleared-"
 
 
-def clear_project_dir(encoded_cwd: str) -> bool:
+def clear_project_dir(encoded_cwd: str) -> str | None:
     """Empty a chat's CLI project directory at once, by renaming it.
 
-    ``remove_cleared_project_dirs`` then deletes it. That takes longer and can
+    Returns the renamed one, for the caller to delete. That takes longer and can
     outlive the turn, but under this name it can't reach what the chat writes
-    next. Returns whether there was a directory to clear.
+    next. ``None`` if there was none, or it couldn't be renamed.
     """
     if not _is_copilot_project(encoded_cwd):
         logger.warning("[Transcript] Refusing to clear non-copilot dir")
-        return False
+        return None
     target = os.path.join(projects_base(), encoded_cwd)
+    cleared = f"{target}{_CLEARED_MARK}{uuid4().hex}"
     try:
-        os.rename(target, f"{target}{_CLEARED_MARK}{uuid4().hex}")
+        os.rename(target, cleared)
     except FileNotFoundError:
-        return False
+        return None
     except OSError:
         logger.warning(
             f"[Transcript] Could not clear CLI project dir {encoded_cwd}",
             exc_info=True,
         )
-        return False
+        return None
     logger.info(f"[Transcript] Cleared CLI project dir {encoded_cwd} for a new chat")
-    return True
-
-
-def remove_cleared_project_dirs() -> None:
-    """Delete what ``clear_project_dir`` put aside, for any chat: nothing uses
-    it any more."""
-    for entry in Path(projects_base()).glob(f"*{_CLEARED_MARK}*"):
-        shutil.rmtree(entry, ignore_errors=True)
+    return cleared
 
 
 def _is_copilot_project(encoded_cwd: str) -> bool:
@@ -601,16 +595,11 @@ def cleanup_stale_project_dirs(encoded_cwd: str | None = None) -> int:
     falls back to sweeping directories matching the configured workspace prefix,
     which is only safe for single-tenant deployments.
 
-    Either way it also deletes what ``clear_project_dir`` put aside and a
-    server that stopped didn't get to.
-
     Returns the number of directories removed.
     """
     _pbase = projects_base()
     if not os.path.isdir(_pbase):
         return 0
-
-    remove_cleared_project_dirs()
 
     now = time.time()
     removed = 0
