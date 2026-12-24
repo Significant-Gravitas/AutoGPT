@@ -37,7 +37,7 @@ from httpx import ASGITransport, AsyncClient
 from prisma.models import AuthUser
 
 from backend.api.features.chat import routes as chat_routes
-from backend.copilot import after_turn, chat_session_embeddings
+from backend.copilot import after_turn
 from backend.copilot.billing_e2e.provider import FakeProvider
 from backend.copilot.billing_e2e.replies import GREETING
 from backend.copilot.config import ChatConfig
@@ -73,11 +73,10 @@ _MANAGER = "backend.copilot.executor.manager"
 
 
 @pytest.fixture(autouse=True)
-def _no_memory_learning_or_search_index(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A turn also feeds the person's memory and skill learning, and a titled
-    chat the search index, all through clients of real providers that would
-    outlive the test. None of it is what these tests are about, so it is off,
-    as in the billing suite."""
+def _no_memory_or_learning(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A turn also feeds the person's memory and skill learning, through clients
+    of real providers that would outlive the test. Neither is what these tests
+    are about, so both are off, as in the billing suite."""
     monkeypatch.setattr(
         sdk_service, "_graphiti_enabled", lambda _user_id, _session: False
     )
@@ -86,11 +85,6 @@ def _no_memory_learning_or_search_index(monkeypatch: pytest.MonkeyPatch) -> None
     )
     monkeypatch.setattr(sdk_service, "_enqueue_graphiti_turn", AsyncMock())
     monkeypatch.setattr(sdk_service, "capture_chat_turn", AsyncMock())
-    monkeypatch.setattr(
-        chat_session_embeddings,
-        "schedule_chat_session_embedding",
-        lambda *_args, **_kwargs: None,
-    )
 
 
 @pytest.mark.asyncio(loop_scope="session")
