@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-import { getGetOauthGetOauthAppInfoMockHandler200 } from "@/app/api/__generated__/endpoints/oauth/oauth.msw";
+import {
+  getGetOauthGetOauthAppInfoMockHandler200,
+  getPostOauthAuthorizeMockHandler200,
+} from "@/app/api/__generated__/endpoints/oauth/oauth.msw";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
 import {
@@ -144,5 +147,38 @@ describe("Logging out on an app's approval page", () => {
         .getByRole("button", { name: "Authorize" })
         .hasAttribute("disabled"),
     ).toBe(false);
+    expect(
+      screen.getByRole("button", { name: "Deny" }).hasAttribute("disabled"),
+    ).toBe(false);
+  });
+
+  test("offers no log-out while an approval is on its way", async () => {
+    const approved = "https://app.example.com/callback?code=code-1";
+    let finishApproval = () => {};
+    const approvalHeld = new Promise<void>((resolve) => {
+      finishApproval = resolve;
+    });
+    server.use(
+      getPostOauthAuthorizeMockHandler200(async () => {
+        await approvalHeld;
+        return { redirect_url: approved };
+      }),
+    );
+
+    render(<AuthorizePage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Authorize" }));
+
+    try {
+      await waitFor(() =>
+        expect(
+          screen
+            .getByRole("button", { name: "Not you? Log out" })
+            .hasAttribute("disabled"),
+        ).toBe(true),
+      );
+    } finally {
+      finishApproval();
+      await waitFor(() => expect(window.location.href).toBe(approved));
+    }
   });
 });

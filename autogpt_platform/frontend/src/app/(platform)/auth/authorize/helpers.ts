@@ -72,7 +72,9 @@ export function logInAgainPath(approvalPath: string) {
   return `/login?next=${encodeURIComponent(approvalPath)}`;
 }
 
-// The marks this app ships for the hosts the backend verifies by default.
+// The marks this app ships for the hosts the backend verifies by default
+// (oauth_verified_client_hosts in backend/util/settings.py). A host verified
+// there but missing here keeps the placeholder.
 const VERIFIED_CLIENT_LOGOS = [
   { host: "claude.ai", provider: "claude", fillsTile: true },
   { host: "chatgpt.com", provider: "openai", fillsTile: false },
