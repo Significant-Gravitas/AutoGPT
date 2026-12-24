@@ -352,11 +352,13 @@ describe("when GitHub fails", () => {
     world.reddit.failures.add("ownPosts");
     await tick(world);
 
-    // The release is deleted, and another goes out under its tag after the outage.
+    // The release is deleted, and another goes out under its tag after the
+    // outage, with other highlights.
     world.github.remove(TAG);
-    world.github.add(TAG, { hoursAgo: 1 });
+    world.github.add(TAG, { hoursAgo: 1, notes: highlightsNotes("**Different.** Text.") });
     world.clock.now += DAY;
     world.reddit.failures.delete("ownPosts");
+    await tick(world);
     await tick(world);
     expect(world.reddit.own()).toEqual([]);
   });
@@ -684,6 +686,22 @@ describe("when something goes wrong on Reddit", () => {
     expect(world.reddit.highlights.map((item) => item.postId)).toEqual([post.id]);
     expect(await record()).toMatchObject({ status: "posted", held: false, highlighted: true });
     expect(world.reddit.count("approve")).toBe(0);
+  });
+
+  test("a post held again after a moderator approved it is noted again", async () => {
+    const world = makeWorld();
+    world.reddit.heldBy = "automod_filtered";
+    world.github.add(TAG);
+    await tick(world);
+    const [post] = world.reddit.own();
+    Object.assign(post, { removed: false, removedBy: undefined });
+    await tick(world);
+    Object.assign(post, { removed: true, removedBy: "automod_filtered" });
+    await tick(world);
+    expect(subjects(world)).toEqual([
+      "The release post for AutoGPT Platform v0.12.5 is waiting for approval",
+      "The release post for AutoGPT Platform v0.12.5 is waiting for approval",
+    ]);
   });
 
   test("a post held again after a moderator approved it, found by a sync, is noted again", async () => {

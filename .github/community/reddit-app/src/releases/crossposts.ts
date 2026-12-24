@@ -1,6 +1,6 @@
 import { HOME_SUBREDDIT } from "../config";
 import { errorText, log } from "../env";
-import { CrosspostRefused, type OwnPost } from "../reddit";
+import { CrosspostRefused, type OwnPost, type PostState } from "../reddit";
 import * as notes from "./notes";
 import { compareVersions, titleOf } from "./render";
 import {
@@ -186,6 +186,7 @@ async function crosspost(run: Crossposts, original: OwnPost, here: OwnPost[]): P
 async function mirror(run: Crossposts, original: string, record: CrosspostRecord): Promise<void> {
   const { reddit } = run.deps;
   const release = releaseName(record.title);
+  let home: PostState | undefined;
   if (record.held) {
     const post = await reddit.readPost(record.crosspost);
     if (post.removed) {
@@ -199,9 +200,18 @@ async function mirror(run: Crossposts, original: string, record: CrosspostRecord
       }
       return;
     }
-    await approved(run, original, record);
+    home = await reddit.readPost(original);
+    if (home.removed) {
+      // Approved while r/AutoGPT's post is down: it comes down with it below,
+      // so it doesn't take the highlight from the last release's crosspost.
+      record.held = false;
+      await save(run, original, record);
+      log("approved_by_moderator", { crosspost: record.crosspost });
+    } else {
+      await approved(run, original, record);
+    }
   }
-  const home = await reddit.readPost(original);
+  home ??= await reddit.readPost(original);
   if (record.status === "posted" && home.removed) {
     if ((await reddit.readPost(record.crosspost)).removed) {
       record.status = "removed";
@@ -232,6 +242,8 @@ async function mirror(run: Crossposts, original: string, record: CrosspostRecord
 // Tells modmail the filters hold the crosspost, once. One that didn't go out
 // goes again on the next run that finds it still held.
 async function noteHeld(run: Crossposts, original: string, record: CrosspostRecord, permalink: string): Promise<void> {
+  // A "held" cause left from an earlier hold doesn't cover this one.
+  if (!record.heldNoted && record.note === "held") record.note = undefined;
   await note(run, original, record, "held", notes.held(releaseName(record.title), permalink));
   record.heldNoted = record.note === "held";
   await save(run, original, record);

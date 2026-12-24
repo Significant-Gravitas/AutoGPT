@@ -266,6 +266,47 @@ describe("a crosspost", () => {
     expect(world.reddit.notes).toEqual([]);
   });
 
+  test("held again when it comes back with r/AutoGPT's post, after a moderator approved the first hold, is noted again", async () => {
+    const world = makeWorld();
+    const original = await homePost(world);
+    world.reddit.heldBy = "automod_filtered";
+    await tick(world);
+    world.reddit.heldBy = null;
+    const [crosspost] = crossposts(world);
+    Object.assign(crosspost, { removed: false, removedBy: undefined });
+    await tick(world);
+    original.removed = true;
+    await tick(world);
+    crosspost.removedBy = "reddit";
+    original.removed = false;
+    await tick(world);
+    expect((await readCrossposts()).get(original.id)).toMatchObject({ status: "posted", held: true });
+    expect(subjects(world)).toEqual([
+      "The release post for AutoGPT Platform v0.12.5 is waiting for approval",
+      "The release post for AutoGPT Platform v0.12.5 is waiting for approval",
+    ]);
+  });
+
+  test("approved while r/AutoGPT's post is down, doesn't take the highlight from the last release's crosspost", async ({ mocks }) => {
+    mocks.settings.update({ releasesHighlightDays: 7 });
+    const world = makeWorld();
+    await homePost(world, TAG, 3);
+    await tick(world);
+    const [first] = crossposts(world);
+    expect(world.reddit.highlights.map((item) => item.postId)).toEqual([first.id]);
+
+    const newer = await homePost(world, TAG_2, 1);
+    world.reddit.heldBy = "automod_filtered";
+    await tick(world);
+    world.reddit.heldBy = null;
+    const second = crossposts(world)[1];
+    newer.removed = true;
+    Object.assign(second, { removed: false, removedBy: undefined });
+    await tick(world);
+    expect(world.reddit.highlights.map((item) => item.postId)).toEqual([first.id]);
+    expect(await status(newer)).toBe("hidden");
+  });
+
   test("held, with a note that didn't go out, sends it on a later run, once", async () => {
     const world = makeWorld();
     await homePost(world);

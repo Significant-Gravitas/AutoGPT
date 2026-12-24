@@ -210,7 +210,14 @@ async function follow(run: Home, release: Release, failingSince: number | null, 
     // to its notes can be told apart from a first sighting.
     const changed = record !== undefined && record.digest !== rendered.digest;
     if (record && !changed) return;
-    const seen: ReleaseRecord = { ...(record ?? blank(release)), releaseId: release.id, createdAt: release.createdAt, digest: rendered.digest };
+    const seen: ReleaseRecord = {
+      ...(record ?? blank(release)),
+      releaseId: release.id,
+      createdAt: release.createdAt,
+      digest: rendered.digest,
+      // Another GitHub release under this tag doesn't inherit the mark.
+      catchUp: record?.releaseId === release.id ? record.catchUp : undefined,
+    };
     if (changed && rendered.highlights && !byItself) {
       run.done.push(`${name(tag)} has highlights now, but it came out over 24 hours ago, so it takes a sync.`);
       await note(run, tag, seen, "late", notes.late(tag, run.config.repository));
@@ -379,6 +386,8 @@ async function watch(run: Home, tag: string, record: ReleaseRecord): Promise<Pos
 // Tells modmail the filters hold the post, once. One that didn't go out goes
 // again on the next run that finds the post still held.
 async function noteHeld(run: Home, tag: string, record: ReleaseRecord, post: PostState): Promise<void> {
+  // A "held" cause left from an earlier hold doesn't cover this one.
+  if (!record.heldNoted && record.note === "held") record.note = undefined;
   await note(run, tag, record, "held", notes.held(name(tag), post.permalink));
   record.heldNoted = record.note === "held";
   await save(run, tag, record);
