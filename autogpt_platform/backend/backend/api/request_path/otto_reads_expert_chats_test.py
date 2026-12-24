@@ -29,13 +29,15 @@ async def test_otto_reads_the_expert_chats_of_the_place_it_works_in(
     own = await _expert_chat(person, otto.organization_id, otto.team_id)
     at_work = await _expert_chat(person, org_id, general)
     others = await _expert_chat(other, org_id, general)
+    squad = await accounts.team(org_id, person)
+    in_squad = await _expert_chat(person, org_id, squad)
     otto_at_work = await create_chat_session(
         person.user_id, dry_run=False, organization_id=org_id, team_id=general
     )
 
     for here, reads, not_these in (
-        (otto, own, [at_work, others]),
-        (otto_at_work, at_work, [own, others]),
+        (otto, own, [at_work, in_squad, others]),
+        (otto_at_work, at_work, [own, in_squad, others]),
     ):
         listed = await _tool(here, "list_expert_chats")
         assert [chat["session_id"] for chat in listed["chats"]] == [reads.session_id]
