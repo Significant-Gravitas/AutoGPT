@@ -9,7 +9,7 @@ import {
   type TurnStatsMap,
 } from "../helpers/convertChatSessionToUiMessages";
 import type { RuntimeSnapshot } from "./turnRuntime";
-import type { RowsSegment } from "./turnTail";
+import { drainedChips, type RowsSegment } from "./turnTail";
 
 type UiMessage = UIMessage<unknown, UIDataTypes, UITools>;
 
@@ -30,13 +30,11 @@ export function createTailRenderer(sessionId: string) {
     function patch(id: string, fields: TurnStats) {
       stats.set(id, { ...stats.get(id), ...fields });
     }
-    const drained = drainedTexts(snapshot);
+    const drained = drainedChips(snapshot.segments);
     for (const seg of snapshot.segments) {
       if (seg.kind === "user") {
         // A drained row in the turn stands in for its promoted chip.
-        if (seg.origin === "chip" && takeOne(drained, textOf(seg.message))) {
-          continue;
-        }
+        if (drained.has(seg)) continue;
         messages.push(seg.message as UiMessage);
         if (seg.rawId || seg.createdAt) {
           stats.set(seg.key, {
@@ -166,29 +164,4 @@ function continuesAssistantRun(
     !run.metadata &&
     !message.metadata
   );
-}
-
-function drainedTexts(snapshot: RuntimeSnapshot) {
-  const texts = new Map<string, number>();
-  for (const seg of snapshot.segments) {
-    if (seg.kind !== "turn") continue;
-    for (const row of seg.log.rows) {
-      if (row.role !== "user") continue;
-      texts.set(row.content, (texts.get(row.content) ?? 0) + 1);
-    }
-  }
-  return texts;
-}
-
-function takeOne(texts: Map<string, number>, text: string) {
-  const count = texts.get(text) ?? 0;
-  if (count === 0) return false;
-  texts.set(text, count - 1);
-  return true;
-}
-
-function textOf(message: UIMessage) {
-  return message.parts
-    .map((part) => (part.type === "text" ? part.text : ""))
-    .join("");
 }

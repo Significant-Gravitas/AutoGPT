@@ -102,14 +102,23 @@ export interface ConnectorRow {
    *  reports the FIRST target's value, so without this a second card asking
    *  for the same provider reads as answered while its field is still empty. */
   hasUnansweredTarget: boolean;
+  /** Selections on a merged row can lose access independently when scopes widen. */
+  selectedTargets?: {
+    requestId: string;
+    field: string;
+    credentialId: string;
+    clear: () => void;
+  }[];
+  /** Copy a shared selection to unanswered fields without reporting a sign-in. */
+  fillMissing?: () => void;
   /** Saved credentials a merged card reported refused. None is usable until
    *  the user signs in to it again from this row. */
   rejectedCredentialIds: string[];
 }
 
-/** Flattens every request into one row per provider: two tools asking for
- *  GitHub is one "Connect GitHub", and connecting it answers both. Fields
- *  whose provider can't be resolved are dropped — nothing to connect. */
+/** Group requests by provider, host and credential types. Two compatible
+ *  GitHub requests share one "Connect GitHub" row that answers both.
+ *  Skip fields whose provider cannot be resolved. */
 export function toConnectorRows(
   requests: ConnectorRequest[],
   providers: ProviderMetadata[],
@@ -130,7 +139,16 @@ export function toConnectorRows(
       const provider = schema.credentials_provider?.[0];
       if (!provider) continue;
       const hosts = credentialHosts(schema);
-      const rowKey = JSON.stringify([provider, hosts]);
+      // A Discord bot token and a Discord OAuth account cannot answer
+      // each other's cards. Only merge identical sets of accepted types.
+      const types = [...new Set<string>(schema.credentials_types ?? [])].sort();
+      // MCP OAuth matches the full server URL, including the path. Unlike
+      // host-scoped credentials, two servers can share the same host.
+      const servers =
+        provider === "mcp" && (!types.length || types.includes("oauth2"))
+          ? [...new Set<string>(schema.discriminator_values ?? [])].sort()
+          : undefined;
+      const rowKey = JSON.stringify([provider, hosts, types, servers]);
       const row = rows.get(rowKey);
       if (!row) {
         rows.set(rowKey, {
@@ -147,11 +165,7 @@ export function toConnectorRows(
         row.expertGrant,
         schema.expert_grant as ExpertGrant | undefined,
       );
-      // One row answers every card that asked for this provider, so it must
-      // request the union of their scopes — keeping only the first card's
-      // leaves the others permanently unsatisfiable. Scopes only: merging
-      // `credentials_types` would offer a method some cards cannot accept, and
-      // that needs a per-card row rather than a wider one.
+      // A shared account must cover the scopes required by every card.
       row.schema = withUnionedScopes(row.schema, schema);
       row.targets.push({ request, key });
       row.selected = row.selected ?? request.selected[key];
@@ -161,6 +175,27 @@ export function toConnectorRows(
   return [...rows.entries()].map(([key, row]) => {
     const provider = row.schema.credentials_provider![0];
     const service = credentialService(row.schema);
+    const selected = row.selected;
+    const selectedTargets = row.targets.flatMap(({ request, key }) => {
+      const credential = request.selected[key];
+      if (!credential) return [];
+      return [
+        {
+          requestId: request.id,
+          field: key,
+          credentialId: credential.id,
+          clear: () => request.onChange(key, undefined),
+        },
+      ];
+    });
+    const missing = row.targets.filter(
+      ({ request, key }) => !request.selected[key],
+    );
+    // A later card may already hold a different account. Leave that choice
+    // to the user rather than silently changing which account a tool uses.
+    const conflict = selectedTargets.some(
+      ({ credentialId }) => credentialId !== selected?.id,
+    );
     return {
       key,
       iconId: service?.icon,
@@ -173,9 +208,15 @@ export function toConnectorRows(
       schema: row.schema,
       selected: row.selected,
       expertGrant: row.expertGrant,
-      hasUnansweredTarget: row.targets.some(
-        ({ request, key }) => request.selected[key]?.id !== row.selected?.id,
-      ),
+      hasUnansweredTarget: conflict || (!!selected && missing.length > 0),
+      selectedTargets: row.targets.length > 1 ? selectedTargets : undefined,
+      fillMissing:
+        selected && missing.length > 0 && !conflict && !row.expertGrant
+          ? () =>
+              missing.forEach(({ request, key }) =>
+                request.onChange(key, selected),
+              )
+          : undefined,
       rejectedCredentialIds: [
         ...new Set(
           row.targets.flatMap(({ request }) =>

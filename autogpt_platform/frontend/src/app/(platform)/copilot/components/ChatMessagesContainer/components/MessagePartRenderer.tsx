@@ -3,7 +3,7 @@ import { CredentialMentionMarkdown } from "../../CredentialMention/CredentialMen
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { StoppedTaskCard } from "./StoppedTaskCard";
 import { ToolUIPart, UIDataTypes, UIMessage, UITools } from "ai";
-import { useContext, useMemo } from "react";
+import { useContext, useMemo, useState } from "react";
 import { ArtifactCard } from "../../ArtifactCard/ArtifactCard";
 import { RenderUI } from "../../RenderUI/RenderUI";
 import { RENDER_UI_PART_TYPE } from "../../RenderUI/helpers";
@@ -79,6 +79,12 @@ function WorkspaceMediaImage(props: React.JSX.IntrinsicElements["img"]) {
 /** Stable components override for Streamdown (avoids re-creating on every render). */
 const STREAMDOWN_COMPONENTS = { img: WorkspaceMediaImage };
 
+/** Whether `next` is `previous` with more after it, apart from whitespace at
+ *  either end: a streamed text growing, or the saved copy of it. */
+function continuesText(previous: string, next: string) {
+  return next.trim().startsWith(previous.trim());
+}
+
 function TextWithArtifactCards({
   text,
   fileUrlBuilder,
@@ -88,6 +94,23 @@ function TextWithArtifactCards({
   fileUrlBuilder?: (fileId: string) => string;
   readOnly?: boolean;
 }) {
+  // Streamdown draws a new text a commit late (it sets it in a transition),
+  // which only delays the newest words of a reply that grows. A part that
+  // stays mounted while its text is replaced by another would keep the old
+  // text on screen for that commit, twice if it has moved to another part:
+  // a row kept across its saved copy gets the saved parts by place. So the
+  // Markdown starts afresh, drawing the new text at once, unless the text is
+  // more of the same.
+  const [markdown, setMarkdown] = useState({ text, version: 0 });
+  if (markdown.text !== text) {
+    setMarkdown({
+      text,
+      version: continuesText(markdown.text, text)
+        ? markdown.version
+        : markdown.version + 1,
+    });
+  }
+
   // A settled part's text never changes, so this only re-runs for the part
   // that is streaming.
   const artifacts = useMemo(
@@ -110,6 +133,7 @@ function TextWithArtifactCards({
         }}
       >
         <CredentialMentionMarkdown
+          key={markdown.version}
           components={STREAMDOWN_COMPONENTS}
           className="[&_li]:py-0"
         >
