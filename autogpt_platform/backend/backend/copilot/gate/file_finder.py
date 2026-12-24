@@ -5,15 +5,17 @@ reported as unclear, never guessed.
 
 A command that a program is given to run is read like any other: what follows ``xargs``,
 each ``-exec`` of ``find``, and the code that ``eval`` or ``bash -c`` is given. For
-``npm``, the file is the ``package.json`` whose scripts it runs.
+``npm``, the file is the ``package.json`` whose scripts it runs. What a file runs in turn
+is found by reading it on as the code it is (``run_files.py``), which holds no call.
 
 Not found is one through ``make``, ``npx``, another package manager, a test runner's own
-search, ``trap`` or a quoted subscript (``let 'a[$(./x.sh)]'``), a wrapper not listed here
-or another script; the scripts of the packages ``npm`` installs, or of a workspace's
-other packages; a program run by its name alone (``deploy``); and code an interpreter or
-``eval`` reads from a pipe, a heredoc, a substitution or a redirect outside its command,
-or loads as a module, by its name (``python3 -m x``), or for a variable (``BASH_ENV``,
-``PS4``). Nor is what an item that ``xargs`` or ``find`` puts into such code runs
+search, ``trap`` or a quoted subscript (``let 'a[$(./x.sh)]'``), or a wrapper not listed
+here; one that a script runs in a way its text does not tell, or more than a few scripts
+on; the scripts of the packages ``npm`` installs, or of a workspace's other packages; a
+program run by its name alone (``deploy``); and code an interpreter or ``eval`` reads
+from a pipe, a heredoc, a substitution or a redirect outside its command, or loads as a
+module, by its name (``python3 -m x``), or for a variable (``BASH_ENV``, ``PS4``). Nor
+is what an item that ``xargs`` or ``find`` puts into such code runs
 (``xargs -I{} sh -c 'ls {}'``). Code for ``sh`` is read as bash reads it, so what only
 ``sh`` runs (``sh -c '((./x.sh))'``) is not found either. Nor is one that runs because
 a value comes out empty (``env -u $X A ./x.sh``).
@@ -22,8 +24,9 @@ a value comes out empty (``env -u $X A ./x.sh``).
 import asyncio
 import posixpath
 import re
+from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from backend.copilot.context import E2B_WORKDIR
 
@@ -72,6 +75,19 @@ _SETS_PATH = re.compile(r"PATH(?:\[[^\]]*\])?\+?=(.*)", re.DOTALL)
 _SETS_WHERE = re.compile(r"(HOME|CDPATH|PATH)\b")
 
 
+class Follow(BaseModel):
+    """How a file's text is read for the files it runs in turn."""
+
+    model_config = ConfigDict(frozen=True)
+
+    # It is code for a shell, a program that is such code if its first line says so, or
+    # a ``package.json``, of which the scripts of these names run.
+    kind: Literal["shell", "program", "package"]
+    scripts: tuple[str, ...] = ()
+    # The shell that reads it, or that starts the scripts.
+    shell: Shell
+
+
 class Target(BaseModel):
     """A file a command runs, by the places it may be in."""
 
@@ -80,6 +96,8 @@ class Target(BaseModel):
     # Where it is if it is missing from one of those: a shell given a script by its name
     # alone looks on PATH only then.
     then: list[str] = []
+    # None for a file whose text is not read on.
+    follow: Follow | None = None
 
 
 class RunTargets(BaseModel):
@@ -97,10 +115,11 @@ class RunTargets(BaseModel):
         return list(dict.fromkeys(path for found in places for path in found))
 
 
-def run_targets(command: str) -> RunTargets:
-    """The files ``command`` runs directly, and the runs it could not resolve."""
+def run_targets(command: str, shell: Shell | None = None) -> RunTargets:
+    """The files ``command`` runs directly, and the runs it could not resolve. In the
+    shell a chat's command starts in, or the ``shell`` that reads it."""
     finder = _Finder()
-    finder.read(command, Shell(folders=frozenset({E2B_WORKDIR})))
+    finder.read(command, shell or Shell(folders=frozenset({E2B_WORKDIR})))
     return RunTargets(
         targets=finder.targets,
         unclear=list(dict.fromkeys(finder.unclear)),
@@ -169,10 +188,14 @@ class _Finder:
         if depth > _MAX_GIVEN:
             raise Unclear(command.words[0])
         run = run_of(command)
-        self._name(run, shell)
-        if run.code is None and not run.commands and not run.elsewhere:
+        named = self._name(run, shell)
+        if not (named or run.code is not None or run.commands or run.elsewhere):
             return
         started = _started_by(command.words, shell)
+        if run.reads:
+            follow = Follow(kind=run.reads, scripts=run.scripts, shell=started)
+            for target in named:
+                target.follow = follow
         found = self.read(run.code, started) if run.code is not None else None
         if run.in_this_shell and found is not None and _moves_its_shell(found):
             raise Unclear(command.words[0])
@@ -182,14 +205,16 @@ class _Finder:
             nowhere = started.model_copy(update={"folders": None})
             self._follow(given, nowhere, depth + 1)
 
-    def _name(self, run: Run, shell: Shell) -> None:
-        """Names every place a run's files may be, until there are too many."""
+    def _name(self, run: Run, shell: Shell) -> list[Target]:
+        """Names every place a run's files may be, until there are too many. Returns
+        the files it had not named yet."""
         searched = shell.on_path if run.on_path else ()
         if searched is None:
             raise Unclear("PATH")
         named = (shell, tuple(run.files), run.on_path, run.path_first, run.above)
         if named in self.named:
-            return
+            return []
+        first = len(self.targets)
         # A quoted `~` can still be the home folder: to `exec`, and to `bash --rcfile`.
         homes = [file[2:] for file in run.files if file.startswith("./~/")]
         for file in [*run.files, *homes]:
@@ -208,8 +233,10 @@ class _Finder:
                 self.places.update(target.then)
             self.targets.append(target)
             if self.too_many:
-                return
-        self.named.add(named)
+                break
+        else:
+            self.named.add(named)
+        return self.targets[first:]
 
     def _places(self, file: str, shell: Shell) -> list[str]:
         paths = resolve_path(shell.folders, file, shell.new_home)

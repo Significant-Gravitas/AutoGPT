@@ -127,6 +127,11 @@ def test_a_shell_may_find_a_script_given_by_its_name_alone_on_path(command):
     assert _read(command) == (paths, [])
 
 
+def _places(command: str) -> list[tuple[list[str], list[str]]]:
+    """Where each file it runs is looked for first, and then."""
+    return [(target.paths, target.then) for target in run_targets(command).targets]
+
+
 def _read(command: str) -> tuple[list[str], list[str]]:
     """Every place a file it runs may be, and the runs that are unclear."""
     targets = run_targets(command)
@@ -171,10 +176,9 @@ def test_a_script_given_to_both_is_looked_for_as_each_does():
 
 
 def test_only_the_script_given_by_its_name_alone_is_looked_for_on_path():
-    targets = run_targets("bash --rcfile rc x.sh").targets
-    assert targets == [
-        Target(paths=[f"{_HOME}/rc"]),
-        Target(paths=[f"{_HOME}/x.sh"], then=[f"{folder}/x.sh" for folder in _ON_PATH]),
+    assert _places("bash --rcfile rc x.sh") == [
+        ([f"{_HOME}/rc"], []),
+        ([f"{_HOME}/x.sh"], [f"{folder}/x.sh" for folder in _ON_PATH]),
     ]
 
 
@@ -183,7 +187,7 @@ def test_only_the_script_given_by_its_name_alone_is_looked_for_on_path():
     ["source ./x.sh", "bash ~/x.sh", "bash < x.sh", "python3 x.sh", "node x.sh"],
 )
 def test_nothing_else_is_looked_for_on_path(command):
-    assert run_targets(command).targets == [Target(paths=[f"{_HOME}/x.sh"])]
+    assert _places(command) == [([f"{_HOME}/x.sh"], [])]
 
 
 @pytest.mark.parametrize(
@@ -710,7 +714,7 @@ def test_the_folders_above_a_package_count_as_places_to_look_in():
 
 
 def test_no_folder_is_above_the_first():
-    assert run_targets("cd / && npm test").targets == [Target(paths=["/package.json"])]
+    assert _places("cd / && npm test") == [(["/package.json"], [])]
 
 
 @pytest.mark.parametrize(
@@ -722,7 +726,7 @@ def test_no_folder_is_above_the_first():
     ],
 )
 def test_npm_told_the_folder_of_its_package_looks_nowhere_else(command, path):
-    assert run_targets(command).targets == [Target(paths=[path])]
+    assert _places(command) == [([path], [])]
 
 
 @pytest.mark.parametrize(

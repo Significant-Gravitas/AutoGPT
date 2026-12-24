@@ -4,6 +4,7 @@
 import posixpath
 import re
 from itertools import dropwhile
+from typing import Literal
 
 from pydantic import BaseModel
 
@@ -52,6 +53,8 @@ _MODULE_PATH = re.compile(r"[./~$`]|file:")
 # Settings of PHP, each a file to run with the one it is given.
 _PHP_FILES = re.compile(r"\s*auto_(ap|pre)pend_file\s*=")
 _PACKAGE_FILE = "package.json"
+# The shells whose scripts are read here as they read them.
+_READ_AS_HERE = frozenset({"bash", "sh", "dash", "source", "."})
 # A folder, by its slash: the runner looks for the tests in it, as it does when nothing
 # is named.
 _TEST_FOLDER = re.compile(r"[^$`*?\[{]*/|\.{1,2}", re.DOTALL)
@@ -84,6 +87,10 @@ class Run(BaseModel):
     # They are looked for in each folder above their own too, when they are not there: a
     # package's `package.json`.
     above: bool = False
+    # What their text is, for the files it runs in turn: code for a shell, a program
+    # that is such code if its first line says so, or a package's scripts of these names.
+    reads: Literal["", "shell", "program", "package"] = ""
+    scripts: tuple[str, ...] = ()
     # Shell code given in the command, read for the files it runs in turn. `eval` runs it
     # in the shell it is in, which a `cd` in it then moves.
     code: str | None = None
@@ -103,7 +110,9 @@ def run_of(command: SimpleCommand) -> Run:
     name = known_as(posixpath.basename(words[0]))
     program = INTERPRETERS.get(name)
     if program is not None:
-        return _interpreted(words[1:], program, command)
+        run = _interpreted(words[1:], program, command)
+        run.reads = "shell" if name in _READ_AS_HERE else ""
+        return run
     if name in _GIVEN:
         update = {
             "words": [name, *words[1:]],
@@ -121,7 +130,7 @@ def run_of(command: SimpleCommand) -> Run:
     # A program named by path is itself the file that runs. One the shell works out
     # (``$PY x.py``) could be anything.
     by_path = "/" in words[0] or FILLED_IN.search(words[0])
-    return Run(files=words[:1] if by_path else [])
+    return Run(files=words[:1], reads="program") if by_path else Run()
 
 
 def _after_xargs(command: SimpleCommand) -> Run:
@@ -149,9 +158,13 @@ def _of_package(command: SimpleCommand) -> Run:
     package = npm_package(command.words[1:])
     if package is None:
         return Run()
-    if package.folder is None:
-        return Run(files=[_PACKAGE_FILE], above=True)
-    return Run(files=[posixpath.join(package.folder, _PACKAGE_FILE)])
+    file = posixpath.join(package.folder or "", _PACKAGE_FILE)
+    return Run(
+        files=[file],
+        above=package.folder is None,
+        reads="package",
+        scripts=package.scripts,
+    )
 
 
 # What each of these runs is in the words it is given, or in a file they stand for.

@@ -124,12 +124,41 @@ from backend.copilot.gate.shell_syntax import SimpleCommand, read_syntax
     ],
 )
 def test_a_run_names_its_files(command, files):
-    assert run_of(_only_command_in(command)) == Run(files=files)
+    assert _run_of(command) == Run(files=files)
 
 
 def _only_command_in(text: str) -> SimpleCommand:
     (command,) = [step.command for step in read_syntax(text).steps if step.command]
     return command
+
+
+def _run_of(text: str) -> Run:
+    """What its one command runs, whatever the text of its files is read as."""
+    return run_of(_only_command_in(text)).model_copy(update={"reads": ""})
+
+
+@pytest.mark.parametrize(
+    "command, reads",
+    [
+        # Whatever a shell is given is code for it, as read here.
+        ("bash x.sh", "shell"),
+        ("sh -e ./x.sh", "shell"),
+        ("source x.sh", "shell"),
+        (". ./x.sh", "shell"),
+        ("bash --rcfile rc -i", "shell"),
+        ("dash < x.sh", "shell"),
+        # A program is, if its first line says so.
+        ("./x.sh", "program"),
+        ("sudo timeout 5 ~/bin/deploy", "program"),
+        # Another shell's is not read as it reads it, and no other program's is code.
+        ("zsh x.sh", ""),
+        ("python3 x.py", ""),
+        ("node x.js", ""),
+        ("ls", ""),
+    ],
+)
+def test_the_text_of_a_file_is_read_on_as_what_runs_it_takes_it_for(command, reads):
+    assert run_of(_only_command_in(command)).reads == reads
 
 
 @pytest.mark.parametrize(
@@ -152,7 +181,7 @@ def _only_command_in(text: str) -> SimpleCommand:
     ],
 )
 def test_a_shell_finds_a_script_by_its_name_or_is_given_code(command, run):
-    assert run_of(_only_command_in(command)) == run
+    assert _run_of(command) == run
 
 
 @pytest.mark.parametrize(
@@ -199,7 +228,7 @@ def test_a_shell_finds_a_script_by_its_name_or_is_given_code(command, run):
     ],
 )
 def test_other_commands_run_no_file(command):
-    assert run_of(_only_command_in(command)) == Run()
+    assert _run_of(command) == Run()
 
 
 @pytest.mark.parametrize(
@@ -304,11 +333,11 @@ def test_a_count_that_cannot_be_told_leaves_the_mark_of_xargs_unclear():
 def test_the_code_of_a_command_given_stays_with_its_word():
     """So what a shell is given under `xargs` or `find` is read as its code."""
     (given,) = run_of(_only_command_in("xargs -n1 sh -ec 'a  b' _")).commands
-    assert run_of(given) == Run(code="a  b")
+    assert run_of(given).code == "a  b"
     (given,) = run_of(
         _only_command_in("find . -print -exec sh -c 'a  b' {} +")
     ).commands
-    assert run_of(given) == Run(code="a  b")
+    assert run_of(given).code == "a  b"
 
 
 def test_an_execdir_of_find_runs_elsewhere():
