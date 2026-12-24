@@ -263,9 +263,7 @@ sits in the General team and is still theirs alone. `ownerType` decides.
     person's new chat with the same expert and that id still can, until the
     clean-up of the deleted chat has forgotten or ended it.
   - A link to its screen, good for a day, opens only while the person is in the
-    team. A screen that is open already isn't closed when they leave: it ends when
-    their turn does, and one opened from the page can go on for longer
-    (SECRT-2743).
+    team. Closing one that is open already when they leave comes with SECRT-4360.
   - The swap proxy and the box's set-up learn the expert from the chat
     (`chat_actor`).
   - It neither reads nor feeds anybody's memory, and learns no skill. Nor is it
