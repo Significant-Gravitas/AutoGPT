@@ -1238,6 +1238,13 @@ async def _get_session_from_cache(session_id: str) -> ChatSession | None:
         raise RedisError(f"Corrupted session data for {session_id}") from e
 
 
+async def get_saved_chat_session(session_id: str) -> ChatSession | None:
+    """A chat as the database has it, after a save that is under way. The cache can
+    hold rows whose save failed, and lacks those another pod is saving."""
+    async with _get_session_lock(session_id):
+        return await _get_session_from_db(session_id)
+
+
 async def _get_session_from_db(session_id: str) -> ChatSession | None:
     """Get a chat session from the database, capped at MAX_LOADED_CHAT_MESSAGES.
 

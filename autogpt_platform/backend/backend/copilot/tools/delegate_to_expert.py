@@ -54,6 +54,7 @@ from backend.data.db_accessors import experts_db
 from backend.data.tenancy import ResourceAccess
 
 from .base import BaseTool
+from .delegated_answer import files_of_the_task, saved_answer
 from .expert_delegation import (
     DELEGATED_TASK_KEY,
     chain_refusal,
@@ -375,7 +376,12 @@ async def run_delegated_turn(
             ),
             session,
         )
-    if outcome == "completed" and not await still_reaches(
+    answer = (
+        await saved_answer(inner_session_id, session.session_id, target.name)
+        if outcome == "completed"
+        else None
+    )
+    if answer is not None and not await still_reaches(
         user_id, inner_session_id, session
     ):
         return _error(
@@ -384,12 +390,16 @@ async def run_delegated_turn(
             "still open that.",
             session,
         )
-    workspace_files = (
-        await list_sub_workspace_files(user_id, inner_session_id)
-        if outcome == "completed"
-        else None
-    )
     stopped = await stopped_while_waiting(outcome, inner_session_id)
+    if answer is not None:
+        outcome, result, stopped = answer.outcome, answer.result, answer.stopped
+    workspace_files = None
+    if outcome == "completed":
+        workspace_files = (
+            await files_of_the_task(user_id, inner_session_id, answer.asked)
+            if answer is not None and answer.asked is not None
+            else await list_sub_workspace_files(user_id, inner_session_id)
+        )
     delegated = (
         stopped_response(
             stopped,

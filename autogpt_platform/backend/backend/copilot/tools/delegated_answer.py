@@ -1,0 +1,182 @@
+"""The answer to a task given to another expert, as its thread was saved.
+
+The user writes in that thread too. So what is handed to the delegating model comes
+from the rows ``delegated_turn`` tells are the task's, also after a wait: what a turn
+streams can be the reply to the user.
+"""
+
+import logging
+from datetime import datetime
+from typing import Any
+
+from pydantic import BaseModel
+
+from backend.copilot.hidden_rows import visible_to_model
+from backend.copilot.markers import is_failure_marker
+from backend.copilot.model import (
+    ChatMessage,
+    ChatSession,
+    get_saved_chat_session,
+)
+from backend.copilot.sdk.session_waiter import SessionOutcome, SessionResult
+from backend.copilot.sdk.stream_accumulator import ToolCallEntry
+from backend.copilot.turn_queue import is_refusal_note
+from backend.data.db_accessors import chat_db
+
+from .delegated_turn import DelegatedTurn, delegated_turn
+from .models import WorkspaceFileInfoData
+from .run_sub_session import list_sub_workspace_files
+from .stopped_sub_session import was_stopped
+
+logger = logging.getLogger(__name__)
+
+
+class SavedAnswer(BaseModel):
+    """What a task came to when the wait for it ended."""
+
+    outcome: SessionOutcome
+    result: SessionResult
+    # The thread as the task left it, when a Stop ended the task.
+    stopped: ChatSession | None = None
+    # The task's part of a thread that went on without it.
+    asked: DelegatedTurn | None = None
+
+
+async def saved_answer(
+    inner_session_id: str, delegator_id: str, actor: str
+) -> SavedAnswer:
+    """The answer of a turn that was reported as finished. Its rows were saved
+    before that; when they weren't, there is no answer, never the streamed one."""
+    try:
+        thread = await get_saved_chat_session(inner_session_id)
+    except Exception:
+        logger.warning("Could not read a finished task's thread", exc_info=True)
+        thread = None
+    asked = thread and delegated_turn(thread, delegator_id)
+    if thread is None:
+        return _refused(_unread(actor))
+    if asked is not None:
+        if refusal := no_answer(asked, actor):
+            return _refused(refusal, asked)
+        thread = asked.thread_then(thread)
+    last = thread.messages[-1] if thread.messages else None
+    if last is not None and is_failure_marker(last):
+        stopped = thread if was_stopped(thread) else None
+        return SavedAnswer(
+            outcome="failed", result=SessionResult(), stopped=stopped, asked=asked
+        )
+    if last is not None and is_refusal_note(last):
+        return _refused(last.content or "", asked)
+    turn = _since_the_last_message(thread)
+    if not _has_ended(turn, thread):
+        return _refused(_unread(actor), asked)
+    texts = [row.content for row in turn if row.role == "assistant" and row.content]
+    result = SessionResult(
+        response_text="\n\n".join(texts),
+        tool_calls=tool_call_entries(
+            [call for row in turn for call in row.tool_calls or []]
+        ),
+    )
+    return SavedAnswer(outcome="completed", result=result, asked=asked)
+
+
+def no_answer(asked: DelegatedTurn, actor: str) -> str | None:
+    """Why there is no answer to the task to give, if there is none."""
+    if not asked.messages:
+        return (
+            f"{actor}'s thread has gone on for so long that this task can't be read "
+            "from here any more. It isn't lost: it may still be running, or be "
+            "finished. Give the user the link to the thread, where they can see it."
+        )
+    if asked.ended:
+        # A task cancelled or refused in the queue ends on the note saying so.
+        last = asked.messages[-1]
+        return last.content if is_refusal_note(last) else None
+    return (
+        f"The user went on in {actor}'s thread before this task had an answer "
+        "there, and what follows can't be told apart from their own chat. Point "
+        "them to the thread, or ask for what you still need."
+    )
+
+
+async def files_of_the_task(
+    user_id: str, inner_session_id: str, asked: DelegatedTurn
+) -> list[WorkspaceFileInfoData] | None:
+    """The files written in the thread from the task until it went on without it."""
+    since = await _sent_at(inner_session_id, asked.messages[0])
+    until = await _sent_at(inner_session_id, asked.went_on)
+    if since is None or until is None:
+        return None
+    return await list_sub_workspace_files(
+        user_id, inner_session_id, written_from=since, written_until=until
+    )
+
+
+def tool_call_entries(raw_calls: list[dict[str, Any]]) -> list[ToolCallEntry]:
+    """Persisted tool calls are OpenAI-shape dicts; translate to
+    ``ToolCallEntry`` so the downstream ``response_from_outcome`` can
+    ``.model_dump()`` them uniformly with the live-drain path."""
+    entries: list[ToolCallEntry] = []
+    for tc in raw_calls:
+        fn = tc.get("function") or {}
+        entries.append(
+            ToolCallEntry(
+                tool_call_id=tc.get("id", ""),
+                tool_name=fn.get("name") or tc.get("name") or "",
+                input=fn.get("arguments") or tc.get("arguments") or tc.get("input"),
+                output=tc.get("output"),
+                success=tc.get("success"),
+            )
+        )
+    return entries
+
+
+def _refused(reason: str, asked: DelegatedTurn | None = None) -> SavedAnswer:
+    return SavedAnswer(
+        outcome="refused", result=SessionResult(refusal=reason), asked=asked
+    )
+
+
+def _unread(actor: str) -> str:
+    return (
+        f"{actor} finished, but the answer couldn't be read from here. Ask for the "
+        "result once more with tool:get_sub_session_result. If it still can't be "
+        "read, give the user the link to the thread, where they can see it."
+    )
+
+
+def _since_the_last_message(thread: ChatSession) -> list[ChatMessage]:
+    """What the last turn wrote after the last message it read."""
+    read_at = max(
+        (index for index, row in enumerate(thread.messages) if row.role == "user"),
+        default=-1,
+    )
+    return visible_to_model(thread.messages[read_at + 1 :])
+
+
+def _has_ended(turn: list[ChatMessage], thread: ChatSession) -> bool:
+    """Whether the turn's last words were saved. A turn that asks the user a
+    question ends on that call."""
+    if thread.metadata.pending_question is not None:
+        return True
+    said = [row for row in turn if row.role != "reasoning"]
+    last = next((row for row in reversed(said) if row.content or row.tool_calls), None)
+    return last is not None and last.role == "assistant" and not last.tool_calls
+
+
+async def _sent_at(session_id: str, message: ChatMessage | None) -> datetime | None:
+    """When *message* was saved. A cached chat has no time on the messages saved
+    since it was cached, so theirs is read from the database."""
+    if message is None or message.created_at is not None or message.sequence is None:
+        return message.created_at if message is not None else None
+    try:
+        page = await chat_db().get_chat_messages_paginated(
+            session_id,
+            limit=1,
+            after_sequence=message.sequence,
+            before_sequence=message.sequence + 1,
+        )
+    except Exception:
+        logger.warning("Could not read when a message was sent", exc_info=True)
+        return None
+    return page.messages[0].created_at if page and page.messages else None
