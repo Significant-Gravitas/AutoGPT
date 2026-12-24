@@ -29,9 +29,6 @@ vi.mock("../components/FileDropZone/FileDropZone", () => ({
 vi.mock("../useIsMobile", () => ({
   useIsMobile: () => false,
 }));
-vi.mock("../components/ScaleLoader/ScaleLoader", () => ({
-  ScaleLoader: () => <div data-testid="scale-loader" />,
-}));
 vi.mock("../components/ArtifactPanel/ArtifactPanel", () => ({
   ArtifactPanel: () => null,
 }));

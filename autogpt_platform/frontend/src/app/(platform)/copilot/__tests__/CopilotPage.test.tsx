@@ -60,9 +60,6 @@ const viewportState = vi.hoisted(() => ({ isMobile: false }));
 vi.mock("../useIsMobile", () => ({
   useIsMobile: () => viewportState.isMobile,
 }));
-vi.mock("../components/ScaleLoader/ScaleLoader", () => ({
-  ScaleLoader: () => <div data-testid="scale-loader" />,
-}));
 vi.mock("../components/ArtifactPanel/ArtifactPanel", () => ({
   ArtifactPanel: () => null,
 }));
@@ -270,7 +267,6 @@ describe("CopilotPage test-mode banner", () => {
     render(<CopilotPage />);
     expect(screen.getByTestId("chat-frame")).toBeDefined();
     expect(screen.getByRole("status").textContent).toBe("Loading your chat…");
-    expect(screen.queryByTestId("scale-loader")).toBeNull();
     expect(screen.queryByTestId("chat-container")).toBeNull();
   });
 
@@ -339,7 +335,6 @@ describe("CopilotPage before the user is known", () => {
       document.body.appendChild(container);
 
       expect(within(container).getByTestId("chat-frame")).toBeDefined();
-      expect(within(container).queryByTestId("scale-loader")).toBeNull();
       container.remove();
     },
   );
