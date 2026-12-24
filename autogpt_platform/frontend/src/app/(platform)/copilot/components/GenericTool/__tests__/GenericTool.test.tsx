@@ -574,6 +574,20 @@ describe("GenericTool full command on hover", () => {
     expect(tip.textContent).toBe(`${verb}: ${LONG}`);
   });
 
+  it("keeps the hover out of session replays", async () => {
+    const url =
+      "https://backend.agpt.co/api/integrations/generic_webhook/webhooks/wh-1/ingress";
+    render(
+      <GenericTool part={makePart({ input: { command: `curl ${url}` } })} />,
+    );
+    await hover(screen.getByText(/Running:/).parentElement as HTMLElement);
+    const tip = await screen.findByTestId("tool-full-text");
+    expect(tip.textContent).toContain(url);
+    expect(tip.closest(".ph-no-capture")).not.toBeNull();
+    tip.remove();
+    expect(document.documentElement.outerHTML).not.toContain(url);
+  });
+
   it("adds no hover for a command that already fits", async () => {
     render(<GenericTool part={makePart()} />);
     await hover(screen.getByText(/Running:/).parentElement as HTMLElement);

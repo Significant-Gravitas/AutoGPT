@@ -197,6 +197,11 @@ describe("truncate", () => {
     expect(result).toBe("this is a\u2026");
     expect(result.length).toBeLessThanOrEqual(11);
   });
+
+  it("leaves out an emoji the cut would split", () => {
+    expect(truncate("deploy 🚀 now", 8)).toBe("deploy\u2026");
+    expect(truncate("deploy 🚀 now", 9)).toBe("deploy 🚀\u2026");
+  });
 });
 
 describe("humanizeFileName", () => {

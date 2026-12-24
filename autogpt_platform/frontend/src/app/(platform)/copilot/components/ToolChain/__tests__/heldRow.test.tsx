@@ -1,4 +1,4 @@
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { act, getDefaultNormalizer } from "@testing-library/react";
 import { fireEvent, render, screen } from "@/tests/integrations/test-utils";
 import { CopilotChatActionsProvider } from "../../CopilotChatActionsProvider/CopilotChatActionsProvider";
@@ -443,28 +443,98 @@ test("a settled block run's row shows the card's redacted copy, never the raw ca
   expect(screen.queryByText(/sk-live-4242/)).toBeNull();
 });
 
-test("a settled held row drops the original fullText so the hover matches", () => {
-  const url =
-    "https://example.com/very/long/path/that/would/have/been/cut/in/the/row/label";
+const LONG_URL =
+  "https://example.com/very/long/path/that/would/have/been/cut/in/the/row/label";
+
+function heldFetchRow() {
   const part = {
     type: "tool-WebFetch",
     state: "output-available",
     toolCallId: "call-held-fetch",
-    input: { url },
+    input: { url: LONG_URL },
     output: {
       type: "approval_required",
       tool_name: "WebFetch",
       reason: "Ask First is on.",
       review_id: "copilot-node-gate-web_fetch:abc",
       ask: "Fetch a URL",
-      object: url,
+      object: "example.com",
     },
   } as MessagePart;
-  const row = toChainRow(part, 0)!;
-  expect(row.fullText).toBeDefined();
+  return toChainRow(part, 0)!;
+}
 
+const RAN = `Fetched ${LONG_URL}`;
+
+test("a row asking for approval has no line saying the call ran", () => {
+  const asking = heldFetchRow();
+  expect(asking.requiresAction).toBe(true);
+  expect(asking.fullText).toBeUndefined();
+
+  // Whatever line the row came with, waiting replaces it.
+  const waiting = applyHeldOutcome({ ...asking, fullText: RAN }, new Map());
+  expect(waiting.held?.state).toBe("waiting");
+  expect(waiting.text).toBe('Fetch a URL "example.com"');
+  expect(waiting.fullText).toBeUndefined();
+});
+
+test("a row waiting for approval shows no raw input on hover", async () => {
+  vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockReturnValue(600);
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(200);
+  onTestFinished(() => vi.restoreAllMocks());
+  const waiting = applyHeldOutcome(heldFetchRow(), new Map());
+  render(<ChainRowView row={waiting} isLast />);
+
+  await act(async () => {
+    fireEvent.pointerMove(
+      screen.getByText(waiting.text).parentElement as HTMLElement,
+      { pointerType: "mouse" },
+    );
+  });
+
+  const hover = await screen.findByTestId("tool-full-text");
+  expect(hover.textContent).toBe(waiting.text);
+  expect(document.body.textContent).not.toContain(LONG_URL);
+});
+
+test.each([
+  ["that ran", { type: "bash_result", stdout: "ok" }, "done"],
+  ["that failed", { type: "error", message: "exit 1" }, "error"],
+])(
+  "an approved command %s keeps its full line for the hover",
+  (_case, output, state) => {
+    const command = `docker compose ${"-f override.yml ".repeat(6)}up`;
+    const held = toChainRow(
+      {
+        type: "tool-bash_exec",
+        state: "output-available",
+        toolCallId: "call-held-bash",
+        input: { command },
+        output: {
+          type: "approval_required",
+          tool_name: "bash_exec",
+          reason: "Ask First is on.",
+          review_id: "copilot-node-gate-bash_exec:abc",
+          ask: "Run a command",
+        },
+      } as MessagePart,
+      0,
+    )!;
+
+    const approved = applyHeldOutcome(
+      held,
+      new Map([["call-held-bash", { outcome: "approved", output }]]),
+    );
+
+    expect(approved.state).toBe(state);
+    expect(approved.text).toMatch(/^Ran command "docker compose .+…"$/);
+    expect(approved.fullText).toBe(`Ran command "${command}"`);
+  },
+);
+
+test("a settled held row drops the original fullText so the hover matches", () => {
   const settled = applyHeldOutcome(
-    row,
+    { ...heldFetchRow(), fullText: RAN },
     new Map([
       [
         "call-held-fetch",

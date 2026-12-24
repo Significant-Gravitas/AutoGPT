@@ -208,7 +208,9 @@ export const MAX_HOVER_CHARS = 2000;
 
 export function truncate(text: string, maxLen: number): string {
   if (text.length <= maxLen) return text;
-  return text.slice(0, maxLen).trimEnd() + "\u2026";
+  // An emoji takes two characters; leave it out rather than keep half of it.
+  const splitsPair = /[\uD800-\uDBFF]/.test(text.charAt(maxLen - 1));
+  return text.slice(0, splitsPair ? maxLen - 1 : maxLen).trimEnd() + "\u2026";
 }
 
 /** *text* cut for the hover, ellipsis included, so it never passes the cap. */

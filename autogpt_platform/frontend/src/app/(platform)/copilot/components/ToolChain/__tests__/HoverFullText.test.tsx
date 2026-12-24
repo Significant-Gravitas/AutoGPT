@@ -6,7 +6,8 @@ import {
 } from "@/tests/integrations/test-utils";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChainRowView } from "../ChainRowView";
-import type { ChainRow } from "../helpers";
+import type { MessagePart } from "../../ChatMessagesContainer/helpers";
+import { toChainRow, type ChainRow } from "../helpers";
 
 const LONG =
   "Ran: docker compose -f docker-compose.platform.yml up -d --build --force-recreate backend rest_server";
@@ -93,6 +94,44 @@ describe("ChainRowView full line on hover", () => {
 
     const tip = await screen.findAllByTestId("tool-full-text");
     expect(tip[0].textContent?.length).toBe(2000);
+  });
+
+  it("keeps the hover out of session replays", async () => {
+    const url =
+      "https://backend.agpt.co/api/integrations/generic_webhook/webhooks/wh-1/ingress";
+    const webhookRow = toChainRow(
+      {
+        type: "tool-web_fetch",
+        state: "output-available",
+        toolCallId: "call-1",
+        input: { url },
+        output: "ok",
+      } as MessagePart,
+      0,
+    )!;
+    render(<ChainRowView row={webhookRow} isLast />);
+
+    await hover(screen.getByText(webhookRow.text).parentElement as HTMLElement);
+
+    const tip = await screen.findByTestId("tool-full-text");
+    expect(tip.textContent).toContain(url);
+    expect(tip.closest(".ph-no-capture")).not.toBeNull();
+    // Nowhere else, an attribute included: only the hover is hidden.
+    tip.remove();
+    expect(document.documentElement.outerHTML).not.toContain(url);
+  });
+
+  it("doesn't open or close the row when the hover is clicked", async () => {
+    widthOfEveryElement(600, 200);
+    render(<ChainRowView row={row({ detail: "x", output: "done" })} isLast />);
+    const toggle = screen.getByRole("button", { expanded: false });
+    await hover(screen.getByText(LONG).parentElement as HTMLElement);
+
+    fireEvent.click(await screen.findByTestId("tool-full-text"));
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
   });
 
   it("lets a long hover scroll instead of clipping it", async () => {

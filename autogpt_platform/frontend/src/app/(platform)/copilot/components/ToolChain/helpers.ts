@@ -324,7 +324,7 @@ export function toChainRow(part: MessagePart, index: number): ChainRow | null {
       key: tool.toolCallId,
       category,
       text,
-      ...(fullText !== text && { fullText }),
+      ...(requiredActionLabel === null && fullText !== text && { fullText }),
       state,
       detail,
       providerIconSrc,
