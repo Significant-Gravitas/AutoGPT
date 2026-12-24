@@ -9,7 +9,9 @@ from urllib.parse import urlparse
 
 from backend.data.model import OAuth2Credentials
 from backend.integrations.credential_lease import CredentialLease
+from backend.integrations.credential_scope import acting_team_expert
 from backend.integrations.creds_manager import IntegrationCredentialsManager
+from backend.integrations.expert_connections import turn_connections
 from backend.integrations.providers import ProviderName
 
 logger = logging.getLogger(__name__)
@@ -135,6 +137,10 @@ async def invalidate_mcp_credential(user_id: str, credential_id: str) -> None:
     second loop through the same code path, which still surfaces the
     setup card.
     """
+    if acting_team_expert() is not None:
+        # The team's: one chat's refusal doesn't take it from everybody.
+        logger.info("Kept rejected MCP credential %s of a team's", credential_id)
+        return
     try:
         mgr = IntegrationCredentialsManager()
         # Go through ``mgr.delete`` (not ``store.delete_creds_by_id``) so the
@@ -184,7 +190,7 @@ async def auto_lookup_mcp_credential(
     refresh token is still perfectly good.
     """
     try:
-        mgr = IntegrationCredentialsManager()
+        mgr = turn_connections(IntegrationCredentialsManager())
         mcp_creds = await mgr.store.get_creds_by_provider(
             user_id, ProviderName.MCP.value
         )

@@ -67,7 +67,7 @@ cd "$TARGET/autogpt_platform/backend" && poetry run app
 
 ## CoPilot testing
 
-SDK mode spawns a Claude subprocess — won't work inside Claude Code. Set `CHAT_USE_CLAUDE_AGENT_SDK=false` in `backend/.env` to use baseline mode.
+SDK mode spawns a Claude subprocess — won't work inside Claude Code. Set `CHAT_USE_CLAUDE_AGENT_SDK=false` in `autogpt_platform/backend/.env` to use baseline mode.
 
 ## Cleanup
 
