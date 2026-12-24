@@ -119,6 +119,8 @@ class SpinTestServer:
                 return False
 
             await until(answer, "the test server's services up", START_SECONDS)
+        # One may have exited while the others were answering.
+        self._require_running_services()
 
     def _require_running_services(self) -> None:
         """Fail on a service process that has already exited. One that dies at

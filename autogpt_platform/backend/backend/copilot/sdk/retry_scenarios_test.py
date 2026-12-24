@@ -2888,6 +2888,7 @@ class TestStreamChatCompletionRetryIntegration:
         with contextlib.ExitStack() as stack:
             for target, kwargs in patches:
                 stack.enter_context(patch(target, **kwargs))
+            running_before = asyncio.all_tasks()
             stream = stream_chat_completion_sdk(
                 session_id="test-session-id",
                 message="hello",
@@ -2900,7 +2901,7 @@ class TestStreamChatCompletionRetryIntegration:
             with contextlib.nullcontext() if handled else pytest.raises(RuntimeError):
                 async for event in stream:
                     events.append(event)
-            await asyncio.gather(*(asyncio.all_tasks() - {asyncio.current_task()}))
+            await asyncio.gather(*(asyncio.all_tasks() - running_before))
             title.assert_awaited_once()
             capture.assert_awaited_once()
 

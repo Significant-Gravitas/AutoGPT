@@ -5,7 +5,7 @@ and the session's end fail when one of them dies."""
 import asyncio
 import os
 import time
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from multiprocessing import Process
 from unittest.mock import AsyncMock
 
@@ -21,18 +21,21 @@ from backend.util.test import SpinTestServer
 class _HealthCheck:
     """A stand-in service's health check, which passes while `up` is set.
     `asked_again` is set once it has been answered twice: whoever asked didn't
-    take the first answer for a yes."""
+    take the first answer for a yes. `while_asked` runs while the caller waits
+    for its answer."""
 
     def __init__(self) -> None:
         self.up = asyncio.Event()
         self.up.set()
         self.asked_again = asyncio.Event()
+        self.while_asked: Callable[[], None] = lambda: None
         self._answered = False
 
     async def answer(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
         await reader.readuntil(b"\r\n\r\n")
+        self.while_asked()
         status = "200 OK" if self.up.is_set() else "503 Service Unavailable"
         writer.write(
             f"HTTP/1.1 {status}\r\nContent-Length: 0\r\n"
@@ -147,6 +150,25 @@ async def test_a_service_that_dies_before_it_answers_is_named(
     with pytest.raises(RuntimeError, match=r"Scheduler \(exit code -9\)"):
         await entering
     assert not any(process.is_alive() for process in stand_ins.values())
+
+
+async def test_a_service_that_dies_while_the_others_answer_is_named(
+    stand_in_services, health_checks
+):
+    """No health check says that the execution manager has gone."""
+    _, stand_ins = stand_in_services
+
+    def execution_manager_dies() -> None:
+        stand_ins["ExecutionManager"].kill()
+        stand_ins["ExecutionManager"].join()
+
+    health_checks["Scheduler"].while_asked = execution_manager_dies
+
+    with pytest.raises(RuntimeError, match="during start-up") as refused:
+        async with SpinTestServer():
+            pass
+
+    assert "ExecutionManager (exit code -9)" in str(refused.value)
 
 
 async def test_the_server_refuses_a_service_that_exited_during_start_up(
