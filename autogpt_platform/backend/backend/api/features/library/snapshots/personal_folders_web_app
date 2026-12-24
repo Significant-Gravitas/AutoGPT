@@ -1,0 +1,166 @@
+{
+  "inner one read": {
+    "body": {
+      "agent_count": 0,
+      "color": null,
+      "icon": null,
+      "id": "<folder-2>",
+      "name": "Acme",
+      "parent_id": "<folder-1>",
+      "subfolder_count": 0,
+      "user_id": "<user>"
+    },
+    "status": 200
+  },
+  "inner one renamed": {
+    "body": {
+      "agent_count": 0,
+      "color": null,
+      "icon": null,
+      "id": "<folder-2>",
+      "name": "Acme Corp",
+      "parent_id": "<folder-1>",
+      "subfolder_count": 0,
+      "user_id": "<user>"
+    },
+    "status": 200
+  },
+  "inside it listed": {
+    "body": {
+      "folders": [
+        {
+          "agent_count": 0,
+          "color": null,
+          "icon": null,
+          "id": "<folder-2>",
+          "name": "Acme",
+          "parent_id": "<folder-1>",
+          "subfolder_count": 0,
+          "user_id": "<user>"
+        }
+      ],
+      "pagination": {
+        "current_page": 1,
+        "page_size": 1,
+        "total_items": 1,
+        "total_pages": 1
+      }
+    },
+    "status": 200
+  },
+  "made at the top": {
+    "body": {
+      "agent_count": 0,
+      "color": null,
+      "icon": null,
+      "id": "<folder-1>",
+      "name": "Clients",
+      "parent_id": null,
+      "subfolder_count": 0,
+      "user_id": "<user>"
+    },
+    "status": 201
+  },
+  "made inside it": {
+    "body": {
+      "agent_count": 0,
+      "color": null,
+      "icon": null,
+      "id": "<folder-2>",
+      "name": "Acme",
+      "parent_id": "<folder-1>",
+      "subfolder_count": 0,
+      "user_id": "<user>"
+    },
+    "status": 201
+  },
+  "moved back inside": {
+    "body": {
+      "agent_count": 0,
+      "color": null,
+      "icon": null,
+      "id": "<folder-2>",
+      "name": "Acme Corp",
+      "parent_id": "<folder-1>",
+      "subfolder_count": 0,
+      "user_id": "<user>"
+    },
+    "status": 200
+  },
+  "moved to the top": {
+    "body": {
+      "agent_count": 0,
+      "color": null,
+      "icon": null,
+      "id": "<folder-2>",
+      "name": "Acme Corp",
+      "parent_id": null,
+      "subfolder_count": 0,
+      "user_id": "<user>"
+    },
+    "status": 200
+  },
+  "outer one deleted": {
+    "body": null,
+    "status": 204
+  },
+  "top level listed": {
+    "body": {
+      "folders": [
+        {
+          "agent_count": 0,
+          "color": null,
+          "icon": null,
+          "id": "<folder-1>",
+          "name": "Clients",
+          "parent_id": null,
+          "subfolder_count": 1,
+          "user_id": "<user>"
+        }
+      ],
+      "pagination": {
+        "current_page": 1,
+        "page_size": 1,
+        "total_items": 1,
+        "total_pages": 1
+      }
+    },
+    "status": 200
+  },
+  "tree": {
+    "body": {
+      "tree": [
+        {
+          "agent_count": 0,
+          "children": [
+            {
+              "agent_count": 0,
+              "children": [],
+              "color": null,
+              "icon": null,
+              "id": "<folder-2>",
+              "name": "Acme",
+              "parent_id": "<folder-1>",
+              "subfolder_count": 0,
+              "user_id": "<user>"
+            }
+          ],
+          "color": null,
+          "icon": null,
+          "id": "<folder-1>",
+          "name": "Clients",
+          "parent_id": null,
+          "subfolder_count": 1,
+          "user_id": "<user>"
+        }
+      ]
+    },
+    "status": 200
+  },
+  "tree after": {
+    "body": {
+      "tree": []
+    },
+    "status": 200
+  }
+}

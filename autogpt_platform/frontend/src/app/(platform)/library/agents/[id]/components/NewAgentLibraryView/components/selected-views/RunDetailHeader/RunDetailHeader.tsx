@@ -17,11 +17,18 @@ type Props = {
   agent: LibraryAgent;
   run: GraphExecution | undefined;
   scheduleRecurrence?: string;
+  /** The schedule waits for its organization's plan to be renewed. */
+  isSchedulePaused?: boolean;
   onSelectRun?: (id: string) => void;
   onClearSelectedRun?: () => void;
 };
 
-export function RunDetailHeader({ agent, run, scheduleRecurrence }: Props) {
+export function RunDetailHeader({
+  agent,
+  run,
+  scheduleRecurrence,
+  isSchedulePaused = false,
+}: Props) {
   const isBillingEnabled = useIsBillingEnabled();
   const nowMs = useNowSecond(isLiveRun(run) && Boolean(run?.started_at));
   const durationLabel = run ? formatRunDuration(run, nowMs) : null;
@@ -51,7 +58,7 @@ export function RunDetailHeader({ agent, run, scheduleRecurrence }: Props) {
                 <div className="inline-flex items-center gap-1 rounded-md bg-warning-surface p-1 text-yellow-foreground">
                   <Icon icon={TimeScheduleIcon} size={16} />
                   <Text variant="small" weight="medium" tone="inherit">
-                    Scheduled
+                    {isSchedulePaused ? "Paused" : "Scheduled"}
                   </Text>
                 </div>
               ) : null}

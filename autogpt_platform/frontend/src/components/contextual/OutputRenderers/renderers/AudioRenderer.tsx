@@ -1,4 +1,5 @@
 import React from "react";
+import { OutputMedia } from "../components/OutputMedia";
 import {
   OutputRenderer,
   OutputMetadata,
@@ -72,12 +73,14 @@ function renderAudio(
     metadata?.mimeType || guessMimeType(audioURL) || "audio/mpeg";
 
   return (
-    <div className="group relative">
-      <audio controls preload="metadata" className="w-full">
-        <source src={audioURL} type={mimeType} />
-        Your browser does not support the audio element.
-      </audio>
-    </div>
+    <OutputMedia src={audioURL} kind="audio" label={metadata?.filename}>
+      <div className="group relative">
+        <audio controls preload="metadata" className="w-full">
+          <source src={audioURL} type={mimeType} />
+          Your browser does not support the audio element.
+        </audio>
+      </div>
+    </OutputMedia>
   );
 }
 

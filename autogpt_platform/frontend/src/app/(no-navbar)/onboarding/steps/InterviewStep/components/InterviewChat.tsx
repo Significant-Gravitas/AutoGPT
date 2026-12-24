@@ -9,6 +9,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { HIDDEN_FROM_REPLAY } from "@/lib/replay-privacy";
 import { cn } from "@/lib/utils";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import type { ReactNode } from "react";
 import { finishFailureCopy, type StartFailure } from "../helpers";
 import { CoverageMeter } from "./Endings/components/CoverageMeter";
@@ -17,7 +18,11 @@ import { coveredCount, METER_TOPICS } from "./Endings/helpers";
 type ChatProps = React.ComponentProps<typeof ChatMessagesContainer>;
 
 interface Props {
-  sessionId: string;
+  draftKey: string;
+  // Null until the server has opened the interview; Otto's question shows.
+  sessionId: string | null;
+  // An answer can be typed and not yet sent.
+  isSendHeld: boolean;
   messages: ChatProps["messages"];
   status: ChatProps["status"];
   error: ChatProps["error"];
@@ -29,6 +34,9 @@ interface Props {
   canFinishEarly: boolean;
   isLeaving: boolean;
   finishFailure: StartFailure | null;
+  // A phone or small tablet, where an on-screen keyboard takes half the
+  // height: what Otto asked sits right above the text box.
+  isNarrow: boolean;
   // Above the text box on a narrow screen while the interview runs: the
   // topics covered.
   meter: string[] | null;
@@ -48,7 +56,9 @@ interface Props {
 }
 
 export function InterviewChat({
+  draftKey,
   sessionId,
+  isSendHeld,
   messages,
   status,
   error,
@@ -60,6 +70,7 @@ export function InterviewChat({
   canFinishEarly,
   isLeaving,
   finishFailure,
+  isNarrow,
   meter,
   isDetailsPending,
   startOver,
@@ -69,6 +80,7 @@ export function InterviewChat({
   onAskToFinish,
   onFinish,
 }: Props) {
+  const expertsLabels = useExpertsLabels();
   // Everything is covered: finishing is the way on, so it leads.
   const isAllCovered = !!meter && coveredCount(meter) === METER_TOPICS.length;
   const isMeterLink = !!meter && !isAllCovered;
@@ -92,11 +104,22 @@ export function InterviewChat({
         role="region"
         aria-label="Interview with Otto"
         className={cn(
-          "flex h-[calc(100dvh-12rem)] max-h-[40rem] min-h-[20rem] w-full flex-col overflow-hidden rounded-xl border border-border-base bg-surface lg:h-[60vh]",
+          // The least height gives way too once a keyboard has shrunk the
+          // page, so the text box and its Send stay above the keyboard, down
+          // to what the text box itself needs.
+          "flex h-[calc(100dvh-12rem)] max-h-[40rem] min-h-[clamp(11rem,calc(100dvh-5rem),20rem)] w-full flex-col overflow-hidden rounded-xl border border-border-base bg-surface lg:h-[60vh]",
           HIDDEN_FROM_REPLAY,
         )}
       >
-        <div className="flex min-h-0 flex-1 flex-col">
+        <div
+          className={cn(
+            "flex min-h-0 flex-1 flex-col",
+            // Otto's question is there at once and holds still while the
+            // server's copy of the chat takes its place.
+            !messages.some((message) => message.role === "user") &&
+              "[&_.is-assistant]:animate-none [&_[role=log]]:opacity-100 [&_[role=log]]:transition-none",
+          )}
+        >
           <InterviewSurfaceContext value={true}>
             {/* The interview is no chat of its own: no message shows its
                 time, copy, feedback or read-aloud footer. */}
@@ -107,12 +130,16 @@ export function InterviewChat({
                 error={error}
                 isLoading={isHydrating}
                 sessionID={sessionId}
+                // The interview runs in the person's own organization.
+                organizationId={null}
+                teamId={null}
                 queuedMessages={queuedMessages}
                 isTurnSettling={isTurnSettling}
                 variant="compact"
                 // The step's heading names Otto; a chip floating over the top
                 // of a card this small would cover the transcript's first line.
                 showThreadHeader={false}
+                alignBottom={isNarrow}
               />
             </MessageFootersContext>
           </InterviewSurfaceContext>
@@ -138,7 +165,7 @@ export function InterviewChat({
                   disabled={isLeaving}
                   onClick={() => void onFinish()}
                 >
-                  Meet your team
+                  {expertsLabels.meetButton}
                 </Button>
               )}
               {startOver}
@@ -147,9 +174,11 @@ export function InterviewChat({
             <div className="flex items-end gap-2">
               <div className="min-w-0 flex-1">
                 <ChatInput
+                  draftKey={draftKey}
                   inputId="onboarding-interview-input"
                   onSend={onSend}
                   disabled={isLeaving}
+                  sendDisabled={isSendHeld}
                   isStreaming={isTurnRunning}
                   isTurnStarting={status === "submitted"}
                   onStop={onStop}
@@ -158,6 +187,7 @@ export function InterviewChat({
                   hasSession={true}
                   variant="compact"
                   textOnly
+                  submitOnTouchEnter
                 />
               </div>
               {!meter && finishButton}

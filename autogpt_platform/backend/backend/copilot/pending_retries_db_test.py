@@ -15,6 +15,7 @@ from prisma.models import ChatSession as StoredSession
 from prisma.models import User
 
 from backend.api.features.chat import routes
+from backend.api.features.orgs.db import get_user_default_team
 from backend.copilot import db as chat_db
 from backend.copilot import pending_message_helpers as helpers
 from backend.copilot import stream_registry
@@ -47,7 +48,16 @@ async def persisted_session() -> AsyncIterator[ChatSession]:
     await User.prisma().create(
         data={"id": user_id, "email": f"pending-retry-{user_id}@example.com"}
     )
-    await StoredSession.prisma().create(data={"id": session_id, "userId": user_id})
+    # The chat lives in the user's personal org's default team.
+    organization_id, team_id = await get_user_default_team(user_id)
+    await StoredSession.prisma().create(
+        data={
+            "id": session_id,
+            "userId": user_id,
+            "organizationId": organization_id,
+            "teamId": team_id,
+        }
+    )
     try:
         yield ChatSession(
             session_id=session_id,
@@ -56,6 +66,8 @@ async def persisted_session() -> AsyncIterator[ChatSession]:
             messages=[],
             started_at=now,
             updated_at=now,
+            organization_id=organization_id,
+            team_id=team_id,
         )
     finally:
         await User.prisma().delete(where={"id": user_id})
@@ -174,6 +186,19 @@ async def test_http_retry_uses_persisted_row_after_redis_receipt_expires(
     app = FastAPI()
     app.include_router(routes.router)
     app.dependency_overrides[auth.get_user_id] = lambda: session.user_id
+    # The request comes from the chat's workspace, as the chat page sends it.
+    assert session.organization_id is not None
+    app.dependency_overrides[auth.get_request_context] = lambda: auth.RequestContext(
+        user_id=session.user_id,
+        org_id=session.organization_id,
+        team_id=session.team_id,
+        is_org_owner=True,
+        is_org_admin=True,
+        is_org_billing_manager=False,
+        is_team_admin=True,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
     await stream_registry.create_session(
         session_id=session.session_id,
         user_id=session.user_id,

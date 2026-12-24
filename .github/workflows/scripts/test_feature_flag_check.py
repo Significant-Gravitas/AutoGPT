@@ -4,12 +4,14 @@ PostHog is faked at the transport, so nothing here touches the network.
 """
 
 import datetime
+import io
 import json
 import pathlib
 import re
 import tempfile
 import unittest
 import urllib.error
+import urllib.parse
 from unittest import mock
 
 import yaml
@@ -21,7 +23,16 @@ REPO = SCRIPTS.parents[2]
 CI_WORKFLOW = SCRIPTS.parent / "platform-feature-flags-ci.yml"
 SNAPSHOT_WORKFLOW = SCRIPTS.parent / "platform-feature-flags-snapshot.yml"
 NOW = datetime.datetime(2026, 12, 7, 12, 0, tzinfo=datetime.timezone.utc)
-KEY = "phx_" + "k" * 40
+# What GitHub gives a job with id-token: write, to ask for its OIDC token.
+OIDC_URL = (
+    "https://pipelines.actions.githubusercontent.com/run1/idtoken/x?api-version=2.0"
+)
+OIDC_REQUEST_TOKEN = "r3qu3st" + "q" * 40
+OIDC_ENV = {
+    "ACTIONS_ID_TOKEN_REQUEST_URL": OIDC_URL,
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN": OIDC_REQUEST_TOKEN,
+}
+TOKEN_URL = "https://eu.posthog.com/oauth/token/"
 
 FLAG_FILE = "autogpt_platform/backend/backend/util/feature_flag/__init__.py"
 FRONTEND_FILE = "autogpt_platform/backend/backend/util/feature_flag/frontend.py"
@@ -514,15 +525,55 @@ class TestCheck(TempTree):
 
 
 class FakePostHog:
-    """Answers the flag list from pages per project, recording each request."""
+    """Answers the flag list from pages per project, recording each request.
 
-    def __init__(self, pages: dict[int, list[dict]], status: int = 200):
+    It also plays GitHub's OIDC issuer, which hands out a new token per
+    request, and PostHog's token exchange, which trades each for a token
+    that reads only the project it was traded for. *api* answers the flag
+    list instead of the pages.
+    """
+
+    def __init__(
+        self,
+        pages: dict[int, list[dict]],
+        status: int = 200,
+        exchange: list | None = None,
+        api=None,
+    ):
         self.pages = pages
         self.status = status
+        # Answers to give the exchange first; None lets that trade go through.
+        self.exchange = list(exchange or [])
+        self.api = api
         self.requests: list[tuple[str, dict]] = []
+        self.oidc_tokens: list[str] = []
+        self.trades: list[dict] = []
+        self.tokens: dict[str, int] = {}  # access token -> its project
 
-    def __call__(self, url, headers):
+    def __call__(self, url, headers, body=None):
+        if url.startswith(OIDC_URL):
+            assert body is None
+            assert headers["Authorization"] == f"Bearer {OIDC_REQUEST_TOKEN}"
+            token = f"0idc{len(self.oidc_tokens) + 1}." + "j" * 40
+            self.oidc_tokens.append(token)
+            return ffc.Response(200, json.dumps({"value": token}).encode())
+        if url == TOKEN_URL:
+            form = dict(urllib.parse.parse_qsl(body.decode()))
+            self.trades.append(form)
+            answer = self.exchange.pop(0) if self.exchange else None
+            if answer is not None:
+                return answer
+            token = f"phA{len(self.tokens) + 1}_" + "a" * 40
+            self.tokens[token] = int(form["resource"].rsplit("/", 1)[1])
+            return ffc.Response(200, json.dumps({"access_token": token}).encode())
+        assert body is None
         self.requests.append((url, dict(headers)))
+        project = int(re.search(r"/api/projects/(\d+)/", url).group(1))
+        given = headers.get("Authorization", "").removeprefix("Bearer ")
+        if self.tokens.get(given) != project:
+            return ffc.Response(401, b"")
+        if self.api is not None:
+            return self.api(url, headers)
         if self.status != 200:
             return ffc.Response(
                 self.status, b'{"detail": "secret detail from posthog"}'
@@ -537,6 +588,20 @@ class FakePostHog:
             index += 1
         page = pages[index] if index < len(pages) else {"results": [], "next": None}
         return ffc.Response(200, json.dumps(page).encode())
+
+
+def untrusted(code: str) -> "ffc.Response":
+    """PostHog's refusal when no trusted workload matches the job."""
+    return ffc.Response(
+        400,
+        json.dumps(
+            {
+                "error": "invalid_grant",
+                "error_code": code,
+                "error_description": "claims of someone@example.com",
+            }
+        ).encode(),
+    )
 
 
 def flag(key: str, **extra) -> dict:
@@ -574,7 +639,7 @@ class TestSnapshot(unittest.TestCase):
         self.env = {
             "FLAG_CHECK_MODE": "snapshot",
             "FLAG_SNAPSHOT_PATH": str(self.path),
-            "POSTHOG_FLAG_CHECK_READ_KEY": KEY,
+            **OIDC_ENV,
             "GITHUB_OUTPUT": str(self.output),
         }
         self.posthog = FakePostHog(
@@ -618,7 +683,7 @@ class TestSnapshot(unittest.TestCase):
         )
         self.assertEqual(self.output.read_text(encoding="utf-8"), "written=true\n")
 
-    def test_every_request_goes_to_posthog_by_offset_with_the_key(self):
+    def test_each_project_is_read_by_offset_with_a_token_traded_for_it(self):
         Run(self.env, transport=self.posthog)
 
         self.assertEqual(
@@ -629,78 +694,258 @@ class TestSnapshot(unittest.TestCase):
                 "https://eu.posthog.com/api/projects/281733/feature_flags/?limit=200&offset=0",
             ],
         )
-        self.assertTrue(
-            all(
-                headers["Authorization"] == f"Bearer {KEY}"
-                for _, headers in self.posthog.requests
-            )
+        # One trade per project, each with a fresh OIDC token whose audience
+        # is PostHog; FakePostHog refuses a token on the other project.
+        self.assertEqual(
+            self.posthog.trades,
+            [
+                {
+                    "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+                    "subject_token_type": "urn:ietf:params:oauth:token-type:id_token",
+                    "subject_token": self.posthog.oidc_tokens[0],
+                    "resource": "https://eu.posthog.com/api/projects/117338",
+                },
+                {
+                    "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+                    "subject_token_type": "urn:ietf:params:oauth:token-type:id_token",
+                    "subject_token": self.posthog.oidc_tokens[1],
+                    "resource": "https://eu.posthog.com/api/projects/281733",
+                },
+            ],
+        )
+
+    def test_the_oidc_token_is_asked_for_with_posthog_as_its_audience(self):
+        asked = []
+
+        def transport(url, headers, body=None):
+            if url.startswith(OIDC_URL):
+                asked.append(url)
+            return self.posthog(url, headers, body)
+
+        Run(self.env, transport=transport)
+
+        self.assertEqual(
+            asked, [OIDC_URL + "&audience=https%3A%2F%2Feu.posthog.com"] * 2
         )
 
     def test_nothing_posthog_returns_reaches_the_file_or_the_log(self):
         run = Run(self.env, transport=self.posthog)
         written = self.path.read_text(encoding="utf-8")
+        log = "\n".join(
+            line for line in run.lines if not line.startswith("::add-mask::")
+        )
 
-        for text in (written, run.text):
+        for text in (written, log):
             self.assertNotIn("@", text)
             self.assertNotIn("SECRETVALUE", text)
             self.assertNotIn("Some", text)
-            self.assertNotIn(KEY, text)
+            for token in [*self.posthog.oidc_tokens, *self.posthog.tokens]:
+                self.assertNotIn(token, text)
             for key in ("a-flag", "b-flag", "c-flag", "d-flag"):
                 self.assertNotIn(key, text)
         self.assertEqual(
-            run.lines,
+            log.splitlines(),
             [
                 "Prod: 4 flags defined, 3 outside local evaluation.",
                 "Dev: 1 flags defined, 0 outside local evaluation.",
                 "Snapshot written.",
             ],
         )
+        # Each token is masked as it arrives, before it is used.
+        prod, dev = list(self.posthog.tokens)
+        self.assertEqual(
+            [line for line in run.lines if line.startswith("::")],
+            [
+                f"::add-mask::{self.posthog.oidc_tokens[0]}",
+                f"::add-mask::{prod}",
+                f"::add-mask::{self.posthog.oidc_tokens[1]}",
+                f"::add-mask::{dev}",
+            ],
+        )
 
     def test_a_refusal_logs_only_its_status(self):
-        run = Run(self.env, transport=FakePostHog({}, status=401))
+        run = Run(self.env, transport=FakePostHog({}, status=403))
 
         self.assertEqual(run.code, 1)
         self.assertEqual(
-            run.lines, ["::error::PostHog answered 401 for the Prod flag list."]
+            [line for line in run.lines if not line.startswith("::add-mask::")],
+            ["::error::PostHog answered 403 for the Prod flag list."],
         )
         self.assertFalse(self.path.exists())
         self.assertFalse(self.output.exists())
 
     def test_an_unexpected_body_fails_without_details(self):
-        def transport(url, headers):
+        def api(url, headers):
             return ffc.Response(200, b'{"results": [{"name": "someone@example.com"}]}')
 
-        run = Run(self.env, transport=transport)
+        run = Run(self.env, transport=FakePostHog({}, api=api))
 
         self.assertEqual(run.code, 1)
         self.assertEqual(
-            run.lines,
+            [line for line in run.lines if not line.startswith("::add-mask::")],
             ["::error::PostHog's Prod flag list held an entry without a key."],
         )
 
     def test_a_list_that_never_ends_stops(self):
-        def transport(url, headers):
+        def api(url, headers):
             return ffc.Response(
                 200, json.dumps({"results": [flag("x")], "next": "more"}).encode()
             )
+
+        run = Run(self.env, transport=FakePostHog({}, api=api))
+
+        self.assertEqual(run.code, 1)
+        self.assertEqual(
+            [line for line in run.lines if not line.startswith("::add-mask::")],
+            ["::error::PostHog's Prod flag list had more than 50 pages."],
+        )
+
+    def test_until_posthog_trusts_the_job_it_writes_nothing_and_passes(self):
+        for code in ("workload_no_matching_policy", "workload_policy_request_pending"):
+            with self.subTest(code):
+                posthog = FakePostHog({}, exchange=[untrusted(code), untrusted(code)])
+
+                run = Run(self.env, transport=posthog)
+
+                self.assertEqual(run.code, 0)
+                self.assertEqual(posthog.requests, [])
+                self.assertFalse(self.path.exists())
+                self.assertFalse(self.output.exists())
+                self.assertEqual(
+                    [line for line in run.lines if not line.startswith("::add-mask::")],
+                    [
+                        f"::warning::PostHog doesn't trust this job for the Prod project ({code}): "
+                        "add a trusted workload to project 117338 for "
+                        "Significant-Gravitas/AutoGPT in the feature-flag-check environment.",
+                        f"::warning::PostHog doesn't trust this job for the Dev project ({code}): "
+                        "add a trusted workload to project 281733 for "
+                        "Significant-Gravitas/AutoGPT in the feature-flag-check environment.",
+                        "No snapshot was written.",
+                    ],
+                )
+                self.assertNotIn("someone@example.com", run.text)
+
+    def test_trust_in_one_project_only_fails_before_reading_either(self):
+        for refused, trusted in (("Prod", "Dev (281733)"), ("Dev", "Prod (117338)")):
+            with self.subTest(refused=refused):
+                answers = [untrusted("workload_no_matching_policy")]
+                if refused == "Dev":
+                    answers.insert(0, None)  # Prod's trade goes through
+                posthog = FakePostHog({}, exchange=answers)
+
+                run = Run(self.env, transport=posthog)
+
+                self.assertEqual(run.code, 1)
+                # Neither project is read: a snapshot of one would pass for both.
+                self.assertEqual(posthog.requests, [])
+                self.assertFalse(self.path.exists())
+                errors = [line for line in run.lines if line.startswith("::error::")]
+                self.assertEqual(len(errors), 2)
+                self.assertIn(f"for the {refused} project", errors[0])
+                self.assertEqual(
+                    errors[1],
+                    f"::error::PostHog trusts this job for {trusted} only, so no "
+                    "snapshot was written: trust it in both projects, or in neither.",
+                )
+
+    def test_a_refusal_of_the_trade_keeps_only_a_code_of_the_expected_form(self):
+        for answer, expected in (
+            (
+                {
+                    "error_code": "workload_audience_mismatch",
+                    "expected": "x@example.com",
+                },
+                "::error::PostHog refused the job's OIDC token for the Prod project "
+                "(workload_audience_mismatch).",
+            ),
+            (
+                {"error_code": "workload_<b>someone@example.com</b>"},
+                "::error::PostHog answered 400 to the Prod token exchange.",
+            ),
+            ([1, 2], "::error::PostHog answered 400 to the Prod token exchange."),
+        ):
+            with self.subTest(expected=expected):
+                posthog = FakePostHog(
+                    {}, exchange=[ffc.Response(400, json.dumps(answer).encode())]
+                )
+
+                run = Run(self.env, transport=posthog)
+
+                self.assertEqual(run.code, 1)
+                self.assertEqual(run.lines[1:], [expected])
+                self.assertNotIn("example.com", run.text)
+
+    def test_without_the_id_token_permission_it_fails_and_says_why(self):
+        without = {
+            name: value for name, value in self.env.items() if name not in OIDC_ENV
+        }
+        for env in (
+            without,
+            dict(without, ACTIONS_ID_TOKEN_REQUEST_URL=OIDC_URL),
+            # The request token is never sent over plain HTTP.
+            dict(
+                self.env,
+                ACTIONS_ID_TOKEN_REQUEST_URL=OIDC_URL.replace("https:", "http:"),
+            ),
+        ):
+            with self.subTest(sorted(env)):
+                posthog = FakePostHog({})
+
+                run = Run(env, transport=posthog)
+
+                self.assertEqual(run.code, 1)
+                self.assertEqual(posthog.oidc_tokens, [])
+                self.assertEqual(
+                    run.lines,
+                    [
+                        "::error::The job can't ask GitHub for an OIDC token: it needs the "
+                        "id-token: write permission."
+                    ],
+                )
+
+    def test_a_github_refusal_names_only_its_status(self):
+        def transport(url, headers, body=None):
+            if url.startswith(OIDC_URL):
+                return ffc.Response(500, b"")
+            return self.posthog(url, headers, body)
 
         run = Run(self.env, transport=transport)
 
         self.assertEqual(run.code, 1)
         self.assertEqual(
-            run.lines, ["::error::PostHog's Prod flag list had more than 50 pages."]
+            run.lines, ["::error::GitHub answered 500 to the OIDC token request."]
         )
 
-    def test_without_the_key_it_writes_nothing_and_passes(self):
-        env = dict(self.env, POSTHOG_FLAG_CHECK_READ_KEY="")
+    def test_a_token_that_isnt_one_line_is_neither_masked_nor_used(self):
+        oidc = "0idc." + "j" * 40 + "\nsecond line"
+        access = "phA_" + "a" * 40 + "\nsecond line"
+        for where, expected in (
+            ("oidc", "::error::GitHub's OIDC token answer held no usable token."),
+            (
+                "exchange",
+                "::error::PostHog's token exchange for the Prod project held no "
+                "usable token.",
+            ),
+        ):
+            with self.subTest(where):
+                posthog = FakePostHog(
+                    {},
+                    exchange=[
+                        ffc.Response(200, json.dumps({"access_token": access}).encode())
+                    ],
+                )
 
-        run = Run(env, transport=self.posthog)
+                def transport(url, headers, body=None):
+                    if where == "oidc" and url.startswith(OIDC_URL):
+                        return ffc.Response(200, json.dumps({"value": oidc}).encode())
+                    return posthog(url, headers, body)
 
-        self.assertEqual(run.code, 0)
-        self.assertEqual(self.posthog.requests, [])
-        self.assertFalse(self.path.exists())
-        self.assertFalse(self.output.exists())
-        self.assertTrue(run.lines[0].startswith("::notice::"))
+                run = Run(self.env, transport=transport)
+
+                self.assertEqual(run.code, 1)
+                self.assertEqual(run.lines[-1], expected)
+                self.assertNotIn("second line", run.text)
+                self.assertEqual(posthog.requests, [])
 
     def test_a_snapshot_it_writes_is_one_check_reads(self):
         Run(self.env, transport=self.posthog)
@@ -712,24 +957,41 @@ class TestSnapshot(unittest.TestCase):
 
 class TestTransport(unittest.TestCase):
     def test_a_failed_request_names_nothing(self):
-        url = f"https://eu.posthog.com/api/projects/1/feature_flags/?token={KEY}"
+        secret = "phA_" + "s" * 40
+        url = f"https://eu.posthog.com/api/projects/1/feature_flags/?token={secret}"
         opener = mock.Mock()
         opener.open.side_effect = urllib.error.URLError(f"failed to reach {url}")
         with mock.patch.object(ffc.urllib.request, "build_opener", return_value=opener):
             with self.assertRaises(ffc.SnapshotError) as raised:
-                ffc.urllib_transport(url, {"Authorization": f"Bearer {KEY}"})
+                ffc.urllib_transport(url, {"Authorization": f"Bearer {secret}"})
 
         self.assertEqual(str(raised.exception), "Could not reach PostHog.")
 
-    def test_an_http_error_keeps_only_its_status(self):
+    def test_a_flag_list_error_keeps_only_its_status(self):
         opener = mock.Mock()
         opener.open.side_effect = urllib.error.HTTPError(
-            "https://x", 403, "Forbidden", {}, None
+            "https://x", 403, "Forbidden", {}, io.BytesIO(b'{"detail": "x"}')
         )
         with mock.patch.object(ffc.urllib.request, "build_opener", return_value=opener):
             response = ffc.urllib_transport("https://eu.posthog.com/x", {})
 
         self.assertEqual((response.status, response.body), (403, b""))
+        self.assertEqual(opener.open.call_args.args[0].get_method(), "GET")
+
+    def test_a_token_exchange_error_keeps_its_body_for_the_error_code(self):
+        refusal = b'{"error_code": "workload_no_matching_policy"}'
+        opener = mock.Mock()
+        opener.open.side_effect = urllib.error.HTTPError(
+            "https://x", 400, "Bad Request", {}, io.BytesIO(refusal)
+        )
+        with mock.patch.object(ffc.urllib.request, "build_opener", return_value=opener):
+            response = ffc.urllib_transport(TOKEN_URL, {}, b"grant_type=x")
+
+        self.assertEqual((response.status, response.body), (400, refusal))
+        request = opener.open.call_args.args[0]
+        self.assertEqual(
+            (request.get_method(), request.data), ("POST", b"grant_type=x")
+        )
 
     def test_a_redirect_is_refused(self):
         handler = ffc._NoRedirects()
@@ -819,26 +1081,29 @@ class TestWorkflows(unittest.TestCase):
         self.assertEqual(workflow["on"]["schedule"], [{"cron": "*/30 * * * *"}])
         self.assertEqual(workflow["permissions"], {})
 
-    def test_only_the_snapshot_step_holds_the_key(self):
+    def test_only_the_snapshot_job_can_get_a_posthog_token(self):
+        text = SNAPSHOT_WORKFLOW.read_text(encoding="utf-8")
         workflow = load(SNAPSHOT_WORKFLOW)
         snapshot, drift = workflow["jobs"]["snapshot"], workflow["jobs"]["drift"]
-        holders = [step for step in snapshot["steps"] if "secrets." in json.dumps(step)]
 
-        self.assertEqual(snapshot["environment"], "feature-flag-check")
+        # No key anywhere: PostHog trusts the job in its environment instead.
+        self.assertNotIn("secrets.", text)
+        self.assertEqual(snapshot["environment"], ffc.SNAPSHOT_ENVIRONMENT)
         self.assertIn(
             "github.repository == 'Significant-Gravitas/AutoGPT'", snapshot["if"]
         )
         self.assertIn("refs/heads/dev", snapshot["if"])
         self.assertIn("refs/heads/master", snapshot["if"])
-        self.assertEqual(snapshot["permissions"], {"contents": "read"})
-        self.assertEqual(len(holders), 1)
         self.assertEqual(
-            holders[0]["env"]["POSTHOG_FLAG_CHECK_READ_KEY"],
-            "${{ secrets.POSTHOG_FLAG_CHECK_READ_KEY }}",
+            snapshot["permissions"], {"contents": "read", "id-token": "write"}
         )
-        self.assertEqual(holders[0]["env"]["FLAG_CHECK_MODE"], "snapshot")
-        self.assertEqual(snapshot["steps"].index(holders[0]), 1)
-        self.assertNotIn("secrets.", json.dumps(drift))
+        reader = next(
+            step
+            for step in snapshot["steps"]
+            if step.get("env", {}).get("FLAG_CHECK_MODE") == "snapshot"
+        )
+        self.assertEqual(snapshot["steps"].index(reader), 1)
+        self.assertEqual(drift["permissions"], {"contents": "read"})
         self.assertNotIn("environment", drift)
 
     def test_every_action_is_pinned_and_checkout_keeps_no_token(self):
