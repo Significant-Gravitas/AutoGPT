@@ -29,17 +29,19 @@ async def test_an_expert_is_seeded_from_its_own_organization_only(
     user_id = await _user()
     personal, _ = await orgs_db.get_user_default_team(user_id)
     assert personal is not None
-    company, elsewhere = [
+    companies = [
         (await orgs_db.create_org("Seed org", f"seed-{uuid.uuid4()}", user_id)).id
         for _ in range(2)
     ]
-    places = (personal, company, elsewhere)
+    places = (personal, *companies)
     keys = {place: await _store_keys(user_id, place) for place in places}
     experts = {place: await _expert(user_id, place) for place in places}
     for place, expert_id in experts.items():
         await _install(user_id, place, expert_id, TavilySearchBlock().id)
 
-    for place in (personal, company):
+    # The first expert made is read last, and the others are still pending while
+    # each one is read, so a lookup that isn't tied to the expert shows.
+    for place in reversed(places):
         expert_id = experts[place]
         assert await seeded_expert_credential_ids(user_id, expert_id) is None
         # The first read seeds the list and the next one finds it seeded.
@@ -47,12 +49,6 @@ async def test_an_expert_is_seeded_from_its_own_organization_only(
             allowed = await expert_allowed_credential_ids(user_id, expert_id)
             assert allowed == [keys[place]["tavily"]]
         assert await seeded_expert_credential_ids(user_id, expert_id) == allowed
-
-    # Nothing was read or granted for the expert in the other organization.
-    assert await seeded_expert_credential_ids(user_id, experts[elsewhere]) is None
-    assert not await prisma.models.ExpertCredential.prisma().find_many(
-        where={"expertId": experts[elsewhere]}
-    )
 
 
 async def test_a_workflow_installed_after_the_seed_is_settled_grants_nothing(
