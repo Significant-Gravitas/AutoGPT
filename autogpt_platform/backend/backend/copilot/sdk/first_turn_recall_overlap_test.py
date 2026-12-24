@@ -45,7 +45,9 @@ async def test_a_first_turn_builds_its_query_while_its_memories_are_recalled():
     building = asyncio.Event()
     seen: list[str] = []
 
-    async def recall(user_id, message, *, expert_id=None):
+    async def recall(
+        user_id, message, *, expert_id=None, organization_id=None, team_id=None
+    ):
         try:
             await asyncio.wait_for(building.wait(), _WAIT)
             seen.append("recalled while the query was built")
@@ -71,7 +73,9 @@ async def test_a_first_turn_builds_its_query_while_its_memories_are_recalled():
 async def test_a_first_turn_sends_its_query_only_once_its_memories_are_in():
     recalled = asyncio.Event()
 
-    async def slow_recall(user_id, message, *, expert_id=None):
+    async def slow_recall(
+        user_id, message, *, expert_id=None, organization_id=None, team_id=None
+    ):
         # Long enough that a query sent without waiting goes out first.
         await asyncio.sleep(0.2)
         recalled.set()
@@ -92,7 +96,9 @@ async def test_a_first_turn_that_ends_before_its_query_stops_its_recall():
     building = asyncio.Event()
     outcome: list[str] = []
 
-    async def stuck_recall(user_id, message, *, expert_id=None):
+    async def stuck_recall(
+        user_id, message, *, expert_id=None, organization_id=None, team_id=None
+    ):
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:
@@ -287,7 +293,15 @@ async def test_failed_setup_and_persistence_stop_context_and_recall():
 async def test_a_follow_up_carries_its_own_refresh_not_a_first_turn_recall():
     recall = AsyncMock(return_value=_BLOCK)
 
-    async def refresh(user_id, message, *, expert_id=None, force=False):
+    async def refresh(
+        user_id,
+        message,
+        *,
+        expert_id=None,
+        organization_id=None,
+        team_id=None,
+        force=False,
+    ):
         return "<temporal_context>Bob works on Nova</temporal_context>"
 
     queries: list[str] = []

@@ -47,6 +47,19 @@ class ValidateAgentGraphTool(BaseTool):
         )
 
     @property
+    def external_description(self) -> str:
+        # fix_agent_graph isn't on the MCP server; the tools that save a
+        # workflow apply the same fixes.
+        return (
+            "Validate agent JSON for correctness: block_ids, links, required fields, "
+            "type compatibility, nested sink notation, prompt brace escaping, "
+            "and AgentExecutorBlock configs. On failure, fix what it reports and "
+            "validate again; tool:create_agent and tool:edit_agent apply the common "
+            "fixes automatically when they save. "
+            "Requires tool:get_agent_building_guide first (refuses otherwise)."
+        )
+
+    @property
     def requires_auth(self) -> bool:
         return False
 

@@ -19,7 +19,8 @@ import asyncio
 from collections.abc import Callable
 from typing import Any
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
+from mcp.types.version import MODERN_PROTOCOL_VERSIONS
 from posthog import Posthog
 from posthog.mcp import McpAnalytics
 from posthog.mcp import instrument as instrument_server
@@ -98,7 +99,7 @@ class MCPAnalytics:
 
 
 def instrument(
-    server: FastMCP, current_user: Callable[[], str | None]
+    server: MCPServer, current_user: Callable[[], str | None]
 ) -> MCPAnalytics | None:
     """Send the server's usage to PostHog, for the user `current_user` names
     for the running request. None with analytics off.
@@ -151,11 +152,17 @@ def for_user(
     if not user_id:
         return None
     event["distinct_id"] = user_id
-    event["properties"] = {
+    properties = {
         key: value
         for key, value in event.get("properties", {}).items()
         if key in SENT_PROPERTIES
     }
+    # On 2026-07-28 there is no `initialize` for the SDK to mint a session at,
+    # so posthog 7.x falls back to the process's own session, which every such
+    # caller shares: better no session than one that joins different people.
+    if properties.get("$mcp_protocol_version") in MODERN_PROTOCOL_VERSIONS:
+        properties.pop("$session_id", None)
+    event["properties"] = properties
     return event
 
 

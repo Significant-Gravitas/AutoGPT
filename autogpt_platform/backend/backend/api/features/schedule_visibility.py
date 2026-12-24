@@ -15,6 +15,8 @@ async def hidden_expert_ids(jobs: list[Job], user_id: str) -> set[str]:
     must not grow a lookup per archived expert.
     """
     paused = {j.expert_id for j in jobs if j.expert_id and not j.next_run_time}
+    if not paused:
+        return set()
     # The copilot schedule tools call this from the copilot executor, which
     # has no Prisma connection of its own.
     return paused - await experts_db().active_expert_ids(user_id, paused)
