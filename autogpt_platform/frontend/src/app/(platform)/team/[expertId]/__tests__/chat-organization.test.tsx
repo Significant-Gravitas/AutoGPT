@@ -214,18 +214,19 @@ beforeEach(() => {
 
 const orgTeamState = useOrgTeamStore.getState();
 afterEach(() => {
+  vi.useRealTimers();
   resetCopilotChatRegistry();
   useHeldAnswersStore.setState({ answers: {} });
   useOrgTeamStore.setState(orgTeamState, true);
 });
 
 test.each([
-  ["Approve", true, "the chat's organization open", ACME],
-  ["Reject", false, "the chat's organization open", ACME],
-  ["Approve", true, "another organization open", PERSONAL],
+  ["Approve", "the chat's organization open", true, ACME],
+  ["Reject", "the chat's organization open", false, ACME],
+  ["Approve", "another organization open", true, PERSONAL],
 ])(
-  "%s answers a card waiting in the expert's chat (%s), with %s",
-  async (button, approved, _open, open) => {
+  "%s answers a card waiting in the expert's chat, with %s",
+  async (button, _open, approved, open) => {
     const card = folder("a", "Q3 reports");
     workIn(open);
     const seen = serveAcmeChat([card]);
@@ -244,6 +245,18 @@ test.each([
     expect(seen.lost).toEqual([]);
   },
 );
+
+test("Open in Chat opens the chat in its own organization", async () => {
+  workIn(PERSONAL);
+  serveAcmeChat([]);
+
+  const { panel } = await askMaria();
+
+  const link = within(panel).getByRole("link", { name: "Open in Chat" });
+  expect(link.getAttribute("href")).toBe(
+    `/copilot?sessionId=${CHAT}&organizationId=${ACME.id}&teamId=__org_home__`,
+  );
+});
 
 test("the expert's chat continues with one of two cards answered", async () => {
   workIn(ACME);
@@ -305,6 +318,7 @@ test("an answer that lands after a new task started leaves the new chat alone", 
       cardReads += 1;
       return HttpResponse.json([]);
     }),
+    http.get("*/api/round-trip", () => HttpResponse.json({})),
     http.get("*/api/review/session/new-chat/answered", () =>
       HttpResponse.json([]),
     ),
@@ -328,10 +342,20 @@ test("an answer that lands after a new task started leaves the new chat alone", 
   await newChat.whenSettled();
   const [cardReadsBefore, newChatReadsBefore] = [cardReads, newChatReads];
 
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout"],
+    shouldAdvanceTime: true,
+  });
   landAnswer();
 
   // The answered card reads its own list once more, and is then done.
   await waitFor(() => expect(cardReads).toBeGreaterThan(cardReadsBefore));
-  await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+  // A search for the reply would read the chat at once, then every half
+  // second. Each round jumps past that and sees a request of its own through,
+  // so a read has had its turn however slow the machine is.
+  for (let round = 0; round < 5; round++) {
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    await act(() => fetch("http://localhost:3000/api/round-trip"));
+  }
   expect(newChatReads).toBe(newChatReadsBefore);
 });

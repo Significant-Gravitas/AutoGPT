@@ -17,10 +17,9 @@ import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import * as Sentry from "@sentry/nextjs";
 import { useQueryClient } from "@tanstack/react-query";
-import type { UIDataTypes, UIMessage, UITools } from "ai";
 import { parseAsInteger, parseAsString, useQueryStates } from "nuqs";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { convertChatSessionMessagesToUiMessages } from "@/app/(platform)/copilot/helpers/convertChatSessionToUiMessages";
+import { useEffect, useRef, useState } from "react";
+import { useHydratedChatSession } from "@/hooks/useHydratedChatSession";
 import { useCopilotStream } from "@/app/(platform)/copilot/useCopilotStream";
 import { useGetV2GetSession } from "@/app/api/__generated__/endpoints/chat/chat";
 import { useBuilderTenantScope } from "../../hooks/useBuilderTenantScope";
@@ -40,8 +39,6 @@ import { useBuilderChatSend } from "./useBuilderChatSend";
 interface UseBuilderChatPanelArgs {
   panelRef?: React.RefObject<HTMLElement | null>;
 }
-
-type UiMessages = UIMessage<unknown, UIDataTypes, UITools>[];
 
 /**
  * Normalize a tool part's `output` to a plain object.
@@ -201,30 +198,8 @@ export function useBuilderChatPanel({
     ),
   });
 
-  const activeStream =
-    sessionQuery.data?.status === 200
-      ? sessionQuery.data.data.active_stream
-      : null;
-  const hasActiveStream = !!activeStream;
-  // Tells a turn the server started, as after an answered approval, from the
-  // answer above it. Without it, resuming the turn takes that answer away.
-  const activeStreamStartedAt = activeStream?.started_at ?? null;
-
-  // Memoize so the hydration effect in useCopilotStream doesn't infinite-loop
-  // on a new array reference every render. Re-derives only when query data,
-  // session id, or stream-active state changes.
-  const hydrated = useMemo(() => {
-    if (sessionQuery.data?.status !== 200 || !sessionId) return undefined;
-    return convertChatSessionMessagesToUiMessages(
-      sessionId,
-      sessionQuery.data.data.messages ?? [],
-      {
-        isComplete: !hasActiveStream,
-        activeTurnStartedAt: activeStreamStartedAt,
-      },
-    );
-  }, [sessionQuery.data, sessionId, hasActiveStream, activeStreamStartedAt]);
-  const hydratedMessages = hydrated?.messages as UiMessages | undefined;
+  const { hydration } = useHydratedChatSession(sessionQuery.data, sessionId);
+  const { hasActiveStream } = hydration;
 
   const {
     messages,
@@ -238,10 +213,7 @@ export function useBuilderChatPanel({
     followBackendTurn,
   } = useCopilotStream({
     sessionId,
-    hydratedMessages,
-    activeTurnStartMessageId: hydrated?.activeTurnStartId ?? null,
-    activeTurnStartedAt: activeStreamStartedAt,
-    hasActiveStream,
+    ...hydration,
     refetchSession: sessionQuery.refetch,
     copilotModel: undefined,
     sessionTenantScope: {
