@@ -130,6 +130,20 @@ def test_sanitize_provider_message_drops_secrets(raw: str, expected: str):
         f"client_secret={_SECRET}",
         f'{{"client_secret": "{_SECRET}"}}',
         f'{{"id_token": "{_SECRET}"}}',
+        # A provider can echo its own JSON back inside a JSON string, where
+        # every quote arrives escaped.
+        f'{{"error": "headers: {{\\"Authorization\\": \\"Basic {_SECRET}\\"}}"}}',
+        f'{{"error": "{{\\"api_key\\": \\"{_SECRET}\\"}}"}}',
+        f'{{"error": "{{\\"password\\": \\"{_SECRET}\\"}}"}}',
+        # A quoted value with spaces: the whole value goes, not its first word.
+        # The secret sits after that word, so a match that stops at the space
+        # leaves it standing.
+        f'{{"password": "correct horse {_SECRET}"}}',
+        f"{{'password': 'correct horse {_SECRET}'}}",
+        f'{{"error": "{{\\"password\\": \\"correct horse {_SECRET}\\"}}"}}',
+        # An escaped quote inside the value: the branch runs past it, or the
+        # match ends there and the rest of the secret stands.
+        f'{{"api_key": "ab\\"{_SECRET}"}}',
     ],
 )
 def test_sanitize_provider_message_leaves_no_secret(raw: str):
@@ -145,6 +159,24 @@ def test_sanitize_provider_message_is_bounded():
 
     out = sanitize_provider_message("x" * 500, max_chars=50)
     assert out == "x" * 50 + "…"
+
+
+def test_sanitize_provider_message_returns_promptly_on_a_huge_reply():
+    """A reply arrives as large as the transport allows, and the URL pattern
+    walks it quadratically: 256 KiB took 38 s before the input was cut."""
+    import threading
+
+    from backend.copilot.tools.utils import sanitize_provider_message
+
+    text = "http://" * (256 * 1024 // 7)
+    done = threading.Event()
+
+    def run():
+        sanitize_provider_message(text, max_chars=300)
+        done.set()
+
+    threading.Thread(target=run, daemon=True).start()
+    assert done.wait(15), "sanitize_provider_message did not return within 15 s"
 
 
 def test_credential_rejection_status_reads_through_the_cause_chain():

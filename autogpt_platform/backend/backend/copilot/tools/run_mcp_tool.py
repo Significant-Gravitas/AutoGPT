@@ -38,6 +38,7 @@ from backend.util.request import (
     AUTH_STATUS_CODES,
     CREDENTIAL_REJECTED_STATUS_CODES,
     HTTPClientError,
+    HTTPServerError,
     validate_url_host,
 )
 
@@ -396,8 +397,11 @@ class RunMCPToolTool(BaseTool):
                 mcp_leases,
             )
 
-        except HTTPClientError as e:
-            if e.status_code in AUTH_STATUS_CODES:
+        except (HTTPClientError, HTTPServerError) as e:
+            # 5xx is reported by status with the server's sanitized text; auth
+            # statuses are 4xx only, so a 5xx falls through to that report.
+            detail = sanitize_provider_message(str(e), max_chars=300)
+            if isinstance(e, HTTPClientError) and e.status_code in AUTH_STATUS_CODES:
                 credential_rejected = e.status_code in CREDENTIAL_REJECTED_STATUS_CODES
                 # Fire the setup card whether or not a credential row exists.
                 rejected = (
@@ -430,8 +434,8 @@ class RunMCPToolTool(BaseTool):
                             "permission the account is missing."
                         ),
                         session_id=session_id,
-                        error=f"HTTP {e.status_code}: {str(e)[:300]}",
-                    ).from_outside(str(e)[:300])
+                        error=f"HTTP {e.status_code}: {detail}",
+                    ).from_outside(detail)
                 return await self._build_setup_requirements(
                     server_url,
                     session_id,
@@ -445,15 +449,18 @@ class RunMCPToolTool(BaseTool):
             return ErrorResponse(
                 message=(f"MCP request to {host} failed with HTTP {e.status_code}."),
                 session_id=session_id,
-                error=f"HTTP {e.status_code}: {str(e)[:300]}",
-            ).from_outside(str(e)[:300])
+                error=f"HTTP {e.status_code}: {detail}",
+            ).from_outside(detail)
 
         except MCPClientError as e:
-            logger.warning("MCP client error for %s: %s", server_host(server_url), e)
+            detail = sanitize_provider_message(str(e), max_chars=300)
+            logger.warning(
+                "MCP client error for %s: %s", server_host(server_url), detail
+            )
             return ErrorResponse(
-                message=str(e),
+                message=detail,
                 session_id=session_id,
-            ).from_outside(str(e))
+            ).from_outside(detail)
 
         except Exception:
             logger.error(

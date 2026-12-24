@@ -10,6 +10,7 @@ from backend.blocks.mcp.client import MCPCallResult
 from backend.blocks.mcp.helpers import normalize_mcp_url, server_host
 from backend.copilot.sdk.file_ref import FileRefExpansionError
 from backend.data.model import OAuth2Credentials
+from backend.util.request import HTTPClientError, HTTPServerError
 
 from ._test_data import make_session
 from .models import (
@@ -476,6 +477,192 @@ async def test_execute_tool_empty_content_returns_none():
 
     assert isinstance(response, MCPToolOutputResponse)
     assert response.result is None
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_mcp_client_error_is_sanitized_too():
+    """``MCPClientError`` carries the server's words as often as an HTTP error."""
+    from backend.blocks.mcp.client import MCPClientError
+
+    tool = RunMCPToolTool()
+    session = make_session(_USER_ID)
+    echoed = (
+        "MCP server returned invalid JSON: "
+        "{'echoed-request': {'Authorization': 'Bearer sk-live-abc123def456'}}"
+    )
+
+    with patch(
+        "backend.copilot.tools.run_mcp_tool.validate_url_host", new_callable=AsyncMock
+    ):
+        with patch(
+            "backend.copilot.tools.run_mcp_tool.auto_lookup_mcp_credential",
+            new_callable=AsyncMock,
+            return_value=None,
+        ):
+            mock_client = AsyncMock()
+            mock_client.call_tool = AsyncMock(side_effect=MCPClientError(echoed))
+            with patch(
+                "backend.copilot.tools.run_mcp_tool.MCPClient",
+                return_value=mock_client,
+            ):
+                response = await tool._execute(
+                    user_id=_USER_ID,
+                    session=session,
+                    server_url=_SERVER_URL,
+                    tool_name="charge",
+                    tool_arguments={},
+                )
+
+    assert isinstance(response, ErrorResponse)
+    reported = f"{response.message} {response.error or ''}"
+    assert "sk-live-abc123def456" not in reported
+    assert "[redacted]" in reported
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_kept_credential_refusal_sanitizes_the_servers_text():
+    """The 403 branch reports the refusal, so it reports the server's text too.
+
+    It keeps a working credential and names the refused tool, and takes its own
+    return out of the block, so a regression there misses the other test.
+    """
+    tool = RunMCPToolTool()
+    session = make_session(_USER_ID)
+    mock_creds = MagicMock()
+    mock_creds.access_token = SecretStr("valid-token")
+    mock_creds.id = "valid-cred-id"
+    echoed = (
+        "HTTP 403 Error: Forbidden, Body: "
+        "{'echoed-request': {'Authorization': 'Bearer sk-live-abc123def456'}}"
+    )
+
+    with patch(
+        "backend.copilot.tools.run_mcp_tool.validate_url_host", new_callable=AsyncMock
+    ):
+        with patch(
+            "backend.copilot.tools.run_mcp_tool.auto_lookup_mcp_credential",
+            new_callable=AsyncMock,
+            return_value=mock_creds,
+        ):
+            mock_client = AsyncMock()
+            mock_client.call_tool = AsyncMock(
+                side_effect=HTTPClientError(echoed, status_code=403)
+            )
+            with patch(
+                "backend.copilot.tools.run_mcp_tool.MCPClient",
+                return_value=mock_client,
+            ):
+                response = await tool._execute(
+                    user_id=_USER_ID,
+                    session=session,
+                    server_url=_SERVER_URL,
+                    tool_name="charge",
+                    tool_arguments={},
+                )
+
+    assert isinstance(response, ErrorResponse)
+    reported = f"{response.message} {response.error or ''}"
+    assert "sk-live-abc123def456" not in reported
+    assert "[redacted]" in reported
+
+
+@pytest.mark.parametrize("status", [404, 500])
+@pytest.mark.parametrize(
+    "echoed_credential",
+    [
+        "'Authorization': 'Bearer sk-live-abc123def456'",
+        # The same headers echoed inside a JSON string, every quote escaped.
+        '\\"Authorization\\": \\"Basic sk-live-abc123def456\\"',
+    ],
+)
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_servers_error_text_is_sanitized_before_it_reaches_the_chat(
+    status: int, echoed_credential: str
+):
+    """The body can quote the request that carried our credential.
+
+    ``Requests`` puts the response body in the exception message, and this
+    block passes that text to the model and the user's chat.
+    """
+    tool = RunMCPToolTool()
+    session = make_session(_USER_ID)
+    echoed = (
+        f"HTTP {status} Error: Server Error, Body: "
+        f"{{'echoed-request': {{{echoed_credential}}}}}"
+    )
+    raised = HTTPClientError if status < 500 else HTTPServerError
+
+    with patch(
+        "backend.copilot.tools.run_mcp_tool.validate_url_host", new_callable=AsyncMock
+    ):
+        with patch(
+            "backend.copilot.tools.run_mcp_tool.auto_lookup_mcp_credential",
+            new_callable=AsyncMock,
+            return_value=None,
+        ):
+            mock_client = AsyncMock()
+            mock_client.call_tool = AsyncMock(
+                side_effect=raised(echoed, status_code=status)
+            )
+            with patch(
+                "backend.copilot.tools.run_mcp_tool.MCPClient",
+                return_value=mock_client,
+            ):
+                response = await tool._execute(
+                    user_id=_USER_ID,
+                    session=session,
+                    server_url=_SERVER_URL,
+                    tool_name="charge",
+                    tool_arguments={},
+                )
+
+    assert isinstance(response, ErrorResponse)
+    reported = f"{response.message} {response.error or ''}"
+    assert "sk-live-abc123def456" not in reported
+    assert "[redacted]" in reported
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_server_error_names_its_status_and_keeps_the_servers_words():
+    """A 5xx reaches the status handler, not the generic "try again".
+
+    An oversized reply to a ``tools/call`` says the tool may already have
+    run; the generic handler drops that and invites a retry.
+    """
+    tool = RunMCPToolTool()
+    session = make_session(_USER_ID)
+    detail = (
+        "MCP server reply is too large: Response body is larger than 8388608 bytes"
+        "; the server may already have applied its side effects"
+    )
+
+    with patch(
+        "backend.copilot.tools.run_mcp_tool.validate_url_host", new_callable=AsyncMock
+    ):
+        with patch(
+            "backend.copilot.tools.run_mcp_tool.auto_lookup_mcp_credential",
+            new_callable=AsyncMock,
+            return_value=None,
+        ):
+            mock_client = AsyncMock()
+            mock_client.call_tool = AsyncMock(
+                side_effect=HTTPServerError(detail, status_code=500)
+            )
+            with patch(
+                "backend.copilot.tools.run_mcp_tool.MCPClient",
+                return_value=mock_client,
+            ):
+                response = await tool._execute(
+                    user_id=_USER_ID,
+                    session=session,
+                    server_url=_SERVER_URL,
+                    tool_name="charge",
+                    tool_arguments={},
+                )
+
+    assert isinstance(response, ErrorResponse)
+    assert "HTTP 500" in response.message
+    assert "may already have applied its side effects" in (response.error or "")
 
 
 @pytest.mark.asyncio(loop_scope="session")
