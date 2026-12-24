@@ -165,14 +165,16 @@ TREE_KEY = "envelope_tree_id"
 # The same on the rows an answered card writes, which can be about several calls:
 # the tree of each turn that held one, None when it is not known.
 HELD_IN_TREES_KEY = "held_in_trees"
+# The envelope of a turn that waits in the queue, tree included.
+ENVELOPE_KEY = "envelope"
 
 
 def without_trees(metadata: dict[str, Any] | None) -> dict[str, Any] | None:
-    """A message's metadata as the page gets it: whose turn it was is only for the
-    server to read."""
+    """A message's metadata as the page gets it: whose turn it was, and the limits
+    it was queued under, are only for the server to read."""
     if metadata is None:
         return None
-    hidden = (TREE_KEY, HELD_IN_TREES_KEY)
+    hidden = (TREE_KEY, HELD_IN_TREES_KEY, ENVELOPE_KEY)
     return {key: value for key, value in metadata.items() if key not in hidden}
 
 

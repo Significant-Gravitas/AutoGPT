@@ -2285,6 +2285,12 @@ async def update_library_agent(
                 or current.agentGraphId != candidate.agentGraphId
             ):
                 raise NotFoundError(f"Library agent #{library_agent_id} not found")
+            if (
+                is_favorite not in (None, current.isFavorite)
+                or is_archived not in (None, current.isArchived)
+                or is_hidden not in (None, current.isHidden)
+            ):
+                await shared_entries.require_may_show_or_hide(current, user_id)
             return await _update_library_agent_locked(
                 library_agent_id=library_agent_id,
                 user_id=user_id,

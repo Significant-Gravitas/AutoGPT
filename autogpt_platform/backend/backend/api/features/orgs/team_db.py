@@ -8,7 +8,7 @@ from typing import cast
 from autogpt_libs.auth.models import RequestContext
 from autogpt_libs.auth.permissions import OrgAction, TeamAction
 from prisma import Prisma
-from prisma.enums import OrgMemberStatus, TeamJoinPolicy
+from prisma.enums import OrgMemberStatus, TeamExpertManagers, TeamJoinPolicy
 from prisma.errors import UniqueViolationError
 from prisma.models import Team, TeamMember
 from prisma.types import TeamMemberUpdateInput, TeamUpdateInput, TeamWhereInput
@@ -21,6 +21,7 @@ from backend.data.db import (
     query_raw_with_schema,
     transaction,
 )
+from backend.data.expert_access import all_team_experts_where
 from backend.data.tenancy import (
     lock_live_org_membership_scopes,
     lock_live_org_or_team_permission_scope,
@@ -29,6 +30,7 @@ from backend.data.tenancy import (
     lock_live_team_scope,
 )
 from backend.util.exceptions import ConflictError, NotAuthorizedError, NotFoundError
+from backend.util.json import SafeJson
 from backend.util.text_limits import MAX_NAME_LENGTH
 
 from . import general_team, team_details, team_use
@@ -39,6 +41,8 @@ logger = logging.getLogger(__name__)
 
 # Bounded at the create, because the listing has no page to truncate.
 MAX_TEAMS_PER_ORG = 500
+# The actor of an audit row for a change no person asked for.
+_NO_PERSON = "system"
 
 
 async def _lock_team_manager(
@@ -319,6 +323,8 @@ async def update_team(
     )
     if data.get("joinPolicy") is not None:
         update_data["joinPolicy"] = TeamJoinPolicy(data["joinPolicy"])
+    if data.get("expertManagers") is not None:
+        update_data["expertManagers"] = TeamExpertManagers(data["expertManagers"])
     async with prisma.tx(timeout=TRANSACTION_TIMEOUT) as tx:
         if org_id is not None and actor_user_id is not None:
             await _lock_team_manager(
@@ -362,7 +368,27 @@ async def update_team(
             ) from e
         if updated is None:
             raise NotFoundError(f"Workspace {ws_id} not found")
+        if actor_user_id and updated.expertManagers != current.expertManagers:
+            await _audit_expert_managers(tx, current, updated, actor_user_id)
         return await _team_response_after_write(tx, updated, actor_user_id)
+
+
+async def _audit_expert_managers(
+    tx: Prisma, before: Team, after: Team, actor_user_id: str
+) -> None:
+    """Who changed who may hire, change and archive the team's experts."""
+    await tx.auditlog.create(
+        data={
+            "organizationId": after.orgId,
+            "teamId": after.id,
+            "actorUserId": actor_user_id,
+            "entityType": "Team",
+            "entityId": after.id,
+            "action": "TEAM_EXPERT_MANAGERS_CHANGED",
+            "beforeJson": SafeJson({"expertManagers": str(before.expertManagers)}),
+            "afterJson": SafeJson({"expertManagers": str(after.expertManagers)}),
+        }
+    )
 
 
 async def _check_new_name(tx: Prisma, team: Team, new_name: str) -> str:
@@ -457,6 +483,7 @@ async def delete_team(
                 "slug": None,
             },
         )
+        await _archive_experts(tx, effective_org_id, ws_id, actor_user_id)
         await tx.teammember.delete_many(where={"teamId": ws_id})
         await tx.teaminvite.delete_many(where={"teamId": ws_id})
         # A member's key restricted to the workspace also names it as its
@@ -464,6 +491,36 @@ async def delete_team(
         await tx.apikey.delete_many(where={"teamId": ws_id, "teamIdRestriction": None})
         await tx.integrationcredential.delete_many(where={"teamId": ws_id})
         await revoke_api_keys(tx, {"teamIdRestriction": ws_id})
+
+
+async def _archive_experts(
+    tx: Prisma, org_id: str, ws_id: str, actor_user_id: str | None
+) -> None:
+    """Archive the experts the team owns, as nobody can reach them to stop them
+    once it is gone. The team's lock keeps a hire from adding one meanwhile."""
+    experts = await tx.expert.find_many(
+        where={**all_team_experts_where(org_id, ws_id), "isArchived": False}
+    )
+    if not experts:
+        return
+    await tx.expert.update_many(
+        where={"id": {"in": [expert.id for expert in experts]}},
+        data={"isArchived": True},
+    )
+    await tx.auditlog.create_many(
+        data=[
+            {
+                "organizationId": org_id,
+                "teamId": ws_id,
+                "actorUserId": actor_user_id or _NO_PERSON,
+                "entityType": "Expert",
+                "entityId": expert.id,
+                "action": "TEAM_EXPERT_ARCHIVED",
+                "afterJson": SafeJson({"withItsTeam": True}),
+            }
+            for expert in experts
+        ]
+    )
 
 
 async def join_team(ws_id: str, user_id: str, org_id: str) -> TeamResponse:
