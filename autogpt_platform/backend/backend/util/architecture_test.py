@@ -598,7 +598,13 @@ _WORKDIR_FILE_CALL_OFFENDERS: dict[str, tuple[int, str]] = {
         _CLI_PROJECTS,
     ),
     "copilot/transcript.py cleanup_stale_project_dirs .stat": (2, _CLI_PROJECTS),
+    "copilot/transcript.py clear_project_dir os.rename": (1, _CLI_PROJECTS),
     "copilot/transcript.py read_compacted_entries .read_text": (1, _CLI_PROJECTS),
+    "copilot/transcript.py remove_cleared_project_dirs .glob": (1, _CLI_PROJECTS),
+    "copilot/transcript.py remove_cleared_project_dirs shutil.rmtree": (
+        1,
+        _CLI_PROJECTS,
+    ),
 }
 
 

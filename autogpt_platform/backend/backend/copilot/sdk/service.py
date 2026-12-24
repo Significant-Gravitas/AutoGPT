@@ -274,6 +274,7 @@ from ..transcript import (
     _run_compression,
     TranscriptDownload,
     cleanup_stale_project_dirs,
+    clear_project_dir,
     cli_session_path,
     compact_transcript,
     delete_transcript,
@@ -283,6 +284,7 @@ from ..transcript import (
     projects_base,
     read_compacted_entries,
     reconnect_entry,
+    remove_cleared_project_dirs,
     strip_for_upload,
     upload_transcript,
     validate_transcript,
@@ -4837,10 +4839,10 @@ async def _restore_cli_session_for_turn(
     if len(session.messages) <= 1 and sdk_cwd:
         # A chat's first turn has nothing of its own here yet, and the CLI refuses
         # an id it already has a transcript for. The turn holds the chat's lock,
-        # so no other one is using the folder.
-        await asyncio.to_thread(
-            cleanup_stale_project_dirs, encode_cwd_for_cli(sdk_cwd), older_than=0
-        )
+        # so no other one is using the folder. Only the rename has to happen
+        # under that lock: a cancel can end the turn while the delete goes on.
+        if clear_project_dir(encode_cwd_for_cli(sdk_cwd)):
+            await asyncio.to_thread(remove_cleared_project_dirs)
 
     if not (config.claude_agent_use_resume and user_id and len(session.messages) > 1):
         return result

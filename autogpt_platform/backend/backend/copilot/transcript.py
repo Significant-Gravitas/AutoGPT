@@ -539,12 +539,55 @@ def projects_base() -> str:
 
 _STALE_PROJECT_DIR_SECONDS = 12 * 3600  # 12 hours — matches max session lifetime
 _MAX_PROJECT_DIRS_TO_SWEEP = 50  # limit per sweep to avoid long pauses
+# The CLI never puts a dot in a project directory's name, so no chat has one
+# with this in it.
+_CLEARED_MARK = ".cleared-"
 
 
-def cleanup_stale_project_dirs(
-    encoded_cwd: str | None = None, *, older_than: int = _STALE_PROJECT_DIR_SECONDS
-) -> int:
-    """Remove CLI project directories unused for *older_than* seconds.
+def clear_project_dir(encoded_cwd: str) -> bool:
+    """Empty a chat's CLI project directory at once, by renaming it.
+
+    ``remove_cleared_project_dirs`` then deletes it. That takes longer and can
+    outlive the turn, but under this name it can't reach what the chat writes
+    next. Returns whether there was a directory to clear.
+    """
+    if not _is_copilot_project(encoded_cwd):
+        logger.warning("[Transcript] Refusing to clear non-copilot dir")
+        return False
+    target = os.path.join(projects_base(), encoded_cwd)
+    try:
+        os.rename(target, f"{target}{_CLEARED_MARK}{uuid4().hex}")
+    except FileNotFoundError:
+        return False
+    except OSError:
+        logger.warning(
+            f"[Transcript] Could not clear CLI project dir {encoded_cwd}",
+            exc_info=True,
+        )
+        return False
+    logger.info(f"[Transcript] Cleared CLI project dir {encoded_cwd} for a new chat")
+    return True
+
+
+def remove_cleared_project_dirs() -> None:
+    """Delete what ``clear_project_dir`` put aside, for any chat: nothing uses
+    it any more."""
+    for entry in Path(projects_base()).glob(f"*{_CLEARED_MARK}*"):
+        shutil.rmtree(entry, ignore_errors=True)
+
+
+def _is_copilot_project(encoded_cwd: str) -> bool:
+    return bool(re.fullmatch(r"[a-zA-Z0-9-]+", encoded_cwd)) and encoded_cwd.startswith(
+        _encoded_workspace_prefix()
+    )
+
+
+def _encoded_workspace_prefix() -> str:
+    return re.sub(r"[^a-zA-Z0-9]", "-", _SAFE_CWD_PREFIX)
+
+
+def cleanup_stale_project_dirs(encoded_cwd: str | None = None) -> int:
+    """Remove CLI project directories older than ``_STALE_PROJECT_DIR_SECONDS``.
 
     Each CoPilot SDK turn creates a unique ``~/.claude/projects/<encoded-cwd>/``
     directory.  These are intentionally kept across turns so the model can read
@@ -558,8 +601,8 @@ def cleanup_stale_project_dirs(
     falls back to sweeping directories matching the configured workspace prefix,
     which is only safe for single-tenant deployments.
 
-    *older_than* applies to the scoped sweep; ``0`` removes that directory
-    whatever its age.
+    Either way it also deletes what ``clear_project_dir`` put aside and a
+    server that stopped didn't get to.
 
     Returns the number of directories removed.
     """
@@ -567,15 +610,15 @@ def cleanup_stale_project_dirs(
     if not os.path.isdir(_pbase):
         return 0
 
+    remove_cleared_project_dirs()
+
     now = time.time()
     removed = 0
-    encoded_prefix = re.sub(r"[^a-zA-Z0-9]", "-", _SAFE_CWD_PREFIX)
+    encoded_prefix = _encoded_workspace_prefix()
 
     # Scoped mode: only clean up the one directory for the current session.
     if encoded_cwd:
-        if not re.fullmatch(
-            r"[a-zA-Z0-9-]+", encoded_cwd
-        ) or not encoded_cwd.startswith(encoded_prefix):
+        if not _is_copilot_project(encoded_cwd):
             logger.warning("[Transcript] Refusing to sweep non-copilot dir")
             return 0
         target = Path(_pbase) / encoded_cwd
@@ -585,12 +628,12 @@ def cleanup_stale_project_dirs(
             # st_mtime is used as a proxy for session activity. Claude CLI writes
             # its JSONL transcript into this directory during each turn, so mtime
             # advances on every turn. A directory whose mtime is older than
-            # *older_than* has not had an active turn in that window
+            # _STALE_PROJECT_DIR_SECONDS has not had an active turn in that window
             # and is safe to remove (the session cannot --resume after cleanup).
             age = now - target.stat().st_mtime
         except OSError:
             return 0
-        if older_than and age < older_than:
+        if age < _STALE_PROJECT_DIR_SECONDS:
             return 0
         try:
             shutil.rmtree(target, ignore_errors=True)
@@ -602,7 +645,7 @@ def cleanup_stale_project_dirs(
                 "[Transcript] Swept stale CLI project dir %s (age %ds > %ds)",
                 target.name,
                 int(age),
-                older_than,
+                _STALE_PROJECT_DIR_SECONDS,
             )
         return removed
 

@@ -1,8 +1,12 @@
 """A chat's first turn starts with an empty CLI folder on its server, and never
 empties one that something still needs."""
 
+import asyncio
 import contextlib
+import shutil
+import threading
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -11,7 +15,12 @@ from pydantic import BaseModel
 
 from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.response_model import StreamError
-from backend.copilot.transcript import cli_session_path
+from backend.copilot.transcript import (
+    cleanup_stale_project_dirs,
+    clear_project_dir,
+    cli_session_path,
+    remove_cleared_project_dirs,
+)
 from backend.copilot.transcript_builder import TranscriptBuilder
 
 from .retry_scenarios_test import _make_sdk_patches
@@ -34,7 +43,7 @@ class Folders(BaseModel):
 
 
 @pytest.fixture
-def folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Folders:
+def folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Folders]:
     """A chat id with a transcript and a tool result on this server already, a
     file its message brought along, and another chat's transcript."""
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
@@ -57,11 +66,13 @@ def folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Folders:
     ):
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text("{}")
-    return made
+    yield made
+    shutil.rmtree(sdk_cwd)
 
 
 def _session(*contents: str) -> ChatSession:
     session = ChatSession.new(user_id="user-1", dry_run=False)
+    session.title = "Named already, so that no turn starts naming it"
     session.messages = [ChatMessage(role="user", content=text) for text in contents]
     return session
 
@@ -90,6 +101,62 @@ async def test_a_first_turn_starts_with_an_empty_folder(
     assert folders.tool_result.exists() is own_results
     assert folders.attachment.exists()
     assert folders.another_chats.exists()
+    assert _put_aside(folders) == []
+
+
+async def test_a_delete_that_outlives_its_turn_spares_the_next_one(
+    folders: Folders,
+) -> None:
+    """A stop ends the turn, not the thread that deletes for it."""
+    deleting, go_on, deleted = (threading.Event() for _ in range(3))
+
+    def slow_delete() -> None:
+        deleting.set()
+        go_on.wait(timeout=30)
+        remove_cleared_project_dirs()
+        deleted.set()
+
+    with patch(f"{_SVC}.remove_cleared_project_dirs", slow_delete):
+        stopped = asyncio.create_task(
+            _restore_cli_session_for_turn(
+                "user-1",
+                folders.chat_id,
+                _session("hi"),
+                folders.sdk_cwd,
+                TranscriptBuilder(),
+                "[t]",
+            )
+        )
+        try:
+            assert await asyncio.to_thread(deleting.wait, 20)
+            stopped.cancel()
+            await asyncio.wait({stopped}, timeout=20)
+            assert stopped.cancelled()
+            assert not folders.transcript.exists()
+            folders.transcript.parent.mkdir()
+            folders.transcript.write_text("the next turn's")
+        finally:
+            go_on.set()
+
+    assert await asyncio.to_thread(deleted.wait, 20)
+    assert folders.transcript.read_text() == "the next turn's"
+    assert _put_aside(folders) == []
+
+
+def test_any_chats_sweep_deletes_what_a_stopped_server_left(folders: Folders) -> None:
+    assert clear_project_dir(folders.transcript.parent.name)
+    assert len(_put_aside(folders)) == 1
+
+    cleanup_stale_project_dirs(folders.another_chats.parent.name)
+
+    assert _put_aside(folders) == []
+    assert folders.another_chats.exists()
+
+
+def _put_aside(folders: Folders) -> list[Path]:
+    """Every folder there is, besides the two chats' own."""
+    own = (folders.transcript.parent, folders.another_chats.parent)
+    return [each for each in own[0].parent.iterdir() if each not in own]
 
 
 @pytest.mark.parametrize("holder", ["another-stream", None], ids=["held", "unknown"])
