@@ -46,6 +46,12 @@ vi.mock("../useExpertMap", async (importOriginal) => {
   return { ...actual, useExpertMap: () => expertMapState };
 });
 
+vi.mock(
+  "../components/ChatInput/components/ConnectionPicker/useChatConnections",
+  () => ({
+    useChatConnections: () => ({ tier: "standard", isTierKnown: true }),
+  }),
+);
 vi.mock("../useChatSession", () => ({
   useChatSession: () => ({
     sessionId: "session-1",

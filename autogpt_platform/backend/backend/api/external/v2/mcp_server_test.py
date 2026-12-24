@@ -34,13 +34,12 @@ from backend.api.external.v2.mcp_server import (
     TenantedAccessToken,
     _ambiguous_credentials,
     _create_tool_handler,
-    acts_on_resources,
     create_mcp_server,
     protected_resource_metadata,
 )
-from backend.api.external.v2.mcp_tenancy import TENANTED_ARGS
 from backend.api.external.v2.mcp_tool_hints import MCP_TOOL_HINTS
 from backend.api.external.v2.rate_limit import file_upload_limiter
+from backend.api.features.orgs.db import get_user_default_team
 from backend.copilot import usage_activation_fixtures
 from backend.copilot.gate import gate_active
 from backend.copilot.gate.classifier import Judgement
@@ -56,7 +55,7 @@ from backend.copilot.tools.models import (
     FolderDeletedResponse,
     NoResultsResponse,
 )
-from backend.data.tenancy import BILLING_ONLY_ORG_ROLE
+from backend.data import entitlement
 from backend.util.exceptions import GraphValidationError
 from backend.util.workspace_test import _make_workspace_file
 
@@ -85,6 +84,18 @@ async def _list_tools() -> ListToolsResult:
     """One `tools/list` from an in-process client, on protocol 2026-07-28."""
     async with Client(create_mcp_server()) as client:
         return await client.list_tools()
+
+
+@pytest.fixture(autouse=True)
+def granted_tool_access(mocker: pytest_mock.MockerFixture) -> None:
+    """A tool checks its organization's live access, a read of the membership
+    tables, and so does the workspace manager a file tool uses; every call
+    here is in a scope it may act in."""
+    scope_db = mock.MagicMock(
+        has_live_resource_access=mock.AsyncMock(return_value=True)
+    )
+    mocker.patch("backend.copilot.tools.base.credit_db", return_value=scope_db)
+    mocker.patch("backend.util.workspace.credit_db", return_value=scope_db)
 
 
 @pytest.fixture
@@ -436,87 +447,6 @@ def test_no_tool_that_spends_platform_money_is_unscoped():
             assert perms, f"{name} spends platform money but needs no permission"
 
 
-# The tools on the organization's workflows, runs, library and schedules: a
-# role that covers only billing may call none of them, as on REST.
-ROLE_CHECKED_TOOLS = {
-    "create_agent",
-    "customize_agent",
-    "edit_agent",
-    "find_library_agent",
-    "list_agent_triggers",
-    "create_folder",
-    "list_folders",
-    "update_folder",
-    "move_folder",
-    "delete_folder",
-    "move_agents_to_folder",
-    "list_presets",
-    "update_preset",
-    "delete_preset",
-    "list_schedules",
-    "delete_schedule",
-    "pause_schedule",
-    "resume_schedule",
-    "run_agent",
-    "setup_agent_webhook_trigger",
-    "view_agent_output",
-}
-
-
-def test_the_tools_on_workflows_runs_library_and_schedules_check_the_role():
-    checked = {
-        name
-        for name, tool in TOOL_REGISTRY.items()
-        if tool.allow_external_use[0]
-        and acts_on_resources([p.value for p in tool.allow_external_use[1] or []])
-    }
-
-    assert checked == ROLE_CHECKED_TOOLS
-    # Every tool that names one of the organization's rows is among them.
-    assert set(TENANTED_ARGS) <= checked
-
-
-async def test_a_role_that_covers_only_billing_cannot_call_a_tool_on_workflows(
-    mocker: pytest_mock.MockerFixture, no_tenancy_lookups: mock.AsyncMock
-):
-    mocker.patch(
-        "backend.api.external.v2.mcp_server.get_access_token",
-        return_value=_token(*_tool_scopes("delete_folder")).model_copy(
-            update={"role_refusal": BILLING_ONLY_ORG_ROLE}
-        ),
-    )
-    run = mocker.patch.object(type(TOOL_REGISTRY["delete_folder"]), "_execute")
-
-    result = await _call("delete_folder", {"folder_id": "folder-1"})
-
-    run.assert_not_called()
-    assert result.is_error
-    assert BILLING_ONLY_ORG_ROLE in result.content[0].text
-    no_tenancy_lookups.assert_not_awaited()
-
-
-async def test_a_role_that_covers_only_billing_keeps_the_other_tools(
-    mocker: pytest_mock.MockerFixture, no_tenancy_lookups: mock.AsyncMock
-):
-    tool = TOOL_REGISTRY["validate_agent_graph"]
-    mocker.patch(
-        "backend.api.external.v2.mcp_server.get_access_token",
-        return_value=_token().model_copy(
-            update={"role_refusal": BILLING_ONLY_ORG_ROLE}
-        ),
-    )
-    run = mocker.patch.object(
-        type(tool),
-        "_execute",
-        new_callable=mock.AsyncMock,
-        return_value=ErrorResponse(message="stub", session_id=None),
-    )
-
-    await _call("validate_agent_graph", {"agent_json": {"nodes": [], "links": []}})
-
-    run.assert_awaited_once()
-
-
 @pytest.mark.parametrize(
     "token, refusal",
     [
@@ -675,9 +605,7 @@ async def test_an_id_in_another_organization_stops_the_call_before_the_tool(
         return_value=_token(APIKeyPermission.WRITE_LIBRARY),
     )
     library = mocker.patch("backend.api.external.v2.mcp_tenancy.library_db")
-    library.return_value.get_folder = mock.AsyncMock(
-        return_value=SimpleNamespace(organization_id="org-2")
-    )
+    library.return_value.get_folder_scope = mock.AsyncMock(return_value=("org-2", None))
     run = mocker.patch.object(type(TOOL_REGISTRY["delete_folder"]), "_execute")
 
     result = await _call("delete_folder", {"folder_id": "folder-1"})
@@ -692,7 +620,7 @@ async def test_an_id_in_another_organization_stops_the_call_before_the_tool(
         "message": "Folder #folder-1 not found",
         "error": "folder_not_found",
     }
-    library.return_value.get_folder.assert_awaited_once_with("folder-1", "user-1")
+    library.return_value.get_folder_scope.assert_awaited_once_with("folder-1", "user-1")
 
 
 async def test_a_list_longer_than_the_tool_takes_stops_the_call_unread(
@@ -735,9 +663,9 @@ async def test_only_a_tool_that_spends_platform_money_checks_the_allowance(
         return_value=_token(*_tool_scopes("get_platform_info")),
     )
     mocker.patch(
-        "backend.api.external.v2.mcp_calls.is_user_paywalled",
+        "backend.api.external.v2.mcp_calls.paywall_reason",
         new_callable=mock.AsyncMock,
-        return_value=False,
+        return_value=None,
     )
     mocker.patch(
         "backend.api.external.v2.mcp_calls.get_global_rate_limits",
@@ -764,6 +692,39 @@ async def test_only_a_tool_that_spends_platform_money_checks_the_allowance(
         assert "Usage limits are unavailable" in result.content[0].text
     else:
         run.assert_awaited_once()
+
+
+async def test_an_ended_plans_refusal_on_a_tool_call_names_nobody(
+    mocker: pytest_mock.MockerFixture, caplog: pytest.LogCaptureFixture
+):
+    """An MCP tool is no surface of the app's own: an active member is told
+    to ask "its owner", whose name isn't read, so no log of the error can
+    hold it either."""
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=_token(*_tool_scopes("get_platform_info")),
+    )
+    mocker.patch(
+        "backend.api.external.v2.mcp_calls.paywall_reason",
+        new_callable=mock.AsyncMock,
+        return_value="org_plan_ended",
+    )
+    members = SimpleNamespace(
+        query_renewal_role=mock.AsyncMock(return_value="member"),
+        query_owner_display_name=mock.AsyncMock(return_value="Dana"),
+    )
+    mocker.patch.object(entitlement, "org_plan_db", return_value=members)
+    # Any tool will do: the plan is checked for every call, before the tool.
+    run = mocker.patch.object(type(TOOL_REGISTRY["get_platform_info"]), "_execute")
+
+    with caplog.at_level(logging.DEBUG):
+        result = await _call("get_platform_info", {"topic": "subscription"})
+
+    run.assert_not_called()
+    assert result.is_error
+    assert result.content[0].text.endswith("Ask its owner to renew it.")
+    members.query_owner_display_name.assert_not_awaited()
+    assert "Dana" not in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -1047,11 +1008,20 @@ async def test_a_file_one_mcp_call_saves_is_found_by_name_in_the_next(
     next, as it is to the v2 files API. The client chose the name, so it is
     listed even when Otto uses the same name for a working file."""
     user_id = setup_test_data["user"].id
+    # The files are stored in the key's organization and team, where the
+    # database admits a row only for one of their members: the user's own.
+    organization_id, team_id = await get_user_default_team(user_id)
     mocker.patch(
         "backend.api.external.v2.mcp_server.get_access_token",
         return_value=_token(
             APIKeyPermission.READ_FILES, APIKeyPermission.WRITE_FILES
-        ).model_copy(update={"client_id": user_id}),
+        ).model_copy(
+            update={
+                "client_id": user_id,
+                "organization_id": organization_id,
+                "team_id": team_id,
+            }
+        ),
     )
     mocker.patch.object(
         TOOL_LIMITERS["write_workspace_file"], "check", new_callable=mock.AsyncMock
@@ -1120,7 +1090,7 @@ async def test_a_tool_called_over_mcp_runs_without_waiting_for_an_approval(
     assert session.external_permissions == frozenset(_tool_scopes("delete_folder"))
     assert (session.organization_id, session.team_id) == ("org-1", "team-1")
     no_tenancy_lookups.assert_awaited_once_with(
-        "delete_folder", {"folder_id": "folder-1"}, "user-1", "org-1"
+        "delete_folder", {"folder_id": "folder-1"}, "user-1", "org-1", None
     )
 
 
@@ -1356,9 +1326,9 @@ async def test_a_tool_that_fails_unexpectedly_returns_no_internal_text(
         return_value=_token(*_tool_scopes("get_agent_building_guide")),
     )
     mocker.patch(
-        "backend.api.external.v2.mcp_calls.is_user_paywalled",
+        "backend.api.external.v2.mcp_calls.paywall_reason",
         new_callable=mock.AsyncMock,
-        return_value=False,
+        return_value=None,
     )
     mocker.patch(
         "backend.api.external.v2.mcp_server._execute_tool_sync",

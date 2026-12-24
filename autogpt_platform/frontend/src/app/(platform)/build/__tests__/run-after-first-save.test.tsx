@@ -13,9 +13,11 @@ import type { Graph } from "@/app/api/__generated__/models/graph";
 import type { GraphExecutionWithNodes } from "@/app/api/__generated__/models/graphExecutionWithNodes";
 import type { GraphModel } from "@/app/api/__generated__/models/graphModel";
 import { TooltipProvider } from "@/components/atoms/Tooltip/BaseTooltip";
+import { getTeamScopedQueryKey } from "@/components/contextual/TeamPicker/helpers";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import OnboardingProvider from "@/providers/onboarding/onboarding-provider";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -33,6 +35,16 @@ import { useNodeStore } from "../stores/nodeStore";
 const USER_ID = "user-1";
 const GRAPH_ID = "graph-1";
 const BLANK_GRAPH_ID = "graph-2";
+const ORGANIZATION_ID = "org-1";
+
+/** The builder keeps a workflow's versions under the organization open. */
+function graphKey(params: { version?: number }) {
+  return getTeamScopedQueryKey(
+    getGetV1GetSpecificGraphQueryKey(GRAPH_ID, params),
+    ORGANIZATION_ID,
+    null,
+  );
+}
 
 vi.mock("@/lib/auth/hooks/useAuth", () => ({
   useAuth: () => ({
@@ -76,6 +88,13 @@ vi.mock("@/lib/dexie/db", () => {
       },
     },
     cleanupExpiredDrafts: async () => 0,
+    deleteDraftIf: async (
+      id: string,
+      condition: (draft: { id: string }) => boolean,
+    ) => {
+      const draft = drafts.get(id);
+      return draft && condition(draft) && drafts.delete(id) ? 1 : 0;
+    },
   };
 });
 
@@ -237,6 +256,7 @@ function saveVersion(graph: Graph, graphID = GRAPH_ID) {
     name: graph.name,
     description: graph.description,
     user_id: USER_ID,
+    owner_type: "USER",
     nodes,
     links,
     sub_graphs: [],
@@ -432,6 +452,12 @@ beforeEach(() => {
   backend.requests = { graph: 0, "latest graph": 0, blocks: 0 };
   backend.held = null;
   setTabIntroSeen("build", USER_ID);
+  // The builder saves into a loaded organization.
+  useOrgTeamStore.setState({
+    activeOrgID: ORGANIZATION_ID,
+    activeTeamID: null,
+    isLoaded: true,
+  });
 
   server.use(
     http.post("/api/proxy/api/graphs", async ({ request }) => {
@@ -661,7 +687,7 @@ describe("builder canvas when the version it shows is fetched again", () => {
       backend.graphs[GRAPH_ID][0] = change(backend.graphs[GRAPH_ID][0]);
       await act(() =>
         queryClient.invalidateQueries({
-          queryKey: getGetV1GetSpecificGraphQueryKey(GRAPH_ID, { version: 1 }),
+          queryKey: graphKey({ version: 1 }),
         }),
       );
       await waitFor(
@@ -694,7 +720,7 @@ describe("builder when fetching the open workflow again fails", () => {
   }
 
   async function fetchVersion1Again(queryClient: QueryClient) {
-    const key = getGetV1GetSpecificGraphQueryKey(GRAPH_ID, { version: 1 });
+    const key = graphKey({ version: 1 });
     await act(() => queryClient.invalidateQueries({ queryKey: key }));
     await waitFor(() =>
       expect(queryClient.getQueryState(key)?.status).toBe("error"),
@@ -881,7 +907,7 @@ describe("builder Run while the workflow it names is still loading", () => {
     saveVersion(SAVED_WORKFLOW);
     const user = userEvent.setup();
     const { queryClient } = renderBuilder(`?flowID=${GRAPH_ID}&flowVersion=1`);
-    const latestKey = getGetV1GetSpecificGraphQueryKey(GRAPH_ID, {});
+    const latestKey = graphKey({});
     await waitFor(() => {
       expect(useGraphStore.getState().loadedGraph?.version).toBe(1);
       expect(queryClient.getQueryData(latestKey)).toBeDefined();
@@ -893,9 +919,7 @@ describe("builder Run while the workflow it names is still loading", () => {
     hold("latest graph");
     queryClient.setQueryData(
       latestKey,
-      queryClient.getQueryData(
-        getGetV1GetSpecificGraphQueryKey(GRAPH_ID, { version: 1 }),
-      ),
+      queryClient.getQueryData(graphKey({ version: 1 })),
     );
 
     await user.click(
