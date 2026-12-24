@@ -345,6 +345,20 @@ async def test_the_files_that_a_script_of_a_package_runs_are_read_too(command, r
     }
 
 
+async def test_a_package_is_read_on_only_for_the_command_that_runs_it():
+    """Both are read, and each command runs the scripts of one."""
+    near = b'{"scripts": {"test": "node near.js"}}'
+    above = b'{"scripts": {"test": "node far.js", "lint": "node lint.js"}}'
+    files = {"src/package.json": near, "src/near.js": b"1\n", "package.json": above}
+    files |= {"lint.js": b"2\n", "far.js": b"3\n"}
+    box = _Box({f"{_HOME}/{name}": text for name, text in files.items()})
+    read = await read_run_files(
+        "cd src && npm test && npm --prefix .. run lint", box.read
+    )
+    shown = {posixpath.normpath(path) for path in read.shown}
+    assert shown == {f"{_HOME}/{name}" for name in files if name != "far.js"}
+
+
 async def test_a_package_with_no_script_to_start_it_runs_its_server():
     box = _Box({f"{_HOME}/package.json": b"{}", f"{_HOME}/server.js": b"listen()\n"})
     read = await read_run_files("npm start", box.read)

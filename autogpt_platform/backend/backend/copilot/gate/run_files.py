@@ -95,7 +95,7 @@ async def _read_in_turn(
         if _size(files.shown) > room:
             return
         # Files that run one another would be read on many times as often every turn.
-        sources = _to_read_on(targets, files.shown, read_on)
+        sources = _to_read_on(targets, reading, files.shown, read_on)
         read_on.update(sources)
         chars_left -= sum(map(len, sources.values()))
         if chars_left < 0:
@@ -122,6 +122,7 @@ def _size(texts: dict[str, str | None]) -> int:
 
 def _to_read_on(
     targets: list[Target],
+    reading: "_Reading",
     texts: dict[str, str | None],
     read_on: set[tuple[Follow, str]],
 ) -> dict[tuple[Follow, str], str]:
@@ -130,7 +131,7 @@ def _to_read_on(
         (target.follow, path): text
         for target in targets
         if target.follow is not None
-        for path in (*target.paths, *target.then)
+        for path in reading.where(target)
         if (text := texts.get(path)) and (target.follow, path) not in read_on
     }
 
@@ -180,7 +181,7 @@ class _Reading:
         missing = [t for t in targets if None in map(self._has.get, t.paths)]
         await self._ask(path for target in missing for path in target.then)
         texts: dict[str, str | None] = {}
-        for path in (path for target in targets for path in self._where(target)):
+        for path in (path for target in targets for path in self.where(target)):
             has = self._has[path]
             if isinstance(has, str):
                 texts[path] = has
@@ -188,7 +189,7 @@ class _Reading:
                 texts[posixpath.basename(path)] = None
         return texts
 
-    def _where(self, target: Target) -> list[str]:
+    def where(self, target: Target) -> list[str]:
         """The places that have the file, or something that could not be read."""
         places = (*target.paths, *target.then)
         there = [path for path in places if self._has.get(path) is not None]
