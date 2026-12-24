@@ -1,10 +1,10 @@
-"""Keep the ids an MCP call names inside the organization it acts in.
+"""Keep the ids an MCP call names inside what its credential reaches.
 
 The Copilot tools look rows up by user. A v2 credential is bound to one
-organization, and the REST API answers 404 for a row tagged with another
-(`tenancy.in_tenant`); this gives an MCP call the same answer, before the tool
-runs. Tools that list or search on their own filter what they return through
-`copilot.tools.external_scope`.
+organization, and to one team of it when it is restricted to one, and the
+REST API answers 404 for a row outside them (`tenancy.reaches`); this gives an
+MCP call the same answer, before the tool runs. Tools that list or search on
+their own filter what they return through `copilot.tools.external_scope`.
 
 Every argument of an exposed tool that looks like an id is classified below;
 mcp_tenancy_test.py fails on one that isn't.
@@ -20,7 +20,6 @@ from backend.copilot.tools.agent_generator.core import MAX_LIBRARY_AGENT_IDS
 from backend.copilot.tools.external_scope import in_tenant
 from backend.copilot.tools.models import ErrorResponse
 from backend.data.db_accessors import execution_db, graph_db, library_db
-from backend.util.exceptions import NotFoundError
 from backend.util.text_limits import MAX_LIST_ENTRIES
 
 logger = logging.getLogger(__name__)
@@ -45,7 +44,8 @@ _NOT_FOUND = {
 
 
 class NotInTenant(Exception):
-    """An id the call named belongs to another organization.
+    """An id the call named belongs to another organization, or another team
+    than the one the credential is restricted to.
 
     Answered as an id that names nothing is, a not-found error worded as the
     tools word a miss, so the reply doesn't tell the caller the id exists
@@ -140,10 +140,16 @@ def _stripped(value: str) -> str:
 
 
 async def check_ids_in_tenant(
-    tool_name: str, args: dict[str, Any], user_id: str, organization_id: str
+    tool_name: str,
+    args: dict[str, Any],
+    user_id: str,
+    organization_id: str,
+    team_id_restriction: str | None = None,
 ) -> None:
-    """Refuse a call naming a row tagged with another organization, with
-    `NotInTenant`.
+    """Refuse a call naming a row the credential doesn't reach, with
+    `NotInTenant`: one tagged with another organization, or, for a credential
+    restricted to a team, one outside that team. Every row an id names must
+    be reached: a graph id can name entries in several places.
 
     An id that names nothing passes; the tool says it wasn't found. An argument
     of another type or length than the tool takes is refused before any lookup.
@@ -157,15 +163,29 @@ async def check_ids_in_tenant(
         if not values:
             continue
         try:
-            organizations = await _organizations(kind, values, user_id)
+            scopes = await _scopes(kind, values, user_id)
         except Exception as exc:
             logger.exception(f"MCP tenancy check failed on {tool_name}.{arg}")
             raise ToolError("Couldn't check access; retry shortly") from exc
         for value in values:
             if not all(
-                in_tenant(org, organization_id) for org in organizations.get(value, [])
+                _reached(scope, organization_id, team_id_restriction)
+                for scope in scopes.get(value, [])
             ):
                 raise NotInTenant(kind, value)
+
+
+def _reached(
+    scope: tuple[str | None, str | None],
+    organization_id: str,
+    team_id_restriction: str | None,
+) -> bool:
+    """As `tenancy.reaches`: never another organization; for a credential
+    restricted to a team, that team of its organization only."""
+    row_organization, row_team = scope
+    if team_id_restriction is not None:
+        return (row_organization, row_team) == (organization_id, team_id_restriction)
+    return in_tenant(row_organization, organization_id)
 
 
 def _check_shape(arg: str, value: Any) -> None:
@@ -190,54 +210,52 @@ def _ids(value: Any) -> list[str]:
     )
 
 
-async def _organizations(
+_Scope = tuple[str | None, str | None]
+
+
+async def _scopes(
     kind: IdKind, values: list[str], user_id: str
-) -> dict[str, list[str | None]]:
-    """For each id, the organization of every row it could name."""
+) -> dict[str, list[_Scope]]:
+    """For each id, the organization and team of every row it could name."""
     match kind:
         case IdKind.LIBRARY_AGENT:
-            return await _agent_organizations(values, user_id)
+            return await _agent_scopes(values, user_id)
         case IdKind.FOLDER:
-            return {v: await _folder_organizations(v, user_id) for v in values}
+            return {v: await _folder_scopes(v, user_id) for v in values}
         case IdKind.RUN:
-            return {v: await _run_organizations(v, user_id) for v in values}
+            return {v: await _run_scopes(v, user_id) for v in values}
         case IdKind.PRESET:
-            return {v: await _preset_organizations(v, user_id) for v in values}
+            return {v: await _preset_scopes(v, user_id) for v in values}
 
 
-async def _agent_organizations(
-    values: list[str], user_id: str
-) -> dict[str, list[str | None]]:
-    """The organization of every row each id could name, as the tools resolve it.
+async def _agent_scopes(values: list[str], user_id: str) -> dict[str, list[_Scope]]:
+    """The scope of every row each id could name, as the tools resolve it.
 
-    A library agent by its own id or by its graph's; failing both, a graph of
-    the user's own with no library entry, which ``edit_agent`` opens directly.
-    Two reads of the tags alone, however many ids are listed.
+    A library agent by its own id or by its graph's; failing both, a graph
+    with no library entry, which ``edit_agent`` opens directly. Each the
+    user's own, or one a team or organization owns where they are a member:
+    in a company organization, new work is its team's or its own. Two reads
+    of the tags alone, however many ids are listed.
     """
-    organizations = await library_db().get_library_agent_organizations_by_any_id(
-        user_id, values
-    )
-    if unlisted := [value for value in values if value not in organizations]:
-        owned = await graph_db().get_owned_graph_organizations(user_id, unlisted)
-        organizations.update({graph_id: [org] for graph_id, org in owned.items()})
-    return organizations
+    scopes = await library_db().get_library_agent_scopes_by_any_id(user_id, values)
+    if unlisted := [value for value in values if value not in scopes]:
+        owned = await graph_db().get_owned_graph_scopes(user_id, unlisted)
+        scopes.update({graph_id: [scope] for graph_id, scope in owned.items()})
+    return scopes
 
 
-async def _folder_organizations(value: str, user_id: str) -> list[str | None]:
-    try:
-        folder = await library_db().get_folder(value, user_id)
-    except NotFoundError:
-        return []
-    return [folder.organization_id]
+async def _folder_scopes(value: str, user_id: str) -> list[_Scope]:
+    scope = await library_db().get_folder_scope(value, user_id)
+    return [scope] if scope else []
 
 
-async def _run_organizations(value: str, user_id: str) -> list[str | None]:
+async def _run_scopes(value: str, user_id: str) -> list[_Scope]:
     run = await execution_db().get_graph_execution_meta(
         user_id=user_id, execution_id=value
     )
-    return [run.organization_id] if run else []
+    return [(run.organization_id, run.team_id)] if run else []
 
 
-async def _preset_organizations(value: str, user_id: str) -> list[str | None]:
+async def _preset_scopes(value: str, user_id: str) -> list[_Scope]:
     preset = await library_db().get_preset(user_id=user_id, preset_id=value)
-    return [preset.organization_id] if preset else []
+    return [(preset.organization_id, preset.team_id)] if preset else []

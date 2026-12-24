@@ -1,7 +1,7 @@
 import json
 from datetime import date, datetime
 from typing import Annotated, Literal
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
 
 from pydantic import (
     BaseModel,
@@ -14,6 +14,10 @@ from pydantic import (
 )
 
 from backend.api.features.experts.avatar_catalog import resolve_avatar_url
+from backend.api.features.experts.avatar_sources import (
+    is_known_picture,
+    is_own_host,
+)
 from backend.copilot.autopilot_mode import AutopilotMode
 from backend.copilot.credential_selection import CredentialPins
 from backend.data.expert_run_output import OutputType
@@ -46,18 +50,20 @@ EXPERT_AVATAR_URL_MAX_LENGTH = 2_000
 # Each repeat time of a routine is one scheduler job.
 MAX_ROUTINE_CRONS = 24
 
-# Avatars come from our own upload (an absolute https URL) or ship with a
-# roster template (a path under /public). Anything else — notably data:,
-# javascript: and plaintext http: — is refused so a stored value can never
-# carry script or be fetched unencrypted.
+# An avatar ships with the app (a path under /public), is one of our uploads (a
+# path or full address of this site or, with a single bucket, an https URL) or is
+# kept on another site, over https. Anything else — notably data:, javascript:,
+# plaintext http: on another site and any other address of this one — is refused.
 # Backslashes and tab/CR/LF are refused outright: browsers strip the control
 # characters and treat "\" as "/" for special schemes, so "/\evil.example/a.png"
 # would resolve to a third-party origin despite looking site-relative.
 _AVATAR_URL_FORBIDDEN_CHARS = ("\\", "\t", "\r", "\n")
+_NOT_A_PICTURE = "Avatar URL must be one of this site's pictures"
+_NOT_AN_ADDRESS = "Avatar URL must be an https URL or a relative path"
 
 
 def validate_avatar_url(value: str | None) -> str | None:
-    """Accept an absolute https URL or a site-relative path, else reject."""
+    """Accept a picture this site keeps, or an https URL on another, else reject."""
     if value is None:
         return None
     stripped = value.strip()
@@ -70,10 +76,20 @@ def validate_avatar_url(value: str | None) -> str | None:
     if stripped.startswith("//"):
         raise ValueError("Avatar URL must not be protocol-relative")
     if stripped.startswith("/"):
+        if not is_known_picture(stripped):
+            raise ValueError(_NOT_A_PICTURE)
         return stripped
-    parsed = urlparse(stripped)
-    if parsed.scheme != "https" or not parsed.netloc:
-        raise ValueError("Avatar URL must be an https URL or a relative path")
+    parsed = urlsplit(stripped)
+    if parsed.scheme not in ("https", "http") or not parsed.hostname:
+        raise ValueError(_NOT_AN_ADDRESS)
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("Avatar URL must not contain a username or password")
+    if is_own_host(parsed.hostname):
+        if not is_known_picture(stripped):
+            raise ValueError(_NOT_A_PICTURE)
+        return stripped
+    if parsed.scheme != "https":
+        raise ValueError(_NOT_AN_ADDRESS)
     return stripped
 
 
@@ -237,6 +253,9 @@ _DAY_ONE_ITEMS: TypeAdapter[list[ExpertDayOneItem]] = TypeAdapter(
 
 
 class ExpertRoutine(BaseModel):
+    user_id: str | None = None
+    organization_id: str | None = None
+    team_id: str | None = None
     """Standing work done unattended, as the API and the fire path see it.
 
     A template's row is a proposal; a hire's row is that proposal until
@@ -327,6 +346,14 @@ class Expert(BaseModel):
     # and the pause flag set on budget breach or archive.
     weekly_budget: int | None = None
     weekly_spend: int = 0
+    # Optional shorter caps (None = no limit) with their current-window
+    # spend, and when each window next starts from zero on its own.
+    daily_budget: int | None = None
+    daily_spend: int = 0
+    daily_resets_at: datetime | None = None
+    five_hour_budget: int | None = None
+    five_hour_spend: int = 0
+    five_hour_resets_at: datetime | None = None
     schedules_paused_at: datetime | None = None
     # Set while the owner has paused nightly skill learning for this expert.
     # Existing skills stay usable; only future automated learning stops.
@@ -336,6 +363,8 @@ class Expert(BaseModel):
     autopilot_mode: AutopilotMode | None = None
     # Owner-scoped grouping. None = ungrouped ("unpodded").
     pod_id: str | None = None
+    organization_id: str | None = None
+    team_id: str | None = None
     # A hire's workflows, skills and routines land after it is returned.
     setup_status: ExpertSetupStatus = "ready"
     # What setup could not install; re-hiring the template retries it.
@@ -410,6 +439,8 @@ class ExpertRun(BaseModel):
     started_at: datetime | None
     ended_at: datetime | None
     link: str | None
+    organization_id: str | None = None
+    team_id: str | None = None
 
 
 class ExpertActivityDay(BaseModel):
@@ -588,12 +619,25 @@ class ExpertSoulUpdate(BaseModel):
 
 
 class ExpertBudgetUpdate(BaseModel):
-    """Set an expert's weekly spend cap in credits (100 = $1).
+    """Set an expert's spend caps in credits (100 = $1).
 
-    ``None`` falls back to the platform default; ``0`` disables the cap.
+    Only the fields in the request change; omitted ones keep their value.
+    ``weekly_budget``: ``None`` falls back to the platform default, ``0``
+    disables the cap. ``daily_budget`` and ``five_hour_budget`` are optional
+    extra caps: ``None`` or ``0`` removes them.
     """
 
     weekly_budget: int | None = Field(default=None, ge=0, le=WEEKLY_BUDGET_MAX_CREDITS)
+    daily_budget: int | None = Field(default=None, ge=0, le=WEEKLY_BUDGET_MAX_CREDITS)
+    five_hour_budget: int | None = Field(
+        default=None, ge=0, le=WEEKLY_BUDGET_MAX_CREDITS
+    )
+
+
+class ExpertBudgetReset(BaseModel):
+    """Restart one spend window's counter. Billing is unaffected."""
+
+    window: Literal["week", "day", "fivehour"]
 
 
 class ExpertModeUpdate(BaseModel):

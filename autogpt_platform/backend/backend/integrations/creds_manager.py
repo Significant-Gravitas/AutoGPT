@@ -3,6 +3,7 @@ import logging
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from copy import copy
 from datetime import datetime
 from functools import partial
 from time import time
@@ -40,6 +41,10 @@ from backend.integrations.oauth.refresh_failure import (
     without_reconnect_required,
 )
 from backend.integrations.providers import ProviderName, provider_key
+from backend.integrations.shared_credentials_store import (
+    SharedCredentialsStore,
+    get_near_expiry_shared_oauth_credentials,
+)
 from backend.util.exceptions import MissingConfigError, SharedCredentialsRefusedError
 from backend.util.settings import Settings
 
@@ -91,11 +96,25 @@ def unregister_creds_changed_hook() -> None:
     _on_creds_changed = None
 
 
+async def notify_credentials_changed(user_id: str, provider: str) -> None:
+    """Tell every process that *user_id*'s *provider* credentials changed
+    outside this manager, as when one is given to a team."""
+    await _invoke_creds_changed_hook(user_id, provider)
+
+
 async def _invoke_creds_changed_hook(user_id: str, provider: str) -> None:
     """Notify this process's hook, then every other process over Redis.
 
     The hook alone is not enough: it evicts only the writing process's caches,
     and the copilot executor holds its own in a different process.
+
+    A manager made by `IntegrationCredentialsManager.shared` passes a team's
+    or the organization's owner key as *user_id*. Nothing is cached under
+    one, and no person's cache holds such a connection: Otto's token caches
+    read only a person's own store, which lists only their connections, and
+    a run reads its connections afresh at each node. So the notice evicts
+    nothing today. A cache that ever holds a shared connection under a
+    member's id would need it fanned out to the members who may use it.
     """
     if _on_creds_changed is not None:
         try:
@@ -108,6 +127,11 @@ async def _invoke_creds_changed_hook(user_id: str, provider: str) -> None:
                 exc_info=True,
             )
     await publish_creds_changed(user_id, provider)
+
+
+# A refresh grant unused this long after its access token expired is refreshed
+# by the idle sweeps, before a provider retires it.
+IDLE_REFRESH_AFTER_SECONDS = 14 * 24 * 60 * 60
 
 
 class IntegrationCredentialsManager:
@@ -144,6 +168,27 @@ class IntegrationCredentialsManager:
 
     def __init__(self):
         self.store = IntegrationCredentialsStore()
+
+    def scoped(self, organization_id: str | None) -> "IntegrationCredentialsManager":
+        manager = copy(self)
+        manager.store = self.store.scoped(organization_id)
+        return manager
+
+    def shared(self, organization_id: str) -> "IntegrationCredentialsManager":
+        """This manager over the connections that *organization_id*, or one
+        of its teams, owns. Its ``user_id`` arguments are owner keys
+        (`backend.data.shared_credentials.shared_owner_key`).
+
+        It reads, leases and refreshes them: `get`, `exists`, `acquire`,
+        `acquire_lease` and `refresh_if_needed`, and a lease's checkpoint
+        writes the one row back. Creating, deleting or upserting one through
+        it, a lease's delete included, is refused (`SharedCredentialsStore`):
+        a person adds, gives and removes a team's or the organization's
+        connections through `backend.data.shared_credential_access`, which
+        checks their role."""
+        manager = copy(self)
+        manager.store = SharedCredentialsStore().scoped(organization_id)
+        return manager
 
     async def locks(self) -> AsyncRedisKeyedMutex:
         # Delegate to store's @thread_cached locks.  Manager uses these for
@@ -202,13 +247,20 @@ class IntegrationCredentialsManager:
         return credentials
 
     async def acquire(
-        self, user_id: str, credentials_id: str, *, refresh: bool = True
+        self,
+        user_id: str,
+        credentials_id: str,
+        allow_sdk_default: bool = False,
+        *,
+        refresh: bool = True,
     ) -> tuple[Credentials, AsyncRedisLock]:
         """
         ⚠️ WARNING: this locks credentials system-wide and blocks both acquiring
         and updating them elsewhere until the lock is released.
         See the class docstring for more info.
 
+        ``allow_sdk_default`` as in :meth:`get`: only webhook housekeeping
+        passes it.
         `refresh=False` only checks that the credential exists and leases the
         stored row as-is, e.g. to delete a credential whose token can no longer
         be refreshed. Locking, reloading and lease semantics are unchanged.
@@ -217,9 +269,12 @@ class IntegrationCredentialsManager:
         # provider refreshes under that same credential lock; calling get()
         # after acquiring it would make acquire() wait on its own lock.
         if refresh:
-            found = await self.get(user_id, credentials_id)
+            found = await self.get(
+                user_id, credentials_id, allow_sdk_default=allow_sdk_default
+            )
         else:
-            _refuse_sdk_default(credentials_id)
+            if not allow_sdk_default:
+                _refuse_sdk_default(credentials_id)
             found = await self.store.get_creds_by_id(user_id, credentials_id)
         if not found:
             raise ValueError(
@@ -246,11 +301,22 @@ class IntegrationCredentialsManager:
         return credentials, lock
 
     async def acquire_lease(
-        self, user_id: str, credentials_id: str, *, refresh: bool = True
+        self,
+        user_id: str,
+        credentials_id: str,
+        allow_sdk_default: bool = False,
+        *,
+        refresh: bool = True,
     ) -> CredentialLease:
-        credentials, lock = await self.acquire(user_id, credentials_id, refresh=refresh)
-        checkpoint = partial(self.update_acquired, user_id)
-        delete = partial(self.delete_acquired, user_id)
+        credentials, lock = await self.acquire(
+            user_id,
+            credentials_id,
+            allow_sdk_default=allow_sdk_default,
+            refresh=refresh,
+        )
+        manager = self.scoped(self.store.organization_id)
+        checkpoint = partial(manager.update_acquired, user_id)
+        delete = partial(manager.delete_acquired, user_id)
         lease = CredentialLease(credentials, lock, checkpoint, delete)
         lease.start_heartbeat()
         return lease
@@ -258,7 +324,8 @@ class IntegrationCredentialsManager:
     def cached_getter(
         self, user_id: str, allow_sdk_default: bool = False
     ) -> Callable[[str], "Coroutine[Any, Any, Credentials | None]"]:
-        snapshot = CredentialsSnapshot(lambda: self.store.get_all_creds(user_id))
+        manager = self.scoped(self.store.organization_id)
+        snapshot = CredentialsSnapshot(lambda: manager.store.get_all_creds(user_id))
         refreshing = asyncio.Semaphore(_GETTER_REFRESH_CONCURRENCY)
 
         async def get_credentials(creds_id: str) -> "Credentials | None":
@@ -275,7 +342,7 @@ class IntegrationCredentialsManager:
                 # Credential doesn't expire
                 return credential
 
-            handler = await self._get_oauth_handler(credential)
+            handler = await manager._get_oauth_handler(credential)
             # The locked refresh re-reads the whole store, so only pay for it when due.
             if not handler.needs_refresh(credential):
                 return credential
@@ -284,29 +351,58 @@ class IntegrationCredentialsManager:
                     credential.provider, credential.id, marker
                 )
             async with refreshing:
-                return await self.refresh_if_needed(user_id, credential)
+                return await manager.refresh_if_needed(user_id, credential)
 
         return get_credentials
 
     async def refresh_idle_credentials(self) -> None:
         """Maintain unused refresh grants after 14 days of access-token expiry."""
-        refresh_before = int(time()) - 14 * 24 * 60 * 60
+        refresh_before = int(time()) - IDLE_REFRESH_AFTER_SECONDS
         candidates = await self.store.db_manager.get_near_expiry_oauth_credentials(
             refresh_before
         )
 
-        for user_id, credentials in candidates:
+        for user_id, organization_id, credentials in candidates:
             try:
-                await self.refresh_if_needed(user_id, credentials)
+                await self.scoped(organization_id).refresh_if_needed(
+                    user_id, credentials
+                )
             except Exception as error:
                 logger.warning(
                     f"Idle refresh failed for credential #{credentials.id} "
                     f"belonging to user {user_id[:12]} ({type(error).__name__})"
                 )
 
+    async def refresh_idle_shared_credentials(self) -> None:
+        """`refresh_idle_credentials` for the sign-ins teams and organizations
+        own, through each owner's lists and locks."""
+        refresh_before = int(time()) - IDLE_REFRESH_AFTER_SECONDS
+        candidates = await get_near_expiry_shared_oauth_credentials(refresh_before)
+        for owner_key, organization_id, credentials in candidates:
+            try:
+                await self.shared(organization_id).refresh_if_needed(
+                    owner_key, credentials
+                )
+            except Exception as error:
+                # The owner's kind and the first 12 characters of its id, as
+                # the person's sweep above logs a user id.
+                kind, _, owner_id = owner_key.partition(":")
+                logger.warning(
+                    f"Idle refresh failed for credential #{credentials.id} "
+                    f"belonging to {kind} {owner_id[:12]} ({type(error).__name__})"
+                )
+
     async def refresh_if_needed(
         self, user_id: str, credentials: OAuth2Credentials, lock: bool = True
     ) -> OAuth2Credentials:
+        current = await self.store.get_creds_by_id(user_id, credentials.id)
+        if (
+            current is None
+            or current.type != "oauth2"
+            or current.provider != credentials.provider
+        ):
+            raise ValueError("Credentials are unavailable in this organization")
+        credentials = current
         if credentials.refresh_strategy == "provider_runtime":
             return credentials
 

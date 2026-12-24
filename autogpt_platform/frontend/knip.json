@@ -24,6 +24,8 @@
     "playwright.journeys.config.ts",
     "vite.tooltip.config.ts",
     "src/playwright/tooltip/main.tsx",
+    "src/playwright/expert-header/main.tsx",
+    "src/playwright/library-phone/main.tsx",
     ".storybook/mocks/*.ts",
     "src/app/tailwind-grammar.css",
     "public/gtag.js",

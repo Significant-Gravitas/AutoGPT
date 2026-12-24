@@ -622,7 +622,10 @@ class SubSessionStatusResponse(ToolResponseBase):
     )
     response: str | None = Field(
         default=None,
-        description="Assistant response text when status=completed.",
+        description=(
+            "Assistant response text when status=completed, or the unfinished "
+            "text of a child session that was stopped."
+        ),
     )
     sub_autopilot_session_id: str | None = Field(
         default=None,
