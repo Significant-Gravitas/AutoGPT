@@ -147,6 +147,32 @@ async def test_a_second_run_in_the_same_minute_does_not_add_a_duplicate(square):
     assert second["created"] is False
 
 
+@pytest.mark.parametrize("phones", [("", "555 010 0100"), ("555 010 0100", "")])
+async def test_an_email_is_one_customer_with_or_without_the_phone(square, phones):
+    """Square refuses a repeated key whose details differ, so the second run
+    asks to be run again instead of adding the person twice."""
+    square.on(SEARCH, {})
+    square.on(CREATE, {"customer": SAM}, refusal("IDEMPOTENCY_KEY_REUSED"))
+
+    await add_sam("run-1", phone=phones[0])
+    with pytest.raises(Exception, match="Wait a minute, then run this again"):
+        await add_sam("run-2", phone=phones[1])
+
+    first, second = (call["json"]["idempotency_key"] for call in square.sent(CREATE))
+    assert first == second
+
+
+async def test_without_an_email_the_phone_tells_customers_apart(square):
+    square.on(SEARCH, {})
+    square.on(CREATE, {"customer": SAM})
+
+    for phone in ("555 010 0100", "+1 (555) 010-0100", "555 010 0999"):
+        await add_sam(email="", phone=phone)
+
+    keys = [call["json"]["idempotency_key"] for call in square.sent(CREATE)]
+    assert keys[0] == keys[1] != keys[2]
+
+
 async def test_a_different_contact_gets_its_own_key(square):
     square.on(SEARCH, {})
     square.on(CREATE, {"customer": SAM})
@@ -158,7 +184,7 @@ async def test_a_different_contact_gets_its_own_key(square):
     assert one != other
 
 
-async def test_a_contact_added_moments_ago_under_another_name_is_explained(square):
+async def test_a_contact_added_moments_ago_with_other_details_is_explained(square):
     square.on(SEARCH, {})
     square.on(CREATE, refusal("IDEMPOTENCY_KEY_REUSED"))
 

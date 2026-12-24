@@ -108,11 +108,14 @@ def contact_key(
     """The same key for the same contact all hour, whichever run asks.
 
     Square can take a minute to list a new customer, so a second run in that
-    minute finds no one to match. Its repeated key is what stops a duplicate."""
+    minute finds no one to match. Its repeated key is what stops a duplicate.
+    The email decides when there is one, so adding or leaving out the phone
+    does not make the same person look new."""
+    email = details.get("email_address", "").lower()
+    phone = digits(details.get("phone_number", ""))[-_NATIONAL_DIGITS:]
     parts = (
         str(credentials.metadata.get("merchant_id")),
-        details.get("email_address", "").lower(),
-        digits(details.get("phone_number", ""))[-_NATIONAL_DIGITS:],
+        email or phone,
         now.strftime("%Y-%m-%dT%H"),
     )
     return hashlib.sha256("|".join(parts).encode()).hexdigest()

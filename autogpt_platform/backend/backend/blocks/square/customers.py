@@ -248,8 +248,8 @@ class SquareCreateCustomerBlock(Block):
             if e.code != "IDEMPOTENCY_KEY_REUSED":
                 raise
             raise SquareError(
-                "A customer with this email and phone was added to Square within "
-                "the last hour, under a different name, and Square does not list "
+                "A customer with this email or phone was added to Square within "
+                "the last hour, with different details, and Square does not list "
                 "them yet. Wait a minute, then run this again to get them.",
                 409,
                 e.code,
