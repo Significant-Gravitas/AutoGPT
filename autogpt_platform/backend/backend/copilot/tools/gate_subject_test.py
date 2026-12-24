@@ -1038,9 +1038,12 @@ async def test_the_supervisor_reads_the_scripts_npm_runs(gate, command):
         "for d in api web; do (cd $d && npm test); done",
         # A place it may be in that cannot be read.
         "npm test",
+        # Only the syntax of the files is checked.
+        'for f in *.sh; do bash -n "$f"; done',
+        "find src -name '*.js' -exec node --check {} \\;",
     ],
 )
-async def test_an_npm_command_is_judged_by_itself_where_its_package_cannot_be_shown(
+async def test_a_command_that_must_be_shown_with_no_file_is_judged_by_itself(
     gate, command
 ):
     """Asking for each would be asking for ordinary work."""
