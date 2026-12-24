@@ -9,6 +9,7 @@ page marks it as unreviewed and names where it sends the user.
 """
 
 import logging
+from collections.abc import Iterable
 from typing import Literal, Optional
 
 from fastapi import APIRouter, HTTPException, status
@@ -38,6 +39,10 @@ SUPPORTED_GRANT_TYPES = ("authorization_code", "refresh_token")
 MAX_REDIRECT_URIS = 5
 MAX_CLIENT_NAME_LENGTH = 100
 DEFAULT_CLIENT_NAME = "Unnamed application"
+# Asks for a refresh token, which every sign-in gets, so a client that adds it
+# to the permissions it asks for, as Muse does, is neither refused nor granted
+# anything for it. It isn't advertised.
+IGNORED_SCOPES = frozenset({"offline_access"})
 
 # Per caller, then across everyone, so a spread of addresses is bounded too.
 _per_ip_limiter = RateLimiter("oauth:register:ip", max_requests=10, window_seconds=3600)
@@ -190,8 +195,13 @@ def registration_problem(
     return None
 
 
+def without_ignored_scopes(scopes: Iterable[str]) -> list[str]:
+    """The scopes asked for, each once, less the ones this server ignores."""
+    return list(dict.fromkeys(s for s in scopes if s not in IGNORED_SCOPES))
+
+
 def _requested_scopes(scope: Optional[str]) -> list[str]:
-    return list(dict.fromkeys((scope or "").split())) or mcp_scopes()
+    return without_ignored_scopes((scope or "").split()) or mcp_scopes()
 
 
 def _invalid_redirect(description: str) -> ClientRegistrationError:

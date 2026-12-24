@@ -28,6 +28,7 @@ import { UnreviewedAppNotice } from "./components/UnreviewedAppNotice";
 import {
   appInfoErrorTitle,
   connectsThisComputer,
+  requestedScopesOf,
   staysOnThisDevice,
 } from "./helpers";
 import { useLogOutOfApproval } from "./useLogOutOfApproval";
@@ -45,8 +46,7 @@ export default function AuthorizePage() {
     searchParams.get("code_challenge_method") || "S256";
   const responseType = searchParams.get("response_type") || "code";
 
-  // Parse requested scopes
-  const requestedScopes = scope?.split(" ").filter(Boolean) || [];
+  const requestedScopes = requestedScopesOf(scope);
 
   // Fetch application info using generated hook
   const {
@@ -77,7 +77,7 @@ export default function AuthorizePage() {
   const missingParams: string[] = [];
   if (!clientID) missingParams.push("client_id");
   if (!redirectURI) missingParams.push("redirect_uri");
-  if (!scope) missingParams.push("scope");
+  if (requestedScopes.length === 0) missingParams.push("scope");
   if (!state) missingParams.push("state");
   if (!codeChallenge) missingParams.push("code_challenge");
 
