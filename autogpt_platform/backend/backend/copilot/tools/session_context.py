@@ -13,8 +13,9 @@ It carries:
   collapsed into ``... +K more``) of the follow-ups currently queued
   against this session.
 
-The block is written once and then stays in the history, so it says that
-its list is a snapshot and which tool has the current one.
+The block is written on the first turn, and again after a compaction, and
+isn't refreshed in between, so it says that its list is a snapshot and which
+tool has the current one.
 
 When there are zero pending follow-ups the block is rendered as a
 single-line summary to save tokens — the model only needs the count
@@ -111,7 +112,7 @@ async def build_session_context(
         # session it is in.
         logger.warning(
             "build_session_context: scheduler RPC failed for session %s (%s); "
-            "falling back to session_id-only block",
+            "falling back to session_id with unknown follow-ups",
             session_id,
             e,
         )

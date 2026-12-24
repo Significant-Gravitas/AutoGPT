@@ -240,7 +240,7 @@ async def test_unnamed_followup_falls_back_to_placeholder():
 
 
 @pytest.mark.asyncio
-async def test_scheduler_rpc_failure_degrades_to_session_id_only():
+async def test_scheduler_rpc_failure_reports_followups_unknown():
     """If the scheduler RPC raises, the turn must still proceed — the
     block still names the session, and says the follow-ups are unknown
     rather than that there are none."""

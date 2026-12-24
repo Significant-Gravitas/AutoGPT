@@ -5796,10 +5796,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             return sandbox
 
         # A first turn's message carries context read from other services:
-        # the per-session follow-up awareness block, so the model can answer
-        # "cancel that" / "what did I schedule" without round-tripping to
-        # ``list_schedules`` (failure-tolerant: the helper degrades to the
-        # bare session_id line on any scheduler RPC hiccup); the per-user
+        # the session_id with a snapshot of the pending follow-ups, whose
+        # current list is ``list_schedules``' (failure-tolerant: on any
+        # scheduler RPC hiccup it says they are unknown); the per-user
         # skill index; and the expert or team block. None of it needs what
         # setup produces, so it is read beside the setup legs below.
         if not has_history and persisted_invocation is None:
