@@ -12,6 +12,7 @@ import { cn } from "@/lib/utils";
 import { usePaymentRecovery } from "@/services/usageExperience/usePaymentRecovery";
 import { Logout03Icon } from "@hugeicons/core-free-icons";
 import { SwitchTierDialog } from "../settings/billing/components/SubscriptionTab/YourPlanCard/SwitchTierDialog";
+import { CoveringOrgNotice } from "./components/CoveringOrgNotice/CoveringOrgNotice";
 import { DeleteAccountButton } from "./components/DeleteAccountButton/DeleteAccountButton";
 import { PausedSchedulesNotice } from "./components/PausedSchedulesNotice";
 import { PaywallPlanChoices } from "./components/PaywallPlanChoices";
@@ -67,7 +68,8 @@ export function PaywallModal() {
             )}
           >
             <Button
-              variant="ghost-muted"
+              variant="ghost"
+              tone="quiet"
               size="small"
               onClick={handleLogout}
               leftIcon={<Icon icon={Logout03Icon} size={16} />}
@@ -87,6 +89,7 @@ export function PaywallModal() {
           ) : (
             <>
               <PaywallHeader />
+              <CoveringOrgNotice />
               <PausedSchedulesNotice count={pausedWorkflowSchedules} />
 
               <div className="relative mt-2 w-full">

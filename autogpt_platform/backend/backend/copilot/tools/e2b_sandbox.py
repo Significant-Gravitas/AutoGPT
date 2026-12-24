@@ -74,8 +74,9 @@ import contextlib
 import json
 import logging
 import math
-import time
+from asyncio import sleep
 from collections.abc import Awaitable, Callable, Mapping
+from time import time
 from typing import Any, Literal
 
 from e2b import (
@@ -192,7 +193,8 @@ _STOP_STREAM_TIMEOUT_SECONDS = 5
 
 # Held in place of a stream password once the stream has been stopped in the
 # box: nothing is serving, so a reconnect has nothing to stop.  Empty on
-# purpose, so every reader that wants a password sees none.
+# purpose, so every reader that wants a password sees none (desktop links
+# among them: ``desktop_preview.stream_is_current`` treats it as stopped).
 _STREAM_STOPPED = ""
 
 # Redis TTL for a session sandbox key; see ``SESSION_SANDBOX_TTL``.
@@ -357,6 +359,15 @@ class SandboxNotOwnedError(Exception):
     """A sandbox id resolved to a box that is not the owner's."""
 
 
+class SandboxUnavailableError(Exception):
+    """A turn's sandbox could not be set up.  The message is written for the user."""
+
+    code = "sandbox_unavailable"
+
+    def __init__(self) -> None:
+        super().__init__("Your sandbox could not be started. Please try again.")
+
+
 async def connect_owned(
     sandbox_id: str,
     owner: SandboxOwner,
@@ -474,7 +485,7 @@ async def _shared_ceiling(
     """
     if not owner.is_expert:
         return providers
-    now = time.time()
+    now = time()
     try:
         redis = await get_redis_async()
         pinned = await redis.eval(
@@ -539,10 +550,6 @@ def _as_owner(owner: "SandboxOwner | str") -> SandboxOwner:
     if isinstance(owner, SandboxOwner):
         return owner
     return SandboxOwner(kind="session", id=owner)
-
-
-def _sandbox_key(session_id: str) -> str:
-    return SandboxOwner(kind="session", id=session_id).key()
 
 
 async def _get_stored_sandbox_id(owner: SandboxOwner) -> str | None:
@@ -978,7 +985,7 @@ async def get_or_create_owner_sandbox(
                 logger.warning(
                     "[E2B] Reconnect to %.12s failed (%s); retrying once", value, exc
                 )
-                await asyncio.sleep(_RECONNECT_RETRY_DELAY_SECONDS)
+                await sleep(_RECONNECT_RETRY_DELAY_SECONDS)
                 continue
             if sandbox:
                 logger.info("[E2B] Reconnected to %.12s for %s", value, owner)
@@ -993,7 +1000,7 @@ async def get_or_create_owner_sandbox(
 
         if value == _CREATING_SENTINEL:
             # Another coroutine is creating — wait for it to finish.
-            await asyncio.sleep(_WAIT_INTERVAL_SECONDS)
+            await sleep(_WAIT_INTERVAL_SECONDS)
             continue
 
         # No sandbox and no active creation.  Our own image is built on the
@@ -1008,7 +1015,7 @@ async def get_or_create_owner_sandbox(
         )
         if not claimed:
             # Race lost — another coroutine just claimed it.
-            await asyncio.sleep(0.1)
+            await sleep(0.1)
             continue
 
         # We hold the slot — create the sandbox with per-attempt timeout and
@@ -1091,7 +1098,7 @@ async def get_or_create_owner_sandbox(
                         )
                         mounts = None
                     if attempt < _SANDBOX_CREATE_MAX_RETRIES:
-                        await asyncio.sleep(2 ** (attempt - 1))  # 1 s, 2 s
+                        await sleep(2 ** (attempt - 1))  # 1 s, 2 s
 
             if last_exc is not None:
                 # The template may have gone away since this process last
@@ -1380,7 +1387,7 @@ async def keep_sandbox_running(
 
 async def _extend_running_limit(sandbox: "AsyncSandbox", seconds: int) -> bool:
     """Set the box's limit to *seconds* from now unless it already ends later."""
-    wanted_end = time.time() + seconds
+    wanted_end = time() + seconds
     try:
         info = await asyncio.wait_for(
             sandbox.get_info(), timeout=_E2B_API_TIMEOUT_SECONDS

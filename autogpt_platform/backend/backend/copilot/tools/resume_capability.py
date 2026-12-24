@@ -1,10 +1,11 @@
 """Resume a ``run_capability`` call that paused for human review.
 
 Block reviews replay through the existing ``ContinueRunBlockTool`` path; MCP
-reviews (synthetic ``copilot-mcp-`` node ids) replay the stored call.  With
-``input_overrides`` the call is re-issued as a fresh run with the merged
-input, so every gate (credentials, review, spend) is evaluated again rather
-than trusting the stored approval for different data.
+reviews (synthetic ``copilot-mcp-`` node ids) replay the stored call. An
+approval covers the input the user saw and nothing else: an MCP call whose
+``input_overrides`` change its arguments is put to the user again, and a block
+call whose overrides change its input is refused, so the changed call goes
+through ``run_capability`` and its gates like any new call.
 """
 
 import logging
@@ -26,6 +27,7 @@ from backend.copilot.constants import (
 )
 from backend.copilot.model import ChatSession
 from backend.copilot.permissions import BLOCK_GATE, MCP_GATE
+from backend.copilot.tool_display import emit_tool_display_name
 from backend.data.db_accessors import review_db
 from backend.util.json import same_json
 
@@ -52,8 +54,9 @@ class ResumeCapabilityTool(BaseTool):
     def description(self) -> str:
         return (
             "Resume a run_capability call that returned review_required, after the "
-            "user approved it. Pass the review_id. input_overrides re-runs the call "
-            "with changed input instead (it may ask for approval again)."
+            "user approved it. Pass the review_id. input_overrides: changed MCP "
+            "arguments ask again; changed block input is refused (use "
+            "run_capability)."
         )
 
     @property
@@ -67,7 +70,7 @@ class ResumeCapabilityTool(BaseTool):
                 },
                 "input_overrides": {
                     "type": "object",
-                    "description": "Fields to change before re-running.",
+                    "description": "MCP arguments to change; asks again.",
                 },
             },
             "required": ["review_id"],
@@ -209,6 +212,8 @@ async def _resume_mcp(
             review_id=new_id,
             input_data=fresh.model_dump(),
         ).from_outside()
+    # Named as run_capability names an MCP call: "<host>: <tool>".
+    emit_tool_display_name(f"{server_host(payload.server_url)}: {payload.tool}")
     return await run_claimed(
         review_id,
         user_id,
@@ -236,7 +241,7 @@ async def _rerun_block(
     block = get_block(block_id)
     if block is not None and block.disabled:
         return await refuse_disabled_block(
-            block_id, review_id, user_id, session.session_id
+            block, review_id, user_id, session.session_id
         )
     # Before the claim, as on the plain resume: a refusal keeps the approval,
     # and a parallel resume never finds it held by a run that won't happen.
@@ -245,14 +250,24 @@ async def _rerun_block(
     ):
         return refusal
     stored = review.payload if isinstance(review.payload, dict) else {}
+    if not same_json({**stored, **input_overrides}, stored):
+        # A block call no longer opens a review of its own, so nothing would
+        # ask about the changed input: the approval stays with the input the
+        # user saw, and the changed call goes through run_capability.
+        return ErrorResponse(
+            message=(
+                "The input changed since the user approved this call, so the "
+                "approval doesn't cover it. Run the changed call with "
+                "run_capability, which checks it like any new call. To run "
+                "what the user approved, resume without input_overrides."
+            ),
+            session_id=session.session_id,
+        ).from_outside()
     return await run_claimed(
         review_id,
         user_id,
         session,
         lambda: RunBlockTool()._execute(
-            user_id,
-            session,
-            block_id=block_id,
-            input_data={**stored, **input_overrides},
+            user_id, session, block_id=block_id, input_data=stored
         ),
     )

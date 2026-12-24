@@ -112,7 +112,8 @@ def parse_jwt_token(token: str, audience: str = "authenticated") -> dict[str, An
     Parse and validate a JWT token.
 
     Tokens are verified against the JWK set published by the platform auth
-    service (`JWT_JWKS_URL`), which issues asymmetric (ES256) tokens only.
+    service (`JWT_JWKS_URL`), which issues asymmetric tokens (RS256;
+    `JWT_JWKS_ALGORITHMS` lists the algorithms accepted).
     Symmetrically signed (HS*) tokens are rejected outright; the shared-secret
     path that carried Supabase-issued sessions across the Better Auth cutover
     is no longer needed now that those sessions have expired.

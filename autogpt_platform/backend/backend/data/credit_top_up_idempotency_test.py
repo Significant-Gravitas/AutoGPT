@@ -1,11 +1,9 @@
-"""A top-up named by a request key charges at most once for that request, and
-the key survives activation so a repeat can find it."""
+"""A top-up named by a request key charges at most once for that request."""
 
 from contextlib import contextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-import stripe
 
 from backend.data.credit import UserCredit
 
@@ -33,6 +31,11 @@ def _ledger(credit: UserCredit, *, already_credited: bool, card_id: str = "pm_1"
             new_callable=AsyncMock,
             return_value=already_credited,
         ) as credited,
+        patch(
+            "backend.data.credit._pending_top_up_for_request",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
         patch.object(
             credit,
             "_add_transaction",
@@ -77,34 +80,14 @@ async def test_a_request_already_credited_is_not_charged_again():
 
 
 @pytest.mark.asyncio
-async def test_a_new_request_charges_and_keeps_its_key_through_activation():
+async def test_a_new_request_charges_under_its_key():
     credit = UserCredit()
-    with _ledger(credit, already_credited=False) as (_, add, enable, intent):
+    with _ledger(credit, already_credited=False) as (_, add, _, intent):
         await credit.top_up_credits("user-1", 500, idempotency_key="click-1")
 
     assert add.await_args.kwargs["metadata"].data["idempotency_key"] == "click-1"
-    # Activation replaces the row's metadata; the key must be in what it writes.
-    assert enable.await_args.kwargs["metadata"].data["idempotency_key"] == "click-1"
     stripe_key = intent.await_args.kwargs["idempotency_key"]
     assert stripe_key.startswith("top-up-")
-
-
-@pytest.mark.asyncio
-async def test_a_retry_after_a_timed_out_charge_asks_stripe_for_the_same_charge():
-    """Stripe charged but the call timed out, so nothing was credited. The
-    retry must send Stripe the same key, which returns that first charge."""
-    credit = UserCredit()
-    with _ledger(credit, already_credited=False) as (_, _, _, intent):
-        intent.side_effect = [
-            stripe.APIConnectionError("timed out"),
-            _succeeded("pi_ok"),
-        ]
-        with pytest.raises(stripe.APIConnectionError):
-            await credit.top_up_credits("user-1", 500, idempotency_key="click-1")
-        await credit.top_up_credits("user-1", 500, idempotency_key="click-1")
-
-    first, retry = (c.kwargs["idempotency_key"] for c in intent.await_args_list)
-    assert retry == first
 
 
 @pytest.mark.asyncio
@@ -131,9 +114,8 @@ async def test_separate_requests_get_separate_stripe_keys_within_stripes_limit()
 @pytest.mark.asyncio
 async def test_a_top_up_without_a_key_charges_as_before():
     credit = UserCredit()
-    with _ledger(credit, already_credited=False) as (credited, _, enable, intent):
+    with _ledger(credit, already_credited=False) as (credited, _, _, intent):
         await credit.top_up_credits("user-1", 500)
 
     credited.assert_not_awaited()
     assert "idempotency_key" not in intent.await_args.kwargs
-    assert "idempotency_key" not in enable.await_args.kwargs["metadata"].data

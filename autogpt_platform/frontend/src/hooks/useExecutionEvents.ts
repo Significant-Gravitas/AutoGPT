@@ -3,7 +3,13 @@
 import { useBackendAPI } from "@/lib/autogpt-server-api/context";
 import type { GraphExecution, GraphID } from "@/lib/autogpt-server-api/types";
 import * as Sentry from "@sentry/nextjs";
+import {
+  hashKey,
+  type QueryClient,
+  type QueryKey,
+} from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
+import { getTenantEntityKey } from "@/services/org-team/identity";
 
 type ExecutionEventHandler = (execution: GraphExecution) => void;
 
@@ -15,9 +21,23 @@ export const EXECUTION_REFETCH_THROTTLE_MS = 2000;
 // 500, which leaves room for the run and builder pages.
 export const MAX_GRAPH_SUBSCRIPTIONS = 500;
 
+interface GraphScope {
+  graphId: GraphID | string;
+  organizationId: string | null;
+  teamId: string | null;
+}
+
+type ScopeTuple = [
+  graphId: string,
+  organizationId: string | null,
+  teamId: string | null,
+];
+
 interface UseExecutionEventsOptions {
   graphId?: GraphID | string | null;
-  graphIds?: (GraphID | string)[];
+  organizationId?: string | null;
+  teamId?: string | null;
+  graphScopes?: GraphScope[];
   enabled?: boolean;
   /**
    * Call `onExecutionUpdate` at most once per this many milliseconds: the
@@ -26,6 +46,13 @@ interface UseExecutionEventsOptions {
    */
   throttleMs?: number;
   onExecutionUpdate?: ExecutionEventHandler;
+  /**
+   * Called whenever live state should be re-read, because updates may have
+   * been missed: after the socket reconnects, once the server has these
+   * subscriptions again, and after a subscribe that failed settles on a
+   * retry, on any connection, the first included. Refetch here.
+   */
+  onReconnect?: () => void;
 }
 
 /**
@@ -34,70 +61,114 @@ interface UseExecutionEventsOptions {
  *
  * @param options - Configuration options
  * @param options.graphId - The graph ID to subscribe to (single graph)
- * @param options.graphIds - Array of graph IDs to subscribe to (multiple graphs)
+ * @param options.organizationId - The single graph's organization
+ * @param options.teamId - The single graph's team (null for org-home)
+ * @param options.graphScopes - Graphs to subscribe to, each in its own scope
  * @param options.enabled - Whether the subscription is enabled (default: true)
  * @param options.throttleMs - Deliver at most one update per this many ms
  * @param options.onExecutionUpdate - Callback invoked when an execution is updated
+ * @param options.onReconnect - Callback invoked after a reconnect, to refetch
  */
 export function useExecutionEvents({
   graphId,
-  graphIds,
+  organizationId,
+  teamId,
+  graphScopes,
   enabled = true,
   throttleMs,
   onExecutionUpdate,
+  onReconnect,
 }: UseExecutionEventsOptions) {
   const api = useBackendAPI();
   const onExecutionUpdateRef = useRef(onExecutionUpdate);
+  const onReconnectRef = useRef(onReconnect);
 
   useEffect(() => {
     onExecutionUpdateRef.current = onExecutionUpdate;
-  }, [onExecutionUpdate]);
+    onReconnectRef.current = onReconnect;
+  }, [onExecutionUpdate, onReconnect]);
 
-  // Keyed on the IDs' content, so an equal array built on every render of
+  // Keyed on the scopes' content, so an equal list built on every render of
   // the caller does not tear the subscription down and send it again.
-  const idsKey = (graphIds || (graphId ? [graphId] : []))
-    .slice(0, MAX_GRAPH_SUBSCRIPTIONS)
-    .map((id) => String(id))
-    .join(",");
+  const scopesKey = getScopesKey(
+    (
+      graphScopes ||
+      (graphId
+        ? [
+            {
+              graphId,
+              organizationId: organizationId ?? null,
+              teamId: teamId ?? null,
+            },
+          ]
+        : [])
+    ).slice(0, MAX_GRAPH_SUBSCRIPTIONS),
+  );
 
   useEffect(() => {
     if (!enabled) return;
-    if (idsKey === "") return;
 
-    const normalizedIds = new Set(idsKey.split(","));
-    const subscribedIds = new Set<string>();
+    const scopes = (JSON.parse(scopesKey) as ScopeTuple[]).map(
+      ([scopeGraphId, scopeOrganizationId, scopeTeamId]) => ({
+        graphId: scopeGraphId,
+        organizationId: scopeOrganizationId,
+        teamId: scopeTeamId,
+        key: getTenantEntityKey(scopeGraphId, scopeOrganizationId, scopeTeamId),
+      }),
+    );
+    if (scopes.length === 0) return;
+
+    const scopeKeys = new Set(scopes.map((scope) => scope.key));
+    const subscribedScopes = new Set<string>();
     const throttle = createThrottle((execution: GraphExecution) => {
       onExecutionUpdateRef.current?.(execution);
     }, throttleMs);
 
     const handleExecutionEvent = (execution: GraphExecution) => {
-      if (!normalizedIds.has(String(execution.graph_id))) return;
+      const executionKey = getTenantEntityKey(
+        String(execution.graph_id),
+        execution.organization_id,
+        execution.team_id,
+      );
+      if (!scopeKeys.has(executionKey)) return;
       throttle.call(execution);
     };
 
     const connectHandler = api.onWebSocketConnect(() => {
-      normalizedIds.forEach((id) => {
+      scopes.forEach((scope) => {
         // Track subscriptions to avoid duplicate subscriptions
-        if (subscribedIds.has(id)) return;
-        subscribedIds.add(id);
+        if (subscribedScopes.has(scope.key)) return;
+        subscribedScopes.add(scope.key);
 
-        api.subscribeToGraphExecutions(id as GraphID).catch((error) => {
-          console.error(
-            `Failed to subscribe to execution updates for graph ${id}:`,
-            error,
-          );
-          Sentry.captureException(error, {
-            tags: { graphId: id },
+        api
+          .subscribeToGraphExecutions(
+            scope.graphId as GraphID,
+            scope.organizationId,
+            scope.teamId,
+          )
+          .catch((error) => {
+            console.error(
+              `Failed to subscribe to execution updates for graph ${scope.graphId}:`,
+              error,
+            );
+            Sentry.captureException(error, {
+              tags: { graphId: scope.graphId },
+            });
+            subscribedScopes.delete(scope.key);
           });
-          subscribedIds.delete(id);
-        });
       });
     });
 
     // A new connection starts with no subscriptions on the server, so the
     // next connect must send them all again.
     const disconnectHandler = api.onWebSocketDisconnect(() => {
-      subscribedIds.clear();
+      subscribedScopes.clear();
+    });
+
+    // Keyed to the reconnect, not to this effect: a new ID list subscribes
+    // again without asking for a refetch.
+    const reconnectHandler = api.onWebSocketReconnect(() => {
+      onReconnectRef.current?.();
     });
 
     const messageHandler = api.onWebSocketMessage(
@@ -110,13 +181,57 @@ export function useExecutionEvents({
     return () => {
       connectHandler();
       disconnectHandler();
+      reconnectHandler();
       messageHandler();
       throttle.flush();
       // Note: Backend automatically cleans up subscriptions on websocket disconnect
       // If IDs change while connected, old subscriptions remain but are filtered client-side
-      subscribedIds.clear();
+      subscribedScopes.clear();
     };
-  }, [api, idsKey, enabled, throttleMs]);
+  }, [api, scopesKey, enabled, throttleMs]);
+}
+
+/** One string per set of scopes, whatever order the caller lists them in. */
+function getScopesKey(scopes: GraphScope[]) {
+  const tuples = new Map<string, ScopeTuple>();
+  for (const scope of scopes) {
+    const tuple: ScopeTuple = [
+      String(scope.graphId),
+      scope.organizationId,
+      scope.teamId,
+    ];
+    tuples.set(JSON.stringify(tuple), tuple);
+  }
+  return JSON.stringify(
+    [...tuples.entries()]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([, tuple]) => tuple),
+  );
+}
+
+// Per client, the queries asked to refetch in the current task.
+const refetchingNow = new WeakMap<QueryClient, Set<string>>();
+
+/**
+ * Refetches `queryKey` from an `onReconnect`. Every view runs its handler in
+ * the same task, so for a query several views share only the first refetches;
+ * another call would cancel that request and start its own.
+ */
+export function refetchAfterReconnect(
+  queryClient: QueryClient,
+  queryKey: QueryKey,
+) {
+  const hashes = refetchingNow.get(queryClient) ?? new Set<string>();
+  refetchingNow.set(queryClient, hashes);
+  const hash = hashKey(queryKey);
+  if (hashes.has(hash)) return;
+  hashes.add(hash);
+  queueMicrotask(() => hashes.delete(hash));
+  // A fetch already under way may have read before the reconnect, and with
+  // nothing cached yet invalidating would wait for it instead of reading again.
+  void queryClient
+    .cancelQueries({ queryKey })
+    .then(() => queryClient.invalidateQueries({ queryKey }));
 }
 
 function createThrottle<T>(fn: (value: T) => void, waitMs?: number) {

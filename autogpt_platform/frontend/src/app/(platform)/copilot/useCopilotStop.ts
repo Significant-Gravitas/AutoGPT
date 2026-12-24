@@ -2,6 +2,8 @@ import { postV2CancelSessionTask } from "@/app/api/__generated__/endpoints/chat/
 import { toast } from "@/components/molecules/Toast/use-toast";
 import type { UIMessage } from "ai";
 import { resolveInProgressTools } from "./helpers";
+import type { CopilotTenantScope } from "./helpers";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 
 /**
  * User-visible marker appended to the last assistant message so the UI
@@ -14,8 +16,7 @@ export const CANCELLED_MARKER = "[__COPILOT_ERROR_f7a1__] Operation cancelled";
 
 interface UseCopilotStopArgs {
   sessionId: string | null;
-  /** Aborts the stream and marks the turn stopped on screen, synchronously,
-   *  so the UI reflects the click before the cancel POST returns. */
+  sessionTenantScope?: CopilotTenantScope;
   stopStream: () => void;
   /** Flipped to `true` so the stream's onError/onFinish callbacks don't
    *  misinterpret the resulting AbortError as a disconnect + reconnect. */
@@ -33,9 +34,13 @@ interface UseCopilotStopArgs {
  *   3. asynchronously tell the backend executor to actually stop the task,
  *      surfacing a toast when the cancel was published but not yet
  *      confirmed (the task should stop shortly) or failed outright.
+ *
+ * Resolves with the follow-ups the backend discarded unread once it took the
+ * cancel, or `null` when it did not or can't tell which it discarded.
  */
 export function useCopilotStop({
   sessionId,
+  sessionTenantScope,
   stopStream,
   isUserStoppingRef,
   setIsUserStopping,
@@ -45,9 +50,16 @@ export function useCopilotStop({
     setIsUserStopping(true);
     stopStream();
 
-    if (!sessionId) return;
+    if (!sessionId) return null;
     try {
-      const res = await postV2CancelSessionTask(sessionId);
+      const res = await postV2CancelSessionTask(
+        sessionId,
+        getTenantRequestInit(
+          sessionTenantScope?.organizationId,
+          sessionTenantScope?.teamId,
+          sessionTenantScope !== undefined,
+        ),
+      );
       if (
         res.status === 200 &&
         "reason" in res.data &&
@@ -59,12 +71,14 @@ export function useCopilotStop({
             "The cancel was sent but not yet confirmed. The task should stop shortly.",
         });
       }
+      return res.status === 200 ? (res.data.discarded_messages ?? null) : null;
     } catch {
       toast({
         title: "Could not stop the task",
         description: "The task may still be running in the background.",
         variant: "destructive",
       });
+      return null;
     }
   }
 

@@ -1,7 +1,16 @@
+---
+description: Order 3D-printed parts from Slant3D, or estimate an order and its shipping cost with an uncharged draft.
+layout:
+  description:
+    visible: false
+---
+
 # Slant3D Order
 <!-- MANUAL: file_description -->
 Blocks for managing 3D print orders through Slant3D.
 <!-- END MANUAL -->
+
+[Slant 3D on AutoGPT](https://agpt.co/integrations/slant3d/)
 
 ## Slant3D Create Order
 

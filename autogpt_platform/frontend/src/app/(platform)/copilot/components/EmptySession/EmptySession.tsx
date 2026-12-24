@@ -28,8 +28,14 @@ import {
   getGreetingName,
   getIntroLine,
 } from "./helpers";
+import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
+import { CreateSurface } from "@/components/contextual/TeamPicker/helpers";
 import { useHomeComposer } from "./useHomeComposer";
 import { useRecipientPicker } from "./useRecipientPicker";
+import { usePrivateResourceScope } from "@/services/org-team/private-resource-scope";
+import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
+import { useCopilotTenantScope } from "../../CopilotTenantScopeContext";
+import { duration } from "@/components/styles/motion";
 
 interface Props {
   isCreatingSession: boolean;
@@ -47,6 +53,10 @@ interface Props {
   isInteractionLocked?: boolean;
   isKickoffStarting?: boolean;
   expertName?: string;
+  createTeamId: string | null;
+  onCreateTeamChange: (teamId: string | null) => void;
+  isTeamContextReady: boolean;
+  canSelectCreateTeam: boolean;
   /** Expert the new conversation will address; scopes workspace-file pickers. */
   expertId?: string | null;
   /** Starts voice mode from the + menu. Absent when the flag is off. */
@@ -72,6 +82,10 @@ export function EmptySession({
   isInteractionLocked,
   isKickoffStarting,
   expertName,
+  createTeamId,
+  onCreateTeamChange,
+  isTeamContextReady,
+  canSelectCreateTeam,
   expertId = null,
   voiceMode,
   modeSelector,
@@ -105,7 +119,20 @@ export function EmptySession({
     isLoadingRecipient,
     selectRecipient,
   } = useRecipientPicker();
-  const isComposerDisabled = isCreatingSession || !!isInteractionLocked;
+  // An organization whose plan has ended is read-only: no new chats start.
+  // The organization the new chat runs in decides: an expert's, where the
+  // expert was hired (the roster lists only that organization's experts),
+  // or the one a chat with Otto would be made in.
+  const { organizationId } = useCopilotTenantScope();
+  const rosterScope = usePrivateResourceScope();
+  const { readOnlyReason } = useOrgPlanStatus(
+    selectedExpert ? rosterScope.organizationId : organizationId,
+  );
+  const isComposerDisabled =
+    isCreatingSession ||
+    !!isInteractionLocked ||
+    !isTeamContextReady ||
+    readOnlyReason !== null;
   const suggestions = useSuggestedTasks({
     surface: intro.isVisible ? "intro" : "home",
     onSend: onStartTask ?? onSend,
@@ -150,14 +177,14 @@ export function EmptySession({
     <div className="relative flex h-full flex-1 items-start justify-center overflow-y-auto px-0 py-5 md:px-6 md:py-10">
       {/* Which connection the new chat runs on, kept out of the composer and
           in the page corner, level with the inset header's controls. */}
-      <div className="absolute top-3 right-3 z-30 empty:hidden">
+      <div className="absolute top-3 right-3 z-floating empty:hidden">
         <ConnectionPicker className="ml-0" />
       </div>
       <motion.div
-        className={cn("relative z-10 w-full text-center", "max-w-[1120px]")}
+        className={cn("relative z-raised w-full text-center", "max-w-[1120px]")}
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
-        transition={{ duration: 0.3 }}
+        transition={{ duration: duration.slow }}
       >
         <div className="mx-auto max-w-[52rem] pt-6">
           {intro.isVisible ? (
@@ -189,9 +216,17 @@ export function EmptySession({
               the greeting page instead of sitting under a bare hero. */}
           {!intro.isAwaitingGreeting && (
             <div className={cn("mb-6", intro.isVisible && "max-w-[48rem]")}>
-              {isLocalPCEnabled || newChatExecutionTarget.kind === "local" ? (
-                <ExecutionTargetPicker />
-              ) : null}
+              {canSelectCreateTeam && (
+                <div className="mb-2 flex justify-end px-2">
+                  <TeamPicker
+                    surfaceKey={CreateSurface.Copilot}
+                    hasTeams={canSelectCreateTeam}
+                    value={createTeamId}
+                    onChange={onCreateTeamChange}
+                    wrapperClassName="w-56 text-left"
+                  />
+                </div>
+              )}
               <div
                 {...tourTarget("composer")}
                 className={cn(
@@ -220,11 +255,12 @@ export function EmptySession({
                   atReset={atReset}
                   isUploadingFiles={isUploadingFiles}
                   placeholder={
-                    atReset
+                    readOnlyReason ??
+                    (atReset
                       ? SEND_AT_RESET_PLACEHOLDER
                       : selectedExpert
                         ? getExpertInputPlaceholder(selectedExpert.name)
-                        : inputPlaceholder
+                        : inputPlaceholder)
                   }
                   className={cn(
                     "w-full max-md:[&_[data-slot=input-group-control]]:min-h-16",
@@ -239,6 +275,13 @@ export function EmptySession({
                     intro.isVisible ? recipientPicker : undefined
                   }
                 />
+                {/* Where the chat runs, as a quiet row on the composer's own
+                    edges. Not in the card's bottom row: that already holds
+                    the +, the overflow menu, the mic and send, and has no
+                    room for a computer and a folder at phone width. */}
+                {isLocalPCEnabled || newChatExecutionTarget.kind === "local" ? (
+                  <ExecutionTargetPicker />
+                ) : null}
                 {lowHint}
               </div>
             </div>

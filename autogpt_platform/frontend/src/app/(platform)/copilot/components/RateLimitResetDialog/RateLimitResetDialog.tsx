@@ -80,10 +80,10 @@ export function RateLimitResetDialog({
       },
     });
   const copy = usagePresentation(model, offer?.usageMultiplier);
-  // A top-tier plan has no upgrade to lead with, so waiting for the reset
-  // leads instead.
+  // Where no upgrade is offered (a top tier, or a team's plan), waiting for the
+  // reset leads.
   const waitTitle =
-    wait && model.isTopTier ? budgetOutTitle(wait.window) : null;
+    wait && !model.offersUpgrade ? budgetOutTitle(wait.window) : null;
   // Relative to the clock, so read on every render rather than cached.
   const resetSentence = useReadEveryRender(() =>
     wait ? budgetResetSentence(wait) : null,
@@ -109,14 +109,14 @@ export function RateLimitResetDialog({
       variant="compact"
       title={
         <div className="pr-6">
-          <Text tone="muted" variant="small-tight" className="mb-2">
+          <Text tone="muted" variant="small" leading="4" className="mb-2">
             {checking
               ? "Checking your allowance"
               : unavailable
                 ? "Usage temporarily unavailable"
                 : copy.eyebrow}
           </Text>
-          <Text as="span" variant="h3" className="!leading-8">
+          <Text as="span" variant="h3" leading="8">
             {checking
               ? "One moment. Your work is saved."
               : unavailable
@@ -135,12 +135,12 @@ export function RateLimitResetDialog({
     >
       <Dialog.Content>
         {checking ? (
-          <Text tone="muted" variant="body-tight" role="status">
+          <Text tone="muted" variant="body" leading="5" role="status">
             Refreshing your plan and usage…
           </Text>
         ) : unavailable ? (
           <div className="space-y-5">
-            <Text tone="muted" variant="body" className="!text-body !leading-6">
+            <Text tone="muted" variant="body" leading="6">
               Your work is saved. Try again to check your allowance before
               continuing.
             </Text>
@@ -148,11 +148,7 @@ export function RateLimitResetDialog({
           </div>
         ) : (
           <>
-            <Text
-              tone="muted"
-              variant="body"
-              className="mb-5 !text-body !leading-6"
-            >
+            <Text tone="muted" variant="body" leading="6" className="mb-5">
               {waitTitle && wait ? resetSentence : copy.description}
             </Text>
             {copy.trialSpent && (
@@ -191,10 +187,17 @@ export function RateLimitResetDialog({
                   Review billing details
                 </Button>
               ))}
-            {isBillingEnabled && model.isTopTier && (
+            {copy.teamNote && (
+              <Text variant="small" tone="muted">
+                {copy.teamNote}
+              </Text>
+            )}
+            {isBillingEnabled && model.isTopTier && !model.isTeamPlan && (
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-base p-4">
                 <div>
-                  <Text variant="small-medium">Need more capacity?</Text>
+                  <Text variant="small" weight="medium">
+                    Need more capacity?
+                  </Text>
                   <Text tone="muted" variant="small" className="mt-1">
                     We’ll help find the right fit.
                   </Text>

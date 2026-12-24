@@ -456,6 +456,63 @@ describe("useAutoRefillCard", () => {
     await waitFor(() => expect(result.current.open).toBe(false));
   });
 
+  it("a first save's reload keeps the key of a same-value Save still in flight", async () => {
+    const keys: (string | null)[] = [];
+    let gets = 0;
+    const reload = holdRequests();
+    const second = holdRequests();
+    server.use(
+      http.get("*/api/credits/auto-top-up", async () => {
+        gets += 1;
+        if (gets === 2) await reload.released;
+        return HttpResponse.json({ amount: 0, threshold: 0 });
+      }),
+      http.post("*/api/credits/auto-top-up", async ({ request }) => {
+        keys.push(request.headers.get("Idempotency-Key"));
+        if (keys.length !== 2) return HttpResponse.json({});
+        await second.released;
+        return HttpResponse.json({}, { status: 504 });
+      }),
+    );
+
+    const { result } = renderHook(() => useAutoRefillCard(), {
+      wrapper: makeWrapper(),
+    });
+
+    try {
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+      act(() => result.current.setOpen(true));
+      await waitFor(() => expect(result.current.threshold).toBe("5"));
+      act(() => {
+        result.current.setThreshold("10");
+        result.current.setRefillAmount("10");
+      });
+
+      act(() => result.current.save());
+      await waitFor(() => expect(gets).toBe(2));
+      await waitFor(() => expect(result.current.isSaving).toBe(false));
+
+      act(() => result.current.save());
+      await waitFor(() => expect(keys).toHaveLength(2));
+
+      act(() => reload.release());
+      await waitFor(() => expect(result.current.open).toBe(false));
+      act(() => second.release());
+      await waitFor(() => expect(result.current.isSaving).toBe(false));
+
+      act(() => result.current.setOpen(true));
+      act(() => result.current.save());
+      await waitFor(() => expect(keys).toHaveLength(3));
+    } finally {
+      act(() => {
+        reload.release();
+        second.release();
+      });
+    }
+    expect(keys[0]).toEqual(expect.any(String));
+    expect(keys[2]).toBe(keys[0]);
+  });
+
   function renderAutoRefillWithResponses(
     statuses: number[],
     config = { amount: 1000, threshold: 500 },

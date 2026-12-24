@@ -1,8 +1,15 @@
+---
+description: Find a voice ID from ElevenLabs, Microsoft Azure or Amazon Polly to enter in the voice_id field of AutoGPT's D-ID talking avatar block.
+layout:
+  description:
+    visible: false
+---
+
 # Find available voices for D-ID
 
 1. **ElevenLabs**
-   - Select any voice from the voice list: https://api.elevenlabs.io/v1/voices
-   - Copy the voice_id
+   - List the ElevenLabs voices with D-ID's [Get Voices](https://docs.d-id.com/reference/voices) request, with `provider` set to `elevenlabs`, and select one
+   - Copy the voice's id
    - Use it as a string in the voice_id field in the CreateTalkingAvatarClip Block
 
 2. **Microsoft Azure Voices**

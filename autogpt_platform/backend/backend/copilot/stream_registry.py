@@ -87,6 +87,10 @@ logger = logging.getLogger(__name__)
 
 # The error a turn ends with when the user stopped it.
 CANCELLED_MESSAGE = "Operation cancelled"
+# Set on a running turn's meta by the user's Stop to a unix time: until then the
+# pending-message gate refuses its follow-ups, so a message sent after Stop
+# starts the next turn.
+STOP_HOLD_FIELD = "stop_held_until"
 config = ChatConfig()
 _notification_bus = AsyncRedisNotificationEventBus()
 
@@ -170,9 +174,17 @@ class ActiveSession:
     turn_id: str = ""
     blocking: bool = False  # If True, HTTP request is waiting for completion
     status: Literal["running", "completed", "failed"] = "running"
+    stop_held_until: float = 0.0
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
-    asyncio_task: asyncio.Task | None = None
     checkpoint: TurnCheckpoint | None = None
+    # Who sent the turn's message, when that isn't ``user_id``: in a
+    # multiplayer chat the turn runs as its sender while ``user_id`` stays
+    # the creator whose running slot it holds.
+    actor_user_id: str | None = None
+
+    @property
+    def sender_id(self) -> str | None:
+        return self.actor_user_id or self.user_id
 
 
 def _get_session_meta_key(session_id: str) -> str:
@@ -232,6 +244,8 @@ def _parse_session_meta(meta: dict[Any, Any], session_id: str = "") -> ActiveSes
         turn_id=meta.get("turn_id", "") or session_id,
         blocking=meta.get("blocking") == "1",
         status=meta.get("status", "running"),  # type: ignore[arg-type]
+        stop_held_until=float(meta.get(STOP_HOLD_FIELD) or 0),
+        actor_user_id=meta.get("actor_user_id", "") or None,
         created_at=created_at,
     )
 
@@ -243,6 +257,7 @@ async def create_session(
     tool_name: str,
     turn_id: str = "",
     blocking: bool = False,
+    actor_user_id: str | None = None,
 ) -> ActiveSession:
     """Create a new streaming session in Redis (keyed by session_id).
 
@@ -280,6 +295,7 @@ async def create_session(
         tool_name=tool_name,
         turn_id=turn_id,
         blocking=blocking,
+        actor_user_id=actor_user_id,
     )
 
     # Store metadata in Redis
@@ -300,11 +316,13 @@ async def create_session(
         mapping={
             "session_id": session_id,
             "user_id": user_id or "",
+            "actor_user_id": actor_user_id or "",
             "tool_call_id": tool_call_id,
             "tool_name": tool_name,
             "turn_id": turn_id,
             "blocking": "1" if blocking else "0",
             "status": session.status,
+            STOP_HOLD_FIELD: "",
             "error_message": "",
             "error_code": "",
             "created_at": session.created_at.isoformat(),
@@ -554,6 +572,7 @@ async def subscribe_to_session(
     last_message_id: str = "0-0",
     *,
     include_suppressed_errors: bool = False,
+    shared: bool = False,
 ) -> asyncio.Queue[StreamEntry] | None:
     """Subscribe to the session's current turn, replaying every stored entry
     after ``last_message_id`` and then following the live ones.
@@ -570,7 +589,7 @@ async def subscribe_to_session(
 
     redis = await get_redis_async()
     meta = await _read_meta_with_retry(redis, session_id, log_meta)
-    if not meta or not _owned_by(meta, user_id, log_meta):
+    if not meta or not _owned_by(meta, user_id, log_meta, shared):
         return None
 
     session = _parse_session_meta(meta, session_id)
@@ -621,6 +640,8 @@ async def subscribe_to_turn(
     user_id: str | None,
     turn_id: str,
     after: str,
+    *,
+    shared: bool = False,
 ) -> asyncio.Queue[StreamEntry]:
     """Every stored entry of ``turn_id`` after the cursor ``after``, then its
     live ones while it runs.
@@ -632,7 +653,7 @@ async def subscribe_to_turn(
     log_meta = {"component": "StreamRegistry", "session_id": session_id}
     redis: Any = await get_redis_async()
     meta = await redis.hgetall(_get_session_meta_key(session_id))
-    if not meta or not _owned_by(meta, user_id, log_meta):
+    if not meta or not _owned_by(meta, user_id, log_meta, shared):
         raise TurnStreamGone()
     active = _parse_session_meta(meta, session_id)
     if active.turn_id != turn_id:
@@ -711,8 +732,16 @@ async def _read_meta_with_retry(
 
 
 def _owned_by(
-    meta: dict[Any, Any], user_id: str | None, log_meta: dict[str, Any]
+    meta: dict[Any, Any],
+    user_id: str | None,
+    log_meta: dict[str, Any],
+    shared: bool = False,
 ) -> bool:
+    """Whether *user_id* may follow the session's turn. ``shared`` is the
+    caller's word that it already checked this person is in the multiplayer
+    chat, whose turns run as whichever of its people sent them."""
+    if shared:
+        return True
     owner = meta.get("user_id", "") or None
     if owner and owner != user_id:
         logger.warning(
@@ -1129,6 +1158,7 @@ async def mark_session_completed(
     error_code: str | None = None,
     skip_error_publish: bool = False,
     turn_id: str = "",
+    turn_origin: str | None = None,
 ) -> bool:
     """Mark a session as completed, then publish StreamFinish.
 
@@ -1154,6 +1184,8 @@ async def mark_session_completed(
             published to the stream (e.g. via stream_and_publish).
         turn_id: The finishing turn. When given, a session whose meta already
             belongs to a later turn is left alone.
+        turn_origin: What started the turn, passed on with the completion
+            notification so a phone push can skip turns nobody sent.
 
     Returns:
         True if session was newly marked completed, False if already completed/failed
@@ -1327,6 +1359,8 @@ async def mark_session_completed(
                             event="session_completed",
                             session_id=session_id,
                             status=status,
+                            cancelled=error_message == CANCELLED_MESSAGE,
+                            turn_origin=turn_origin,
                         ),
                     )
                 )
@@ -1388,42 +1422,11 @@ async def get_session(session_id: str) -> ActiveSession | None:
     return _parse_session_meta(meta, session_id)
 
 
-async def get_session_with_expiry_info(
-    session_id: str,
-) -> tuple[ActiveSession | None, str | None]:
-    """Get a session by its ID with expiration detection.
-
-    Returns (session, error_code) where error_code is:
-    - None if session found
-    - "SESSION_EXPIRED" if stream exists but metadata is gone (TTL expired)
-    - "SESSION_NOT_FOUND" if neither exists
-
-    Args:
-        session_id: Session ID to look up
-
-    Returns:
-        Tuple of (ActiveSession or None, error_code or None)
-    """
-    redis = await get_redis_async()
-    meta_key = _get_session_meta_key(session_id)
-
-    meta: dict[Any, Any] = await redis.hgetall(meta_key)  # type: ignore[misc]
-
-    if not meta:
-        # Metadata expired — we can't resolve turn_id, so check using
-        # session_id as a best-effort fallback for the stream key.
-        stream_key = _get_turn_stream_key(session_id)
-        stream_len = await redis.xlen(stream_key)
-        if stream_len > 0:
-            return None, "SESSION_EXPIRED"
-        return None, "SESSION_NOT_FOUND"
-
-    return _parse_session_meta(meta, session_id), None
-
-
 async def get_active_session(
     session_id: str,
     user_id: str | None = None,
+    *,
+    shared: bool = False,
 ) -> tuple[ActiveSession | None, str]:
     """Get the active (running) session, if any.
 
@@ -1451,7 +1454,7 @@ async def get_active_session(
         return None, "0-0"
 
     # Validate ownership - if session has an owner, requester must match
-    if session_user_id and user_id != session_user_id:
+    if not shared and session_user_id and user_id != session_user_id:
         return None, "0-0"
 
     # Check if session is stale (running beyond tool timeout + buffer).

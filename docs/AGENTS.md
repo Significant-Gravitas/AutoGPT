@@ -2,7 +2,7 @@
 
 ## Where a Document Goes
 
-- **Published pages** live in `docs/home/`, `docs/platform/` and `docs/integrations/`. GitBook publishes them at agpt.co/docs, and a page appears on the site once that folder's `SUMMARY.md` lists it. Put a page there only if it is written for people outside the team: people using, self-hosting or contributing to AutoGPT.
+- **Published pages** live in `docs/home/`, `docs/platform/`, `docs/integrations/`, `docs/classic/` and `docs/contribute/`. GitBook publishes them at agpt.co/docs, and a page appears on the site once that folder's `SUMMARY.md` lists it. Put a page there only if it is written for people outside the team: people using, self-hosting or contributing to AutoGPT.
 - **Engineering notes** live in `docs/engineering/`: the team's working documents, such as analytics and tracking plans, rollout plans, runbooks, internal references, and design and architecture notes. They are not on the docs site. Don't list one in a `SUMMARY.md`.
 
 `docs/engineering/` is not private. The repository is public and AutoPilot's documentation search indexes the folder, so keep secrets and confidential material out of it, as with any file in the repository.
@@ -15,7 +15,7 @@ Every Markdown page under `docs/platform/` must be listed in `docs/platform/SUMM
 
 ## Block Documentation Manual Sections
 
-When updating manual sections (`<!-- MANUAL: ... -->`) in block documentation files (e.g., `docs/integrations/basic.md`), follow these formats:
+When updating manual sections (`<!-- MANUAL: ... -->`) in block documentation files (e.g., `docs/integrations/block-integrations/basic.md`), follow these formats:
 
 ### How It Works Section
 

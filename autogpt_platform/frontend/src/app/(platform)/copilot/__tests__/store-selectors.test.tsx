@@ -104,13 +104,18 @@ describe("copilot UI store readers", () => {
     expect(counter.renders).toBe(before);
 
     act(() => {
-      useCopilotUIStore
-        .getState()
-        .setSessionToDelete({ id: "s1", title: "A chat" });
+      useCopilotUIStore.getState().setSessionToDelete({
+        id: "s1",
+        title: "A chat",
+        organizationId: null,
+        teamId: null,
+      });
     });
     expect(result.current.sessionToDelete).toEqual({
       id: "s1",
       title: "A chat",
+      organizationId: null,
+      teamId: null,
     });
   });
 

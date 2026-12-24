@@ -7,11 +7,14 @@ import {
 } from "./helpers";
 import { formatPaymentDue } from "./payment";
 
+const TEAM_USAGE_NOTE =
+  "Your organization's plan sets this limit. Its owner, admins and billing managers can ask AutoGPT for more.";
+
 export function usagePresentation(
   experience: UsageExperience,
   usageMultiplier?: number,
 ) {
-  const { tier, window, isTopTier, isActiveTrial } = experience;
+  const { tier, window, offersUpgrade, isActiveTrial } = experience;
   if (experience.inactiveTrialStatus) {
     const canceled = experience.inactiveTrialStatus === "canceled";
     const payment = experience.inactiveTrialStatus === "payment_failed";
@@ -37,6 +40,21 @@ export function usagePresentation(
       supportLabel: "Contact support",
       secondary: "Back to my work",
       trialSpent: false,
+      teamNote: null,
+    };
+  }
+  if (experience.needsTeamPlan) {
+    const title = "Your organization needs an active plan";
+    return {
+      eyebrow: "No active plan",
+      title,
+      noticeTitle: title,
+      description:
+        "Its owner, admins and billing managers can contact AutoGPT to start or renew one. Your chats, workflows and results are saved.",
+      supportLabel: "Contact support",
+      secondary: "Back to my work",
+      trialSpent: false,
+      teamNote: null,
     };
   }
   const trialSpent = isActiveTrial && window === "trial";
@@ -48,7 +66,7 @@ export function usagePresentation(
     : "You can continue when your allowance refreshes";
   const title = trialSpent
     ? "You’ve used your trial allowance"
-    : isTopTier
+    : !offersUpgrade
       ? resume
       : window === "weekly"
         ? "You’ve hit this week’s limit"
@@ -61,7 +79,7 @@ export function usagePresentation(
       ? experience.freshProUsage
         ? formatTrialStartDescription(experience.trialEndsAt)
         : "Choose your next plan to continue. Your chats, workflows and results are saved."
-      : isTopTier
+      : !offersUpgrade
         ? "Your chats, workflows and results are saved."
         : !experience.resetsAt
           ? "Choose a plan to continue. Your chats, workflows and results are saved."
@@ -82,5 +100,8 @@ export function usagePresentation(
         ? "Wait for reset"
         : "Back to my work",
     trialSpent,
+    // In place of the upgrade a person would be offered.
+    teamNote:
+      experience.isTeamPlan && tier !== "NO_TIER" ? TEAM_USAGE_NOTE : null,
   };
 }

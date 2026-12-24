@@ -1,5 +1,6 @@
 import { useEffect, useInsertionEffect, useRef } from "react";
 import { pendingUploadKey, useCopilotStreamStore } from "./copilotStreamStore";
+import type { ReplyTimingStart } from "./helpers/replyTiming";
 import { toastSendFailure } from "./helpers/sendFailureToast";
 import type { ExpertKickoffMetadata } from "./expertKickoff";
 import {
@@ -17,10 +18,16 @@ import {
 import { useCopilotUIStore } from "./store";
 import type { SendInput } from "./stream/turnRuntime";
 
-type SendMessageFn = (message: SendInput) => Promise<void>;
+type SendMessageFn = (
+  message: SendInput,
+  timing?: ReplyTimingStart,
+) => Promise<void>;
 
 interface Args {
   sessionId: string | null;
+  isSessionScopeReady: boolean;
+  sessionOrganizationId?: string | null;
+  sessionTeamId?: string | null;
   sendMessage: SendMessageFn;
   createSession: (options?: {
     expertKickoff?: boolean;
@@ -41,6 +48,9 @@ interface Args {
  */
 export function useSendMessage({
   sessionId,
+  isSessionScopeReady,
+  sessionOrganizationId,
+  sessionTeamId,
   sendMessage,
   createSession,
   isUserStoppingRef,
@@ -54,7 +64,15 @@ export function useSendMessage({
   const isCreatingSessionRef = useRef(false);
 
   function dispatchToSession(sid: string, message: OutgoingMessage) {
-    return sendWithAttachments({ sessionId: sid, message, sendMessage });
+    return sendWithAttachments({
+      sessionId: sid,
+      message,
+      sendMessage,
+      scope: {
+        organizationId: sessionOrganizationId ?? null,
+        teamId: sessionTeamId ?? null,
+      },
+    });
   }
 
   // Hold dispatchToSession in a ref so the queued-send effect can fire
@@ -67,7 +85,7 @@ export function useSendMessage({
   });
 
   useEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId || !isSessionScopeReady) return;
     const { send, parts } = useCopilotStreamStore
       .getState()
       .takePendingFirstSend(sessionId);
@@ -82,17 +100,19 @@ export function useSendMessage({
         files: send.files,
         parts,
         metadata: send.metadata,
+        timing: send.timing,
       })
       .catch((error: unknown) => {
         recoverFailedDeferredSend(send.text, parts, error);
       });
-  }, [sessionId]);
+  }, [isSessionScopeReady, sessionId]);
 
   async function onSend(
     message: string,
     files?: File[],
     workspaceFiles?: WorkspaceAttachment[],
     metadata?: ExpertKickoffMetadata,
+    timing?: ReplyTimingStart,
   ) {
     const trimmed = message.trim();
     const workspaceParts = buildStoredAttachmentParts(workspaceFiles ?? []);
@@ -101,6 +121,7 @@ export function useSendMessage({
       files: files ?? [],
       parts: workspaceParts,
       metadata,
+      timing,
     };
     if (!trimmed && !hasAttachments(outgoing)) return;
     // Backstop: the composer caps each attach, so the UI cannot reach this.
@@ -133,9 +154,12 @@ export function useSendMessage({
       const store = useCopilotStreamStore.getState();
       store.setPendingFileParts([...store.pendingFileParts, ...workspaceParts]);
     }
-    useCopilotStreamStore
-      .getState()
-      .setPendingFirstSend({ text: trimmed, files: files ?? [], metadata });
+    useCopilotStreamStore.getState().setPendingFirstSend({
+      text: trimmed,
+      files: files ?? [],
+      metadata,
+      timing,
+    });
     return await createFirstSendSession(
       metadata?.kind === "expert_kickoff",
     ).finally(() => {

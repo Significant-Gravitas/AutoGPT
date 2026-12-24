@@ -47,6 +47,9 @@ afterEach(() => {
 });
 
 describe("isProtectedPage", () => {
+  it("requires sign-in to raise an expert", () => {
+    expect(isProtectedPage("/raise")).toBe(true);
+  });
   it("matches a protected page exactly", () => {
     expect(isProtectedPage("/copilot")).toBe(true);
   });
@@ -55,6 +58,16 @@ describe("isProtectedPage", () => {
     expect(isProtectedPage("/library/agents/123")).toBe(true);
   });
 
+  it("requires sign-in for All teams and a team's place", () => {
+    expect(isProtectedPage("/teams")).toBe(true);
+    expect(isProtectedPage("/teams/team-1")).toBe(true);
+  });
+
+  it("leaves an organization invitation's page open to a signed-out visitor", () => {
+    // The page itself sends them through sign-up or sign-in and back.
+    expect(isProtectedPage("/org/invite/3b2f8f0e-6a1d-4b7e")).toBe(false);
+    expect(getRedirectPath("/org/invite/3b2f8f0e-6a1d-4b7e")).toBeNull();
+  });
   it("rejects public pages", () => {
     expect(isProtectedPage("/marketplace")).toBe(false);
   });

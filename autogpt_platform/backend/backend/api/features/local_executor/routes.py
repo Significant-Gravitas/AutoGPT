@@ -18,6 +18,7 @@ from backend.api.features.local_executor.gating import (
     is_computer_use_enabled,
     is_local_executor_enabled,
     is_workflow_recording_enabled,
+    local_executor_turned_off,
 )
 from backend.api.features.local_executor.models import (
     ComputerUseConsentRequest,
@@ -44,7 +45,6 @@ from backend.copilot.model import (
     ChatSessionInfo,
     get_chat_session_metadata,
 )
-from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.copilot.sdk.computer_use_policy import computer_use_scope
 from backend.copilot.sdk.recording_tools import (
     RecordingStateUnavailable,
@@ -72,6 +72,7 @@ from backend.copilot.tools.local_pc_shim import (
     get_shim_manager,
 )
 from backend.copilot.tools.recording_models import RecordingReviewApplied
+from backend.data.entitlement import enforce_entitlement, enforce_payment_paywall
 
 router = APIRouter()
 router.include_router(websocket_router)
@@ -180,6 +181,7 @@ async def get_session_executor(
 ) -> ExecutorStatus:
     """Return executor metadata only when the caller owns the session."""
     session = await _require_owned_session(session_id, user_id)
+    await _require_session_status_enabled(session, user_id)
     hello = await _get_session_executor_hello(session, user_id)
     # Outside the computer-use rollout the machine shows no computer use, so
     # the consent dialog never opens.
@@ -261,15 +263,17 @@ async def set_session_computer_use_consent(
 @router.post(
     "/api/copilot/sessions/{session_id}/executor/recording/start",
     tags=["copilot"],
-    dependencies=[Depends(enforce_payment_paywall)],
 )
 async def start_session_recording(
     session_id: SessionID,
     request: RecordingStartRequest,
     user_id: Annotated[str, Security(auth.get_user_id)],
+    ctx: Annotated[auth.RequestContext, Security(auth.get_request_context)],
 ) -> RecordingStartResponse:
-    """Request native shim consent, then start recording without exposing its token."""
-    shim = await _require_owned_shim(session_id, user_id, recording=True)
+    """Request native shim consent, then start recording without exposing its
+    token. A paid feature of the chat: the plan of the organization the chat
+    runs in decides, whichever one the request names."""
+    shim = await _require_owned_shim(session_id, user_id, recording=True, paid_from=ctx)
     _require_recording_capability(shim)
     try:
         recording_id = await start_recording(
@@ -501,9 +505,23 @@ async def _release_reviewed_local_shim(
 
 
 async def _require_owned_shim(
-    session_id: str, user_id: str, *, recording: bool = False
+    session_id: str,
+    user_id: str,
+    *,
+    recording: bool = False,
+    paid_from: auth.RequestContext | None = None,
 ) -> LocalPCShim:
+    """The chat's connected Local PC. *paid_from*, the request of a paid
+    feature, first has the plan of the organization the chat runs in decide,
+    whichever one the request names."""
     session = await _require_owned_session(session_id, user_id)
+    if paid_from is not None:
+        await enforce_entitlement(
+            user_id,
+            session.organization_id,
+            name_the_owner=True,
+            on_screen=paid_from.org_id,
+        )
     target = session.metadata.execution_target
     if target.kind != "local":
         raise HTTPException(
@@ -538,6 +556,27 @@ async def _require_owned_shim(
 
 async def _require_local_executor_enabled(user_id: str) -> None:
     if not await is_local_executor_enabled(user_id):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Local PC executor is not enabled",
+        )
+
+
+async def _require_session_status_enabled(
+    session: ChatSessionInfo, user_id: str
+) -> None:
+    """The rollout check for a session's executor status.
+
+    A chat bound to a computer shows a badge that says it runs there, and a
+    flag read that fails gives the default, off. So that chat is refused only
+    when the flag service itself says off, as an open connection is. Any
+    other chat has no badge to keep, and is refused as every other route
+    refuses it.
+    """
+    if session.metadata.execution_target.kind != "local":
+        await _require_local_executor_enabled(user_id)
+        return
+    if await local_executor_turned_off(user_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Local PC executor is not enabled",

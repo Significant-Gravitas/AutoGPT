@@ -1,3 +1,10 @@
+---
+description: One Docker container runs the whole AutoGPT Platform with PostgreSQL, Valkey, RabbitMQ and FalkorDB; install it, connect models, back it up and upgrade it.
+layout:
+  description:
+    visible: false
+---
+
 # Run AutoGPT in One Docker Container
 
 The image packages the AutoGPT Platform frontend and backend together with
@@ -49,6 +56,27 @@ tag or manifest digest. Docker image tags map to source releases as follows:
 
 `canary-sha-*` tags are unsupported pre-release validation artifacts.
 
+Release images carry a signed build provenance attestation, a record that this
+repository's release workflow built the image from the release's commit. To
+check an image before you run it, use the [GitHub CLI](https://cli.github.com/),
+signed in with `gh auth login`:
+
+```bash
+gh attestation verify oci://docker.io/significantgravitas/autogpt:vX.Y.Z \
+  --repo Significant-Gravitas/AutoGPT \
+  --signer-workflow Significant-Gravitas/AutoGPT/.github/workflows/platform-single-container-docker.yml \
+  --source-ref refs/tags/autogpt-platform-beta-vX.Y.Z
+```
+
+Use the same version in both places: `--source-ref` accepts only an
+attestation made from that release's tag, not one made from a branch. The
+attestation covers the multi-platform image the tag points to, so check the tag
+or that image's digest, not the digest of one platform's image.
+
+The check shows where and how the image was built, not that its code is safe.
+Images released before attestations were added have none, so the command
+finds nothing for them.
+
 To build from source instead, run Docker Buildx Bake from the repository root:
 
 ```bash
@@ -58,6 +86,11 @@ docker buildx bake \
   single-container
 IMAGE=autogpt-platform:single-container-dev
 ```
+
+Organizations (teams of people working together) are off unless turned on.
+Turn them on for every account with `-e FORCE_FLAG_SHOW_ORG_SETTINGS=true` on
+`docker run`, or for one account at a time from **Admin › Organizations**. The
+web app reads the switch from the backend, so no rebuild is needed.
 
 Commands below use the shell variable `IMAGE`, whether it identifies the
 Docker Hub image, a pinned digest, or the local build.
@@ -254,13 +287,19 @@ callbacks, cookies, and generated links.
 For LAN or remote access, keep AutoGPT bound to loopback and place it behind a
 TLS reverse proxy running outside the AutoGPT container. The proxy provides
 HTTPS and forwards requests to port `3000`; AutoGPT handles application routing
-internally.
+internally. The container keeps an idle connection open for 620 seconds, longer
+than nginx, Caddy and Traefik keep one by default, so the proxy is the one that
+closes it. That limit is fixed in the image, not a setting, so if your proxy
+keeps idle connections longer than that, lower the proxy's idle timeout:
+otherwise it now and then sends a request on a connection the container is
+closing, and answers 502.
 
 Before exposing the proxy, complete the [Account policy](#account-policy)
 bootstrap, promote the intended administrator, and close new-account signup.
-The bundled nginx records the external proxy as the immediate client, so the
-proxy must preserve its own client-attribution logs and enforce any per-client
-IP rate limits or access rules.
+Set `TRUSTED_PROXIES` on the container to that proxy's addresses, so the
+bundled nginx reads the visitor's address from `X-Forwarded-For` and the
+sign-in limits, IP blocks and sign-in log see each visitor rather than the
+proxy; see [Client IP Addresses](client-ip.md#the-single-container-image).
 
 Set `AUTOGPT_PUBLIC_URL` to the browser-visible HTTPS origin, for example:
 
@@ -498,7 +537,8 @@ OpenAI-compatible servers report no cost, so they never count against a cap.
 ### Database connection tuning
 
 `DB_CONNECTION_LIMIT` controls each backend role's Prisma connection pool and
-accepts `1` through `5` (default `5`). `DB_CONNECT_TIMEOUT` controls connection
+accepts `2` through `5` (default `5`); a value of `1`, which older versions
+accepted, is raised to `2` with a warning in the log. `DB_CONNECT_TIMEOUT` controls connection
 setup and accepts `1` through `600` seconds (default `60`), while
 `DB_POOL_TIMEOUT` controls how long a request can wait for a pooled connection
 and accepts `1` through `3600` seconds (default `300`). All roles share the
@@ -594,6 +634,7 @@ The named volume mounted at `/data` contains all durable appliance state:
 | `/data/falkordb` | Graphiti memory data |
 | `/data/workspaces` | User workspaces |
 | `/data/store-media` | Marketplace images and videos when GCS is not configured |
+| `/data/media` | Organization avatars and other private uploads when GCS is not configured |
 | `/data/home` and `/data/frontend-home` | Application home directories |
 | `/data/cache` | Regenerable backend and Next.js caches (excluded from backups) |
 
@@ -1149,7 +1190,7 @@ logs a warning, and startup continues without the catalog. Set
 | The container remains `starting` or becomes `unhealthy` | First boot can take several minutes. Run `autogpt-healthcheck` and inspect container logs for the first failed service. |
 | The container is OOM-killed or repeatedly restarts during startup | The appliance uses about 5–6 GiB before workload headroom. On Docker Desktop, increase the VM memory allocation under **Settings → Resources**, or in `.wslconfig` with the Windows WSL 2 backend. |
 | Startup refuses to continue after an interrupted migration | Follow the empty-install versus existing-install recovery procedure in [Quick start](#quick-start). The restart-looping container cannot reliably run `docker exec`; do not mark the migration applied or rolled back until you verify which database changes completed. |
-| Startup rejects `DB_CONNECTION_LIMIT`, `DB_CONNECT_TIMEOUT`, or `DB_POOL_TIMEOUT` | Use an integer in the supported range: `1`–`5`, `1`–`600`, and `1`–`3600`, respectively. |
+| Startup rejects `DB_CONNECTION_LIMIT`, `DB_CONNECT_TIMEOUT`, or `DB_POOL_TIMEOUT` | Use an integer in the supported range: `2`–`5` (`1` is raised to `2`), `1`–`600`, and `1`–`3600`, respectively. |
 | Startup rejects legacy JWT secrets | Remove `JWT_VERIFY_KEY` and `SUPABASE_JWT_SECRET` for a fresh Better Auth installation. Set `AUTOGPT_ENABLE_LEGACY_AUTH=true` only for an intentional legacy-auth migration, and set both legacy variables to the same shared secret of at least 32 characters. |
 | A run stays `RUNNING` without progress after a restart | The container stopped while the run was in flight. Its message was dropped and the row was not reconciled; start a new run. |
 | Requests stall for minutes under concurrent runs | Inspect backend and PostgreSQL logs for connection-pool exhaustion. `DB_CONNECTION_LIMIT` cannot be raised above its default maximum of `5`; lowering `DB_POOL_TIMEOUT` makes pool exhaustion fail sooner but does not add capacity. Reduce concurrency or move to a distributed deployment when the fixed pools are insufficient. |

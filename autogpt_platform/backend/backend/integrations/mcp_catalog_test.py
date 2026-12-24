@@ -20,6 +20,46 @@ def test_catalog_loads_validated_entries():
     assert get_mcp_catalog()
 
 
+# Every tool CompanyEnrich's MCP docs listed on 2026-11-17. All but
+# get_current_user spend the user's CompanyEnrich credits, so they ask first.
+COMPANYENRICH_BILLED_TOOLS = [
+    "enrich_company",
+    "enrich_company_by_properties",
+    "enrich_person_email",
+    "find_similar_companies",
+    "get_company_by_id",
+    "get_company_workforce",
+    "get_person_by_id",
+    "lookup_person_by_email",
+    "search_companies",
+    "search_people",
+]
+
+
+def test_companyenrich_uses_bearer_auth_and_paid_tools_require_approval():
+    """CompanyEnrich needs an API key and approval for credit-consuming tools."""
+    url = "https://mcp.companyenrich.com/mcp"
+    entry = get_mcp_catalog_entry_for_url(url)
+
+    assert entry is not None
+    assert entry.name == "mcp_companyenrich"
+    assert entry.display_name == "CompanyEnrich"
+    assert entry.mcp_server.connection_mode == "hosted"
+    assert entry.mcp_server.auth_methods == ["bearer"]
+    assert entry.mcp_server.oauth_scopes is None
+    assert (
+        entry.mcp_server.documentation_url
+        == "https://docs.companyenrich.com/docs/mcp-server"
+    )
+    effects = get_mcp_effect_maps()["mcp_companyenrich"]
+    assert sorted(effects.external) == COMPANYENRICH_BILLED_TOOLS
+    assert effects.read == ["get_current_user"]
+    assert effects.irreversible == []
+    assert mcp_tool_effect(url, "find_similar_companies") == "external"
+    assert mcp_tool_effect(url, "get_current_user") == "read"
+    assert mcp_tool_effect(url, "unlisted_tool") is None
+
+
 def test_posthog_catalog_entry_uses_hosted_authentication():
     entry = get_mcp_catalog_entry_for_url("https://mcp.posthog.com/mcp")
 
@@ -130,6 +170,39 @@ def test_aimlapi_effect_map_names_exactly_the_published_tools():
     assert effects.irreversible == []
 
 
+# Every tool the server listed on 2026-11-18 to a caller with a valid key.
+# search, batch_search and extract each spend a call of the key's quota, but
+# searching is what the connection is for, so they run without asking, as the
+# AnySearch blocks do on the same key. score (the one tool its docs leave out)
+# sends ratings of the results back to AnySearch, so it asks first.
+ANYSEARCH_LOOKUP_TOOLS = ["batch_search", "extract", "get_sub_domains", "search"]
+
+
+def test_anysearch_takes_an_api_key_and_only_its_feedback_tool_asks():
+    url = "https://api.anysearch.com/mcp"
+    entry = get_mcp_catalog_entry_for_url(url)
+
+    assert entry is not None
+    assert entry.name == "mcp_anysearch"
+    assert entry.display_name == "AnySearch"
+    assert entry.mcp_server.icon_id == "anysearch"
+    assert entry.mcp_server.provider == "anysearch"
+    assert entry.mcp_server.connection_mode == "hosted"
+    assert entry.mcp_server.allow_custom_url is False
+    assert entry.mcp_server.auth_methods == ["bearer"]
+    assert (
+        entry.mcp_server.documentation_url
+        == "https://www.anysearch.com/docs/mcp-install"
+    )
+    effects = get_mcp_effect_maps()["mcp_anysearch"]
+    assert sorted(effects.read) == ANYSEARCH_LOOKUP_TOOLS
+    assert effects.external == ["score"]
+    assert effects.irreversible == []
+    assert mcp_tool_effect(url, "search") == "read"
+    assert mcp_tool_effect(url, "score") == "external"
+    assert mcp_tool_effect(url, "unlisted_tool") is None
+
+
 # Every tool Supabase's MCP docs listed on 2026-11-17. The reads run without
 # asking. execute_sql both reads and writes, so it asks like the other changes.
 SUPABASE_READ_TOOLS = [
@@ -185,6 +258,210 @@ def test_supabase_effect_map_names_exactly_the_published_tools():
     assert sorted(effects.read) == SUPABASE_READ_TOOLS
     assert sorted(effects.external) == SUPABASE_CHANGE_TOOLS
     assert sorted(effects.irreversible) == SUPABASE_IRREVERSIBLE_TOOLS
+
+
+# Every tool HubSpot's MCP docs listed on 2026-11-28. manage_aeo_prompts both
+# views and creates, so it asks; manage_onboarding is left out, as its effect is not stated.
+HUBSPOT_READ_TOOLS = [
+    "discover_hubspot_schema",
+    "get_aeo_metrics",
+    "get_campaign_attribution_reports",
+    "get_content_analytics_report",
+    "get_conversation_channel_metadata",
+    "get_crm_objects",
+    "get_marketing_email_analytics",
+    "get_organization_details",
+    "get_properties",
+    "get_social_channels",
+    "get_social_post_analytics",
+    "get_user_details",
+    "query_crm_data",
+    "read_campaign_data",
+    "read_social_posts",
+    "render_asset",
+    "search_communications",
+    "search_conversations",
+    "search_crm_objects",
+    "search_intent_signals",
+    "search_owners",
+    "search_properties",
+    "tool_guidance",
+]
+HUBSPOT_CHANGE_TOOLS = [
+    "manage_aeo_prompts",
+    "manage_aeo_recommendations",
+    "manage_association_labels",
+    "manage_blog_post",
+    "manage_campaign_objects",
+    "manage_crm_objects",
+    "manage_custom_object_types",
+    "manage_custom_pipelines",
+    "manage_custom_properties",
+    "manage_landing_page",
+    "manage_marketing_email",
+    "manage_object_type_activations",
+    "manage_object_type_renames",
+    "manage_segment",
+    "manage_website_page",
+    "submit_feedback",
+]
+
+
+def test_hubspot_effect_map_names_exactly_the_published_tools():
+    effects = get_mcp_effect_maps()["mcp_hubspot"]
+    assert sorted(effects.read) == HUBSPOT_READ_TOOLS
+    assert sorted(effects.external) == HUBSPOT_CHANGE_TOOLS
+    # A published social post cannot be taken back.
+    assert effects.irreversible == ["manage_social_posts"]
+    assert mcp_tool_effect("https://mcp.hubspot.com", "manage_onboarding") is None
+
+
+def test_mercury_money_movement_and_deletes_are_irreversible():
+    effects = get_mcp_effect_maps()["mcp_mercury"]
+    assert sorted(effects.irreversible) == sorted(
+        [
+            "requestSendMoney",
+            "requestTransferMoney",
+            "archiveBudget",
+            "approveReimbursement",
+            "cancelReimbursement",
+            "denyReimbursement",
+            "markReimbursementPaid",
+            "deleteBooksCategorizationRule",
+            "bulkDeleteBooksJournalEntries",
+            "deleteBooksLedgers",
+            "deleteBooksPaymentApplications",
+            "createBooksClose",
+        ]
+    )
+
+
+def test_clickup_posts_deletes_and_merges_are_irreversible():
+    effects = get_mcp_effect_maps()["mcp_clickup"]
+    assert sorted(effects.irreversible) == sorted(
+        [
+            "clickup_delete_task",
+            "clickup_merge_tasks",
+            "clickup_attach_task_file",
+            "clickup_create_comment",
+            "clickup_create_task_comment",
+            "clickup_update_comment",
+            "clickup_delete_comment",
+            "clickup_update_document_page",
+            "clickup_send_chat_message",
+            "clickup_update_chat_message",
+        ]
+    )
+    assert "clickup_execute_operator" in effects.external
+
+
+def test_mixpanel_deletes_and_merges_are_irreversible():
+    effects = get_mcp_effect_maps()["mcp_mixpanel"]
+    assert sorted(effects.irreversible) == sorted(
+        [
+            "Delete-Dashboard",
+            "Delete-Tag",
+            "Delete-Tracking-Plan",
+            "Delete-Cohort",
+            "Merge-Group",
+        ]
+    )
+    assert "Update-Feature-Flag" in effects.external
+
+
+def test_mixpanel_offers_a_server_for_each_region():
+    entry = next(e for e in get_mcp_catalog() if e.name == "mcp_mixpanel")
+    urls = {o.label: o.url for o in entry.mcp_server.server_url_options}
+    assert urls == {
+        "US": "https://mcp.mixpanel.com/mcp",
+        "EU": "https://mcp-eu.mixpanel.com/mcp",
+        "IN": "https://mcp-in.mixpanel.com/mcp",
+    }
+    for url in urls.values():
+        found = get_mcp_catalog_entry_for_url(url)
+        assert found is not None and found.name == "mcp_mixpanel"
+
+
+def test_datadog_deletes_cancels_and_outbound_actions_are_irreversible():
+    effects = get_mcp_effect_maps()["mcp_datadog"]
+    assert "delete_datadog_dashboard" in effects.irreversible
+    assert "delete_datadog_workflow" in effects.irreversible
+    assert "execute_datadog_workflow" in effects.irreversible
+    assert "send_message_to_chat" in effects.irreversible
+    assert "create_oncall_page" in effects.irreversible
+    assert "cancel_fleet_deployment" in effects.irreversible
+    every_tool = {*effects.read, *effects.external, *effects.irreversible}
+    assert all(
+        t in effects.irreversible
+        for t in every_tool
+        if t.startswith(("delete_", "cancel_"))
+    )
+    assert "create_datadog_monitor" in effects.external
+    assert "search_datadog_logs" in effects.read
+
+
+def test_datadog_offers_a_server_for_each_site():
+    entry = next(e for e in get_mcp_catalog() if e.name == "mcp_datadog")
+    urls = {o.label: o.url for o in entry.mcp_server.server_url_options}
+    assert urls == {
+        "US1": "https://mcp.datadoghq.com/v1/mcp",
+        "US3": "https://mcp.us3.datadoghq.com/v1/mcp",
+        "US5": "https://mcp.us5.datadoghq.com/v1/mcp",
+        "EU1": "https://mcp.datadoghq.eu/v1/mcp",
+        "AP1": "https://mcp.ap1.datadoghq.com/v1/mcp",
+        "AP2": "https://mcp.ap2.datadoghq.com/v1/mcp",
+        "UK1": "https://mcp.uk1.datadoghq.com/v1/mcp",
+    }
+    for url in urls.values():
+        found = get_mcp_catalog_entry_for_url(url)
+        assert found is not None and found.name == "mcp_datadog"
+
+
+def test_netlify_env_var_form_and_install_changes_are_irreversible():
+    effects = get_mcp_effect_maps()["mcp_netlify"]
+    assert sorted(effects.irreversible) == sorted(
+        [
+            "netlify-project-services-updater",
+            "netlify-extension-services-updater",
+            "netlify-project-manage-env-vars",
+            "netlify-project-manage-form-submissions",
+            "netlify-project-update-project-name",
+            "netlify-project-update-visitor-access-controls",
+            "netlify-extension-change-extension-installation",
+        ]
+    )
+    assert "netlify-deploy-services-updater" in effects.external
+    assert "netlify-project-services-reader" in effects.read
+
+
+def test_netlify_previous_server_url_still_finds_the_entry():
+    entry = get_mcp_catalog_entry_for_url("https://netlify-mcp.netlify.app/mcp")
+    assert entry is not None and entry.name == "mcp_netlify"
+    current = get_mcp_catalog_entry_for_url("https://mcp.netlify.com/mcp")
+    assert current is not None and current.name == "mcp_netlify"
+
+
+def test_launchdarkly_deletes_and_experiment_stops_are_irreversible():
+    effects = get_mcp_effect_maps()["mcp_launchdarkly"]
+    for tool in (
+        "delete-flag",
+        "delete-segment",
+        "start-experiment-iteration",
+        "stop-experiment-iteration",
+        "copy-flag-config",
+    ):
+        assert tool in effects.irreversible
+    assert "toggle-flag" in effects.external
+    assert "create-flag" in effects.external
+    assert "get-flags" in effects.read
+    assert "invite-members" in effects.read
+
+
+def test_launchdarkly_is_connected_through_its_plain_hosted_url():
+    entry = get_mcp_catalog_entry_for_url("https://mcp.launchdarkly.com/mcp")
+    assert entry is not None and entry.name == "mcp_launchdarkly"
+    assert entry.mcp_server.auth_methods == ["oauth"]
+    assert "?" not in (entry.mcp_server.server_url or "")
 
 
 def test_no_catalogued_server_is_limited_to_read_access():
@@ -408,6 +685,48 @@ def test_a_tool_cannot_carry_two_effects():
         ("https://mcp.supabase.com/mcp", "list_tables", "read"),
         ("https://mcp.supabase.com/mcp", "execute_sql", "external"),
         ("https://mcp.supabase.com/mcp", "merge_branch", "irreversible"),
+        ("https://mcp.ramp.com/mcp", "ramp_get_transactions", "read"),
+        ("https://mcp.ramp.com/mcp", "ramp_edit_transaction", "external"),
+        ("https://mcp.ramp.com/mcp", "ramp_pay_with_x402", "irreversible"),
+        ("https://mcp.ramp.com/mcp", "ramp_issue_one_off_funds", "irreversible"),
+        ("https://mcp.ramp.com/mcp", "ramp_approve_or_reject_bill", "irreversible"),
+        ("https://mcp.ramp.com/mcp", "ramp_redeem_statement_credit", "irreversible"),
+        ("https://mcp.mercury.com/mcp", "listTransactions", "read"),
+        ("https://mcp.mercury.com/mcp", "updateTransaction", "external"),
+        ("https://mcp.mercury.com/mcp", "requestSendMoney", "irreversible"),
+        ("https://mcp.mercury.com/mcp", "approveReimbursement", "irreversible"),
+        ("https://mcp.mercury.com/mcp", "cancelReimbursement", "irreversible"),
+        ("https://mcp.mercury.com/mcp", "not_published", None),
+        ("https://mcp.clickup.com/mcp", "clickup_get_task", "read"),
+        ("https://mcp.clickup.com/mcp", "clickup_update_task", "external"),
+        ("https://mcp.clickup.com/mcp", "clickup_send_chat_message", "irreversible"),
+        ("https://mcp.clickup.com/mcp", "clickup_delete_task", "irreversible"),
+        ("https://mcp.clickup.com/mcp", "not_published", None),
+        ("https://mcp.mixpanel.com/mcp", "Run-Query", "read"),
+        ("https://mcp-eu.mixpanel.com/mcp", "Update-Dashboard", "external"),
+        ("https://mcp-in.mixpanel.com/mcp", "Delete-Cohort", "irreversible"),
+        ("https://mcp.mixpanel.com/mcp", "Merge-Group", "irreversible"),
+        ("https://mcp.mixpanel.com/mcp", "not_published", None),
+        ("https://mcp.datadoghq.com/v1/mcp", "search_datadog_logs", "read"),
+        ("https://mcp.datadoghq.eu/v1/mcp", "update_datadog_monitor", None),
+        ("https://mcp.ap1.datadoghq.com/v1/mcp", "create_datadog_monitor", "external"),
+        (
+            "https://mcp.us5.datadoghq.com/v1/mcp",
+            "delete_datadog_dashboard",
+            "irreversible",
+        ),
+        ("https://mcp.netlify.com/mcp", "netlify-deploy-services-reader", "read"),
+        ("https://mcp.netlify.com/mcp", "netlify-deploy-services-updater", "external"),
+        (
+            "https://netlify-mcp.netlify.app/mcp",
+            "netlify-project-manage-env-vars",
+            "irreversible",
+        ),
+        ("https://mcp.netlify.com/mcp", "not_published", None),
+        ("https://mcp.launchdarkly.com/mcp", "get-flags", "read"),
+        ("https://mcp.launchdarkly.com/mcp", "toggle-flag", "external"),
+        ("https://mcp.launchdarkly.com/mcp", "delete-flag", "irreversible"),
+        ("https://mcp.launchdarkly.com/mcp", "not_published", None),
         ("https://mcp.example.com/mcp", "get_things", None),
     ],
 )

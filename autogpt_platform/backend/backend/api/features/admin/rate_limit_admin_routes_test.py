@@ -9,6 +9,7 @@ import pytest_mock
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from pytest_snapshot.plugin import Snapshot
 
+from backend.api.utils.exceptions import add_exception_handlers
 from backend.copilot.rate_limit import CoPilotUsageStatus, SubscriptionTier, UsageWindow
 
 from .rate_limit_admin_routes import router as rate_limit_admin_router
@@ -181,7 +182,7 @@ def test_reset_user_usage_daily_only(
     assert data["tier"] == "BASIC"
     assert data["tier_multipliers"] == _MOCK_TIER_MULTIPLIERS
 
-    mock_reset.assert_awaited_once_with(target_user_id, reset_weekly=False)
+    mock_reset.assert_awaited_once_with(target_user_id, reset_weekly=False, org_id=None)
 
     configured_snapshot.assert_match(
         json.dumps(data, indent=2, sort_keys=True) + "\n",
@@ -212,12 +213,55 @@ def test_reset_user_usage_daily_and_weekly(
     assert data["weekly_cost_used_microdollars"] == 0
     assert data["tier"] == "BASIC"
 
-    mock_reset.assert_awaited_once_with(target_user_id, reset_weekly=True)
+    mock_reset.assert_awaited_once_with(target_user_id, reset_weekly=True, org_id=None)
 
     configured_snapshot.assert_match(
         json.dumps(data, indent=2, sort_keys=True) + "\n",
         "reset_user_usage_daily_and_weekly",
     )
+
+
+def test_reset_and_read_a_members_usage_in_a_team_org(
+    mocker: pytest_mock.MockerFixture,
+    target_user_id: str,
+) -> None:
+    """A member of a team organization has usage counters of their own there:
+    with ``org_id`` the admin resets and reads those, not the personal ones."""
+    mock_reset = mocker.patch(
+        f"{_MOCK_MODULE}.reset_user_usage",
+        new_callable=AsyncMock,
+    )
+    _patch_rate_limit_deps(mocker, target_user_id, daily_used=0, weekly_used=0)
+    limits = mocker.patch(
+        f"{_MOCK_MODULE}.get_global_rate_limits",
+        new_callable=AsyncMock,
+        return_value=(2_500_000, 12_500_000, SubscriptionTier.BUSINESS),
+    )
+    usage = mocker.patch(
+        f"{_MOCK_MODULE}.get_usage_status",
+        new_callable=AsyncMock,
+        return_value=_mock_usage_status(daily_used=0, weekly_used=0),
+    )
+    # A member there: the end-to-end test reads the membership for real.
+    mocker.patch(
+        f"{_MOCK_MODULE}.works_in_org", new_callable=AsyncMock, return_value=True
+    )
+
+    response = client.post(
+        "/admin/rate_limit/reset",
+        json={"user_id": target_user_id, "reset_weekly": True, "org_id": "team-org"},
+    )
+    assert response.status_code == 200
+    mock_reset.assert_awaited_once_with(
+        target_user_id, reset_weekly=True, org_id="team-org"
+    )
+
+    response = client.get(
+        "/admin/rate_limit", params={"user_id": target_user_id, "org_id": "team-org"}
+    )
+    assert response.status_code == 200
+    assert [call.args[3] for call in limits.await_args_list] == ["team-org"] * 2
+    assert [call.kwargs["org_id"] for call in usage.await_args_list] == ["team-org"] * 2
 
 
 def test_reset_user_usage_redis_failure(
@@ -656,3 +700,49 @@ def test_search_users_requires_admin_role(mock_jwt_user) -> None:
 
     response = client.get("/admin/rate_limit/search_users", params={"query": "test"})
     assert response.status_code == 403
+
+
+def test_search_users_nul_query_is_400_without_db_error(
+    mocker: pytest_mock.MockerFixture,
+    admin_user_id: str,
+) -> None:
+    """A NUL in the query is rejected before the DB, with the production
+    ValueError mapping (400), and no Postgres/engine text in the body."""
+    find_many = AsyncMock(return_value=[])
+    mocker.patch("backend.data.user.prisma").user.find_many = find_many
+    prod_app = fastapi.FastAPI()
+    prod_app.include_router(rate_limit_admin_router)
+    add_exception_handlers(prod_app)
+    prod_app.dependency_overrides = app.dependency_overrides
+    prod_client = fastapi.testclient.TestClient(prod_app, raise_server_exceptions=False)
+
+    response = prod_client.get(
+        "/admin/rate_limit/search_users", params={"query": "dan\x00a"}
+    )
+
+    assert response.status_code == 400
+    assert "NUL" in response.json()["detail"]
+    assert "22021" not in response.text
+    assert "ConnectorError" not in response.text
+    find_many.assert_not_called()
+
+
+def test_search_users_escapes_like_wildcards(
+    mocker: pytest_mock.MockerFixture,
+    admin_user_id: str,
+) -> None:
+    """`_` and `%` reach Prisma's `contains` escaped, so they match literally."""
+    find_many = AsyncMock(return_value=[])
+    mocker.patch("backend.data.user.prisma").user.find_many = find_many
+
+    response = client.get(
+        "/admin/rate_limit/search_users", params={"query": " first_last%"}
+    )
+
+    assert response.status_code == 200
+    assert find_many.await_args is not None
+    where = find_many.await_args.kwargs["where"]
+    assert where["OR"] == [
+        {"email": {"contains": r"first\_last\%", "mode": "insensitive"}},
+        {"name": {"contains": r"first\_last\%", "mode": "insensitive"}},
+    ]

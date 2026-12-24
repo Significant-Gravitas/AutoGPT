@@ -30,9 +30,8 @@ ExpertRunStatus = Literal[
 ]
 
 AI_DISCLOSURE_RULE = "The expert discloses that it is AI when acting externally."
-# Only some outward calls are actually gated for approval — is_irreversible_action
-# (backend/blocks/_base.py) marks only the irreversible blocks — so this is
-# phrased as expert behaviour, not a platform guarantee.
+# The platform gates outward calls only through the chat's approval gate, when
+# it is on, so this is phrased as expert behaviour, not a platform guarantee.
 EXTERNAL_ACTION_APPROVAL_RULE = "The expert asks for approval before acting externally."
 # Dual-audience: this tuple is both Soul-drawer UI copy and injected LLM
 # instruction text. Reword for one audience without silently breaking the other.
@@ -238,6 +237,9 @@ _DAY_ONE_ITEMS: TypeAdapter[list[ExpertDayOneItem]] = TypeAdapter(
 
 
 class ExpertRoutine(BaseModel):
+    user_id: str | None = None
+    organization_id: str | None = None
+    team_id: str | None = None
     """Standing work done unattended, as the API and the fire path see it.
 
     A template's row is a proposal; a hire's row is that proposal until
@@ -309,6 +311,10 @@ class Expert(BaseModel):
     boundaries: str
     protected_soul_rules: list[str]
     is_template: bool
+    # Roster templates only (``experts.visibility``): a draft is shown only to
+    # staff, and an access flag only to the users that PostHog flag is on for.
+    is_draft: bool = False
+    access_flag: str | None = None
     source_template_id: str | None
     is_archived: bool
     workflows: list[ExpertWorkflowRef]
@@ -324,6 +330,14 @@ class Expert(BaseModel):
     # and the pause flag set on budget breach or archive.
     weekly_budget: int | None = None
     weekly_spend: int = 0
+    # Optional shorter caps (None = no limit) with their current-window
+    # spend, and when each window next starts from zero on its own.
+    daily_budget: int | None = None
+    daily_spend: int = 0
+    daily_resets_at: datetime | None = None
+    five_hour_budget: int | None = None
+    five_hour_spend: int = 0
+    five_hour_resets_at: datetime | None = None
     schedules_paused_at: datetime | None = None
     # Set while the owner has paused nightly skill learning for this expert.
     # Existing skills stay usable; only future automated learning stops.
@@ -333,6 +347,8 @@ class Expert(BaseModel):
     autopilot_mode: AutopilotMode | None = None
     # Owner-scoped grouping. None = ungrouped ("unpodded").
     pod_id: str | None = None
+    organization_id: str | None = None
+    team_id: str | None = None
     # A hire's workflows, skills and routines land after it is returned.
     setup_status: ExpertSetupStatus = "ready"
     # What setup could not install; re-hiring the template retries it.
@@ -407,6 +423,8 @@ class ExpertRun(BaseModel):
     started_at: datetime | None
     ended_at: datetime | None
     link: str | None
+    organization_id: str | None = None
+    team_id: str | None = None
 
 
 class ExpertActivityDay(BaseModel):
@@ -585,12 +603,25 @@ class ExpertSoulUpdate(BaseModel):
 
 
 class ExpertBudgetUpdate(BaseModel):
-    """Set an expert's weekly spend cap in credits (100 = $1).
+    """Set an expert's spend caps in credits (100 = $1).
 
-    ``None`` falls back to the platform default; ``0`` disables the cap.
+    Only the fields in the request change; omitted ones keep their value.
+    ``weekly_budget``: ``None`` falls back to the platform default, ``0``
+    disables the cap. ``daily_budget`` and ``five_hour_budget`` are optional
+    extra caps: ``None`` or ``0`` removes them.
     """
 
     weekly_budget: int | None = Field(default=None, ge=0, le=WEEKLY_BUDGET_MAX_CREDITS)
+    daily_budget: int | None = Field(default=None, ge=0, le=WEEKLY_BUDGET_MAX_CREDITS)
+    five_hour_budget: int | None = Field(
+        default=None, ge=0, le=WEEKLY_BUDGET_MAX_CREDITS
+    )
+
+
+class ExpertBudgetReset(BaseModel):
+    """Restart one spend window's counter. Billing is unaffected."""
+
+    window: Literal["week", "day", "fivehour"]
 
 
 class ExpertModeUpdate(BaseModel):

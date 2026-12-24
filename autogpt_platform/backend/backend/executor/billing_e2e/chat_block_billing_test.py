@@ -41,9 +41,15 @@ from backend.data.execution import GraphExecutionEntry, get_graph_execution
 from backend.data.user import get_or_create_user
 from backend.integrations import credentials_store
 from backend.util.llm import providers
+from backend.util.settings import Settings
 from backend.util.test import SpinTestServer
 
-from .agent_run_billing_test import _free_port, _kill_process_tree, _start_run
+from .agent_run_billing_test import (
+    POD_RPC_RETRY_ENV,
+    _free_port,
+    _kill_process_tree,
+    _start_run,
+)
 
 MODEL = LLMModel("cohere/command-a-03-2025")
 COST_PER_CALL_USD = 0.075
@@ -82,9 +88,11 @@ EXECUTOR_POD = textwrap.dedent(
 
 class FakeOpenRouter:
     """OpenRouter's chat completions on localhost. Every call is answered and
-    reports its cost on ``usage.cost``, as OpenRouter does when asked to."""
+    reports its cost on ``usage.cost``, as OpenRouter does when asked to:
+    ``cost_usd``, $0.075 unless a test says otherwise."""
 
-    def __init__(self) -> None:
+    def __init__(self, cost_usd: float = COST_PER_CALL_USD) -> None:
+        self.cost_usd = cost_usd
         self.calls = 0
         self.url = ""
         self._runner: web.AppRunner | None = None
@@ -123,7 +131,7 @@ class FakeOpenRouter:
                     "prompt_tokens": 1_000,
                     "completion_tokens": 10,
                     "total_tokens": 1_010,
-                    "cost": COST_PER_CALL_USD,
+                    "cost": self.cost_usd,
                 },
             }
         )
@@ -201,6 +209,9 @@ def _bill_credits_on_the_platform_key(monkeypatch: pytest.MonkeyPatch) -> None:
     """Credits on, and the platform's OpenRouter key offered to every user,
     as a deployment with one does."""
     monkeypatch.setattr(credit.settings.config, "enable_credit", True)
+    # A new Settings() copies the config read at import, so code that makes
+    # its own (the expert metering of a chat's block run) needs it there too.
+    monkeypatch.setattr(Settings.model_fields["config"].default, "enable_credit", True)
     monkeypatch.setattr(
         credentials_store.settings.secrets,
         "open_router_api_key",
@@ -261,16 +272,19 @@ async def _run_from_a_chat(
     )
 
 
-async def _run_on_an_executor_pod(run_entry: str, openrouter_url: str) -> None:
+async def _run_on_an_executor_pod(
+    run_entry: str, openrouter_url: str, script: str = EXECUTOR_POD
+) -> None:
     pod = await asyncio.create_subprocess_exec(
         sys.executable,
         "-c",
-        EXECUTOR_POD,
+        script,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
         env={
             **os.environ,
+            **POD_RPC_RETRY_ENV,
             "ENABLE_CREDIT": "true",
             "DATABASE_API_PORT": str(_free_port()),
             "OPEN_ROUTER_API_KEY": PLATFORM_OPENROUTER_KEY,

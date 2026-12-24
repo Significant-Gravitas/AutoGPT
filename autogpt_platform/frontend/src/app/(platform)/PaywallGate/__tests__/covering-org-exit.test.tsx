@@ -1,0 +1,209 @@
+import { getGetV2GetPersonalOrganizationContextResponseMock } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
+import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@/tests/integrations/test-utils";
+import { http, HttpResponse } from "msw";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// Someone a company's plan covers, with no plan of their own, opens their
+// personal organization: "Choose your plan" says the company's plan covers
+// their work there and offers to open it (ruling 12-20, item 11). The real
+// gate and dialog decide, over the network (MSW), as in the hosted product;
+// what happy-dom can't host is stood in for, as in PaywallModal.test.tsx.
+
+const { router } = vi.hoisted(() => ({
+  router: {
+    push: vi.fn(),
+    replace: vi.fn(),
+    prefetch: vi.fn(),
+    back: vi.fn(),
+    forward: vi.fn(),
+    refresh: vi.fn(),
+  },
+}));
+vi.mock("next/navigation", () => ({
+  useRouter: () => router,
+  usePathname: () => "/copilot",
+  useSearchParams: () => new URLSearchParams(),
+  useParams: () => ({}),
+}));
+vi.mock("@/services/environment", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/services/environment")>();
+  return {
+    ...actual,
+    environment: { ...actual.environment, isLocal: () => false },
+  };
+});
+vi.mock("@/lib/auth/hooks/useAuth", () => ({
+  useAuth: () => ({
+    isLoggedIn: true,
+    validateSession: vi.fn().mockResolvedValue(true),
+  }),
+}));
+vi.mock("@/providers/onboarding/onboarding-provider", () => ({
+  default: ({ children }: { children: ReactNode }) => <>{children}</>,
+  useOnboarding: () => ({ isOnboardingComplete: true }),
+}));
+vi.mock("@/app/api/__generated__/endpoints/credits/credits", async (orig) => {
+  const actual =
+    await orig<
+      typeof import("@/app/api/__generated__/endpoints/credits/credits")
+    >();
+  return {
+    ...actual,
+    useGetSubscriptionStatus: () => ({
+      data: { tier: "NO_TIER", tier_costs: { PRO: 5000 } },
+      isLoading: false,
+      isFetching: false,
+      refetch: vi.fn(),
+    }),
+  };
+});
+// Radix portals don't render in happy-dom: the dialog, named by its title.
+function MockDialog({
+  title,
+  children,
+}: {
+  title: string;
+  children: ReactNode;
+}) {
+  return (
+    <div role="dialog" aria-label={title}>
+      {children}
+    </div>
+  );
+}
+function MockDialogPart({ children }: { children: ReactNode }) {
+  return <>{children}</>;
+}
+MockDialog.Content = MockDialogPart;
+MockDialog.Footer = MockDialogPart;
+vi.mock("@/components/molecules/Dialog/Dialog", () => ({
+  Dialog: MockDialog,
+}));
+
+import { PaywallGate } from "../PaywallGate";
+
+const PERSONAL_ORG = {
+  id: "personal-org",
+  name: "Pat's Org",
+  slug: "pat",
+  avatarUrl: null,
+  isPersonal: true,
+  memberCount: 1,
+};
+const COMPANY_ORG = {
+  ...PERSONAL_ORG,
+  id: "company-org",
+  name: "Acme Inc",
+  slug: "acme",
+  isPersonal: false,
+  memberCount: 12,
+};
+
+function covering(orgID: string | null) {
+  server.use(
+    getGetPlatformConfigMockHandler({ payment_enabled: true }),
+    http.get("*/api/orgs/default", () =>
+      HttpResponse.json(
+        getGetV2GetPersonalOrganizationContextResponseMock({
+          id: PERSONAL_ORG.id,
+          is_personal: true,
+          covering_org_id: orgID,
+        }),
+      ),
+    ),
+  );
+}
+
+beforeEach(() => {
+  router.replace.mockClear();
+  localStorage.clear();
+  useOrgTeamStore.setState({
+    activeOrgID: PERSONAL_ORG.id,
+    orgs: [PERSONAL_ORG, COMPANY_ORG],
+    isLoaded: true,
+  });
+});
+afterEach(() => {
+  cleanup();
+  useOrgTeamStore.setState({ activeOrgID: null, orgs: [], isLoaded: true });
+});
+
+describe("Choose your plan, in the personal organization of someone a company's plan covers", () => {
+  it("names the company, and its button opens Home in the company's organization with no dialog", async () => {
+    covering(COMPANY_ORG.id);
+    render(<PaywallGate>protected</PaywallGate>);
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "Choose your plan",
+    });
+    expect(
+      await screen.findByText(
+        "Acme Inc's plan covers your work there. Your personal organization needs a plan of its own.",
+      ),
+    ).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Open Acme Inc" }));
+
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/home"));
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(COMPANY_ORG.id);
+    await waitFor(() => expect(dialog.isConnected).toBe(false));
+    expect(
+      screen.queryByRole("dialog", { name: "Choose your plan" }),
+    ).toBeNull();
+  });
+
+  it("names a company joined since the organizations were listed, once it reads them again", async () => {
+    covering(COMPANY_ORG.id);
+    // The server lists the company; this page listed the organizations before
+    // the person joined it, on another device say.
+    server.use(
+      http.get("*/api/orgs", () =>
+        HttpResponse.json(
+          [PERSONAL_ORG, COMPANY_ORG].map((org) => ({
+            id: org.id,
+            name: org.name,
+            slug: org.slug,
+            avatar_url: null,
+            is_personal: org.isPersonal,
+            member_count: org.memberCount,
+          })),
+        ),
+      ),
+    );
+    useOrgTeamStore.setState({ orgs: [PERSONAL_ORG] });
+    render(<PaywallGate>protected</PaywallGate>);
+
+    expect(
+      await screen.findByText(
+        "Acme Inc's plan covers your work there. Your personal organization needs a plan of its own.",
+      ),
+    ).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Open Acme Inc" }));
+
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/home"));
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(COMPANY_ORG.id);
+  });
+
+  it("says nothing of a company to someone no company's plan covers", async () => {
+    covering(null);
+    render(<PaywallGate>protected</PaywallGate>);
+
+    expect(
+      await screen.findByRole("dialog", { name: "Choose your plan" }),
+    ).toBeDefined();
+    await waitFor(() =>
+      expect(screen.queryByText(/plan covers your work there/)).toBeNull(),
+    );
+    expect(screen.queryByRole("button", { name: /^Open / })).toBeNull();
+  });
+});

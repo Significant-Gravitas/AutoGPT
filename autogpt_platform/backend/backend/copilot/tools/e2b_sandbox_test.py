@@ -352,14 +352,14 @@ class TestGetOrCreateSandbox:
                     _SESSION_ID,
                     _API_KEY,
                     timeout=_TIMEOUT,
-                    template="agpt-desktop-1x2-cfc276e0",
+                    template="agpt-desktop-1x2-a8372fd1",
                 )
             )
 
         # The build can take longer than the creation slot's TTL, so it must
         # finish before the slot is claimed.
         assert order == [
-            f"ensure:agpt-desktop-1x2-cfc276e0:{_API_KEY}",
+            f"ensure:agpt-desktop-1x2-a8372fd1:{_API_KEY}",
             "claim",
             "create",
         ]
@@ -451,7 +451,7 @@ class TestGetOrCreateSandbox:
             _patch_sdk() as mock_cls,
             _patch_redis(redis),
             patch(
-                "backend.copilot.tools.e2b_sandbox.asyncio.sleep",
+                "backend.copilot.tools.e2b_sandbox.sleep",
                 new_callable=AsyncMock,
             ),
         ):
@@ -480,7 +480,7 @@ class TestGetOrCreateSandbox:
             _patch_sdk() as mock_cls,
             _patch_redis(redis),
             patch(
-                "backend.copilot.tools.e2b_sandbox.asyncio.sleep",
+                "backend.copilot.tools.e2b_sandbox.sleep",
                 new_callable=AsyncMock,
             ),
         ):
@@ -500,7 +500,7 @@ class TestGetOrCreateSandbox:
             _patch_sdk() as mock_cls,
             _patch_redis(redis),
             patch(
-                "backend.copilot.tools.e2b_sandbox.asyncio.sleep",
+                "backend.copilot.tools.e2b_sandbox.sleep",
                 new_callable=AsyncMock,
             ),
         ):
@@ -532,7 +532,7 @@ class TestGetOrCreateSandbox:
             _patch_sdk() as mock_cls,
             _patch_redis(redis),
             patch(
-                "backend.copilot.tools.e2b_sandbox.asyncio.sleep",
+                "backend.copilot.tools.e2b_sandbox.sleep",
                 new_callable=AsyncMock,
             ),
         ):
@@ -555,7 +555,7 @@ class TestGetOrCreateSandbox:
             _patch_sdk() as mock_cls,
             _patch_redis(redis),
             patch(
-                "backend.copilot.tools.e2b_sandbox.asyncio.sleep",
+                "backend.copilot.tools.e2b_sandbox.sleep",
                 new_callable=AsyncMock,
             ),
         ):
@@ -584,7 +584,7 @@ class TestGetOrCreateSandbox:
             ),
             _patch_redis(redis),
             patch(
-                "backend.copilot.tools.e2b_sandbox.asyncio.sleep",
+                "backend.copilot.tools.e2b_sandbox.sleep",
                 new_callable=AsyncMock,
             ),
         ):
@@ -1525,7 +1525,7 @@ class TestExpertShellBox:
         redis = _keyed_redis({})
         with (
             _patch_sdk() as mock_cls,
-            patch("backend.copilot.tools.e2b_sandbox.asyncio.sleep", AsyncMock()),
+            patch("backend.copilot.tools.e2b_sandbox.sleep", AsyncMock()),
             _patch_redis(redis),
         ):
             mock_cls.list = _mock_list([_info("sb-expert", SandboxState.PAUSED)])
@@ -1986,7 +1986,7 @@ class TestExpertBoxRecovery:
         redis = _keyed_redis({})
         with (
             _patch_sdk() as mock_cls,
-            patch("backend.copilot.tools.e2b_sandbox.asyncio.sleep", AsyncMock()),
+            patch("backend.copilot.tools.e2b_sandbox.sleep", AsyncMock()),
             _patch_redis(redis),
         ):
             mock_cls.list = _mock_list([_info("sb-dead", SandboxState.PAUSED)])
@@ -2010,7 +2010,7 @@ class TestExpertBoxRecovery:
         redis = _mock_redis(stored_sandbox_id=_SANDBOX_ID)
         with (
             _patch_sdk() as mock_cls,
-            patch("backend.copilot.tools.e2b_sandbox.asyncio.sleep", AsyncMock()),
+            patch("backend.copilot.tools.e2b_sandbox.sleep", AsyncMock()),
             _patch_redis(redis),
         ):
             mock_cls.connect = AsyncMock(side_effect=RuntimeError("502"))
@@ -2030,7 +2030,7 @@ class TestExpertBoxRecovery:
         redis = _mock_redis(stored_sandbox_id=_SANDBOX_ID)
         with (
             _patch_sdk() as mock_cls,
-            patch("backend.copilot.tools.e2b_sandbox.asyncio.sleep", AsyncMock()),
+            patch("backend.copilot.tools.e2b_sandbox.sleep", AsyncMock()),
             _patch_redis(redis),
         ):
             mock_cls.connect = AsyncMock(side_effect=[RuntimeError("502"), sb])
@@ -2055,7 +2055,7 @@ class TestExpertBoxRecovery:
                 "backend.copilot.tools.e2b_sandbox.resolve_volume",
                 new=AsyncMock(side_effect=lambda name, key: name),
             ),
-            patch("backend.copilot.tools.e2b_sandbox.asyncio.sleep", new=AsyncMock()),
+            patch("backend.copilot.tools.e2b_sandbox.sleep", new=AsyncMock()),
             _patch_redis(redis),
         ):
             mock_cls.list = _mock_list([])
@@ -2512,7 +2512,7 @@ class TestTurnsSharingABoxShareTheNarrowestCeiling:
         redis = _CeilingRedis()
         self._pin(redis, ("slack",), "s1")
         later = time.time() + 7 * 3600
-        with patch("backend.copilot.tools.e2b_sandbox.time.time", return_value=later):
+        with patch("backend.copilot.tools.e2b_sandbox.time", return_value=later):
             assert self._pin(redis, None, "s2") is None
 
     def test_without_the_record_the_boxs_ceiling_narrows_the_pin(self):

@@ -1,7 +1,16 @@
+---
+description: List Conductor workspaces, filtered by project, state, name, repository, creator or activity.
+layout:
+  description:
+    visible: false
+---
+
 # Conductor List Workspaces
 <!-- MANUAL: file_description -->
 Lists Conductor workspaces with optional project, state, name, repository, creator and activity filters. Requires your own Conductor API key, created at [app.conductor.build/users/api-keys](https://app.conductor.build/users/api-keys) and added through AutoGPT’s credentials UI. Select that credential for each Conductor block; no server-wide default key is used.
 <!-- END MANUAL -->
+
+[Conductor on AutoGPT](https://agpt.co/integrations/conductor/)
 
 ## Conductor List Workspaces
 

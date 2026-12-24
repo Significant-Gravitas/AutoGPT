@@ -1,7 +1,16 @@
+---
+description: Start Exa Search Monitor runs and read their status, new results and synthesized findings.
+layout:
+  description:
+    visible: false
+---
+
 # Exa Search Monitor Runs
 <!-- MANUAL: file_description -->
 Blocks for starting Exa Search Monitor runs and reading their status and results.
 <!-- END MANUAL -->
+
+[Exa on AutoGPT](https://agpt.co/integrations/exa/)
 
 ## Exa Get Search Monitor Run
 

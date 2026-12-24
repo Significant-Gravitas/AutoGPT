@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import json
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from unittest.mock import ANY, AsyncMock, MagicMock, Mock
 
@@ -20,6 +21,9 @@ from fastapi.routing import APIRoute
 from pytest_snapshot.plugin import Snapshot
 
 from backend.api.features.billing.credits.routes import (
+    TEAM_ORG_CHECKOUT_REFUSED,
+    TEAM_ORG_REFUND_REFUSED,
+    TEAM_ORG_TOP_UP_REFUSED,
     configure_user_auto_top_up,
     get_credit_history,
     router,
@@ -34,6 +38,8 @@ from backend.data.credit import (
     UserCreditBase,
 )
 from backend.data.model import TransactionHistory
+from backend.data.org_credit import OrgCreditModel
+from backend.data.spend_view import SpendView
 
 app = fastapi.FastAPI()
 app.include_router(router)
@@ -66,6 +72,27 @@ def setup_app_auth(mock_jwt_user, test_user_id):
     app.dependency_overrides[get_request_context] = _fake_request_context
     yield
     app.dependency_overrides.clear()
+
+
+@asynccontextmanager
+async def _live_access_held(*_args, **_kwargs):
+    yield True
+
+
+@asynccontextmanager
+async def _spend_view_held(user_id: str, organization_id: str, **_kwargs):
+    yield SpendView(user_id=user_id, organization_id=organization_id, kind="own")
+
+
+@pytest.fixture(autouse=True)
+def _live_access(monkeypatch):
+    """The role check on the faked context still runs; only its live re-check
+    against the database is held open, since these TestClient requests have no
+    database (as in v1_credits_authz_test)."""
+    monkeypatch.setattr(
+        "backend.api.live_auth.live_org_permission_barrier", _live_access_held
+    )
+    monkeypatch.setattr("backend.api.live_auth.live_spend_view", _spend_view_held)
 
 
 @pytest.fixture(autouse=True)
@@ -271,6 +298,26 @@ def test_request_top_up_without_a_checkout_sends_no_checkout_started(
     )
 
     assert response.status_code == 200
+    track_checkout_started.assert_not_awaited()
+
+
+def test_request_top_up_in_a_team_organization_says_autogpt_adds_its_credits(
+    mocker: pytest_mock.MockFixture,
+    track_checkout_started: AsyncMock,
+) -> None:
+    """A team organization has no checkout of its own, so its billing
+    manager hears why instead of a server error."""
+    mocker.patch(
+        "backend.api.features.billing.credits.routes.get_credit_model",
+        AsyncMock(return_value=OrgCreditModel("team-org")),
+    )
+
+    response = client.post(
+        "/credits", json={"credit_amount": 500, "surface": "billing"}
+    )
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": TEAM_ORG_TOP_UP_REFUSED}
     track_checkout_started.assert_not_awaited()
 
 
@@ -949,6 +996,38 @@ def test_refund_top_up_forwards_the_transaction_key_and_metadata(
     assert args[2] == {"reason": "duplicate"}
 
 
+def test_refund_in_a_team_organization_says_to_contact_autogpt(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """A team organization's credits are added by AutoGPT, so its billing
+    manager hears where a refund goes instead of a server error."""
+    mocker.patch(
+        "backend.api.features.billing.credits.routes.get_credit_model",
+        AsyncMock(return_value=OrgCreditModel("team-org")),
+    )
+
+    response = client.post("/credits/txn-1/refund", json={"reason": "duplicate"})
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": TEAM_ORG_REFUND_REFUSED}
+
+
+def test_fulfill_checkout_in_a_team_organization_says_there_is_none(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """A team organization has no checkout of its own, so finishing one there
+    is refused with a reason instead of a server error."""
+    mocker.patch(
+        "backend.api.features.billing.credits.routes.get_credit_model",
+        AsyncMock(return_value=OrgCreditModel("team-org")),
+    )
+
+    response = client.patch("/credits")
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": TEAM_ORG_CHECKOUT_REFUSED}
+
+
 def test_fulfill_checkout_credits_the_calling_user(
     mocker: pytest_mock.MockFixture,
 ) -> None:
@@ -1017,6 +1096,10 @@ def test_configure_auto_top_up_with_a_declined_card_says_why(
     mocker.patch(
         "backend.data.credit._top_up_credited_for_request",
         AsyncMock(return_value=False),
+    )
+    mocker.patch(
+        "backend.data.credit._pending_top_up_for_request",
+        AsyncMock(return_value=None),
     )
     mocker.patch.object(
         credit_model, "_add_transaction", AsyncMock(return_value=(0, "tx_pending"))
@@ -1336,8 +1419,9 @@ async def test_history_route_forwards_cursor_and_org_context(monkeypatch):
     monkeypatch.setattr(
         "backend.api.features.billing.credits.routes.get_credit_model", get_model
     )
+    view = SpendView(user_id="user", organization_id="org", kind="teams")
     result = await get_credit_history(
-        user_id="user", ctx=HISTORY_CONTEXT, cursor="cursor", transaction_count_limit=50
+        user_id="user", view=view, cursor="cursor", transaction_count_limit=50
     )
     get_model.assert_awaited_once_with("user", "org")
     model.get_transaction_history.assert_awaited_once_with(
@@ -1347,5 +1431,6 @@ async def test_history_route_forwards_cursor_and_org_context(monkeypatch):
         transaction_type=None,
         cursor="cursor",
         viewer_organization_id="org",
+        spend_view=view,
     )
     assert result.transactions == []

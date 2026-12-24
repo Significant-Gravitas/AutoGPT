@@ -121,10 +121,13 @@ export function useAutoRefillCard() {
 
   // A newer save may have put its own key in `pendingSave` while the settings
   // reloaded. Clearing that key would let a retry of the newer save, whose
-  // response was lost, go out with a fresh key and charge the card again.
+  // response was lost, go out with a fresh key and charge the card again. A
+  // newer save of the same values shares this attempt, so while one is in
+  // flight its own caller releases the key, or a failure keeps it for a retry.
   function releaseAttempt(
     attempt: { data: AutoTopUpConfig; key: string } | null,
   ) {
+    if (configuringRef.current) return;
     if (pendingSave.current === attempt) pendingSave.current = null;
   }
 

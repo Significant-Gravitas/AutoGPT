@@ -81,9 +81,8 @@ export default function SharedChatPage() {
     turnStats,
     hasMore,
     isLoading,
-    sessionError,
+    isDeadLink,
     messagesError,
-    error,
     retry,
   } = useSharedChatPage(token);
 
@@ -117,19 +116,12 @@ export default function SharedChatPage() {
     );
   }
 
-  // ``sessionError`` (or a missing session payload) means the share
-  // link is dead — render the not-found card.  ``messagesError`` is
-  // transient (mid-deploy 5xx, network blip after retry exhaustion)
-  // and should NOT advertise the link as revoked.  We still surface
-  // the same error card with a Try-again button, but only when the
-  // session itself didn't load — otherwise we let the page fall
-  // through to render the chrome with an empty message list (an
-  // in-place retry would be ideal future work but the current
-  // ErrorState card carries the right affordance).
-  if (sessionError || !session) {
+  // A dead link gets the not-found card. A session that failed to load for
+  // any other reason gets a retry, since the link may well be fine.
+  if (isDeadLink || !session) {
     return (
       <SharedChatChrome>
-        <SharedChatErrorState reason={error} onRetry={retry} />
+        <SharedChatErrorState isDeadLink={isDeadLink} onRetry={retry} />
       </SharedChatChrome>
     );
   }
@@ -147,39 +139,41 @@ export default function SharedChatPage() {
 
   return (
     <SharedChatChrome title={title} subtitle={`Shared ${sharedOn}`}>
-      <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-surface-muted">
-        {messagesError && (
-          // Session loaded but messages failed — transient 5xx, not a
-          // revoked link.  Keep the chrome (so the viewer knows the
-          // share is real) and show an inline retry instead of the
-          // permanent not-found card.
-          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-warning-border bg-warning-surface px-4 py-2 text-caption text-warning-foreground">
-            <span>Couldn&apos;t load messages. The share link is valid.</span>
-            <button
-              onClick={retry}
-              className="rounded border border-warning-border bg-surface px-2 py-0.5 font-medium hover:bg-warning-surface"
-            >
-              Try again
-            </button>
-          </div>
-        )}
-        {hasMore && (
-          <div className="shrink-0 border-b border-border-base bg-surface-muted px-4 py-2 text-center text-caption text-foreground-secondary">
-            Showing the most recent {uiMessages.length} messages — older history
-            is not visible in this shared view.
-          </div>
-        )}
-        <div
-          data-testid="shared-chat-content-column"
-          className={cn(
-            "mx-auto flex min-h-0 w-full flex-1 flex-col bg-surface-muted px-2 lg:px-0",
-            !isArtifactPanelOpen && "max-w-3xl",
+      {/* The artifact panel reads the surface too (an expert's Details
+          title), so it sits under the share provider with the messages. */}
+      <CopilotChatActionsProvider
+        onSend={noopSend}
+        chatSurface="share"
+        getExecutionShareToken={getExecutionShareToken}
+      >
+        <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-surface-muted">
+          {messagesError && (
+            // Session loaded but messages failed — transient 5xx, not a
+            // revoked link.  Keep the chrome (so the viewer knows the
+            // share is real) and show an inline retry instead of the
+            // permanent not-found card.
+            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-warning-border bg-warning-surface px-4 py-2 text-caption text-warning-foreground">
+              <span>Couldn&apos;t load messages. The share link is valid.</span>
+              <button
+                onClick={retry}
+                className="rounded border border-warning-border bg-surface px-2 py-0.5 font-medium hover:bg-warning-surface"
+              >
+                Try again
+              </button>
+            </div>
           )}
-        >
-          <CopilotChatActionsProvider
-            onSend={noopSend}
-            chatSurface="share"
-            getExecutionShareToken={getExecutionShareToken}
+          {hasMore && (
+            <div className="shrink-0 border-b border-border-base bg-surface-muted px-4 py-2 text-center text-caption text-foreground-secondary">
+              Showing the most recent {uiMessages.length} messages — older
+              history is not visible in this shared view.
+            </div>
+          )}
+          <div
+            data-testid="shared-chat-content-column"
+            className={cn(
+              "mx-auto flex min-h-0 w-full flex-1 flex-col bg-surface-muted px-2 lg:px-0",
+              !isArtifactPanelOpen && "max-w-3xl",
+            )}
           >
             <ChatMessagesContainer
               messages={uiMessages}
@@ -192,10 +186,10 @@ export default function SharedChatPage() {
               filePattern={filePattern}
               fileUrlBuilder={fileUrlBuilder}
             />
-          </CopilotChatActionsProvider>
+          </div>
         </div>
-      </div>
-      {isMobile ? <ArtifactPanel mobile /> : <ArtifactPanel />}
+        {isMobile ? <ArtifactPanel mobile /> : <ArtifactPanel />}
+      </CopilotChatActionsProvider>
     </SharedChatChrome>
   );
 }

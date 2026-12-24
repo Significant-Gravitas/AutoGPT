@@ -10,10 +10,13 @@ WORKDIR /app
 RUN corepack enable
 
 COPY autogpt_platform/frontend/package.json autogpt_platform/frontend/pnpm-lock.yaml ./
+COPY autogpt_platform/frontend/patches ./patches
 RUN --mount=type=cache,target=/root/.local/share/pnpm \
     pnpm install --frozen-lockfile
 
 COPY autogpt_platform/frontend/ ./
+
+ARG NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS=""
 
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
@@ -22,6 +25,7 @@ ENV NODE_ENV=production \
     NEXT_PUBLIC_FRONTEND_BASE_URL="" \
     NEXT_PUBLIC_APP_ENV=local \
     NEXT_PUBLIC_BEHAVE_AS=LOCAL \
+    NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS=${NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS} \
     NEXT_PUBLIC_SOURCEMAPS=false \
     NEXT_PUBLIC_TURNSTILE=disabled \
     NEXT_PUBLIC_VAPID_PUBLIC_KEY="" \
@@ -88,8 +92,9 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 # APT_REFRESH is part of the cache key of every RUN after it, so a new value
 # re-runs the package install below and security fixes reach the image instead
-# of staying behind a cached layer. CI passes the UTC date, which refreshes it
-# once a day.
+# of staying behind a cached layer. CI passes the key from
+# .github/scripts/apt_refresh.py, which changes once a day and whenever Debian
+# publishes security updates.
 ARG APT_REFRESH
 
 # Block service auto-start during package installation; Supervisor owns every
@@ -228,12 +233,16 @@ RUN rm -rf \
 WORKDIR /app/autogpt_platform/backend
 COPY --from=backend-code /app/autogpt_platform/autogpt_libs /app/autogpt_platform/autogpt_libs
 COPY --from=backend-code /app/autogpt_platform/backend /app/autogpt_platform/backend
+COPY --from=backend-code /app/autogpt_platform/catalog /app/autogpt_platform/catalog
 COPY --from=backend-code /app/docs /app/docs
 RUN POETRY_VIRTUALENVS_CREATE=true POETRY_VIRTUALENVS_IN_PROJECT=true \
     poetry install --no-ansi --only-root \
     && rm -f /app/autogpt_platform/backend/config.json \
     && ln -s /data/config/backend.json /app/autogpt_platform/backend/config.json
 
+# Declared after the last layer-producing step, like the build arguments
+# below, so choosing a flag does not invalidate the cached layers.
+ARG NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS=""
 ENV PATH="/opt/rabbitmq/sbin:/opt/erlang/bin:/opt/openssl/bin:/usr/lib/postgresql/15/bin:/app/autogpt_platform/backend/.venv/bin:${PATH}" \
     ERLANG_INSTALL_PATH_PREFIX=/opt/erlang \
     OPENSSL_INSTALL_PATH_PREFIX=/opt/openssl \
@@ -252,6 +261,7 @@ ENV PATH="/opt/rabbitmq/sbin:/opt/erlang/bin:/opt/openssl/bin:/usr/lib/postgresq
     PRISMA_QUERY_ENGINE_BINARY=/opt/prisma-python/query-engine \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    FORCE_FLAG_SHOW_ORG_SETTINGS=${NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS} \
     AUTOGPT_PUBLIC_URL=http://localhost:3000
 
 # These build arguments change on every build, so they are declared only after

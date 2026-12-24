@@ -74,7 +74,7 @@ def _row(status: ReviewStatus, payload: dict | None = None) -> SimpleNamespace:
 
 @pytest.fixture
 def gate_on():
-    with patch(f"{_GATE}.is_feature_enabled", AsyncMock(return_value=True)):
+    with patch(f"{_GATE}.get_flag_variant", AsyncMock(return_value=True)):
         yield
 
 
@@ -92,6 +92,7 @@ def clean_session_state():
         ),
         patch(f"{_GATE}.review_store.find_review", AsyncMock(return_value=None)),
         patch(f"{_GATE}.held.remember", AsyncMock(return_value=True)),
+        patch(f"{_GATE}.held.kept_for_its_card", AsyncMock(return_value=True)),
         patch(f"{_GATE}.held._held", AsyncMock(return_value={})),
         patch(
             f"{_GATE}.review_store.open_review",
@@ -104,7 +105,7 @@ def clean_session_state():
 
 
 async def test_gate_is_inert_when_the_flag_is_off():
-    with patch(f"{_GATE}.is_feature_enabled", AsyncMock(return_value=False)):
+    with patch(f"{_GATE}.get_flag_variant", AsyncMock(return_value=False)):
         for mode in _MODES:
             assert not await gate_active("u", _session(mode))
             decision = await check_action(
@@ -429,6 +430,11 @@ async def test_a_lost_consume_race_does_not_execute(gate_on, clean_session_state
     ):
         decision = await check_action("bash_exec", {"command": "ls"}, "u", _session())
     assert not decision.allowed
+    # The model reads this; it is the wording the gate has always used.
+    assert decision.reason == (
+        "This approval was already used by an identical call that ran. "
+        "Do not retry; tell the user what ran."
+    )
 
 
 async def test_a_rejection_makes_the_tool_ask_for_the_rest_of_the_chat(
@@ -570,6 +576,7 @@ async def test_a_rule_set_on_a_bare_tool_card_decides_its_next_call(
     supervisor = AsyncMock(return_value=Judgement(allowed=False, reason="unsure"))
     with (
         patch(f"{_GATE}.held.remember", remember),
+        patch(f"{_GATE}.held.kept_for_its_card", AsyncMock(return_value=True)),
         patch(f"{_GATE}.held._held", AsyncMock(side_effect=lambda _: held_calls)),
         patch(f"{_GATE}.review_store.open_review", _REAL_OPEN_REVIEW),
         patch(f"{_GATE}.review.review_db", return_value=reviews),
@@ -698,7 +705,7 @@ async def test_an_unattended_turn_is_told_to_act_not_wait(gate_on, mode):
 async def test_a_watched_chat_with_the_gate_off_asks_in_chat():
     """No gate card can appear, so the model must ask before an outward action."""
     session = _session("auto")
-    with patch(f"{_GATE}.is_feature_enabled", AsyncMock(return_value=False)):
+    with patch(f"{_GATE}.get_flag_variant", AsyncMock(return_value=False)):
         mode = await active_mode("u", session)
     supplement = approval_mode_supplement(mode, interactive=True)
     assert "ask for their OK with `ask_question`" in supplement

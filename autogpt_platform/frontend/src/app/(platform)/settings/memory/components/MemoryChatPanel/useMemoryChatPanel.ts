@@ -1,21 +1,36 @@
+import { useBuilderChatSend } from "@/app/(platform)/build/components/BuilderChatPanel/useBuilderChatSend";
 import { convertChatSessionMessagesToUiMessages } from "@/app/(platform)/copilot/helpers/convertChatSessionToUiMessages";
-import { queueFollowUpMessage } from "@/app/(platform)/copilot/helpers/queueFollowUpMessage";
-import { useCopilotPendingChips } from "@/app/(platform)/copilot/useCopilotPendingChips";
 import { useCopilotStream } from "@/app/(platform)/copilot/useCopilotStream";
 import {
   useGetV2GetSession,
   usePostV2CreateSession,
 } from "@/app/api/__generated__/endpoints/chat/chat";
 import { toastIfPlanRequired } from "@/components/contextual/PaywallToast/helpers";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import { ImpersonationState } from "@/lib/impersonation";
 import * as Sentry from "@sentry/nextjs";
 import type { UIDataTypes, UIMessage, UITools } from "ai";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { MEMORY_CHAT_PROMPTS, type MemoryChatSeed } from "../../helpers";
+import {
+  MEMORY_CHAT_PROMPTS,
+  memoryChatHeldKey,
+  type MemoryChatSeed,
+} from "../../helpers";
 
 type UiMessages = UIMessage<unknown, UIDataTypes, UITools>[];
 
 interface Args {
   scopeExpertID: string | null;
+}
+
+interface MemoryChatSession {
+  id: string;
+  /** Set with the id, so it always names the account and memory this session
+   *  is about. Null without a signed-in user: copies then wait under the
+   *  session, which no other account can open. */
+  heldKey: string | null;
 }
 
 /**
@@ -25,8 +40,10 @@ interface Args {
  * prompt ("summary" or "forget") as its first message.
  */
 export function useMemoryChatPanel({ scopeExpertID }: Args) {
+  const viewerID = useAuthStore((state) => state.user?.id ?? null);
   const [isOpen, setIsOpen] = useState(false);
-  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [session, setSession] = useState<MemoryChatSession | null>(null);
+  const sessionId = session?.id ?? null;
   const [startError, setStartError] = useState(false);
   const pendingPromptRef = useRef<string | null>(null);
   // Session-create lock, keyed by scope generation: a stale in-flight create
@@ -34,11 +51,15 @@ export function useMemoryChatPanel({ scopeExpertID }: Args) {
   const openingGenRef = useRef<number | null>(null);
   const lastSeedRef = useRef<MemoryChatSeed | null>(null);
 
-  const { mutateAsync: createSession } = usePostV2CreateSession();
+  const organizationID = useOrgTeamStore((state) => state.activeOrgID);
+  const isLoaded = useOrgTeamStore(isWorkspaceOpen);
+  const request = getTenantRequestInit(organizationID, null, isLoaded);
+  const { mutateAsync: createSession } = usePostV2CreateSession({ request });
 
   const sessionQuery = useGetV2GetSession(sessionId ?? "", undefined, {
+    request,
     query: {
-      enabled: !!sessionId,
+      enabled: isLoaded && !!sessionId,
       staleTime: Infinity,
       refetchOnWindowFocus: false,
       refetchOnMount: true,
@@ -69,17 +90,29 @@ export function useMemoryChatPanel({ scopeExpertID }: Args) {
     isFinishProbing,
   } = useCopilotStream({
     sessionId,
+    sessionTenantScope: { organizationId: organizationID, teamId: null },
     hydratedMessages,
     hasActiveStream,
     refetchSession: sessionQuery.refetch,
     copilotModel: undefined,
   });
 
-  const { queuedMessages, queueMessage } = useCopilotPendingChips({
-    sessionId,
+  // A follow-up the queue refuses waits until this panel has finished
+  // drawing the answer. One left behind when the panel closes or moves to
+  // another chat, or the page unmounts, comes back with the next chat of the
+  // same memory, which says why when it does. A closed panel shows no chat,
+  // and opening it again starts a new one, so it sends into none.
+  const { onSend, queuedMessages } = useBuilderChatSend({
+    tenantScope: { organizationId: organizationID, teamId: null },
+    sessionId: isOpen ? sessionId : null,
     status,
+    isReconnecting,
+    isFinishProbing,
     messages,
     setMessages,
+    sendMessage,
+    heldKey: session?.heldKey ?? null,
+    setAsideReason: null,
   });
 
   // The seed fires from an effect so it runs only after the stream hook has
@@ -94,7 +127,8 @@ export function useMemoryChatPanel({ scopeExpertID }: Args) {
   // Switching scope invalidates the open conversation — reset everything and
   // bump the generation so an in-flight session create for the old scope is
   // discarded instead of binding its session under the new scope's name.
-  const scopeRef = useRef(scopeExpertID);
+  const scopeIdentity = `${organizationID}:${scopeExpertID}`;
+  const scopeRef = useRef(scopeIdentity);
   const scopeGenRef = useRef(0);
   useEffect(() => {
     return () => {
@@ -103,14 +137,14 @@ export function useMemoryChatPanel({ scopeExpertID }: Args) {
   }, []);
 
   useEffect(() => {
-    if (scopeRef.current === scopeExpertID) return;
-    scopeRef.current = scopeExpertID;
+    if (scopeRef.current === scopeIdentity) return;
+    scopeRef.current = scopeIdentity;
     scopeGenRef.current += 1;
     setIsOpen(false);
-    setSessionId(null);
+    setSession(null);
     setMessages([]);
     pendingPromptRef.current = null;
-  }, [scopeExpertID, setMessages]);
+  }, [scopeIdentity, setMessages]);
 
   async function openWithSeed(seed: MemoryChatSeed) {
     // Latest requested seed wins: a second click during the create-session
@@ -121,7 +155,15 @@ export function useMemoryChatPanel({ scopeExpertID }: Args) {
     if (openingGenRef.current === scopeGenRef.current) return;
     const generation = scopeGenRef.current;
     openingGenRef.current = generation;
-    setSessionId(null);
+    // Read before the session is created for whoever is signed in now.
+    const heldKey = viewerID
+      ? memoryChatHeldKey({
+          viewerID,
+          actingAsID: ImpersonationState.get(),
+          scopeExpertID,
+        })
+      : null;
+    setSession(null);
     setMessages([]);
     try {
       const response = (await createSession(
@@ -132,7 +174,7 @@ export function useMemoryChatPanel({ scopeExpertID }: Args) {
       }
       if (generation !== scopeGenRef.current) return;
       pendingPromptRef.current = MEMORY_CHAT_PROMPTS[lastSeedRef.current];
-      setSessionId(response.data.id);
+      setSession({ id: response.data.id, heldKey });
     } catch (err) {
       if (generation !== scopeGenRef.current) return;
       if (toastIfPlanRequired(err, "The memory chat needs an active plan")) {
@@ -154,32 +196,6 @@ export function useMemoryChatPanel({ scopeExpertID }: Args) {
 
   function close() {
     setIsOpen(false);
-  }
-
-  async function onSend(message: string) {
-    const trimmed = message.trim();
-    if (!trimmed || !sessionId) return;
-    const isInFlight = status === "streaming" || status === "submitted";
-    if (isInFlight) {
-      try {
-        await queueFollowUpMessage(sessionId, trimmed);
-        queueMessage(trimmed);
-      } catch (err) {
-        // The turn finished while we were queueing — send normally instead.
-        if (
-          err instanceof Error &&
-          err.name === "QueueFollowUpNotActiveError"
-        ) {
-          sendMessage({ text: trimmed });
-          return;
-        }
-        Sentry.captureException(err);
-        // The composer restores the draft and shows the one toast for it.
-        throw err;
-      }
-      return;
-    }
-    sendMessage({ text: trimmed });
   }
 
   return {

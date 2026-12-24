@@ -1,5 +1,15 @@
-import { useGetV2ListLibraryAgentsInfinite } from "@/app/api/__generated__/endpoints/library/library";
+import {
+  getGetV2ListLibraryAgentsQueryKey,
+  useGetV2ListLibraryAgentsInfinite,
+} from "@/app/api/__generated__/endpoints/library/library";
 import { getPaginationNextPageNumber, unpaginate } from "@/app/api/helpers";
+import {
+  getTeamScopedQueryKey,
+  getTenantRequestInit,
+} from "@/components/contextual/TeamPicker/helpers";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
+import { hasUnknownSchedules } from "@/services/schedules/scheduler-availability";
+import { useRecheckWhileSchedulesUnknown } from "@/services/schedules/useRecheckWhileSchedulesUnknown";
 import { useEffect, useMemo } from "react";
 import { buildAgentInfoMap } from "./store";
 
@@ -10,6 +20,15 @@ const PAGE_SIZE = 100;
 const MAX_PAGES = 20;
 
 export function useLibraryAgents() {
+  const activeOrgID = useOrgTeamStore((s) => s.activeOrgID);
+  const activeTeamID = useOrgTeamStore((s) => s.activeTeamID);
+  const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
+  const params = {
+    page: 1,
+    page_size: PAGE_SIZE,
+    is_hidden: false,
+  };
+  const recheckWhileSchedulesUnknown = useRecheckWhileSchedulesUnknown();
   const {
     data: agentsQueryData,
     isLoading: isRefreshing,
@@ -17,22 +36,28 @@ export function useLibraryAgents() {
     isFetching,
     isFetchNextPageError,
     fetchNextPage,
-  } = useGetV2ListLibraryAgentsInfinite(
-    {
-      page: 1,
-      page_size: PAGE_SIZE,
-      is_hidden: false,
+  } = useGetV2ListLibraryAgentsInfinite(params, {
+    query: {
+      enabled: isTenantReady,
+      getNextPageParam: getPaginationNextPageNumber,
+      refetchInterval: (query) =>
+        recheckWhileSchedulesUnknown(
+          hasUnknownSchedules(
+            query.state.data ? unpaginate(query.state.data, "agents") : [],
+          ),
+        ),
+      queryKey: getTeamScopedQueryKey(
+        getGetV2ListLibraryAgentsQueryKey(params),
+        activeOrgID,
+        activeTeamID,
+      ),
+      // Don't block rendering - fetch in background
+      refetchOnMount: false,
+      refetchOnWindowFocus: false,
+      staleTime: 5 * 60 * 1000, // 5 minutes
     },
-    {
-      query: {
-        getNextPageParam: getPaginationNextPageNumber,
-        // Don't block rendering - fetch in background
-        refetchOnMount: false,
-        refetchOnWindowFocus: false,
-        staleTime: 5 * 60 * 1000, // 5 minutes
-      },
-    },
-  );
+    request: getTenantRequestInit(activeOrgID, activeTeamID, isTenantReady),
+  });
 
   const loadedPages = agentsQueryData?.pages.length ?? 0;
   // A failed page keeps hasNextPage true, so stop on the error instead of

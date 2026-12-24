@@ -12,7 +12,11 @@ from prisma.errors import UniqueViolationError
 
 from backend.data import db
 from backend.data.skill_capacity import MAX_SKILLS_PER_EXPERT, SkillLimitError
-from backend.data.workspace import WorkspaceFile, rename_workspace_file
+from backend.data.workspace import (
+    WorkspaceFile,
+    rename_workspace_file,
+    workspace_scope_key,
+)
 from backend.data.workspace_skill import (
     WorkspaceSkillFile,
     WorkspaceSkillWrite,
@@ -58,6 +62,11 @@ def write(
     )
 
 
+# The key this release's code writes for a row with no organization; a row
+# without one would be an older server's, which the rollout trigger places.
+UNSCOPED_KEY = workspace_scope_key(None, None)
+
+
 async def seed(
     workspace_id: str, count: int, folder: str = "/skills", origin: str | None = None
 ):
@@ -65,6 +74,7 @@ async def seed(
         data=[
             {
                 "workspaceId": workspace_id,
+                "scopeKey": UNSCOPED_KEY,
                 "name": "SKILL.md",
                 "path": f"{folder}/skill-{i}/SKILL.md",
                 "storagePath": f"test://{i}",
@@ -223,6 +233,7 @@ async def test_nested_skill_files_and_deleted_roots_do_not_consume_slots(
     await db.prisma.userworkspacefile.create(
         data={
             "workspaceId": workspace_id,
+            "scopeKey": UNSCOPED_KEY,
             "name": "SKILL.md",
             "path": "/skills/skill-0/references/SKILL.md",
             "storagePath": "test://nested",
@@ -233,6 +244,7 @@ async def test_nested_skill_files_and_deleted_roots_do_not_consume_slots(
     await db.prisma.userworkspacefile.create(
         data={
             "workspaceId": workspace_id,
+            "scopeKey": UNSCOPED_KEY,
             "name": "SKILL.md",
             "path": "/skills/deleted/SKILL.md",
             "storagePath": "test://deleted",
@@ -263,9 +275,6 @@ async def test_manager_publishes_and_replaces_real_files_at_capacity(
             AsyncMock(return_value=1_000_000),
         ),
         patch("backend.util.workspace.scan_content_safe", AsyncMock()),
-        patch(
-            "backend.api.features.workspace.embeddings.schedule_workspace_file_embedding"
-        ),
     ):
         original = await manager.write_file(
             b"old", "SKILL.md", path="/skills/existing/SKILL.md", overwrite=True
@@ -361,6 +370,7 @@ async def test_rename_cannot_publish_an_extra_root_at_capacity(workspace_id: str
     file = await db.prisma.userworkspacefile.create(
         data={
             "workspaceId": workspace_id,
+            "scopeKey": UNSCOPED_KEY,
             "name": "draft.md",
             "path": "/skills/extra/draft.md",
             "storagePath": "test://draft",
@@ -380,6 +390,7 @@ async def test_rename_and_new_publication_share_last_slot(workspace_id: str):
     file = await db.prisma.userworkspacefile.create(
         data={
             "workspaceId": workspace_id,
+            "scopeKey": UNSCOPED_KEY,
             "name": "draft.md",
             "path": "/skills/renamed/draft.md",
             "storagePath": "test://draft",
@@ -424,6 +435,65 @@ async def live_paths(workspace_id: str, prefix: str) -> dict[str, str]:
     return {row.path: row.storagePath for row in rows if row.path.startswith(prefix)}
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="Release D removes this: The same skill path in two teams is refused (status 'taken') until "
+    "data step 3 drops the old per-workspace path key "
+    "(data_steps/20261219150000_data_step_3).",
+)
+@pytest.mark.asyncio(loop_scope="session")
+async def test_package_replacement_preserves_other_team_files(workspace_id: str):
+    org = await db.prisma.organization.create(
+        data={"name": "Package scope", "slug": str(uuid.uuid4())}
+    )
+    try:
+        workspace = await db.prisma.userworkspace.find_unique(
+            where={"id": workspace_id}
+        )
+        assert workspace is not None
+        await db.prisma.orgmember.create(
+            data={"orgId": org.id, "userId": workspace.userId}
+        )
+        teams = [
+            await db.prisma.team.create(data={"orgId": org.id, "name": name})
+            for name in ("A", "B")
+        ]
+        originals = []
+        for team in teams:
+            await db.prisma.teammember.create(
+                data={"teamId": team.id, "userId": workspace.userId}
+            )
+            root = write(workspace_id, "shared-path").model_copy(
+                update={
+                    "organization_id": org.id,
+                    "team_id": team.id,
+                    "files": [sibling(workspace_id, "/skills/shared-path/helper.py")],
+                }
+            )
+            assert (await publish_workspace_skill_file(root)).status == "stored"
+            originals.append(root)
+        replacement = write(workspace_id, "shared-path").model_copy(
+            update={
+                "organization_id": org.id,
+                "team_id": teams[0].id,
+                "removed_paths": ["/skills/shared-path/helper.py"],
+            }
+        )
+        assert (await publish_workspace_skill_file(replacement)).status == "stored"
+        live = await db.prisma.userworkspacefile.find_many(
+            where={"workspaceId": workspace_id, "isDeleted": False}
+        )
+        assert {(row.id, row.teamId) for row in live} == {
+            (replacement.file_id, teams[0].id),
+            (originals[1].file_id, teams[1].id),
+            (originals[1].files[0].file_id, teams[1].id),
+        }
+        assert all(row.organizationId == org.id and row.scopeResolved for row in live)
+    finally:
+        await db.prisma.organization.delete(where={"id": org.id})
+
+
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize(
     "path",
@@ -452,6 +522,7 @@ async def test_a_refused_root_leaves_its_package_files_alone(workspace_id: str):
     await db.prisma.userworkspacefile.create(
         data={
             "workspaceId": workspace_id,
+            "scopeKey": UNSCOPED_KEY,
             "name": "a.md",
             "path": "/skills/new/a.md",
             "storagePath": "test://old-a",
@@ -514,16 +585,16 @@ async def test_a_package_write_swaps_every_file_or_none(
         ),
         patch("backend.util.workspace.scan_content_safe", AsyncMock()),
         patch(
-            "backend.api.features.workspace.embeddings.schedule_workspace_file_embedding"
-        ),
-        patch(
             "backend.api.features.workspace.embeddings.delete_workspace_file_embedding",
             AsyncMock(),
         ),
     ):
+        changes = []
         await manager.write_skill_package(
-            **package(b"v1", {"a.md": b"a1", "b.md": b"b1"}, [])
+            **package(b"v1", {"a.md": b"a1", "b.md": b"b1"}, []),
+            on_change=lambda: changes.append("published"),
         )
+        assert changes == ["published"]
         before, stored = await contents(), blobs()
         update = package(b"v2", {"a.md": b"a2", "c.md": b"c2"}, ["b.md"])
 
@@ -587,6 +658,7 @@ async def test_room_is_what_the_publication_decides(
         await db.prisma.userworkspacefile.create(
             data={
                 "workspaceId": workspace_id,
+                "scopeKey": UNSCOPED_KEY,
                 "name": "SKILL.md",
                 "path": f"/skills/unreadable-{i}/SKILL.md",
                 "storagePath": f"test://unreadable-{i}",
@@ -598,6 +670,7 @@ async def test_room_is_what_the_publication_decides(
         await db.prisma.userworkspacefile.create(
             data={
                 "workspaceId": workspace_id,
+                "scopeKey": UNSCOPED_KEY,
                 "name": "SKILL.md",
                 "path": "/skills/target/SKILL.md",
                 "storagePath": "test://target",

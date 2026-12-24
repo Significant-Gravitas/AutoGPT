@@ -17,6 +17,7 @@ import {
   scheduleAccountCreatedGoal,
   wasAccountCreated,
 } from "@/services/analytics/datafast-server";
+import { getRequestCookieConsentReport } from "@/services/consent/consent-server";
 import { loginFormSchema } from "@/types/auth";
 import * as Sentry from "@sentry/nextjs";
 import { APIError } from "better-auth/api";
@@ -75,7 +76,9 @@ export async function login(
     // reports a creation once, so the conversion can't count twice.
     let accountCreated = false;
     try {
-      accountCreated = wasAccountCreated(await postV1GetOrCreateUser());
+      accountCreated = wasAccountCreated(
+        await postV1GetOrCreateUser(await getRequestCookieConsentReport()),
+      );
     } catch (createUserError) {
       // An account its owner deleted: signing in is how they keep it, so the
       // session stays and they see when it will be erased.

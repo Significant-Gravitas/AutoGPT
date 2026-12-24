@@ -1,3 +1,4 @@
+import { useOrgConnectionScope } from "@/services/credentials/useOrgConnectionScope";
 import {
   getGetV1GetSpecificGraphQueryKey,
   useGetV1GetSpecificGraph,
@@ -21,11 +22,20 @@ import { parseAsInteger, parseAsString, useQueryStates } from "nuqs";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { convertChatSessionMessagesToUiMessages } from "@/app/(platform)/copilot/helpers/convertChatSessionToUiMessages";
 import { useCopilotStream } from "@/app/(platform)/copilot/useCopilotStream";
-import { useCopilotPendingChips } from "@/app/(platform)/copilot/useCopilotPendingChips";
 import { useGetV2GetSession } from "@/app/api/__generated__/endpoints/chat/chat";
+import { useBuilderTenantScope } from "../../hooks/useBuilderTenantScope";
+import {
+  getTeamScopedQueryKey,
+  getTenantRequestInit,
+} from "@/components/contextual/TeamPicker/helpers";
 import { isKey } from "@/lib/keyboard";
 import { retryUnlessClientError } from "../../helpers/graphLoadError";
-import { getDeploymentModelStatus, isNoModelError } from "./helpers";
+import {
+  getDeploymentModelStatus,
+  isNoModelError,
+  runToFollow,
+} from "./helpers";
+import { useBuilderChatSend } from "./useBuilderChatSend";
 
 interface UseBuilderChatPanelArgs {
   panelRef?: React.RefObject<HTMLElement | null>;
@@ -89,11 +99,20 @@ export function useBuilderChatPanel({
   });
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const tenantScope = useBuilderTenantScope();
 
   // Checked before anything is created: with no model the chat can never
   // answer, so neither the blank agent nor the session below is worth making.
+  const transportsScope = useOrgConnectionScope(
+    "transports",
+    tenantScope.organizationId,
+  );
   const transportsQuery = useGetV2ListChatTransports({
-    query: { enabled: isOpen },
+    request: transportsScope.request,
+    query: {
+      queryKey: transportsScope.queryKey,
+      enabled: transportsScope.ready && isOpen,
+    },
   });
   const modelStatus = sessionRefusedNoModel
     ? "missing"
@@ -121,27 +140,65 @@ export function useBuilderChatPanel({
     {
       query: {
         select: okData,
-        enabled: !!flowID,
+        enabled: !!flowID && tenantScope.isReady,
+        queryKey: getTeamScopedQueryKey(
+          getGetV1GetSpecificGraphQueryKey(flowID ?? "", {}),
+          tenantScope.organizationId,
+          tenantScope.teamId,
+        ),
         retry: retryUnlessClientError,
       },
+      request: getTenantRequestInit(
+        tenantScope.organizationId,
+        tenantScope.teamId,
+        tenantScope.isReady,
+      ),
     },
   );
 
   // Unified /sessions endpoint: setting ``builder_graph_id`` routes the
   // request through the get-or-create path keyed on (user_id, graph_id)
   // so the panel re-binds to the same session across refreshes.
-  const { mutateAsync: createBuilderSession } = usePostV2CreateSession();
+  const { mutateAsync: createBuilderSession } = usePostV2CreateSession({
+    request: getTenantRequestInit(
+      tenantScope.organizationId,
+      tenantScope.teamId,
+      tenantScope.isReady,
+    ),
+  });
   const { mutateAsync: createNewGraph, isPending: isBootstrappingGraph } =
-    usePostV1CreateNewGraph();
-  const { mutateAsync: setActiveVersion } = usePutV1SetActiveGraphVersion();
+    usePostV1CreateNewGraph({
+      request: getTenantRequestInit(
+        tenantScope.organizationId,
+        tenantScope.teamId,
+        tenantScope.isReady,
+      ),
+    });
+  const { mutateAsync: setActiveVersion } = usePutV1SetActiveGraphVersion({
+    request: getTenantRequestInit(
+      tenantScope.organizationId,
+      tenantScope.teamId,
+      tenantScope.isReady,
+    ),
+  });
 
   const sessionQuery = useGetV2GetSession(sessionId ?? "", undefined, {
     query: {
-      enabled: !!sessionId,
+      enabled: !!sessionId && tenantScope.isReady,
+      queryKey: getTeamScopedQueryKey(
+        getGetV2GetSessionQueryKey(sessionId ?? "", undefined),
+        tenantScope.organizationId,
+        tenantScope.teamId,
+      ),
       staleTime: Infinity,
       refetchOnWindowFocus: false,
       refetchOnMount: true,
     },
+    request: getTenantRequestInit(
+      tenantScope.organizationId,
+      tenantScope.teamId,
+      tenantScope.isReady,
+    ),
   });
 
   const hasActiveStream =
@@ -176,13 +233,21 @@ export function useBuilderChatPanel({
     hasActiveStream,
     refetchSession: sessionQuery.refetch,
     copilotModel: undefined,
+    sessionTenantScope: {
+      organizationId: tenantScope.organizationId,
+      teamId: tenantScope.teamId,
+    },
   });
 
-  const { queuedMessages, queueMessage } = useCopilotPendingChips({
+  const { onSend, queuedMessages } = useBuilderChatSend({
+    tenantScope: tenantScope,
     sessionId,
     status,
+    isReconnecting,
+    isFinishProbing,
     messages,
     setMessages,
+    sendMessage,
   });
 
   // Track the currently-selected graph so the async bind effect can
@@ -243,7 +308,7 @@ export function useBuilderChatPanel({
   //      (`currentFlowIDRef`) — an older graph's response must NOT
   //      overwrite a newer graph's sessionId.
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || !tenantScope.isReady) return;
     if (!flowID) return;
     if (isWaitingForModel) return;
     // A failed bind waits for Retry (which clears it) or a new graph, not for
@@ -313,7 +378,8 @@ export function useBuilderChatPanel({
   // return value) so the user can recover without closing the panel.
   const isBootstrappingRef = useRef(false);
   useEffect(() => {
-    if (!isOpen || flowID || isBootstrappingRef.current) return;
+    if (!isOpen || !tenantScope.isReady || flowID || isBootstrappingRef.current)
+      return;
     if (!canCreateAgent) return;
     // Likewise, a failed attempt waits for Retry.
     if (bootstrapError) return;
@@ -451,17 +517,8 @@ export function useBuilderChatPanel({
             });
           }
         } else if (part.type === "tool-run_agent") {
-          // run_agent's output can be either ExecutionStartedResponse
-          // (async enqueue → execution_id on output directly) or
-          // AgentOutputResponse for a sync wait_for_result path
-          // (execution_id nested under output.execution).
-          const direct = output.execution_id;
-          const nested = (output.execution as Record<string, unknown> | null)
-            ?.execution_id;
-          const execId = typeof direct === "string" ? direct : nested;
-          if (typeof execId === "string" && /^[\w-]+$/i.test(execId)) {
-            setQueryStates({ flowExecutionID: execId });
-          }
+          const execID = runToFollow(output);
+          if (execID) setQueryStates({ flowExecutionID: execID });
         }
       }
     }
@@ -532,28 +589,6 @@ export function useBuilderChatPanel({
     }
   }
 
-  async function onSend(message: string, _files?: File[]) {
-    const trimmed = message.trim();
-    if (!trimmed) return;
-    if (!sessionId) return;
-    const isInFlight = status === "streaming" || status === "submitted";
-    if (isInFlight) {
-      queueMessage(trimmed);
-      try {
-        const { queueFollowUpMessage } = await import(
-          "@/app/(platform)/copilot/helpers/queueFollowUpMessage"
-        );
-        await queueFollowUpMessage(sessionId, trimmed);
-      } catch (err) {
-        Sentry.captureException(err);
-        // The composer restores the draft and shows the one toast for it.
-        throw err;
-      }
-      return;
-    }
-    sendMessage({ text: trimmed });
-  }
-
   // While an error is active the panel surfaces a retry button instead of
   // the loading spinner — so the computed bootstrapping flag must read
   // false in that case.  Without this, a bind / create-graph failure would
@@ -604,6 +639,7 @@ export function useBuilderChatPanel({
     bootstrapError,
     retryBind,
     retryBootstrap,
+    tenantScope,
     transportCheckError,
     retryTransportCheck,
   };
