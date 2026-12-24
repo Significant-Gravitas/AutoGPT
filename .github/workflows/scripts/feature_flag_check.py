@@ -570,17 +570,19 @@ def snapshot(
     projects = {}
     try:
         tokens: dict[str, str] = {}
-        untrusted: list[str] = []
+        # Project name -> why PostHog refused it. Nothing logged below is
+        # taken from `tokens`, which holds the PostHog tokens themselves.
+        untrusted: dict[str, str] = {}
         for name, (label, project_id) in PROJECTS.items():
             try:
                 tokens[name] = workload_token(env, project_id, label, transport, out)
             except NotTrusted as error:
-                untrusted.append(str(error))
-        if untrusted and not tokens:
+                untrusted[name] = str(error)
+        if len(untrusted) == len(PROJECTS):
             # Trusted in neither project: not set up yet, or switched off. A
             # warning, not a failure: nothing is written, and the pull request
             # check warns and passes once the last snapshot is a day old.
-            for line in untrusted:
+            for line in untrusted.values():
                 out(f"::warning::{line}")
             out("No snapshot was written.")
             return 0
@@ -588,9 +590,15 @@ def snapshot(
             # Trusted in one project only: a setup left half done, or one
             # workload removed. That fails, so it never passes for a check
             # that still compares.
-            for line in untrusted:
+            for line in untrusted.values():
                 out(f"::error::{line}")
-            trusted = _join([PROJECTS[name][0] for name in tokens])
+            trusted = _join(
+                [
+                    label
+                    for name, (label, _) in PROJECTS.items()
+                    if name not in untrusted
+                ]
+            )
             out(
                 f"::error::PostHog trusts this job for {trusted} only, so no "
                 "snapshot was written: trust it in both projects, or in neither."
