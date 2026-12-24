@@ -162,7 +162,6 @@ async def reset_user_rate_limit(
     With ``org_id``, the counters reset are the user's in that organization,
     which must be one they may work in (404 otherwise).
     """
-    _, resolved_email = await _resolve_user_id(user_id, None)
     await _refuse_an_org_they_cant_work_in(user_id, org_id)
     logger.info(
         "Admin %s resetting rate limit for user %s in org %s (reset_weekly=%s)",
@@ -171,6 +170,7 @@ async def reset_user_rate_limit(
         org_id,
         reset_weekly,
     )
+    _, resolved_email = await _resolve_user_id(user_id, None)
 
     try:
         await reset_user_usage(user_id, reset_weekly=reset_weekly, org_id=org_id)

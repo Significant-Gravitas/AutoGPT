@@ -22,6 +22,7 @@ from backend.copilot.org_cost_context import capture_org_cost_context
 from backend.copilot.rate_limit import record_cost_usage
 from backend.copilot.trial_cost_context import trial_cost_context
 from backend.data.db import prisma
+from backend.data.subscription_trial_integration_fixtures import pin_usage_clock
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -32,6 +33,12 @@ RESET = "/api/copilot/admin/rate_limit/reset"
 @pytest.fixture(autouse=True)
 def organizations_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
+
+
+@pytest.fixture(autouse=True)
+def one_day(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run over midnight UTC, or into a new week, still reads what it spent."""
+    pin_usage_clock(monkeypatch)
 
 
 @pytest_asyncio.fixture(loop_scope="session")
