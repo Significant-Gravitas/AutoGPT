@@ -46,6 +46,9 @@ RECORDING_ID = "rec-1"
 TRANSCRIPT = "I run a bakery and want the weekly order emails handled."
 AUDIO_PATH = "brain-dumps/rec-1.webm"
 LONG_TRANSCRIPT = "the bakery ships pastries every friday morning " * 400
+# Bounds waits that time out only when the code is broken; a loaded CI runner
+# can stall a passing run for seconds.
+_HANG_SECONDS = 30
 
 # The columns a new take clears, taken from the module under test so this
 # fake cannot drift from it. A real read returns ``suggestedPrompts`` as a
@@ -1950,13 +1953,13 @@ async def test_team_uses_signup_snapshot_and_stays_pending_until_its_job_finishe
     await start_voice_take(dumps)
     task = asyncio.create_task(finalize_voice())
     try:
-        await asyncio.wait_for(saved.wait(), timeout=2)
+        await asyncio.wait_for(saved.wait(), timeout=_HANG_SECONDS)
         pending = await service.get_recommended_experts(USER_ID)
         assert pending.ready is False
         assert pending.team is None
     finally:
         release_team.set()
-        await asyncio.wait_for(task, timeout=2)
+        await asyncio.wait_for(task, timeout=_HANG_SECONDS)
     ready = await service.get_recommended_experts(USER_ID)
     assert ready.ready is True
     assert ready.team is not None
@@ -2128,7 +2131,7 @@ async def test_skipped_dump_with_detected_tools_builds_tool_aware_plan(
     personalization_admission.assert_awaited_once_with(USER_ID)
 
     # While background work is in flight, /plan reports pending with skipped_dump=True.
-    pending = await plan_service.get_plan(USER_ID)
+    pending = await plan_service.get_plan(USER_ID, organization_id="test-org")
     assert pending.ready is False
     assert pending.skipped_dump is True
 
@@ -2144,7 +2147,7 @@ async def test_skipped_dump_with_detected_tools_builds_tool_aware_plan(
     assert dumps.row.status == BrainDumpStatus.completed
 
     # /plan serves the LLM-generated tool-aware tasks with skipped_dump=True and heard=None.
-    ready = await plan_service.get_plan(USER_ID)
+    ready = await plan_service.get_plan(USER_ID, organization_id="test-org")
     assert ready.ready is True
     assert ready.source == "llm"
     assert ready.skipped_dump is True
@@ -2564,12 +2567,12 @@ async def test_the_plan_is_ready_before_the_provider_picks_finish(
     await start_voice_take(dumps)
     task = asyncio.create_task(finalize_voice())
     try:
-        await asyncio.wait_for(_until(lambda: _completed(dumps)), timeout=5)
+        await asyncio.wait_for(_until(lambda: _completed(dumps)), timeout=_HANG_SECONDS)
         assert dumps.row is not None
         assert dumps.row.recommendedProviders is None
     finally:
         release.set()
-        await asyncio.wait_for(task, timeout=5)
+        await asyncio.wait_for(task, timeout=_HANG_SECONDS)
     assert dumps.row.recommendedProviders == []
 
 
@@ -2589,11 +2592,11 @@ async def test_the_plan_is_ready_before_the_understanding_is_stored(
     await start_voice_take(dumps)
     task = asyncio.create_task(finalize_voice())
     try:
-        await asyncio.wait_for(_until(lambda: _completed(dumps)), timeout=5)
+        await asyncio.wait_for(_until(lambda: _completed(dumps)), timeout=_HANG_SECONDS)
         extraction["upsert_business_understanding"].assert_not_awaited()
     finally:
         release.set()
-        await asyncio.wait_for(task, timeout=5)
+        await asyncio.wait_for(task, timeout=_HANG_SECONDS)
     extraction["upsert_business_understanding"].assert_awaited_once()
 
 

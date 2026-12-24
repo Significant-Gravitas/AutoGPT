@@ -224,7 +224,7 @@ async def stripe_billing_countries(
     already listed."""
     import stripe
 
-    from backend.data.stripe_client import stripe_call, stripe_list_items
+    from backend.data.stripe_client import stripe_call, stripe_dict, stripe_list_items
     from backend.notifications.audience_enrichment import billing_country
     from backend.util.settings import Settings
 
@@ -232,7 +232,7 @@ async def stripe_billing_countries(
     countries: dict[str, str] = {}
     page = await stripe_call(stripe.Customer.list_async, limit=100)
     async for customer in stripe_list_items(page):
-        country = (customer.get("address") or {}).get("country")
+        country = stripe_dict(customer.address).get("country")
         _keep_country(countries, customer.id, country)
     for session in sessions if sessions is not None else await checkout_sessions():
         customer = session.get("customer")
@@ -245,10 +245,10 @@ async def checkout_sessions() -> list[dict]:
     """Every Stripe Checkout Session."""
     import stripe
 
-    from backend.data.stripe_client import stripe_call, stripe_list_items
+    from backend.data.stripe_client import stripe_call, stripe_dict, stripe_list_items
 
     page = await stripe_call(stripe.checkout.Session.list_async, limit=100)
-    return [session async for session in stripe_list_items(page)]
+    return [stripe_dict(session) async for session in stripe_list_items(page)]
 
 
 def first_opens(sessions: list[dict]) -> dict[str, int]:
