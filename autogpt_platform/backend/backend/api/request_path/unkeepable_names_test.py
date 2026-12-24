@@ -56,7 +56,8 @@ def files_kept_here(mocker, tmp_path: Path) -> None:
 
 @pytest_asyncio.fixture(loop_scope="session")
 async def site(api: httpx.AsyncClient):
-    """The real app, whose failures reach the caller as the 500 they'd see."""
+    """The real app, whose failures reach the caller as the 500 they'd see. It
+    needs *api* for the sign-in that puts on the app."""
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
         base_url="http://test",
@@ -107,62 +108,77 @@ async def test_a_name_with_a_nul_is_refused_and_changes_nothing(
 ):
     shown, kept = await _shown(site, desk), await _kept(desk)
 
-    async def send(method: str, path: str, body: dict) -> int:
-        answer = await site.request(
+    async def send(method: str, path: str, body: dict) -> httpx.Response:
+        return await site.request(
             method, f"{WORKSPACE}{path}", headers=desk.headers, json=body
         )
-        return answer.status_code
 
     bad = f"Q3{NUL}"
-    answers = {
-        "a new folder's name": await send("POST", "/folders", {"name": bad}),
-        "a new folder's icon": await send(
-            "POST", "/folders", {"name": "Q3", "icon": bad}
+    folder, file = f"/folders/{desk.reports}", f"/files/{desk.note}"
+    move = "/folders/files/bulk-move"
+    # Each request, and what its refusal names.
+    refusals = [
+        (422, "Name", await send("POST", "/folders", {"name": bad})),
+        (422, "Icon", await send("POST", "/folders", {"name": "Q3", "icon": bad})),
+        (
+            422,
+            "Parent folder",
+            await send("POST", "/folders", {"name": "Q3", "parent_id": f"x{NUL}"}),
         ),
-        "a new folder's parent": await send(
-            "POST", "/folders", {"name": "Q3", "parent_id": desk.reports + NUL}
+        (422, "Name", await send("PATCH", folder, {"name": bad})),
+        (422, "Icon", await send("PATCH", folder, {"icon": bad})),
+        (
+            422,
+            "Parent folder",
+            await send("PATCH", folder, {"parent_id": desk.archive + NUL}),
         ),
-        "a folder's name": await send(
-            "PATCH", f"/folders/{desk.reports}", {"name": bad}
+        (422, "File name", await send("PATCH", file, {"name": bad})),
+        (422, "File name", await send("PATCH", file, {"name": NUL})),
+        (
+            422,
+            "Folder",
+            await send(
+                "POST",
+                move,
+                {"file_ids": [desk.note], "folder_id": desk.archive + NUL},
+            ),
         ),
-        "a folder's icon": await send(
-            "PATCH", f"/folders/{desk.reports}", {"icon": bad}
+        (
+            422,
+            "File",
+            await send(
+                "POST",
+                move,
+                {"file_ids": [desk.note, f"x{NUL}"], "folder_id": desk.archive},
+            ),
         ),
-        "a folder's place": await send(
-            "PATCH", f"/folders/{desk.reports}", {"parent_id": desk.archive + NUL}
+        (400, "File name", await _upload(site, desk.headers, f"q3{NUL}.txt")),
+        (
+            400,
+            "Chat ID",
+            await _upload(site, desk.headers, "q3.txt", {"session_id": f"chat{NUL}"}),
         ),
-        "a file's name": await send("PATCH", f"/files/{desk.note}", {"name": bad}),
-        "a file's name, only that": await send(
-            "PATCH", f"/files/{desk.note}", {"name": NUL}
-        ),
-        "a file's folder": await send(
-            "POST",
-            "/folders/files/bulk-move",
-            {"file_ids": [desk.note], "folder_id": desk.archive + NUL},
-        ),
-        "a file beside a good one": await send(
-            "POST",
-            "/folders/files/bulk-move",
-            {"file_ids": [desk.note, desk.note + NUL], "folder_id": desk.archive},
-        ),
-        "an upload's name": (
-            await _upload(site, desk.headers, f"q3{NUL}.txt")
-        ).status_code,
-        "an upload's chat": (
-            await _upload(site, desk.headers, "q3.txt", {"session_id": f"chat{NUL}"})
-        ).status_code,
-        "an upload's name, by API key": (
+        (
+            400,
+            "File name",
             await _upload(
                 site,
                 {"X-API-Key": desk.api_key},
                 f"q3{NUL}.txt",
                 path="/api/v2/files/upload",
-            )
-        ).status_code,
-    }
+            ),
+        ),
+    ]
 
-    wrong = {what: code for what, code in answers.items() if code not in (400, 422)}
-    assert wrong == {}
+    wrong = [
+        f"{answer.request.method} {answer.request.url.path}: {answer.status_code} "
+        f"for {field}: {answer.text}"
+        for status, field, answer in refusals
+        if answer.status_code != status
+        or f"{field} contains an invisible character that can't be saved"
+        not in answer.text
+    ]
+    assert not wrong, "\n".join(wrong)
     assert await _shown(site, desk) == shown
     assert await _kept(desk) == kept
 

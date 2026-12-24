@@ -13,7 +13,7 @@ import fastapi
 from autogpt_libs.auth.dependencies import get_request_context, requires_user
 from autogpt_libs.auth.models import RequestContext
 from fastapi.responses import Response
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
 from backend.data.db_accessors import LiveResourceAccessRevoked, credit_db
 from backend.data.tenancy import ResourceAccess
@@ -27,7 +27,12 @@ from backend.data.workspace_folder import (
     delete_folder,
     list_workspace_folders,
 )
-from backend.util.text_limits import MAX_ID_LENGTH, MAX_NAME_LENGTH, IDText
+from backend.util.text_limits import (
+    MAX_ID_LENGTH,
+    MAX_NAME_LENGTH,
+    UNSAVEABLE_CHARACTER,
+    IDText,
+)
 
 router = fastapi.APIRouter(
     dependencies=[fastapi.Security(requires_user)],
@@ -52,9 +57,22 @@ async def _run_scoped(
         raise fastapi.HTTPException(status_code=404, detail="Folder not found") from exc
 
 
-def _reject_nul(value: str | None) -> str | None:
-    if value is not None and "\x00" in value:
-        raise ValueError("Value must not contain NUL characters")
+_FIELD_LABELS = {
+    "name": "Name",
+    "icon": "Icon",
+    "parent_id": "Parent folder",
+    "folder_id": "Folder",
+    "file_ids": "File",
+}
+
+
+def _reject_nul(value: T, info: ValidationInfo) -> T:
+    """Refuse text with a NUL, which Postgres can't store: people get one,
+    unseen, with text they paste."""
+    texts = value if isinstance(value, list) else [value]
+    if any(isinstance(text, str) and "\x00" in text for text in texts):
+        label = _FIELD_LABELS[info.field_name or ""]
+        raise ValueError(f"{label} {UNSAVEABLE_CHARACTER}")
     return value
 
 
@@ -65,10 +83,7 @@ class WorkspaceFolderCreateRequest(BaseModel):
     # truthiness-based ownership check (422 instead of a foreign-key error).
     parent_id: str | None = Field(default=None, min_length=1, max_length=MAX_ID_LENGTH)
 
-    @field_validator("name", "icon", "parent_id")
-    @classmethod
-    def _validate_no_nul(cls, value: str | None) -> str | None:
-        return _reject_nul(value)
+    _no_nul = field_validator("name", "icon", "parent_id")(_reject_nul)
 
 
 class WorkspaceFolderUpdateRequest(BaseModel):
@@ -79,10 +94,7 @@ class WorkspaceFolderUpdateRequest(BaseModel):
     # ``model_fields_set`` to tell them apart.
     parent_id: str | None = Field(default=None, min_length=1, max_length=MAX_ID_LENGTH)
 
-    @field_validator("name", "icon", "parent_id")
-    @classmethod
-    def _validate_no_nul(cls, value: str | None) -> str | None:
-        return _reject_nul(value)
+    _no_nul = field_validator("name", "icon", "parent_id")(_reject_nul)
 
 
 class BulkMoveFilesRequest(BaseModel):
@@ -91,17 +103,7 @@ class BulkMoveFilesRequest(BaseModel):
     # ownership check and hit a foreign-key error (returns 422 instead).
     folder_id: str | None = Field(default=None, min_length=1, max_length=MAX_ID_LENGTH)
 
-    @field_validator("folder_id")
-    @classmethod
-    def _validate_no_nul(cls, value: str | None) -> str | None:
-        return _reject_nul(value)
-
-    @field_validator("file_ids")
-    @classmethod
-    def _validate_no_nul_in_any(cls, value: list[str]) -> list[str]:
-        for file_id in value:
-            _reject_nul(file_id)
-        return value
+    _no_nul = field_validator("file_ids", "folder_id")(_reject_nul)
 
 
 class WorkspaceFolderListResponse(BaseModel):

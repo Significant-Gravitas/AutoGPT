@@ -721,7 +721,7 @@ def test_upload_rejects_nul_in_session_id(mocker):
         files={"file": ("hello.txt", io.BytesIO(b"Hello, world!"), "text/plain")},
     )
     assert response.status_code == 400
-    assert "NUL" in response.text
+    assert "invisible character" in response.text
     mock_manager.assert_not_called()
 
 

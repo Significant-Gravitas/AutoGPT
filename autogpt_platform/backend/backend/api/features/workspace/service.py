@@ -17,6 +17,7 @@ from backend.data.workspace import (
     get_or_create_workspace,
 )
 from backend.util.settings import Config
+from backend.util.text_limits import UNSAVEABLE_CHARACTER
 from backend.util.workspace import WorkspaceManager
 
 logger = logging.getLogger(__name__)
@@ -43,7 +44,7 @@ async def store_workspace_upload(
     filename = _sanitized_filename(file)
     if session_id is not None and "\x00" in session_id:
         raise fastapi.HTTPException(
-            status_code=400, detail="Session ID must not contain NUL characters"
+            status_code=400, detail=f"Chat ID {UNSAVEABLE_CHARACTER}"
         )
     content = await read_within_size_limit(file, Config().max_file_size_mb)
 
@@ -85,7 +86,7 @@ def _sanitized_filename(file: UploadFile) -> str:
     raw_name = file.filename or "upload"
     if "\x00" in raw_name:
         raise fastapi.HTTPException(
-            status_code=400, detail="File name must not contain NUL characters"
+            status_code=400, detail=f"File name {UNSAVEABLE_CHARACTER}"
         )
     return os.path.basename(raw_name) or "upload"
 
