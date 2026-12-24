@@ -38,6 +38,7 @@ from backend.data.db_manager import DatabaseManager
 from backend.util import service as rpc_service
 from backend.util import service_auth
 from backend.util.clients import get_database_manager_async_client
+from backend.util.exceptions import ScheduledChatBusyError
 
 
 @pytest.mark.asyncio
@@ -232,11 +233,11 @@ async def test_scheduler_chat_lock_failure_leaves_the_jobs_untouched(
         "owner", "session-1", RunOutcome(failure=DISCORD_FAILURE, whole_run=True)
     )
 
-    with pytest.raises(RuntimeError, match="scheduled chat write lock"):
+    with pytest.raises(ScheduledChatBusyError, match="write lock"):
         await record_scheduled_run(run)
     rows.find_unique.assert_not_awaited()
 
-    with pytest.raises(RuntimeError, match="scheduled chat write lock"):
+    with pytest.raises(ScheduledChatBusyError, match="write lock"):
         await resume_scheduled_chat("owner", "sched-1")
 
     scheduler.pause_schedule.assert_not_awaited()

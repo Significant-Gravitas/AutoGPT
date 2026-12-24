@@ -452,6 +452,13 @@ class WebhookSetupUnavailableError(Exception):
     configuration problem, so don't map it to a 4xx."""
 
 
+class ScheduledChatBusyError(Exception):
+    """A change to a scheduled chat's pause didn't get the chat's write lock:
+    another writer kept it past the wait, or Redis was out of reach. The lock
+    comes before anything is read or changed, so asking again shortly is safe
+    (HTTP 503; the RPC clients retry it)."""
+
+
 class SchedulerUnavailableError(Exception):
     """The scheduler refused the connection or didn't answer a read in time.
 

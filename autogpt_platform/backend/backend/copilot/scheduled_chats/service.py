@@ -38,6 +38,7 @@ from backend.copilot.scheduled_chats.notices import ScheduledChatNotice, post_no
 from backend.copilot.scheduled_chats.outcomes import RunFailure, RunOutcome
 from backend.copilot.scheduled_chats.streaks import Streak, StreakStep, advance
 from backend.copilot.scheduler_write_lock import scheduler_write_lock
+from backend.util.exceptions import ScheduledChatBusyError
 
 logger = logging.getLogger(__name__)
 
@@ -232,7 +233,7 @@ async def _scheduled_chat_write_lock(
     key = f"copilot:scheduled_chat_lock:{len(user_id)}:{user_id}:{schedule_key}"
     async with scheduler_write_lock(key) as held:
         if not held:
-            raise RuntimeError("Could not acquire scheduled chat write lock")
+            raise ScheduledChatBusyError("Could not acquire scheduled chat write lock")
         yield
 
 
