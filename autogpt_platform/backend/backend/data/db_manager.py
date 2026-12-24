@@ -1759,6 +1759,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
 
     # ============ CoPilot Chat Sessions ============ #
     get_chat_session_metadata = d.get_chat_session_metadata
+    existing_chat_ids = d.existing_chat_ids
     is_chat_participant = d.is_chat_participant
     list_chat_participants = d.list_chat_participants
     get_background_task = d.get_background_task

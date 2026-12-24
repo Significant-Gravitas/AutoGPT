@@ -21,6 +21,7 @@ in their other organizations stays.
 import logging
 
 from backend.copilot.graphiti.scope import MemoryScope
+from backend.copilot.session_files import delete_session_files
 from backend.data.account_erasure.memory import delete_memory_graphs
 from backend.data.account_erasure.models import (
     ERASURE_TRANSACTION_TIMEOUT,
@@ -28,6 +29,7 @@ from backend.data.account_erasure.models import (
     SoleOrgsHold,
 )
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
+from backend.util.background import spawn_background_task
 from backend.util.clients import get_scheduler_client
 from backend.util.workspace_storage import get_workspace_storage
 
@@ -249,6 +251,7 @@ async def delete_org_segment(
         ),
         "runs": await _delete_runs(user_id, organization_id, team_id, hold),
     }
+    chat_ids: list[str] = []
     async with transaction(timeout=ERASURE_TRANSACTION_TIMEOUT) as tx:
         if hold is not None:
             await hold(tx)
@@ -256,13 +259,28 @@ async def delete_org_segment(
             _OAUTH_APPS_TO_OWNER, user_id, organization_id, team_id, client=tx
         )
         for label, table, condition in _ROWS:
+            statement = f'DELETE FROM {{schema_prefix}}"{table}" WHERE {condition}'
+            if table == "ChatSession":
+                rows = await query_raw_with_schema(
+                    f'{statement} RETURNING "id"',
+                    user_id,
+                    organization_id,
+                    team_id,
+                    client=tx,
+                )
+                chat_ids = [row["id"] for row in rows]
+                counts[label] = len(chat_ids)
+                continue
             counts[label] = await execute_raw_with_schema(
-                f'DELETE FROM {{schema_prefix}}"{table}" WHERE {condition}',
-                user_id,
-                organization_id,
-                team_id,
-                client=tx,
+                statement, user_id, organization_id, team_id, client=tx
             )
+    if chat_ids:
+        # Their Otto session files, once the chats are gone for good. In the
+        # background, as deleting one chat does (`delete_session_files`).
+        spawn_background_task(
+            delete_session_files(user_id, chat_ids),
+            name=f"removed-member-session-files-{user_id[:12]}",
+        )
     return counts
 
 

@@ -501,6 +501,15 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         ge=5 * 60,
         description="Interval in seconds between account erasure sweeps.",
     )
+    copilot_session_file_sweep: Literal["off", "dry_run", "on"] = Field(
+        default="off",
+        description=(
+            "The daily job that deletes Otto session files (workspaces/cli-"
+            "sessions/ in the private bucket) whose chat no longer exists: off, "
+            "dry_run (log counts only) or on. Never runs in a pr-<n> preview "
+            "(docs/engineering/account-deletion.md)."
+        ),
+    )
     account_erasure_stall_check_interval_secs: int = Field(
         default=60 * 60,
         ge=60,

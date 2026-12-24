@@ -1331,14 +1331,16 @@ async def delete_transcript(user_id: str, session_id: str) -> None:
         _cli_session_storage_path_parts(user_id, session_id), storage
     )
     await storage.delete(cli_path)
-    logger.info("[Transcript] Deleted CLI session for session %s", session_id)
+    logger.info("[Transcript] Deleted CLI session for session %s", session_id[:12])
 
     try:
         cli_meta_path = _build_path_from_parts(
             _cli_session_meta_path_parts(user_id, session_id), storage
         )
         await storage.delete(cli_meta_path)
-        logger.info("[Transcript] Deleted CLI session meta for session %s", session_id)
+        logger.info(
+            "[Transcript] Deleted CLI session meta for session %s", session_id[:12]
+        )
     except Exception as e:
         logger.warning("[Transcript] Failed to delete CLI session meta: %s", e)
 

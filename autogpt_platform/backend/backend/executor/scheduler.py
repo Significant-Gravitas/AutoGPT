@@ -128,6 +128,8 @@ from backend.copilot.scheduled_chats.notices import (
     schedule_title,
     skip_notice,
 )
+from backend.copilot.session_file_sweep import refusal as session_file_sweep_refusal
+from backend.copilot.session_file_sweep import sweep_session_files
 from backend.copilot.session_permissions import resolve_session_permissions
 from backend.copilot.transports import resolve_default_chat_route
 from backend.copilot.turn_queue import TurnRefusal, turn_refusal
@@ -252,6 +254,7 @@ config = Config()
 
 # Timeout constants
 SCHEDULER_OPERATION_TIMEOUT_SECONDS = 300  # 5 minutes for scheduler operations
+SESSION_FILE_SWEEP_TIMEOUT_SECONDS = 30 * 60
 # A notice's write that loses its compare-and-set to another process's write
 # reads the job again and decides again, this many times in all.
 _RUNS_SKIPPED_WRITE_ATTEMPTS = 3
@@ -2968,6 +2971,16 @@ def erase_closed_accounts():
     run_async(_start())
 
 
+def sweep_copilot_session_files():
+    """Delete the Otto session files whose chat is gone (SECRT-4257).
+
+    Runs here: the scheduler has the bucket, and asks the database manager
+    which chats exist. The sweep itself refuses while switched off, also for a
+    job persisted while it was on, and in a preview.
+    """
+    run_async(sweep_session_files(config), timeout=SESSION_FILE_SWEEP_TIMEOUT_SECONDS)
+
+
 def execution_accuracy_alerts():
     """Check execution accuracy and send alerts if drops are detected."""
     return report_execution_accuracy_alerts()
@@ -3728,6 +3741,19 @@ class Scheduler(AppService):
                     replace_existing=True,
                     max_instances=1,
                     seconds=config.account_erasure_sweep_interval_secs,
+                    jobstore=Jobstores.EXECUTION.value,
+                )
+
+            # Otto session files of chats that are gone, daily. Off by default
+            # (copilot_session_file_sweep), and never in a preview.
+            if session_file_sweep_refusal(config) is None:
+                system_jobs.add_job(
+                    sweep_copilot_session_files,
+                    CronTrigger.from_crontab("40 3 * * *", timezone="UTC"),
+                    id="sweep_copilot_session_files",
+                    kwargs={},
+                    replace_existing=True,
+                    max_instances=1,
                     jobstore=Jobstores.EXECUTION.value,
                 )
 
