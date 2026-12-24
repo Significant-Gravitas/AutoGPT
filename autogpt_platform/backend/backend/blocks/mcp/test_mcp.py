@@ -278,9 +278,14 @@ class TestMCPClient:
             await client.call_tool("good", {})
 
         assert [t.name for t in tools] == ["good"]
-        warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
-        assert len(warnings) == 3, warnings
-        assert all("mcp.example.com" in warning for warning in warnings)
+        assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == [
+            "MCP tool list of mcp.example.com cut short: a cursor came twice",
+            "Dropping MCP tool 'bad' from mcp.example.com: invalid x-mcp-header "
+            "(n: x-mcp-header is only allowed on string/integer/boolean parameters, "
+            "got 'number')",
+            "MCP server mcp.example.com returned a str content item, not an object; "
+            "treating it as text",
+        ]
         assert "s3cret" not in caplog.text
 
     @pytest.mark.asyncio(loop_scope="session")

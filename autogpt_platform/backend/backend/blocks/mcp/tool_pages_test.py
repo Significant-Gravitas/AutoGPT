@@ -170,7 +170,9 @@ async def test_only_a_failure_on_the_first_page_is_raised(caplog):
         raise ConnectionError("gone")
 
     assert await collect_tool_pages(send, SERVER) == [{"name": "a"}]
-    assert f"{SERVER} cut short" in caplog.text
+    assert caplog.messages == [
+        f"MCP tool list of {SERVER} cut short: a later page failed (ConnectionError)"
+    ]
     with pytest.raises(ConnectionError):
         await collect_tool_pages(down, SERVER)
 
