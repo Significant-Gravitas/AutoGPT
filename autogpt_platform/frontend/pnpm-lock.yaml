@@ -2890,11 +2890,13 @@ packages:
   '@posthog/cli@0.16.2':
     resolution: {integrity: sha512-h8bpf9ffBUH/Z9IoyGV+wiI+vS8rIPorKT3eKQXuzuwawO0G7Qvy+hDd7HQ9YJjHByYZ77yPPQvrSs4WsqTUCg==}
     engines: {node: '>=14.14', npm: '>=6'}
+    deprecated: 'posthog-cli is retiring. Move to hog: https://posthog.com/docs/cli/migrating'
     hasBin: true
 
   '@posthog/cli@0.18.12':
     resolution: {integrity: sha512-/eT9riWOkBb9uwsdOxQgW3fan/T3hwT8rvwZCzPl3DAgSBEhzpP59usD0fyFS++X2967E5AQe74nrBw1rywf6A==}
     engines: {node: '>=14.14', npm: '>=6'}
+    deprecated: 'posthog-cli is retiring. Move to hog: https://posthog.com/docs/cli/migrating'
     hasBin: true
 
   '@posthog/core@1.59.1':

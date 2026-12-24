@@ -266,13 +266,14 @@ def _csv_lines(
     data rows the sheet holds once read, which only an Excel file knows."""
     sheet_rows: list[int | None] = [None]
     if file_path is None:
-        yield io.StringIO(input_data.contents or ""), input_data.skip_rows, sheet_rows
+        contents = (input_data.contents or "").removeprefix("\ufeff")
+        yield io.StringIO(contents), input_data.skip_rows, sheet_rows
     elif _is_excel(file_path):
         # Excel files are converted to CSV, skipping rows before converting them.
         with closing(_xlsx_csv_lines(file_path, input_data, sheet_rows)) as lines:
             yield lines, 0, sheet_rows
     else:
-        with open(file_path, encoding="utf-8") as lines:
+        with open(file_path, encoding="utf-8-sig") as lines:
             yield lines, input_data.skip_rows, sheet_rows
 
 

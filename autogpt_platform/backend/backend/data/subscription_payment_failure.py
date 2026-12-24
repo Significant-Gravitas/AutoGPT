@@ -31,7 +31,7 @@ from backend.data.credit import (
     replaced_by_newer_plan,
     sync_subscription_from_stripe,
 )
-from backend.data.stripe_client import stripe_call, stripe_list_items
+from backend.data.stripe_client import stripe_call, stripe_dict, stripe_list_items
 from backend.data.stripe_invoice_payments import payment_in_progress, stripe_id
 from backend.data.subscription_trial import get_subscription_trial
 from backend.data.subscription_wallet_payment import (
@@ -252,8 +252,12 @@ async def _load_failed_invoice(invoice: dict) -> FailedInvoice | None:
     if user.subscriptionTier == SubscriptionTier.ENTERPRISE:
         # Admin-managed; a self-service failure must not touch it.
         return None
-    fresh_invoice = dict(await stripe_call(stripe.Invoice.retrieve_async, invoice_id))
-    subscription = dict(await stripe_call(stripe.Subscription.retrieve_async, sub_id))
+    fresh_invoice = stripe_dict(
+        await stripe_call(stripe.Invoice.retrieve_async, invoice_id)
+    )
+    subscription = stripe_dict(
+        await stripe_call(stripe.Subscription.retrieve_async, sub_id)
+    )
     if (
         fresh_invoice.get("customer") != customer_id
         or subscription.get("customer") != customer_id
@@ -307,9 +311,11 @@ async def _cancel_subscription(sub_id: str) -> dict:
             sub_id,
             cancellation_details={"comment": REPLACED_PLAN_CANCELLATION_COMMENT},
         )
-        return dict(canceled)
+        return stripe_dict(canceled)
     except stripe.StripeError:
-        current = dict(await stripe_call(stripe.Subscription.retrieve_async, sub_id))
+        current = stripe_dict(
+            await stripe_call(stripe.Subscription.retrieve_async, sub_id)
+        )
         if current.get("status") == "canceled":
             return current
         raise
@@ -329,7 +335,7 @@ async def _void_unpaid_invoices(sub_id: str) -> None:
             stripe.Invoice.list_async, subscription=sub_id, status=status, limit=100
         )
         async for invoice in stripe_list_items(invoices):
-            await _void_invoice(sub_id, dict(invoice))
+            await _void_invoice(sub_id, stripe_dict(invoice))
 
 
 async def _void_invoice(sub_id: str, invoice: dict) -> None:
@@ -340,7 +346,9 @@ async def _void_invoice(sub_id: str, invoice: dict) -> None:
     try:
         await stripe_call(stripe.Invoice.void_invoice_async, invoice_id)
     except stripe.StripeError:
-        current = await stripe_call(stripe.Invoice.retrieve_async, invoice_id)
+        current = stripe_dict(
+            await stripe_call(stripe.Invoice.retrieve_async, invoice_id)
+        )
         if current.get("status") in _PAYABLE_INVOICE_STATUSES:
             raise
         if current.get("status") == "paid":

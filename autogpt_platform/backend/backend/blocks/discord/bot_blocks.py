@@ -20,6 +20,7 @@ from backend.blocks._base import (
 from backend.data.execution import ExecutionContext
 from backend.data.model import APIKeyCredentials, SchemaField
 from backend.util.file import get_exec_file_path, store_media_file
+from backend.util.filename import sanitize_filename
 from backend.util.request import Requests
 from backend.util.type import MediaFileType
 
@@ -155,7 +156,8 @@ class ReadDiscordMessagesBlock(Block):
 
             await client.close()
 
-        await client.start(token.get_secret_value())
+        async with client:
+            await client.start(token.get_secret_value())
 
     async def run(
         self, input_data: Input, *, credentials: APIKeyCredentials, **kwargs
@@ -247,7 +249,6 @@ class SendDiscordMessageBlock(Block):
                 }
             },
             test_credentials=TEST_CREDENTIALS,
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
@@ -337,12 +338,17 @@ class SendDiscordMessageBlock(Block):
                 finally:
                     await client.close()
 
-        await client.start(token)
+        async with client:
+            await client.start(token)
         return result
 
-    def chunk_message(self, message: str, limit: int = 2000) -> list:
-        """Splits a message into chunks not exceeding the Discord limit."""
-        return [message[i : i + limit] for i in range(0, len(message), limit)]
+    def chunk_message(self, message: str, limit: int = 2000) -> list[str]:
+        """Splits a message into non-whitespace chunks not exceeding the Discord limit."""
+        return [
+            chunk
+            for i in range(0, len(message), limit)
+            if (chunk := message[i : i + limit]).strip()
+        ]
 
     async def run(
         self, input_data: Input, *, credentials: APIKeyCredentials, **kwargs
@@ -412,7 +418,6 @@ class SendDiscordDMBlock(Block):
                 }
             },
             test_credentials=TEST_CREDENTIALS,
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
@@ -443,7 +448,8 @@ class SendDiscordDMBlock(Block):
             finally:
                 await client.close()
 
-        await client.start(token)
+        async with client:
+            await client.start(token)
         return result
 
     async def run(
@@ -533,7 +539,6 @@ class SendDiscordEmbedBlock(Block):
                 }
             },
             test_credentials=TEST_CREDENTIALS,
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
@@ -620,7 +625,8 @@ class SendDiscordEmbedBlock(Block):
             finally:
                 await client.close()
 
-        await client.start(token)
+        async with client:
+            await client.start(token)
         return result
 
     async def run(
@@ -706,7 +712,6 @@ class SendDiscordFileBlock(Block):
                 }
             },
             test_credentials=TEST_CREDENTIALS,
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
@@ -804,7 +809,9 @@ class SendDiscordFileBlock(Block):
 
                 # Create Discord file object
                 discord_file = discord.File(
-                    io.BytesIO(file_bytes), filename=detected_filename or "file"
+                    io.BytesIO(file_bytes),
+                    # Discord file names are kept short.
+                    filename=sanitize_filename(detected_filename or "file"),
                 )
 
                 # Type check - ensure it's a text channel that can send messages
@@ -827,7 +834,8 @@ class SendDiscordFileBlock(Block):
             finally:
                 await client.close()
 
-        await client.start(token)
+        async with client:
+            await client.start(token)
         return result
 
     async def run(
@@ -914,7 +922,6 @@ class ReplyToDiscordMessageBlock(Block):
                 }
             },
             test_credentials=TEST_CREDENTIALS,
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
@@ -975,7 +982,8 @@ class ReplyToDiscordMessageBlock(Block):
             finally:
                 await client.close()
 
-        await client.start(token)
+        async with client:
+            await client.start(token)
         return result
 
     async def run(
@@ -1090,7 +1098,8 @@ class DiscordUserInfoBlock(Block):
             finally:
                 await client.close()
 
-        await client.start(token)
+        async with client:
+            await client.start(token)
         return result
 
     async def run(
@@ -1224,7 +1233,8 @@ class DiscordChannelInfoBlock(Block):
             result["error"] = f"Channel not found: {channel_identifier}"
             await client.close()
 
-        await client.start(token)
+        async with client:
+            await client.start(token)
         return result
 
     async def run(
@@ -1311,7 +1321,6 @@ class CreateDiscordThreadBlock(Block):
                 }
             },
             test_credentials=TEST_CREDENTIALS,
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
@@ -1435,7 +1444,8 @@ class CreateDiscordThreadBlock(Block):
             finally:
                 await client.close()
 
-        await client.start(token)
+        async with client:
+            await client.start(token)
         return result
 
     async def run(

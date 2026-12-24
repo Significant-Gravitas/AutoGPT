@@ -14,6 +14,7 @@ Credential handling splits into two classes:
 """
 
 import logging
+import uuid
 from typing import Any
 
 from prisma.enums import APIKeyPermission
@@ -24,15 +25,16 @@ from backend.copilot.model import ChatSession
 from backend.data.db_accessors import graph_db, library_db, triggers_db
 from backend.data.graph import GraphModel, Node
 from backend.data.model import Credentials, CredentialsMetaInput
+from backend.data.tenancy import ResourceAccess
 from backend.util.exceptions import (
     MissingConfigError,
     NotFoundError,
     WebhookRegistrationError,
 )
+from backend.util.tenancy_urls import library_agent_path
 
 from .base import BaseTool
 from .expert_scope import annotate_expert_grants, require_installed_workflow
-from .external_scope import external_tenancy
 from .models import (
     ErrorResponse,
     ResponseType,
@@ -139,6 +141,10 @@ class SetupAgentWebhookTriggerTool(BaseTool):
     @property
     def requires_auth(self) -> bool:
         return True
+
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "create"
 
     @property
     def parameters(self) -> dict[str, Any]:
@@ -268,10 +274,13 @@ class SetupAgentWebhookTriggerTool(BaseTool):
         if card:
             return card
 
-        library_agent = await get_or_create_library_agent(
-            graph, user_id, *external_tenancy(session)
-        )
         try:
+            library_agent = await get_or_create_library_agent(
+                graph,
+                user_id,
+                session.organization_id,
+                session.team_id,
+            )
             preset = await triggers_db().setup_triggered_preset(
                 user_id=user_id,
                 graph_id=graph.id,
@@ -282,6 +291,11 @@ class SetupAgentWebhookTriggerTool(BaseTool):
                 constant_inputs=kwargs.get("constant_inputs") or {},
                 agent_credentials=agent_credentials,
                 expert_id=session.expert_id,
+                organization_id=session.organization_id,
+                team_id=session.team_id,
+                # Minted once, so a resend after a lost answer finds the
+                # preset this call made, before a second webhook is set up.
+                preset_id=str(uuid.uuid4()),
             )
         except (MissingConfigError, ValueError, WebhookRegistrationError) as e:
             return ErrorResponse(
@@ -291,7 +305,13 @@ class SetupAgentWebhookTriggerTool(BaseTool):
             )
 
         return self._build_success_response(
-            preset, trigger_node, library_agent.id, session_id, session.external_caller
+            preset,
+            trigger_node,
+            library_agent.id,
+            library_agent.organization_id,
+            library_agent.team_id,
+            session_id,
+            session.external_caller,
         )
 
     async def _resolve_graph(
@@ -305,6 +325,7 @@ class SetupAgentWebhookTriggerTool(BaseTool):
         library_agent_id: str = (kwargs.get("library_agent_id") or "").strip()
         graph_id: str = (kwargs.get("graph_id") or "").strip()
         graph_version: int | None = kwargs.get("graph_version")
+        scoped_library_agent = None
 
         if not library_agent_id and not graph_id:
             builder_graph_id = session.metadata.builder_graph_id
@@ -320,7 +341,10 @@ class SetupAgentWebhookTriggerTool(BaseTool):
         if library_agent_id:
             try:
                 library_agent = await library_db().get_library_agent(
-                    library_agent_id, user_id
+                    library_agent_id,
+                    user_id,
+                    organization_id=session.organization_id,
+                    team_id_restriction=session.team_id,
                 )
             except NotFoundError:
                 return None, ErrorResponse(
@@ -328,20 +352,53 @@ class SetupAgentWebhookTriggerTool(BaseTool):
                     error="library_agent_not_found",
                     session_id=session_id,
                 )
+            if (library_agent.organization_id, library_agent.team_id) != (
+                session.organization_id,
+                session.team_id,
+            ):
+                return None, ErrorResponse(
+                    message=f"Library agent '{library_agent_id}' not found.",
+                    error="library_agent_not_found",
+                    session_id=session_id,
+                )
+            scoped_library_agent = library_agent
             graph_id = library_agent.graph_id
             graph_version = library_agent.graph_version
+        else:
+            scoped_library_agent = await library_db().get_library_agent_by_graph_id(
+                user_id,
+                graph_id,
+                graph_version,
+                organization_id=session.organization_id,
+                team_id_restriction=session.team_id,
+                exact_scope=True,
+            )
+            if scoped_library_agent and (
+                scoped_library_agent.organization_id,
+                scoped_library_agent.team_id,
+            ) != (session.organization_id, session.team_id):
+                scoped_library_agent = None
 
         org_id, _ = await chat_tenancy(user_id, session)
         # Keyed on the caller's own id: get_graph's org mode is for a
         # membership-verified request context, which a chat does not carry.
         # Sub-graphs are needed to aggregate the full set of required credentials.
         graph = await graph_db().get_graph(
-            graph_id, graph_version, user_id=user_id, include_subgraphs=True
+            graph_id,
+            graph_version,
+            user_id=user_id,
+            include_subgraphs=True,
+            organization_id=session.organization_id,
+            team_id=session.team_id,
         )
         # A trigger takes its workflow's org, so one in another org is refused.
         if own_workflow_outside_tenant(graph, user_id, org_id):
             return None, workflow_in_another_organization(session_id)
-        if not graph:
+        if not graph or (
+            scoped_library_agent is None
+            and (graph.organization_id, graph.team_id)
+            != (session.organization_id, session.team_id)
+        ):
             return None, ErrorResponse(
                 message=f"Workflow '{graph_id}' not found.",
                 error="graph_not_found",
@@ -527,6 +584,8 @@ class SetupAgentWebhookTriggerTool(BaseTool):
         preset: LibraryAgentPreset,
         trigger_node: Node,
         library_agent_id: str,
+        organization_id: str | None,
+        team_id: str | None,
         session_id: str | None,
         external_caller: bool,
     ) -> TriggerSetupResponse:
@@ -560,7 +619,11 @@ class SetupAgentWebhookTriggerTool(BaseTool):
             session_id=session_id,
             preset_id=preset.id,
             library_agent_id=library_agent_id,
-            library_agent_link=f"/library/agents/{library_agent_id}",
+            library_agent_link=library_agent_path(
+                library_agent_id,
+                organization_id,
+                team_id,
+            ),
             name=preset.name,
             is_active=preset.is_active,
             provider=provider or "",

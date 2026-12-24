@@ -22,6 +22,7 @@ from prisma.enums import APIKeyPermission
 from pydantic import BaseModel, Field, ValidationError
 
 from backend.api.external.v2.mcp_scopes import mcp_scopes
+from backend.api.features.local_executor.oauth_app import is_local_pc_app
 from backend.api.features.oauth_client_metadata_cache import (
     mark_fresh,
     recent_refusal,
@@ -154,10 +155,25 @@ def is_verified_client_host(host: str) -> bool:
     return on_domain(host, tuple(h.strip().lower() for h in verified if h.strip()))
 
 
-def open_client_refusal(app: OAuthApplicationInfo) -> Optional[str]:
-    """Why the server won't sign in this app, or None. An app with no owner
-    stops with the setting that admits its kind."""
+def is_self_registered(app: OAuthApplicationInfo) -> bool:
+    """Whether the app registered itself or is described by a metadata
+    document, so nobody reviewed it: an app with no owner, except this
+    deployment's own Local PC app, which an install registers before any
+    account exists. That app is known by its stored client ID being the one the
+    settings name. No registrant chooses that ID: a registration is given a
+    generated one, and an ID that is a document's URL stays the document's,
+    whatever the settings say."""
     if app.owner_id is not None:
+        return False
+    return is_metadata_document_client_id(app.client_id) or not is_local_pc_app(
+        app.client_id
+    )
+
+
+def open_client_refusal(app: OAuthApplicationInfo) -> Optional[str]:
+    """Why the server won't sign in this app, or None. An app that registered
+    or described itself stops with the setting that admits its kind."""
+    if not is_self_registered(app):
         return None
     if is_metadata_document_client_id(app.client_id):
         if metadata_documents_enabled():

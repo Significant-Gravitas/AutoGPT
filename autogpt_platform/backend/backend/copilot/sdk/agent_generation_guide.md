@@ -104,7 +104,9 @@ sampling (step 2), not by deliberation.
     Pass `write_to="agent.json"` so the fixed JSON is written back to the
     workspace file (pretty-printed) and the response returns a file
     reference — chain it straight into the next step without re-emitting
-    the graph.
+    the graph. Without `tool:fix_agent_graph`, fix what the validator
+    reports yourself: `tool:create_agent` and `tool:edit_agent` apply the
+    same automatic fixes when they save.
 11. **Save**: Call `tool:create_agent` (new) or `tool:edit_agent` (existing) with
     the final `agent_json` — again by file reference when it lives in a
     file: `agent_json="@@agptfile:workspace:///agent.json"`.
