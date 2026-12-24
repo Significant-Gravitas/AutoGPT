@@ -36,13 +36,19 @@ def _schemas(properties: dict, **named: dict) -> dict:
     }
 
 
+def _version(schemas: dict) -> dict:
+    return {"id": "listed-1", "openapi_schema": {"components": {"schemas": schemas}}}
+
+
 class FakeReplicate:
-    """Publishes a model's schemas, for its latest version and for a pinned
-    one, and answers each prediction with text at once."""
+    """Publishes a model's schemas: the latest version its listing names, and
+    what ``/versions/<id>`` answers, which is a pinned version or the version
+    an official model serves. Answers each prediction with text at once."""
 
     def __init__(self):
         self.schemas: dict = _schemas({"image": FILE})
-        self.pinned_schemas: dict | None = None
+        self.version_schemas: dict | None = None
+        self.official = False
         self.status = 200
         self.requests: list[str] = []
         self.predictions: list[dict] = []
@@ -55,14 +61,11 @@ class FakeReplicate:
             return httpx.Response(
                 201, json={"id": "pred-1", "status": "succeeded", "output": "done"}
             )
-        pinned = "/versions/" in path
-        schemas = self.schemas
-        if pinned and self.pinned_schemas is not None:
-            schemas = self.pinned_schemas
-        published = {"openapi_schema": {"components": {"schemas": schemas}}}
-        return httpx.Response(
-            self.status, json=published if pinned else {"latest_version": published}
-        )
+        if "/versions/" in path:
+            schemas = self.version_schemas or self.schemas
+            return httpx.Response(self.status, json=_version(schemas))
+        model = {"is_official": self.official, "latest_version": _version(self.schemas)}
+        return httpx.Response(self.status, json=model)
 
 
 @pytest.fixture(autouse=True)
@@ -117,6 +120,7 @@ def _helper_logs(caplog) -> list[str]:
 async def test_one_image_reaches_an_array_input_as_a_list(replicate, store):
     """The reported bug: nano-banana-2 takes ``image_input`` as an array, and
     Replicate refused one image sent as a bare string with a 422."""
+    replicate.official = True
     replicate.schemas = _schemas({"prompt": TEXT, "image_input": FILES})
 
     outputs = await _run(
@@ -133,6 +137,7 @@ async def test_one_image_reaches_an_array_input_as_a_list(replicate, store):
     ]
     assert replicate.requests == [
         "GET /v1/models/google/nano-banana-2",
+        "GET /v1/models/google/nano-banana-2/versions/listed-1",
         "POST /v1/models/google/nano-banana-2/predictions",
     ]
     assert outputs["result"] == "done"
@@ -205,18 +210,64 @@ async def test_files_go_in_the_shape_the_schema_gives(
 
 
 @pytest.mark.asyncio
-async def test_a_pinned_version_is_read_for_its_own_schema(replicate, store):
+@pytest.mark.parametrize(
+    "pin, path",
+    [
+        pytest.param(
+            {"version": "abc/1"},
+            "/v1/models/owner/model/versions/abc%2F1",
+            id="in version",
+        ),
+        pytest.param(
+            {"model_name": "owner/model:abc"},
+            "/v1/models/owner/model/versions/abc",
+            id="after the model name",
+        ),
+    ],
+)
+async def test_a_pinned_version_is_read_for_its_own_schema(replicate, store, pin, path):
     replicate.schemas = _schemas({"image": FILE})
-    replicate.pinned_schemas = _schemas({"image": FILES})
+    replicate.version_schemas = _schemas({"image": FILES})
 
-    pinned = await _bind(_make_input(files=[A], version="abc/1"))
+    pinned = await _bind(_make_input(files=[A], **pin))
     latest = await _bind(_make_input(files=[A]))
 
     assert pinned["image"] == [DATA[A]]
     assert latest["image"] == DATA[A]
+    assert replicate.requests == [f"GET {path}", "GET /v1/models/owner/model"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "listed, served, sent",
+    [
+        pytest.param(
+            {"prompt": TEXT},
+            {"prompt": TEXT, "image": FILE},
+            DATA[A],
+            id="an input the listing lacks",
+        ),
+        pytest.param(
+            {"image": FILE}, {"image": FILES}, [DATA[A]], id="an input typed otherwise"
+        ),
+    ],
+)
+async def test_an_official_model_is_read_for_the_version_it_serves(
+    replicate, store, listed, served, sent
+):
+    """An official model's listing can name an older version than the one it
+    serves: anthropic/claude-4.5-haiku's lacked the ``image`` input that
+    Replicate validated runs against."""
+    replicate.official = True
+    replicate.schemas = _schemas(listed)
+    replicate.version_schemas = _schemas(served)
+
+    result = await _bind(_make_input(files=[A]))
+
+    assert result["image"] == sent
     assert replicate.requests == [
-        "GET /v1/models/owner/model/versions/abc%2F1",
         "GET /v1/models/owner/model",
+        "GET /v1/models/owner/model/versions/listed-1",
     ]
 
 

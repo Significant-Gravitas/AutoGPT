@@ -367,7 +367,12 @@ async def _published_schemas(
 ) -> dict:
     """The schemas Replicate publishes for the version of a model that runs:
     the pinned one, else the latest. "Input" is the one its inputs follow,
-    and "Output" the one its output follows."""
+    and "Output" the one its output follows.
+
+    An official model's listing can name an older version than the one it
+    serves (one listed in 2025 lacked an input the served one takes). Asked
+    for that version, Replicate answers with the one it serves.
+    """
     if not _MODEL_NAME.fullmatch(model_name):
         raise ValueError("not a model name")
     headers = {"Authorization": f"Bearer {api_key.get_secret_value()}"}
@@ -379,7 +384,13 @@ async def _published_schemas(
                     http, "GET", f"{path}/versions/{quote(version, safe='')}"
                 )
             else:
-                published = (await _request_json(http, "GET", path))["latest_version"]
+                model = await _request_json(http, "GET", path)
+                published = model["latest_version"]
+                if model.get("is_official"):
+                    served = quote(str(published["id"]), safe="")
+                    published = await _request_json(
+                        http, "GET", f"{path}/versions/{served}"
+                    )
     return published["openapi_schema"]["components"]["schemas"]
 
 

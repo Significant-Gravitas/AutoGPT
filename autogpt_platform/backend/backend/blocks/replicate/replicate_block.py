@@ -258,11 +258,17 @@ class ReplicateModelBlock(Block):
         if not input_data.files:
             return model_inputs
 
-        # Asked first, so files the model can't take are never loaded.
+        # Asked first, so files the model can't take are never loaded. A hash
+        # after a colon in the name pins the version too, as in run_model.
+        model_name, _, version = (
+            f"{input_data.model_name}:{input_data.version}"
+            if input_data.version
+            else input_data.model_name
+        ).partition(":")
         as_list = await files_go_as_list(
             api_key,
-            input_data.model_name,
-            input_data.version,
+            model_name,
+            version or None,
             input_data.file_input_field,
             len(input_data.files),
         )
