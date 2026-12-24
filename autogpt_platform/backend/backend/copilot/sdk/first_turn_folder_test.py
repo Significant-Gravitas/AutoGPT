@@ -68,7 +68,7 @@ def folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Folders
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text("{}")
     yield made
-    shutil.rmtree(sdk_cwd)
+    shutil.rmtree(sdk_cwd, ignore_errors=True)
 
 
 def _session(*contents: str) -> ChatSession:
@@ -86,7 +86,10 @@ def _session(*contents: str) -> ChatSession:
 async def test_a_first_turn_starts_with_an_empty_folder(
     folders: Folders, contents: list[str], own_results: bool
 ) -> None:
-    with patch(f"{_SVC}.download_transcript", AsyncMock(return_value=None)):
+    with (
+        patch(f"{_SVC}.config.claude_agent_use_resume", True),
+        patch(f"{_SVC}.download_transcript", AsyncMock(return_value=None)),
+    ):
         result = await _restore_cli_session_for_turn(
             "user-1",
             folders.chat_id,
