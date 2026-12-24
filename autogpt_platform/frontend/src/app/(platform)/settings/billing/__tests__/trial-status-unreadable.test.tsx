@@ -1,3 +1,4 @@
+import { onlineManager } from "@tanstack/react-query";
 import { delay, http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
@@ -59,6 +60,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   cleanup();
+  onlineManager.setOnline(true);
   await vi.advanceTimersByTimeAsync(ROUND_TRIP_MS);
   vi.useRealTimers();
   setTrialUser(null);
@@ -66,9 +68,14 @@ afterEach(async () => {
   resetClientRequestFailureLog();
 });
 
-function answers(path: string, body: object | null, status = 200) {
+function answers(
+  path: string,
+  body: object | null,
+  status = 200,
+  after = ROUND_TRIP_MS,
+) {
   return http.get(`*/api/${path}`, async () => {
-    await delay(ROUND_TRIP_MS);
+    await delay(after);
     return HttpResponse.json(body, { status });
   });
 }
@@ -116,14 +123,28 @@ function plansForSale() {
     .filter((name) => SELLS_A_PLAN.test(name));
 }
 
-// Lets the page run, and returns every plan it offered at any moment of it.
-async function offeredWhileRunning(milliseconds = 3_000) {
-  const offered = new Set<string>();
+// Lets the page run, and returns what it offered each time that changed.
+async function offersWhileRunning(milliseconds = 3_000) {
+  const offers = [plansForSale()];
   for (let passed = 0; passed < milliseconds; passed += ROUND_TRIP_MS / 4) {
     await act(() => vi.advanceTimersByTimeAsync(ROUND_TRIP_MS / 4));
-    plansForSale().forEach((name) => offered.add(name));
+    const now = plansForSale();
+    if (String(now) !== String(offers.at(-1))) offers.push(now);
   }
-  return [...offered];
+  return offers;
+}
+
+// Lets the page run, and returns every plan it offered at any moment of it.
+async function offeredWhileRunning(milliseconds?: number) {
+  return [...new Set((await offersWhileRunning(milliseconds)).flat())];
+}
+
+function goOffline() {
+  act(() => onlineManager.setOnline(false));
+}
+
+function goOnline() {
+  act(() => onlineManager.setOnline(true));
 }
 
 describe("Billing while the trial's status can't be read", () => {
@@ -155,6 +176,58 @@ describe("Billing while the trial's status can't be read", () => {
     expect(screen.queryByRole("button", { name: "Try Again" })).toBeNull();
   });
 
+  it("sells none when it tries again offline, and does once back online", async () => {
+    server.use(FAILURES["is refused"]());
+    openBilling("NO_TIER");
+    await offeredWhileRunning();
+
+    goOffline();
+    fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
+    expect(await offeredWhileRunning()).toEqual([]);
+
+    server.use(answers("credits/trial", NO_TRIAL));
+    goOnline();
+    await offeredWhileRunning();
+    expect(plansForSale()).toContain("Start Pro");
+  });
+
+  it("offers to try again when the read still fails back online", async () => {
+    server.use(FAILURES["is refused"]());
+    openBilling("NO_TIER");
+    await offeredWhileRunning();
+    goOffline();
+    fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
+    await offeredWhileRunning();
+
+    goOnline();
+
+    expect(await offeredWhileRunning()).toEqual([]);
+    expect(screen.getByRole("button", { name: "Try Again" })).toBeDefined();
+  });
+
+  it("sells none on a page opened offline until it's back online", async () => {
+    server.use(answers("credits/trial", NO_TRIAL));
+    goOffline();
+    openBilling("NO_TIER");
+    expect(await offeredWhileRunning()).toEqual([]);
+
+    goOnline();
+    await offeredWhileRunning();
+
+    expect(plansForSale()).toContain("Start Pro");
+  });
+
+  it("offers plans once, and keeps them, when a slow read says there is no trial", async () => {
+    server.use(answers("credits/trial", NO_TRIAL, 200, 5_000));
+    openBilling("NO_TIER");
+
+    expect(await offeredWhileRunning(4_000)).toEqual([]);
+    const offers = await offersWhileRunning(4_000);
+
+    expect(offers).toHaveLength(2);
+    expect(offers[1]).toContain("Start Pro");
+  });
+
   it("still lets someone who pays for Pro move up to Max", async () => {
     server.use(FAILURES["is refused"]());
     openBilling("PRO");
@@ -163,7 +236,7 @@ describe("Billing while the trial's status can't be read", () => {
     expect(plansForSale()).toContain("Upgrade to Max");
   });
 
-  it("changes nothing in an organization, whose plan is not the person's", async () => {
+  it("shows an organization its own plan, online or not", async () => {
     server.use(FAILURES["is refused"]());
     openBilling("NO_TIER", ACME);
 
@@ -174,7 +247,17 @@ describe("Billing while the trial's status can't be read", () => {
     expect(screen.getByText("5 of 6 taken")).toBeDefined();
     expect(screen.getByRole("link", { name: "Contact us" })).toBeDefined();
     expect(screen.queryByRole("button", { name: "Try Again" })).toBeNull();
-    expect(document.body.textContent).not.toMatch(/trial/i);
+
+    goOffline();
+    expect(await offeredWhileRunning()).toEqual([]);
+    expect(screen.getByText("5 of 6 taken")).toBeDefined();
+    goOnline();
+    expect(
+      screen.queryByText(
+        "We had the following error when retrieving trial information:",
+      ),
+    ).toBeNull();
+    expect(screen.queryByRole("region", { name: "AutoGPT trial" })).toBeNull();
 
     act(() => useOrgTeamStore.setState({ activeOrgID: PERSONAL.id }));
 

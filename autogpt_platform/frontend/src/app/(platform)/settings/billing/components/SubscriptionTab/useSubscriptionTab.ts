@@ -31,8 +31,9 @@ export function useSubscriptionTab(isPlanCheckoutReturn: boolean) {
       hasPaidPlan,
   );
   const cancelPendingOffer = getCancelPendingOffer(trial);
-  const isTrialUnavailable =
-    !hasPaidPlan && !trial && (trialStatus.isError || trialStatus.isFetching);
+  // However the read stands (failed, retried, or paused offline), without an
+  // answer they may be on a trial or owe a payment for one.
+  const isTrialUnavailable = !hasPaidPlan && !trial;
 
   return {
     isLoading,

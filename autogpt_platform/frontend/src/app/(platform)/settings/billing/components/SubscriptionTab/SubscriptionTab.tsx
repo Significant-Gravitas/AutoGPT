@@ -71,13 +71,13 @@ function PersonalPlan({ isPlanCheckoutReturn = false }: Props) {
       {!showPlan && !isLoading && !paymentFailed ? (
         <div
           className={
-            hasPlanChoices || isTrialUnavailable
+            hasPlanChoices
               ? "grid gap-4"
               : "grid items-stretch gap-4 md:grid-cols-[1.15fr_1fr]"
           }
         >
           <AutopilotUsageCard index={1} />
-          {!hasPlanChoices && !isTrialUnavailable ? <BillingOffer /> : null}
+          {!hasPlanChoices ? <BillingOffer /> : null}
         </div>
       ) : null}
       <PaymentMethodCard index={2} />
