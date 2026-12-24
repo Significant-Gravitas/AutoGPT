@@ -13,11 +13,17 @@ from urllib.parse import quote_plus
 from autogpt_libs.auth.models import DEFAULT_USER_ID
 from fastapi import HTTPException
 from prisma import Prisma
-from prisma.enums import BriefingFrequency, SubscriptionTier
+from prisma.enums import BriefingFrequency, CredentialOwnerType, SubscriptionTier
 from prisma.errors import RecordNotFoundError, UniqueViolationError
 from prisma.models import AuthAccount, AuthUser
 from prisma.models import User as PrismaUser
-from prisma.types import JsonFilter, UserCreateInput, UserUpdateInput, UserWhereInput
+from prisma.types import (
+    IntegrationCredentialCreateInput,
+    JsonFilter,
+    UserCreateInput,
+    UserUpdateInput,
+    UserWhereInput,
+)
 from pydantic import BaseModel, ConfigDict
 
 from backend.data.account_deletion import is_account_closed
@@ -47,6 +53,7 @@ from backend.data.posthog_lifecycle_sync import schedule_posthog_lifecycle_sync
 from backend.data.product_mail_audience import product_mail_audience_where
 from backend.data.profile import ensure_profile
 from backend.data.subscription_trial import get_subscription_trial
+from backend.data.tenancy import has_live_resource_access
 from backend.notifications.audience_enrichment import points_at_excluded_country
 from backend.notifications.posthog_audience import set_account_properties
 from backend.notifications.queue import queue_audience_change
@@ -77,11 +84,15 @@ class UserCreationResult(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     user: User
-    # True for the one call that set the account up: it created the ``User``
-    # row, or bootstrapped the personal org for a row the auth hook inserted
-    # bare at sign-up. Drives the sign-up conversion (via the route's
-    # ``X-AutoGPT-User-Created`` header) and the PostHog lifecycle sync.
+    # True for the call that set the account up: it created the ``User`` row,
+    # or bootstrapped the personal org for a row the auth hook inserted bare
+    # at sign-up. The self-heal and the orphaned-identity sweep read it.
     was_created: bool
+    # True for the one call that reported the account's sign-up
+    # (``signup_completed``, its PostHog properties, its lifecycle sync; see
+    # ``User.signupReported``). Drives the sign-up conversion through the
+    # route's ``X-AutoGPT-User-Created`` header.
+    signup_reported: bool
 
 
 @cache_user_lookup
@@ -90,15 +101,25 @@ async def get_or_create_user(user_data: dict) -> User:
 
 
 async def get_or_create_user_with_status(
-    user_data: dict, cookie_consent: CookieConsentReport | None = None
+    user_data: dict,
+    cookie_consent: CookieConsentReport | None = None,
+    *,
+    reports_signup: bool = False,
 ) -> UserCreationResult:
     """``cookie_consent`` is the signing-in browser's Cookiebot answer, which a
-    new account records before ``signup_completed`` carries it."""
-    return await _get_or_create_user(user_data, cookie_consent)
+    new account records before ``signup_completed`` carries it.
+    ``reports_signup`` is for ``POST /api/auth/user`` alone: the one call that
+    may claim the sign-up report a new account owes."""
+    return await _get_or_create_user(
+        user_data, cookie_consent, reports_signup=reports_signup
+    )
 
 
 async def _get_or_create_user(
-    user_data: dict, cookie_consent: CookieConsentReport | None = None
+    user_data: dict,
+    cookie_consent: CookieConsentReport | None = None,
+    *,
+    reports_signup: bool = False,
 ) -> UserCreationResult:
     try:
         user_id = user_data.get("sub")
@@ -149,11 +170,9 @@ async def _get_or_create_user(
         # race-safe (see ensure_personal_org).
         org_created = await ensure_personal_org(user.id)
 
-        # The auth hook inserts a bare row the moment the identity is created
-        # (see provision-platform-user.ts), so the row alone does not mark a
-        # new account: the personal org this call bootstraps does.
         was_created = row_created or org_created
-        if was_created:
+        signup_reported = await _reports_signup(user, was_created, reports_signup)
+        if signup_reported:
             signup_method = await _signup_method(user.id, user_data)
             track_signup_completed(
                 user_id=user.id,
@@ -180,7 +199,11 @@ async def _get_or_create_user(
                 exc_info=True,
             )
 
-        return UserCreationResult(user=User.from_db(user), was_created=was_created)
+        return UserCreationResult(
+            user=User.from_db(user),
+            was_created=was_created,
+            signup_reported=signup_reported,
+        )
     except Exception as e:
         # Identify by subject only. `user_data` is the decoded JWT (email,
         # name, role); this error is logged with exc_info on the auth
@@ -189,6 +212,42 @@ async def _get_or_create_user(
         raise DatabaseError(
             f"Failed to get or create user {user_data.get('sub')}: {e}"
         ) from e
+
+
+async def _reports_signup(
+    user: PrismaUser, was_created: bool, reports_signup: bool
+) -> bool:
+    """Whether this call reports the account's sign-up.
+
+    A row from before ``signupReported`` (``NULL``) keeps the rule it had: the
+    call that made the row or its personal org reports. Otherwise only
+    ``POST /api/auth/user`` reports, by claiming the report the account owes
+    (``false``), whichever request set the account up first: that call alone
+    holds the signing-up browser's Cookiebot answer and the response the
+    browser counts its sign-up by."""
+    if user.signupReported is None:
+        return was_created
+    if not reports_signup:
+        return False
+    return await _claim_signup_report(user.id)
+
+
+async def _claim_signup_report(user_id: str) -> bool:
+    """Claim the report *user_id* owes. One claimant wins, whatever the
+    order of the requests and however many tabs sign in. Written before the
+    events are sent, so a crash between the two loses the report rather than
+    sending it twice."""
+    claimed = await prisma.user.update_many(
+        where={"id": user_id, "signupReported": False},
+        data={"signupReported": True},
+    )
+    return claimed == 1
+
+
+async def mark_signup_reported(user_id: str) -> None:
+    """Record that *user_id*'s sign-up needs no report: a seeded account,
+    made outside a sign-up, whose first sign-in must not count as one."""
+    await prisma.user.update_many(where={"id": user_id}, data={"signupReported": True})
 
 
 # Better Auth's providerId for an email + password account.
@@ -538,8 +597,13 @@ async def create_default_user() -> Optional[User]:
                 id=DEFAULT_USER_ID,
                 email="default@example.com",
                 name="Default User",
+                # Not a sign-up: never reported.
+                signupReported=True,
             )
         )
+    # Like every account (see _get_or_create_user), the default user owns a
+    # personal org and default team: org-scoped calls fail without one.
+    await ensure_personal_org(user.id)
     return User.from_db(user)
 
 
@@ -567,16 +631,18 @@ async def update_user_integrations(user_id: str, data: UserIntegrations):
     get_user_by_id.cache_delete(user_id)
 
 
-async def get_user_credentials(user_id: str) -> list[Credentials]:
-    """Read the user's credentials from the IntegrationCredential table.
-
-    Source of truth post blob→table migration (the UserIntegrations blob
-    is retained only as a rollback artifact). Returns USER-scoped active
-    rows; TEAM/ORG-scoped credentials are resolved separately via
-    ``backend.integrations.scoped_credentials``.
-    """
+async def get_user_credentials(
+    user_id: str, organization_id: str | None = None
+) -> list[Credentials]:
+    """Read private connections in one org; legacy callers use the personal org."""
+    org_id = organization_id or await _personal_org_id(prisma, user_id)
     rows = await prisma.integrationcredential.find_many(
-        where={"ownerType": "USER", "ownerId": user_id, "status": "active"},
+        where={
+            "ownerType": CredentialOwnerType.USER,
+            "ownerId": user_id,
+            "organizationId": org_id,
+            "status": "active",
+        },
         order={"createdAt": "asc"},
     )
     cryptor = JSONCryptor()
@@ -598,7 +664,7 @@ async def get_user_credentials(user_id: str) -> list[Credentials]:
 
 async def get_near_expiry_oauth_credentials(
     refresh_before: int,
-) -> list[tuple[str, OAuth2Credentials]]:
+) -> list[tuple[str, str, OAuth2Credentials]]:
     """Return refreshable user OAuth credentials expired at or before the cutoff.
 
     This cross-user query is for trusted system callers such as the scheduler,
@@ -609,7 +675,7 @@ async def get_near_expiry_oauth_credentials(
     )
     now = int(time())
     cryptor = JSONCryptor()
-    candidates: list[tuple[str, OAuth2Credentials]] = []
+    candidates: list[tuple[str, str, OAuth2Credentials]] = []
 
     for row in rows:
         try:
@@ -634,14 +700,20 @@ async def get_near_expiry_oauth_credentials(
                 credential.refresh_token_expires_at is None
                 or credential.refresh_token_expires_at > now
             )
+        ) and await has_live_resource_access(
+            row.ownerId, row.organizationId, None, "execute"
         ):
-            candidates.append((row.ownerId, credential))
+            candidates.append((row.ownerId, row.organizationId, credential))
 
     return candidates
 
 
-async def set_user_credentials(user_id: str, credentials: list[Credentials]) -> None:
-    """Full-list replace of the user's USER-scoped credential rows.
+async def set_user_credentials(
+    user_id: str,
+    credentials: list[Credentials],
+    organization_id: str | None = None,
+) -> None:
+    """Full-list replace of one owner's private connections in one org.
 
     Mirrors the old blob replace semantics the credential store is built
     around: rows missing from ``credentials`` are revoked (soft delete),
@@ -656,13 +728,17 @@ async def set_user_credentials(user_id: str, credentials: list[Credentials]) -> 
     cryptor = JSONCryptor()
     incoming_ids = {c.id for c in credentials}
     async with transaction() as tx:
-        await _lock_user_credentials(tx, user_id)
+        await lock_user_credentials(tx, user_id)
+        org_id = organization_id or await _personal_org_id(tx, user_id)
         existing_rows = await tx.integrationcredential.find_many(
-            where={"ownerType": "USER", "ownerId": user_id},
+            where={
+                "ownerType": CredentialOwnerType.USER,
+                "ownerId": user_id,
+                "organizationId": org_id,
+            },
         )
         existing_ids = {row.id for row in existing_rows}
 
-        org_id: str | None = None
         for cred in credentials:
             encrypted = cryptor.encrypt(cred.model_dump())
             if cred.id in existing_ids:
@@ -675,21 +751,18 @@ async def set_user_credentials(user_id: str, credentials: list[Credentials]) -> 
                     },
                 )
                 continue
-            if org_id is None:
-                org_id = await _personal_org_id(tx, user_id)
-            await tx.integrationcredential.create(
-                data={
-                    "id": cred.id,
-                    "organizationId": org_id,
-                    "ownerType": "USER",
-                    "ownerId": user_id,
-                    "provider": cred.provider,
-                    "credentialType": cred.type,
-                    "displayName": cred.title or cred.provider,
-                    "encryptedPayload": encrypted,
-                    "createdByUserId": user_id,
-                }
+            create_data = IntegrationCredentialCreateInput(
+                id=cred.id,
+                organizationId=org_id,
+                ownerType=CredentialOwnerType.USER,
+                ownerId=user_id,
+                provider=cred.provider,
+                credentialType=cred.type,
+                displayName=cred.title or cred.provider,
+                encryptedPayload=encrypted,
+                createdByUserId=user_id,
             )
+            await tx.integrationcredential.create(data=create_data)
 
         for row in existing_rows:
             if row.id not in incoming_ids and row.status == "active":
@@ -699,11 +772,13 @@ async def set_user_credentials(user_id: str, credentials: list[Credentials]) -> 
                 )
 
 
-async def _lock_user_credentials(tx: Prisma, user_id: str) -> None:
+async def lock_user_credentials(tx: Prisma, user_id: str) -> None:
     """Serialize full-list replaces for one user until the transaction ends.
 
     The credential store's Redis lock already does this; this keeps two
     replaces from interleaving row locks, and deadlocking, if that lock lapses.
+    Giving a connection to a team takes it too, so a replace never writes
+    back a row that has just stopped being the user's.
 
     execute_raw, not query_raw: pg_advisory_xact_lock returns void, which
     Prisma cannot deserialize as a result column.
@@ -712,6 +787,10 @@ async def _lock_user_credentials(tx: Prisma, user_id: str) -> None:
         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
         f"integration-credentials:{user_id}",
     )
+
+
+async def get_user_personal_organization_id(user_id: str) -> str:
+    return await _personal_org_id(prisma, user_id)
 
 
 async def _personal_org_id(tx: Prisma, user_id: str) -> str:
@@ -1038,7 +1117,34 @@ async def cleanup_user_managed_credentials(
 
     if store is None:
         store = IntegrationCredentialsStore()
-    await cleanup_managed_credentials(user_id, store)
+    for organization_id in await organizations_with_credentials(user_id):
+        await cleanup_managed_credentials(user_id, store.scoped(organization_id))
+
+
+async def connected_credential_ids(user_id: str, ids: list[str]) -> set[str]:
+    """Those of *ids* that are *user_id*'s own credentials, in any organization."""
+    rows = await prisma.integrationcredential.find_many(
+        where={
+            "id": {"in": ids},
+            "ownerType": CredentialOwnerType.USER,
+            "ownerId": user_id,
+            "status": "active",
+        }
+    )
+    return {row.id for row in rows}
+
+
+async def organizations_with_credentials(user_id: str) -> list[str]:
+    """The organizations *user_id* has credentials of their own in, the
+    personal one among them."""
+    rows = await prisma.integrationcredential.find_many(
+        where={
+            "ownerType": CredentialOwnerType.USER,
+            "ownerId": user_id,
+            "status": "active",
+        }
+    )
+    return sorted({row.organizationId for row in rows})
 
 
 # Strong refs to fire-and-forget tasks — the event loop only keeps weak
@@ -1434,18 +1540,6 @@ async def get_briefing_candidate(user_id: str) -> BriefingCandidate | None:
         )
     except Exception as e:
         raise DatabaseError(f"Failed to load briefing candidate {user_id}: {e}") from e
-
-
-async def set_last_briefing_at(user_id: str, sent_at: datetime) -> None:
-    """Advance the cadence clock, once the briefing is safely on the queue."""
-    try:
-        await prisma.user.update(
-            where={"id": user_id}, data={"lastBriefingAt": sent_at}
-        )
-    except Exception as e:
-        raise DatabaseError(
-            f"Failed to record briefing time for user {user_id}: {e}"
-        ) from e
 
 
 class BillingEmailRecipient(BaseModel):

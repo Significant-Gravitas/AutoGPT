@@ -4483,48 +4483,21 @@ class GoogleSheetsUpdateRowBlock(Block):
                 else []
             )
 
-            # Get current row values
-            row_range = f"{formatted_sheet}!{row_index}:{row_index}"
-            current_result = (
-                service.spreadsheets()
-                .values()
-                .get(spreadsheetId=spreadsheet_id, range=row_range)
-                .execute()
-            )
-            current_row = (
-                current_result.get("values", [[]])[0]
-                if current_result.get("values")
-                else []
-            )
-
-            # Extend current row to match header length
-            while len(current_row) < len(header):
-                current_row.append("")
-
-            # Update specific columns from dict - validate all column names first
-            for col_name in dict_values.keys():
-                found = False
-                for h in header:
-                    if h.lower() == col_name.lower():
-                        found = True
+            # Sheets skips null cells during a values update.
+            row_values: list[str | None] = [None] * len(header)
+            for col_name, value in dict_values.items():
+                for index, column in enumerate(header):
+                    if column.lower() == col_name.lower():
+                        row_values[index] = value
                         break
-                if not found:
+                else:
                     raise ValueError(
                         f"Column '{col_name}' not found in sheet. "
                         f"Available columns: {', '.join(header)}"
                     )
-
-            # Now apply updates
-            updated_count = 0
-            for col_name, value in dict_values.items():
-                for idx, h in enumerate(header):
-                    if h.lower() == col_name.lower():
-                        current_row[idx] = value
-                        updated_count += 1
-                        break
-
-            values = current_row
+            updated_count = len(dict_values)
         else:
+            row_values = list(values)
             updated_count = len(values)
 
         # Write the row
@@ -4533,7 +4506,7 @@ class GoogleSheetsUpdateRowBlock(Block):
             spreadsheetId=spreadsheet_id,
             range=write_range,
             valueInputOption="USER_ENTERED",
-            body={"values": [values]},
+            body={"values": [row_values]},
         ).execute()
 
         return {"success": True, "updatedCells": updated_count}

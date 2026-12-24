@@ -2,6 +2,7 @@ import asyncio
 import io
 import posixpath
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -9,6 +10,7 @@ import aiohttp
 import fastapi
 import fastapi.testclient
 import pytest
+from autogpt_libs.auth.models import RequestContext
 from multidict import CIMultiDict, CIMultiDictProxy
 from prisma.errors import UniqueViolationError
 from yarl import URL
@@ -16,7 +18,6 @@ from yarl import URL
 from backend.api.features.workspace.routes import (
     RenameFileRequest,
     delete_workspace_file,
-    get_chat_link_org_id,
     rename_workspace_file_route,
     router,
 )
@@ -53,12 +54,29 @@ client = fastapi.testclient.TestClient(app)
 
 @pytest.fixture(autouse=True)
 def setup_app_auth(mock_jwt_user):
+    from autogpt_libs.auth.dependencies import get_request_context
     from autogpt_libs.auth.jwt_utils import get_jwt_payload
 
     app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
-    app.dependency_overrides[get_chat_link_org_id] = lambda: "test-org"
+    app.dependency_overrides[get_request_context] = mock_jwt_user["get_request_context"]
     yield
     app.dependency_overrides.clear()
+
+
+@pytest.fixture(autouse=True)
+def live_workspace_access(mocker):
+    """The caller may still act in their workspace: its live checks, and the
+    barrier a write takes (`checked_writes`), let it through."""
+    mocker.patch(
+        "backend.api.features.workspace.routes.credit_db",
+        return_value=MagicMock(has_live_resource_access=AsyncMock(return_value=True)),
+    )
+
+    @asynccontextmanager
+    async def let_through(*_args, **_kwargs) -> AsyncIterator[None]:
+        yield
+
+    mocker.patch("backend.api.features.workspace.routes.checked_writes", let_through)
 
 
 def _make_workspace(user_id: str = "test-user-id") -> Workspace:
@@ -101,6 +119,8 @@ def _make_file_mock(**overrides) -> MagicMock:
         "folder_id": None,
         "metadata": {},
         "is_internal": False,
+        "organization_id": None,
+        "team_id": None,
         "created_at": datetime(2026, 1, 1, tzinfo=timezone.utc),
     }
     defaults.update(overrides)
@@ -118,7 +138,13 @@ def _make_file_mock(**overrides) -> MagicMock:
 def test_list_files_returns_all_when_no_session(mock_manager_cls, mock_get_workspace):
     mock_get_workspace.return_value = _make_workspace()
     files = [
-        _make_file(id="f1", name="a.txt", metadata={"origin": "user-upload"}),
+        _make_file(
+            id="f1",
+            name="a.txt",
+            metadata={"origin": "user-upload"},
+            organization_id="org-1",
+            team_id="team-a",
+        ),
         _make_file(id="f2", name="b.csv", metadata={"origin": "agent-created"}),
         _make_file(id="f3", name="tc-123.json", metadata={"purpose": "tool-output"}),
     ]
@@ -136,6 +162,8 @@ def test_list_files_returns_all_when_no_session(mock_manager_cls, mock_get_works
     assert data["files"][0]["id"] == "f1"
     assert data["files"][0]["metadata"] == {"origin": "user-upload"}
     assert data["files"][0]["origin"] == "uploaded"
+    assert data["files"][0]["organization_id"] == "org-1"
+    assert data["files"][0]["team_id"] == "team-a"
     assert data["files"][1]["id"] == "f2"
     assert data["files"][1]["origin"] == "generated"
     assert data["files"][2]["metadata"] == {"purpose": "tool-output"}
@@ -246,7 +274,14 @@ def test_list_files_scopes_to_session_when_provided(
     data = response.json()
     assert data["files"] == []
     assert data["has_more"] is False
-    mock_manager_cls.assert_called_once_with(test_user_id, "ws-001", "sess-123")
+    mock_manager_cls.assert_called_once_with(
+        test_user_id,
+        "ws-001",
+        "sess-123",
+        organization_id="test-org",
+        team_id="test-team",
+        access="view",
+    )
     mock_instance.list_files.assert_called_once_with(
         limit=201,
         offset=0,
@@ -476,12 +511,18 @@ def test_upload_strips_path_components(mocker):
 
 def test_download_file_not_found(mocker):
     mocker.patch(
+        "backend.api.features.workspace.routes.get_workspace_file_scopes",
+        new=mocker.AsyncMock(return_value={}),
+    )
+    mocker.patch(
         "backend.api.features.workspace.routes.get_workspace",
         return_value=_make_workspace(),
     )
+    mock_manager = mocker.MagicMock()
+    mock_manager.get_file_info = mocker.AsyncMock(return_value=None)
     mocker.patch(
-        "backend.api.features.workspace.routes.get_workspace_file",
-        return_value=None,
+        "backend.api.features.workspace.routes.WorkspaceManager",
+        return_value=mock_manager,
     )
 
     response = client.get("/files/some-file-id/download")
@@ -561,7 +602,7 @@ class _FilesOverSkills(_FakeWorkspaceManager):
         await super().delete_file(file_id)
         return found is not None
 
-    async def rename(self, file_id, workspace_id, name):
+    async def rename(self, file_id, workspace_id, name, **_scope):
         file = await self.get_file_info(file_id)
         assert file is not None
         path = posixpath.join(posixpath.dirname(file.path), name)
@@ -571,6 +612,29 @@ class _FilesOverSkills(_FakeWorkspaceManager):
 
 
 _EXPERT_SKILL = "/experts/expert-1/skills/brief/SKILL.md"
+
+
+def _personal_ctx(user_id: str = "u-1") -> RequestContext:
+    """The owner acting in their personal scope, which the routes take whole."""
+    return RequestContext(
+        user_id=user_id,
+        org_id=None,
+        team_id=None,
+        is_org_owner=True,
+        is_org_admin=True,
+        is_org_billing_manager=False,
+        is_team_admin=False,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
+
+
+def _reads_file(mocker, file: WorkspaceFile | None) -> None:
+    """The routes read the file through their scoped WorkspaceManager first."""
+    mocker.patch(
+        f"{_ROUTES}.WorkspaceManager",
+        return_value=MagicMock(get_file_info=AsyncMock(return_value=file)),
+    )
 
 
 def _files_page_over_skills():
@@ -593,7 +657,7 @@ async def test_deleting_a_skill_file_reaches_the_owners_cached_skill_index():
         patch(f"{_ROUTES}.WorkspaceManager", return_value=files),
     ):
         assert [s.name for s in await list_user_skills("u-1", "expert-1")] == ["brief"]
-        await delete_workspace_file(user_id="u-1", file_id=f"id-{_EXPERT_SKILL}")
+        await delete_workspace_file(ctx=_personal_ctx(), file_id=f"id-{_EXPERT_SKILL}")
 
         assert await list_user_skills("u-1", "expert-1") == []
 
@@ -619,7 +683,9 @@ async def test_a_deleted_skill_file_leaves_the_index_when_cleanup_fails(error):
         with patch.object(files, "delete_file", delete_then_fail), pytest.raises(
             type(error)
         ):
-            await delete_workspace_file(user_id="u-1", file_id=f"id-{_EXPERT_SKILL}")
+            await delete_workspace_file(
+                ctx=_personal_ctx(), file_id=f"id-{_EXPERT_SKILL}"
+            )
 
         assert _EXPERT_SKILL not in files.files
         assert await list_user_skills("u-1", "expert-1") == []
@@ -634,16 +700,12 @@ async def test_renaming_a_skill_file_reaches_the_owners_cached_skill_index():
         patch(
             f"{_ROUTES}.get_workspace", new=AsyncMock(return_value=_make_workspace())
         ),
-        patch(
-            f"{_ROUTES}.get_workspace_file",
-            AsyncMock(return_value=_make_file(path=_EXPERT_SKILL)),
-        ),
+        patch(f"{_ROUTES}.WorkspaceManager", return_value=files),
         patch(f"{_ROUTES}.rename_workspace_file", new=files.rename),
     ):
         assert [s.name for s in await list_user_skills("u-1", "expert-1")] == ["brief"]
         await rename_workspace_file_route(
-            user_id="u-1",
-            chat_org_id="org-1",
+            ctx=_personal_ctx(),
             file_id=f"id-{_EXPERT_SKILL}",
             payload=RenameFileRequest(name="notes.md"),
         )
@@ -903,7 +965,14 @@ def test_list_files_empty_session_id_treated_as_omitted(
     response = client.get("/files?session_id=")
     assert response.status_code == 200
     # Manager should be constructed with session_id=None, not ""
-    mock_manager_cls.assert_called_once_with(test_user_id, "ws-001", None)
+    mock_manager_cls.assert_called_once_with(
+        test_user_id,
+        "ws-001",
+        None,
+        organization_id="test-org",
+        team_id="test-team",
+        access="view",
+    )
     mock_instance.list_files.assert_called_once_with(
         limit=201,
         offset=0,
@@ -990,10 +1059,13 @@ def test_get_storage_usage_returns_tier_based_limit(mocker):
         "backend.api.features.workspace.routes.get_or_create_workspace",
         return_value=_make_workspace(),
     )
-    mocker.patch(
-        "backend.api.features.workspace.routes.get_workspace_size_breakdown",
+    scope_files = mocker.patch(
+        "backend.api.features.workspace.routes.workspace_db.list_workspace_files",
         # 100 MB used, 3 MB of it skills and working files
-        return_value=(100 * 1024 * 1024, 3 * 1024 * 1024),
+        return_value=[
+            _make_file(id="f1", size_bytes=97 * 1024 * 1024),
+            _make_file(id="f2", size_bytes=3 * 1024 * 1024, is_internal=True),
+        ],
     )
     count = mocker.patch(
         "backend.api.features.workspace.routes.count_workspace_files",
@@ -1012,8 +1084,20 @@ def test_get_storage_usage_returns_tier_based_limit(mocker):
     assert data["file_count"] == 5
     # Skills and working files still use the quota, and are named apart.
     assert data["internal_bytes"] == 3 * 1024 * 1024
+    # Both read only the caller's organization and team.
+    scope_files.assert_awaited_once_with(
+        "ws-001",
+        organization_id="test-org",
+        team_id="test-team",
+        with_team_ids=None,
+    )
     # The count is of the files the user sees, not Otto's working files.
-    assert count.call_args.kwargs == {"include_internal": False}
+    assert count.call_args.kwargs == {
+        "organization_id": "test-org",
+        "team_id": "test-team",
+        "include_internal": False,
+        "with_team_ids": None,
+    }
 
 
 # -- _sanitize_filename_for_header tests --
@@ -1390,9 +1474,13 @@ def test_download_file_missing_content_returns_404(mocker):
         "backend.api.features.workspace.routes.get_workspace",
         return_value=_make_workspace(),
     )
+    mock_manager = mocker.MagicMock()
+    mock_manager.get_file_info = mocker.AsyncMock(
+        return_value=_make_file(storage_path="gcs://bucket/ws/file-001/gone.png")
+    )
     mocker.patch(
-        "backend.api.features.workspace.routes.get_workspace_file",
-        return_value=_make_file(storage_path="gcs://bucket/ws/file-001/gone.png"),
+        "backend.api.features.workspace.routes.WorkspaceManager",
+        return_value=mock_manager,
     )
     mock_storage = AsyncMock()
     mock_storage.get_download_url.return_value = "/api/fallback"
@@ -1444,10 +1532,7 @@ def test_download_file_sends_a_local_file_in_full(mocker, tmp_path):
         "backend.api.features.workspace.routes.get_workspace",
         return_value=_make_workspace(),
     )
-    mocker.patch(
-        "backend.api.features.workspace.routes.get_workspace_file",
-        return_value=_make_file(storage_path="local://ws-001/file-001/a.bin"),
-    )
+    _reads_file(mocker, _make_file(storage_path="local://ws-001/file-001/a.bin"))
     mocker.patch(
         "backend.api.features.workspace.routes.get_workspace_storage",
         return_value=LocalWorkspaceStorage(str(tmp_path)),
@@ -1650,7 +1735,11 @@ def test_list_files_attributes_each_file_to_its_expert(
     ]
     # Scoped to the active organization, as the chat page is.
     mock_expert_ids.assert_awaited_once_with(
-        test_user_id, ["sess-a", "sess-p"], organization_id="test-org"
+        test_user_id,
+        ["sess-a", "sess-p"],
+        organization_id="test-org",
+        team_id="test-team",
+        with_team_ids=None,
     )
 
 
@@ -1695,64 +1784,6 @@ def test_list_files_returns_the_source_chat_of_each_file(
 
 
 @patch("backend.api.features.workspace.routes.get_chat_session_sources")
-@patch("backend.api.features.workspace.routes.get_chat_session_expert_ids")
-@patch("backend.api.features.workspace.routes.get_or_create_workspace")
-@patch("backend.api.features.workspace.routes.WorkspaceManager")
-def test_list_files_without_an_organization_names_experts_and_links_no_chat(
-    mock_manager_cls, mock_get_workspace, mock_expert_ids, mock_sources, test_user_id
-):
-    """A request whose organization the gate refuses still lists the files, as
-    before chat links: each names its expert, and none links to a chat."""
-    app.dependency_overrides[get_chat_link_org_id] = lambda: None
-    mock_get_workspace.return_value = _make_workspace(user_id=test_user_id)
-    mock_expert_ids.return_value = {"sess-a": "expert-a", "sess-p": None}
-    mock_instance = AsyncMock()
-    mock_instance.list_files.return_value = [
-        _make_file(id="f1", path="/sessions/sess-a/plan.md"),
-        _make_file(id="f2", path="/sessions/sess-p/notes.md"),
-    ]
-    mock_manager_cls.return_value = mock_instance
-
-    response = client.get("/files")
-    assert response.status_code == 200
-    files = response.json()["files"]
-    assert [(f["expert_id"], f["session_id"], f["session_title"]) for f in files] == [
-        ("expert-a", None, None),
-        (None, None, None),
-    ]
-    mock_expert_ids.assert_awaited_once_with(test_user_id, ["sess-a", "sess-p"])
-    mock_sources.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_chat_links_use_the_organization_the_chat_page_resolves():
-    context = MagicMock(org_id="org-1")
-    with patch(
-        f"{_ROUTES}.get_rollout_request_context", AsyncMock(return_value=context)
-    ):
-        assert await get_chat_link_org_id(MagicMock(), {"sub": "u-1"}) == "org-1"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "failure",
-    [
-        fastapi.HTTPException(status_code=403, detail="Not a member"),
-        RuntimeError("the organization lookup failed"),
-    ],
-    ids=["refused", "lookup failed"],
-)
-async def test_files_never_wait_on_the_organization_their_chat_links_need(failure):
-    """Listing and renaming files never needed an organization, so neither a
-    refusal nor a lookup that failed may fail them: the files get no chat
-    links instead."""
-    with patch(
-        f"{_ROUTES}.get_rollout_request_context", AsyncMock(side_effect=failure)
-    ):
-        assert await get_chat_link_org_id(MagicMock(), {"sub": "u-1"}) is None
-
-
-@patch("backend.api.features.workspace.routes.get_chat_session_sources")
 @patch("backend.api.features.workspace.routes.get_or_create_workspace")
 @patch("backend.api.features.workspace.routes.WorkspaceManager")
 def test_list_files_skips_the_session_lookup_without_session_paths(
@@ -1784,9 +1815,7 @@ def _unique_violation() -> UniqueViolationError:
 def test_rename_file_success(
     mock_get_workspace, mock_rename, mock_expert_ids, mocker, test_user_id
 ):
-    mocker.patch(
-        f"{_ROUTES}.get_workspace_file", new=AsyncMock(return_value=_make_file())
-    )
+    _reads_file(mocker, _make_file())
     mock_get_workspace.return_value = _make_workspace()
     mock_rename.return_value = _make_file(
         id="f1", name="plan.md", path="/sessions/sess-a/plan.md"
@@ -1804,16 +1833,22 @@ def test_rename_file_success(
     assert data["path"] == "/sessions/sess-a/plan.md"
     assert data["expert_id"] == "expert-a"
     assert (data["session_id"], data["session_title"]) == ("sess-a", "Plan the launch")
-    mock_rename.assert_awaited_once_with("f1", "ws-001", "plan.md")
+    mock_rename.assert_awaited_once_with(
+        "f1", "ws-001", "plan.md", organization_id="test-org", team_id="test-team"
+    )
     mock_expert_ids.assert_awaited_once_with(
-        test_user_id, ["sess-a"], organization_id="test-org"
+        test_user_id,
+        ["sess-a"],
+        organization_id="test-org",
+        team_id="test-team",
+        with_team_ids=None,
     )
 
 
 @patch("backend.api.features.workspace.routes.rename_workspace_file")
 @patch("backend.api.features.workspace.routes.get_workspace")
 def test_rename_file_not_found(mock_get_workspace, mock_rename, mocker):
-    mocker.patch(f"{_ROUTES}.get_workspace_file", new=AsyncMock(return_value=None))
+    _reads_file(mocker, None)
     mock_get_workspace.return_value = _make_workspace()
     mock_rename.return_value = None
 
@@ -1825,9 +1860,7 @@ def test_rename_file_not_found(mock_get_workspace, mock_rename, mocker):
 @patch("backend.api.features.workspace.routes.rename_workspace_file")
 @patch("backend.api.features.workspace.routes.get_workspace")
 def test_rename_file_conflict(mock_get_workspace, mock_rename, mocker):
-    mocker.patch(
-        f"{_ROUTES}.get_workspace_file", new=AsyncMock(return_value=_make_file())
-    )
+    _reads_file(mocker, _make_file())
     mock_get_workspace.return_value = _make_workspace()
     mock_rename.side_effect = _unique_violation()
 
@@ -1853,9 +1886,7 @@ def test_rename_file_rejects_bad_names(mock_get_workspace, mock_rename, name):
 def test_rename_file_reports_skill_capacity_conflict(
     mock_get_workspace, mock_rename, mocker
 ):
-    mocker.patch(
-        f"{_ROUTES}.get_workspace_file", new=AsyncMock(return_value=_make_file())
-    )
+    _reads_file(mocker, _make_file())
     mock_get_workspace.return_value = _make_workspace()
     mock_rename.side_effect = SkillLimitError("Skill limit reached (150 saved skills).")
     response = client.patch("/files/f1", json={"name": "SKILL.md"})

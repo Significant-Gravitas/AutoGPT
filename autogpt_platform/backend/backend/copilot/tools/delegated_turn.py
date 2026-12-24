@@ -1,0 +1,155 @@
+"""The turns of a delegated task, in a thread its user can go on in.
+
+A task given to another expert runs in that expert's own chat, where the user writes
+too. The delegator gets the rows from its task up to the first one that isn't
+provably the task's own, and nothing after that: what the user types, and an approval
+card or a background subtask of theirs, start turns that aren't the delegator's to
+read, and later rows can be about both.
+"""
+
+from pydantic import BaseModel
+
+from backend.copilot.background_task import BACKGROUND_NOTICE_KEY, BACKGROUND_TASK_KEY
+from backend.copilot.gate.held import (
+    answered_review_id,
+    is_answer_row,
+    is_result_row,
+    late_output,
+)
+from backend.copilot.markers import is_failure_marker
+from backend.copilot.model import CHAT_STATUS_IDLE, ChatMessage, ChatSession
+from backend.copilot.tree import HELD_IN_TREES_KEY, TREE_KEY
+from backend.copilot.turn_queue import is_refusal_note
+from backend.util import json
+
+from .expert_delegation import DELEGATED_TASK_KEY, SESSION_MESSAGE_OPENING
+from .models import ResponseType
+
+
+class DelegatedTurn(BaseModel):
+    """The rows of the delegator's last task, once its thread went on without it."""
+
+    messages: list[ChatMessage]
+    # False when the task had no answer by then, or still waited for something.
+    ended: bool
+    # The first row that isn't the task's, when it is known.
+    went_on: ChatMessage | None
+
+    def thread_then(self, thread: ChatSession) -> ChatSession:
+        """*thread* as it was when the task's rows ended."""
+        return thread.model_copy(
+            update={"messages": self.messages, "chat_status": CHAT_STATUS_IDLE}
+        )
+
+
+def delegated_turn(thread: ChatSession, delegator_id: str) -> DelegatedTurn | None:
+    """The delegator's task in *thread*, or None when all that follows is its own.
+    Without messages, and not ended, when its task is not among those loaded."""
+    rows = thread.messages
+    if not rows:
+        return None
+    start = _asked_at(rows, delegator_id)
+    if start is None:
+        return DelegatedTurn(messages=[], ended=False, went_on=None)
+    task = _Task(tree=(rows[start].metadata or {}).get(TREE_KEY))
+    for index in range(start + 1, len(rows)):
+        row = rows[index]
+        if _is_from(row, delegator_id) or task.goes_on_with(row):
+            continue
+        last = rows[index - 1]
+        return DelegatedTurn(
+            messages=rows[start:index],
+            ended=is_refusal_note(last)
+            or is_failure_marker(last)
+            or (_is_an_ending(last) and not task.waits_for_something),
+            went_on=row,
+        )
+    return None
+
+
+class _Task(BaseModel):
+    """What the task's rows so far opened, as the results of its calls name it."""
+
+    tree: str | None
+    # Approval cards whose call has not given its late result yet.
+    cards: set[str] = set()
+    # Background subtasks, and those that came back.
+    subtasks: set[str] = set()
+    came_back: set[str] = set()
+
+    @property
+    def waits_for_something(self) -> bool:
+        return bool(self.cards or self.subtasks - self.came_back)
+
+    def goes_on_with(self, row: ChatMessage) -> bool:
+        """Whether *row*, the next one, is provably the task's too."""
+        metadata = row.metadata or {}
+        if row.role == "tool":
+            self._note_opened(row.content or "")
+            return True
+        if is_refusal_note(row):
+            # The gate can't name the tree of a card whose envelope was lost.
+            tree = metadata.get(TREE_KEY)
+            return tree == self.tree or (tree is None and bool(self.cards))
+        # A follow-up has both, a note that there is none only the first.
+        if subtask := metadata.get(BACKGROUND_NOTICE_KEY) or metadata.get(
+            BACKGROUND_TASK_KEY
+        ):
+            self.came_back.add(subtask)
+            return subtask in self.subtasks
+        if not is_answer_row(row):
+            return row.role != "user"
+        held_in = metadata.get(HELD_IN_TREES_KEY) or []
+        # Two tasks of one delegating turn share a tree, so it has to be waiting for
+        # that many cards as well.
+        if not self.tree or not 0 < len(held_in) <= len(self.cards):
+            return False
+        if any(tree != self.tree for tree in held_in):
+            return False
+        return not is_result_row(row) or self._takes_result(row)
+
+    def _takes_result(self, row: ChatMessage) -> bool:
+        card = answered_review_id(row)
+        if card not in self.cards:
+            return False
+        self.cards.remove(card)
+        self._note_opened(late_output(row))
+        return True
+
+    def _note_opened(self, output: str) -> None:
+        result = json.loads(output, fallback=None)
+        if not isinstance(result, dict):
+            return
+        # A call refused outright has the type of a held one, without a card.
+        is_held = result.get("type") == ResponseType.APPROVAL_REQUIRED.value
+        if is_held and (card := result.get("review_id")):
+            self.cards.add(card)
+        elif subtask := result.get(BACKGROUND_TASK_KEY):
+            self.subtasks.add(subtask)
+
+
+def _asked_at(rows: list[ChatMessage], delegator_id: str) -> int | None:
+    """Where the delegator's last task is. Before messages named their sender, it
+    is the message that opened the thread."""
+    asked = [index for index, row in enumerate(rows) if row.role == "user"]
+    tasks = [index for index in asked if _is_task(rows[index], delegator_id)]
+    if tasks:
+        return tasks[-1]
+    return asked[0] if asked and rows[asked[0]].sequence == 0 else None
+
+
+def _is_task(row: ChatMessage, delegator_id: str) -> bool:
+    """A task from before they were marked is told by not being a message sent
+    with ``message_session``, which can land in anyone's turn."""
+    if not _is_from(row, delegator_id):
+        return False
+    marked = (row.metadata or {}).get(DELEGATED_TASK_KEY)
+    return bool(marked) or not (row.content or "").startswith(SESSION_MESSAGE_OPENING)
+
+
+def _is_from(row: ChatMessage, session_id: str) -> bool:
+    return (row.metadata or {}).get("from_session_id") == session_id
+
+
+def _is_an_ending(row: ChatMessage) -> bool:
+    return row.role == "assistant" and bool(row.content) and not row.tool_calls

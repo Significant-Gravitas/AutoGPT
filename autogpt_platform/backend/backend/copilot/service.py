@@ -25,7 +25,17 @@ from backend.copilot.chat_platform_header import strip_chat_platform_header
 from backend.copilot.onboarding_interview import INTERVIEW_STATE_TAG
 from backend.copilot.prompting import VOICE_TURN_TAG
 from backend.copilot.sandbox_status import SANDBOX_STATUS_TAG
-from backend.data.db_accessors import chat_db, experts_db, understanding_db
+from backend.data.acting_for import acting_for, closing_out
+from backend.data.db_accessors import (
+    LiveResourceAccessGuard,
+    LiveResourceAccessRevoked,
+    chat_db,
+    credit_db,
+    experts_db,
+    require_exact_chat_session_scope,
+    understanding_db,
+)
+from backend.data.entitlement import get_user_tier
 from backend.data.understanding import (
     BusinessUnderstanding,
     format_understanding_for_prompt,
@@ -51,9 +61,10 @@ from .llm_attribution import openrouter_attribution, record_turn_prompt
 from .model import (
     ChatMessage,
     ChatSessionInfo,
+    cache_chat_session,
     get_chat_session,
+    get_chat_session_metadata,
     update_session_title,
-    upsert_chat_session,
 )
 from .token_tracking import _extract_cache_creation_tokens, persist_and_record_usage
 
@@ -99,7 +110,11 @@ class _ManagedPrompt(BaseModel):
 # concurrent.futures.Future because the executor runs turns on more than one
 # event loop.
 _cached_prompt: _ManagedPrompt | None = None
-_last_prompt_revalidation = 0.0
+# Never fetched. Not 0.0: the window is measured with time.monotonic(), which
+# counts from boot, so 0.0 would count as a fetch made when the host started
+# and a host up for less than the TTL would skip its first fetch.
+_NEVER_REVALIDATED = float("-inf")
+_last_prompt_revalidation = _NEVER_REVALIDATED
 _prompt_in_flight: Future[_ManagedPrompt] | None = None
 _prompt_revalidation_lock = threading.Lock()
 
@@ -649,7 +664,7 @@ def _settle_prompt_fetch(
         if _prompt_in_flight is fetch:
             _prompt_in_flight = None
             if error is not None and not isinstance(error, Exception):
-                _last_prompt_revalidation = 0.0
+                _last_prompt_revalidation = _NEVER_REVALIDATED
     if prompt is not None:
         fetch.set_result(prompt)
         return
@@ -745,12 +760,16 @@ async def inject_user_context(
     message: str,
     session_id: str,
     session_messages: list[ChatMessage],
+    *,
     env_ctx: str = "",
     budget_ctx: str = "",
     session_ctx: str = "",
     skills_ctx: str = "",
     user_id: str | None = None,
     expert_id: str | None = None,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    others_read: bool,
     expert_blocks: list[ContextBlock] | None = None,
 ) -> str | None:
     """Prepend trusted context blocks to the first user message.
@@ -811,6 +830,8 @@ async def inject_user_context(
             here — ``build_expert_identity_suffix`` puts ``<expert_identity>``
             in the system prompt instead, where it outranks message context.
             Lookup failures degrade silently to no block.
+        others_read: Whether more people than the user read the session, so
+            its roster is only its own team's (``expert_reach``).
         expert_blocks: Those blocks when the caller already read them
             (``first_message_expert_context``, which the SDK engine starts
             during setup); ``None`` reads them here.
@@ -830,12 +851,18 @@ async def inject_user_context(
     kickoff_turn = _is_expert_kickoff_turn(session_messages)
     if expert_blocks is None:
         expert_blocks = await first_message_expert_context(
-            user_id, expert_id, session_messages
+            user_id,
+            expert_id,
+            session_messages,
+            organization_id=organization_id,
+            team_id=team_id,
+            others_read=others_read,
         )
     blocks = await first_turn_context_blocks(
         understanding,
         kickoff_turn=kickoff_turn,
         user_id=user_id,
+        organization_id=organization_id,
         expert_blocks=expert_blocks,
         skills=_text_block(SKILLS_CONTEXT_TAG, skills_ctx),
         session_ctx=session_ctx,
@@ -867,6 +894,7 @@ async def first_turn_context_blocks(
     kickoff_turn: bool,
     user_id: str | None,
     expert_blocks: list[ContextBlock],
+    organization_id: str | None = None,
     skills: ContextBlock | None = None,
     session_ctx: str = "",
     budget_ctx: str = "",
@@ -883,7 +911,11 @@ async def first_turn_context_blocks(
     A hire's kickoff turn gets no ``<user_context>``
     (:func:`inject_user_context` says why).
     """
-    user = None if kickoff_turn else await _user_context_block(understanding, user_id)
+    user = (
+        None
+        if kickoff_turn
+        else await _user_context_block(understanding, user_id, organization_id)
+    )
     # Outermost first. The cache breakpoint regex matches at
     # ``</available_skills>\n\n``, so ONLY the skill index sits on the cached
     # side; everything after it is per-session or per-turn dynamic.
@@ -908,7 +940,9 @@ async def first_turn_context_blocks(
 
 
 async def _user_context_block(
-    understanding: BusinessUnderstanding | None, user_id: str | None
+    understanding: BusinessUnderstanding | None,
+    user_id: str | None,
+    organization_id: str | None = None,
 ) -> ContextBlock | None:
     """``<user_context>``: the business understanding, with the user's plan."""
     if understanding is None:
@@ -916,9 +950,7 @@ async def _user_context_block(
     raw_ctx = format_understanding_for_prompt(understanding)
     # Append subscription tier so the agent has ambient awareness.
     if user_id:
-        from .rate_limit import get_user_tier
-
-        tier = await get_user_tier(user_id)
+        tier = await get_user_tier(user_id, organization_id)
         tier_line = f"Plan: {tier.value}"
         raw_ctx = f"{raw_ctx}\n{tier_line}" if raw_ctx else tier_line
     if not raw_ctx:
@@ -987,13 +1019,21 @@ async def first_message_expert_context(
     user_id: str | None,
     expert_id: str | None,
     session_messages: list[ChatMessage],
+    *,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    others_read: bool,
 ) -> list[ContextBlock]:
-    """The ``<expert_workflows>`` / ``<team_context>`` blocks of a session's
-    first user message (``build_expert_context``); the hire's kickoff turn
-    leaves the roster out."""
+    """The ``<expert_workflows>`` / ``<team_context>`` prefix of a session's
+    first user message (``build_expert_context``), read in the session's
+    organization and team, and for whoever reads the session (*others_read*:
+    more than its person); the hire's kickoff turn leaves the roster out."""
     return await build_expert_context(
         user_id,
         expert_id,
+        organization_id=organization_id,
+        team_id=team_id,
+        others_read=others_read,
         include_teammates=not _is_expert_kickoff_turn(session_messages),
     )
 
@@ -1337,29 +1377,94 @@ async def _update_title_async(
     persistence and cost recording are run as independent best-effort
     steps — a failure in one does not cancel the other, so a flaky
     Prisma call on cost recording never costs us the generated title.
+
+    For a signed-in user, the model call runs while their access to the
+    chat's workspace is checked once a second, and stops when it ends. The
+    title is written acting for them there (`acting_for`), so the write is
+    refused once that access is gone. The model call's cost is a close-out:
+    once the call has finished, the provider has charged for it, so its cost
+    is recorded whatever their access is by then, even when the check after
+    the call says no.
     """
-    title, response = await _generate_session_title(
-        strip_chat_platform_header(message, bridge_origin=bridge_origin),
-        user_id,
-        session_id,
-    )
+    prompt = strip_chat_platform_header(message, bridge_origin=bridge_origin)
+    if user_id is None:
+        _, response = await _generate_session_title(prompt, user_id, session_id)
+        await _record_title_cost(response, user_id, session_id)
+        return
 
-    if user_id:
-        try:
+    session = await get_chat_session_metadata(session_id, user_id)
+    if session is None:
+        return
+    scope = (user_id, session.organization_id, session.team_id)
+    guard = LiveResourceAccessGuard(credit_db(), *scope, "execute")
+    call = _TitleCall(prompt, user_id, session_id)
+    try:
+        await require_exact_chat_session_scope(session_id, *scope)
+        title, response = await guard.run(call.answer())
+    except LiveResourceAccessRevoked:
+        logger.info(
+            "Dropped the title for session %s: access to its workspace ended "
+            "while the title was being generated",
+            session_id,
+        )
+        if call.finished:
+            await _record_title_cost(call.response, user_id, session_id)
+        return
+    try:
+        with acting_for(*scope, "execute"):
+            # Not the write's own check again: the title's write matches the
+            # chat and its owner only, so this keeps a title out of a chat
+            # moved to another scope while the title was made.
+            await require_exact_chat_session_scope(session_id, *scope)
             await update_session_title(session_id, user_id, title, only_if_empty=True)
-            logger.debug("Generated title for session %s", session_id)
-        except Exception as e:
-            logger.warning("Failed to persist session title for %s: %s", session_id, e)
+        logger.debug("Generated title for session %s", session_id)
+    except LiveResourceAccessRevoked:
+        logger.info(
+            "Dropped the title for session %s: access to its workspace ended "
+            "after the title was generated, before it was written",
+            session_id,
+        )
+    except Exception as e:
+        logger.warning("Failed to persist session title for %s: %s", session_id, e)
+    await _record_title_cost(response, user_id, session_id)
 
-    if response is not None:
-        try:
+
+class _TitleCall:
+    """A title's model call, which keeps its answer once it has one: when the
+    access check after the call says no, `guard.run` raises instead of
+    returning the answer, and the call's cost still has to be recorded."""
+
+    def __init__(self, prompt: str, user_id: str, session_id: str) -> None:
+        self._prompt, self._user_id, self._session_id = prompt, user_id, session_id
+        self.finished = False
+        self.response: ChatCompletion | None = None
+
+    async def answer(self) -> tuple[str, ChatCompletion | None]:
+        title, self.response = await _generate_session_title(
+            self._prompt, self._user_id, self._session_id
+        )
+        self.finished = True
+        return title, self.response
+
+
+async def _record_title_cost(
+    response: ChatCompletion | None, user_id: str | None, session_id: str
+) -> None:
+    """Record what a title's model call cost: a close-out, for a call already
+    made, so it is sent without the user's scope (`closing_out`). Defensive
+    today: none of the writes it makes is on the database manager's list, so
+    none is checked; this keeps it landing if one is added."""
+    if response is None:
+        return
+    try:
+        with closing_out():
             await _record_title_generation_cost(
                 response=response, user_id=user_id, session_id=session_id
             )
-        except Exception as e:
-            logger.warning(
-                "Failed to record title generation cost for %s: %s", session_id, e
-            )
+    except Exception as e:
+        logger.warning(
+            "Failed to record title generation cost for %s: %s", session_id, e
+        )
 
 
 async def assign_user_to_session(
@@ -1378,6 +1483,10 @@ async def assign_user_to_session(
             f"but it already belongs to user {session.user_id}"
         )
         raise NotAuthorizedError(f"Not authorized to claim session {session_id}")
+    await chat_db().claim_chat_session(session_id, user_id)
     session.user_id = user_id
-    session = await upsert_chat_session(session)
+    try:
+        await cache_chat_session(session)
+    except Exception as e:
+        logger.warning("Failed to refresh claimed session cache %s: %s", session_id, e)
     return session

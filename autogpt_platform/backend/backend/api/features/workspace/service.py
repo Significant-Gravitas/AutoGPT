@@ -26,10 +26,14 @@ async def store_workspace_upload(
     user_id: str,
     file: UploadFile,
     *,
+    organization_id: str | None,
+    team_id: str | None,
     session_id: str | None = None,
     overwrite: bool = False,
 ) -> WorkspaceFile:
-    """Write an uploaded file into the user's persistent workspace.
+    """Write an uploaded file into the user's persistent workspace, in the
+    organization and team the caller is acting in. The scope is required so
+    no surface can write a file outside one by leaving it out.
 
     Raises `fastapi.HTTPException` with the status each failure earns: 400 for
     a virus, invalid/NUL characters, or an over-long name, 409 for a name conflict,
@@ -44,7 +48,14 @@ async def store_workspace_upload(
     content = await read_within_size_limit(file, Config().max_file_size_mb)
 
     workspace = await get_or_create_workspace(user_id)
-    manager = WorkspaceManager(user_id, workspace.id, session_id)
+    manager = WorkspaceManager(
+        user_id,
+        workspace.id,
+        session_id,
+        organization_id=organization_id,
+        team_id=team_id,
+        access="create",
+    )
     try:
         return await manager.write_file(
             content, filename, overwrite=overwrite, metadata={"origin": "user-upload"}
