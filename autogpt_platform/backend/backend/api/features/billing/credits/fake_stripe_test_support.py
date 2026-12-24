@@ -51,6 +51,7 @@ class FakeStripe:
         self._losing_answers: set[str] = set()
         self._holding: set[str] = set()
         self._charging_late: set[str] = set()
+        self._dropping: set[str] = set()
         self._stalling: set[str] = set()
         self._in_progress: set[str] = set()
         self._asked: set[str] = set()
@@ -91,9 +92,17 @@ class FakeStripe:
 
     def charge_late(self, user_id: str) -> None:
         """Take the money only once `stop_charging_late` is called, whether or
-        not whoever asked is still waiting."""
+        not whoever asked is still waiting. A card added since isn't held up."""
         with self._changed:
             self._charging_late.add(user_id)
+
+    def drop_late_charges(self, user_id: str) -> None:
+        """The charges held up by `charge_late` come to nothing: no money is
+        taken, and nobody hears of it."""
+        with self._changed:
+            self._dropping.add(user_id)
+            self._charging_late.discard(user_id)
+            self._changed.notify_all()
 
     def stop_charging_late(self, user_id: str) -> None:
         with self._changed:
@@ -210,12 +219,16 @@ class FakeStripe:
         with self._changed:
             self._asked.add(user_id)
             self._changed.notify_all()
-            if user_id in self._charging_late:
+            newest = self._new_cards.get(user_id)
+            late = newest is None or fields.get("payment_method") != newest
+            if user_id in self._charging_late and late:
                 self._in_progress.add(key or "")
                 self._changed.wait_for(
                     lambda: user_id not in self._charging_late, HANG_SECONDS
                 )
                 self._in_progress.discard(key or "")
+                if user_id in self._dropping:
+                    return None
             declined = user_id in self._declining | self._declining_next
             self._declining_next.discard(user_id)
             if declined:

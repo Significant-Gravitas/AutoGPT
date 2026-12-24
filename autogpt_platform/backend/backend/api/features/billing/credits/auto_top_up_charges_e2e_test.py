@@ -16,6 +16,8 @@ database. They say nothing of how the platform keeps to this:
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import httpx
@@ -91,24 +93,32 @@ async def people(
     stripe: FakeStripe, workers: list[ApiWorker]
 ) -> AsyncIterator[list[Person]]:
     """Two, for a test that waits long enough to try two things side by side."""
+    async with _signed_up(stripe, workers[0], 2) as both:
+        yield both
+
+
+@asynccontextmanager
+async def _signed_up(
+    stripe: FakeStripe, worker: ApiWorker, count: int
+) -> AsyncIterator[list[Person]]:
     connected_here = not db.is_connected()
     if connected_here:
         await db.connect()
-    both = [Person(stripe), Person(stripe)]
+    everyone = [Person(stripe) for _ in range(count)]
     try:
-        for someone in both:
+        for someone in everyone:
             await someone.sign_in()
-            signed_up = await someone.call(workers[0], "POST", "/api/auth/user")
+            signed_up = await someone.call(worker, "POST", "/api/auth/user")
             assert signed_up.status_code == 200, signed_up.text
-        yield both
+        yield everyone
     finally:
-        ids = {"in": [someone.id for someone in both]}
+        ids = {"in": [someone.id for someone in everyone]}
         await CreditTransaction.prisma().delete_many(where={"userId": ids})
         await UserBalance.prisma().delete_many(where={"userId": ids})
         await OrgMember.prisma().delete_many(where={"userId": ids})
         await Organization.prisma().delete_many(where={"bootstrapUserId": ids})
         await User.prisma().delete_many(where={"id": ids})
-        for someone in both:
+        for someone in everyone:
             await someone.sign_out()
         if connected_here:
             await db.disconnect()
@@ -281,6 +291,61 @@ async def test_a_save_that_waited_and_then_charges_slowly_is_answered_in_time(
     await _paid_and_credited_once(stripe, as_deployed, person, had=0)
 
 
+async def test_another_card_added_while_the_first_is_being_charged_pays_nothing_extra(
+    stripe: FakeStripe, as_deployed: ApiWorker
+):
+    """The first save gets no answer in time. The person adds another card,
+    which is then the one tried first, and presses Save again on the same page
+    while the first card's charge is still out. That charge then ends in each
+    way it can. In their own wallet, and naming their personal organization."""
+    ends = {
+        "paid": stripe.stop_charging_late,
+        "declined": lambda user_id: (
+            stripe.decline_the_next(user_id),
+            stripe.stop_charging_late(user_id),
+        ),
+        "came to nothing": stripe.drop_late_charges,
+    }
+    cases = [(end, own_org) for end in ends for own_org in (False, True)]
+
+    async def outcome(person: Person, end: str, own_org: bool) -> dict[str, object]:
+        org = await _personal_org(person) if own_org else None
+        click = str(uuid4())
+        stripe.charge_late(person.id)
+        first = await _told(person, as_deployed, click, org)
+        stripe.add_card(person.id)
+        again = await _told(person, as_deployed, click, org)
+        ends[end](person.id)
+        if end == "paid":
+            await stripe.until_paid(person.id, 1)
+        else:
+            await _some_minutes_pass(person)
+        # They press Save until it is accepted, if it wasn't yet.
+        last = (
+            again if again == "saved" else await _told(person, as_deployed, click, org)
+        )
+        return {
+            "told": (first, again, last),
+            **await _wallet(stripe, as_deployed, person),
+        }
+
+    async with _signed_up(stripe, as_deployed, len(cases)) as people:
+        outcomes = await asyncio.gather(
+            *(outcome(person, *case) for person, case in zip(people, cases))
+        )
+
+    assert dict(zip(cases, outcomes)) == {
+        case: {
+            "told": ("not known yet", "not known yet", "saved"),
+            "the cards paid": [REFILL],
+            "top-ups credited": [REFILL],
+            "balance": REFILL,
+            "settings": SAVE,
+        }
+        for case in cases
+    }
+
+
 async def test_a_save_that_cannot_look_for_an_earlier_payment_charges_nothing(
     stripe: FakeStripe, as_deployed: ApiWorker, person: Person
 ):
@@ -291,7 +356,9 @@ async def test_a_save_that_cannot_look_for_an_earlier_payment_charges_nothing(
     stripe.stop_losing_answers(person.id)
     stripe.stall_lists(person.id)
 
-    unsure = await _save(person, as_deployed, key=str(uuid4()), within=PROXY_SECONDS)
+    # Looking may not use up the time a charge after it would need.
+    in_time = PROXY_SECONDS - 5
+    unsure = await _save(person, as_deployed, key=str(uuid4()), within=in_time)
     assert unsure.status_code == 503, unsure.text
     assert len(stripe.paid(person.id)) == 1
     stripe.stop_stalling(person.id)
@@ -416,18 +483,19 @@ async def test_a_team_organizations_wallet_charges_nobody(
         data={"userId": person.id, "grantedByUserId": person.id}
     )
     team_org = await create_org("Acme", f"acme-{uuid4().hex[:8]}", person.id)
+    click = str(uuid4())
 
-    refused = await _save(person, workers[0], key=str(uuid4()), org=team_org.id)
+    refused = await _save(person, workers[0], key=click, org=team_org.id)
+    stripe.add_card(person.id)
+    again = await _save(person, workers[0], key=click, org=team_org.id)
 
-    assert refused.status_code == 501, refused.text
+    assert (refused.status_code, again.status_code) == (501, 501), again.text
     assert stripe.paid(person.id) == []
     settings = await person.call(workers[0], "GET", "/api/credits/auto-top-up")
     assert settings.json() == {"amount": 0, "threshold": 0}
 
-    own = await Organization.prisma().find_first_or_raise(
-        where={"bootstrapUserId": person.id, "isPersonal": True}
-    )
-    saved = await _save(person, workers[1], key=str(uuid4()), org=own.id)
+    own = await _personal_org(person)
+    saved = await _save(person, workers[1], key=str(uuid4()), org=own)
     assert saved.status_code == 200, saved.text
     await _paid_and_credited_once(stripe, workers[0], person, had=0)
 
@@ -469,6 +537,36 @@ async def _save_until_accepted(person: Person, worker: ApiWorker, key: str) -> N
     assert answer.status_code == 200, answer.text
 
 
+async def _told(person: Person, worker: ApiWorker, key: str, org: str | None) -> str:
+    """What the page can tell them after one press of Save."""
+    try:
+        answer = await _save(person, worker, key=key, org=org, within=PROXY_SECONDS)
+    except httpx.ReadTimeout:
+        return "nothing in time"
+    if answer.status_code == 200:
+        return "saved"
+    if answer.status_code != 503:
+        return f"error {answer.status_code}"
+    if "nothing was charged" in answer.text.lower():
+        return "nothing was charged"
+    return "not known yet"
+
+
+async def _some_minutes_pass(person: Person) -> None:
+    """As their ledger shows it."""
+    await CreditTransaction.prisma().update_many(
+        where={"userId": person.id, "isActive": False},
+        data={"createdAt": datetime.now(UTC) - timedelta(minutes=5)},
+    )
+
+
+async def _personal_org(person: Person) -> str:
+    own = await Organization.prisma().find_first_or_raise(
+        where={"bootstrapUserId": person.id, "isPersonal": True}
+    )
+    return own.id
+
+
 async def _has(person: Person, balance: int) -> None:
     """The person's balance, set as their spending left it."""
     await UserBalance.prisma().upsert(
@@ -489,18 +587,24 @@ async def _balance(person: Person, worker: ApiWorker) -> int:
 async def _paid_and_credited_once(
     stripe: FakeStripe, worker: ApiWorker, person: Person, had: int
 ) -> None:
+    assert await _wallet(stripe, worker, person) == {
+        "the cards paid": [REFILL],
+        "top-ups credited": [REFILL],
+        "balance": had + REFILL,
+        "settings": SAVE,
+    }
+
+
+async def _wallet(
+    stripe: FakeStripe, worker: ApiWorker, person: Person
+) -> dict[str, object]:
     rows = await CreditTransaction.prisma().find_many(
         where={"userId": person.id, "type": CreditTransactionType.TOP_UP}
     )
     settings = await person.call(worker, "GET", "/api/credits/auto-top-up")
-    assert {
-        "the card paid": [c.cents for c in stripe.paid(person.id)],
+    return {
+        "the cards paid": [c.cents for c in stripe.paid(person.id)],
         "top-ups credited": [r.amount for r in rows if r.isActive],
         "balance": await _balance(person, worker),
         "settings": settings.json(),
-    } == {
-        "the card paid": [REFILL],
-        "top-ups credited": [REFILL],
-        "balance": had + REFILL,
-        "settings": SAVE,
     }

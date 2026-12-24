@@ -269,9 +269,7 @@ async def _charge_and_save_auto_top_up(
             user_id, received_at
         )
         if needs_top_up:
-            if await credit_model.awaits_confirmation(
-                user_id, request_key, request.amount
-            ):
+            if await credit_model.awaits_confirmation(user_id):
                 raise HTTPException(status_code=503, detail=_NOT_CONFIRMED)
             if not time.can_charge():
                 raise HTTPException(status_code=503, detail=_NOTHING_CHARGED)
@@ -288,8 +286,7 @@ async def _charge_and_save_auto_top_up(
     except StripeNotAsked as e:
         raise HTTPException(status_code=503, detail=_NOTHING_CHARGED) from e
     except (stripe.APIConnectionError, stripe.APIError) as e:
-        # No answer, a fault at Stripe, or (409) an earlier send of this charge
-        # is still being worked on.
+        # No answer, or a fault at Stripe.
         detail = _NOT_CONFIRMED if needs_top_up else _NOTHING_CHARGED
         raise HTTPException(status_code=503, detail=detail) from e
     except NotImplementedError as e:

@@ -31,11 +31,6 @@ def _ledger(credit: UserCredit, *, already_credited: bool, card_id: str = "pm_1"
             new_callable=AsyncMock,
             return_value=already_credited,
         ) as credited,
-        patch(
-            "backend.data.credit._pending_top_up_for_request",
-            new_callable=AsyncMock,
-            return_value=None,
-        ),
         patch.object(
             credit,
             "_add_transaction",

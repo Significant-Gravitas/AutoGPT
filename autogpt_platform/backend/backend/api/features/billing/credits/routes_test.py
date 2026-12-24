@@ -1177,10 +1177,6 @@ def test_configure_auto_top_up_with_a_declined_card_says_why(
         "backend.data.credit._top_up_credited_for_request",
         AsyncMock(return_value=False),
     )
-    mocker.patch(
-        "backend.data.credit._pending_top_up_for_request",
-        AsyncMock(return_value=None),
-    )
     mocker.patch.object(
         credit_model, "_add_transaction", AsyncMock(return_value=(0, "tx_pending"))
     )

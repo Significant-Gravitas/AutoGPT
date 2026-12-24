@@ -3,6 +3,7 @@ real ledger and a Stripe that keeps its idempotency rule: a key returns its
 first charge, and is refused when the parameters differ."""
 
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
@@ -86,19 +87,26 @@ async def _top_ups(user_id: str) -> list[CreditTransaction]:
     )
 
 
-async def test_a_retry_after_a_lost_answer_credits_the_first_charge(
+async def test_a_charge_whose_answer_was_lost_holds_the_next_one_back(
     strict_stripe: StrictStripe, indebted_user: str
 ):
+    """For as long as it may still go through; one declined outright never does."""
+    wallet = UserCredit()
+    strict_stripe.decline = True
+    with pytest.raises(CardDeclinedError):
+        await _top_up(indebted_user)
+    assert not await wallet.awaits_confirmation(indebted_user)
+    strict_stripe.decline = False
     strict_stripe.lose_next_answer = True
     with pytest.raises(stripe.APIConnectionError):
         await _top_up(indebted_user)
-    await _top_up(indebted_user)
-    await _top_up(indebted_user)
+    assert await wallet.awaits_confirmation(indebted_user)
 
-    [payment] = strict_stripe.payments.values()
-    [row] = await _top_ups(indebted_user)
-    assert row.isActive and row.transactionKey == payment.id
-    assert await UserCredit().get_credits(indebted_user) == -500
+    await CreditTransaction.prisma().update_many(
+        where={"userId": indebted_user},
+        data={"createdAt": datetime.now(UTC) - timedelta(minutes=5)},
+    )
+    assert not await wallet.awaits_confirmation(indebted_user)
 
 
 async def test_a_retry_after_the_reconciliation_credited_it_does_not_charge(
@@ -121,8 +129,9 @@ async def test_a_retry_after_the_reconciliation_credited_it_does_not_charge(
 async def test_a_declined_retry_leaves_the_lost_charge_to_the_reconciliation(
     strict_stripe: StrictStripe, indebted_user: str
 ):
-    """The first call may have charged a card, so the row isn't marked as
-    charging nothing, which the reconciliation job would skip."""
+    """The first call may have charged a card, so its row isn't marked as
+    charging nothing, which the reconciliation job would skip. The retry has a
+    row of its own."""
     strict_stripe.lose_next_answer = True
     with pytest.raises(stripe.APIConnectionError):
         await _top_up(indebted_user)
@@ -130,9 +139,10 @@ async def test_a_declined_retry_leaves_the_lost_charge_to_the_reconciliation(
     with pytest.raises(CardDeclinedError):
         await _top_up(indebted_user)
 
-    [row] = await _top_ups(indebted_user)
-    assert not row.isActive
-    assert NOT_CHARGED_METADATA not in dict(row.metadata or {})
+    rows = sorted(await _top_ups(indebted_user), key=lambda row: row.createdAt)
+    assert [row.isActive for row in rows] == [False, False]
+    charged_nothing = [NOT_CHARGED_METADATA in dict(r.metadata or {}) for r in rows]
+    assert charged_nothing == [False, True]
 
 
 async def test_a_request_declined_outright_can_charge_when_repeated(

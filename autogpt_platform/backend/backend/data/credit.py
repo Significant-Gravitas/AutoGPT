@@ -396,11 +396,9 @@ class UserCreditBase(ABC):
         database's clock (`database_time`)."""
         return False
 
-    async def awaits_confirmation(
-        self, user_id: str, idempotency_key: str, amount: int
-    ) -> bool:
-        """Whether a charge other than this request's may still go through: it
-        was sent moments ago and nobody knows yet how it ended."""
+    async def awaits_confirmation(self, user_id: str) -> bool:
+        """Whether an earlier request's charge may still go through: it was sent
+        moments ago and nobody knows yet how it ended."""
         return False
 
     @abstractmethod
@@ -1177,12 +1175,8 @@ class UserCredit(UserCreditBase):
         )
         return credited is not None
 
-    async def awaits_confirmation(
-        self, user_id: str, idempotency_key: str, amount: int
-    ) -> bool:
-        return await _awaits_confirmation(
-            self._billing_user(user_id), idempotency_key, amount
-        )
+    async def awaits_confirmation(self, user_id: str) -> bool:
+        return await _awaits_confirmation(self._billing_user(user_id))
 
     async def grant_credits(
         self,
@@ -1697,17 +1691,11 @@ class UserCredit(UserCreditBase):
                     metadata["reason"] = {
                         "reason": f"Top up reason unknown for {user_id}"
                     }
-        # A repeat of a request whose charge has no known outcome resumes that
-        # attempt. Stripe refuses a reused key whose parameters differ, and the
-        # charge's metadata names the attempt and its transaction.
-        pending = (
-            await _pending_top_up_for_request(user_id, idempotency_key, amount)
-            if idempotency_key is not None
-            else None
-        )
         # One per top-up, in its transaction and in its charge, so its payment
-        # names it even once a later top-up reuses the key.
-        attempt_id = pending.attempt_id if pending else str(uuid4())
+        # names it even once a later top-up reuses the key. A repeat of a request
+        # is an attempt of its own too: a payment that comes through for the
+        # earlier one after all then still finds its transaction to credit.
+        attempt_id = str(uuid4())
         metadata[ATTEMPT_ID_METADATA] = attempt_id
 
         if amount < 0:
@@ -1725,34 +1713,27 @@ class UserCredit(UserCreditBase):
         else:
             transaction_type = CreditTransactionType.TOP_UP
 
-        if pending:
-            transaction_key = pending.transaction_key
-        else:
-            _, transaction_key = await self._add_transaction(
-                user_id=user_id,
-                amount=amount,
-                transaction_type=transaction_type,
-                is_active=False,
-                transaction_key=key,
-                ceiling_balance=ceiling_balance,
-                metadata=(SafeJson(metadata)),
-            )
+        _, transaction_key = await self._add_transaction(
+            user_id=user_id,
+            amount=amount,
+            transaction_type=transaction_type,
+            is_active=False,
+            transaction_key=key,
+            ceiling_balance=ceiling_balance,
+            metadata=(SafeJson(metadata)),
+        )
 
         try:
             customer_id = await get_stripe_customer_id(user_id)
             payment_methods = await stripe_call(
                 stripe.PaymentMethod.list_async, customer=customer_id, type="card"
             )
-        except stripe.StripeError as e:
-            if not pending:
-                # No card was reached: a later request needn't wait for this one.
-                await mark_not_charged(transaction_key, user_id, attempt_id)
-            elif isinstance(e, StripeNotAsked):
-                raise _outcome_unknown(e) from e
+        except stripe.StripeError:
+            # No card was reached, so a later request needn't wait for this one.
+            await mark_not_charged(transaction_key, user_id, attempt_id)
             raise
         if not payment_methods:
-            if not pending:
-                await mark_not_charged(transaction_key, user_id, attempt_id)
+            await mark_not_charged(transaction_key, user_id, attempt_id)
             raise ValueError("No payment method found, please add it on the platform.")
 
         successful_transaction = None
@@ -1761,9 +1742,8 @@ class UserCredit(UserCreditBase):
         declined: stripe.CardError | None = None
         needs_authentication = False
         # A payment left processing, or waiting for its customer, may still go
-        # through, so the top-up can't be called one that charged nothing. Nor
-        # can a resumed one, whose first call may have charged a card.
-        may_still_go_through = pending is not None
+        # through, so the top-up can't be called one that charged nothing.
+        may_still_go_through = False
         for payment_method in payment_methods:
             # Stripe raises a decline rather than returning a failed intent, so
             # catch it here or the first declined card stops the other cards
@@ -2219,10 +2199,9 @@ async def _top_up_credited_for_request(
     return bool(rows)
 
 
-async def _awaits_confirmation(user_id: str, idempotency_key: str, amount: int) -> bool:
-    """`UserCredit.awaits_confirmation`. This request's own attempt doesn't
-    count: `_pending_top_up_for_request` finds it by key and amount, and resumes
-    it under the same Stripe key."""
+async def _awaits_confirmation(user_id: str) -> bool:
+    """`UserCredit.awaits_confirmation`. Only a request's top-up carries a key:
+    a checkout waits for its customer as long as they like."""
     rows = await query_raw_with_schema(
         """
         SELECT 1 FROM {schema_prefix}"CreditTransaction"
@@ -2230,57 +2209,20 @@ async def _awaits_confirmation(user_id: str, idempotency_key: str, amount: int) 
           AND "type" = 'TOP_UP'
           AND "isActive" = false
           AND "metadata"->>'idempotency_key' IS NOT NULL
-          AND NOT ("metadata"->>'idempotency_key' = $2 AND "amount" = $5)
-          AND "metadata"->>($3::text) IS NULL
-          AND "createdAt" > (now() AT TIME ZONE 'UTC') - $4 * INTERVAL '1 second'
+          AND "metadata"->>($2::text) IS NULL
+          AND "createdAt" > (now() AT TIME ZONE 'UTC') - $3 * INTERVAL '1 second'
         LIMIT 1
         """,
         user_id,
-        idempotency_key,
         NOT_CHARGED_METADATA,
         _UNCONFIRMED_SECONDS,
-        amount,
     )
     return bool(rows)
 
 
-class _PendingTopUp(BaseModel):
-    transaction_key: str
-    attempt_id: str
-
-
-async def _pending_top_up_for_request(
-    user_id: str, idempotency_key: str, amount: int
-) -> _PendingTopUp | None:
-    """The top-up this request left inactive with its charge's outcome unknown,
-    such as after a timed-out call. One marked as charging nothing is done."""
-    rows = await query_raw_with_schema(
-        """
-        SELECT "transactionKey" AS transaction_key,
-               "metadata"->>($4::text) AS attempt_id
-        FROM {schema_prefix}"CreditTransaction"
-        WHERE "userId" = $1
-          AND "type" = 'TOP_UP'
-          AND "isActive" = false
-          AND "amount" = $3
-          AND "metadata"->>'idempotency_key' = $2
-          AND "metadata"->>($4::text) IS NOT NULL
-          AND "metadata"->>($5::text) IS NULL
-        ORDER BY "createdAt" DESC
-        LIMIT 1
-        """,
-        user_id,
-        idempotency_key,
-        amount,
-        ATTEMPT_ID_METADATA,
-        NOT_CHARGED_METADATA,
-    )
-    return _PendingTopUp(**rows[0]) if rows else None
-
-
 def _outcome_unknown(error: StripeNotAsked) -> stripe.APIConnectionError:
-    """*error* for an attempt whose earlier call may have charged: on its own it
-    would say that nothing was."""
+    """*error* for a top-up one of whose cards may still be charged: on its own
+    it would say that none was."""
     return stripe.APIConnectionError(str(error))
 
 
@@ -2291,9 +2233,8 @@ _UNCONFIRMED_SECONDS = 120
 def _stripe_idempotency(
     idempotency_key: str | None, attempt_id: str, payment_method_id: str
 ) -> stripe.RequestOptions:
-    """Stripe's own idempotency key for one card's charge of this attempt. A
-    repeat of the request resumes the attempt, so it sends the same key with
-    the same parameters; after a decline a new attempt may charge."""
+    """Stripe's own idempotency key for one card's charge of this attempt, for
+    the SDK's own retries: a repeat of the request is a new attempt."""
     if idempotency_key is None:
         return {}
     return {"idempotency_key": f"top-up-{attempt_id}-{payment_method_id}"}
