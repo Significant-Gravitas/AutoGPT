@@ -118,6 +118,7 @@ from backend.copilot.model import (
     get_or_create_expert_kickoff_session,
     get_user_session_groups,
     get_user_sessions,
+    reserve_session_folder_id,
     update_session_llm_route,
     update_session_local_folders,
     update_session_pinned,
@@ -1719,7 +1720,9 @@ async def add_local_folder(
     except (MachineNotConnectedError, MachineConnectionStaleError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    folder_id = next_folder_id(session.metadata)
+    folder_id = await reserve_session_folder_id(session_id, user_id, next_folder_id)
+    if folder_id is None:
+        raise HTTPException(status_code=404, detail="Session not found")
     extra_session_id = folder_session_id(session_id, folder_id)
     attached_session_ids: list[str] = [extra_session_id]
     try:
@@ -1756,7 +1759,9 @@ async def add_local_folder(
 
         # Detach before the grant is stored. A turn that starts after the
         # write restores this folder, and a later detach would stop that child.
+        # For the same reason nothing is left to undo from here on.
         await _best_effort_detach_local_session(presence, extra_session_id)
+        attached_session_ids.clear()
         stored = await update_session_local_folders(session_id, user_id, add)
         if stored is None:
             raise HTTPException(status_code=404, detail="Session not found")

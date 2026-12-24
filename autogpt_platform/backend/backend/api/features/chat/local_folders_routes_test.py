@@ -117,6 +117,14 @@ class _World:
             )
             return row.metadata.local_folders
 
+        async def _reserve(session_id, user_id, pick):
+            row = self.rows.get(session_id)
+            if row is None or row.user_id != user_id:
+                return None
+            folder_id = pick(row.metadata)
+            row.metadata.last_folder_number = int(folder_id[1:])
+            return folder_id
+
         manager = MagicMock()
         manager.wait_for = AsyncMock()
         manager.get_hello_async = AsyncMock(
@@ -140,6 +148,7 @@ class _World:
             "detach_machine_session": AsyncMock(side_effect=_detach),
             "activate_machine_session": AsyncMock(side_effect=_activate),
             "create_chat_session": AsyncMock(side_effect=_create),
+            "reserve_session_folder_id": AsyncMock(side_effect=_reserve),
             "update_session_local_folders": AsyncMock(side_effect=_update_folders),
             "delete_chat_session": self.delete,
             "get_shim_manager": MagicMock(return_value=manager),
@@ -320,6 +329,37 @@ async def test_a_refused_attach_does_not_detach_a_session_it_never_made(
     assert refused.value.status_code == 409
     assert world.detached == detached_before
     assert live in world.attached
+
+
+@pytest.mark.asyncio
+async def test_an_error_after_the_folder_is_saved_leaves_it_open_for_a_message(
+    world: _World, mocker: pytest_mock.MockerFixture
+):
+    """The folder is saved, and a message already works in it, when the add
+    itself fails. Undoing the add would end the folder under the message."""
+    session = await world.create()
+    extra = folder_session_id(session.session_id, "f1")
+    save = chat_routes.update_session_local_folders
+
+    async def saved_then_lost(session_id, user_id, change):
+        await save(session_id, user_id, change)
+        world.attached[extra] = MachineSessionBinding(
+            session_id=extra,
+            allowed_root="/work/two",
+            fingerprint="a" * 64,
+            revision=1,
+            root_grant="in-use",
+        )
+        raise ConnectionError("the answer was lost")
+
+    mocker.patch.object(chat_routes, "update_session_local_folders", saved_then_lost)
+
+    with pytest.raises(ConnectionError):
+        await chat_routes.add_local_folder(
+            session.session_id, world.add_request("dir-2"), "user-1", CTX
+        )
+
+    assert list(world.attached) == [extra]
 
 
 @pytest.mark.asyncio

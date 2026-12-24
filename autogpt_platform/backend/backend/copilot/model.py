@@ -2771,6 +2771,36 @@ async def update_session_autopilot_mode(
         return True
 
 
+async def reserve_session_folder_id(
+    session_id: str,
+    user_id: str,
+    pick: Callable[["ChatSessionMetadata"], str],
+) -> str | None:
+    """Hand out the id *pick* chooses for a folder about to be added, or None
+    if the chat is not this user's.
+
+    Taken under the session lock and written down before the computer is asked
+    for anything, so two tabs adding at once never share an id: each id is one
+    session on the computer, and undoing one add there must not end the
+    other's. An add that then fails leaves its id unused."""
+    async with _get_session_lock(session_id) as lock_acquired:
+        if not lock_acquired:
+            raise RedisError(
+                f"Could not serialize folder update for session {session_id}"
+            )
+        stored = await chat_db().get_chat_session_metadata(session_id)
+        if stored is None or stored.user_id != user_id:
+            return None
+        folder_id = pick(stored.metadata)
+        written = await _write_session_folders(
+            session_id,
+            user_id,
+            stored.metadata.local_folders,
+            max(stored.metadata.last_folder_number, int(folder_id[1:])),
+        )
+        return folder_id if written else None
+
+
 async def update_session_local_folders(
     session_id: str,
     user_id: str,
@@ -2800,28 +2830,42 @@ async def update_session_local_folders(
                 *(int(f.folder_id[1:]) for f in folders),
             ]
         )
-        updated = await chat_db().update_chat_session_local_folders(
-            session_id,
-            user_id,
-            [folder.model_dump() for folder in folders],
-            last_number,
+        written = await _write_session_folders(
+            session_id, user_id, folders, last_number
         )
-        if not updated:
-            return None
+        return folders if written else None
 
-        try:
-            cached = await _get_session_from_cache(session_id)
-            if cached:
-                cached.metadata.local_folders = folders
-                cached.metadata.last_folder_number = last_number
-                await cache_chat_session(cached)
-        except Exception as e:
-            logger.warning(
-                f"Cache folder update failed for session {session_id}; "
-                f"evicting so the next read takes the database's list: {e}"
-            )
-            await invalidate_session_cache(session_id)
-        return folders
+
+async def _write_session_folders(
+    session_id: str,
+    user_id: str,
+    folders: list[LocalFolderGrant],
+    last_number: int,
+) -> bool:
+    """Store the folders and the highest number handed out, in the database
+    and the cached chat, under the session lock its caller holds."""
+    updated = await chat_db().update_chat_session_local_folders(
+        session_id,
+        user_id,
+        [folder.model_dump() for folder in folders],
+        last_number,
+    )
+    if not updated:
+        return False
+
+    try:
+        cached = await _get_session_from_cache(session_id)
+        if cached:
+            cached.metadata.local_folders = folders
+            cached.metadata.last_folder_number = last_number
+            await cache_chat_session(cached)
+    except Exception as e:
+        logger.warning(
+            f"Cache folder update failed for session {session_id}; "
+            f"evicting so the next read takes the database's list: {e}"
+        )
+        await invalidate_session_cache(session_id)
+    return True
 
 
 async def record_folder_notice_roots(
