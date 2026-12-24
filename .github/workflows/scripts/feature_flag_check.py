@@ -790,9 +790,14 @@ def check(
                 "or client-only flag; recreate it as a standard flag the server can evaluate.",
             )
         )
+    read = env.get("FLAG_CHECK_READ", "fresh")
     if missing:
-        for line in _missing_message(missing, env.get("FLAG_CHECK_READ", "fresh")):
+        for line in _missing_message(missing, read):
             out(line)
+    elif not_local:
+        # The steps for missing flags hold this line; flags only in the wrong
+        # form need it as much.
+        out(READ_OUTCOMES.get(read, READ_OUTCOMES["fresh"]))
     _report_unread(code.flags, projects, out)
     if missing or not_local or code.errors:
         return 1

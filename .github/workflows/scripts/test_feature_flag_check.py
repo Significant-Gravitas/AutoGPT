@@ -584,6 +584,27 @@ class TestCheck(TempTree):
             "PostHog defines all 4 flags the code declares, in Prod and Dev.", run.lines
         )
 
+    def test_a_flag_only_in_the_wrong_form_says_what_became_of_the_read(self):
+        document = snapshot_doc(
+            self.all_keys, self.all_keys, not_local={"dev": {"a-flag"}}
+        )
+        for read, line in ffc.READ_OUTCOMES.items():
+            with self.subTest(read):
+                path = self.root / "snapshot.json"
+                path.write_text(json.dumps(document), encoding="utf-8")
+                run = Run(
+                    {
+                        "FLAG_CHECK_MODE": "check",
+                        "FLAG_CHECK_FINAL": "1",
+                        "FLAG_CHECK_READ": read,
+                        "FLAG_CHECK_ROOT": str(self.root),
+                        "FLAG_SNAPSHOT_PATH": str(path),
+                    }
+                )
+
+                self.assertEqual(run.code, 1)
+                self.assertIn(line, run.lines)
+
     def test_a_first_look_counts_each_flag_once(self):
         # b-flag is missing from Prod and evaluated only on the client in Dev.
         document = snapshot_doc(
@@ -1317,7 +1338,7 @@ class TestWorkflows(unittest.TestCase):
         self.assertIn(
             'gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref dev', text
         )
-        self.assertIn("since=$((now - 600))", text)
+        self.assertIn("asked_since $((now - 600))", text)
         self.assertIn("FLAG_CHECK_FINAL=1 check_flags", text)
 
     def test_the_script_and_the_checker_agree_on_the_exit_code(self):
@@ -1328,7 +1349,6 @@ class TestWorkflows(unittest.TestCase):
     def test_only_reads_asked_for_on_dev_count_and_the_checker_has_no_token(self):
         text = script_text()
 
-        self.assertIn("--event workflow_dispatch --branch dev", text)
         self.assertIn("env -u GH_TOKEN FLAG_CHECK_MODE=check", text)
         self.assertIn('readonly wait_seconds="${FLAG_REFRESH_WAIT:-420}"', text)
         self.assertNotIn("gh run watch", text)
@@ -1511,14 +1531,9 @@ add_run() {  # id: a dispatched run of the snapshot workflow on dev
 case "$1 $2" in
   "run list")
     if [[ " $* " == *" --event workflow_dispatch "* ]]; then
-      branch=""
-      for ((i = 0; i < ${#args[@]}; i++)); do
-        [ "${args[i]}" = --branch ] && branch="${args[i + 1]}"
-      done
-      jq -c --arg branch "$branch" '[.[] | select($branch == "" or .headBranch == $branch)]' \
-        "$FAKE/dispatches.json" | jq -c "$filter"
+      jq -rc "$filter" "$FAKE/dispatches.json"
     else
-      jq -c "$filter" "$FAKE/runs.json"
+      jq -rc "$filter" "$FAKE/runs.json"
     fi
     ;;
   "api --paginate")
@@ -1526,7 +1541,7 @@ case "$1 $2" in
       echo "HTTP 502: Bad Gateway" >&2
       exit 1
     fi
-    jq -c "$filter" "$FAKE/artifacts.json"
+    jq -rc "$filter" "$FAKE/artifacts.json"
     ;;
   "run download")
     echo "$3" >> "$FAKE/tried"
@@ -1597,8 +1612,14 @@ set -o pipefail
 "$REAL_JQ" "$@" | tr -d '\r'
 """
 
-# The script waits between looks at GitHub; the fakes answer at once.
-NO_SLEEP = "#!/usr/bin/env bash\n"
+# The script waits between looks at GitHub. The fake sleep records each
+# wait it is asked for, and only waits for real with the `real-sleep` mark.
+FAKE_SLEEP = r"""#!/usr/bin/env bash
+echo "$1" >> "$FAKE/slept"
+if [ -f "$FAKE/real-sleep" ]; then
+  command -p sleep "$1"
+fi
+"""
 
 
 def dispatch(run_id: int, minutes_ago: float, branch: str = "dev") -> dict:
@@ -1637,7 +1658,7 @@ class TestSnapshotCheckScript(unittest.TestCase):
             "gh": FAKE_GH,
             "jq": JQ_SHIM,
             "python3": FAKE_CHECKER,
-            "sleep": NO_SLEEP,
+            "sleep": FAKE_SLEEP,
         }
         for name, text in fakes.items():
             (self.bin / name).write_text(text, encoding="utf-8", newline="\n")
@@ -1913,22 +1934,60 @@ class TestSnapshotCheckScript(unittest.TestCase):
         self.assertEqual(self.lines("viewed"), ["900"])
 
     def test_a_read_that_never_starts_ends_the_wait_at_the_deadline(self):
-        self.github(*self.schedule(1), marks=["queued-900"])
+        self.github(*self.schedule(1), marks=["queued-900", "real-sleep"])
 
         result = self.run_script(flag_created=now_stamp(minutes_ago=1), wait="2")
 
         self.assertEqual(result.returncode, 1)
         self.assertEqual(self.lines("checks"), ["0:", "1:pending"])
         self.assertIn("No read newer than the snapshot arrived in time", result.stdout)
+        self.assert_waited_within(2)
 
     def test_a_read_that_never_shows_up_ends_the_wait_at_the_deadline(self):
-        self.github(*self.schedule(1), marks=["no-run"])
+        self.github(*self.schedule(1), marks=["no-run", "real-sleep"])
 
         result = self.run_script(flag_created=now_stamp(minutes_ago=1), wait="2")
 
         self.assertEqual(result.returncode, 1)
         self.assertNotEqual(self.lines("dispatched"), [])
         self.assertEqual(self.lines("viewed"), [])
+        self.assertEqual(self.lines("checks"), ["0:", "1:pending"])
+        self.assert_waited_within(2)
+
+    def assert_waited_within(self, budget: int) -> None:
+        """Every sleep fit in what was left of *budget*, and so did all of them."""
+        slept = [int(seconds) for seconds in self.lines("slept")]
+        self.assertTrue(slept)
+        self.assertLessEqual(max(slept), budget)
+        self.assertLessEqual(sum(slept), budget)
+
+    def test_a_read_asked_for_on_master_is_waited_for_too(self):
+        # The snapshot workflow reads PostHog when run by hand on master too.
+        self.github(*self.schedule(1))
+        (self.fake / "dispatches.json").write_text(
+            json.dumps([dispatch(800, minutes_ago=4, branch="master")]),
+            encoding="utf-8",
+        )
+
+        self.run_script(flag_created=now_stamp(minutes_ago=1))
+
+        self.assertEqual(self.lines("dispatched"), [])
+        self.assertEqual(self.lines("viewed"), ["800"])
+
+    def test_a_read_older_than_the_request_it_waited_for_is_not_fresh(self):
+        # The newest snapshot was read 5 minutes ago; the read this check
+        # waits for was asked for 4 minutes ago and wrote nothing. The
+        # snapshot is still the old one, however recent.
+        runs = [snapshot_run(1, "master", "schedule", now_stamp(minutes_ago=5))]
+        artifacts = [snapshot_artifact(1, now_stamp(minutes_ago=5))]
+        self.github(runs, artifacts, {1: now_stamp(minutes_ago=5)})
+        (self.fake / "dispatches.json").write_text(
+            json.dumps([dispatch(800, minutes_ago=4)]), encoding="utf-8"
+        )
+
+        result = self.run_script(flag_created=now_stamp(minutes_ago=1))
+
+        self.assertEqual(result.returncode, 1)
         self.assertEqual(self.lines("checks"), ["0:", "1:pending"])
 
     def test_a_cancelled_read_with_nothing_in_its_place_ends_the_wait(self):

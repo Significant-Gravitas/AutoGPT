@@ -75,13 +75,22 @@ check_flags() {
     FLAG_SNAPSHOT_PATH="$snapshot_dir/posthog-flag-keys.json" python3 -I "$checker"
 }
 
-# The newest run of the snapshot workflow on dev asked for by hand or by a
-# check since $1 (seconds since 1970), if there is one. A manual run on any
+# The newest run of the snapshot workflow asked for by hand or by a check
+# since $1 (seconds since 1970), as "<run id> <when it was asked for>", if
+# there is one. Only runs on dev or master read PostHog; a manual run on any
 # other branch reads nothing, so it doesn't count.
 asked_since() {
   gh run list --repo "$GITHUB_REPOSITORY" --workflow "$workflow" \
-    --event workflow_dispatch --branch dev --limit 5 --json databaseId,createdAt \
-    --jq "[.[] | select((.createdAt | fromdateiso8601) >= $1)] | first | .databaseId // empty"
+    --event workflow_dispatch --limit 10 --json databaseId,createdAt,headBranch \
+    --jq '[.[] | select((.headBranch == "dev" or .headBranch == "master") and (.createdAt | fromdateiso8601) >= '"$1"')] | (first // empty) | "\(.databaseId) \(.createdAt | fromdateiso8601)"'
+}
+
+# Sleeps $1 seconds, or until the deadline if that comes first.
+pause() {
+  local left=$((deadline - SECONDS))
+  if [ "$left" -gt 0 ]; then
+    sleep $(($1 < left ? $1 : left))
+  fi
 }
 
 download_newest
@@ -93,10 +102,12 @@ if [ "$first" -ne 3 ]; then
   exit "$first"
 fi
 
+# $since is when the read this check relies on was asked for: a read newer
+# than that is the fresh one.
 now=$(date -u +%s)
-since=$((now - 600))
-refresh=$(asked_since "$since") || refresh=""
+read -r refresh asked_at <<< "$(asked_since $((now - 600)))" || true
 if [ -n "$refresh" ]; then
+  since="$asked_at"
   echo "A fresh read was asked for in the last 10 minutes (run $refresh); using that one."
 elif gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref dev; then
   since=$((now - 30))
@@ -114,9 +125,9 @@ if [ -n "$since" ]; then
   deadline=$((SECONDS + wait_seconds))
   watched=""
   while [ "$SECONDS" -lt "$deadline" ]; do
-    refresh=$(asked_since "$since") || refresh=""
+    read -r refresh _ <<< "$(asked_since "$since")" || true
     if [ -z "$refresh" ]; then
-      sleep 5
+      pause 5
       continue
     fi
     if [ "$refresh" = "$watched" ]; then
@@ -130,7 +141,7 @@ if [ -n "$since" ]; then
       if [[ "$state" == completed* ]]; then
         break
       fi
-      sleep 15
+      pause 15
     done
     watched="$refresh"
     if [ "$state" != "completed cancelled" ]; then
