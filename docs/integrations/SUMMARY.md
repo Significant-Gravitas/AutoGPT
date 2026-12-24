@@ -181,6 +181,8 @@
 * [Rmfg Quotes](block-integrations/rmfg/quotes.md)
 * [Rmfg Review Links](block-integrations/rmfg/review_links.md)
 * [Rmfg Triggers](block-integrations/rmfg/triggers.md)
+* [Sam Gov Entities](block-integrations/sam_gov/entities.md)
+* [Sam Gov Opportunities](block-integrations/sam_gov/opportunities.md)
 * [Search](block-integrations/search.md)
 * [Slack Blocks](block-integrations/slack/blocks.md)
 * [Slant3D Filament](block-integrations/slant3d/filament.md)

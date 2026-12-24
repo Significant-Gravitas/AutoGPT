@@ -1914,6 +1914,8 @@ class _InterruptedAttempt:
     # the client-facing StreamError. Transient errors deliberately suppress
     # the early StreamError flash and rely on this post-loop emit.
     handled_error: "_HandledErrorInfo | None" = None
+    # How many messages the last capture left.
+    rolled_back_to: int = 0
 
     def capture(
         self,
@@ -1938,10 +1940,18 @@ class _InterruptedAttempt:
         ):
             tail.pop()
         self.partial = tail
+        self.rolled_back_to = pre_attempt_msg_count
         # In place: the executor's own session shares this list (a save can hand
         # the turn a shallow copy), and it reads what the turn read off it.
         del session.messages[pre_attempt_msg_count:]
         transcript_builder.restore(transcript_snap)
+
+    def put_back(self, session: ChatSession) -> None:
+        """Undo the last capture, for a turn closed before its retry has added
+        anything: rows it had saved are still its own."""
+        if len(session.messages) == self.rolled_back_to:
+            session.messages.extend(self.partial)
+            self.partial = []
 
     def clear(self) -> None:
         """Drop captured state — used on successful retry."""
@@ -7280,6 +7290,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         # async generators.  Without this, the lock stays held for its full TTL
         # and the user sees "Another stream is already active" on every retry.
         logger.warning("%s GeneratorExit — releasing stream lock", log_prefix)
+        interrupted.put_back(session)
         await lock.release()
         await persist_unfolded_rows(session, unsaved_held, log_prefix=log_prefix)
         raise
