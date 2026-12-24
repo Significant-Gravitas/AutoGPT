@@ -57,8 +57,8 @@ from backend.data.tenancy import ResourceAccess
 
 from .base import BaseTool
 from .delegated_answer import (
-    answer_after_waiting,
     answer_in,
+    answer_of_a_poll,
     awaited_task,
     copy_that_tells,
     files_of_the_task,
@@ -132,7 +132,10 @@ class GetSubSessionResultTool(BaseTool):
                 },
                 "task_id": {
                     "type": "string",
-                    "description": "From delegate_to_expert: that task only.",
+                    "description": (
+                        "From delegate_to_expert, not background_task_id: that task "
+                        "only."
+                    ),
                 },
                 "wait_if_running": {
                     "type": "integer",
@@ -144,7 +147,7 @@ class GetSubSessionResultTool(BaseTool):
                 },
                 "cancel": {
                     "type": "boolean",
-                    "description": ("Cancel the sub instead of waiting."),
+                    "description": "Cancel it instead.",
                     "default": False,
                 },
                 "include_progress": {
@@ -265,9 +268,19 @@ class GetSubSessionResultTool(BaseTool):
         if named is not None:
             busy = queued or turn_in_flight
             sub = chat = await copy_that_tells(
-                chat, inner_session_id, delegator_id, named, busy=busy
+                chat,
+                inner_session_id,
+                delegator_id,
+                named,
+                busy=busy,
+                waits=effective_wait > 0,
             )
-            if has_spoken(chat, delegator_id, named):
+            running_since = (
+                registry_session.created_at
+                if registry_session is not None and turn_in_flight
+                else None
+            )
+            if has_spoken(chat, delegator_id, named, running_since=running_since):
                 # What runs or waits there is another task's or the user's.
                 queued = turn_in_flight = False
         terminal_result = None if turn_in_flight else _already_terminal_result(sub)
@@ -337,7 +350,12 @@ class GetSubSessionResultTool(BaseTool):
         elif queued:
             waited = True
             if borrowed and named is None:
-                awaited = await awaited_task(chat, inner_session_id, delegator_id)
+                # Without a wait nothing says which task is the one in the queue.
+                awaited = (
+                    await awaited_task(chat, inner_session_id, delegator_id)
+                    if effective_wait > 0
+                    else None
+                )
             outcome, result = await wait_for_queued_session(
                 session_id=inner_session_id, user_id=user_id, timeout=effective_wait
             )
@@ -372,7 +390,7 @@ class GetSubSessionResultTool(BaseTool):
             outcome, result = "running", SessionResult()
 
         if waited and borrowed:
-            answer = await answer_after_waiting(
+            answer = await answer_of_a_poll(
                 outcome,
                 result,
                 inner_session_id,
@@ -383,7 +401,10 @@ class GetSubSessionResultTool(BaseTool):
             outcome, result, stopped = answer.outcome, answer.result, answer.stopped
             task, went_on = answer.task, answer.went_on
 
-        if waited and not await still_reaches(user_id, inner_session_id, session):
+        # Reading by name can wait too, for a save that runs.
+        if (waited or named is not None) and not await still_reaches(
+            user_id, inner_session_id, session
+        ):
             return _no_sub_session(inner_session_id, session)
 
         elapsed = time.monotonic() - started_at
@@ -404,7 +425,7 @@ class GetSubSessionResultTool(BaseTool):
                 ),
                 delegate,
             )
-            told.task_id = named
+            told.task_id = named or task_name(task)
             return told
 
         if outcome == "running" and include_progress and not borrowed:

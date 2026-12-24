@@ -604,7 +604,13 @@ class SubSessionStatusResponse(ToolResponseBase):
     """
 
     type: ResponseType = ResponseType.MCP_TOOL_OUTPUT
-    background_task_id: str | None = None
+    background_task_id: str | None = Field(
+        default=None,
+        description=(
+            "Names a subtask started in the background. No tool takes it; it is not a "
+            "``task_id``."
+        ),
+    )
     task_id: str | None = Field(
         default=None,
         description=(

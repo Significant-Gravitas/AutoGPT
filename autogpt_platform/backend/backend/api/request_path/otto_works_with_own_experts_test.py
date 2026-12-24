@@ -17,9 +17,10 @@ import pytest_asyncio
 from pydantic import BaseModel, ConfigDict, SecretStr
 
 from backend.api.request_path.conftest import Account, Accounts
+from backend.blocks.basic import FileStoreBlock
 from backend.copilot import db as chat_db
 from backend.copilot import expert_reach, gate, model, tools
-from backend.copilot.context import set_execution_context
+from backend.copilot.context import get_workspace_manager, set_execution_context
 from backend.copilot.executor.utils import CoPilotExecutionEntry
 from backend.copilot.expert_context import build_expert_context
 from backend.copilot.gate.held import _WAKE_KEY
@@ -55,10 +56,13 @@ from backend.copilot.tools.models import (
 from backend.copilot.tree import HELD_IN_TREES_KEY, TurnEnvelope, root_envelope
 from backend.data.db import prisma
 from backend.data.model import OAuth2Credentials
+from backend.data.workspace_internal import USER_UPLOAD_METADATA
 from backend.integrations.credential_scope import credential_scope
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.integrations.oauth.microsoft_services import COPILOT_SCOPES
 from backend.util import clients
+from backend.util import file as file_module
+from backend.util import workspace as workspace_module
 from backend.util.testing import cancel_left_running
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -600,6 +604,56 @@ async def test_a_waited_for_answer_asks_again(
     assert "Clause 4" not in json.dumps(answer)
 
 
+@pytest.mark.parametrize("change", ["others joined", "access was lost"])
+async def test_an_answer_read_by_name_asks_again(
+    company: Company,
+    accounts: Accounts,
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+) -> None:
+    """Reading how the task stands can wait for a save that runs."""
+    legal = await accounts.team(company.org_id, company.person)
+    ada = await _expert(company.person, company.org_id, legal, "Ada")
+    handed = await _tool(
+        company.otto, "delegate_to_expert", expert_id=ada, prompt="Read it."
+    )
+    thread = await get_chat_session(handed["sub_session_id"])
+    turn = company.turns.await_args
+    assert thread is not None and turn is not None
+    await _stored(**turn.kwargs)
+    await _said(thread, "Clause 4 is missing.", sequence=1)
+    # What waits there is the person's.
+    await prisma.chatsession.update(
+        where={"id": thread.session_id}, data={"chatStatus": "queued"}
+    )
+    await invalidate_session_cache(thread.session_id)
+    asked = {
+        "sub_session_id": thread.session_id,
+        "task_id": handed["task_id"],
+        "wait_if_running": 5,
+    }
+    before = await _tool(company.otto, "get_sub_session_result", **asked)
+    assert before["response"] == "Clause 4 is missing.", before
+
+    async def meanwhile(session_id: str, **how: bool) -> ChatSession | None:
+        saved = await get_saved_chat_session(session_id, **how)
+        if change == "others joined":
+            await prisma.chatsession.update(
+                where={"id": company.otto.session_id}, data={"isMultiplayer": True}
+            )
+        else:
+            await prisma.teammember.delete_many(
+                where={"teamId": legal, "userId": company.person.user_id}
+            )
+        return saved
+
+    monkeypatch.setattr(delegated_answer, "get_saved_chat_session", meanwhile)
+    answer = await _tool(company.otto, "get_sub_session_result", **asked)
+
+    assert answer["type"] == "error", answer
+    assert "Clause 4" not in json.dumps(answer)
+
+
 @pytest.mark.parametrize("went_on", ["they wrote", "their own card was answered"])
 @pytest.mark.parametrize("change", ["nothing", "access was lost"])
 async def test_the_result_is_the_tasks_while_the_person_goes_on_there(
@@ -809,6 +863,74 @@ async def test_each_task_of_a_thread_is_read_by_its_own_name(company: Company) -
     assert (last["response"], last["task_id"]) == ("The month was loud.", named[1])
     unknown = await ask(task_id=str(uuid.uuid4()))
     assert unknown["status"] == "error" and "response" not in unknown
+
+
+async def test_a_file_a_block_saved_is_named_with_the_answer(
+    company: Company, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A block names what it saved as a link, not in a field. A file of the person's
+    that the expert read is not its own."""
+    # Neither has a virus scanner to ask here.
+    for module in (file_module, workspace_module):
+        monkeypatch.setattr(module, "scan_content_safe", AsyncMock())
+    handed = await _tool(
+        company.otto, "delegate_to_expert", expert_id=company.noor, prompt="Draw it."
+    )
+    thread = await get_chat_session(handed["sub_session_id"])
+    turn = company.turns.await_args
+    assert thread is not None and turn is not None
+    await _stored(**turn.kwargs)
+    set_execution_context(thread.user_id, thread)
+    ran = await tools.execute_tool(
+        "run_capability",
+        {
+            "id": f"block:{FileStoreBlock().id}",
+            "input": {"file_in": "data:text/plain;base64,aGVsbG8="},
+        },
+        thread.user_id,
+        thread,
+        "call-1",
+        disabled_groups=(),
+        disabled_tools=(),
+    )
+    output = str(ran.output)
+    assert "workspace://" in output, output
+    manager = await get_workspace_manager(thread.user_id, thread.session_id)
+    theirs = await manager.write_file(
+        b"theirs", "theirs.txt", metadata=USER_UPLOAD_METADATA
+    )
+    await chat_db.add_chat_message(
+        session_id=thread.session_id,
+        role="assistant",
+        sequence=1,
+        tool_calls=[
+            {"id": each, "function": {"name": "run_capability", "arguments": "{}"}}
+            for each in ("call-1", "call-2")
+        ],
+    )
+    await chat_db.add_chat_message(
+        session_id=thread.session_id,
+        role="tool",
+        sequence=3,
+        content=json.dumps({"files": [{"file_id": theirs.id}]}),
+        tool_call_id="call-2",
+    )
+    await chat_db.add_chat_message(
+        session_id=thread.session_id,
+        role="tool",
+        sequence=2,
+        content=output,
+        tool_call_id="call-1",
+    )
+    await _said(thread, "Here it is.", sequence=4)
+
+    told = await _tool(
+        company.otto, "get_sub_session_result", sub_session_id=thread.session_id
+    )
+
+    assert told["response"] == "Here it is.", told
+    [file] = told["sub_workspace_files"]
+    assert f"workspace://{file['file_id']}#" in output
 
 
 async def test_an_expert_answers_from_a_long_chat(

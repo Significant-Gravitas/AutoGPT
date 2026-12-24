@@ -1245,13 +1245,16 @@ _SAVE_WAIT_TRIES = 5
 _SAVE_WAIT_SECONDS = 10
 
 
-async def get_saved_chat_session(session_id: str) -> ChatSession | None:
+async def get_saved_chat_session(
+    session_id: str, *, wait_for_save: bool = True
+) -> ChatSession | None:
     """A chat as the database has it, after a save that is under way. The cache can
     hold rows whose save failed, and lacks those another pod is saving. Best effort:
-    a save that outlasts its lock, or Redis being down, isn't waited for. Whether the
-    caller may read the chat is theirs to check."""
+    a save that outlasts its lock, or Redis being down, isn't waited for, and none is
+    without *wait_for_save*. Whether the caller may read the chat is theirs to check.
+    """
     started_at = monotonic()
-    for _ in range(_SAVE_WAIT_TRIES):
+    for _ in range(_SAVE_WAIT_TRIES if wait_for_save else 0):
         # Only waited for: a save must not wait for this read in turn.
         async with _get_session_lock(session_id) as locked:
             if locked is not False:

@@ -29,6 +29,7 @@ from .confirm_expert_change import ConfirmExpertChangeTool
 from .expert_delegation import DELEGATED_TASK_KEY
 from .expert_proposal import ExpertChangeProposal, proposal_key
 from .hire_expert import HireExpertTool
+from .hire_handoff import _report
 from .models import (
     ErrorResponse,
     ExpertChangeAppliedResponse,
@@ -638,3 +639,22 @@ class TestProposalsParkedBeforeTheDeploy:
         assert resp.handoff is None
         env.db.hire_expert.assert_awaited_once()
         env.turn.assert_not_called()
+
+
+@pytest.mark.parametrize("task_id", [None, "t-1"])
+def test_the_text_has_no_empty_task_id(task_id):
+    applied = MagicMock(kind="hire")
+    applied.expert.name = "James"
+
+    _report(
+        make_session(_USER),
+        applied,
+        MagicMock(title=_TITLE),
+        "sent",
+        "thread-1",
+        task_id=task_id,
+    )
+
+    message = applied.model_copy.call_args.kwargs["update"]["message"]
+    asks = "(sub_session_id: thread-1, task_id: t-1)"
+    assert (asks if task_id else "(sub_session_id: thread-1)") in message

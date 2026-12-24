@@ -177,7 +177,7 @@ def _report(
     *,
     reason: str = "",
     retry: bool = False,
-    task_id: str = "",
+    task_id: str | None = None,
 ) -> ExpertChangeAppliedResponse:
     expert = applied.expert
     kind = _kind(applied)
@@ -190,7 +190,8 @@ def _report(
     if status == "failed":
         message = _failed_message(kind, expert.name, task, reason, retry)
     else:
-        asks = f"(sub_session_id: {thread}, task_id: {task_id})"
+        named = f", task_id: {task_id}" if task_id else ""
+        asks = f"(sub_session_id: {thread}{named})"
         message = _sent_message(status, kind, expert.name, task, asks, link)
     return applied.model_copy(
         update={

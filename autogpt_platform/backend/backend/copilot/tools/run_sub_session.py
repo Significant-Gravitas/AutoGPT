@@ -49,7 +49,10 @@ from backend.copilot.sdk.session_waiter import (
 from backend.copilot.sdk.stream_accumulator import ToolCallEntry
 from backend.copilot.tree import SpawnRequest, TreeRefusal
 from backend.data.tenancy import ResourceAccess
-from backend.data.workspace_internal import is_internal_workspace_file
+from backend.data.workspace_internal import (
+    USER_UPLOAD_METADATA,
+    is_internal_workspace_file,
+)
 from backend.util.tenancy_urls import copilot_path
 
 from .base import BaseTool
@@ -431,6 +434,7 @@ async def list_sub_workspace_files(
     *,
     written_from: datetime | None = None,
     written_until: datetime | None = None,
+    also_unmarked: bool = False,
 ) -> list[WorkspaceFileInfoData] | None:
     """Authoritative manifest of the persistent files a sub wrote, read from
     the sub's session workspace. ``written_from`` and ``written_until``
@@ -448,7 +452,9 @@ async def list_sub_workspace_files(
     ``write_workspace_file`` are listed — transient working-directory artefacts
     (e.g. a ``git clone`` the sub inspects but never persists) are not workspace
     files and never appear here, and neither do the sub's own working files
-    (its build scratchpad). When the sub persists more than
+    (its build scratchpad). What a block saves has no such mark: *also_unmarked*
+    lists it too, all but the user's uploads, for a caller that knows which files
+    are the sub's. When the sub persists more than
     ``_WORKSPACE_FILE_MANIFEST_LIMIT`` files, the most recently written ones win
     (the listing is ordered ``createdAt`` descending).
 
@@ -459,7 +465,8 @@ async def list_sub_workspace_files(
         manager = await get_workspace_manager(user_id, inner_session_id)
         files = await manager.list_files(
             limit=_WORKSPACE_FILE_MANIFEST_LIMIT,
-            metadata_equals=AGENT_CREATED_METADATA,
+            metadata_equals=None if also_unmarked else AGENT_CREATED_METADATA,
+            metadata_not_equals=USER_UPLOAD_METADATA if also_unmarked else None,
             include_internal=False,
             created_after=written_from,
             created_before=written_until,
