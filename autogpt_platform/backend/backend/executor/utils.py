@@ -87,11 +87,17 @@ from backend.executor.input_depth import (
 from backend.executor.nesting import nested_context, resumed_chain
 from backend.executor.run_credentials import RunCredentials
 from backend.executor.run_started import report_started_run
+from backend.integrations.credential_scope import acting_as, acting_team_expert
 from backend.integrations.credentials_store import (
     CredentialsSnapshot,
+    IntegrationCredentialsStore,
     is_system_credential,
     provider_matches,
     retired_system_credential_message,
+)
+from backend.integrations.expert_connections import (
+    team_expert_actor,
+    turn_connections,
 )
 from backend.monitoring.instrumentation import record_graph_execution
 from backend.util import product_analytics
@@ -478,9 +484,11 @@ class InputMismatchError(ValueError):
     """A value the node can't use; unlike missing input, waiting won't fix it.
     ``data`` is the resolved input the node is queued with to fail."""
 
-    def __init__(self, message: str, data: BlockInput):
+    def __init__(self, message: str, data: BlockInput, log_message: str | None = None):
         super().__init__(message)
         self.data = data
+        # The message quotes the value; a log line shouldn't.
+        self.log_message = log_message or message
 
 
 def validate_exec(
@@ -555,11 +563,11 @@ def validate_exec(
     # Coerce first: some blocks' missing-input checks read the converted values.
     # A value that can't be converted is reported after that check, so a node
     # still missing input keeps waiting.
-    conversion_error: str | None = None
+    conversion_error: ConversionError | None = None
     try:
         coerce_inputs_to_schema(data, schema)
     except ConversionError as e:
-        conversion_error = str(e)
+        conversion_error = e
 
     unchecked_fields: set[str] = set()
     if trigger_setup:
@@ -581,6 +589,7 @@ def validate_exec(
     # A required input that arrived as None is skipped, as before, not failed:
     # None is sometimes sent on purpose. A dry run's credential placeholders
     # didn't arrive, so they don't count.
+    asked_to_raise = raise_on_mismatch
     raise_on_mismatch = raise_on_mismatch and not any(
         data.get(name, "") is None
         for name in schema.get_required_fields()
@@ -591,10 +600,12 @@ def validate_exec(
     # the wiring is wrong.
     if conversion_error:
         error_message = f"{error_prefix} {conversion_error}"
+        log_message = f"{error_prefix} `{conversion_error.field}` can't be converted"
         if raise_on_mismatch:
-            raise InputMismatchError(error_message, data)
-        logger.warning(error_message)
-        return None, error_message
+            raise InputMismatchError(error_message, data, log_message)
+        logger.warning(log_message)
+        # The executor, which asks for a raise, logs the message it gets here.
+        return None, log_message if asked_to_raise else error_message
 
     # Last validation: Validate the input values against the schema.
     # Skip for dry runs — simulate_block doesn't use real inputs, and sentinel
@@ -1005,19 +1016,27 @@ async def _validate_node_input_credentials(
 
 def _credentials_snapshot(user_id: str) -> CredentialsSnapshot:
     """One user's credentials, loaded once however many lookups need them."""
-    return CredentialsSnapshot(
-        lambda: get_integration_credentials_store().get_all_creds(user_id)
-    )
+    return CredentialsSnapshot(lambda: _connections_store().get_all_creds(user_id))
 
 
 def _run_credentials(user_id: str, organization_id: str | None) -> RunCredentials:
-    """`_credentials_snapshot` of a run's starter, which also finds the team's
-    and the organization's connections they may use in *organization_id*."""
+    """The run's starter's own credentials in *organization_id*, where the run
+    is, and the team's and the organization's they may use there; for a team's
+    expert, those it was granted. Named here, as a schedule or a webhook starts a
+    run outside any request that would."""
+    store = _connections_store().scoped(organization_id)
     return RunCredentials(
-        lambda: get_integration_credentials_store().get_all_creds(user_id),
+        lambda: store.get_all_creds(user_id),
         user_id,
         organization_id,
     )
+
+
+def _connections_store() -> IntegrationCredentialsStore:
+    """The run's starter's own store, or a team's expert's."""
+    if acting_team_expert() is not None:
+        return turn_connections().store
+    return get_integration_credentials_store()
 
 
 def credentials_fit_field(
@@ -1404,7 +1423,7 @@ def _run_input_sizes(
     mask_sizes: dict[str, int] = {}
 
     def graph_input_size(input_name: str, value: Any) -> int:
-        input_sizes[input_name] = _json_size(value)
+        input_sizes[input_name] = _json_size(value, input_name)
         return input_sizes[input_name]
 
     def node_input_mask_size(node_id: str, node_input_mask: Any) -> int:
@@ -1446,8 +1465,23 @@ def _json_mapping_sizes(
         yield (1 if i else 0) + _json_size(key) + 1 + value_size(key, value)
 
 
-def _json_size(value: Any) -> int:
-    return len(json_dumps(value).encode("utf-8"))
+def _json_size(value: Any, input_name: str | None = None) -> int:
+    try:
+        return len(json_dumps(value).encode("utf-8"))
+    except (TypeError, OverflowError) as e:
+        if input_name is None:
+            # Overrides and credentials are partly built here, so this could be
+            # a fault of ours. The error names a type or a limit, not the value.
+            logger.warning(f"Could not measure part of a run's input: {e}")
+        named = (
+            "One of the inputs for this run"
+            if input_name is None
+            else f"Input {input_name[:100]!r}"
+        )
+        raise InvalidInputError(
+            f"{named} holds a value that cannot be stored. Whole numbers must be "
+            f"between {-(2**63)} and {2**64 - 1}."
+        ) from e
 
 
 def _merge_nodes_input_masks(
@@ -1950,27 +1984,29 @@ async def add_graph_execution(
     run that has already left QUEUED.
     """
     try:
-        result = await _add_graph_execution(
-            graph_id=graph_id,
-            user_id=user_id,
-            inputs=inputs,
-            preset_id=preset_id,
-            graph_version=graph_version,
-            graph_credentials_inputs=graph_credentials_inputs,
-            nodes_input_masks=nodes_input_masks,
-            execution_context=execution_context,
-            graph_exec_id=graph_exec_id,
-            dry_run=dry_run,
-            organization_id=organization_id,
-            team_id=team_id,
-            expert_id=expert_id,
-            schedule_id=schedule_id,
-            webhook_id=webhook_id,
-            bypass_paywall=bypass_paywall,
-            trigger=trigger,
-            trigger_ref=trigger_ref,
-            admin_requeue=admin_requeue,
-        )
+        # As a team's expert, the run is checked against what it was granted.
+        with acting_as(await team_expert_actor(user_id, expert_id)):
+            result = await _add_graph_execution(
+                graph_id=graph_id,
+                user_id=user_id,
+                inputs=inputs,
+                preset_id=preset_id,
+                graph_version=graph_version,
+                graph_credentials_inputs=graph_credentials_inputs,
+                nodes_input_masks=nodes_input_masks,
+                execution_context=execution_context,
+                graph_exec_id=graph_exec_id,
+                dry_run=dry_run,
+                organization_id=organization_id,
+                team_id=team_id,
+                expert_id=expert_id,
+                schedule_id=schedule_id,
+                webhook_id=webhook_id,
+                bypass_paywall=bypass_paywall,
+                trigger=trigger,
+                trigger_ref=trigger_ref,
+                admin_requeue=admin_requeue,
+            )
     except GraphValidationError:
         record_graph_execution(
             graph_id=graph_id, status="validation_error", user_id=user_id

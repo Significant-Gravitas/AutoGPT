@@ -73,6 +73,7 @@ from backend.integrations.credentials_store import (
     provider_matches,
 )
 from backend.integrations.creds_manager import IntegrationCredentialsManager
+from backend.integrations.expert_connections import turn_connections
 from backend.integrations.oauth.refresh_failure import CredentialsNeedReconnectError
 from backend.integrations.providers import ProviderName
 from backend.util.exceptions import (
@@ -84,7 +85,7 @@ from backend.util.file import separate_exec_files
 from backend.util.json import to_dict
 from backend.util.request import HTTPClientError
 from backend.util.settings import Settings
-from backend.util.type import coerce_inputs_to_schema
+from backend.util.type import ConversionError, coerce_inputs_to_schema
 
 from .ayrshare_managed import is_ayrshare, is_not_linked_error
 from .ayrshare_managed import not_linked_response as ayrshare_not_linked_response
@@ -409,6 +410,8 @@ async def execute_block(
                 is_dry_run=True,
                 session_id=session_id,
             ).from_outside(encoded)
+        except ConversionError as e:
+            return _bad_input_response(block, e, session_id)
         except Exception as e:
             logger.error("Dry-run simulation failed: %s", e, exc_info=True)
             return ErrorResponse(
@@ -460,7 +463,9 @@ async def execute_block(
         }
 
         # Inject credentials
-        creds_manager = IntegrationCredentialsManager().scoped(organization_id)
+        creds_manager = turn_connections(IntegrationCredentialsManager()).scoped(
+            organization_id
+        )
         credential_leases: dict[str, CredentialLease] = {}
         credential_field_name = "credentials"
         # A file from the picker names the login the block runs with, so that
@@ -811,6 +816,8 @@ async def execute_block(
             error=str(e),
             session_id=session_id,
         ).from_outside(str(e))
+    except ConversionError as e:
+        return _bad_input_response(block, e, session_id)
     except Exception as e:
         logger.error("Unexpected error executing block: %s", e, exc_info=True)
         return ErrorResponse(
@@ -818,6 +825,19 @@ async def execute_block(
             error=str(e),
             session_id=session_id,
         ).from_outside(str(e))
+
+
+def _bad_input_response(
+    block: AnyBlockSchema, error: ConversionError, session_id: str
+) -> ToolResponseBase:
+    """An input the block can't take is the caller's mistake, not a fault: the
+    model is told which one, and the log leaves the value out."""
+    logger.warning(f"Block {block.name} was given an input it can't take")
+    return ErrorResponse(
+        message=f"Failed to execute block: {error}",
+        error=str(error),
+        session_id=session_id,
+    ).from_outside(str(error))
 
 
 def _encode_outputs(outputs: dict[str, list[Any]]) -> dict[str, list[Any]]:

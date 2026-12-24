@@ -33,6 +33,7 @@ import pytest
 from claude_agent_sdk import (
     AssistantMessage,
     ResultMessage,
+    SystemMessage,
     ToolResultBlock,
     ToolUseBlock,
     UserMessage,
@@ -2809,6 +2810,72 @@ class TestStreamChatCompletionRetryIntegration:
         assert errors, "Expected StreamError"
         assert errors[0].code == "sdk_stream_error"
         assert any(isinstance(e, StreamStart) for e in events)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("handled", [True, False])
+    async def test_a_failed_turn_closes_its_running_tool_before_the_error(
+        self, handled: bool
+    ):
+        """The browser stops reading a turn at its error, so the running tool's
+        "Interrupted" has to come first, whether the retry loop handles the
+        failure or something breaks while it does."""
+        import contextlib
+
+        from backend.copilot.response_model import (
+            StreamError,
+            StreamToolOutputAvailable,
+        )
+        from backend.copilot.sdk.response_adapter import INTERRUPTED_TOOL_OUTPUT
+        from backend.copilot.sdk.service import stream_chat_completion_sdk
+
+        session = self._make_session()
+        patches = _make_sdk_patches(
+            session,
+            original_transcript=_build_transcript(
+                [("user", "prior question"), ("assistant", "prior answer")]
+            ),
+            compacted_transcript="compacted",
+            client_side_effect=lambda *a, **kw: self._make_client_mock(
+                raises_on_enter=False
+            ),
+        )
+
+        async def fail_in_a_tool(_client, wake=None, tool_display_wake=None):
+            yield SystemMessage(subtype="init", data={})
+            yield AssistantMessage(
+                content=[ToolUseBlock(id="t1", name="WebSearch", input={"query": "x"})],
+                model="test",
+            )
+            raise RuntimeError("the socket broke")
+
+        patches.append((f"{_SVC}._iter_sdk_messages", dict(new=fail_in_a_tool)))
+        if not handled:
+            patches.append(
+                (f"{_SVC}._named_stop", dict(side_effect=RuntimeError("a bug")))
+            )
+        with contextlib.ExitStack() as stack:
+            for target, kwargs in patches:
+                stack.enter_context(patch(target, **kwargs))
+            stream = stream_chat_completion_sdk(
+                session_id="test-session-id",
+                message="hello",
+                is_user_message=True,
+                user_id="test-user",
+                session=session,
+            )
+            events = []
+            # What nobody handled still reaches the caller, after its events.
+            with contextlib.nullcontext() if handled else pytest.raises(RuntimeError):
+                async for event in stream:
+                    events.append(event)
+
+        ends = [
+            e for e in events if isinstance(e, (StreamToolOutputAvailable, StreamError))
+        ]
+        assert [type(e) for e in ends] == [StreamToolOutputAvailable, StreamError]
+        assert ends[0].output == INTERRUPTED_TOOL_OUTPUT
+        saved = [json.loads(m.content) for m in session.messages if m.role == "tool"]
+        assert saved == [INTERRUPTED_TOOL_OUTPUT]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

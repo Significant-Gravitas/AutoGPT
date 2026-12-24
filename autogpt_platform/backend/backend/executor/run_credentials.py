@@ -12,6 +12,9 @@ else reads as unknown, as a missing connection does.
 
 Nothing else: a run never reads another person's own store, so whoever runs a
 workflow someone shared with them uses their own connections.
+
+A run as a team's expert reads neither: only what that expert was granted
+(`backend.integrations.expert_connections`), whatever its starter may use.
 """
 
 import asyncio
@@ -20,11 +23,13 @@ from typing import Awaitable, Callable, TypeVar
 
 from backend.data.db_accessors import shared_credential_access_db
 from backend.data.model import Credentials
+from backend.integrations.credential_scope import acting_team_expert
 from backend.integrations.credentials_store import (
     CredentialsSnapshot,
     is_system_credential,
 )
 from backend.integrations.creds_manager import IntegrationCredentialsManager
+from backend.integrations.expert_connections import turn_connections
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +59,8 @@ class RunCredentials(CredentialsSnapshot):
         organization_id = self._organization_id
         if own is not None or organization_id is None:
             return own
+        if acting_team_expert() is not None:
+            return None
         lookup = self._shared.get(credentials_id)
         if lookup is None:
             lookup = asyncio.ensure_future(
@@ -95,7 +102,11 @@ async def read_run_credentials(
     It reads through the person's own store, and only when that raises
     ``ValueError`` (no such connection there) through the store of the team
     or organization that owns *credentials_id*, if they may use it in
-    *organization_id*; otherwise the own store's error stands."""
+    *organization_id*; otherwise the own store's error stands. As a team's
+    expert it reads only what the expert was granted."""
+    actor = acting_team_expert()
+    if actor is not None:
+        return await read(turn_connections(), user_id), f"expert:{actor.expert_id}"
     try:
         return await read(creds_manager, user_id), user_id
     except ValueError:
