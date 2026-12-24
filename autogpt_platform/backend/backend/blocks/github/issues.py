@@ -42,10 +42,13 @@ def _issue_labels_url(issue_url: str) -> str:
         found = None
     else:
         found = re.match(
-            rf"({prefix}/[^/]+/[^/]+)/(?:pulls?|issues)/(\d+)(?:/|$)", url.path
+            rf"({prefix}/[^/]+/[^/]+)/(?:pulls?|issues)/([0-9]+)(?:/|$)", url.path
         )
     if not found:
-        raise ValueError(f"Not a GitHub issue or pull request URL: {issue_url}")
+        # Without any user name, password or query, which could hold a secret.
+        raise ValueError(
+            f"Not a GitHub issue or pull request URL: {url.hostname or ''}{url.path}"
+        )
     host = (url.hostname or "").removeprefix("www.")
     return f"https://{host}{found[1]}/issues/{found[2]}/labels"
 

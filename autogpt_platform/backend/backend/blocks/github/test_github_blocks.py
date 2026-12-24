@@ -1742,10 +1742,15 @@ def test_label_url_rejects_other_urls(issue_url):
         issues._issue_labels_url(issue_url)
 
 
+def test_the_label_url_error_leaves_out_a_token_in_the_url():
+    with pytest.raises(ValueError) as refused:
+        issues._issue_labels_url("https://me:ghp_secret@github.com/owner/repo?t=ghp_2")
+    assert "github.com/owner/repo" in str(refused.value)
+    assert "ghp_" not in str(refused.value)
+
+
 @pytest.mark.parametrize("label", ["", ".", ".."])
 def test_remove_label_rejects_dot_segments(label):
-    sent = []
-
     async def call():
         with pytest.raises(ValueError, match="label"):
             await issues.GithubRemoveLabelBlock.remove_label(
