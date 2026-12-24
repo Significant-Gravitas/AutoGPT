@@ -9,6 +9,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { HIDDEN_FROM_REPLAY } from "@/lib/replay-privacy";
 import { cn } from "@/lib/utils";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import type { ReactNode } from "react";
 import { finishFailureCopy, type StartFailure } from "../helpers";
 import { CoverageMeter } from "./Endings/components/CoverageMeter";
@@ -17,6 +18,7 @@ import { coveredCount, METER_TOPICS } from "./Endings/helpers";
 type ChatProps = React.ComponentProps<typeof ChatMessagesContainer>;
 
 interface Props {
+  draftKey: string;
   sessionId: string;
   messages: ChatProps["messages"];
   status: ChatProps["status"];
@@ -48,6 +50,7 @@ interface Props {
 }
 
 export function InterviewChat({
+  draftKey,
   sessionId,
   messages,
   status,
@@ -69,6 +72,7 @@ export function InterviewChat({
   onAskToFinish,
   onFinish,
 }: Props) {
+  const expertsLabels = useExpertsLabels();
   // Everything is covered: finishing is the way on, so it leads.
   const isAllCovered = !!meter && coveredCount(meter) === METER_TOPICS.length;
   const isMeterLink = !!meter && !isAllCovered;
@@ -107,6 +111,9 @@ export function InterviewChat({
                 error={error}
                 isLoading={isHydrating}
                 sessionID={sessionId}
+                // The interview runs in the person's own organization.
+                organizationId={null}
+                teamId={null}
                 queuedMessages={queuedMessages}
                 isTurnSettling={isTurnSettling}
                 variant="compact"
@@ -138,7 +145,7 @@ export function InterviewChat({
                   disabled={isLeaving}
                   onClick={() => void onFinish()}
                 >
-                  Meet your team
+                  {expertsLabels.meetButton}
                 </Button>
               )}
               {startOver}
@@ -147,6 +154,7 @@ export function InterviewChat({
             <div className="flex items-end gap-2">
               <div className="min-w-0 flex-1">
                 <ChatInput
+                  draftKey={draftKey}
                   inputId="onboarding-interview-input"
                   onSend={onSend}
                   disabled={isLeaving}

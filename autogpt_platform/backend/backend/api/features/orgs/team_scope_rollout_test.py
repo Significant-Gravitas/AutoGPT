@@ -28,6 +28,7 @@ FILLED = {
     "ws_id": TEAM,
     "uid": "someone",
     "invitation_id": "invitation",
+    "filename": "avatar.png",
 }
 # The routes that stay open with organizations off: leaving, removing,
 # deleting and declining. Listed here, not read from the routes, so a route
@@ -96,9 +97,10 @@ def data(mocker, monkeypatch):
     APP.dependency_overrides[get_jwt_payload] = lambda: {"sub": MEMBER}
     mocks = [
         mocker.patch.object(routes, "org_db", AsyncMock()),
-        mocker.patch.object(routes, "stop_member_runs", AsyncMock()),
+        mocker.patch.object(routes, "member_removal", AsyncMock()),
+        mocker.patch.object(team_routes, "org_db", AsyncMock()),
         mocker.patch.object(team_routes, "team_db", AsyncMock()),
-        mocker.patch.object(invitation_routes, "org_db", AsyncMock()),
+        mocker.patch.object(team_routes, "member_removal", AsyncMock()),
         mocker.patch.object(invitation_routes, "prisma", AsyncMock()),
     ]
     yield mocks

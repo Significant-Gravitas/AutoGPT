@@ -36,6 +36,7 @@ from backend.copilot.integration_creds import (
     swap_placeholder,
 )
 from backend.data.model import APIKeyCredentials, OAuth2Credentials
+from backend.integrations.credential_scope import credential_scope
 from backend.integrations.credentials_store import IntegrationCredentialsStore
 from backend.integrations.creds_events import CredentialsChangedEvent
 from backend.integrations.creds_manager import (
@@ -97,13 +98,13 @@ def clear_caches():
 
 class TestInvalidateUserProviderCache:
     def test_removes_token_entry(self):
-        key = (_USER, _PROVIDER)
+        key = (_USER, _PROVIDER, None, frozenset(), None, None)
         _token_cache[key] = "tok"
         invalidate_user_provider_cache(_USER, _PROVIDER)
         assert key not in _token_cache
 
     def test_removes_null_entry(self):
-        key = (_USER, _PROVIDER)
+        key = (_USER, _PROVIDER, None, frozenset(), None, None)
         _null_cache[key] = True
         invalidate_user_provider_cache(_USER, _PROVIDER)
         assert key not in _null_cache
@@ -113,50 +114,52 @@ class TestInvalidateUserProviderCache:
         invalidate_user_provider_cache("no-such-user", _PROVIDER)
 
     def test_only_removes_targeted_key(self):
-        other_key = ("other-user", _PROVIDER)
+        other_key = ("other-user", _PROVIDER, None, frozenset(), None, None)
         _token_cache[other_key] = "other-tok"
         invalidate_user_provider_cache(_USER, _PROVIDER)
         assert other_key in _token_cache
 
     def test_clears_gh_identity_cache_for_github_provider(self):
         """When provider is 'github', identity caches must also be cleared."""
-        _gh_identity_cache[(_USER, None)] = {
+        _gh_identity_cache[(_USER, None, None, None)] = {
             "GIT_AUTHOR_NAME": "Old Name",
             "GIT_AUTHOR_EMAIL": "old@example.com",
             "GIT_COMMITTER_NAME": "Old Name",
             "GIT_COMMITTER_EMAIL": "old@example.com",
         }
         invalidate_user_provider_cache(_USER, "github")
-        assert (_USER, None) not in _gh_identity_cache
+        assert (_USER, None, None, None) not in _gh_identity_cache
 
     def test_clears_gh_identity_null_cache_for_github_provider(self):
         """When provider is 'github', the identity null-cache must also be cleared."""
-        _gh_identity_null_cache[(_USER, None)] = True
+        _gh_identity_null_cache[(_USER, None, None, None)] = True
         invalidate_user_provider_cache(_USER, "github")
-        assert (_USER, None) not in _gh_identity_null_cache
+        assert (_USER, None, None, None) not in _gh_identity_null_cache
 
     def test_clears_the_identity_of_every_github_account_the_user_has(self):
         """A picked account's identity is cached under its own key; a change
         to the user's GitHub credentials must drop all of them, not just the
         unpicked one."""
-        _gh_identity_cache[(_USER, None)] = {"GIT_AUTHOR_NAME": "a"}
-        _gh_identity_cache[(_USER, "cred-b")] = {"GIT_AUTHOR_NAME": "b"}
-        _gh_identity_cache[("other-user", "cred-b")] = {"GIT_AUTHOR_NAME": "o"}
+        _gh_identity_cache[(_USER, None, None, None)] = {"GIT_AUTHOR_NAME": "a"}
+        _gh_identity_cache[(_USER, None, "cred-b", None)] = {"GIT_AUTHOR_NAME": "b"}
+        _gh_identity_cache[("other-user", None, "cred-b", None)] = {
+            "GIT_AUTHOR_NAME": "o"
+        }
         invalidate_user_provider_cache(_USER, "github")
-        assert (_USER, None) not in _gh_identity_cache
-        assert (_USER, "cred-b") not in _gh_identity_cache
-        assert ("other-user", "cred-b") in _gh_identity_cache
+        assert (_USER, None, None, None) not in _gh_identity_cache
+        assert (_USER, None, "cred-b", None) not in _gh_identity_cache
+        assert ("other-user", None, "cred-b", None) in _gh_identity_cache
 
     def test_does_not_clear_gh_identity_cache_for_other_providers(self):
         """When provider is NOT 'github', identity caches must be left alone."""
-        _gh_identity_cache[(_USER, None)] = {
+        _gh_identity_cache[(_USER, None, None, None)] = {
             "GIT_AUTHOR_NAME": "Some Name",
             "GIT_AUTHOR_EMAIL": "some@example.com",
             "GIT_COMMITTER_NAME": "Some Name",
             "GIT_COMMITTER_EMAIL": "some@example.com",
         }
         invalidate_user_provider_cache(_USER, "some-other-provider")
-        assert (_USER, None) in _gh_identity_cache
+        assert (_USER, None, None, None) in _gh_identity_cache
 
 
 class TestGitHubIdentityFollowsThePick:
@@ -181,14 +184,14 @@ class TestGitHubIdentityFollowsThePick:
             await get_github_user_git_identity(_USER, "cred-a", allowed_ids=None)
             await get_github_user_git_identity(_USER, "cred-b", allowed_ids=None)
         assert [c.args[3] for c in lookup.await_args_list] == ["cred-a", "cred-b"]
-        assert (_USER, "cred-a", None) in _gh_identity_null_cache
-        assert (_USER, "cred-b", None) in _gh_identity_null_cache
+        assert (_USER, None, "cred-a", None) in _gh_identity_null_cache
+        assert (_USER, None, "cred-b", None) in _gh_identity_null_cache
 
 
 class TestGetProviderToken:
     @pytest.mark.asyncio(loop_scope="session")
     async def test_returns_cached_token_without_db_hit(self):
-        _token_cache[(_USER, _PROVIDER)] = "cached-tok"
+        _token_cache[(_USER, _PROVIDER, None, frozenset(), None, None)] = "cached-tok"
 
         mock_manager = MagicMock()
         with patch("backend.copilot.integration_creds._manager", mock_manager):
@@ -199,7 +202,7 @@ class TestGetProviderToken:
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_returns_none_for_null_cached_provider(self):
-        _null_cache[(_USER, _PROVIDER)] = True
+        _null_cache[(_USER, _PROVIDER, None, frozenset(), None, None)] = True
 
         mock_manager = MagicMock()
         with patch("backend.copilot.integration_creds._manager", mock_manager):
@@ -218,7 +221,10 @@ class TestGetProviderToken:
             result = await get_provider_token(_USER, _PROVIDER, allowed_ids=None)
 
         assert result == "my-api-key"
-        assert _token_cache.get((_USER, _PROVIDER)) == "my-api-key"
+        assert (
+            _token_cache.get((_USER, _PROVIDER, None, frozenset(), None, None))
+            == "my-api-key"
+        )
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_expired_api_key_is_skipped(self):
@@ -279,7 +285,7 @@ class TestGetProviderToken:
         # Stale tokens must NOT be returned — forces re-auth.
         assert result is None
         # Must NOT cache negative result when refresh failed — next call retries.
-        assert (_USER, _PROVIDER) not in _null_cache
+        assert (_USER, _PROVIDER, None, frozenset(), None, None) not in _null_cache
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_no_credentials_caches_null_entry(self):
@@ -290,7 +296,36 @@ class TestGetProviderToken:
             result = await get_provider_token(_USER, _PROVIDER, allowed_ids=None)
 
         assert result is None
-        assert _null_cache.get((_USER, _PROVIDER)) is True
+        assert (
+            _null_cache.get((_USER, _PROVIDER, None, frozenset(), None, None)) is True
+        )
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_one_organizations_cached_token_is_not_served_in_another(self):
+        """The same user has different connections in each organization: the
+        organization a lookup runs in is part of every cache key, so a token
+        or a "not connected" cached in one never answers in another."""
+        mock_manager = MagicMock()
+        mock_manager.store.get_creds_by_provider = AsyncMock(
+            side_effect=[[_make_api_key_creds("org-a-key")], []]
+        )
+        with patch("backend.copilot.integration_creds._manager", mock_manager):
+            with credential_scope("org-a"):
+                assert (
+                    await get_provider_token(_USER, _PROVIDER, allowed_ids=None)
+                    == "org-a-key"
+                )
+            with credential_scope("org-b"):
+                assert (
+                    await get_provider_token(_USER, _PROVIDER, allowed_ids=None) is None
+                )
+            with credential_scope("org-a"):
+                assert (
+                    await get_provider_token(_USER, _PROVIDER, allowed_ids=None)
+                    == "org-a-key"
+                )
+        assert mock_manager.store.get_creds_by_provider.await_count == 2
+        assert (_USER, _PROVIDER, "org-b", frozenset(), None, None) in _null_cache
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_db_exception_returns_none_without_caching(self):
@@ -304,8 +339,8 @@ class TestGetProviderToken:
 
         assert result is None
         # DB errors are not cached — next call will retry
-        assert (_USER, _PROVIDER) not in _token_cache
-        assert (_USER, _PROVIDER) not in _null_cache
+        assert (_USER, _PROVIDER, None, frozenset(), None, None) not in _token_cache
+        assert (_USER, _PROVIDER, None, frozenset(), None, None) not in _null_cache
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_strict_raises_on_a_db_failure_instead_of_not_connected(self):
@@ -320,7 +355,7 @@ class TestGetProviderToken:
                 await get_provider_token(
                     _USER, _PROVIDER, strict=True, allowed_ids=None
                 )
-        assert (_USER, _PROVIDER) not in _null_cache
+        assert (_USER, _PROVIDER, None, frozenset(), None, None) not in _null_cache
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_strict_raises_when_the_only_refresh_fails(self):
@@ -427,7 +462,7 @@ class TestRequiredScopes:
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_a_cached_unscoped_token_is_not_served_for_a_scoped_ask(self):
-        _token_cache[(_USER, _PROVIDER)] = "tok-older"
+        _token_cache[(_USER, _PROVIDER, None, frozenset(), None, None)] = "tok-older"
         manager = self._manager([self.older, self.newer])
         with patch("backend.copilot.integration_creds._manager", manager):
             token = await get_provider_token(
@@ -438,14 +473,14 @@ class TestRequiredScopes:
     def test_invalidation_accepts_the_enum_repr_a_stored_credential_may_carry(self):
         # Rows written under Python 3.13's str(StrEnum) have this provider, and
         # change events pass it on as stored; cache keys use the canonical one.
-        scoped = (_USER, _PROVIDER, frozenset({"repo"}))
-        _token_cache[(_USER, _PROVIDER)] = "tok"
+        scoped = (_USER, _PROVIDER, None, frozenset({"repo"}), None, None)
+        _token_cache[(_USER, _PROVIDER, None, frozenset(), None, None)] = "tok"
         _token_cache[scoped] = "tok"
-        _gh_identity_cache[(_USER, None)] = {"GIT_AUTHOR_NAME": "x"}
+        _gh_identity_cache[(_USER, None, None, None)] = {"GIT_AUTHOR_NAME": "x"}
         invalidate_user_provider_cache(_USER, "ProviderName.GITHUB")
-        assert (_USER, _PROVIDER) not in _token_cache
+        assert (_USER, _PROVIDER, None, frozenset(), None, None) not in _token_cache
         assert scoped not in _token_cache
-        assert (_USER, None) not in _gh_identity_cache
+        assert (_USER, None, None, None) not in _gh_identity_cache
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_the_credential_picked_in_the_chat_is_the_only_candidate(self):
@@ -471,14 +506,23 @@ class TestRequiredScopes:
         assert token is None
 
     def test_invalidation_drops_scoped_entries_too(self):
-        scoped = (_USER, _PROVIDER, frozenset({"repo", "read:org"}))
+        scoped = (_USER, _PROVIDER, None, frozenset({"repo", "read:org"}), None, None)
         _token_cache[scoped] = "tok"
         _null_cache[scoped] = True
-        _token_cache[("other-user", _PROVIDER, frozenset({"repo"}))] = "keep"
+        _token_cache[
+            ("other-user", _PROVIDER, None, frozenset({"repo"}), None, None)
+        ] = "keep"
         invalidate_user_provider_cache(_USER, _PROVIDER)
         assert scoped not in _token_cache
         assert scoped not in _null_cache
-        assert ("other-user", _PROVIDER, frozenset({"repo"})) in _token_cache
+        assert (
+            "other-user",
+            _PROVIDER,
+            None,
+            frozenset({"repo"}),
+            None,
+            None,
+        ) in _token_cache
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_env_vars_use_the_scopes_asked_for_per_provider(self):
@@ -573,6 +617,7 @@ class TestRefreshUnlockedPath:
 
         manager = IntegrationCredentialsManager()
         creds = _make_oauth2_creds()
+        manager.store.get_creds_by_id = AsyncMock(return_value=creds)
 
         mock_handler = MagicMock()
         mock_handler.needs_refresh = MagicMock(return_value=False)
@@ -592,7 +637,7 @@ class TestRefreshUnlockedPath:
 class TestGetIntegrationEnvVars:
     @pytest.mark.asyncio(loop_scope="session")
     async def test_injects_all_env_vars_for_provider(self):
-        _token_cache[(_USER, "github")] = "gh-tok"
+        _token_cache[(_USER, "github", None, frozenset(), None, None)] = "gh-tok"
 
         result = await get_integration_env_vars(_USER, allowed_ids=None)
 
@@ -601,7 +646,7 @@ class TestGetIntegrationEnvVars:
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_empty_dict_when_no_credentials(self):
-        _null_cache[(_USER, "github")] = True
+        _null_cache[(_USER, "github", None, frozenset(), None, None)] = True
 
         result = await get_integration_env_vars(_USER, allowed_ids=None)
 
@@ -613,15 +658,23 @@ class TestCacheInvalidationListener:
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_drops_exactly_the_affected_entry(self):
-        _token_cache[(_USER, "github")] = "stale"
-        _token_cache[(_USER, "notion")] = "untouched"
-        _token_cache[("other-user", "github")] = "untouched"
+        _token_cache[(_USER, "github", None, frozenset(), None, None)] = "stale"
+        _token_cache[(_USER, "notion", None, frozenset(), None, None)] = "untouched"
+        _token_cache[("other-user", "github", None, frozenset(), None, None)] = (
+            "untouched"
+        )
 
         await _consume(CredentialsChangedEvent(user_id=_USER, provider="github"))
 
-        assert (_USER, "github") not in _token_cache
-        assert _token_cache[(_USER, "notion")] == "untouched"
-        assert _token_cache[("other-user", "github")] == "untouched"
+        assert (_USER, "github", None, frozenset(), None, None) not in _token_cache
+        assert (
+            _token_cache[(_USER, "notion", None, frozenset(), None, None)]
+            == "untouched"
+        )
+        assert (
+            _token_cache[("other-user", "github", None, frozenset(), None, None)]
+            == "untouched"
+        )
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_a_resync_drops_every_cached_entry(self):
@@ -676,7 +729,10 @@ class TestCacheInvalidationListener:
             )
 
         published = await _write_credential_as_another_process()
-        assert _token_cache[(_USER, _PROVIDER)] == "old-scopes-token"
+        assert (
+            _token_cache[(_USER, _PROVIDER, None, frozenset(), None, None)]
+            == "old-scopes-token"
+        )
 
         for event in published:
             await _consume(event)
@@ -846,7 +902,7 @@ class TestPlaceholders:
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_a_token_cached_without_its_id_is_looked_up_again(self):
-        _token_cache[(_USER, _PROVIDER)] = "tok-older"
+        _token_cache[(_USER, _PROVIDER, None, frozenset(), None, None)] = "tok-older"
         manager = self._manager([self.older])
         with patch("backend.copilot.integration_creds._manager", manager):
             assert (
@@ -856,9 +912,18 @@ class TestPlaceholders:
         manager.store.get_creds_by_provider.assert_awaited_once()
 
     def test_invalidation_drops_the_id_with_the_token(self):
-        _credential_id_cache[(_USER, _PROVIDER)] = "older"
+        _credential_id_cache[(_USER, _PROVIDER, None, frozenset(), None, None)] = (
+            "older"
+        )
         invalidate_user_provider_cache(_USER, _PROVIDER)
-        assert (_USER, _PROVIDER) not in _credential_id_cache
+        assert (
+            _USER,
+            _PROVIDER,
+            None,
+            frozenset(),
+            None,
+            None,
+        ) not in _credential_id_cache
 
     @pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
     def test_git_answers_its_credential_request_with_the_placeholder(self, tmp_path):

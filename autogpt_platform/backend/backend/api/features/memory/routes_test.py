@@ -5,7 +5,9 @@ from unittest.mock import AsyncMock, patch
 import fastapi
 import fastapi.testclient
 import pytest
+from autogpt_libs.auth.dependencies import get_request_context
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
+from autogpt_libs.auth.models import RequestContext
 from redis.exceptions import ResponseError
 
 from backend.api.features.experts.models import PROTECTED_SOUL_RULES, Expert
@@ -48,9 +50,24 @@ def note_redis():
 
 
 @pytest.fixture(autouse=True)
-def setup_app_auth(mock_jwt_user):
+def setup_app_auth(mock_jwt_user, test_user_id):
     app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
-    yield
+    app.dependency_overrides[get_request_context] = lambda: RequestContext(
+        user_id=test_user_id,
+        org_id="org-1",
+        team_id=None,
+        is_org_owner=True,
+        is_org_admin=True,
+        is_org_billing_manager=True,
+        is_team_admin=False,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
+    with patch("backend.copilot.graphiti.scope_resolution.memory_db") as store:
+        store.return_value.get_personal_memory_organization = AsyncMock(
+            return_value="org-1"
+        )
+        yield
     app.dependency_overrides.clear()
 
 
@@ -388,13 +405,11 @@ class TestEraseScope:
         assert _kinds(note_redis.sets[key]) == ["ended"]
 
     def test_an_erase_whose_forget_cannot_be_noted_answers_503_and_erases_nothing(
-        self, mock_jwt_user
+        self,
     ) -> None:
         driver = _driver_returning([{"c": 2}], [])
         down = AsyncMock(side_effect=ConnectionError("redis down"))
-        handled_app.dependency_overrides[get_jwt_payload] = mock_jwt_user[
-            "get_jwt_payload"
-        ]
+        handled_app.dependency_overrides.update(app.dependency_overrides)
         try:
             with (
                 patch(_ERASE_OPEN_DRIVER, return_value=driver),
@@ -405,6 +420,38 @@ class TestEraseScope:
             handled_app.dependency_overrides.clear()
         assert resp.status_code == 503
         driver.execute_query.assert_not_awaited()
+
+
+class TestOrganizationIsolation:
+    def test_request_org_selects_private_memory_and_mutations(self):
+        context = app.dependency_overrides[get_request_context]()
+        driver = _driver_returning([])
+        retract = AsyncMock(return_value=ForgetResult(deleted=["same-id"]))
+        with (
+            patch(f"{_MOCK_MODULE}.open_driver", return_value=driver) as opened,
+            patch(f"{_MOCK_MODULE}.retract", retract),
+        ):
+            app.dependency_overrides[get_request_context] = lambda: RequestContext(
+                **{**vars(context), "org_id": "org-business"}
+            )
+            business = MemoryScope.build(
+                context.user_id, organization_id="org-business"
+            )
+            assert client.get("/memory/facts").status_code == 200
+            assert opened.call_args.args[0] == business
+            assert client.delete("/memory/facts/same-id").status_code == 200
+            retract.assert_awaited_once_with(business, ["same-id"])
+
+    def test_expert_from_another_org_is_not_readable(self):
+        expert = _expert().model_copy(update={"organization_id": "org-business"})
+        with (
+            patch(
+                f"{_MOCK_MODULE}.experts_db.get_expert", AsyncMock(return_value=expert)
+            ),
+            patch(f"{_MOCK_MODULE}.open_driver") as opened,
+        ):
+            assert client.get(f"/memory/experts/{_EXPERT_ID}/facts").status_code == 404
+            opened.assert_not_called()
 
 
 def _kinds(record: set[str]) -> list[str]:

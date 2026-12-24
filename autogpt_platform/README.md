@@ -143,10 +143,10 @@ These scenarios demonstrate how to use Docker Compose commands in combination to
 Your data already persists across restarts:
 
 - PostgreSQL keeps its data in `autogpt_platform/data/db/data` on the host.
-- Workspace files, marketplace media, and FalkorDB memory use the named volumes `workspace-data`, `store-media-data`, and `falkordb_data`.
+- Workspace files, marketplace media, private uploads such as organization avatars, and FalkorDB memory use the named volumes `workspace-data`, `store-media-data`, `media-data`, and `falkordb_data`.
 - The three Redis nodes are a cache and are not persisted; do not add volumes to them.
 
-Inside the containers, workspace files are always at `/app/autogpt_platform/backend/workspaces` (`workspace-data`) and marketplace media at `/app/autogpt_platform/backend/store-media` (`store-media-data`). `docker-compose.platform.yml` sets `WORKSPACE_STORAGE_DIR` to that path, so a value in `backend/.env` has no effect in this stack. To keep the files somewhere else on the host, change where these volumes point, not the container path.
+Inside the containers, workspace files are always at `/app/autogpt_platform/backend/workspaces` (`workspace-data`), marketplace media at `/app/autogpt_platform/backend/store-media` (`store-media-data`), and private uploads at `/app/autogpt_platform/backend/media` (`media-data`). `docker-compose.platform.yml` sets `WORKSPACE_STORAGE_DIR` to that path, so a value in `backend/.env` has no effect in this stack. To keep the files somewhere else on the host, change where these volumes point, not the container path.
 
 If an older install set `WORKSPACE_STORAGE_DIR` in `backend/.env` to another path and mounted a host folder there, the stack no longer reads that folder. With the stack stopped, either:
 
