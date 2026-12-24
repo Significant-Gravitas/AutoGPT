@@ -92,7 +92,29 @@ async def test_the_first_tool_of_a_name_is_the_one_kept():
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_a_page_with_no_new_tool_is_the_last_one_asked_for():
+@pytest.mark.parametrize(
+    "pages",
+    [["a", "", "b"], ["a", "", "", "b", "", "", "c"]],
+    ids=["one-empty", "never-three-in-a-row"],
+)
+async def test_the_tools_after_an_empty_page_are_listed(caplog, pages):
+    replies = [
+        {"tools": [{"name": name}] if name else [], "nextCursor": f"p{number}"}
+        for number, name in enumerate(pages)
+    ]
+    del replies[-1]["nextCursor"]
+
+    async def send(method, params=None):
+        return replies.pop(0)
+
+    tools = await collect_tool_pages(send, SERVER)
+
+    assert [t["name"] for t in tools] == [name for name in pages if name]
+    assert "cut short" not in caplog.text
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_three_pages_in_a_row_with_no_new_tool_end_the_list():
     """A server can send a fresh cursor each time."""
     sent = 0
 
@@ -102,7 +124,7 @@ async def test_a_page_with_no_new_tool_is_the_last_one_asked_for():
         return {"tools": [{"name": "a"}], "nextCursor": f"c{sent}"}
 
     assert await collect_tool_pages(send, SERVER) == [{"name": "a"}]
-    assert sent == 2
+    assert sent == 4
 
 
 @pytest.mark.asyncio(loop_scope="session")

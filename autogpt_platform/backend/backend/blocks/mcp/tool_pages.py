@@ -13,6 +13,8 @@ logger = logging.getLogger(__name__)
 MAX_TOOL_PAGES = 100
 MAX_PAGED_TOOLS = 1000
 MAX_PAGED_CHARS = 10_000_000
+# In a row. A server may send an empty page with more tools after it.
+MAX_PAGES_WITH_NOTHING_NEW = 3
 # For all pages after the first; keep it below what callers give a listing.
 MAX_PAGING_SECONDS = 10
 
@@ -54,6 +56,7 @@ async def _follow(
 ) -> str | None:
     """Read the pages after *page* into *listed*; why it stopped early, if so."""
     seen_cursors: set[str] = set()
+    nothing_new = 0
     while (cursor := page.get("nextCursor")) is not None:
         if not isinstance(cursor, str):
             return "a cursor is not a string"
@@ -69,8 +72,12 @@ async def _follow(
         page = await send("tools/list", {"cursor": cursor})
         if not isinstance(page, dict) or not isinstance(page.get("tools"), list):
             return "a page has no tools"
-        if not listed.add(page["tools"]) and page.get("nextCursor") is not None:
-            return "a page adds no tool"
+        nothing_new = 0 if listed.add(page["tools"]) else nothing_new + 1
+        if (
+            nothing_new >= MAX_PAGES_WITH_NOTHING_NEW
+            and page.get("nextCursor") is not None
+        ):
+            return f"{nothing_new} pages in a row add no tool"
     return None
 
 
