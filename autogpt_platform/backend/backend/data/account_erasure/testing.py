@@ -66,7 +66,7 @@ class FakeE2B:
         if sandbox_id not in self.boxes:
             raise SandboxNotFoundException(f"No sandbox {sandbox_id}")
         if self.only_under.get(sandbox_id) not in (None, api_key):
-            raise SandboxException("403: another team's")
+            raise SandboxException("403: this key is refused")
         return SimpleNamespace(
             sandbox_id=sandbox_id, metadata=self.boxes[sandbox_id][1]
         )

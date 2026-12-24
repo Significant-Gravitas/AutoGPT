@@ -43,7 +43,8 @@ async def end_computers(subject: Subject, *, dry_run: bool) -> StepReport:
 
     A stack with no E2B key has none to end. Skipped only when it still has one
     of the account's on record, from a time when it had a key; or when it has a
-    key and one on record, and E2B knows none of this deployment's by that key.
+    key and one on record, and E2B knows none of this deployment's by that key:
+    it says "not found" alike of one that ended and of another team's.
 
     Two installations with one E2B key and the same `APP_ENV` count as the same
     deployment here. If one runs on a copy of the other's database, erasing an
@@ -69,8 +70,11 @@ async def end_computers(subject: Subject, *, dry_run: bool) -> StepReport:
     if unknown and not found and not await _knows_this_deployment(keys):
         return _held(
             unknown,
-            "the account has cloud computers on record, and E2B knows none of this "
-            "deployment's: E2B_API_KEY or APP_ENV isn't the workers'",
+            "the account has cloud computers on record, and E2B knows neither them "
+            "nor any other of this deployment's. Either E2B_API_KEY or APP_ENV isn't "
+            "the workers', or, if both are, the computers have ended already and "
+            "nothing is left to delete (their record expires 30 days after their "
+            "last use)",
         )
     if not dry_run:
         for computer, key in found.values():
@@ -83,6 +87,8 @@ async def _end(computer: SandboxInfo, api_key: str) -> None:
     await asyncio.wait_for(
         AsyncSandbox.kill(computer.sandbox_id, api_key=api_key), _CALL_TIMEOUT_SECONDS
     )
+    # Doesn't fail the step: what it couldn't drop expires within 30 days, and a
+    # later run wouldn't find it, as E2B no longer lists the computer.
     await forget_ended_box(computer.sandbox_id, computer.metadata)
 
 
@@ -116,7 +122,8 @@ async def _on_record(
     box: str, owner: SandboxOwner, keys: list[str]
 ) -> tuple[SandboxInfo, str] | None:
     """The computer this deployment made for *owner*, whoever's turn it was. None
-    for one that is gone, which no key finds, and for another deployment's."""
+    for one that is gone, which no key finds, and for one that is somebody else's
+    by its tags, whatever the other key answers."""
     refused: SandboxException | None = None
     for key in keys:
         try:
@@ -126,17 +133,17 @@ async def _on_record(
         except NotFoundException:
             continue
         except SandboxException as e:
-            # Another E2B team's, perhaps, which the other key finds.
+            # Not another team's, which is "not found" too: the other key may do.
             refused = e
             continue
         stamped = SandboxMetadata.parse(computer.metadata)
-        if (
+        made_for_owner = (
             stamped is not None
             and bool(stamped.env)
             and stamped.env == deployment_env()
             and stamped.owner == f"{owner.kind}:{owner.id}"
-        ):
-            return computer, key
+        )
+        return (computer, key) if made_for_owner else None
     if refused is not None:
         raise refused
     return None

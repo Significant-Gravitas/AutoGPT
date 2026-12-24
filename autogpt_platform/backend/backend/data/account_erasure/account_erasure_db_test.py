@@ -554,8 +554,9 @@ async def test_only_what_is_tagged_as_the_accounts_is_ended(
     assert set(e2b.boxes) == set(others)
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="session")
 async def test_each_keys_computers_end_and_one_that_wont_fails_the_step(
+    server: SpinTestServer,
     monkeypatch: pytest.MonkeyPatch,
 ):
     subject = Subject(user_id=str(uuid.uuid4()))
@@ -614,13 +615,19 @@ async def test_the_computer_somebody_elses_turn_made_for_their_chat_ends_too(
     monkeypatch: pytest.MonkeyPatch,
 ):
     user_id, other_id = await _account(), await _account()
-    chat, gone, reused = [
-        SandboxOwner(kind="session", id=await _chat(user_id)) for _ in range(3)
+    chat, gone, reused, reused_too = [
+        SandboxOwner(kind="session", id=await _chat(user_id)) for _ in range(4)
     ]
     elsewhere = SandboxOwner(kind="session", id=await _chat(other_id))
     redis = await get_redis_async()
     e2b = FakeE2B.install(monkeypatch, key="chats", steps_key="steps")
-    e2b.only_under = {"theirs": "steps"}
+    # Each is refused by the other key. That holds nothing up, whichever is asked
+    # first: the key that finds the computer says whose it is.
+    e2b.only_under = {
+        "theirs": "steps",
+        "another chat's": "chats",
+        "another deployment's": "steps",
+    }
     e2b.boxes = {
         "theirs": (
             SandboxState.PAUSED,
@@ -630,8 +637,20 @@ async def test_the_computer_somebody_elses_turn_made_for_their_chat_ends_too(
             SandboxState.PAUSED,
             elsewhere.creation_metadata(user_id=other_id),
         ),
+        "another deployment's": (
+            SandboxState.PAUSED,
+            {
+                **reused_too.creation_metadata(user_id=user_id),
+                "autogpt_env": "another",
+            },
+        ),
     }
-    records = {chat: "theirs", gone: "no more", reused: "another chat's"}
+    records = {
+        chat: "theirs",
+        gone: "no more",
+        reused: "another chat's",
+        reused_too: "another deployment's",
+    }
     for owner, box in records.items():
         await redis.set(owner.key(), box, ex=600)
     await redis.set(chat.display_key(), "theirs", ex=600)
@@ -641,7 +660,7 @@ async def test_the_computer_somebody_elses_turn_made_for_their_chat_ends_too(
         report = await computers.end_computers(subject, dry_run=False)
 
         assert (report.status, report.counts) == (StepStatus.DONE, {"computers": 1})
-        assert set(e2b.boxes) == {"another chat's"}
+        assert set(e2b.boxes) == {"another chat's", "another deployment's"}
         assert await redis.get(chat.key()) is None
         assert await redis.get(chat.display_key()) is None
         assert await redis.get(chat.stream_key()) is None
@@ -671,6 +690,7 @@ async def test_a_key_that_finds_nothing_isnt_taken_for_nothing_left(
         stopped = await routine.erase_account(user_id, dry_run=False)
         assert stopped.failed and stopped.steps[-1].name == "computers"
         assert "APP_ENV" in stopped.steps[-1].note
+        assert "have ended already" in stopped.steps[-1].note
         assert set(e2b.boxes) == {"a-box"}
         assert user_id in await request.pending_user_ids()
 
