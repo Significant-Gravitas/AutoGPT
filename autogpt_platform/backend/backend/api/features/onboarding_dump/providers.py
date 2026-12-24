@@ -11,9 +11,9 @@ import logging
 from backend.api.features.integrations.models import (
     get_all_provider_names,
     get_provider_description,
-    get_supported_auth_types,
 )
 from backend.blocks import load_all_blocks
+from backend.sdk.registry import AutoRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -26,10 +26,11 @@ def known_providers() -> dict[str, str | None]:
     ``load_all_blocks`` is ``@cached``, so the two jobs that share this
     helper also share one import pass rather than each paying for it.
 
-    A provider that declares no way to connect is left out. An OAuth-only
-    provider such as QuickBooks or Zendesk registers its name even where its
-    client id and secret are unset, but there it offers no sign-in and its
-    blocks are off, so recommending it would send the user to a dead end.
+    A provider registered with no way to connect is left out. An OAuth-only
+    provider such as QuickBooks or Zendesk registers itself even where its
+    client id and secret are unset, but there it declares no auth type,
+    offers no sign-in and has its blocks off, so recommending it would send
+    the user to a dead end.
     """
     try:
         load_all_blocks()
@@ -38,8 +39,19 @@ def known_providers() -> dict[str, str | None]:
     return {
         name: get_provider_description(name)
         for name in get_all_provider_names()
-        if get_supported_auth_types(name)
+        if _offers_a_way_to_connect(name)
     }
+
+
+def _offers_a_way_to_connect(name: str) -> bool:
+    """False only for a provider AutoRegistry holds with no auth type.
+
+    A provider missing from AutoRegistry, such as Slack or Stripe, takes the
+    credentials its blocks declare, so its absence says nothing about
+    whether it can connect, and it stays.
+    """
+    provider = AutoRegistry.get_provider(name)
+    return provider is None or bool(provider.supported_auth_types)
 
 
 def provider_lines(providers: dict[str, str | None]) -> str:

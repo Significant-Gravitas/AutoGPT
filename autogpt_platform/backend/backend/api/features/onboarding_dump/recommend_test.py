@@ -226,11 +226,12 @@ async def test_recommended_providers_includes_hosted_mcp_inbox_tools(
 
 
 @pytest.mark.asyncio
-async def test_an_inbox_tool_this_environment_cannot_connect_is_not_recommended(
+async def test_a_detected_tool_outside_known_providers_shows_without_a_connection(
     mocker: MockerFixture,
 ):
-    # Zendesk is OAuth-only: where its client id and secret are unset,
-    # known_providers() leaves it out. Its mail is still detected, but it
+    # known_providers() leaves out a provider this environment can't connect,
+    # like Zendesk without its client id and secret (providers_test covers
+    # that filter). A tool detected for it still shows as detected, but it
     # never becomes a recommendation or a connect button.
     mocker.patch.object(service.db, "get_dump", AsyncMock(return_value=None))
     mocker.patch.object(
