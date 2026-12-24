@@ -108,6 +108,7 @@ def test_only_the_folders_of_chats_that_are_gone_go(
 
     assert remove_folders_of_gone_chats(lambda: [running]) == 1
 
+    assert [set(question) for question in service.questions] == [set(folders)]
     left = {folders[kept], folders[running], *not_this_backends}
     assert set(projects.iterdir()) == left
     assert (folders[kept] / f"{kept}.jsonl").exists()
