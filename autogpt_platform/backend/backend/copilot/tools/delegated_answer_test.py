@@ -12,7 +12,7 @@ from backend.copilot.turn_queue import _refusal
 
 from . import delegated_answer
 from .expert_delegation import DELEGATED_TASK_KEY
-from .models import ClarificationNeededResponse
+from .models import ApprovalRequiredResponse, ClarificationNeededResponse
 
 _TREE = "task-tree"
 _TASK = ChatMessage(
@@ -26,6 +26,14 @@ _TASK = ChatMessage(
 )
 _THEIRS = ChatMessage(role="user", content="between us")
 _CALL = {"id": "a", "function": {"name": "web_search", "arguments": "{}"}}
+
+
+_CARD = ApprovalRequiredResponse(
+    message="Held for the user's approval (review r1); nothing has run yet.",
+    tool_name="send_email",
+    reason="It sends an email.",
+    review_id="r1",
+)
 
 
 def _said(content: str, *calls: dict) -> ChatMessage:
@@ -108,6 +116,13 @@ async def test_a_message_taken_up_before_the_answer_leaves_none(monkeypatch):
         pytest.param([_said("Let me look", _CALL)], id="its call"),
         pytest.param([_said("Let me look", _CALL), _found()], id="its call's result"),
         pytest.param([_thought()], id="what it thought"),
+        pytest.param(
+            [
+                _said("", _CALL),
+                _found(_CARD.model_copy(update={"review_id": None}).model_dump_json()),
+            ],
+            id="a call that was refused outright",
+        ),
     ],
 )
 async def test_an_answer_that_was_not_saved_is_not_made_up(monkeypatch, rows):
@@ -119,16 +134,41 @@ async def test_an_answer_that_was_not_saved_is_not_made_up(monkeypatch, rows):
 
 
 @pytest.mark.asyncio
-async def test_a_turn_that_ends_on_a_question_to_the_user_has_said_its_part(
-    monkeypatch,
+@pytest.mark.parametrize("text", ["", "The report"])
+@pytest.mark.parametrize(
+    "last, told",
+    [
+        pytest.param(
+            _CARD,
+            "Bea waits for the user's approval in that chat. It sends an email.",
+            id="a card",
+        ),
+        pytest.param(
+            ClarificationNeededResponse(message="Which week?"),
+            "Bea asked the user in that chat: Which week?",
+            id="a question",
+        ),
+    ],
+)
+async def test_a_turn_that_ends_on_what_it_waits_for_says_so(
+    monkeypatch, last, told, text
 ):
-    question = ClarificationNeededResponse(message="Which week?").model_dump_json()
+    """Without a word after it. Never as an answer that couldn't be read."""
+    rows = [_said(text, _CALL), _found(last.model_dump_json()), _thought()]
 
-    got = await _answer(
-        monkeypatch, [_TASK, _said("Which week?", _CALL), _found(question)]
-    )
+    got = await _answer(monkeypatch, [_TASK, *rows])
 
-    assert (got.outcome, got.result.response_text) == ("completed", "Which week?")
+    assert got.outcome == "completed"
+    assert got.result.response_text == (f"{text}\n\n{told}" if text else told)
+
+
+@pytest.mark.asyncio
+async def test_a_task_that_told_of_its_card_is_left_at_that(monkeypatch):
+    rows = [_said("", _CALL), _found(_CARD.model_dump_json()), _said("Please approve")]
+
+    got = await _answer(monkeypatch, [_TASK, *rows])
+
+    assert (got.outcome, got.result.response_text) == ("completed", "Please approve")
 
 
 @pytest.mark.asyncio
@@ -167,26 +207,26 @@ async def test_a_thread_that_cannot_be_read_gives_no_answer(monkeypatch, read):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "locks, held",
-    [([True], True), ([False, False, True], True), ([False] * 9, False)],
+    "locks, tries", [([True], 1), ([False, False, True], 3), ([False] * 9, 5)]
 )
 async def test_a_save_that_outlasts_one_try_for_its_lock_is_waited_for(
-    monkeypatch, locks, held
+    monkeypatch, locks, tries
 ):
-    holds: list[bool] = []
+    asked: list[str] = []
 
     @asynccontextmanager
     async def lock(_session_id):
-        holds.append(locks[len(holds)])
-        yield holds[-1]
-        holds[-1] = False
+        asked.append("held")
+        yield locks[len(asked) - 1]
+        asked[-1] = "released"
 
     async def read(_session_id):
-        assert holds[-1] is held
+        # Not under the lock: a save would wait for the read.
+        assert asked == ["released"] * tries
         return None
 
     monkeypatch.setattr(model, "_get_session_lock", lock)
     monkeypatch.setattr(model, "_get_session_from_db", read)
 
     assert await model.get_saved_chat_session("thread") is None
-    assert len(holds) == min(len(locks), model._SAVE_WAIT_TRIES)
+    assert len(asked) == tries

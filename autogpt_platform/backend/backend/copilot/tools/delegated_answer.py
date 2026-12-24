@@ -75,11 +75,12 @@ def answer_in(thread: ChatSession, actor: str) -> SavedAnswer:
     if last is not None and is_refusal_note(last):
         return _refused(last.content or "")
     turn = _since_the_last_message(thread)
-    if not _has_ended(turn):
+    ends_with = _last_words(turn, actor)
+    if ends_with is None:
         return _refused(_unread(actor))
     texts = [row.content for row in turn if row.role == "assistant" and row.content]
     result = SessionResult(
-        response_text="\n\n".join(texts),
+        response_text="\n\n".join([*texts, *ends_with]),
         tool_calls=tool_call_entries(
             [call for row in turn for call in row.tool_calls or []],
             {row.tool_call_id: row.content for row in turn if row.role == "tool"},
@@ -108,9 +109,12 @@ def no_answer(asked: DelegatedTurn, actor: str) -> str | None:
 
 
 async def files_of_the_task(
-    user_id: str, inner_session_id: str, asked: DelegatedTurn
+    user_id: str, inner_session_id: str, asked: DelegatedTurn | None
 ) -> list[WorkspaceFileInfoData] | None:
-    """The files written in the thread from the task until it went on without it."""
+    """The files written in the thread from the task until it went on without it, or
+    all of them when it didn't."""
+    if asked is None:
+        return await list_sub_workspace_files(user_id, inner_session_id)
     since = await _sent_at(inner_session_id, asked.messages[0])
     until = await _sent_at(inner_session_id, asked.went_on)
     if since is None or until is None:
@@ -165,18 +169,26 @@ def _since_the_last_message(thread: ChatSession) -> list[ChatMessage]:
     return visible_to_model(thread.messages[read_at + 1 :])
 
 
-def _has_ended(turn: list[ChatMessage]) -> bool:
-    """Whether the turn's last words are there. A question to the user can be the
-    last thing instead."""
+def _last_words(turn: list[ChatMessage], actor: str) -> list[str] | None:
+    """What to add to the turn's text, or None when its last words are missing. A turn
+    can also end, without a word, on what it waits for in that chat."""
     said = [row for row in turn if row.role != "reasoning"]
     last = next((row for row in reversed(said) if row.content or row.tool_calls), None)
-    if last is None:
-        return False
-    if last.role == "tool":
-        result = json.loads(last.content or "", fallback=None)
-        asks = ResponseType.AGENT_BUILDER_CLARIFICATION_NEEDED.value
-        return isinstance(result, dict) and result.get("type") == asks
-    return last.role == "assistant" and not last.tool_calls
+    if last is None or last.tool_calls:
+        return None
+    if last.role == "assistant":
+        return []
+    result = json.loads(last.content or "", fallback=None)
+    if not isinstance(result, dict):
+        return None
+    if result.get("type") == ResponseType.APPROVAL_REQUIRED.value and result.get(
+        "review_id"
+    ):
+        reason = result.get("reason") or ""
+        return [f"{actor} waits for the user's approval in that chat. {reason}"]
+    if result.get("type") == ResponseType.AGENT_BUILDER_CLARIFICATION_NEEDED.value:
+        return [f"{actor} asked the user in that chat: {result.get('message')}"]
+    return None
 
 
 async def _sent_at(session_id: str, message: ChatMessage | None) -> datetime | None:

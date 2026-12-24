@@ -162,7 +162,7 @@ def mock_turn(monkeypatch):
         "backend.copilot.tools.delegate_to_expert.run_copilot_turn_via_queue", turn
     )
     monkeypatch.setattr(
-        "backend.copilot.tools.delegate_to_expert.list_sub_workspace_files",
+        "backend.copilot.tools.delegated_answer.list_sub_workspace_files",
         AsyncMock(return_value=None),
     )
     return turn
@@ -404,8 +404,7 @@ class TestTheUserGoesOnInTheThread:
         parent, thread = await _delegate(mock_sessions)
         later = _ASKED_AT + timedelta(hours=1)
         files = AsyncMock(return_value=[])
-        for reader in (delegate_to_expert, delegated_answer):
-            monkeypatch.setattr(reader, "list_sub_workspace_files", files)
+        monkeypatch.setattr(delegated_answer, "list_sub_workspace_files", files)
 
         async def streams(**_):
             theirs = [
@@ -438,6 +437,57 @@ class TestTheUserGoesOnInTheThread:
         assert files.await_args and files.await_args.kwargs == (
             {"written_from": _ASKED_AT, "written_until": later} if went_on else {}
         )
+
+    @pytest.mark.asyncio
+    async def test_a_task_that_failed_is_not_told_as_the_stop_of_a_later_turn(
+        self, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        parent, thread = await _delegate(mock_sessions)
+        thread.messages = [_task_from(parent)]
+
+        async def fails(**_):
+            append_error_marker(thread, "The model is down", retryable=False)
+            _stop(thread, "between us", "Private")
+            return "completed", SessionResult(response_text="Private")
+
+        polled = await _poll(parent, thread, monkeypatch, wait=fails)
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert (polled.status, polled.response) == ("error", None)
+        assert "failed" in (polled.message or "")
+        assert "Private" not in polled.model_dump_json()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tool", ["delegate_to_expert", "get_sub_session_result"])
+    async def test_a_task_that_waits_for_its_card_says_so(
+        self, tool, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        """Also when its turn ended on the card, without a word after it."""
+        parent, thread = await _delegate(mock_sessions)
+        thread.messages = [_task_from(parent)]
+
+        async def holds(**_):
+            thread.messages = [*thread.messages, _held("review-1")]
+            return "completed", SessionResult()
+
+        if tool == "delegate_to_expert":
+            mock_turn.side_effect = holds
+            told = await DelegateToExpertTool()._execute(
+                user_id="alice",
+                session=parent,
+                expert_id="expert-b",
+                prompt="do it",
+                delegated_session_id=thread.session_id,
+            )
+        else:
+            told = await _poll(parent, thread, monkeypatch, wait=holds)
+
+        assert isinstance(told, SubSessionStatusResponse), told
+        assert (told.status, told.response) == (
+            "completed",
+            "Bea waits for the user's approval in that chat. It asks first.",
+        )
+        assert told.sub_autopilot_session_link
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("went_on", [False, True])
@@ -491,8 +541,7 @@ class TestTheUserGoesOnInTheThread:
         if tool == "delegate_to_expert":
             mock_turn.side_effect = streams
             unlisted = AsyncMock(return_value=None)
-            for reader in (delegate_to_expert, delegated_answer):
-                monkeypatch.setattr(reader, "list_sub_workspace_files", unlisted)
+            monkeypatch.setattr(delegated_answer, "list_sub_workspace_files", unlisted)
             waited = await DelegateToExpertTool()._execute(
                 user_id="alice",
                 session=parent,

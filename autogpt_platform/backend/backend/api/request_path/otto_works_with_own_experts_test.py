@@ -6,6 +6,7 @@ import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any, Literal
 from unittest.mock import AsyncMock, MagicMock
@@ -17,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, SecretStr
 
 from backend.api.request_path.conftest import Account, Accounts
 from backend.copilot import db as chat_db
-from backend.copilot import expert_reach, gate, tools
+from backend.copilot import expert_reach, gate, model, tools
 from backend.copilot.context import set_execution_context
 from backend.copilot.executor.utils import CoPilotExecutionEntry
 from backend.copilot.expert_context import build_expert_context
@@ -54,6 +55,7 @@ from backend.integrations.credential_scope import credential_scope
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.integrations.oauth.microsoft_services import COPILOT_SCOPES
 from backend.util import clients
+from backend.util.testing import cancel_left_running
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -635,12 +637,19 @@ async def test_a_waiting_chat_gets_what_was_saved_not_what_was_streamed(
     assert first is not None
     if tool == "get_sub_session_result":
         await _stored(**first.kwargs)
-    read = asyncio.Event()
+    reading, waits_for_the_save = asyncio.Event(), asyncio.Event()
     saving: list[asyncio.Task[Any]] = []
 
     async def reads(session_id: str) -> ChatSession | None:
-        read.set()
+        reading.set()
         return await get_saved_chat_session(session_id)
+
+    @asynccontextmanager
+    async def lock(session_id: str) -> AsyncIterator[bool]:
+        if reading.is_set():
+            waits_for_the_save.set()
+        async with _get_session_lock(session_id) as locked:
+            yield locked
 
     async def save(asked: dict[str, Any] | None) -> None:
         rows = [
@@ -663,9 +672,8 @@ async def test_a_waiting_chat_gets_what_was_saved_not_what_was_streamed(
     async def save_slowly(asked: dict[str, Any] | None, begun: asyncio.Event) -> None:
         async with _get_session_lock(thread_id):
             begun.set()
-            await read.wait()
-            # A read that doesn't wait for the save is through by now.
-            await asyncio.sleep(0.3)
+            # Nothing is saved before the read waits: one that doesn't finds nothing.
+            await waits_for_the_save.wait()
             await save(asked)
         await invalidate_session_cache(thread_id)
 
@@ -686,22 +694,26 @@ async def test_a_waiting_chat_gets_what_was_saved_not_what_was_streamed(
         return "completed", SessionResult(response_text="Quiet, mostly. Private")
 
     monkeypatch.setattr(delegated_answer, "get_saved_chat_session", reads)
+    monkeypatch.setattr(model, "_get_session_lock", lock)
     company.turns.side_effect = streams
     monkeypatch.setattr(get_sub_session_result, "wait_for_session_result", streams)
-    if tool == "delegate_to_expert":
-        waited = await _tool(
-            company.otto,
-            tool,
-            envelope=_a_turn_of(company.otto),
-            expert_id=company.noor,
-            prompt="Sum up the week.",
-            delegated_session_id=thread_id,
-        )
-    else:
-        waited = await _tool(
-            company.otto, tool, sub_session_id=thread_id, wait_if_running=5
-        )
-    await asyncio.gather(*saving)
+    try:
+        if tool == "delegate_to_expert":
+            waited = await _tool(
+                company.otto,
+                tool,
+                envelope=_a_turn_of(company.otto),
+                expert_id=company.noor,
+                prompt="Sum up the week.",
+                delegated_session_id=thread_id,
+            )
+        else:
+            waited = await _tool(
+                company.otto, tool, sub_session_id=thread_id, wait_if_running=5
+            )
+    finally:
+        # Through by now, unless the read didn't wait for it.
+        await cancel_left_running(*saving)
 
     assert "Private" not in json.dumps(waited)
     if saved == "not at all":

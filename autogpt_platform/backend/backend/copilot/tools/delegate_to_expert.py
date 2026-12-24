@@ -71,7 +71,6 @@ from .run_sub_session import (
     MAX_SUB_SESSION_WAIT_SECONDS,
     apply_delegated_expert,
     discard_unused_sub_session,
-    list_sub_workspace_files,
     response_from_outcome,
 )
 from .stopped_sub_session import stopped_response, stopped_while_waiting
@@ -393,13 +392,11 @@ async def run_delegated_turn(
     stopped = await stopped_while_waiting(outcome, inner_session_id)
     if answer is not None:
         outcome, result, stopped = answer.outcome, answer.result, answer.stopped
-    workspace_files = None
-    if outcome == "completed":
-        workspace_files = (
-            await files_of_the_task(user_id, inner_session_id, answer.asked)
-            if answer is not None and answer.asked is not None
-            else await list_sub_workspace_files(user_id, inner_session_id)
-        )
+    workspace_files = (
+        await files_of_the_task(user_id, inner_session_id, answer.asked)
+        if answer is not None and outcome == "completed"
+        else None
+    )
     delegated = (
         stopped_response(
             stopped,

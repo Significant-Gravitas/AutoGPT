@@ -57,6 +57,7 @@ from backend.data.tenancy import ResourceAccess
 
 from .base import BaseTool
 from .delegated_answer import (
+    SavedAnswer,
     answer_in,
     files_of_the_task,
     no_answer,
@@ -261,6 +262,7 @@ class GetSubSessionResultTool(BaseTool):
         result: SessionResult
         stopped: ChatSession | None = None
         waited = False
+        answer: SavedAnswer | None = None
         # In a teammate's own chat, only the task this chat gave it.
         asked = delegated_turn(sub, session.session_id) if borrowed else None
         # The queue holds a turn whose message isn't in the chat yet. It may be
@@ -333,8 +335,10 @@ class GetSubSessionResultTool(BaseTool):
         elapsed = time.monotonic() - started_at
 
         # Not for a background child, whose record says how it ended: one that ran
-        # out of time can leave the same marker as a stopped one.
-        if stopped is None and waited and recorded is None:
+        # out of time can leave the same marker as a stopped one. Nor for an answer
+        # from the task's rows, which says so itself: a later Stop there is of a turn
+        # of the user's.
+        if answer is None and waited and recorded is None:
             stopped = await stopped_while_waiting(outcome, inner_session_id)
         if stopped is not None:
             return apply_delegated_expert(
