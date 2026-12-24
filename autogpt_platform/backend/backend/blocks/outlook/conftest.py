@@ -111,6 +111,7 @@ async def run_block(
     block: Block,
     zone: str = "America/New_York",
     credentials: OAuth2Credentials = TEST_CREDENTIALS,
+    node_exec_id: str = "",
     **inputs: Any,
 ) -> dict[str, Any]:
     """The block's outputs by name; the last one wins for a repeated name."""
@@ -123,5 +124,6 @@ async def run_block(
             {"credentials": TEST_CREDENTIALS_INPUT, **inputs},
             credentials=credentials,
             execution_context=context,
+            node_exec_id=node_exec_id,
         )
     }

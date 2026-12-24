@@ -130,9 +130,7 @@ class OutlookCreateEventBlock(Block):
             await _check_teams(api, path)
         reply = await api.post(
             f"{path}/events",
-            # Microsoft makes one event for repeats that carry the same key, so
-            # a lost reply can be asked for again without inviting guests twice.
-            {**event, "transactionId": str(uuid.uuid4())},
+            event,
             prefer=UTC_TIMES,
             unknown=CHECK_CALENDAR,
             repeatable=True,
@@ -145,13 +143,20 @@ class OutlookCreateEventBlock(Block):
         *,
         credentials: MicrosoftCredentials,
         execution_context: ExecutionContext,
+        node_exec_id: str = "",
         **kwargs,
     ) -> BlockOutput:
         check_addresses(guest_emails=input_data.guest_emails)
         zone = chosen_zone(input_data.time_zone, execution_context.user_timezone)
-        event = await self.create_event(
-            credentials, input_data.calendar, _new_event(input_data, zone)
+        details = _new_event(input_data, zone)
+        # Microsoft makes one event for repeats that carry the same key, so a
+        # lost reply or a restarted step does not invite the guests twice.
+        details["transactionId"] = str(
+            uuid.uuid5(uuid.NAMESPACE_OID, node_exec_id)
+            if node_exec_id
+            else uuid.uuid4()
         )
+        event = await self.create_event(credentials, input_data.calendar, details)
         yield "event_id", event.id
         yield "event_link", event.web_link
         if event.online_meeting.join_url:

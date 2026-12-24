@@ -318,6 +318,19 @@ async def test_a_teams_meeting_returns_its_link(graph: FakeGraph):
     assert graph.calls[-1].body["onlineMeetingProvider"] == "teamsForBusiness"
 
 
+async def test_a_restarted_step_does_not_invite_the_guests_again(graph: FakeGraph):
+    graph.on("POST", "/me/calendar/events", reply(event(), 201))
+    for step in ("step-1", "step-1", "step-2"):
+        await run_block(
+            OutlookCreateEventBlock(),
+            node_exec_id=step,
+            event_title="Wall",
+            start_time="2026-10-05T10:00:00",
+        )
+    first, restarted, another = (call.body["transactionId"] for call in graph.calls)
+    assert first == restarted != another
+
+
 async def test_no_guest_is_invited_when_teams_is_not_available(graph: FakeGraph):
     graph.on("GET", "/me/calendar", reply({"id": "k"}))
     with pytest.raises(BlockExecutionError, match="can't add Teams meetings"):
