@@ -54,8 +54,20 @@ def _session(
     # assertion would pass even if the kwarg were dropped.
     sess.metadata.origin = origin
     sess.expert_id = expert_id
+    sess.is_multiplayer = False
+    sess.external_team_id_restriction = None
     sess.messages = []
     return sess
+
+
+@pytest.fixture(autouse=True)
+def still_in_reach(monkeypatch):
+    """Asked again after a wait. `otto_works_with_own_experts_test.py` has it say no."""
+    for module in ("delegate_to_expert", "get_sub_session_result"):
+        monkeypatch.setattr(
+            f"backend.copilot.tools.{module}.still_reaches",
+            AsyncMock(return_value=True),
+        )
 
 
 def _card_retry_session(name: str) -> MagicMock:
@@ -809,14 +821,21 @@ class TestValidation:
         assert isinstance(r, ErrorResponse)
         assert "paused" in r.message
 
+    @pytest.mark.parametrize(
+        ("elsewhere", "others_read"),
+        [("organization_id", False), ("team_id", True)],
+    )
     @pytest.mark.asyncio
     async def test_target_from_another_workspace_is_rejected(
-        self, roster, mock_turn, mock_sessions
+        self, roster, mock_turn, mock_sessions, elsewhere, others_read
     ):
-        roster["expert-b"].team_id = "other-team"
+        """Another organization's; another team's, where others are in the chat."""
+        setattr(roster["expert-b"], elsewhere, "another")
+        session = _session()
+        session.is_multiplayer = others_read
         response = await DelegateToExpertTool()._execute(
             user_id="alice",
-            session=_session(),
+            session=session,
             expert_id="expert-b",
             prompt="hi",
         )

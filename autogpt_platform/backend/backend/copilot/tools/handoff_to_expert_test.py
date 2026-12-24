@@ -55,6 +55,9 @@ def _session(
     sess.metadata.autopilot_mode = None
     sess.metadata.source_platform = source_platform
     sess.expert_id = expert_id
+    sess.is_multiplayer = False
+    sess.external_team_id_restriction = None
+    sess.messages = []
     return sess
 
 
@@ -318,14 +321,21 @@ class TestGuards:
         assert isinstance(r, ErrorResponse)
         assert "paused" in r.message
 
+    @pytest.mark.parametrize(
+        ("elsewhere", "others_read"),
+        [("organization_id", False), ("team_id", True)],
+    )
     @pytest.mark.asyncio
     async def test_target_from_another_workspace_is_rejected(
-        self, roster, mock_turn, mock_sessions
+        self, roster, mock_turn, mock_sessions, elsewhere, others_read
     ):
-        roster["expert-b"].team_id = "other-team"
+        """Another organization's; another team's, where others are in the chat."""
+        setattr(roster["expert-b"], elsewhere, "another")
+        session = _session()
+        session.is_multiplayer = others_read
         response = await HandoffToExpertTool()._execute(
             user_id="alice",
-            session=_session(),
+            session=session,
             expert_id="expert-b",
             prompt="hi",
         )
