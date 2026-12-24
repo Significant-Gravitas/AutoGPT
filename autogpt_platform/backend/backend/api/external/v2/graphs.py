@@ -142,9 +142,13 @@ async def create_graph(
     # Before the writes: a graph that fails activation must not be saved, and
     # the credential edits activation makes must be.
     if graph.is_active:
-        graph = await before_graph_activate(graph, user_id=auth.user_id)
+        graph = await before_graph_activate(
+            graph, user_id=auth.user_id, organization_id=auth.organization_id
+        )
     else:
-        await clear_unowned_auto_credentials(graph, auth.user_id)
+        await clear_unowned_auto_credentials(
+            graph, auth.user_id, organization_id=auth.organization_id
+        )
 
     saved = await graph_db.create_graph(
         graph,
@@ -210,9 +214,13 @@ async def update_graph(
     graph.validate_graph(for_run=False)
     # Before the write, for the same reason as in create_graph.
     if graph.is_active:
-        graph = await before_graph_activate(graph, user_id=auth.user_id)
+        graph = await before_graph_activate(
+            graph, user_id=auth.user_id, organization_id=auth.organization_id
+        )
     else:
-        await clear_unowned_auto_credentials(graph, auth.user_id)
+        await clear_unowned_auto_credentials(
+            graph, auth.user_id, organization_id=auth.organization_id
+        )
 
     new_graph_version = await graph_db.create_graph(
         graph,
@@ -375,7 +383,9 @@ async def set_active_version(
     current_active_graph = next((v for v in versions if v.is_active), None)
 
     new_active_graph = await before_graph_activate(
-        new_active_graph, user_id=auth.user_id
+        new_active_graph,
+        user_id=auth.user_id,
+        organization_id=new_active_graph.organization_id,
     )
     # Before the flag flips, as in update_graph: this can refuse (409), and
     # would leave the graph active on a version its library entry isn't on.

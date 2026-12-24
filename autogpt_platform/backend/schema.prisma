@@ -241,7 +241,8 @@ model User {
   AgentPresets         AgentPreset[]
   LibraryAgents        LibraryAgent[]
   LibraryFolders       LibraryFolder[]
-  OwnedExperts         Expert[]
+  OwnedExperts         Expert[]                 @relation("ExpertOwner")
+  ExpertsCreated       Expert[]                 @relation("ExpertCreatedBy")
   ExpertPods           ExpertPod[]
   SkillLearningSources SkillLearningSource[]
   SkillLearningReviews SkillLearningReview[]
@@ -1772,9 +1773,19 @@ model Expert {
   createdAt DateTime @default(now())
   updatedAt DateTime @default(now()) @updatedAt
 
-  // null for roster templates; set on hire
+  // Who owns a hire (see OwnerType): the person in ownerUserId, or, with TEAM,
+  // the team in teamId. A team's has no ownerUserId, so it never goes with a
+  // person, and is visible to its TEAM. ORG is unused. A roster template is
+  // USER with no ownerUserId.
+  // SQL-only: the check Expert_owner_matches_placement.
+  ownerType   OwnerType @default(USER)
   ownerUserId String?
-  OwnerUser   User?   @relation(fields: [ownerUserId], references: [id], onDelete: Cascade)
+  OwnerUser   User?     @relation("ExpertOwner", fields: [ownerUserId], references: [id], onDelete: Cascade)
+
+  // Who hired or raised a team's expert: kept when they leave, null once their
+  // account is erased. Null on a person's own.
+  createdByUserId String?
+  CreatedBy       User?   @relation("ExpertCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
 
   name             String
   avatarUrl        String?
@@ -1878,8 +1889,11 @@ model Expert {
 
   // Hire idempotency: one hired copy per (user, organization, template). Postgres allows
   // multiple NULL ownerUserId rows, so templates are unaffected.
+  // SQL-only: Expert_teamId_sourceTemplateId_team_owned_key, one hired copy per
+  // (team, template) among the experts teams own.
   @@unique([ownerUserId, organizationId, sourceTemplateId])
   @@index([ownerUserId, isArchived])
+  @@index([createdByUserId])
   @@index([isTemplate, isArchived])
   @@index([teamId])
   @@index([organizationId])
@@ -1914,6 +1928,7 @@ model ExpertWorkflow {
   // Duplicate install on an expert returns the existing row.
   @@unique([expertId, storeListingVersionId])
   @@index([expertId, createdAt, id])
+  @@index([libraryAgentId])
 }
 
 enum ExpertSetupStatus {
@@ -2855,6 +2870,11 @@ enum CreditTransactionType {
 //////////   ORGANIZATION ORGANIZATION & WORKSPACE ENUMS TEAM ENUMS    /////////////
 ////////////////////////////////////////////////////////////
 ////////////////////////////////////////////////////////////
+
+enum TeamExpertManagers {
+  ADMINS
+  MEMBERS
+}
 
 enum TeamJoinPolicy {
   OPEN
@@ -3947,6 +3967,8 @@ model Team {
   description     String?
   isDefault       Boolean        @default(false)
   joinPolicy      TeamJoinPolicy @default(OPEN)
+  // Who may hire, change, pause and archive the experts this team owns.
+  expertManagers  TeamExpertManagers @default(ADMINS)
   orgId           String
   archivedAt      DateTime?
   createdByUserId String?
