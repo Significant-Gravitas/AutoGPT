@@ -1,4 +1,5 @@
-"""What the settings accept for the MCP server's own host (MCP_BASE_URL)."""
+"""What the settings accept for the MCP server's own host (MCP_BASE_URL), and
+for the Muse ownership tokens that host answers."""
 
 import pytest
 from pydantic import ValidationError
@@ -13,7 +14,12 @@ FRONTEND = "https://app.example.com"
 def no_configured_urls(monkeypatch: pytest.MonkeyPatch) -> None:
     """The environment outranks a Config's arguments, so a configured URL
     would replace the test's own."""
-    for name in ("MCP_BASE_URL", "PLATFORM_BASE_URL", "FRONTEND_BASE_URL"):
+    for name in (
+        "MCP_BASE_URL",
+        "PLATFORM_BASE_URL",
+        "FRONTEND_BASE_URL",
+        "MUSE_CHALLENGE_TOKENS",
+    ):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -95,3 +101,36 @@ def test_another_port_on_the_platforms_host_is_a_host_of_its_own() -> None:
     config = _config("http://localhost:8007", platform="http://localhost:8006")
 
     assert config.mcp_base_url == "http://localhost:8007"
+
+
+@pytest.mark.parametrize(
+    "token",
+    ["short", "has space", "../../../etc", "a/b/c/d/e", "%2e%2e%2fhidden", "x" * 201],
+)
+def test_a_muse_token_that_isnt_one_plain_path_segment_stops_startup(
+    token: str,
+) -> None:
+    with pytest.raises(ValidationError, match="muse_challenge_tokens"):
+        Config(_env_file=None, muse_challenge_tokens=[token])
+
+
+def test_a_muse_token_is_kept_as_issued() -> None:
+    token = "mct_3f9a.2b7c-1d~X"
+    config = Config(_env_file=None, muse_challenge_tokens=[token])
+
+    assert config.muse_challenge_tokens == [token]
+
+
+def test_muse_tokens_are_read_from_the_environment_as_a_json_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MUSE_CHALLENGE_TOKENS", '["mct_3f9a2b7c1d", "an-older-token"]')
+
+    assert Config(_env_file=None).muse_challenge_tokens == [
+        "mct_3f9a2b7c1d",
+        "an-older-token",
+    ]
+
+
+def test_no_muse_token_is_listed_out_of_the_box() -> None:
+    assert Config.model_fields["muse_challenge_tokens"].default == []

@@ -654,6 +654,18 @@ function pausePart(msg: SessionChatMessage, pause: TurnPause): UiPart {
   } as UiPart;
 }
 
+// What the backend saves for a call the turn cut short, whatever its message to
+// the model says (`INTERRUPTED_TOOL_OUTPUT` in `copilot/sdk/response_adapter.py`).
+// A tool's own result can say it was interrupted, and its output must still show.
+function isInterruptedToolOutput(output: unknown) {
+  return (
+    output !== null &&
+    typeof output === "object" &&
+    "type" in output &&
+    output.type === "tool_call_interrupted"
+  );
+}
+
 function toolCallPart(rawToolCall: unknown, ctx: RowPartsContext) {
   if (!rawToolCall || typeof rawToolCall !== "object") return null;
   const toolCall = rawToolCall as {
@@ -673,10 +685,18 @@ function toolCallPart(rawToolCall: unknown, ctx: RowPartsContext) {
   };
   const output = ctx.toolOutputsByCallId.get(toolCallId);
   if (output !== undefined) {
+    const parsed = typeof output === "string" ? safeJsonParse(output) : output;
+    if (isInterruptedToolOutput(parsed)) {
+      return {
+        ...base,
+        state: "output-error",
+        errorText: "Interrupted",
+      } as UiPart;
+    }
     return {
       ...base,
       state: "output-available",
-      output: typeof output === "string" ? safeJsonParse(output) : output,
+      output: parsed,
     } as UiPart;
   }
   // Session is complete (no active stream) but this tool call has no output

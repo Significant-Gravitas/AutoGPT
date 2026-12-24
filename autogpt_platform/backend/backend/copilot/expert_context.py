@@ -186,9 +186,13 @@ async def build_expert_context(
     *,
     organization_id: str | None = None,
     team_id: str | None = None,
+    others_read: bool,
     include_teammates: bool = True,
 ) -> list[ContextBlock]:
     """Build the expert/team context blocks for the first user message.
+
+    The roster has the person's experts anywhere in the organization, or, in a
+    chat that other people read, those of its own team (``expert_reach``).
 
     ``include_teammates=False`` drops the roster from an expert session's
     prefix. The kickoff turn uses it: the card must come from the expert's
@@ -209,12 +213,14 @@ async def build_expert_context(
                 expert_id,
                 organization_id=organization_id,
                 team_id=team_id,
+                others_read=others_read,
                 include_teammates=include_teammates,
             )
         team = await _team_context(
             user_id,
             organization_id=organization_id,
             team_id=team_id,
+            others_read=others_read,
         )
         return _present(
             team,
@@ -232,6 +238,7 @@ async def _expert_session_context(
     *,
     organization_id: str,
     team_id: str | None,
+    others_read: bool,
     include_teammates: bool,
 ) -> list[ContextBlock]:
     async def _load_teammates() -> ContextBlock | None:
@@ -244,6 +251,7 @@ async def _expert_session_context(
                 user_id,
                 organization_id=organization_id,
                 team_id=team_id,
+                others_read=others_read,
                 exclude_expert_id=expert_id,
             )
         except Exception as e:
@@ -263,7 +271,9 @@ async def _expert_session_context(
     # only here.
     if expert is None or expert.is_archived:
         return _present(render_expert_computer_block())
-    if not await _expert_matches_workspace(user_id, expert, organization_id, team_id):
+    if expert.team_id != team_id or not await works_in_organization(
+        user_id, expert, organization_id
+    ):
         return _present(render_expert_computer_block())
     return _present(
         render_expert_workflows_block(expert),
@@ -396,6 +406,7 @@ async def _team_context(
     *,
     organization_id: str,
     team_id: str | None,
+    others_read: bool,
     exclude_expert_id: str | None = None,
 ) -> ContextBlock | None:
     """Roster block for the first user message.
@@ -417,10 +428,14 @@ async def _team_context(
     experts = await experts_db().list_experts(
         user_id, with_metrics=False, organization_id=organization_id
     )
-    candidates = [e for e in experts if e.id != exclude_expert_id]
+    candidates = [
+        e
+        for e in experts
+        if e.id != exclude_expert_id and (not others_read or e.team_id == team_id)
+    ]
     matches = await asyncio.gather(
         *(
-            _expert_matches_workspace(user_id, expert, organization_id, team_id)
+            works_in_organization(user_id, expert, organization_id)
             for expert in candidates
         )
     )
@@ -469,20 +484,19 @@ def render_team_context(
     )
 
 
-async def _expert_matches_workspace(
-    user_id: str,
-    expert: Expert,
-    organization_id: str,
-    team_id: str | None,
+async def works_in_organization(
+    user_id: str, expert: Expert, organization_id: str | None
 ) -> bool:
-    if (expert.organization_id, expert.team_id) != (organization_id, team_id):
+    """Whether *expert* is an active one of *user_id*'s own that is in
+    *organization_id*, in a place they can still work in."""
+    if expert.organization_id != organization_id:
         return False
     try:
-        scope = await experts_db().resolve_private_expert_tenancy(user_id, expert.id)
+        place = await experts_db().resolve_private_expert_tenancy(user_id, expert.id)
     except Exception as e:
-        logger.warning(f"Failed to validate expert workspace for {expert.id}: {e}")
+        logger.warning(f"Could not check where expert {expert.id} works: {e}")
         return False
-    return scope == (organization_id, team_id)
+    return place == (expert.organization_id, expert.team_id)
 
 
 def _team_rule(*, exclude_expert_id: str | None) -> str:
