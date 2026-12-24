@@ -220,7 +220,13 @@ async function missing(run: Home, tag: string, record: ReleaseRecord, releases: 
     await save(run, tag, record);
     return;
   }
-  await takeDown(run, tag, record, "gone");
+  const removed = await takeDown(run, tag, record, "gone");
+  if (removed) {
+    log("removed_by_others", { tag, post: record.postId, removedBy: removed.removedBy ?? null });
+    run.done.push(`${name(tag)} is no longer published on GitHub, and its post was already removed, so the app leaves it.`);
+    await note(run, tag, record, "removed", notes.removed(tag, removed.permalink, removed.removedBy === "moderator"));
+    return;
+  }
   log("gone", { tag, post: record.postId });
   run.done.push(`${name(tag)} is no longer published on GitHub, so its post was removed. It comes back if the release is published again.`);
 }
@@ -299,7 +305,8 @@ async function firstPost(run: Home, release: Release, rendered: Rendered, previo
 
 // Reads the post, and returns it while it is up. The app never approves its
 // own post: one AutoModerator or Reddit's filters hold waits for a moderator,
-// and modmail hears once. Any other removal is left alone and reported.
+// and modmail hears once. Any other removal is left alone and reported, a
+// moderator's removal of a held post from the mod queue included.
 async function watch(run: Home, tag: string, record: ReleaseRecord): Promise<PostState | null> {
   const postId = record.postId as string;
   const post = await run.deps.reddit.readPost(postId);
@@ -307,7 +314,7 @@ async function watch(run: Home, tag: string, record: ReleaseRecord): Promise<Pos
     if (record.held) await approved(run, tag, record);
     return post;
   }
-  if (record.held) return null;
+  if (record.held && post.removedBy !== "moderator") return null;
   if (heldByFilter(post)) {
     record.held = true;
     log("held", { tag, post: postId, removedBy: post.removedBy ?? null });
@@ -315,7 +322,7 @@ async function watch(run: Home, tag: string, record: ReleaseRecord): Promise<Pos
     await note(run, tag, record, "held", notes.held(name(tag), post.permalink));
     return null;
   }
-  record.status = "removed";
+  Object.assign(record, { status: "removed", held: false });
   log("removed_by_others", { tag, post: postId, removedBy: post.removedBy ?? null });
   run.done.push(`The post for ${name(tag)} was removed, so the app leaves it.`);
   await note(run, tag, record, "removed", notes.removed(tag, post.permalink, post.removedBy === "moderator"));
@@ -377,10 +384,17 @@ async function bringBack(run: Home, tag: string, record: ReleaseRecord, rendered
 }
 
 // Removes the post as a moderator, which can be undone, and drops its
-// highlight.
-async function takeDown(run: Home, tag: string, record: ReleaseRecord, status: "gone" | "removed"): Promise<void> {
+// highlight. A post a moderator or Reddit already removed is left as it is,
+// and recorded as removed so the app never puts it back by itself; that post
+// is returned.
+async function takeDown(run: Home, tag: string, record: ReleaseRecord, status: "gone" | "removed"): Promise<PostState | null> {
   const postId = record.postId as string;
-  await run.deps.reddit.remove(postId);
+  const post = await run.deps.reddit.readPost(postId);
+  const byOthers = post.removed && !heldByFilter(post) && post.removedBy !== "author";
+  // A held post that is up was approved since the app last looked. One the
+  // filters hold now stays held, so the app never approves it.
+  record.held = post.removed && !byOthers && (record.held || heldByFilter(post));
+  if (!byOthers) await run.deps.reddit.remove(postId);
   if (record.highlighted) {
     try {
       await run.deps.reddit.unhighlight(postId);
@@ -389,8 +403,9 @@ async function takeDown(run: Home, tag: string, record: ReleaseRecord, status: "
     }
     record.highlighted = false;
   }
-  Object.assign(record, { status, missing: 0 });
+  Object.assign(record, { status: byOthers ? "removed" : status, missing: 0 });
   await save(run, tag, record);
+  return byOthers ? post : null;
 }
 
 // In place of the app's highlight on an earlier release's post, when this is
@@ -436,7 +451,11 @@ export async function syncHome(base: Run, tag: string): Promise<string> {
   const record = run.records.get(tag);
   if (!release || !isLive(release)) {
     if (record?.status === "posted") {
-      await takeDown(run, tag, record, "gone");
+      const removed = await takeDown(run, tag, record, "gone");
+      if (removed) {
+        log("removed_by_others", { tag, post: record.postId, removedBy: removed.removedBy ?? null });
+        return `${name(tag)} isn't published on GitHub, and its post was already removed.`;
+      }
       log("gone", { tag, post: record.postId });
       return `${name(tag)} isn't published on GitHub, so its post was removed.`;
     }
@@ -488,7 +507,11 @@ export async function removeHome(base: Run, tag: string): Promise<string> {
   const record = run.records.get(tag);
   if (!record?.postId) return `No post is recorded for ${name(tag)}.`;
   if (record.status === "removed") return `The post for ${name(tag)} is already removed.`;
-  await takeDown(run, tag, record, "removed");
+  const removed = await takeDown(run, tag, record, "removed");
+  if (removed) {
+    log("removed_by_others", { tag, post: record.postId, removedBy: removed.removedBy ?? null });
+    return `The post for ${name(tag)} is already removed.`;
+  }
   log("removed", { tag, post: record.postId });
   return `Removed the post for ${name(tag)}. Sync a release post puts it back.`;
 }

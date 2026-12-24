@@ -174,6 +174,22 @@ describe("a crosspost", () => {
     expect(world.reddit.count("approve")).toBe(0);
   });
 
+  test("held by the filters and then removed by a moderator here stays removed, and isn't read again", async () => {
+    const world = makeWorld();
+    const original = await homePost(world);
+    world.reddit.heldBy = "automod_filtered";
+    await tick(world);
+    const [crosspost] = crossposts(world);
+    crosspost.removedBy = "moderator";
+    await tick(world);
+    expect((await readCrossposts()).get(original.id)).toMatchObject({ status: "removed", held: false });
+
+    const reads = world.reddit.count("readPost");
+    await tick(world);
+    expect(world.reddit.count("readPost")).toBe(reads);
+    expect(world.reddit.count("approve")).toBe(0);
+  });
+
   test("taken down with r/AutoGPT's post stays down if Reddit removes it meanwhile", async () => {
     const world = makeWorld();
     const original = await homePost(world);

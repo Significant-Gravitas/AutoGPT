@@ -254,10 +254,12 @@ describe("mentions", () => {
         "Thanks u/someone, /u/other and U/Caps",
         "[u/linked](https://agpt.co/x) and (u/inside) and\tu/tabbed",
         "Join r/AutoGPT",
+        "Ask _u/emphasised_",
       ),
       PLAIN,
     );
-    expect(rendered.highlights).not.toMatch(/(^|[^\p{L}\p{N}_/])\/?u\/[A-Za-z0-9_-]/iu);
+    expect(rendered.highlights).not.toMatch(/(^|[^\p{L}\p{N}/])\/?u\/[A-Za-z0-9_-]/iu);
+    expect(rendered.highlights).toContain(`_u${ZWSP}/emphasised_`);
     expect(rendered.highlights).toContain(`u${ZWSP}/someone`);
     expect(rendered.highlights).toContain(`/u${ZWSP}/other`);
     expect(rendered.highlights).toContain(`U${ZWSP}/Caps`);
@@ -360,6 +362,27 @@ describe("links", () => {
         expect(body, definition).not.toContain("evil");
       }
     }
+  });
+
+  it("never come from a definition with escaped quotes, a spaced <target>, a title over two lines or an escaped bracket", () => {
+    for (const [bullet, definition] of [
+      ["See [d] now.", String.raw`[d]: //evil.example/path "Say \"hi\""`],
+      ["See [d] now.", String.raw`[d]: //evil.example/path 'It\'s'`],
+      ["See [d] now.", `[d]: <//evil.example/a path> "Title"`],
+      ["See [d] now.", `[d]: //evil.example/path "It's a title\nover two lines"`],
+      ["See [d] now.", `- [d]: //evil.example/path (A title\nover two lines)`],
+      ["See [d] now.", `[d]:\n<//evil.example/a path>`],
+      [String.raw`See [a\]b] now.`, String.raw`[a\]b]: //evil.example/path`],
+    ]) {
+      const notes = `## ✨ Highlights\n\n- ${bullet}\n\n${definition}\n`;
+      const { highlights, body } = render(TAG, notes, PLAIN);
+      expect(highlights, definition).toContain(bullet);
+      expect(body, definition).not.toContain("evil");
+    }
+    // A quoted word in a sentence after a label isn't a title.
+    expect(highlightsOf(highlightsNotes('[Beta]: the "Agent Builder" editor, for everyone'))).toContain(
+      '[Beta]: the "Agent Builder" editor, for everyone',
+    );
   });
 
   it("never come from a definition whose label spans lines", () => {

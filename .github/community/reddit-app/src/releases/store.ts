@@ -62,7 +62,7 @@ const REFUSED = "releases:github:refused";
 // Notes modmail hears once, not with every release: the value is what it heard.
 const NOTED = "releases:noted:";
 // The app's account has put on its Bot user flair.
-const BOT_FLAIR_SET = "bot-flair-set";
+const BOT_FLAIR_SET = "releases:bot-flair-set";
 
 function parse<T>(stored: Record<string, string>): Map<string, T> {
   return new Map(Object.entries(stored).map(([key, json]) => [key, JSON.parse(json) as T]));

@@ -89,7 +89,7 @@
       "paused": {
         "type": "string",
         "label": "Paused",
-        "helpText": "Developer only. on stops the app in every subreddit; anything else lets it run.",
+        "helpText": "Developer only. \"on\" stops the app in every subreddit; anything else lets it run.",
         "defaultValue": ""
       },
       "testSubreddit": {

@@ -8,4 +8,4 @@ These terms cover the Reddit app `autogpt-official-bot`, which posts AutoGPT Pla
 - Its code is open source, under the MIT License: [.github/community/reddit-app](https://github.com/Significant-Gravitas/AutoGPT/tree/dev/.github/community/reddit-app).
 - Questions: open an issue at [github.com/Significant-Gravitas/AutoGPT](https://github.com/Significant-Gravitas/AutoGPT/issues), or message the moderators of r/AutoGPT.
 
-How the app handles data: [Privacy](PRIVACY.md).
+How the app handles data: [Privacy](https://github.com/Significant-Gravitas/AutoGPT/blob/dev/.github/community/reddit-app/PRIVACY.md).

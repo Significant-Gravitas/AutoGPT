@@ -177,7 +177,16 @@ async function mirror(run: Crossposts, original: string, record: CrosspostRecord
   const { reddit } = run.deps;
   const release = releaseName(record.title);
   if (record.held) {
-    if ((await reddit.readPost(record.crosspost)).removed) return;
+    const post = await reddit.readPost(record.crosspost);
+    if (post.removed) {
+      // A moderator here removed it from the mod queue: down until a sync.
+      if (post.removedBy === "moderator") {
+        Object.assign(record, { status: "removed", held: false });
+        await save(run, original, record);
+        log("crosspost_removed_by_others", { original, crosspost: record.crosspost });
+      }
+      return;
+    }
     await approved(run, original, record);
   }
   const home = await reddit.readPost(original);

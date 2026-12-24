@@ -46,7 +46,7 @@ The footer's link to agpt.co is tagged `utm_content=r-autogpt`, so AutoGPT can c
 
 **Updates are yours to press.** A new version of the app never installs itself. When one is out, a moderator presses Update on the app's page in the App Directory. Until then the version you installed keeps working.
 
-**To stop the app at once,** turn off "Post releases automatically". A release that comes out while it's off waits for a sync once it's over 24 hours old. Uninstalling also stops the app, but deletes its records.
+**To stop the app at once,** turn off "Post releases automatically". A release that comes out while it's off still posts by itself if you turn it back on within 24 hours of the release; after that, it takes a sync. Uninstalling also stops the app, but deletes its records.
 
 ## Moderator menu
 
@@ -89,7 +89,7 @@ The app keeps, in its own storage on Reddit, separate for each subreddit:
 
 Nothing about any redditor is stored. Uninstalling the app deletes all of it.
 
-[Terms](TERMS.md) · [Privacy](PRIVACY.md)
+[Terms](https://github.com/Significant-Gravitas/AutoGPT/blob/dev/.github/community/reddit-app/TERMS.md) · [Privacy](https://github.com/Significant-Gravitas/AutoGPT/blob/dev/.github/community/reddit-app/PRIVACY.md)
 
 ## For the AutoGPT team
 

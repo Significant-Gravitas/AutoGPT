@@ -282,6 +282,28 @@ describe("when GitHub fails", () => {
     expect(world.reddit.calls).toEqual([]);
   });
 
+  test("a wait GitHub gives is never longer than an hour", async () => {
+    const waits: Record<string, string>[] = [
+      { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String((NOW + 30 * DAY) / 1000) },
+      { "retry-after": String((30 * DAY) / 1000) },
+    ];
+    for (const headers of waits) {
+      await redis.del("releases:github:wait-until");
+      const world = makeWorld();
+      world.github.failing = 403;
+      world.github.failingHeaders = headers;
+      await tick(world);
+      expect((await menu(world, ENDPOINTS.checkMenu)).showToast, JSON.stringify(headers)).toBe(
+        "GitHub asked the app to wait until 2026-12-19T13:15:00.000Z, so nothing changed yet.",
+      );
+
+      world.github.failing = null;
+      world.clock.now += HOUR;
+      await tick(world);
+      expect(world.github.requests, JSON.stringify(headers)).toHaveLength(2);
+    }
+  });
+
   test("a release published while reads failed posts on the first read that works, up to 7 days after it came out", async () => {
     const world = makeWorld();
     await tick(world);
@@ -448,6 +470,87 @@ describe("when something goes wrong on Reddit", () => {
     await tick(world);
     expect(post.removed).toBe(true);
     expect(world.reddit.count("approve")).toBe(0);
+    expect((await record())?.status).toBe("removed");
+  });
+
+  test("a post a moderator removed before its release went is left removed and reported, and stays down when the release returns", async () => {
+    const world = makeWorld();
+    const post = await posted(world);
+    Object.assign(post, { removed: true, removedBy: "moderator" });
+    world.github.remove(TAG);
+    await tick(world);
+    await tick(world);
+    expect(world.reddit.count("remove")).toBe(0);
+    expect(world.reddit.highlights).toEqual([]);
+    expect(await record()).toMatchObject({ status: "removed", highlighted: false });
+    expect(subjects(world)).toEqual(["The release post for AutoGPT Platform v0.12.5 was removed"]);
+
+    world.github.add(TAG);
+    await tick(world);
+    expect(post).toMatchObject({ removed: true, removedBy: "moderator" });
+    expect(world.reddit.count("approve")).toBe(0);
+    expect((await record())?.status).toBe("removed");
+  });
+
+  test("a held post a moderator removes from the mod queue is recorded as removed and reported, and isn't read again", async () => {
+    const world = makeWorld();
+    world.reddit.heldBy = "automod_filtered";
+    world.github.add(TAG);
+    await tick(world);
+    const [post] = world.reddit.own();
+    expect(await record()).toMatchObject({ status: "posted", held: true });
+
+    post.removedBy = "moderator";
+    await tick(world);
+    expect(await record()).toMatchObject({ status: "removed", held: false });
+    expect(subjects(world).at(-1)).toBe("The release post for AutoGPT Platform v0.12.5 was removed");
+    const reads = world.reddit.count("readPost");
+    await tick(world);
+    expect(world.reddit.count("readPost")).toBe(reads);
+    expect(world.reddit.count("approve")).toBe(0);
+  });
+
+  test("a post the filters take while its release is gone isn't approved by the app when the release returns", async () => {
+    const world = makeWorld();
+    const post = await posted(world);
+    world.github.remove(TAG);
+    Object.assign(post, { removed: true, removedBy: "reddit" });
+    await tick(world);
+    await tick(world);
+    expect(await record()).toMatchObject({ status: "gone", held: true });
+
+    world.github.add(TAG);
+    await tick(world);
+    expect(post.removed).toBe(true);
+    expect(world.reddit.count("approve")).toBe(0);
+    expect(await record()).toMatchObject({ status: "posted", held: true });
+  });
+
+  test("a held post a moderator approved just before its release went comes back with the release", async () => {
+    const world = makeWorld();
+    world.reddit.heldBy = "reddit";
+    world.github.add(TAG);
+    await tick(world);
+    const [post] = world.reddit.own();
+    Object.assign(post, { removed: false, removedBy: undefined });
+    world.github.remove(TAG);
+    await tick(world);
+    await tick(world);
+    expect(await record()).toMatchObject({ status: "gone", held: false });
+
+    world.github.add(TAG);
+    await tick(world);
+    expect(post.removed).toBe(false);
+    expect(await record()).toMatchObject({ status: "posted", held: false });
+  });
+
+  test("Remove says when the post is already removed, and leaves it as it is", async () => {
+    const world = makeWorld();
+    const post = await posted(world);
+    Object.assign(post, { removed: true, removedBy: "moderator" });
+    expect((await menu(world, ENDPOINTS.removeForm, { tag: TAG })).showToast).toBe("The post for AutoGPT Platform v0.12.5 is already removed.");
+    expect(post.removedBy).toBe("moderator");
+    expect(world.reddit.count("remove")).toBe(0);
     expect((await record())?.status).toBe("removed");
   });
 

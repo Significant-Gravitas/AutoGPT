@@ -74,17 +74,23 @@ const DOMAIN_RE = new RegExp(String.raw`${BOUNDARY}((?:[a-z0-9-]+\.)+[a-z]{2,})$
 const IMAGE_RE = /!\[[^\]\n]*\]\([^)\n]*\)/g;
 // A reference link's definition, such as `[1]: https://example.com "Title"`,
 // also in quotes and list items. Reddit links what it defines. Its target
-// may be on the next line instead.
-const TITLE = String.raw`(?:"[^"\n]*"|'[^'\n]*'|\([^)\n]*\))?`;
-const DEFINITION_END = String.raw`\]:[ \t]*(?<target>\S*)[ \t]*${TITLE}[ \t]*$`;
+// may be on the next line instead, or in <> with spaces. Its label may hold
+// an escaped bracket. The target is the only word before the title, so
+// "[Beta]: a new editor" is a sentence, not a definition.
+//
+// A title runs from its quote or bracket to the end of the line. Either it
+// ends there with a closing quote or bracket, escaped quotes inside and all,
+// or it isn't closed and goes on over the next lines.
+const TITLE = String.raw`(?:"(?:.*["')]|(?:[^"\\\n]|\\.)*)|'(?:.*["')]|(?:[^'\\\n]|\\.)*)|\((?:.*["')]|(?:[^()\\\n]|\\.)*))?`;
+const DEFINITION_END = String.raw`\]:[ \t]*(?<target><.*|\S+)?[ \t]*${TITLE}[ \t]*$`;
 const REFERENCE_DEF_RE = new RegExp(
-  String.raw`^(?:[ \t]*(?:>|(?:[*+-]|[0-9]{1,9}[.)])(?=[ \t])))*[ \t]*\[(?<label>[^\]\n]+)${DEFINITION_END}`,
+  String.raw`^(?:[ \t]*(?:>|(?:[*+-]|[0-9]{1,9}[.)])(?=[ \t])))*[ \t]*\[(?<label>[^\]\n]+|(?:[^\]\\\n]|\\.)+)${DEFINITION_END}`,
 );
 // The last line of a definition whose label spans lines: `docs]: url` after
 // a line `[the`.
 const REFERENCE_DEF_END_RE = new RegExp(String.raw`^[^[\n]*${DEFINITION_END}`);
 // A definition's target on a line of its own, after the definition's line.
-const DEFINITION_TARGET_RE = new RegExp(String.raw`^[ \t]*\S+[ \t]*${TITLE}[ \t]*$`);
+const DEFINITION_TARGET_RE = new RegExp(String.raw`^[ \t]*(?:<.*|\S+)[ \t]*${TITLE}[ \t]*$`);
 // A reference link or image: [text][label], or [label][] for short.
 const REFERENCE_LINK_RE = /(!?)\[([^[\]\n]*)\]\[([^[\]\n]*)\]/g;
 const HTML_COMMENT_RE = /<!--[\s\S]*?(?:-->|$)/g;
@@ -99,8 +105,9 @@ const FENCE_RE = /^[ \t]*(?:```|~~~)/;
 const FENCE_MARK_RE = /^[ \t]*(`{3,}|~{3,})/;
 const TABLE_RULE_RE = /^[ \t]*\|?[ \t]*:?-{3,}/;
 const TABLE_ROW_RE = /^[ \t]*\|(.*)\|[ \t]*$/s;
-// u/name and /u/name notify that redditor. Reddit has no mass mention.
-const MENTION_RE = /(^|[^\p{L}\p{N}_/])(\/?u)\/(?=[A-Za-z0-9_-])/giu;
+// u/name and /u/name notify that redditor, also in _emphasis_. Reddit has no
+// mass mention.
+const MENTION_RE = /(^|[^\p{L}\p{N}/])(\/?u)\/(?=[A-Za-z0-9_-])/giu;
 const INVISIBLE_RE = /(?!\n)[\p{Cc}\p{Cf}\p{Co}\p{Cs}]/gu;
 
 export function linkAllowed(url: string): boolean {

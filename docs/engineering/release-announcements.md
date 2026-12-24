@@ -157,7 +157,7 @@ Reddit differs in what Reddit needs:
 - There is no ping.
 - Its notes go to the subreddit's modmail, not a team channel. Notes with no Highlights section are flagged by the Discord job, and adding the section fixes both.
 - When GitHub doesn't answer, nobody is told. The app waits until the time GitHub gives, and a release published while reads fail still posts by itself on the first read that works, up to 7 days after it came out. A pause, or posting turned off, isn't a failure: a release that comes out then waits for a sync once it's over 24 hours old.
-- **The app never approves its own posts.** Devvit's rules forbid an app to get round Reddit's or Devvit's enforcement, including any against the app itself. A post or crosspost that AutoModerator or Reddit's filters hold waits for a moderator, and modmail hears once. The app puts back only a moderator's removal, its own included, never one by Reddit.
+- **The app never approves its own posts.** Devvit's rules forbid an app to get round Reddit's or Devvit's enforcement, including any against the app itself. A post or crosspost that AutoModerator or Reddit's filters hold waits for a moderator, and modmail hears once. By itself, the app puts back only a post it took down; a sync also puts back another moderator's removal. Neither puts back one by Reddit.
 - Other subreddits find r/AutoGPT's post among the app account's 100 newest posts, and each crosspost is one of them. At around 100 crossposting subreddits, r/AutoGPT's post can fall out of that window before every install has crossposted it.
 - The footer's agpt.co link is tagged `utm_source=reddit&utm_medium=social&utm_campaign=shipped&utm_content=r-autogpt`.
 

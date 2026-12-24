@@ -1,4 +1,4 @@
-import { log, type Deps } from "./env";
+import { HOUR, log, type Deps } from "./env";
 
 // GitHub's public API. The app only reads, and sends GitHub nothing about
 // anyone on Reddit.
@@ -20,12 +20,16 @@ export class GitHubError extends Error {
   }
 }
 
+// The longest the app waits when GitHub says to. A time far ahead, right or
+// wrong, would otherwise hold up the schedule and Check releases now.
+const LONGEST_WAIT = HOUR;
+
 function retryAtOf(response: Response, now: number): number | null {
   const after = Number(response.headers.get("retry-after"));
-  if (Number.isFinite(after) && after > 0) return now + after * 1000;
+  if (Number.isFinite(after) && after > 0) return Math.min(now + after * 1000, now + LONGEST_WAIT);
   if (response.headers.get("x-ratelimit-remaining") === "0") {
     const reset = Number(response.headers.get("x-ratelimit-reset"));
-    if (Number.isFinite(reset) && reset > 0) return reset * 1000;
+    if (Number.isFinite(reset) && reset > 0) return Math.min(reset * 1000, now + LONGEST_WAIT);
   }
   return null;
 }
