@@ -181,7 +181,9 @@ async def test_a_decline_takes_back_only_the_decliners_rule_for_every_chat(
 
     await _answer(api, declined, people.headers(decliner), rule=None)
     refused = await _propose(decliner, people.chat_id, "a post")
-    assert not refused.allowed
+    assert not refused.allowed and refused.review_id is None
+    asked = await _propose(decliner, people.chat_id)
+    assert not asked.allowed and asked.reason == chat_rules.DECLINED
 
     for person, runs in ((decliner, False), (other, True)):
         chat_id = await _own_chat(api, person)

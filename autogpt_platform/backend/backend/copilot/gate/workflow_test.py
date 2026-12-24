@@ -118,9 +118,7 @@ async def test_an_answered_card_answers_its_steps_row_and_is_consumed(
     assert (asked is not None) is (status == ReviewStatus.REJECTED)
 
 
-async def test_a_decline_by_someone_else_in_the_chat_takes_back_their_wider_rule(
-    rows, redis
-):
+async def test_a_participants_decline_takes_back_their_expert_rule(rows, redis):
     """The chat is found for anyone in it, so the rule is its expert's."""
     key = f"block:{_BLOCK.id}"
     for person in ("user-1", "creator"):
@@ -144,12 +142,15 @@ async def test_a_decline_by_someone_else_in_the_chat_takes_back_their_wider_rule
     assert await in_another_chat("creator") == "allow"
 
 
-async def test_a_decline_asks_in_its_chat_even_if_the_chat_lookup_fails(rows, redis):
+@pytest.mark.parametrize(
+    "lookup",
+    [AsyncMock(side_effect=OSError), AsyncMock(return_value=None)],
+    ids=["fails", "finds nothing"],
+)
+async def test_a_decline_whose_chat_is_unknown_asks_only_there(rows, redis, lookup):
     key = f"block:{_BLOCK.id}"
     await chat_rules.set_scoped_rule("expert", "user-1", None, key, "allow")
-    with patch(
-        f"{_WORKFLOW}.get_chat_session_metadata", AsyncMock(side_effect=OSError)
-    ):
+    with patch(f"{_WORKFLOW}.get_chat_session_metadata", lookup):
         finished = await workflow.finish_step_cards(
             "user-1", [_card(ReviewStatus.REJECTED)]
         )
