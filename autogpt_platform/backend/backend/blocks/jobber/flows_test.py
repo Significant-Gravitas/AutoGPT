@@ -138,6 +138,7 @@ async def test_a_new_lead_becomes_a_client_with_a_service_request(jobber):
     assert request["request_id"] == "request-1"
     assert request["request"].status == "new"
     by_email, by_phone, by_digits, create, open_request = sent(jobber)
+    assert "isArchived: false" in by_email["query"]
     assert by_email["variables"] == {"search": "sam@example.com"}
     assert by_phone["variables"] == {"search": "555-010-0100"}
     assert by_digits["variables"] == {"search": "5550100100"}
@@ -332,10 +333,21 @@ async def test_an_existing_client_given_no_street_gets_no_guessed_property(
     [
         (JobberSearchClientsBlock, {"search": "   "}),
         (JobberCreatePropertyBlock, {"client_id": "client-1", "street": "  "}),
+        (JobberCreatePropertyBlock, {"client_id": "  ", "street": "123 Main St"}),
+        (JobberCreateRequestBlock, {"client_id": "client-1", "title": "  "}),
+        (JobberCreateRequestBlock, {"client_id": "  ", "title": "Leak"}),
+        (JobberListClientJobsBlock, {"client_id": "  "}),
     ],
-    ids=["search", "street"],
+    ids=[
+        "search",
+        "street",
+        "property_client",
+        "title",
+        "request_client",
+        "listing_client",
+    ],
 )
-def test_a_blank_search_or_street_is_refused(block, inputs):
+def test_a_blank_required_input_is_refused(block, inputs):
     with pytest.raises(ValueError, match="blank"):
         block.Input(credentials=TEST_CREDENTIALS_INPUT, **inputs)
 
@@ -349,6 +361,43 @@ def test_a_client_needs_a_name_and_a_way_to_reach_them():
         JobberCreateClientBlock.Input(
             credentials=TEST_CREDENTIALS_INPUT, company_name="Acme"
         )
+
+
+def test_a_new_client_without_a_street_gets_no_property():
+    data = JobberCreateClientBlock.Input(
+        credentials=TEST_CREDENTIALS_INPUT,
+        first_name="Sam",
+        email="sam@example.com",
+        city="Tulsa",
+    )
+    assert "properties" not in _client_input(data, "sam@example.com", "")
+
+
+async def test_nothing_is_output_when_an_existing_clients_address_is_unclear(jobber):
+    denver = {
+        **PROPERTY,
+        "id": "property-2",
+        "address": {**ADDRESS, "city": "Denver", "postalCode": "80202"},
+    }
+    jobber.side_effect = [
+        reply({"clients": {"nodes": [EXISTING]}}),
+        reply({"client": {"clientProperties": page(PROPERTY, denver)}}),
+    ]
+    data = JobberCreateClientBlock.Input(
+        credentials=TEST_CREDENTIALS_INPUT,
+        first_name="Sam",
+        email="sam@example.com",
+        street="123 Main St",
+    )
+    outputs = []
+
+    with pytest.raises(JobberError, match="city and postal code"):
+        async for output in JobberCreateClientBlock().run(
+            data, credentials=TEST_CREDENTIALS
+        ):
+            outputs.append(output)
+
+    assert outputs == []
 
 
 def test_a_blank_first_name_does_not_make_a_named_contact_a_company():

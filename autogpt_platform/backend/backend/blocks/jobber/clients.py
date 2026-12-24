@@ -69,11 +69,19 @@ class PageInput(BlockSchemaInput):
         return {"first": self.page_size, "after": self.cursor or None}
 
 
+def not_blank(value: str) -> str:
+    if not value.strip():
+        raise ValueError("Must not be blank.")
+    return value
+
+
 class ClientPageInput(PageInput):
     client_id: str = SchemaField(
         description="Client ID from Find Jobber Clients or Create Jobber Client",
         min_length=1,
     )
+
+    _client_id_not_blank = field_validator("client_id")(not_blank)
 
 
 class PageOutput(BlockSchemaOutput):
@@ -103,12 +111,6 @@ class AddressInput(BlockSchemaInput):
         return {key: value.strip() for key, value in fields.items() if value.strip()}
 
 
-def _not_blank(value: str) -> str:
-    if not value.strip():
-        raise ValueError("Must not be blank.")
-    return value
-
-
 class JobberSearchClientsBlock(Block):
     """Find clients by name, email, phone or address."""
 
@@ -118,7 +120,7 @@ class JobberSearchClientsBlock(Block):
             min_length=1,
         )
 
-        _search_not_blank = field_validator("search")(_not_blank)
+        _search_not_blank = field_validator("search")(not_blank)
 
     class Output(PageOutput):
         clients: list[JobberClient] = SchemaField(
@@ -319,18 +321,20 @@ class JobberCreateClientBlock(Block):
         client = existing or await self.create_client(
             credentials, _client_input(input_data, email, phone)
         )
+        address = input_data.address()
+        property_id = ""
+        if address.get("street1"):
+            if existing:
+                property_id = await self._existing_clients_property(
+                    credentials, client.id, address
+                )
+            elif len(client.property_ids) == 1:
+                property_id = client.property_ids[0]
         yield "client_id", client.id
         yield "client_url", client.url
         yield "created", existing is None
-        address = input_data.address()
-        if not address.get("street1"):
-            return
-        if existing:
-            yield "property_id", await self._existing_clients_property(
-                credentials, client.id, address
-            )
-        elif len(client.property_ids) == 1:
-            yield "property_id", client.property_ids[0]
+        if property_id:
+            yield "property_id", property_id
 
     async def _existing_clients_property(
         self, credentials: JobberCredentials, client_id: str, address: dict[str, str]
@@ -444,7 +448,7 @@ class JobberCreatePropertyBlock(Block):
             description="Street address of the service", min_length=1
         )
 
-        _street_not_blank = field_validator("street")(_not_blank)
+        _required_not_blank = field_validator("client_id", "street")(not_blank)
 
     class Output(BlockSchemaOutput):
         service_address: JobberProperty = SchemaField(
@@ -674,6 +678,7 @@ def _client_input(
         client["emails"] = [{"address": email, "description": "MAIN", "primary": True}]
     if phone:
         client["phones"] = [{"number": phone, "description": "MAIN", "primary": True}]
-    if address := data.address():
+    address = data.address()
+    if address.get("street1"):
         client["properties"] = [{"address": address}]
     return client

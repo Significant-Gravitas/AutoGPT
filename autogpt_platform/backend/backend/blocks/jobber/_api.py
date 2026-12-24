@@ -108,7 +108,7 @@ class JobberAPI:
                 502,
             ) from None
         if warning := reply.version_warning():
-            logger.warning("Jobber API version warning: %s", warning)
+            logger.warning("Jobber API version warning: %r", warning[:200])
         return reply
 
 

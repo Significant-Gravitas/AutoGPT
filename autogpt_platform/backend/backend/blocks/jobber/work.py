@@ -1,5 +1,7 @@
 """Open service requests and look up a client's jobs and invoices in Jobber."""
 
+from pydantic import field_validator
+
 from backend.sdk import (
     Block,
     BlockCategory,
@@ -30,7 +32,7 @@ from ._records import (
     last_page,
     parse,
 )
-from .clients import ClientPageInput, PageOutput, client_field
+from .clients import ClientPageInput, PageOutput, client_field, not_blank
 
 _CLIENT_ID = "Z2lkOi8vSm9iYmVyL0NsaWVudC8x"
 _TEST_REQUEST = JobberRequest(
@@ -82,6 +84,8 @@ class JobberCreateRequestBlock(Block):
             min_length=1,
             max_length=255,
         )
+
+        _required_not_blank = field_validator("client_id", "title")(not_blank)
 
     class Output(BlockSchemaOutput):
         request: JobberRequest = SchemaField(description="The new request")

@@ -180,7 +180,7 @@ class JobberOAuthHandler(BaseOAuthHandler):
             ) from None
         if tokens.warning:
             # Rotation turned off on the app, or a replayed refresh token.
-            logger.warning(f"Jobber token endpoint warning: {tokens.warning[:200]}")
+            logger.warning(f"Jobber token endpoint warning: {tokens.warning[:200]!r}")
         return tokens
 
 
