@@ -377,14 +377,17 @@ Running one block directly, through v1's `POST /blocks/{block_id}/execute` or th
 
 MCP clients [register themselves to sign in](integrating/mcp-server.md#sign-in-with-oauth) at `POST /api/oauth/register`, unless an install sets `OAUTH_DYNAMIC_CLIENT_REGISTRATION=false`. Registrations there are limited:
 
-| Limit                     | Counted per       |
-| ------------------------- | ----------------- |
-| 10 registrations an hour  | IP address        |
-| 500 registrations an hour | everyone together |
+| Limit                     | Counted per                                   |
+| ------------------------- | --------------------------------------------- |
+| 10 registrations an hour  | IP address                                    |
+| 500 registrations an hour | everyone together                             |
+| 100 registrations an hour | IP address, for a verified client's callbacks |
+| 500 registrations an hour | verified client                               |
 
+- A registration whose redirect URIs are all one verified client's callbacks (`OAUTH_VERIFIED_CALLBACK_CLIENTS`, by default Google Antigravity's Remote Agents) counts only against the last two. Such a client registers from its own servers, for many people behind a few addresses. Its registrations can't use up anyone else's, nor one verified client's another's. A redirect URI must equal a listed one exactly: another path, a subdomain, plain http, or a mix of two clients' callbacks keeps the first two limits.
 - Each hour starts on the clock hour. A request counts whether or not it registers a client, so one refused for its client metadata counts too.
-- **What you see:** `429`, with "Rate limit exceeded (10 requests per 3600s). Try again shortly." (500 for the shared limit) and a `Retry-After` header.
-- A client registers by calling the backend directly, so its IP address is the one [the backend](client-ip.md#the-backend) reads. Neither limit is configurable.
+- **What you see:** `429`, with "Rate limit exceeded (10 requests per 3600s). Try again shortly." (500 for the shared limit, 100 or 500 for a verified client's) and a `Retry-After` header.
+- A client registers by calling the backend directly, so its IP address is the one [the backend](client-ip.md#the-backend) reads. None of these limits is configurable.
 
 ### MCP clients identified by a metadata document
 
@@ -395,7 +398,7 @@ When a client identifies itself with a [Client ID Metadata Document](integrating
 | 10 new clients an hour  | signed-in user                               |
 | 500 new clients an hour | everyone together, except on a verified host |
 
-- A client ID on a verified host (`OAUTH_VERIFIED_CLIENT_HOSTS`, by default claude.ai and chatgpt.com) counts only against its user. Only that host can publish a document there, so accounts working together can't use up the shared limit to keep Claude or ChatGPT out.
+- A verified client ID counts only against its user: one on a host in `OAUTH_VERIFIED_CLIENT_HOSTS` (by default claude.ai and chatgpt.com), or listed exactly in `OAUTH_VERIFIED_CLIENT_IDS` (by default Google Antigravity's and Muse's documents). Only its publisher can put a document there, so accounts working together can't use up the shared limit to keep those clients out.
 - Each hour starts on the clock hour. A new client ID counts whether or not its document can be used, so one that fails counts too. Fetching a stored client's document again, once its copy is stale, doesn't count. When a new client's host can't be reached, the same answer comes back for a minute without counting again.
 - The count happens when the consent page or the setup wizard opens, or when the user authorizes. When it can't be made, because Redis is unavailable, the new client is refused with `503`.
 - **What you see:** `429`, with "Rate limit exceeded (10 requests per 3600s). Try again shortly." (500 for the shared limit) and a `Retry-After` header. Neither limit is configurable.
