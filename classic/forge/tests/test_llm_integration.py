@@ -125,7 +125,7 @@ class TestOpenAIIntegration:
             completion_parser=_parse_to_dict,
             max_output_tokens=50,
         )
-        assert result.parsed_result is not None
+        assert "HELLO" in result.parsed_result["content"].upper()
 
     @pytest.mark.asyncio
     @pytest.mark.flaky(reruns=2)
