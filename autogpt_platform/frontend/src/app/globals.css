@@ -542,7 +542,10 @@ textarea,
    Only iOS supports -webkit-touch-callout. */
 @supports (-webkit-touch-callout: none) {
   [data-slot="input-control"],
-  [data-slot="input-group-control"] {
+  [data-slot="input-group-control"],
+  [data-slot="search-input-control"],
+  [data-slot="time-input-control"],
+  [data-slot="date-time-input-time-control"] {
     font-size: 1rem;
   }
 }

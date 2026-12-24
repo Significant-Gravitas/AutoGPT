@@ -101,8 +101,9 @@ export function InterviewChat({
         aria-label="Interview with Otto"
         className={cn(
           // The least height gives way too once a keyboard has shrunk the
-          // page, so the text box and its Send stay above the keyboard.
-          "flex h-[calc(100dvh-12rem)] max-h-[40rem] min-h-[min(20rem,calc(100dvh-5rem))] w-full flex-col overflow-hidden rounded-xl border border-border-base bg-surface lg:h-[60vh]",
+          // page, so the text box and its Send stay above the keyboard, down
+          // to what the text box itself needs.
+          "flex h-[calc(100dvh-12rem)] max-h-[40rem] min-h-[clamp(11rem,calc(100dvh-5rem),20rem)] w-full flex-col overflow-hidden rounded-xl border border-border-base bg-surface lg:h-[60vh]",
           HIDDEN_FROM_REPLAY,
         )}
       >

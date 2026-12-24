@@ -74,6 +74,23 @@ test("the question, the answer box and Send all fit above an Android keyboard", 
   await sendButton(page).click({ trial: true });
 });
 
+test("the text box and Send stay whole on a phone held sideways, below its keyboard", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 740, height: 160 });
+  await open(page, "interview");
+  await answerBox(page).fill("I run a small online shop.");
+
+  const card = await boxOf(
+    page.getByRole("region", { name: "Interview with Otto" }),
+  );
+  expect((await boxOf(answerBox(page))).y).toBeGreaterThanOrEqual(card.y);
+  expect((await boxOf(sendButton(page))).bottom).toBeLessThanOrEqual(
+    card.bottom,
+  );
+  await sendButton(page).click({ trial: true });
+});
+
 test("the question sits right above the answer box, so an iPhone keyboard leaves both in view", async ({
   page,
 }) => {
