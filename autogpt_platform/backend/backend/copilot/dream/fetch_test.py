@@ -113,6 +113,7 @@ def _chat_store(*session_ids: str) -> SimpleNamespace:
                     session_id=sid,
                     title=sid,
                     started_at=datetime(2026, 10, 1, tzinfo=timezone.utc),
+                    metadata=ChatSessionMetadata(),
                 )
                 for sid in session_ids
             ]
@@ -220,6 +221,7 @@ async def test_a_note_for_the_user_is_not_dreamt_about(mocker):
         session_id="session-1",
         title="Briefing",
         started_at=datetime(2026, 10, 1, tzinfo=timezone.utc),
+        metadata=ChatSessionMetadata(),
     )
     page = SimpleNamespace(
         messages=[

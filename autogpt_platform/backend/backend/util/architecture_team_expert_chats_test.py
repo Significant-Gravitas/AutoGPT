@@ -63,8 +63,7 @@ _NEEDS_NO_LOOK = {
     # The interview at sign-up, and a test recording.
     "copilot/onboarding_interview.py",
     "copilot/stream_drift/recording.py",
-    # The readers themselves.
-    "copilot/db.py",
+    # The readers themselves (`copilot/db.py` only defines them).
     "copilot/model.py",
     "data/db_manager.py",
 }
