@@ -768,6 +768,7 @@ async def inject_user_context(
     expert_id: str | None = None,
     organization_id: str | None = None,
     team_id: str | None = None,
+    others_read: bool = False,
     expert_blocks: list[ContextBlock] | None = None,
 ) -> str | None:
     """Prepend trusted context blocks to the first user message.
@@ -828,6 +829,8 @@ async def inject_user_context(
             here — ``build_expert_identity_suffix`` puts ``<expert_identity>``
             in the system prompt instead, where it outranks message context.
             Lookup failures degrade silently to no block.
+        others_read: Whether more people than the user read the session, so
+            its roster is only its own team's (``expert_reach``).
         expert_blocks: Those blocks when the caller already read them
             (``first_message_expert_context``, which the SDK engine starts
             during setup); ``None`` reads them here.
@@ -852,6 +855,7 @@ async def inject_user_context(
             session_messages,
             organization_id=organization_id,
             team_id=team_id,
+            others_read=others_read,
         )
     blocks = await first_turn_context_blocks(
         understanding,
@@ -1017,15 +1021,18 @@ async def first_message_expert_context(
     *,
     organization_id: str | None = None,
     team_id: str | None = None,
+    others_read: bool = False,
 ) -> list[ContextBlock]:
     """The ``<expert_workflows>`` / ``<team_context>`` prefix of a session's
     first user message (``build_expert_context``), read in the session's
-    organization and team; the hire's kickoff turn leaves the roster out."""
+    organization and team, and for whoever reads the session (*others_read*:
+    more than its person); the hire's kickoff turn leaves the roster out."""
     return await build_expert_context(
         user_id,
         expert_id,
         organization_id=organization_id,
         team_id=team_id,
+        others_read=others_read,
         include_teammates=not _is_expert_kickoff_turn(session_messages),
     )
 

@@ -18,6 +18,7 @@ from typing import Any
 
 from backend.api.features.experts.models import Expert
 from backend.copilot.context import is_unattended_turn
+from backend.copilot.expert_reach import reaches_expert
 from backend.copilot.model import ChatSession, get_chat_session, get_user_sessions
 from backend.copilot.tree import MAX_DEPTH
 from backend.data.db_accessors import experts_db
@@ -124,21 +125,6 @@ async def has_chat_with(user_id: str, expert_id: str) -> bool:
     return bool(sessions)
 
 
-async def expert_matches_session_workspace(
-    user_id: str, expert: Expert, session: ChatSession
-) -> bool:
-    if (expert.organization_id, expert.team_id) != (
-        session.organization_id,
-        session.team_id,
-    ):
-        return False
-    try:
-        scope = await experts_db().resolve_private_expert_tenancy(user_id, expert.id)
-    except Exception:
-        return False
-    return scope == (session.organization_id, session.team_id)
-
-
 async def resolve_target_expert(
     user_id: str, reference: str, session: ChatSession
 ) -> Expert | None:
@@ -157,11 +143,7 @@ async def resolve_target_expert(
     """
     expert = await experts_db().get_expert(user_id, reference, include_workflows=False)
     if expert is not None:
-        return (
-            expert
-            if await expert_matches_session_workspace(user_id, expert, session)
-            else None
-        )
+        return expert if await reaches_expert(user_id, expert, session) else None
     wanted = reference.strip().casefold()
     if not wanted:
         return None
@@ -172,7 +154,7 @@ async def resolve_target_expert(
         if (
             not candidate.is_archived
             and candidate.name.strip().casefold() == wanted
-            and await expert_matches_session_workspace(user_id, candidate, session)
+            and await reaches_expert(user_id, candidate, session)
         ):
             matches.append(candidate)
     return matches[0] if len(matches) == 1 else None
@@ -210,7 +192,7 @@ async def unknown_target_message(
             not candidate.is_archived
             and candidate.id != exclude_expert_id
             and candidate.schedules_paused_at is None
-            and await expert_matches_session_workspace(user_id, candidate, session)
+            and await reaches_expert(user_id, candidate, session)
         ):
             teammates.append(candidate)
     if not teammates:

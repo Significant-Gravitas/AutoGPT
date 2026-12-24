@@ -15,11 +15,10 @@ from backend.data.db import prisma
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 
-async def test_otto_reads_the_expert_chats_of_the_place_it_works_in(
+async def test_otto_reads_the_persons_expert_chats_in_its_organization(
     accounts: Accounts, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Every chat is in an organization and a team, so asking for the ones in no
-    team would find none."""
+    """In every team of it, and in no other organization."""
     monkeypatch.setattr(gate, "gate_mode", AsyncMock(return_value="off"))
     person, other = await accounts.personal(), await accounts.personal()
     org_id, general = await accounts.team_org(person)
@@ -36,13 +35,16 @@ async def test_otto_reads_the_expert_chats_of_the_place_it_works_in(
     )
 
     for here, reads, not_these in (
-        (otto, own, [at_work, in_squad, others]),
-        (otto_at_work, at_work, [own, in_squad, others]),
+        (otto, [own], [at_work, in_squad, others]),
+        (otto_at_work, [in_squad, at_work], [own, others]),
     ):
         listed = await _tool(here, "list_expert_chats")
-        assert [chat["session_id"] for chat in listed["chats"]] == [reads.session_id]
-        read = await _tool(here, "read_expert_chat", session_id=reads.session_id)
-        assert [m["content"] for m in read["messages"]] == ["Here is the report."]
+        assert [chat["session_id"] for chat in listed["chats"]] == [
+            chat.session_id for chat in reads
+        ]
+        for chat in reads:
+            read = await _tool(here, "read_expert_chat", session_id=chat.session_id)
+            assert [m["content"] for m in read["messages"]] == ["Here is the report."]
         for chat in not_these:
             refused = await _tool(here, "read_expert_chat", session_id=chat.session_id)
             assert refused["type"] == "error"

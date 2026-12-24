@@ -27,6 +27,7 @@ from backend.copilot import stream_registry
 from backend.copilot.background_delivery import cancel_background_subtasks
 from backend.copilot.background_task import BackgroundChildResult
 from backend.copilot.executor.utils import enqueue_cancel_task
+from backend.copilot.expert_reach import reaches_expert
 from backend.copilot.hidden_rows import visible_to_model
 from backend.copilot.legacy_first_turn_memory import without_stored_first_turn_memory
 from backend.copilot.markers import is_failure_marker
@@ -51,7 +52,7 @@ from backend.data.tenancy import ResourceAccess
 
 from .base import BaseTool
 from .delegated_turn import DelegatedTurn, delegated_turn
-from .expert_delegation import delegation_call_id, expert_matches_session_workspace
+from .expert_delegation import delegation_call_id
 from .models import (
     DelegatedExpertInfo,
     ErrorResponse,
@@ -554,12 +555,9 @@ def _in_caller_scope(sub: ChatSession, session: ChatSession) -> bool:
     restriction that stops a session steering a sub it did not open lives on
     the resume path in ``run_sub_session``, where the prompt is written.
     """
-    if (sub.organization_id, sub.team_id) != (
-        session.organization_id,
-        session.team_id,
-    ):
+    if sub.organization_id != session.organization_id:
         return False
-    if sub.expert_id == session.expert_id:
+    if (sub.team_id, sub.expert_id) == (session.team_id, session.expert_id):
         return True
     return (
         sub.metadata.handed_off_from_expert_id is None
@@ -597,9 +595,7 @@ async def _delegated_expert_info(
     except Exception as e:
         logger.warning(f"Delegated expert lookup failed for {sub.expert_id}: {e}")
         return None
-    if expert is None or not await expert_matches_session_workspace(
-        user_id, expert, session
-    ):
+    if expert is None or not await reaches_expert(user_id, expert, session):
         return None
     return DelegatedExpertInfo(
         id=expert.id,

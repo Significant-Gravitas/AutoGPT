@@ -2592,6 +2592,7 @@ async def stream_chat_completion_baseline(
                 expert_id=session.expert_id,
                 organization_id=session.organization_id,
                 team_id=session.team_id,
+                others_read=session.is_multiplayer,
             )
             if prefixed is not None:
                 # Reverse scan so we update the current turn's user message, not

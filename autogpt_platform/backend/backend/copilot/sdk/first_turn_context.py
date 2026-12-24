@@ -166,7 +166,14 @@ async def rebuild_first_turn_context(
             else None
         ),
         skills_context_block(user_id, expert_id=session.expert_id),
-        first_message_expert_context(user_id, session.expert_id, session.messages),
+        first_message_expert_context(
+            user_id,
+            session.expert_id,
+            session.messages,
+            organization_id=session.organization_id,
+            team_id=session.team_id,
+            others_read=session.is_multiplayer,
+        ),
     )
     try:
         understanding = await fetch_business_understanding(user_id)

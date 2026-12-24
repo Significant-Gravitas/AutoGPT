@@ -118,6 +118,7 @@ def roster(monkeypatch):
         monkeypatch.setattr(
             f"backend.copilot.tools.{module}.experts_db", lambda: db, raising=True
         )
+    monkeypatch.setattr("backend.copilot.expert_context.experts_db", lambda: db)
     return experts
 
 

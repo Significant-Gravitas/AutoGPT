@@ -5813,6 +5813,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     session.messages,
                     organization_id=session.organization_id,
                     team_id=session.team_id,
+                    others_read=session.is_multiplayer,
                 ),
             )
 
@@ -6506,6 +6507,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     expert_id=session.expert_id,
                     organization_id=session.organization_id,
                     team_id=session.team_id,
+                    others_read=session.is_multiplayer,
                     expert_blocks=expert_blocks,
                 )
                 if prefixed_message is not None:
