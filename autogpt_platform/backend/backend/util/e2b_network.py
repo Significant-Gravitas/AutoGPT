@@ -57,6 +57,7 @@ from pydantic import BaseModel, ConfigDict
 
 from backend.data.model import APIKeyCredentials
 from backend.data.redis_client import get_redis_async
+from backend.integrations.credential_scope import credential_organization_id
 from backend.integrations.credentials_store import is_system_credential
 from backend.util.e2b_proxy_trust import trust_proxy_ca, trusted_envs
 from backend.util.sandbox_limits import USER_KEY, start_slot, stopped, tagged
@@ -582,6 +583,7 @@ async def _remember(
     record = {
         "owner": owner.label,
         "user_id": owner.user_id,
+        "organization_id": credential_organization_id(),
         # Absent or false means the proxy swaps nothing for this box.
         "swaps": owner.swaps,
         # None: every provider.  Read by the backend, never by the box.

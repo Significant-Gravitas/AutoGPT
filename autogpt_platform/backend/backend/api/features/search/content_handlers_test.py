@@ -687,6 +687,8 @@ async def test_content_handlers_registry():
     assert ContentType.BLOCK in CONTENT_HANDLERS
     assert ContentType.DOCUMENTATION in CONTENT_HANDLERS
     assert ContentType.LIBRARY_AGENT in CONTENT_HANDLERS
+    assert ContentType.WORKSPACE_FILE not in CONTENT_HANDLERS
+    assert ContentType.CHAT_SESSION not in CONTENT_HANDLERS
 
     assert isinstance(CONTENT_HANDLERS[ContentType.STORE_AGENT], StoreAgentHandler)
     assert isinstance(CONTENT_HANDLERS[ContentType.BLOCK], BlockHandler)
@@ -703,6 +705,10 @@ async def test_library_agent_handler_emits_user_scoped_items():
         {
             "id": "la-1",
             "userId": "user-a",
+            "organizationId": "org-a",
+            "teamId": "team-a",
+            "agentGraphId": "graph-a",
+            "agentGraphVersion": 1,
             "name": "Email Bot",
             "description": "Summarises emails",
             "instructions": "Run nightly",
@@ -710,6 +716,10 @@ async def test_library_agent_handler_emits_user_scoped_items():
         {
             "id": "la-2",
             "userId": "user-b",
+            "organizationId": "org-b",
+            "teamId": None,
+            "agentGraphId": "graph-b",
+            "agentGraphVersion": 2,
             "name": "Inbox Triage",
             "description": "",
             "instructions": None,
@@ -725,6 +735,10 @@ async def test_library_agent_handler_emits_user_scoped_items():
     assert len(items) == 2
     assert items[0].content_id == "la-1"
     assert items[0].user_id == "user-a"
+    assert items[0].organization_id == "org-a"
+    assert items[0].team_id == "team-a"
+    assert items[0].source_graph_id == "graph-a"
+    assert items[0].source_graph_version == 1
     assert items[0].content_type == ContentType.LIBRARY_AGENT
     assert "Email Bot" in items[0].searchable_text
     assert "Summarises emails" in items[0].searchable_text

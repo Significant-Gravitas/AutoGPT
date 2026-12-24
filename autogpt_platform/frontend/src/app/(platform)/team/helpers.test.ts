@@ -6,11 +6,14 @@ import { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecu
 import {
   filterExpertSchedules,
   filterExpertWorkflows,
+  formatResetTime,
   getAssignToastTitle,
   getExpertCover,
   getExpertRosterStatus,
+  getShortWindowSpend,
   groupExpertsByPods,
   getWeeklySpendLabel,
+  msUntilLimitReset,
 } from "./helpers";
 
 function makeExpert(id: string, podId: string | null = null): Expert {
@@ -299,6 +302,106 @@ describe("getExpertCover", () => {
         id: "expert-4",
       }),
     ).toEqual({ art: null, color: "#A5B09A" });
+  });
+});
+
+describe("getShortWindowSpend", () => {
+  test("is null while the cap is unset or zero", () => {
+    const expert = makeExpert("a");
+    expect(getShortWindowSpend(expert, "day")).toBeNull();
+    expect(getShortWindowSpend(expert, "fivehour")).toBeNull();
+    expect(
+      getShortWindowSpend({ ...expert, daily_budget: 0 }, "day"),
+    ).toBeNull();
+  });
+
+  test("reads each window from its own fields", () => {
+    const expert = {
+      ...makeExpert("a"),
+      daily_budget: 1000,
+      daily_spend: 250,
+      daily_resets_at: "2026-12-19T00:00:00Z" as unknown as Date,
+      five_hour_budget: 300,
+      five_hour_spend: 120,
+      five_hour_resets_at: "2026-12-18T15:00:00Z" as unknown as Date,
+    };
+    expect(getShortWindowSpend(expert, "day")).toEqual({
+      spent: 250,
+      budget: 1000,
+      resetsAt: "2026-12-19T00:00:00Z",
+    });
+    expect(getShortWindowSpend(expert, "fivehour")).toEqual({
+      spent: 120,
+      budget: 300,
+      resetsAt: "2026-12-18T15:00:00Z",
+    });
+  });
+
+  test("defaults the spend to zero before any is recorded", () => {
+    const expert = { ...makeExpert("a"), daily_budget: 500 };
+    expect(getShortWindowSpend(expert, "day")).toEqual({
+      spent: 0,
+      budget: 500,
+      resetsAt: null,
+    });
+  });
+});
+
+describe("limit reset times", () => {
+  const NOW = Date.parse("2026-12-18T12:00:00Z");
+  const inMs = (ms: number) =>
+    new Date(NOW + ms).toISOString() as unknown as Date;
+
+  test("the page reads the expert again just after the soonest reset of a limit it has set", () => {
+    const expert = {
+      ...makeExpert("a"),
+      daily_budget: 1000,
+      daily_resets_at: inMs(60 * 60 * 1000),
+      five_hour_budget: 300,
+      five_hour_resets_at: inMs(60 * 1000),
+    };
+    expect(msUntilLimitReset(expert, NOW)).toBe(61 * 1000);
+  });
+
+  test("nothing to wait for without a limit", () => {
+    const unset = { ...makeExpert("a"), daily_resets_at: inMs(60 * 1000) };
+    const unreadable = {
+      ...makeExpert("a"),
+      five_hour_budget: 300,
+      five_hour_resets_at: "not a time" as unknown as Date,
+    };
+    expect(msUntilLimitReset(unset, NOW)).toBe(false);
+    expect(msUntilLimitReset(unreadable, NOW)).toBe(false);
+    expect(msUntilLimitReset(null, NOW)).toBe(false);
+  });
+
+  test("a window already over when it was read is read again, sooner the more recently it ended", () => {
+    const endedAgo = (ms: number) => ({
+      ...makeExpert("a"),
+      five_hour_budget: 300,
+      five_hour_resets_at: inMs(-ms),
+    });
+    expect(msUntilLimitReset(endedAgo(1), NOW)).toBe(1000);
+    expect(msUntilLimitReset(endedAgo(5 * 1000), NOW)).toBe(5 * 1000);
+    expect(msUntilLimitReset(endedAgo(60 * 60 * 1000), NOW)).toBe(60 * 1000);
+  });
+
+  test("reads again at the sooner of an ended window's retry and another window's reset", () => {
+    const expert = {
+      ...makeExpert("a"),
+      daily_budget: 1000,
+      daily_resets_at: inMs(-30 * 60 * 1000),
+      five_hour_budget: 300,
+      five_hour_resets_at: inMs(10 * 1000),
+    };
+    expect(msUntilLimitReset(expert, NOW)).toBe(11 * 1000);
+  });
+
+  test("a reset time shows only while it is still ahead", () => {
+    expect(formatResetTime(inMs(60 * 1000), NOW)).toMatch(/\d/);
+    expect(formatResetTime(inMs(0), NOW)).toBeNull();
+    expect(formatResetTime(null, NOW)).toBeNull();
+    expect(formatResetTime("not a time", NOW)).toBeNull();
   });
 });
 

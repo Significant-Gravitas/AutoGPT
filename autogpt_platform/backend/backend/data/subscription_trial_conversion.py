@@ -18,7 +18,7 @@ from backend.data.credit import (
     sync_subscription_from_stripe,
 )
 from backend.data.stripe_authentication import requires_authentication
-from backend.data.stripe_client import stripe_call
+from backend.data.stripe_client import stripe_call, stripe_dict
 from backend.data.subscription_checkout import (
     ANOTHER_PLAN_LIVE,
     SubscriptionCheckoutUnavailable,
@@ -45,10 +45,6 @@ CARD_NEEDED = (
     "Your saved card can't be charged. Update it under Payment method,"
     " then try again."
 )
-# A pending update takes metadata from 2026-05-27.dahlia and
-# cancel_at_period_end from 2026-09-30.endive. The SDK's own 2025-02-24.acacia
-# rejects both with pending_if_incomplete.
-PENDING_UPDATE_API_VERSION = "2026-09-30.endive"
 
 
 class TrialConversionRefused(Exception):
@@ -100,12 +96,13 @@ async def _end_without_card_locked(trial: TrialState, subscription_id: str) -> b
     subscription = await stripe_call(
         stripe.Subscription.retrieve_async, subscription_id
     )
-    metadata = subscription.get("metadata") or {}
+    fields = stripe_dict(subscription)
+    metadata = fields.get("metadata") or {}
     if (
-        subscription.get("customer") != trial.customer_id
+        fields.get("customer") != trial.customer_id
         or metadata.get("trial_enrollment_id") != trial.id
         or metadata.get("user_id") != trial.user_id
-        or subscription.get("status") != "trialing"
+        or fields.get("status") != "trialing"
     ):
         return False
     if await subscription_card_can_be_charged(subscription.id, datetime.now(UTC)):
@@ -128,7 +125,7 @@ async def _end_without_card_locked(trial: TrialState, subscription_id: str) -> b
                 "comment": TRIAL_ENDED_FOR_CHECKOUT_CANCELLATION_COMMENT
             },
         )
-        await sync_subscription_from_stripe(dict(ended))
+        await sync_subscription_from_stripe(stripe_dict(ended))
     finally:
         await invalidate_billing_lookups(trial.customer_id)
     logger.info(f"Ended trial {trial.id} without a card so a plan can be bought")
@@ -180,7 +177,7 @@ async def _convert_locked(
     if await other_plan_is_live(trial.customer_id, subscription.id):
         raise TrialConversionRefused(ANOTHER_PLAN_LIVE)
     changes = _plan_changes(subscription, tier, price_id)
-    charge: stripe.Subscription.ModifyParams = {
+    charge: stripe.params.SubscriptionModifyParams = {
         **changes,
         "payment_behavior": "error_if_incomplete",
     }
@@ -201,19 +198,19 @@ async def _convert_locked(
 
 def _plan_changes(
     subscription: stripe.Subscription, tier: SubscriptionTier, price_id: str | None
-) -> stripe.Subscription.ModifyParams:
-    changes: stripe.Subscription.ModifyParams = {
+) -> stripe.params.SubscriptionModifyParams:
+    changes: stripe.params.SubscriptionModifyParams = {
         "cancel_at_period_end": False,
         "trial_end": "now",
     }
     if price_id is None:
         return changes
-    items = subscription["items"]
-    if items.get("has_more") or len(items.get("data") or []) != 1:
+    items = subscription.items
+    if items.has_more or len(items.data) != 1:
         raise ValueError("A trial subscription carries exactly one plan")
     # The reconcile grants a price other than the accepted one only beside the
     # tier chosen for it here.
-    changes["items"] = [{"id": items["data"][0]["id"], "price": price_id}]
+    changes["items"] = [{"id": items.data[0].id, "price": price_id}]
     changes["metadata"] = {
         CONVERSION_PRICE_KEY: price_id,
         CONVERSION_TIER_KEY: tier.value,
@@ -224,25 +221,23 @@ def _plan_changes(
 async def _confirm_with_bank(
     trial: TrialState,
     subscription_id: str,
-    changes: stripe.Subscription.ModifyParams,
+    changes: stripe.params.SubscriptionModifyParams,
 ) -> str | None:
     """Hold the same change for the customer to pay on Stripe's invoice page.
 
     Stripe applies a pending update only once its invoice is paid, so the trial
     stays cancel-pending meanwhile; an unpaid one lapses by trial_end at the
-    latest, with its invoice voided. Only this call uses the newer API version,
-    and only its pending update and invoice page are read from the answer.
+    latest, with its invoice voided.
     """
-    hold: stripe.Subscription.ModifyParams = {
+    hold: stripe.params.SubscriptionModifyParams = {
         **changes,
         "payment_behavior": "pending_if_incomplete",
         "expand": ["latest_invoice"],
-        "stripe_version": PENDING_UPDATE_API_VERSION,
     }
     held = await stripe_call(stripe.Subscription.modify_async, subscription_id, **hold)
-    answer = _HeldConversion.model_validate(held)
+    answer = _HeldConversion.model_validate(stripe_dict(held))
     if answer.pending_update is None:
-        # Paid at once: read the plan back in the version the sync parses.
+        # Paid at once: read the plan back without the expanded invoice.
         converted = await stripe_call(
             stripe.Subscription.retrieve_async, subscription_id
         )
@@ -259,11 +254,11 @@ async def _save_conversion(trial: TrialState, converted: stripe.Subscription) ->
     # The tier is saved first; dropping the billing page's cached lookup is
     # bounded, never raises, and comes after so it can't delay the plan.
     try:
-        if converted.get("status") != "active":
-            await sync_subscription_from_stripe(dict(converted))
+        if stripe_dict(converted).get("status") != "active":
+            await sync_subscription_from_stripe(stripe_dict(converted))
             raise TrialConversionRefused(TRIAL_ENDED)
         try:
-            await sync_subscription_from_stripe(dict(converted))
+            await sync_subscription_from_stripe(stripe_dict(converted))
         except Exception:
             # The card is charged and the plan is live in Stripe; its webhooks
             # save it. Failing now would tell a paying customer it failed.
@@ -296,20 +291,21 @@ async def _live_cancel_pending_subscription(
     subscription = await stripe_call(
         stripe.Subscription.retrieve_async, trial.subscription_id
     )
-    metadata = subscription.get("metadata") or {}
+    fields = stripe_dict(subscription)
+    metadata = fields.get("metadata") or {}
     if (
-        subscription.get("customer") != trial.customer_id
+        fields.get("customer") != trial.customer_id
         or metadata.get("trial_enrollment_id") != trial.id
         or metadata.get("user_id") != trial.user_id
     ):
         raise TrialConversionRefused(TRIAL_ENDED)
-    status = subscription.get("status")
-    running = (subscription.get("trial_end") or 0) > datetime.now(UTC).timestamp()
-    if status == "trialing" and running and subscription.get("cancel_at_period_end"):
+    status = fields.get("status")
+    running = (fields.get("trial_end") or 0) > datetime.now(UTC).timestamp()
+    if status == "trialing" and running and fields.get("cancel_at_period_end"):
         return subscription
     # Stripe moved on before its webhook landed: save its state first, so the
     # status the person reloads shows the plan, or why this was refused.
-    await sync_subscription_from_stripe(dict(subscription))
+    await sync_subscription_from_stripe(stripe_dict(subscription))
     if status == "active":
         return None
     if status == "trialing" and running:
