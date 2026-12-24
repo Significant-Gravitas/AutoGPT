@@ -102,8 +102,9 @@ def exact_https_url_problem(url: str) -> str | None:
     """Why `url` can't be a URL that others are compared with for plain
     equality, or None. It must read `https://<host><path>` exactly as rebuilt
     from its parts: a lowercase DNS name, not an address, and a plain path
-    below the root with no dot segments, so no port, user, query, fragment,
-    percent-escape or space, as client IDs and redirect URIs must be."""
+    below the root with no dot or empty segments, so no port, user, query,
+    fragment, percent-escape or space, as client IDs and redirect URIs must
+    be."""
     if len(url) > MAX_URL_LENGTH:
         return f"is longer than {MAX_URL_LENGTH} characters"
     try:
@@ -119,6 +120,7 @@ def exact_https_url_problem(url: str) -> str | None:
         or parts.path == "/"
         or "." in segments
         or ".." in segments
+        or "" in segments[1:-1]
         or len(labels) < 2
         or not all(_HOST_LABEL.fullmatch(label) for label in labels)
         or not _TOP_LEVEL_LABEL.fullmatch(labels[-1])
