@@ -17,7 +17,7 @@ from backend.blocks.orchestrator import ExecutionParams, OrchestratorBlock
 from backend.blocks.pinecone import PineconeInsertBlock
 from backend.blocks.text import TextReplaceBlock
 from backend.data.execution import ExecutionContext, NodeExecutionEntry
-from backend.data.graph import Node
+from backend.data.graph import Link, Node
 from backend.data.model import APIKeyCredentials, GraphExecutionStats
 from backend.executor.manager import _validate_queued_input, execute_node
 
@@ -136,6 +136,39 @@ async def test_a_dynamic_pin_the_model_left_out_adds_nothing(
     )
 
     assert outputs == [("dictionary", expected)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "arguments, nickname",
+    [({}, "saved"), ({"values_#_nickname": None}, None)],
+    ids=["left-out", "null"],
+)
+async def test_a_pin_the_model_left_out_keeps_the_nodes_default(
+    arguments: dict[str, Any], nickname: str | None
+):
+    node = Node(
+        id="dict",
+        block_id=CreateDictionaryBlock().id,
+        input_default={"values_#_nickname": "saved"},
+        input_links=[
+            Link(
+                source_id="orchestrator",
+                source_name="tools",
+                sink_id="dict",
+                sink_name=pin,
+            )
+            for pin in ("values_#_name", "values_#_nickname")
+        ],
+    )
+
+    _, outputs = await _run_as_tool(
+        node,
+        ["values_#_name", "values_#_nickname"],
+        {"values_#_name": "Ada", **arguments},
+    )
+
+    assert outputs == [("dictionary", {"name": "Ada", "nickname": nickname})]
 
 
 @pytest.mark.asyncio

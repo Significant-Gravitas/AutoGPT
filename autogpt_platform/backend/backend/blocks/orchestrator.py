@@ -103,6 +103,8 @@ class ToolInfo(BaseModel):
         out adds nothing; a null it did send is a value like any other.
 
         Raises ValueError on an unsafe or oversized dynamic path."""
+        if not any(is_dynamic_field(name) for name in inputs):
+            return dict(inputs)
         given = {
             name: value
             for name, value in inputs.items()
@@ -1217,16 +1219,27 @@ class OrchestratorBlock(Block):
         # The LLM only passes values it decides to fill (e.g., "value"), but
         # static defaults like "name" on Agent Output Blocks must be included
         # so the execution record is complete for from_db() reconstruction.
+        # A dynamic pin the model left out is None, which would hide its default.
         merged_input_data = apply_input_defaults(
-            raw_input_data, target_node.input_default
+            {
+                name: value
+                for name, value in raw_input_data.items()
+                if not (
+                    name in tool_info.left_out
+                    and is_dynamic_field(name)
+                    and name in target_node.input_default
+                )
+            },
+            target_node.input_default,
         )
 
         # Add all inputs to the execution
         if not merged_input_data:
             raise ValueError(f"Tool call has no input data: {tool_call}")
 
-        # Refuse pins that can't be merged before any row is written: an
-        # unfinished one would be picked up by the next call to this node.
+        # Refuse a call whose own pins can't be merged with the node's defaults
+        # before any row is written. This doesn't cover inputs an interrupted
+        # call left on an unfinished row that this one is then added to.
         tool_info.merge_dynamic_pins(merged_input_data)
 
         for input_name, input_value in merged_input_data.items():
