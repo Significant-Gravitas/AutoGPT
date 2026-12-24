@@ -68,6 +68,7 @@ from backend.copilot.session_permissions import (
 from backend.copilot.tools import find_capability
 from backend.copilot.tools.base import BaseTool
 from backend.copilot.tools.chat_platform_hint import ChatPlatformLinks
+from backend.copilot.tools.e2b_sandbox import SandboxOwner
 from backend.copilot.tools.models import ErrorResponse, ResponseType
 from backend.copilot.tools.run_block import RunBlockTool
 from backend.copilot.tools.skills import (
@@ -594,6 +595,7 @@ async def test_a_step_takes_files_of_this_chat_only(
         return (await manager.write_file(b"words", f"{uuid.uuid4()}.txt")).id
 
     async def taken(file_id: str) -> bool:
+        run_id = f"test-{uuid.uuid4()}"
         context = execution_db.ExecutionContext(
             user_id=person,
             workspace_id=workspace.id,
@@ -601,9 +603,12 @@ async def test_a_step_takes_files_of_this_chat_only(
             expert_id=scene.expert_id,
             organization_id=scene.org_id,
             team_id=scene.squad,
-            graph_exec_id=f"test-{uuid.uuid4()}",
+            graph_exec_id=run_id,
         )
-        with acting_as(await team_expert_actor(person, scene.expert_id)):
+        with (
+            acting_as(await team_expert_actor(person, scene.expert_id)),
+            file_util.separate_exec_files(run_id),
+        ):
             try:
                 await SendWebRequestBlock._prepare_files(
                     context, "file", [MediaFileType(f"workspace://{file_id}")]
@@ -652,13 +657,22 @@ async def test_who_only_sees_the_team_is_told_to_join_and_nobody_else_finds_it(
 async def test_nobody_starts_one_or_goes_on_with_one_while_it_is_off(
     api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+
+    async def offered() -> bool:
+        path = f"/api/orgs/{scene.org_id}/workspaces/{scene.squad}/experts"
+        shown = await api.get(path, headers=scene.headers(scene.member))
+        assert shown.status_code == 200, shown.text
+        return shown.json()["permissions"]["can_chat"]
+
     chat = await _chat(api, scene)
     assert await processor._read_expert_check(chat, scene.expert_id)
+    assert await offered()
     monkeypatch.setenv("FORCE_FLAG_TEAM_EXPERT_CHATS", "false")
 
     refused = await _start(api, scene, scene.member)
     assert refused.status_code == 409
     assert "can't chat with a team's experts yet" in refused.json()["detail"]
+    assert not await offered()
     assert (await _go_on(api, scene, chat)).status_code == 409
     # A message sent before, still waiting for its turn, doesn't get one.
     with pytest.raises(ExpertSessionUnavailableError):
@@ -818,7 +832,7 @@ async def test_a_computer_that_starts_as_its_chat_is_deleted_is_ended(
     async with asyncio.timeout(_HANG_SECONDS):
         await ended.wait()
     killed.assert_awaited_once_with(
-        chat.session_id, "test-key", user_id=scene.member.user_id
+        SandboxOwner.of_the_chat_itself(chat), "test-key", user_id=scene.member.user_id
     )
 
 

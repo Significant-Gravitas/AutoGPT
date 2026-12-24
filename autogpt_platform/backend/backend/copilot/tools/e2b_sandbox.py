@@ -80,7 +80,7 @@ import math
 from asyncio import sleep
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from time import time
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from e2b import (
     AsyncSandbox,
@@ -127,6 +127,9 @@ from backend.util.e2b_template import (
 from backend.util.sandbox_limits import SandboxLimitError
 from backend.util.sandbox_login import run_internal, take_baseline
 from backend.util.sandbox_metadata import MountState, SandboxMetadata, owned_by_user
+
+if TYPE_CHECKING:
+    from backend.copilot.model import ChatSessionInfo
 
 logger = logging.getLogger(__name__)
 
@@ -306,6 +309,22 @@ class SandboxOwner(BaseModel):
             return cls(kind="expert", id=expert_id)
         return cls(kind="session", id=session_id, teams_expert=teams_expert)
 
+    @classmethod
+    def for_chat(cls, chat: "ChatSessionInfo") -> "SandboxOwner":
+        """The computer the chat's turns run on: its own, or its private expert's."""
+        if chat.box_expert_id:
+            return cls(kind="expert", id=chat.box_expert_id)
+        return cls.of_the_chat_itself(chat)
+
+    @classmethod
+    def of_the_chat_itself(cls, chat: "ChatSessionInfo") -> "SandboxOwner":
+        """The computer that goes with the chat, never one that an expert keeps."""
+        return cls(
+            kind="session",
+            id=chat.session_id,
+            teams_expert=chat.box_teams_expert_id,
+        )
+
     @property
     def is_expert(self) -> bool:
         return self.kind == "expert"
@@ -450,14 +469,15 @@ async def _owned_info(
 def _refuse_unless_made_for(
     user_id: str | None, info: SandboxInfo, owner: SandboxOwner
 ) -> None:
-    stamped = info.metadata or {}
-    if (stamped.get(METADATA_USER), stamped.get(METADATA_TEAMS_EXPERT)) != (
-        user_id,
-        owner.teams_expert,
-    ):
+    made_for = (info.metadata or {}).get(METADATA_USER), _teams_expert_of(info)
+    if made_for != (user_id, owner.teams_expert):
         raise SandboxNotOwnedError(
             f"Sandbox {info.sandbox_id} for {owner} was made for somebody else"
         )
+
+
+def _teams_expert_of(info: SandboxInfo) -> str | None:
+    return (info.metadata or {}).get(METADATA_TEAMS_EXPERT)
 
 
 async def _connect_pinned(
@@ -652,7 +672,9 @@ async def list_owned_sandboxes(
     owner: SandboxOwner, api_key: str, *, user_id: str | None = None
 ) -> list[SandboxInfo]:
     """The owner's boxes as E2B lists them, newest first; with *user_id*, only
-    the ones made for that person.
+    the ones made for that person.  A chat's are those made for it with the same
+    team's expert, or with none, as it is with now: its id may have been another
+    chat's before.
 
     A running box sorts before a paused one.  Listing never connects, so a
     paused box stays paused — connecting is what auto-resume reacts to.
@@ -675,6 +697,8 @@ async def list_owned_sandboxes(
         raise SandboxLookupError(
             f"E2B lookup of {owner}'s boxes failed: {exc}"
         ) from exc
+    if not owner.is_expert:
+        infos = [info for info in infos if _teams_expert_of(info) == owner.teams_expert]
     infos = sorted(infos, key=lambda info: info.started_at, reverse=True)
     running = [info for info in infos if info.state == SandboxState.RUNNING]
     paused = [info for info in infos if info.state != SandboxState.RUNNING]
@@ -1540,10 +1564,12 @@ async def _forget_box(owner: SandboxOwner, sandbox_id: str) -> None:
 
 
 async def kill_sandbox(
-    session_id: str, api_key: str, *, user_id: str, sandbox_id: str | None = None
+    owner: SandboxOwner, api_key: str, *, user_id: str, sandbox_id: str | None = None
 ) -> bool:
     """Kill a deleted chat's boxes: the chat is gone, so is its scratch computer.
 
+    *owner* is the chat itself (``SandboxOwner.of_the_chat_itself``), read while it
+    was still there: it says which boxes were made for this chat.
     *sandbox_id* is what ``cached_chat_sandbox_id`` answered while the chat was
     still there: a new chat may be using the same id by now.  Any others stamped
     for both the chat and *user_id*, whose chat it was, are ended as well.  One
@@ -1551,14 +1577,15 @@ async def kill_sandbox(
     person's new chat loses its box if they reuse the id before this is done,
     and gets another with their volume on it.
 
-    Only ever touches *session* boxes: an expert session has none under its
-    own id, so deleting an expert chat leaves the expert's computer alone
+    Only ever touches *session* boxes: a private expert's chat has none under
+    its own id, so deleting one leaves the expert's computer alone
     (see ``kill_expert_sandbox`` for the archive path).
 
     Returns ``True`` if a sandbox was found and none is left, ``False``
     otherwise.  Safe to call even when no sandbox exists for the session.
     """
-    owner = SandboxOwner(kind="session", id=session_id)
+    if owner.is_expert:
+        raise ValueError(f"{owner}'s computer doesn't go with a chat")
     left = {sandbox_id} if sandbox_id else set()
     listed = killed = False
     for attempt in range(_CHAT_KILL_ATTEMPTS):
@@ -1586,7 +1613,7 @@ async def kill_sandbox(
         logger.error(
             "[E2B] Deleted chat %s may have left boxes behind that nothing else "
             "ends: %s",
-            session_id,
+            owner.id,
             ", ".join(sorted(left)) or "they could not be listed",
         )
     await _kill_legacy_desktops(owner, api_key)

@@ -329,12 +329,41 @@ async def test_a_teams_experts_computer_is_never_another_chats(
     await redis.set(_key(chat_id), old)
 
     await _start_chat(api, person, chat_id, expert_id=experts[1])
+    # Nor is it told about the other's, which is still there.
+    assert await _shown_box(api, person, chat_id) is None
     e2b.connected.clear()
     new = await _open_computer(api, person, chat_id)
 
     assert new != old and e2b.connected == []
     assert e2b.boxes[new].volumes == volumes[1]
     assert await _cached_box(chat_id) == new
+    assert await _shown_box(api, person, chat_id) == new
+
+
+@pytest.mark.parametrize("when", ["has run", "is still starting"])
+async def test_a_deleted_chats_computer_is_ended_with_a_teams_expert_too(
+    api: httpx.AsyncClient, teams: "Teams", e2b: FakeE2B, when: str
+) -> None:
+    person = teams.member
+    chat_id = await _start_chat(api, person, expert_id=teams.expert_id)
+
+    async def delete() -> None:
+        headers = person.headers(teams.org_id, teams.team_id)
+        await _delete_chat(api, person, chat_id, headers)
+        await _finish_kills()
+
+    if when == "is still starting":
+        e2b.while_creating = delete
+        await _open_computer(api, person, chat_id)
+        await _finish_kills()
+    else:
+        box = await _open_computer(api, person, chat_id)
+        assert list(e2b.boxes) == [box]
+        # As a turn leaves it.
+        e2b.boxes[box].state = SandboxState.PAUSED
+        await delete()
+
+    assert e2b.boxes == {}
 
 
 async def test_a_link_to_its_screen_ends_with_the_persons_place_in_the_team(

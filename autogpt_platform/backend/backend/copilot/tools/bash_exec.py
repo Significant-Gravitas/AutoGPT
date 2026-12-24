@@ -321,11 +321,7 @@ class BashExecTool(BaseTool):
                 session_id,
                 user_id,
                 required_scopes=requested_scopes(session),
-                owner=(
-                    SandboxOwner.for_session(session.session_id, session.box_expert_id)
-                    if session
-                    else None
-                ),
+                owner=(SandboxOwner.for_chat(session) if session else None),
             )
 
         # Bubblewrap fallback: local isolated execution.

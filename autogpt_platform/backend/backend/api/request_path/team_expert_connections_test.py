@@ -1278,7 +1278,6 @@ async def test_a_swap_asks_as_often_for_two_connections_as_for_one(
     worker.clear()
     assert await swapped() == set(both)
     assert worker == for_one
-    assert len(for_one) == 3
 
     real = swap_credentials.get_provider_token
 

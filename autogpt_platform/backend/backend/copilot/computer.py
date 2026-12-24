@@ -120,12 +120,6 @@ class ComputerInfo(BaseModel):
     shared_path: str = SHARED_PATH
 
 
-def computer_owner(
-    session_id: str, expert_id: Optional[str], teams_expert: Optional[str] = None
-) -> SandboxOwner:
-    return SandboxOwner.for_session(session_id, expert_id, teams_expert)
-
-
 async def describe_computer(
     owner: SandboxOwner, mounts: Mapping[str, str], *, user_id: Optional[str] = None
 ) -> ComputerInfo:

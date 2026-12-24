@@ -14,7 +14,6 @@ from backend.blocks.desktop._common import SHARED_PATH, WORKSPACE_PATH
 from backend.copilot.computer import (
     ComputerInfo,
     DesktopRefused,
-    computer_owner,
     describe_computer,
     mounts_for,
     open_desktop,
@@ -87,14 +86,6 @@ def _owner_bound_links():
 
 
 class TestComputerOwner:
-    def test_expert_session_is_the_experts_computer(self):
-        assert computer_owner(_SESSION, _EXPERT) == SandboxOwner(
-            kind="expert", id=_EXPERT
-        )
-        assert computer_owner(_SESSION, None) == SandboxOwner(
-            kind="session", id=_SESSION
-        )
-
     def test_mounts_follow_the_shells_rule(self):
         # An expert always has its home; the shared volume needs a user.
         assert set(mounts_for(None, _EXPERT, team_expert=False)) == {WORKSPACE_PATH}

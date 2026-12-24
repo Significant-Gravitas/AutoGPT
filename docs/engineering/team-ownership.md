@@ -258,10 +258,16 @@ sits in the General team and is still theirs alone. `ownerType` decides.
     (`copilot/session_permissions.py`). `tools/base.py` refuses any other,
     however it is called.
   - Its computer is the chat's own, with no volume, so nothing one member did is
-    there for another. It's stamped with the expert, so no other chat goes on
-    with it, one that reuses the chat's id included. A link to its screen, good
-    for a day, opens only while the person is in the team. The swap proxy and the
-    box's set-up learn the expert from the chat (`chat_actor`).
+    there for another. It's stamped with the expert, so a chat with anybody else
+    never goes on with it, one that reuses the chat's id included. The same
+    person's new chat with the same expert and that id still can, until the
+    clean-up of the deleted chat has forgotten or ended it.
+  - A link to its screen, good for a day, opens only while the person is in the
+    team. A screen that is open already isn't closed when they leave: it ends when
+    their turn does, and one opened from the page can go on for longer
+    (SECRT-2743).
+  - The swap proxy and the box's set-up learn the expert from the chat
+    (`chat_actor`).
   - It neither reads nor feeds anybody's memory, and learns no skill. Nor is it
     told what the person told Otto about themselves, or which experts and chat
     platforms are theirs.
@@ -292,7 +298,7 @@ sits in the General team and is still theirs alone. `ownerType` decides.
     work over, either way.
   - **After leaving the team** the person can neither read nor delete the chat,
     since it may hold what the team's accounts answered. It stays, and so does
-    its computer, paused, which nobody can open. Erasing the person's account
+    its computer, paused, which nobody can open anew. Erasing the person's account
     removes both (`data/account_erasure`: the rows, the files, the computers).
     Deleting the chat while still in the team removes both too. Archiving the
     expert or deleting the team removes neither.

@@ -48,7 +48,7 @@ def team_expert_route(
     elif local:
         refusal = "A team's expert can't work on your own computer."
     elif kickoff:
-        refusal = "A team's expert has no first chat to open. Start a new one."
+        refusal = "Start a new chat with this expert."
     if refusal is not None:
         raise HTTPException(status_code=409, detail=refusal)
     if not is_deployment_chat_available():
@@ -69,8 +69,10 @@ async def takes_mode(
     """Whether the chat, if it is with a team's expert, changes to *mode*. An open
     page still names the mode the managers have since tightened: its message goes
     through on theirs. 409 for any other looser one."""
-    if not session.metadata.team_expert or session.expert_id is None:
+    if not session.metadata.team_expert:
         return True
+    if session.expert_id is None:
+        raise HTTPException(status_code=404, detail="Expert not found")
     if not await _managers_refuse(user_id, session.expert_id, mode):
         return True
     if mode == session.metadata.autopilot_mode_before:
