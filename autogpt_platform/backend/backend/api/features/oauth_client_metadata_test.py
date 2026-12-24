@@ -4,6 +4,7 @@ counts against, and the setting and hosts each kind of client answers to.
 Finding the client is tested in oauth_client_metadata_lookup_test.py, and
 fetching its document in oauth_client_metadata_fetch_test.py."""
 
+import json
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -407,14 +408,30 @@ def test_only_claude_and_chatgpt_are_verified_host_wide_out_of_the_box():
         "https://127.0.0.1/oauth/client.json",
         "https://muse.ai",
         "muse.ai/oauth/client.json",
+        # Client IDs that can't be a metadata document's.
+        "https://muse.ai/",
+        "https://muse.ai/oauth/../client.json",
+        "https://muse.ai/oauth/./client.json",
+        "https://muse.ai/" + "a" * 2_048,
     ],
 )
 def test_a_verified_client_id_no_client_could_send_is_refused_at_startup(
     monkeypatch: pytest.MonkeyPatch, entry: str
 ):
-    monkeypatch.delenv("OAUTH_VERIFIED_CLIENT_IDS", raising=False)
+    # The environment outranks a .env file, which outranks Config's arguments.
+    monkeypatch.setenv("OAUTH_VERIFIED_CLIENT_IDS", json.dumps([entry]))
     with pytest.raises(ValueError, match="oauth_verified_client_ids"):
-        Config(oauth_verified_client_ids=[entry])
+        Config()
+
+
+def test_the_default_verified_client_ids_are_accepted(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    default = Config.model_fields["oauth_verified_client_ids"].default
+    monkeypatch.setenv("OAUTH_VERIFIED_CLIENT_IDS", json.dumps(default))
+
+    assert Config().oauth_verified_client_ids == default
+    assert all(is_metadata_document_client_id(url) for url in default)
 
 
 def test_an_app_with_an_owner_has_no_client_host_whatever_its_id():
