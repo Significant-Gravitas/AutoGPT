@@ -8,6 +8,7 @@ page marks it as unreviewed and names where it sends the user.
 `oauth_client_policy` holds where it may send users and what it may call itself.
 """
 
+import json
 import logging
 from typing import Literal, Optional
 from urllib.parse import urlsplit
@@ -174,7 +175,7 @@ async def _counted(ip: str, verified_client: Optional[str]) -> bool:
             and await _overall_limiter.check("all") is not None
         )
     for limiter, key, which in (
-        (_verified_ip_limiter, f"{verified_client}:{ip}", "per-address"),
+        (_verified_ip_limiter, _client_address(verified_client, ip), "per-address"),
         (_verified_client_limiter, verified_client, "per-client"),
     ):
         state = await limiter.check(key)
@@ -190,6 +191,12 @@ async def _counted(ip: str, verified_client: Optional[str]) -> bool:
                 f"reached the {which} limit"
             )
     return True
+
+
+def _client_address(verified_client: str, ip: str) -> str:
+    """One key for a client and an address, whatever either holds: an IPv6
+    address has colons, and so may a configured name."""
+    return json.dumps([verified_client, ip], separators=(",", ":"))
 
 
 def registration_enabled() -> bool:

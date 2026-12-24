@@ -22,6 +22,7 @@ from prisma.models import OAuthApplication as PrismaOAuthApplication
 
 from backend.api.external.v2.mcp_oauth_test_helpers import own_address
 from backend.api.features import oauth_client_policy, oauth_registration
+from backend.api.features.oauth_registration import _client_address
 from backend.api.rest_api import app
 from backend.api.utils import rate_limit
 from backend.data.user import get_or_create_user_with_status
@@ -86,7 +87,9 @@ async def test_one_address_gets_100_verified_registrations_an_hour(
 ):
     address = own_address()
     for _ in range(oauth_registration._verified_ip_limiter.max_requests - 2):
-        await oauth_registration._verified_ip_limiter.check(f"{ANTIGRAVITY}:{address}")
+        await oauth_registration._verified_ip_limiter.check(
+            _client_address(ANTIGRAVITY, address)
+        )
 
     with caplog.at_level(logging.WARNING, logger=oauth_registration.logger.name):
         ninety_ninth = await _register(registered, address, [CALLBACK])
@@ -138,7 +141,9 @@ async def test_one_verified_clients_address_limit_leaves_another_client_register
     """Two verified clients can share an egress address."""
     address = own_address()
     for _ in range(oauth_registration._verified_ip_limiter.max_requests):
-        await oauth_registration._verified_ip_limiter.check(f"{ANTIGRAVITY}:{address}")
+        await oauth_registration._verified_ip_limiter.check(
+            _client_address(ANTIGRAVITY, address)
+        )
 
     full = await _register(registered, address, [CALLBACK])
     other_client = await _register(registered, address, [MUSE_CALLBACK])
@@ -194,7 +199,9 @@ async def test_a_refused_verified_registration_still_counts(registered: list[str
     caller any better."""
     address = own_address()
     for _ in range(oauth_registration._verified_ip_limiter.max_requests - 1):
-        await oauth_registration._verified_ip_limiter.check(f"{ANTIGRAVITY}:{address}")
+        await oauth_registration._verified_ip_limiter.check(
+            _client_address(ANTIGRAVITY, address)
+        )
 
     bad = await _register(
         registered, address, [CALLBACK], token_endpoint_auth_method="client_secret_post"
@@ -346,3 +353,9 @@ class _MidHour(datetime):
 
 async def _fail(*_: object, **__: object) -> None:
     raise RuntimeError("database unavailable")
+
+
+def test_a_client_and_address_make_one_key_whatever_their_colons():
+    assert _client_address("Client", "2600:2606:4700::1") != _client_address(
+        "Client:2600", "2606:4700::1"
+    )
