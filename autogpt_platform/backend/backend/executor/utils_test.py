@@ -2880,6 +2880,11 @@ def _mock_expert_personal_tenancy(
     get_experts_db = mocker.patch(
         "backend.executor.utils.get_experts_db", return_value=expert_store
     )
+    # The expert is the person's own, not one a team owns.
+    mocker.patch(
+        "backend.executor.utils.team_expert_actor",
+        new=mocker.AsyncMock(return_value=None),
+    )
     enforce_budget = mocker.patch(
         "backend.executor.utils._enforce_expert_run_budget",
         new=mocker.AsyncMock(),

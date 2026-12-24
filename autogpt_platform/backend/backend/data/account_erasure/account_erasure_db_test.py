@@ -56,7 +56,7 @@ import prisma.enums
 import prisma.models
 import prisma.types
 import pytest
-from e2b import SandboxState
+from e2b import SandboxException, SandboxState
 
 from backend.api.external.fastapi_app import external_api
 from backend.api.features.search.embeddings import (
@@ -519,8 +519,9 @@ async def test_the_accounts_cloud_computers_end_with_it(
     assert user_id not in await request.pending_user_ids()
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="session")
 async def test_only_what_is_tagged_as_the_accounts_is_ended(
+    server: SpinTestServer,
     monkeypatch: pytest.MonkeyPatch,
 ):
     """Even if E2B lists more than was asked for: nothing brings one back."""
@@ -553,8 +554,9 @@ async def test_only_what_is_tagged_as_the_accounts_is_ended(
     assert set(e2b.boxes) == set(others)
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="session")
 async def test_each_keys_computers_end_and_one_that_wont_fails_the_step(
+    server: SpinTestServer,
     monkeypatch: pytest.MonkeyPatch,
 ):
     subject = Subject(user_id=str(uuid.uuid4()))
@@ -607,6 +609,208 @@ async def test_an_erasure_tried_again_without_the_key_isnt_held_by_one_that_ende
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_the_computer_somebody_elses_turn_made_for_their_chat_ends_too(
+    server: SpinTestServer,
+    outside_services: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    user_id, other_id = await _account(), await _account()
+    chat, gone, reused, reused_too = [
+        SandboxOwner(kind="session", id=await _chat(user_id)) for _ in range(4)
+    ]
+    expert = SandboxOwner(kind="expert", id=await _expert(user_id))
+    elsewhere = SandboxOwner(kind="session", id=await _chat(other_id))
+    redis = await get_redis_async()
+    e2b = FakeE2B.install(monkeypatch, key="chats", steps_key="steps")
+    # Each is refused by the other key. That holds nothing up, whichever is asked
+    # first: the key that finds the computer says whose it is.
+    e2b.only_under = {
+        "theirs": "steps",
+        "another chat's": "chats",
+        "another deployment's": "steps",
+    }
+    e2b.boxes = {
+        "theirs": (
+            SandboxState.PAUSED,
+            chat.creation_metadata(user_id=other_id),
+        ),
+        "their expert's": (
+            SandboxState.PAUSED,
+            expert.creation_metadata(user_id=other_id),
+        ),
+        "another chat's": (
+            SandboxState.PAUSED,
+            elsewhere.creation_metadata(user_id=other_id),
+        ),
+        "another deployment's": (
+            SandboxState.PAUSED,
+            {
+                **reused_too.creation_metadata(user_id=user_id),
+                "autogpt_env": "another",
+            },
+        ),
+    }
+    records = {
+        chat: "theirs",
+        expert: "their expert's",
+        gone: "no more",
+        reused: "another chat's",
+        reused_too: "another deployment's",
+    }
+    for owner, box in records.items():
+        await redis.set(owner.key(), box, ex=600)
+    await redis.set(chat.display_key(), "theirs", ex=600)
+    await redis.set(chat.stream_key(), "a password", ex=600)
+    subject = await load_subject(user_id)
+    everything = set(e2b.boxes)
+    try:
+        dry = await computers.end_computers(subject, dry_run=True)
+        assert (dry.status, dry.counts) == (StepStatus.WOULD_DO, {"computers": 2})
+        assert set(e2b.boxes) == everything
+
+        report = await computers.end_computers(subject, dry_run=False)
+
+        assert (report.status, report.counts) == (StepStatus.DONE, {"computers": 2})
+        assert set(e2b.boxes) == {"another chat's", "another deployment's"}
+        assert await redis.get(chat.key()) is None
+        assert await redis.get(chat.display_key()) is None
+        assert await redis.get(chat.stream_key()) is None
+    finally:
+        for owner in records:
+            for key in (owner.key(), owner.display_key(), owner.stream_key()):
+                await redis.delete(key)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_key_that_finds_nothing_isnt_taken_for_nothing_left(
+    server: SpinTestServer,
+    outside_services: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """As with another E2B team's key, or another `APP_ENV` than the workers'."""
+    user_id, other_id = await _account(), await _account()
+    owner = SandboxOwner(kind="session", id=await _chat(user_id))
+    redis = await get_redis_async()
+    await redis.set(owner.key(), "a-box", ex=600)
+    theirs = owner.creation_metadata(user_id=user_id)
+    e2b = FakeE2B.install(monkeypatch)
+    e2b.boxes = {"a-box": (SandboxState.PAUSED, {**theirs, "autogpt_env": "another"})}
+    assert await close_account(user_id, prisma.enums.AccountDeletionSource.SETTINGS)
+    await _past_the_14_days(user_id)
+    try:
+        stopped = await routine.erase_account(user_id, dry_run=False)
+        assert stopped.failed and stopped.steps[-1].name == "computers"
+        assert "APP_ENV" in stopped.steps[-1].note
+        assert "have ended already or were made with" in stopped.steps[-1].note
+        assert set(e2b.boxes) == {"a-box"}
+        assert user_id in await request.pending_user_ids()
+
+        # The key finds this deployment's, so the one on record is simply gone.
+        elsewhere = SandboxOwner(kind="session", id="another-chat")
+        e2b.boxes = {
+            "other": (
+                SandboxState.PAUSED,
+                elsewhere.creation_metadata(user_id=other_id),
+            )
+        }
+        assert (await routine.erase_account(user_id, dry_run=False)).complete
+        assert set(e2b.boxes) == {"other"}
+    finally:
+        await redis.delete(owner.key())
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_their_own_computer_shows_the_key_is_right_before_it_ends(
+    server: SpinTestServer,
+    outside_services: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    user_id = await _account()
+    chat, gone = [
+        SandboxOwner(kind="session", id=await _chat(user_id)) for _ in range(2)
+    ]
+    redis = await get_redis_async()
+    await redis.set(gone.key(), "no more", ex=600)
+    e2b = FakeE2B.install(monkeypatch)
+    e2b.boxes = {
+        "the only one": (SandboxState.PAUSED, chat.creation_metadata(user_id=user_id))
+    }
+    try:
+        report = await computers.end_computers(
+            await load_subject(user_id), dry_run=False
+        )
+        assert (report.status, report.counts) == (StepStatus.DONE, {"computers": 1})
+        assert not e2b.boxes
+    finally:
+        await redis.delete(gone.key())
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_computer_on_record_that_every_key_is_refused_fails_the_step(
+    server: SpinTestServer,
+    outside_services: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    user_id, other_id = await _account(), await _account()
+    owner = SandboxOwner(kind="session", id=await _chat(user_id))
+    redis = await get_redis_async()
+    await redis.set(owner.key(), "a-box", ex=600)
+    e2b = FakeE2B.install(monkeypatch, key="chats", steps_key="steps")
+    e2b.only_under = {"a-box": "neither"}
+    elsewhere = SandboxOwner(kind="session", id="another-chat")
+    e2b.boxes = {
+        "a-box": (SandboxState.PAUSED, owner.creation_metadata(user_id=other_id)),
+        # Shows the key is right, so nothing else holds the step.
+        "other": (SandboxState.PAUSED, elsewhere.creation_metadata(user_id=other_id)),
+    }
+    try:
+        with pytest.raises(SandboxException):
+            await computers.end_computers(await load_subject(user_id), dry_run=False)
+        assert set(e2b.boxes) == {"a-box", "other"}
+    finally:
+        await redis.delete(owner.key())
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_workflow_steps_computer_doesnt_show_the_chats_key_is_right(
+    server: SpinTestServer,
+    outside_services: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The chats' key is another E2B team's, and the steps' key the workers'."""
+    user_id, other_id = await _account(), await _account()
+    owner = SandboxOwner(kind="session", id=await _chat(user_id))
+    redis = await get_redis_async()
+    await redis.set(owner.key(), "a-box", ex=600)
+    e2b = FakeE2B.install(monkeypatch, key="chats", steps_key="steps")
+    e2b.boxes = {
+        box: (
+            SandboxState.PAUSED,
+            SandboxMetadata.for_block(
+                ExecutionContext(user_id=person, graph_exec_id="run"), "code", "block"
+            ).as_e2b(),
+        )
+        for box, person in (("their step's", user_id), ("a step's", other_id))
+    }
+    subject = await load_subject(user_id)
+    try:
+        held = await computers.end_computers(subject, dry_run=False)
+        assert (held.status, held.counts) == (StepStatus.SKIPPED, {"computers": 1})
+        # What it did find has ended: a run told to pass this step ends nothing.
+        assert set(e2b.boxes) == {"a step's"}
+
+        elsewhere = SandboxOwner(kind="session", id="another-chat")
+        e2b.boxes["another chat's"] = (
+            SandboxState.PAUSED,
+            elsewhere.creation_metadata(user_id=other_id),
+        )
+        passed = await computers.end_computers(subject, dry_run=False)
+        assert passed.status == StepStatus.DONE
+    finally:
+        await redis.delete(owner.key())
+
+
+@pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize("kind", ["session", "expert"])
 async def test_without_a_key_only_a_computer_on_record_stops_the_erasure(
     server: SpinTestServer,
@@ -617,11 +821,13 @@ async def test_without_a_key_only_a_computer_on_record_stops_the_erasure(
     """A stack without E2B sets nothing for this."""
     without, with_one = await _account(), await _account()
     FakeE2B.install(monkeypatch, key="")
-    await _chat(without)
+    being_made = SandboxOwner(kind="session", id=await _chat(without)).key()
     owner = await (_chat if kind == "session" else _expert)(with_one)
     record = SandboxOwner(kind=kind, id=owner).key()
     redis = await get_redis_async()
     await redis.set(record, "a-box", ex=600)
+    # What holds the place of one that never came to be.
+    await redis.set(being_made, "creating", ex=600)
     try:
         for user_id in (without, with_one):
             assert await close_account(
@@ -637,6 +843,7 @@ async def test_without_a_key_only_a_computer_on_record_stops_the_erasure(
         assert with_one in await request.pending_user_ids()
     finally:
         await redis.delete(record)
+        await redis.delete(being_made)
     assert (await routine.erase_account(with_one, dry_run=False)).complete
 
 
@@ -1347,6 +1554,133 @@ async def test_workflows_in_a_sole_orgs_team_go_with_the_account(
     assert not await prisma.models.AgentGraph.prisma().count(where={"id": graph.id})
     assert not await prisma.models.Team.prisma().count(where={"id": team.id})
     assert not await prisma.models.Organization.prisma().count(where={"id": org.id})
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_sole_orgs_team_expert_goes_with_the_account(server: SpinTestServer):
+    """The team's expert and its library entry name no person, so the
+    account's delete doesn't take them, and the entry names a workflow of the
+    account's that nobody else uses: both go first, or nothing could."""
+    user_id = await _account()
+    org = await _org(user_id)
+    team = await _team(org, user_id)
+    graph = await _agent(user_id, org, team)
+    expert, entry = await _team_expert(user_id, org, team, graph)
+    await prisma.models.LibraryAgent.prisma().update(
+        where={"id": entry},
+        data={
+            "imageUrl": f"https://storage.googleapis.com/media/users/{user_id}/images/a.png"
+        },
+    )
+    assert await close_account(user_id, prisma.enums.AccountDeletionSource.EMAIL)
+    # Its files go first, while the entry that shows one is still there.
+    assert await kept_media(await load_subject(user_id)) == set()
+
+    await erase_account_rows(user_id)
+
+    assert not await prisma.models.Expert.prisma().count(where={"id": expert})
+    assert not await prisma.models.AgentGraph.prisma().count(where={"id": graph.id})
+    assert not await prisma.models.Organization.prisma().count(where={"id": org})
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_team_keeps_its_expert_when_whoever_hired_it_is_erased(
+    server: SpinTestServer,
+):
+    """The expert stays, without its hirer's name. Their workflow, which the
+    team's library entry names, goes to the deleted user, even once no expert
+    has it any more."""
+    user_id, other_id = await _account(), await _account()
+    org = await _org(other_id)
+    team = await _team(org, other_id)
+    home = await prisma.models.Organization.prisma().find_first_or_raise(
+        where={"bootstrapUserId": user_id, "isPersonal": True}
+    )
+    graph = await _agent(user_id, home.id)
+    expert, entry = await _team_expert(user_id, org, team, graph)
+    picture = f"users/{user_id}/images/ada.png"
+    await prisma.models.LibraryAgent.prisma().update(
+        where={"id": entry},
+        data={"imageUrl": f"https://storage.googleapis.com/media/{picture}"},
+    )
+    await prisma.models.ExpertWorkflow.prisma().delete_many(where={"expertId": expert})
+    assert await close_account(user_id, prisma.enums.AccountDeletionSource.EMAIL)
+
+    subject = await erase_account_rows(user_id)
+
+    assert await kept_media(subject) == {picture}
+    kept = await prisma.models.Expert.prisma().find_unique_or_raise(
+        where={"id": expert}
+    )
+    assert (kept.teamId, kept.createdByUserId) == (team, None)
+    assert await prisma.models.LibraryAgent.prisma().count(where={"id": entry})
+    moved = await prisma.models.AgentGraph.prisma().find_first_or_raise(
+        where={"id": graph.id}
+    )
+    assert moved.userId == DELETED_USER_ID
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("others", [True, False], ids=["others there", "nobody else"])
+async def test_a_listing_a_teams_expert_has_is_kept_while_others_are_there(
+    server: SpinTestServer, others: bool
+):
+    """By the install alone, with no library entry left: the listed workflow
+    goes to the deleted user while somebody else is in the expert's
+    organization, and with the account when nobody is."""
+    user_id, other_id = await _account(), await _account()
+    org = await _org(user_id, *([(other_id, "ACTIVE")] if others else []))
+    team = await _team(org, *([user_id, other_id] if others else [user_id]))
+    home = await prisma.models.Organization.prisma().find_first_or_raise(
+        where={"bootstrapUserId": user_id, "isPersonal": True}
+    )
+    graph = await _agent(user_id, home.id)
+    version = await _listing(user_id, graph)
+    expert, entry = await _team_expert(user_id, org, team, graph)
+    await prisma.models.ExpertWorkflow.prisma().update_many(
+        where={"expertId": expert},
+        data={"storeListingVersionId": version, "libraryAgentId": None},
+    )
+    await prisma.models.LibraryAgent.prisma().delete(where={"id": entry})
+    assert await close_account(user_id, prisma.enums.AccountDeletionSource.EMAIL)
+
+    await erase_account_rows(user_id)
+
+    left = await prisma.models.AgentGraph.prisma().find_first(where={"id": graph.id})
+    assert (left and left.userId) == (DELETED_USER_ID if others else None)
+    assert await prisma.models.Expert.prisma().count(where={"id": expert}) == others
+    if others:
+        await erase_account_rows(other_id)
+
+
+async def _team_expert(
+    hirer_id: str, org: str, team: str, graph: prisma.models.AgentGraph
+) -> tuple[str, str]:
+    """An expert *team* owns, with *graph* on it by the team's own library
+    entry: the ids of both."""
+    entry = await prisma.models.LibraryAgent.prisma().create(
+        data={
+            "ownerType": prisma.enums.OwnerType.TEAM,
+            "agentGraphId": graph.id,
+            "agentGraphVersion": graph.version,
+            "organizationId": org,
+            "teamId": team,
+        }
+    )
+    expert = await prisma.models.Expert.prisma().create(
+        data={
+            "ownerType": prisma.enums.OwnerType.TEAM,
+            "visibility": prisma.enums.ResourceVisibility.TEAM,
+            "organizationId": org,
+            "teamId": team,
+            "createdByUserId": hirer_id,
+            "name": "Ada",
+            "role": "",
+            "identity": "You are Ada.",
+            "Workflows": {"create": [{"libraryAgentId": entry.id}]},
+        }
+    )
+    return expert.id, entry.id
 
 
 @pytest.mark.asyncio(loop_scope="session")
