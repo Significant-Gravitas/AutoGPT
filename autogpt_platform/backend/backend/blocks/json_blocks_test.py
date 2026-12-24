@@ -61,3 +61,44 @@ async def test_a_bare_number_past_64_bits_fails_without_a_location():
 )
 async def test_values_that_fit_decode_as_before(json_str: str):
     assert await _decode(json_str) == [("data", json.loads(json_str))]
+
+
+@pytest.mark.asyncio
+async def test_nesting_orjson_accepts_still_decodes_next_to_a_long_decimal():
+    # 1,000 nested arrays sit past the stdlib parser's recursion limit but
+    # inside orjson's, so the check must not need the stdlib parser.
+    json_str = (
+        '{"deep":' + "[" * 1000 + "0" + "]" * 1000 + ',"x":0.1234567890123456789}'
+    )
+
+    [(name, data)] = await _decode(json_str)
+
+    assert name == "data"
+    assert data["x"] == 0.1234567890123456789
+
+
+@pytest.mark.asyncio
+async def test_a_big_number_overwritten_by_a_later_duplicate_key_is_not_refused():
+    json_str = '{"id":123456789012345678901234,"id":7,"x":0.5}'
+
+    assert await _decode(json_str) == [("data", {"id": 7, "x": 0.5})]
+
+
+@pytest.mark.asyncio
+async def test_a_big_number_after_a_duplicate_key_is_still_refused():
+    json_str = '{"id":7,"id":123456789012345678901234}'
+
+    with pytest.raises(ValueError) as refused:
+        await _decode(json_str)
+
+    assert "at id " in str(refused.value)
+
+
+@pytest.mark.asyncio
+async def test_a_path_through_escaped_keys_and_nested_lists_is_reported():
+    json_str = '{"a\\"b":[[0,{"c":[1,2,-99999999999999999999]}]],"x":1.5}'
+
+    with pytest.raises(ValueError) as refused:
+        await _decode(json_str)
+
+    assert 'at ["a\\"b"][0][1].c[2] ' in str(refused.value)

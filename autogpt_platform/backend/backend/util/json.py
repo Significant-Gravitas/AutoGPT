@@ -209,6 +209,14 @@ MAX_STORABLE_INT = 2**64 - 1
 _LONG_DIGIT_RUN = re.compile(r"\d{19}")
 
 
+# One JSON token; whitespace between tokens is skipped. Only run on text
+# orjson already accepted, so nothing else can appear.
+_JSON_TOKEN = re.compile(
+    r'"(?:[^"\\]+|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[{}\[\],:]|true|false|null'
+)
+_MISSING = object()
+
+
 def whole_number_past_64_bits(text: str, parsed: Any) -> str | None:
     """Where in ``text`` a whole number outside the 64-bit range sits, or
     ``None`` if it holds none. ``parsed`` is ``loads(text)``.
@@ -218,20 +226,57 @@ def whole_number_past_64_bits(text: str, parsed: Any) -> str | None:
     """
     if not _LONG_DIGIT_RUN.search(text) or not _holds_a_float(parsed):
         return None
-    # orjson refuses numbers past a double's range (~309 digits), so this
-    # stays well inside Python's int digit limit.
-    pending: list[tuple[Any, list[str | int]]] = [(json.loads(text), [])]
-    while pending:
-        value, path = pending.pop()
-        if isinstance(value, dict):
-            pending.extend((child, [*path, key]) for key, child in value.items())
-        elif isinstance(value, list):
-            pending.extend((child, [*path, i]) for i, child in enumerate(value))
-        elif isinstance(value, int) and not (
-            MIN_STORABLE_INT <= value <= MAX_STORABLE_INT
-        ):
-            return _format_error_path(path)
+    # Scan the tokens rather than reparse: the stdlib parser gives up on
+    # nesting orjson accepts. One frame per open container, so memory
+    # follows the depth, not the width. A dict frame holds its current key
+    # token, a list frame its current index.
+    frames: list[str | int] = []
+    in_dict: list[bool] = []
+    expecting_key = False
+    for match in _JSON_TOKEN.finditer(text):
+        token = match.group()
+        first = token[0]
+        if first in "{[":
+            frames.append("" if first == "{" else 0)
+            in_dict.append(first == "{")
+            expecting_key = first == "{"
+        elif first in "}]":
+            frames.pop()
+            in_dict.pop()
+        elif first == ",":
+            if in_dict[-1]:
+                expecting_key = True
+            else:
+                index = frames[-1]
+                assert isinstance(index, int)
+                frames[-1] = index + 1
+        elif first == '"':
+            if expecting_key:
+                frames[-1] = token
+                expecting_key = False
+        elif len(token) >= 19 and token.lstrip("-").isdigit():
+            # orjson refuses numbers past a double's range (~309 digits),
+            # so this stays well inside Python's int digit limit.
+            if MIN_STORABLE_INT <= int(token) <= MAX_STORABLE_INT:
+                continue
+            path: list[str | int] = [
+                json.loads(f) if isinstance(f, str) else f for f in frames
+            ]
+            # A later duplicate key may have replaced this value.
+            if isinstance(_value_at(parsed, path), float):
+                return _format_error_path(path)
     return None
+
+
+def _value_at(data: Any, path: list[str | int]) -> Any:
+    for part in path:
+        if isinstance(data, dict) and isinstance(part, str):
+            data = data.get(part, _MISSING)
+        elif isinstance(data, list) and isinstance(part, int) and part < len(data):
+            data = data[part]
+        else:
+            return _MISSING
+    return data
 
 
 def _holds_a_float(data: Any) -> bool:
