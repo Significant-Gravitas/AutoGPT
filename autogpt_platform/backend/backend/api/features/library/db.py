@@ -232,6 +232,9 @@ async def list_library_agents(
     team_id_restriction: str | None = None,
     folder_ids: list[str] | None = None,
     exact_scope: bool = False,
+    library_agent_ids: list[str] | None = None,
+    graph_ids: list[str] | None = None,
+    exact_place: bool = False,
 ) -> library_model.LibraryAgentResponse:
     """
     Retrieves a paginated list of LibraryAgent records for a given user.
@@ -247,6 +250,8 @@ async def list_library_agents(
         folder_id: Filter by folder ID. If provided, only returns agents in this folder.
         folder_ids: Only returns agents in one of these folders.
         include_root_only: If True, only returns agents without a folder (root-level).
+        library_agent_ids: Together with ``graph_ids``, restricts the listing to
+            agents matching either an id or a graph id, before pagination.
         include_executions: Whether to include execution data for status calculation.
             Defaults to False for performance (UI fetches status separately).
             Set to True when accurate status/metrics are needed (e.g., agent generator).
@@ -263,6 +268,9 @@ async def list_library_agents(
         exact_scope: With ``organization_id``, only the user's own entries
             tagged with exactly ``organization_id`` and ``team_id_restriction``
             (``None`` being the organization's home), as Favorites lists them.
+        exact_place: With ``organization_id``, only entries in exactly
+            ``team_id_restriction`` (``None`` being the organization's home),
+            whoever owns them.
 
     Returns:
         A LibraryAgentResponse containing the list of agents and pagination details.
@@ -304,6 +312,22 @@ async def list_library_agents(
                 [membership.teamId for membership in memberships],
                 team_id_restriction=team_id_restriction,
             )
+        ]
+        if exact_place:
+            where_clause["AND"].append(
+                {"organizationId": organization_id, "teamId": team_id_restriction}
+            )
+    # An id allow-list (e.g. an expert's installed workflows) narrows what the
+    # user can see in the query, so page_size limits the allowed set.
+    if library_agent_ids is not None or graph_ids is not None:
+        where_clause["AND"] = [
+            *where_clause.get("AND", []),
+            {
+                "OR": [
+                    {"id": {"in": library_agent_ids or []}},
+                    {"agentGraphId": {"in": graph_ids or []}},
+                ]
+            },
         ]
 
     # Apply folder filter (skip when searching — search spans all folders)
