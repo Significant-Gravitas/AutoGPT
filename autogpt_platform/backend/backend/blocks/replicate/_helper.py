@@ -48,6 +48,10 @@ class ReplicateModelNotRunnableError(ValueError):
     """The model has no version we can run: it doesn't exist or has none."""
 
 
+class ReplicateFileInputError(ValueError):
+    """The files can't go to the model's input the way they were given."""
+
+
 class ReplicateAPIError(RuntimeError):
     """Replicate's API answered with an error status."""
 
@@ -300,11 +304,11 @@ async def model_makes_files(
     publishes for it: a file is a string of the format "uri", and text a
     string without one. If we can't find out, we take it to be files, as
     Replicate's own client does with any link a model gives."""
-    headers = {"Authorization": f"Bearer {api_key.get_secret_value()}"}
     try:
-        async with asyncio.timeout(_SCHEMA_TIMEOUT_SECONDS):
-            async with _client(headers) as http:
-                return _has_file(await _output_schemas(http, model_name, version))
+        schemas = await _published_schemas(api_key, model_name, version)
+        if not isinstance(schemas["Output"], dict):
+            raise ValueError("the model has no output schema")
+        return _has_file(schemas, schemas["Output"])
     except Exception:
         logger.warning(
             f"Could not read the output schema of Replicate model "
@@ -314,30 +318,120 @@ async def model_makes_files(
         return True
 
 
-async def _output_schemas(
-    http: httpx.AsyncClient, model_name: str, version: str | None
+async def files_go_as_list(
+    api_key: SecretStr, model_name: str, version: str | None, field: str, count: int
+) -> bool:
+    """Whether ``count`` files go to the model's input ``field`` as a list:
+    yes if the input schema Replicate publishes for the version that runs
+    makes it an array, no if it gives it another type.
+
+    Several files for a one-file input, or an input the model doesn't have,
+    raise ``ReplicateFileInputError`` instead of a 422 or files the model
+    ignores. If the schema can't be read or gives no type, several files go
+    as a list and one as a value.
+    """
+    try:
+        schemas = await _published_schemas(api_key, model_name, version)
+        model_input = schemas["Input"]
+        fields = model_input["properties"]
+        if not isinstance(fields, dict):
+            raise ValueError("the input schema lists no inputs")
+    except Exception:
+        logger.warning(
+            f"Could not read the input schema of Replicate model "
+            f"{_shorten(model_name)}",
+            exc_info=True,
+        )
+        return count > 1
+    if field not in fields and not model_input.get("additionalProperties"):
+        raise _no_such_input(model_name, field, schemas, fields)
+    types = _types(schemas, fields.get(field))
+    if "array" in types:
+        return True
+    if not types:
+        logger.warning(
+            f"Replicate model {_shorten(model_name)} gives no type for its "
+            f"input {_shorten(field)}"
+        )
+        return count > 1
+    if count > 1:
+        raise ReplicateFileInputError(
+            f"Replicate model '{model_name}' takes one file in '{field}', but "
+            f"{count} files were given. Pass one file."
+        )
+    return False
+
+
+async def _published_schemas(
+    api_key: SecretStr, model_name: str, version: str | None
 ) -> dict:
-    """The schemas Replicate publishes for a model, of which "Output" is the
-    one its output follows."""
+    """The schemas Replicate publishes for the version of a model that runs:
+    the pinned one, else the latest. "Input" is the one its inputs follow,
+    and "Output" the one its output follows."""
     if not _MODEL_NAME.fullmatch(model_name):
         raise ValueError("not a model name")
+    headers = {"Authorization": f"Bearer {api_key.get_secret_value()}"}
     path = f"/models/{model_name}"
-    if version:
-        published = await _request_json(
-            http, "GET", f"{path}/versions/{quote(version, safe='')}"
+    async with asyncio.timeout(_SCHEMA_TIMEOUT_SECONDS):
+        async with _client(headers) as http:
+            if version:
+                published = await _request_json(
+                    http, "GET", f"{path}/versions/{quote(version, safe='')}"
+                )
+            else:
+                published = (await _request_json(http, "GET", path))["latest_version"]
+    return published["openapi_schema"]["components"]["schemas"]
+
+
+def _no_such_input(
+    model_name: str, field: str, schemas: dict, fields: dict
+) -> ReplicateFileInputError:
+    for_files = [name for name, schema in fields.items() if _has_file(schemas, schema)]
+    if not for_files:
+        return ReplicateFileInputError(
+            f"Replicate model '{model_name}' has no input named '{field}' and "
+            "takes no files."
         )
-    else:
-        published = (await _request_json(http, "GET", path))["latest_version"]
-    schemas = published["openapi_schema"]["components"]["schemas"]
-    if not isinstance(schemas["Output"], dict):
-        raise ValueError("the model has no output schema")
-    return schemas
+    return ReplicateFileInputError(
+        f"Replicate model '{model_name}' has no input named '{field}'. Its "
+        f"inputs for files are: {', '.join(for_files)}. Set "
+        "'file_input_field' to one of them."
+    )
 
 
-def _has_file(schemas: dict) -> bool:
-    """Whether a file is anywhere in the "Output" schema, or in the ones it
-    refers to, each read once."""
-    unread: list[Any] = [schemas["Output"]]
+def _types(schemas: dict, schema: Any) -> set[str]:
+    """The types an input's schema allows, through ``$ref``, ``allOf``,
+    ``anyOf`` and ``oneOf``, each reference read once."""
+    types: set[str] = set()
+    unread: list[Any] = [schema]
+    followed: set[str] = set()
+    while unread:
+        schema = unread.pop()
+        if not isinstance(schema, dict):
+            continue
+        declared = schema.get("type")
+        types.update(
+            name
+            for name in (declared if isinstance(declared, list) else [declared])
+            if isinstance(name, str)
+        )
+        unread.extend(
+            option
+            for key in ("allOf", "anyOf", "oneOf")
+            if isinstance(schema.get(key), list)
+            for option in schema[key]
+        )
+        ref = schema.get("$ref")
+        if isinstance(ref, str) and ref not in followed:
+            followed.add(ref)
+            unread.append(schemas.get(ref.rpartition("/")[2]))
+    return types
+
+
+def _has_file(schemas: dict, schema: Any) -> bool:
+    """Whether a file is anywhere in ``schema``, or in the schemas it refers
+    to, each read once."""
+    unread: list[Any] = [schema]
     followed: set[str] = set()
     while unread:
         schema = unread.pop()

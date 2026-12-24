@@ -1,23 +1,82 @@
-"""Unit tests for ReplicateModelBlock file-input handling.
+"""How ReplicateModelBlock sends its ``files`` to the model.
 
-Verifies that uploaded ``files`` are merged into ``model_inputs`` under
-``file_input_field`` so Otto can pass file references instead of inlining
-base64 into the inputs dict by hand:
-
-1. No files → model_inputs passed through unchanged (and not mutated in place)
-2. Single file → bound as a single data URI under the default field ``image``
-3. Multiple files → bound as a list of data URIs
-4. Custom ``file_input_field`` → files bound under the chosen name
-5. files take precedence over a same-named key in model_inputs
+The files are merged into ``model_inputs`` under ``file_input_field``, in the
+shape the model's published input schema gives that field: a list for an
+array, one value for anything else. A fake Replicate API, mounted under the
+real request code with an ``httpx.MockTransport``, publishes the schemas and
+records the predictions it is asked for.
 """
 
+import json
+import re
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
 
-from backend.blocks.replicate._auth import TEST_CREDENTIALS_INPUT
+from backend.blocks.replicate import _helper, replicate_block
+from backend.blocks.replicate._auth import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT
 from backend.blocks.replicate.replicate_block import ReplicateModelBlock
 from backend.data.execution import ExecutionContext
+from backend.util.exceptions import BlockInputError
+
+A, B = "workspace://a", "workspace://b"
+DATA = {A: "data:image/png;base64,QQ==", B: "data:image/png;base64,Qg=="}
+FILE = {"type": "string", "format": "uri"}
+FILES = {"type": "array", "items": FILE}
+TEXT = {"type": "string"}
+
+
+def _schemas(properties: dict, **named: dict) -> dict:
+    """The schemas Replicate publishes for a model with these inputs."""
+    return {
+        "Input": {"type": "object", "title": "Input", "properties": properties},
+        "Output": TEXT,
+        **named,
+    }
+
+
+class FakeReplicate:
+    """Publishes a model's schemas, for its latest version and for a pinned
+    one, and answers each prediction with text at once."""
+
+    def __init__(self):
+        self.schemas: dict = _schemas({"image": FILE})
+        self.pinned_schemas: dict | None = None
+        self.status = 200
+        self.requests: list[str] = []
+        self.predictions: list[dict] = []
+
+    def answer(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.raw_path.decode()
+        self.requests.append(f"{request.method} {path}")
+        if request.method == "POST":
+            self.predictions.append(json.loads(request.content)["input"])
+            return httpx.Response(
+                201, json={"id": "pred-1", "status": "succeeded", "output": "done"}
+            )
+        pinned = "/versions/" in path
+        schemas = self.schemas
+        if pinned and self.pinned_schemas is not None:
+            schemas = self.pinned_schemas
+        published = {"openapi_schema": {"components": {"schemas": schemas}}}
+        return httpx.Response(
+            self.status, json=published if pinned else {"latest_version": published}
+        )
+
+
+@pytest.fixture(autouse=True)
+def replicate(monkeypatch):
+    fake = FakeReplicate()
+    monkeypatch.setattr(_helper, "_transport", lambda: httpx.MockTransport(fake.answer))
+    return fake
+
+
+@pytest.fixture
+def store(monkeypatch):
+    mock = AsyncMock(side_effect=lambda file, **_: DATA[file])
+    monkeypatch.setattr(replicate_block, "store_media_file", mock)
+    return mock
 
 
 def _make_input(**overrides):
@@ -33,97 +92,276 @@ def _exec_context():
     return ExecutionContext(user_id="user-1", graph_exec_id="exec-1")
 
 
-@pytest.mark.asyncio
-async def test_no_files_returns_inputs_unchanged():
-    block = ReplicateModelBlock()
-    original = {"prompt": "hi", "num_outputs": 1}
-    input_data = _make_input(model_inputs=dict(original))
-
-    result = await block._build_model_inputs(input_data, _exec_context())
-
-    assert result == original
-    # The returned dict must be a copy, not the schema's own dict.
-    assert result is not input_data.model_inputs
-
-
-@pytest.mark.asyncio
-async def test_single_file_bound_as_string_under_default_field():
-    block = ReplicateModelBlock()
-    input_data = _make_input(
-        model_inputs={"prompt": "describe"},
-        files=["workspace://abc"],
+async def _bind(input_data) -> dict:
+    return await ReplicateModelBlock()._build_model_inputs(
+        input_data, _exec_context(), TEST_CREDENTIALS.api_key
     )
 
-    with patch(
-        "backend.blocks.replicate.replicate_block.store_media_file",
-        new=AsyncMock(return_value="data:image/png;base64,AAAA"),
-    ):
-        result = await block._build_model_inputs(input_data, _exec_context())
 
-    assert result == {
-        "prompt": "describe",
-        "image": "data:image/png;base64,AAAA",
+async def _run(input_data) -> dict:
+    return {
+        name: value
+        async for name, value in ReplicateModelBlock().run(
+            input_data,
+            credentials=TEST_CREDENTIALS,
+            execution_context=_exec_context(),
+        )
     }
 
 
+def _helper_logs(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name == _helper.__name__]
+
+
 @pytest.mark.asyncio
-async def test_multiple_files_bound_as_list():
-    block = ReplicateModelBlock()
-    input_data = _make_input(
-        files=["workspace://a", "workspace://b"],
+async def test_one_image_reaches_an_array_input_as_a_list(replicate, store):
+    """The reported bug: nano-banana-2 takes ``image_input`` as an array, and
+    Replicate refused one image sent as a bare string with a 422."""
+    replicate.schemas = _schemas({"prompt": TEXT, "image_input": FILES})
+
+    outputs = await _run(
+        _make_input(
+            model_name="google/nano-banana-2",
+            file_input_field="image_input",
+            model_inputs={"prompt": "a cat in a hat"},
+            files=[A],
+        )
     )
 
-    with patch(
-        "backend.blocks.replicate.replicate_block.store_media_file",
-        new=AsyncMock(
-            side_effect=["data:image/png;base64,A", "data:image/png;base64,B"]
-        ),
-    ):
-        result = await block._build_model_inputs(input_data, _exec_context())
+    assert replicate.predictions == [
+        {"prompt": "a cat in a hat", "image_input": [DATA[A]]}
+    ]
+    assert replicate.requests == [
+        "GET /v1/models/google/nano-banana-2",
+        "POST /v1/models/google/nano-banana-2/predictions",
+    ]
+    assert outputs["result"] == "done"
 
-    assert result["image"] == [
-        "data:image/png;base64,A",
-        "data:image/png;base64,B",
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "image, files, sent",
+    [
+        pytest.param(FILES, [A], [DATA[A]], id="one file for files"),
+        pytest.param(FILES, [A, B], [DATA[A], DATA[B]], id="files for files"),
+        pytest.param(FILE, [A], DATA[A], id="one file for a file"),
+        pytest.param(
+            {**FILE, "nullable": True, "default": None},
+            [A],
+            DATA[A],
+            id="one file for perhaps a file",
+        ),
+        pytest.param(
+            {"anyOf": [FILES, {"type": "null"}]},
+            [A],
+            [DATA[A]],
+            id="one file for perhaps files",
+        ),
+        pytest.param(
+            {"anyOf": [FILE, {"type": "null"}]},
+            [A],
+            DATA[A],
+            id="one file for one of a file or nothing",
+        ),
+        pytest.param(
+            {"type": ["array", "null"], "items": FILE},
+            [A],
+            [DATA[A]],
+            id="one file for a list of types",
+        ),
+        pytest.param(
+            {"allOf": [{"$ref": "#/components/schemas/Images"}]},
+            [A],
+            [DATA[A]],
+            id="one file for files by reference",
+        ),
+        pytest.param(
+            {"$ref": "#/components/schemas/Alias"},
+            [A],
+            [DATA[A]],
+            id="one file for files by a chain of references",
+        ),
+        pytest.param(
+            {"allOf": [{"$ref": "#/components/schemas/Image"}]},
+            [A],
+            DATA[A],
+            id="one file for a file by reference",
+        ),
+    ],
+)
+async def test_files_go_in_the_shape_the_schema_gives(
+    replicate, store, image, files, sent
+):
+    replicate.schemas = _schemas(
+        {"prompt": TEXT, "image": image},
+        Images=FILES,
+        Image=FILE,
+        Alias={"oneOf": [{"$ref": "#/components/schemas/Images"}]},
+    )
+
+    result = await _bind(_make_input(model_inputs={"prompt": "hi"}, files=files))
+
+    assert result == {"prompt": "hi", "image": sent}
+
+
+@pytest.mark.asyncio
+async def test_a_pinned_version_is_read_for_its_own_schema(replicate, store):
+    replicate.schemas = _schemas({"image": FILE})
+    replicate.pinned_schemas = _schemas({"image": FILES})
+
+    pinned = await _bind(_make_input(files=[A], version="abc/1"))
+    latest = await _bind(_make_input(files=[A]))
+
+    assert pinned["image"] == [DATA[A]]
+    assert latest["image"] == DATA[A]
+    assert replicate.requests == [
+        "GET /v1/models/owner/model/versions/abc%2F1",
+        "GET /v1/models/owner/model",
     ]
 
 
 @pytest.mark.asyncio
-async def test_custom_file_input_field():
-    block = ReplicateModelBlock()
-    input_data = _make_input(
-        files=["workspace://a"],
-        file_input_field="input_image",
+async def test_several_files_for_a_one_file_input_are_refused(replicate, store):
+    replicate.schemas = _schemas({"prompt": TEXT, "input_image": FILE})
+
+    with pytest.raises(BlockInputError) as error:
+        await _run(_make_input(file_input_field="input_image", files=[A, B]))
+
+    assert str(error.value) == (
+        "Replicate model 'owner/model' takes one file in 'input_image', but 2 "
+        "files were given. Pass one file."
     )
-
-    with patch(
-        "backend.blocks.replicate.replicate_block.store_media_file",
-        new=AsyncMock(return_value="data:image/png;base64,Z"),
-    ):
-        result = await block._build_model_inputs(input_data, _exec_context())
-
-    assert result == {"input_image": "data:image/png;base64,Z"}
+    store.assert_not_awaited()
+    assert replicate.predictions == []
 
 
 @pytest.mark.asyncio
-async def test_files_override_same_named_model_input():
-    block = ReplicateModelBlock()
-    input_data = _make_input(
-        model_inputs={"image": "stale-value"},
-        files=["workspace://a"],
-    )
+@pytest.mark.parametrize(
+    "properties, message",
+    [
+        pytest.param(
+            {"prompt": TEXT, "image_input": FILES, "mask": FILE},
+            "Replicate model 'owner/model' has no input named 'image'. Its inputs "
+            "for files are: image_input, mask. Set 'file_input_field' to one of "
+            "them.",
+            id="a model that takes files",
+        ),
+        pytest.param(
+            {"prompt": TEXT},
+            "Replicate model 'owner/model' has no input named 'image' and takes "
+            "no files.",
+            id="a model that takes none",
+        ),
+    ],
+)
+async def test_an_input_the_model_does_not_have_is_refused(
+    replicate, store, properties, message
+):
+    """Replicate accepts an input no schema names and the model ignores it,
+    so the files would be dropped without a word."""
+    replicate.schemas = _schemas(properties)
 
-    with patch(
-        "backend.blocks.replicate.replicate_block.store_media_file",
-        new=AsyncMock(return_value="data:image/png;base64,NEW"),
-    ):
-        result = await block._build_model_inputs(input_data, _exec_context())
+    with pytest.raises(BlockInputError, match=re.escape(message)):
+        await _run(_make_input(files=[A]))
 
-    assert result["image"] == "data:image/png;base64,NEW"
+    store.assert_not_awaited()
+    assert replicate.predictions == []
 
 
 @pytest.mark.asyncio
-async def test_files_total_size_is_limited():
-    block = ReplicateModelBlock()
+@pytest.mark.parametrize(
+    "status, schemas",
+    [
+        pytest.param(404, {}, id="no such model"),
+        pytest.param(401, {}, id="no access"),
+        pytest.param(200, {}, id="no schemas"),
+        pytest.param(200, {"Input": None}, id="no input schema"),
+        pytest.param(200, {"Input": {"type": "object"}}, id="no inputs listed"),
+    ],
+)
+async def test_files_go_as_before_if_the_schema_cannot_be_read(
+    replicate, store, caplog, status, schemas
+):
+    replicate.status, replicate.schemas = status, schemas
+
+    one = await _bind(_make_input(files=[A]))
+    two = await _bind(_make_input(files=[A, B]))
+
+    assert one["image"] == DATA[A]
+    assert two["image"] == [DATA[A], DATA[B]]
+    assert (
+        _helper_logs(caplog)
+        == ["Could not read the input schema of Replicate model owner/model"] * 2
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "schemas",
+    [
+        pytest.param(_schemas({"image": {"title": "Image"}}), id="an untyped input"),
+        pytest.param(
+            _schemas(
+                {"image": {"$ref": "#/components/schemas/Loop"}},
+                Loop={"allOf": [{"$ref": "#/components/schemas/Loop"}]},
+            ),
+            id="a reference to itself",
+        ),
+        pytest.param(
+            {
+                "Input": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": True,
+                },
+                "Output": TEXT,
+            },
+            id="an input not named, which the model allows",
+        ),
+    ],
+)
+async def test_files_go_as_before_if_the_input_has_no_type(
+    replicate, store, caplog, schemas
+):
+    replicate.schemas = schemas
+
+    one = await _bind(_make_input(files=[A]))
+    two = await _bind(_make_input(files=[A, B]))
+
+    assert one["image"] == DATA[A]
+    assert two["image"] == [DATA[A], DATA[B]]
+    assert (
+        _helper_logs(caplog)
+        == ["Replicate model owner/model gives no type for its input image"] * 2
+    )
+
+
+@pytest.mark.asyncio
+async def test_no_files_returns_inputs_unchanged(replicate):
+    original = {"prompt": "hi", "num_outputs": 1}
+    input_data = _make_input(model_inputs=dict(original))
+
+    result = await _bind(input_data)
+
+    assert result == original
+    # The returned dict must be a copy, not the schema's own dict.
+    assert result is not input_data.model_inputs
+    # And no schema is read for it.
+    assert replicate.requests == []
+
+
+@pytest.mark.asyncio
+async def test_files_override_same_named_model_input(store):
+    input_data = _make_input(model_inputs={"image": "stale-value"}, files=[A])
+
+    result = await _bind(input_data)
+
+    assert result["image"] == DATA[A]
+
+
+@pytest.mark.asyncio
+async def test_files_total_size_is_limited(replicate):
+    replicate.schemas = _schemas({"image": FILES})
     input_data = _make_input(files=["workspace://a"] * 50)
     store = AsyncMock(return_value="data:image/png;base64," + "A" * 18)
 
@@ -132,14 +370,14 @@ async def test_files_total_size_is_limited():
         patch("backend.util.file.MAX_TOTAL_FILE_SIZE_BYTES", 100),
         pytest.raises(ValueError, match="Files too large"),
     ):
-        await block._build_model_inputs(input_data, _exec_context())
+        await _bind(input_data)
 
     assert store.await_count == 3
 
 
 @pytest.mark.asyncio
-async def test_files_that_each_fit_may_together_pass_the_file_limit():
-    block = ReplicateModelBlock()
+async def test_files_that_each_fit_may_together_pass_the_file_limit(replicate):
+    replicate.schemas = _schemas({"image": FILES})
     input_data = _make_input(files=["workspace://a", "workspace://b"])
     clip = "data:video/mp4;base64," + "A" * 38  # 60 characters
 
@@ -151,6 +389,6 @@ async def test_files_that_each_fit_may_together_pass_the_file_limit():
         patch("backend.util.file.MAX_FILE_SIZE_BYTES", 100),
         patch("backend.util.file.MAX_TOTAL_FILE_SIZE_BYTES", 500),
     ):
-        result = await block._build_model_inputs(input_data, _exec_context())
+        result = await _bind(input_data)
 
     assert result[input_data.file_input_field] == [clip, clip]
