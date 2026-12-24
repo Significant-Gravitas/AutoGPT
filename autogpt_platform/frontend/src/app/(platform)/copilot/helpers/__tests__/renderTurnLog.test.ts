@@ -231,6 +231,33 @@ describe("rendering a turn log", () => {
     ]);
   });
 
+  it.each([
+    [
+      "the marker of a call the turn cut short",
+      { interrupted: true, error: "Interrupted" },
+      { state: "output-error", errorText: "Interrupted" },
+    ],
+    [
+      "a tool's own result that says it was interrupted",
+      { stdout: "half the log", interrupted: true },
+      {
+        state: "output-available",
+        output: { stdout: "half the log", interrupted: true },
+      },
+    ],
+  ])("shows %s", (_name, output, shown) => {
+    const log = fold([
+      {
+        type: "tool-input-available",
+        toolCallId: "c1",
+        toolName: "bash_exec",
+        input: { command: "ls" },
+      },
+      { type: "tool-output-available", toolCallId: "c1", output },
+    ]);
+    expect(render(log)[0].parts).toEqual([expect.objectContaining(shown)]);
+  });
+
   it("puts a status that arrives before any content in the turn's own bubble, under one key throughout", () => {
     const status = fold([
       { type: "data-status", data: { message: "Message received…" } },

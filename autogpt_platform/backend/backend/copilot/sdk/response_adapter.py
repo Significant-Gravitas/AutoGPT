@@ -58,6 +58,10 @@ from .tool_display import strip_display_token
 
 logger = logging.getLogger(__name__)
 
+# Saved as the result of a tool call the turn cut short. The chat page shows
+# exactly this as "Interrupted" (`isInterruptedToolOutput`).
+INTERRUPTED_TOOL_OUTPUT = {"interrupted": True, "error": "Interrupted"}
+
 
 # Coalescing thresholds for ``thinking_delta`` events on the SDK partial
 # stream — matches the baseline window (see
@@ -488,7 +492,9 @@ class SDKResponseAdapter:
             # output), so by the time ``_is_empty_completion`` runs the
             # "tool_use without tool_result" signal is gone.
             had_orphan_tool_use = self.has_unresolved_tool_calls
-            self.flush_unresolved_tool_calls(responses)
+            self.flush_unresolved_tool_calls(
+                responses, interrupted=sdk_message.subtype != "success"
+            )
             # SECRT-2252 / SECRT-2333: surface ghost-finished sessions as
             # errors instead of silent finishes.  Two failure modes:
             # 1) success ResultMessage with empty result and zero output_tokens
@@ -1094,19 +1100,15 @@ class SDKResponseAdapter:
                     len(output),
                 )
             else:
-                # No output available — on interrupted/stopped turns emit an
-                # interrupted marker so the frontend renders output-error
-                # ("Interrupted") instead of an empty successful run; on normal
-                # mid-turn flushes emit an empty output to stop the spinner.
+                # No output available. A turn that was stopped or failed cut the
+                # call short, and the marker shows it as "Interrupted". While
+                # the turn goes on, the call may well have run (see the hook
+                # race below), so an empty output only stops the spinner.
                 responses.append(
                     StreamToolOutputAvailable(
                         toolCallId=tool_id,
                         toolName=tool_name,
-                        output=(
-                            {"interrupted": True, "error": "Interrupted"}
-                            if interrupted
-                            else ""
-                        ),
+                        output=dict(INTERRUPTED_TOOL_OUTPUT) if interrupted else "",
                         success=not interrupted,
                     )
                 )

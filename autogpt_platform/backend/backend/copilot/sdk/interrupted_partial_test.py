@@ -421,4 +421,5 @@ def test_flush_unresolved_tool_calls_without_stash_marks_interrupted():
     assert len(responses) == 1
     assert responses[0].toolCallId == "call_1"
     assert responses[0].success is False
+    # The chat page matches exactly this (`isInterruptedToolOutput`).
     assert responses[0].output == {"interrupted": True, "error": "Interrupted"}
