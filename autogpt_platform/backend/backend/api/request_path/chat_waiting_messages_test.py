@@ -3,12 +3,13 @@ through the real app: the chat routes, the database and Redis are real.
 """
 
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+import pytest_asyncio
 
 from backend.api.features.chat import routes as chat_routes
 from backend.api.request_path.conftest import Account, Accounts
@@ -18,6 +19,7 @@ from backend.copilot.pending_message_helpers import drain_pending_safe
 from backend.copilot.pending_messages import (
     PendingMessage,
     drain_pending_for_persist,
+    empty_for_new_chat,
     peek_pending_messages,
     push_pending_message,
     stash_pending_for_persist,
@@ -36,6 +38,23 @@ NEW = PendingMessage(content="for the second chat")
 @pytest.fixture(autouse=True)
 def a_model_to_chat_with(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(transports, "is_deployment_chat_available", lambda: True)
+
+
+@pytest_asyncio.fixture(autouse=True, loop_scope="session")
+async def queues_go_with_the_test(
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[None]:
+    """Empties the queues of every chat the test put a message in."""
+    chat_ids: set[str] = set()
+
+    async def recorded(chat_id: str) -> None:
+        chat_ids.add(chat_id)
+        await empty_for_new_chat(chat_id)
+
+    monkeypatch.setattr(chat_db, "empty_for_new_chat", recorded)
+    yield
+    for chat_id in chat_ids:
+        await empty_for_new_chat(chat_id)
 
 
 async def test_a_deleted_chats_messages_go_with_it(
