@@ -56,6 +56,7 @@ from .model import (
 )
 from .model import get_chat_session as get_chat_session_cached
 from .model import invalidate_session_cache
+from .pending_messages import empty_for_new_chat
 from .transports import resolve_default_chat_route
 
 logger = logging.getLogger(__name__)
@@ -475,9 +476,9 @@ async def _create_chat_session_locked(
     expert_id: str | None = None,
     title: str | None = None,
 ) -> ChatSessionInfo:
-    requested_expert_id = expert_id
-    if requested_expert_id:
-        async with db.transaction() as tx:
+    async with db.transaction() as tx:
+        if expert_id:
+            requested_expert_id = expert_id
             expert_id = await resolve_attributable_expert(
                 tx,
                 user_id,
@@ -491,30 +492,20 @@ async def _create_chat_session_locked(
                 # land the chat in Otto memory scope — the opposite of
                 # what the caller asked for.
                 raise ExpertNotFoundError(requested_expert_id)
-            prisma_session = await PrismaChatSession.prisma(tx).create(
-                data=_chat_session_create_input(
-                    session_id=session_id,
-                    user_id=user_id,
-                    organization_id=organization_id,
-                    team_id=team_id,
-                    metadata=metadata,
-                    expert_id=expert_id,
-                    title=title,
-                )
+        prisma_session = await PrismaChatSession.prisma(tx).create(
+            data=_chat_session_create_input(
+                session_id=session_id,
+                user_id=user_id,
+                organization_id=organization_id,
+                team_id=team_id,
+                metadata=metadata,
+                expert_id=expert_id or None,
+                title=title,
             )
-        return ChatSessionInfo.from_db(prisma_session)
-
-    prisma_session = await PrismaChatSession.prisma().create(
-        data=_chat_session_create_input(
-            session_id=session_id,
-            user_id=user_id,
-            organization_id=organization_id,
-            team_id=team_id,
-            metadata=metadata,
-            expert_id=None,
-            title=title,
         )
-    )
+        # After the insert, which fails while another chat has the id, and before
+        # the commit, from when on the new chat can be opened.
+        await empty_for_new_chat(session_id)
     return ChatSessionInfo.from_db(prisma_session)
 
 
