@@ -4,9 +4,9 @@ Each place a file may be in is a read of its own, and one that fails holds the c
 a place is read only where the file is looked for: a script given to a shell by its name
 alone is read from its folder, and from PATH only when it is not there.
 
-The files that those run in turn are read too, where that takes no one's answer: within
-a limit of time and of size, and each turn whole or not at all. Without them, the
-supervisor still reads the script that names them.
+The scripts that ``npm`` runs, and the files that each file runs in turn, are read too,
+where that takes no one's answer: within a limit of time and of size, and each turn whole
+or not at all. Without them, the supervisor still reads what starts them.
 """
 
 import asyncio
@@ -18,7 +18,13 @@ from collections.abc import Awaitable, Callable, Iterable
 from backend.util.sandbox_login import READ_CAP, judged_text
 
 from .executed_files import RunFiles
-from .file_finder import Follow, Target, run_targets, run_targets_in_time
+from .file_finder import (
+    Follow,
+    RunTargets,
+    Target,
+    run_targets,
+    run_targets_in_time,
+)
 from .package_scripts import scripts_code
 
 logger = logging.getLogger(__name__)
@@ -48,13 +54,13 @@ _SHELL_SCRIPT = re.compile(r"#![ \t]*(/usr)?/bin/(env[ \t]+(-S[ \t]*)?)?(ba|da)?
 async def read_run_files(command: str, read: Read) -> RunFiles:
     """The files ``command`` runs, as the supervisor reads them."""
     started = asyncio.get_running_loop().time()
-    targets = await run_targets_in_time(command)
+    found = await run_targets_in_time(command)
     reading = _Reading(read)
-    texts = await reading.read_all(targets.targets)
+    texts = await reading.read_all(found.targets)
     files = RunFiles(
         texts=texts,
-        unclear=targets.unclear,
-        too_many=targets.too_many or len(texts) > MAX_SCRIPTS_READ,
+        unclear=found.unclear,
+        too_many=found.too_many or len(texts) > MAX_SCRIPTS_READ,
         cut=any(text and len(text.encode()) > READ_CAP for text in texts.values()),
     )
     if files.unclear or files.too_many or files.cut or files.unreadable:
@@ -62,7 +68,7 @@ async def read_run_files(command: str, read: Read) -> RunFiles:
     try:
         async with asyncio.timeout_at(started + FURTHER_SECONDS):
             room = FURTHER_BYTES - len(command.encode(errors="replace"))
-            await _read_in_turn(targets.targets, reading, files.texts, room)
+            await _read_in_turn(found, reading, files.texts, room)
     except TimeoutError:
         pass
     except Exception as error:
@@ -73,12 +79,13 @@ async def read_run_files(command: str, read: Read) -> RunFiles:
 
 
 async def _read_in_turn(
-    targets: list[Target], reading: "_Reading", texts: dict[str, str | None], room: int
+    found: RunTargets, reading: "_Reading", texts: dict[str, str | None], room: int
 ) -> None:
-    """Adds to ``texts`` the files that the ones in it run in turn, a turn at a time,
-    while all of them have ``room``. A turn with a file that could not be read adds
-    nothing, and is the last: a file that is shown must not stand for one that is not.
-    """
+    """Adds to ``texts`` the packages that were found, with the files that the ones in it
+    run in turn, a turn at a time, while all of them have ``room``. A turn with a file
+    that could not be read adds nothing, and is the last: a file that is shown must not
+    stand for one that is not."""
+    targets, packages = found.targets, found.packages
     for _ in range(_MAX_TURNS):
         if _size(texts) > room:
             return
@@ -90,7 +97,8 @@ async def _read_in_turn(
             if (text := texts.get(path))
         ]
         # Off the event loop, as finding the files of the command itself is.
-        targets = await asyncio.to_thread(_run_by, sources) if sources else []
+        run = await asyncio.to_thread(_run_by, sources) if sources else []
+        targets, packages = [*packages, *run], []
         if not targets:
             return
         new = await reading.read_all(targets)
@@ -117,8 +125,9 @@ def _run_by(sources: list[tuple[Follow, str, str]]) -> list[Target]:
             codes = scripts_code(text, follow.scripts)
         elif follow.kind == "program" and not _is_shell_script(text):
             continue
-        found = [run_targets(code, shell) for code in codes]
-        targets += [t for each in found if not each.too_many for t in each.targets]
+        for found in (run_targets(code, shell) for code in codes):
+            if not found.too_many:
+                targets += [*found.targets, *found.packages]
     return targets
 
 

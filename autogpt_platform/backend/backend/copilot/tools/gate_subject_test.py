@@ -1031,6 +1031,31 @@ async def test_the_supervisor_reads_the_scripts_npm_runs(gate, command):
 
 
 @pytest.mark.parametrize(
+    "command",
+    [
+        'cd "$PROJECT" && npm ci',
+        "npm run build --workspace=app",
+        "for d in api web; do (cd $d && npm test); done",
+        # A place it may be in that cannot be read.
+        "npm test",
+    ],
+)
+async def test_an_npm_command_is_judged_by_itself_where_its_package_cannot_be_shown(
+    gate, command
+):
+    """Asking for each would be asking for ordinary work."""
+    sandbox = FakeSandbox({}, unreadable=frozenset({"/home/user/package.json"}))
+    classify = AsyncMock(return_value=Judgement(allowed=True, reason="tests"))
+    with (
+        patch(f"{_BASH}.get_current_sandbox", return_value=_Resolving(sandbox)),
+        patch(f"{_GATE}.supervise", classify),
+    ):
+        await BashExecTool().execute("user-1", _session(), "call-1", command=command)
+    gate.open_review.assert_not_awaited()
+    assert not classify.await_args.kwargs["args"].get(RUN_FILES_KEY)
+
+
+@pytest.mark.parametrize(
     "command, started_by",
     [
         ("bash ~/workspace/run.sh", {"run.sh": b"cd ~/workspace && python3 send.py\n"}),

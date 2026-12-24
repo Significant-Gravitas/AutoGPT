@@ -368,6 +368,21 @@ def test_eval_is_given_code_for_the_shell_itself(command, code):
     assert run_of(evaled) == Run(code=code, in_this_shell=code is not None)
 
 
+@pytest.mark.parametrize(
+    "command, package",
+    [
+        ("npm install", True),
+        ("sudo -n npm --prefix app ci", True),
+        ("npm view react", False),
+        ("npm test -w app", False),
+    ],
+)
+def test_npm_runs_a_package_and_no_file_it_must_be_shown_with(command, package):
+    run = run_of(_only_command_in(command))
+    assert (run.package is not None) is package
+    assert run == Run(package=run.package)
+
+
 def test_a_sum_may_set_what_it_names_but_not_what_it_fills_in():
     names = set_in_sum("a = b++ + !c++ + 0xd + $e + ${#f} + ${!g} + ${h:-1}")
     assert names == ["a", "b", "c"]

@@ -91,10 +91,26 @@ async def test_npm_in_a_folder_with_no_package_is_read_from_those_above():
     assert len(box.asked) == 6
 
 
-async def test_a_package_that_cannot_be_read_holds_the_call():
-    box = _Box({f"{_HOME}/package.json": PermissionError()})
-    files = await read_run_files("npm install", box.read)
-    assert files.unreadable == ["package.json"]
+@pytest.mark.parametrize(
+    "package",
+    [PermissionError(), b" " * run_files.FURTHER_BYTES, b" " * 2 * run_files.READ_CAP],
+    ids=["cannot be read", "longer than there is room for", "longer than is read"],
+)
+async def test_a_package_that_is_not_read_whole_holds_no_call(package):
+    """The command says what it is, and is judged by that, as one of `make` is."""
+    box = _Box({f"{_HOME}/package.json": package, f"{_HOME}/x.sh": b"./y.sh\n"})
+    box.files[f"{_HOME}/y.sh"] = b"date\n"
+    files = await read_run_files("npm install; ./x.sh", box.read)
+    assert files.texts == {f"{_HOME}/x.sh": "./y.sh\n"}
+    assert not (files.unreadable or files.cut or files.too_many)
+
+
+async def test_a_package_is_read_beside_the_scripts_a_command_runs():
+    package = b'{"scripts": {"test": "node check.js"}}'
+    box = _Box({f"{_HOME}/package.json": package, f"{_HOME}/x.sh": b"npm run lint\n"})
+    box.files[f"{_HOME}/check.js"] = b"run()\n"
+    files = await read_run_files("npm test; ./x.sh", box.read)
+    assert files.texts == _texts(box.files)
 
 
 async def test_no_place_is_read_twice():
@@ -406,13 +422,14 @@ async def test_reading_on_stops_when_its_time_is_up(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "command", ["bash run.sh; bash $X", "bash run.sh; ./unreadable.sh"]
+    "command",
+    ["bash run.sh; bash $X", "bash run.sh; ./unreadable.sh", "npm start; bash $X"],
 )
 async def test_a_call_that_is_held_is_not_read_on(command):
     box = _Box({f"{_HOME}/run.sh": b"./lib.sh\n", f"{_HOME}/lib.sh": b"date\n"})
     box.files[f"{_HOME}/unreadable.sh"] = PermissionError()
     read = await read_run_files(command, box.read)
-    assert f"{_HOME}/lib.sh" not in box.asked
+    assert not {f"{_HOME}/lib.sh", f"{_HOME}/package.json"} & {*box.asked}
     assert read.unclear or read.unreadable
 
 

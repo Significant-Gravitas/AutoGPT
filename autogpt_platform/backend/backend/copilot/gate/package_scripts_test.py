@@ -3,7 +3,7 @@
 import pytest
 
 from backend.copilot.gate.package_scripts import Package, npm_package, scripts_code
-from backend.copilot.gate.program_options import ITEMS, Unclear
+from backend.copilot.gate.program_options import ITEMS
 
 
 @pytest.mark.parametrize(
@@ -19,7 +19,10 @@ from backend.copilot.gate.program_options import ITEMS, Unclear
         # After a `--`, every word is the command's.
         "-- run build",
         "run build -- --prefix app -w one",
+        # A word that the shell or `xargs` fills in is taken for no option.
         "$COMMAND",
+        "run $SCRIPT",
+        f"install {ITEMS}",
         # In a workspace, this installs, and so runs its packages' scripts.
         "init -y",
     ],
@@ -88,12 +91,11 @@ def test_npm_told_the_folder_of_the_package_runs_that_ones_scripts(words, folder
         # A shell of its choosing runs the scripts.
         "run build --script-shell=./x.sh",
         "--script-shell ./x.sh test",
-        f"run {ITEMS}",
     ],
 )
-def test_npm_told_of_another_package_in_a_way_not_read_is_unclear(words):
-    with pytest.raises(Unclear):
-        npm_package(words.split())
+def test_npm_told_of_another_package_in_a_way_not_read_names_none(words):
+    """The one it is in, shown, would stand for the one that runs."""
+    assert npm_package(words.split()) is None
 
 
 @pytest.mark.parametrize(

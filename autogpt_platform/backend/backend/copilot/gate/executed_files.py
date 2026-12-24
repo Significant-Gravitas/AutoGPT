@@ -9,7 +9,7 @@ from typing import Literal
 from pydantic import BaseModel
 
 from .given_commands import after_xargs, find_execs
-from .package_scripts import npm_package
+from .package_scripts import Package, npm_package
 from .program_options import (
     INTERPRETERS,
     PREFIXES,
@@ -52,7 +52,6 @@ FILLED_IN = re.compile(r"[$`{*?]|\[.")
 _MODULE_PATH = re.compile(r"[./~$`]|file:")
 # Settings of PHP, each a file to run with the one it is given.
 _PHP_FILES = re.compile(r"\s*auto_(ap|pre)pend_file\s*=")
-_PACKAGE_FILE = "package.json"
 # The shells whose scripts are read here as they read them.
 _READ_AS_HERE = frozenset({"bash", "sh", "dash", "source", "."})
 # A folder, by its slash: the runner looks for the tests in it, as it does when nothing
@@ -84,13 +83,11 @@ class Run(BaseModel):
     # `bash` when it is not in its folder, `source` before it looks there.
     on_path: str = ""
     path_first: bool = False
-    # They are looked for in each folder above their own too, when they are not there: a
-    # package's `package.json`.
-    above: bool = False
-    # What their text is, for the files it runs in turn: code for a shell, a program
-    # that is such code if its first line says so, or a package's scripts of these names.
-    reads: Literal["", "shell", "program", "package"] = ""
-    scripts: tuple[str, ...] = ()
+    # What their text is, for the files it runs in turn: code for a shell, or a program
+    # that is such code if its first line says so.
+    reads: Literal["", "shell", "program"] = ""
+    # The package whose scripts it runs, as `npm` does.
+    package: Package | None = None
     # Shell code given in the command, read for the files it runs in turn. `eval` runs it
     # in the shell it is in, which a `cd` in it then moves.
     code: str | None = None
@@ -154,17 +151,7 @@ def _evaled(command: SimpleCommand) -> Run:
 
 
 def _of_package(command: SimpleCommand) -> Run:
-    """The ``package.json`` whose scripts ``npm`` runs."""
-    package = npm_package(command.words[1:])
-    if package is None:
-        return Run()
-    file = posixpath.join(package.folder or "", _PACKAGE_FILE)
-    return Run(
-        files=[file],
-        above=package.folder is None,
-        reads="package",
-        scripts=package.scripts,
-    )
+    return Run(package=npm_package(command.words[1:]))
 
 
 # What each of these runs is in the words it is given, or in a file they stand for.

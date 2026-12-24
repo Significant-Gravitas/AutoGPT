@@ -4,19 +4,19 @@ than by the line that starts it. A run whose file cannot be told for certain is
 reported as unclear, never guessed.
 
 A command that a program is given to run is read like any other: what follows ``xargs``,
-each ``-exec`` of ``find``, and the code that ``eval`` or ``bash -c`` is given. For
-``npm``, the file is the ``package.json`` whose scripts it runs. What a file runs in turn
-is found by reading it on as the code it is (``run_files.py``), which holds no call.
+each ``-exec`` of ``find``, and the code that ``eval`` or ``bash -c`` is given. Two things
+are shown where they can be told, and hold no call where they cannot: the ``package.json``
+whose scripts ``npm`` runs, and the files that each file runs in turn (``run_files.py``).
 
 Not found is one through ``make``, ``npx``, another package manager, a test runner's own
 search, ``trap`` or a quoted subscript (``let 'a[$(./x.sh)]'``), or a wrapper not listed
 here; one that a script runs in a way its text does not tell, or more than a few scripts
-on; the scripts of the packages ``npm`` installs, or of a workspace's other packages, and
-a shell that its settings (``.npmrc``) have run them; a program run by its name alone
-(``deploy``); and code an interpreter or ``eval`` reads
-from a pipe, a heredoc, a substitution or a redirect outside its command, or loads as a
-module, by its name (``python3 -m x``), or for a variable (``BASH_ENV``, ``PS4``). Nor
-is what an item that ``xargs`` or ``find`` puts into such code runs
+on; what ``npm`` runs in a folder the shell works out, of a workspace or of the packages
+it installs, or for an option the shell fills in, and a shell it is told to run scripts
+with; a program run by its name alone (``deploy``); and code an interpreter or ``eval``
+reads from a pipe, a heredoc, a substitution or a redirect outside its command, or loads
+as a module, by its name (``python3 -m x``), or for a variable (``BASH_ENV``, ``PS4``).
+Nor is what an item that ``xargs`` or ``find`` puts into such code runs
 (``xargs -I{} sh -c 'ls {}'``). Code for ``sh`` is read as bash reads it, so what only
 ``sh`` runs (``sh -c '((./x.sh))'``) is not found either. Nor is one that runs because
 a value comes out empty (``env -u $X A ./x.sh``).
@@ -32,6 +32,7 @@ from pydantic import BaseModel, ConfigDict
 from backend.copilot.context import E2B_WORKDIR
 
 from .executed_files import Run, run_of
+from .package_scripts import Package
 from .program_options import Unclear
 from .shell_commands import Shell, ShellCommands, read_commands, resolve_path
 from .shell_switches import is_misread, moves_its_shell
@@ -86,6 +87,9 @@ class RunTargets(BaseModel):
     unclear: list[str] = []
     # There are more than are looked for; ``targets`` has the first.
     too_many: bool = False
+    # The ``package.json`` whose scripts each ``npm`` command runs, where that can be told.
+    # The supervisor is shown them if they can be read, and judges without them if not.
+    packages: list[Target] = []
 
     @property
     def paths(self) -> list[str]:
@@ -103,6 +107,7 @@ def run_targets(command: str, shell: Shell | None = None) -> RunTargets:
         targets=finder.targets,
         unclear=list(dict.fromkeys(finder.unclear)),
         too_many=finder.too_many,
+        packages=finder.packages,
     )
 
 
@@ -129,6 +134,7 @@ class _Finder:
 
     def __init__(self) -> None:
         self.targets: list[Target] = []
+        self.packages: list[Target] = []
         self.places: set[str] = set()
         self.unclear: list[str] = []
         self.chars_left = _MAX_CHARS_READ
@@ -171,13 +177,16 @@ class _Finder:
             raise Unclear(command.words[0])
         run = run_of(command)
         named = self._name(run, shell)
-        if not (named or run.code is not None or run.commands or run.elsewhere):
+        gives = run.commands or run.elsewhere or run.package
+        if not (named or gives or run.code is not None):
             return
         # Its own words are this shell's, but in a shell it starts as root, `~` is root's.
         sudo = sudo or "sudo" in map(posixpath.basename, command.words)
         started = shell.model_copy(update={"new_home": True}) if sudo else shell
+        if run.package:
+            self._name_package(run.package, shell, started)
         if run.reads:
-            follow = Follow(kind=run.reads, scripts=run.scripts, shell=started)
+            follow = Follow(kind=run.reads, shell=started)
             for target in named:
                 target.follow = follow
         found = self.read(run.code, started) if run.code is not None else None
@@ -195,8 +204,7 @@ class _Finder:
         searched = shell.on_path if run.on_path else ()
         if searched is None:
             raise Unclear("PATH")
-        how = (run.files, run.on_path, run.path_first, run.reads)
-        named = (shell, repr((how, run.scripts)))
+        named = (shell, repr((run.files, run.on_path, run.path_first, run.reads)))
         if named in self.named:
             return []
         first = len(self.targets)
@@ -213,15 +221,30 @@ class _Finder:
                     if run.path_first
                     else Target(paths=target.paths, then=on_path)
                 )
-            if run.above:
-                target.then = [place for path in target.paths for place in _above(path)]
-                self.places.update(target.then)
             self.targets.append(target)
             if self.too_many:
                 break
         else:
             self.named.add(named)
         return self.targets[first:]
+
+    def _name_package(self, package: Package, shell: Shell, started: Shell) -> None:
+        """Names the ``package.json`` whose scripts ``npm`` runs, in shells that are as
+        ``started``: the one in its folder, or else the nearest above that."""
+        file = posixpath.join(package.folder or "", "package.json")
+        paths = resolve_path(shell.folders, file, shell.new_home)
+        named = (shell, repr(package))
+        if paths is None or named in self.named:
+            return
+        self.named.add(named)
+        above = [] if package.folder else [_above(path) for path in sorted(paths)]
+        self.packages.append(
+            Target(
+                paths=sorted(paths),
+                then=[place for places in above for place in places],
+                follow=Follow(kind="package", scripts=package.scripts, shell=started),
+            )
+        )
 
     def _places(self, file: str, shell: Shell) -> list[str]:
         paths = resolve_path(shell.folders, file, shell.new_home)

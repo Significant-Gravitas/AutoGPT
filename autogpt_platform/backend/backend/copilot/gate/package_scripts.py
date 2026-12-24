@@ -1,15 +1,13 @@
 """What ``npm`` runs of the package it is in: the scripts in its ``package.json``, which
 ``npm run``, ``npm test`` and ``npm install`` run.
 
-Which package that is has to be certain, as its file is what the supervisor is shown.
-Which of its scripts run is told only for the commands listed here, and decides only
-what is read on from them."""
+Which package that is has to be certain, as its file is what the supervisor is shown:
+where it is not, none is named. Which of its scripts run is told only for the commands
+listed here, and decides only what is read on from them."""
 
 import json
 
 from pydantic import BaseModel
-
-from .program_options import ITEMS, Unclear
 
 # Options that name the folder of the package, each of them with one dash or two.
 _FOLDER = frozenset({"prefix", "C"})
@@ -55,15 +53,14 @@ class Package(BaseModel):
 
 def npm_package(words: list[str]) -> Package | None:
     """The package whose scripts ``npm`` may run, given the ``words`` after it; None
-    where they name no command, so that it runs none."""
+    where they name no command, so that it runs none, or a package not told here. A word
+    that the shell or ``xargs`` fills in is taken for no option."""
     if words[:1] and words[0] in _RUN_NONE:
         return None
     package, given, at = Package(), [], 0
     may_be_a_value = False
     while at < len(words) and words[at] != "--":
         word, at = words[at], at + 1
-        if word == ITEMS:
-            raise Unclear(word)  # An item may be an option that names another package.
         if not word.startswith("-"):
             given.append("" if may_be_a_value else word)
             continue
@@ -72,9 +69,9 @@ def npm_package(words: list[str]) -> Package | None:
             package.folder = value if attached else "".join(words[at : at + 1])
             at += not attached
             if not package.folder:
-                raise Unclear(word)
+                return None
         elif name in _ELSEWHERE or _LETTERS.issuperset(name) and {*name} & {*"Cw"}:
-            raise Unclear(word)
+            return None
         else:
             flag = attached or name in _FLAGS or name.startswith("no-")
             may_be_a_value = not flag

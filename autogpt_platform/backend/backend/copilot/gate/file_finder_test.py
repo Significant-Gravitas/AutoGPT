@@ -173,7 +173,8 @@ def test_a_script_given_to_both_is_looked_for_as_each_does():
     assert by_bash.then and not by_python.then
     as_stdin, by_name = run_targets("bash < x.sh; bash x.sh").targets
     assert by_name.then and not as_stdin.then
-    by_node, by_npm = run_targets("node package.json; npm test").targets
+    both = run_targets("node package.json; npm test")
+    (by_node,), (by_npm,) = both.targets, both.packages
     assert by_npm.then and not by_node.then
 
 
@@ -181,7 +182,7 @@ def test_a_file_run_in_two_ways_is_read_on_as_each_takes_it():
     by_python, by_itself = run_targets("python3 ./x.sh; ./x.sh").targets
     assert by_python.follow is None
     assert by_itself.follow is not None and by_itself.follow.kind == "program"
-    build, test = run_targets("npm run build; npm test").targets
+    build, test = run_targets("npm run build; npm test").packages
     assert build.follow is not None and test.follow is not None
     assert "build" in build.follow.scripts and "test" in test.follow.scripts
 
@@ -403,6 +404,15 @@ def test_a_line_joined_by_a_backslash_hides_nothing(command):
         "npm -v",
         "npm --help",
         "npx tsc --noEmit",
+        # Told of another package, or in a folder the shell works out, npm has none that
+        # can be named: such a command is judged by itself, as one of `make` is.
+        "npm run build -w app",
+        "npm -ws test",
+        "npm --prefix $DIR run build",
+        'cd "$DIR" && npm ci',
+        "for d in a b; do (cd $d && npm test); done",
+        "find . -name package.json -execdir npm install \\;",
+        "HOME=/srv; cd; npm test",
     ],
 )
 def test_other_commands_name_nothing(command):
@@ -533,11 +543,6 @@ def test_other_commands_name_nothing(command):
         "find . -execdir ./x.sh {} \\;",
         "find . -okdir bash x.sh \\;",
         "find . -execdir sh -c ./x.sh \\;",
-        # Another package's scripts, or one whose folder the shell works out.
-        "npm run build -w app",
-        "npm -ws test",
-        "npm --prefix $DIR run build",
-        "ls | xargs npm run",
         # A shell that sudo starts through one of them has root's home.
         "ls | sudo xargs sh -c 'cd && ./x.sh'",
         "sudo find . -exec sh -c '~/x.sh' \\;",
@@ -686,6 +691,8 @@ def test_one_unclear_run_hides_no_other():
         ("cd app && npm test -- --watch", [f"{_HOME}/app"]),
         ("cd app; sudo npm i", [f"{_HOME}/app", _HOME]),
         ("ls | xargs -n1 npm run build --", [_HOME]),
+        ("cat list | xargs npm install", [_HOME]),
+        ("for s in lint test; do npm run $s; done", [_HOME]),
     ],
 )
 def test_npm_runs_the_scripts_of_the_package_it_is_in_or_the_nearest_above(
@@ -693,7 +700,8 @@ def test_npm_runs_the_scripts_of_the_package_it_is_in_or_the_nearest_above(
 ):
     """So its `package.json` is read where npm looks for it: above only if it is
     missing."""
-    (target,) = run_targets(command).targets
+    targets = run_targets(command)
+    (target,) = targets.packages
     assert target.paths == [f"{folder}/package.json" for folder in folders]
     assert (
         target.then[:3]
@@ -705,19 +713,18 @@ def test_npm_runs_the_scripts_of_the_package_it_is_in_or_the_nearest_above(
         ][:3]
     )
     assert len(target.then) == sum(folder.count("/") for folder in folders)
+    # It is no file the call must be shown with.
+    assert targets.targets == targets.unclear == []
 
 
 @pytest.mark.parametrize(
     "command, paths",
     [
-        (
-            "~/node/bin/npm run build",
-            [f"{_HOME}/node/bin/npm", f"{_HOME}/package.json"],
-        ),
+        ("~/node/bin/npm run build", [f"{_HOME}/node/bin/npm"]),
         ("ls | ./xargs ./x.sh", [f"{_HOME}/xargs", f"{_HOME}/x.sh"]),
         ("/opt/find . -exec ./x.sh \\;", ["/opt/find", f"{_HOME}/x.sh"]),
         # Not one that comes with the system.
-        ("/usr/bin/npm run build", [f"{_HOME}/package.json"]),
+        ("/usr/bin/npm run build", []),
         ("ls | /usr/bin/xargs -I{} /bin/find {} -exec ./x.sh \\;", [f"{_HOME}/x.sh"]),
     ],
 )
@@ -725,21 +732,31 @@ def test_such_a_program_given_by_its_path_is_a_file_that_runs_too(command, paths
     targets = run_targets(command)
     assert [target.paths[0] for target in targets.targets] == paths
     assert targets.unclear == []
+    assert len(targets.packages) == ("npm" in command)
     # And is read on, like any program, if a shell runs it.
-    if len(paths) > 1:
+    if len(paths) > 1 or "node" in command:
         program = targets.targets[0].follow
         assert program is not None and program.kind == "program"
 
 
-def test_the_folders_above_a_package_count_as_places_to_look_in():
-    """Each may be read, so there can be too many of them."""
+def test_no_number_of_packages_is_too_many_to_judge():
+    """They hold no call, however many places they are looked for in."""
     runs = [f"cd /a/b/c/d/e/f/{n} && npm test" for n in range(70)]
-    assert run_targets("; ".join(runs[:60])).too_many is False
-    assert run_targets("; ".join(runs)).too_many is True
+    targets = run_targets("; ".join(runs))
+    assert len(targets.packages) == 70 and not targets.too_many
+
+
+def test_a_package_is_looked_up_once_for_each_of_its_scripts():
+    assert len(run_targets("npm test; npm run lint; " * 500).packages) == 2
 
 
 def test_no_folder_is_above_the_first():
-    assert _places("cd / && npm test") == [(["/package.json"], [])]
+    assert _package_places("cd / && npm test") == (["/package.json"], [])
+
+
+def _package_places(command: str) -> tuple[list[str], list[str]]:
+    (package,) = run_targets(command).packages
+    return package.paths, package.then
 
 
 @pytest.mark.parametrize(
@@ -751,7 +768,7 @@ def test_no_folder_is_above_the_first():
     ],
 )
 def test_npm_told_the_folder_of_its_package_looks_nowhere_else(command, path):
-    assert _places(command) == [([path], [])]
+    assert _package_places(command) == ([path], [])
 
 
 @pytest.mark.parametrize(
