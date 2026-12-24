@@ -406,6 +406,8 @@ def test_only_claude_and_chatgpt_are_verified_host_wide_out_of_the_box():
         "https://muse.ai./oauth/client.json",
         "https://127.1/oauth/client.json",
         "https://127.0.0.1/oauth/client.json",
+        "https://127.0.0.0x1/oauth/client.json",
+        "https://muse.0x1/oauth/client.json",
         "https://muse.ai",
         "muse.ai/oauth/client.json",
         # Client IDs that can't be a metadata document's.
