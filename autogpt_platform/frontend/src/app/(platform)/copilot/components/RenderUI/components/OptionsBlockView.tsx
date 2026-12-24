@@ -1,16 +1,14 @@
 import type { OptionsBlock } from "@/app/api/__generated__/models/optionsBlock";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
-import { isPaywallError } from "@/components/contextual/PaywallToast/helpers";
 import { cn } from "@/lib/utils";
 import { capturePostHogEvent } from "@/services/analytics/posthog-capture";
 import { VisualAnswerEvent } from "@/services/analytics/posthog-events";
 import { AlertCircleIcon, ArrowRight01Icon } from "@hugeicons/core-free-icons";
 import { useState } from "react";
-import { CopilotAuthError } from "../../../helpers";
-import { QueueFollowUpFullError } from "../../../helpers/queueFollowUpMessage";
+import { isSendRefused } from "../../../helpers/isSendRefused";
 import { toastSendFailure } from "../../../helpers/sendFailureToast";
-import { SendInFlightError } from "../../../stream/turnRuntime";
+import { useChatUsageOrganization } from "../../../ChatUsageOrganizationContext";
 import { useCopilotChatActions } from "../../CopilotChatActionsProvider/useCopilotChatActions";
 import { type BlockTone, TEXT_TONE } from "../helpers";
 
@@ -28,6 +26,7 @@ interface Props {
 
 export function OptionsBlockView({ block, canAct }: Props) {
   const { onSend } = useCopilotChatActions();
+  const organizationId = useChatUsageOrganization();
   const [hasSelected, setHasSelected] = useState(false);
   const isDisabled = !canAct || hasSelected;
 
@@ -38,12 +37,7 @@ export function OptionsBlockView({ block, canAct }: Props) {
     try {
       await onSend(title);
     } catch (error) {
-      const canRetry =
-        error instanceof CopilotAuthError ||
-        error instanceof SendInFlightError ||
-        error instanceof QueueFollowUpFullError ||
-        isPaywallError(error);
-      // A request that failed in transit may already have started a turn.
+      const canRetry = isSendRefused(error);
       if (canRetry) setHasSelected(false);
       toastSendFailure({
         title: canRetry
@@ -55,6 +49,7 @@ export function OptionsBlockView({ block, canAct }: Props) {
           : "Check the chat to see whether the message arrived.",
         recovery: "you can select the option again",
         paywallRecovery: "you can select the same option once you have a plan",
+        organizationId,
       });
     }
   }

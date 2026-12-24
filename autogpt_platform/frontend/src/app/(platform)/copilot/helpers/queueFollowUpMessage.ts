@@ -1,6 +1,5 @@
 import { ApiError } from "@/lib/api-error";
 import { signOutIfRefused } from "@/lib/auth/account-banned";
-import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { environment } from "@/services/environment";
 import {
   organizationRefusalMessage,

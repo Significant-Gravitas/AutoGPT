@@ -10,6 +10,7 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import { CopilotAuthError } from "../../../../helpers";
 import { QueueFollowUpFullError } from "../../../../helpers/queueFollowUpMessage";
+import { ReportedSendError } from "../../../../helpers/reportedSendError";
 import { SendInFlightError } from "../../../../stream/turnRuntime";
 import output from "../../../RenderUI/__tests__/renderUIOutput.json";
 import { CopilotChatActionsProvider } from "../../../CopilotChatActionsProvider/CopilotChatActionsProvider";
@@ -123,11 +124,32 @@ it.each([
   },
 );
 
+it("re-enables the option without a second message when the refusal was already shown", async () => {
+  const onSend = vi
+    .fn<(message: string) => Promise<void>>()
+    .mockRejectedValueOnce(new ReportedSendError("Organization is loading"));
+  render(renderOptions(onSend));
+
+  const option = screen.getByRole<HTMLButtonElement>("button", {
+    name: /^Fix enrichment/,
+  });
+  await act(async () => {
+    fireEvent.click(option);
+  });
+
+  expect(option.disabled).toBe(false);
+  expect(screen.queryByText(/message/i)).toBeNull();
+});
+
 it.each([
   [new CopilotAuthError(), "Couldn't send the message"],
   [new SendInFlightError(), "Couldn't send the message"],
   [new QueueFollowUpFullError(), "Couldn't send the message"],
   [new ApiError("No plan", 402, null), "Sending needs an active plan"],
+  [
+    new ApiError("You are no longer in this organization", 403, null),
+    /You are no longer in this organization/,
+  ],
 ])(
   "lets the user retry after a definite send rejection (%s)",
   async (error, title) => {
