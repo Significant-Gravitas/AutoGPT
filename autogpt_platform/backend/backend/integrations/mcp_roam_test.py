@@ -27,14 +27,18 @@ def test_roam_signs_in_or_takes_a_personal_access_token():
     )
 
 
-# Every tool in Roam's MCP Tool Reference on 2026-12-14. The server lists more
-# tools than the reference does; the map leaves those out, so they ask first.
+# The tools in Roam's MCP Tool Reference that every workspace is offered, as of
+# 2026-12-24. The reference also documents the Roam Agents tools (agents_*),
+# which only a workspace with Roam Agents enabled is offered. The map leaves
+# those out, so they keep no known effect.
 ROAM_READ_TOOLS = [
     "calendar_list",
+    "chat_draft",
     "chat_history",
     "chat_list",
     "chat_search",
     "create_chat_link",
+    "emoji_list",
     "folder_contents",
     "folder_info",
     "folder_list",
@@ -58,40 +62,56 @@ ROAM_READ_TOOLS = [
     "onair_event_list",
     "onair_guest_info",
     "onair_guest_list",
+    "points_summary",
     "reaction_list",
     "resolve_chat_link",
     "search",
     "token_info",
+    "user_activity_list",
     "user_info",
     "user_list",
     "user_status_bubble_get",
+    "webhook_deliveries",
 ]
 ROAM_CHANGE_TOOLS = [
+    "chat_mark_read",
+    "chat_mark_unread",
+    "chat_thread_subscribe",
+    "chat_thread_unsubscribe",
+    "emoji_create",
     "folder_create",
     "folder_rename",
     "group_join",
     "meeting_link_create",
     "meeting_link_update",
+    "mention_handle_set",
     "reaction_add",
     "reaction_remove",
+    "user_activity_clear",
+    "user_activity_set",
     "user_status_bubble_clear",
     "user_status_bubble_set",
     "webhook_unsubscribe",
 ]
-# Messages, invitations and On-Air event pages reach other people. Share links,
-# folder changes and webhook subscriptions give or take away access to Roam
-# data, and Roam's reference marks most of the folder changes destructive.
+# Messages, invitations, On-Air event pages, points and an answer in a live
+# meeting reach other people. Share links, folder changes, adding people to a
+# group and webhook subscriptions give or take away access to Roam data, and
+# Roam's reference marks most of the folder changes destructive. A deleted
+# emoji's image is gone.
 ROAM_IRREVERSIBLE_TOOLS = [
     "calendar_event_create",
     "chat_delete",
     "chat_post",
     "chat_update",
+    "emoji_delete",
     "folder_add_contents",
     "folder_add_members",
     "folder_delete",
     "folder_remove_contents",
     "folder_remove_members",
+    "group_add",
     "magicast_share_link",
+    "meeting_prompt_reply",
     "meeting_share_link",
     "onair_event_cancel",
     "onair_event_create",
@@ -99,11 +119,12 @@ ROAM_IRREVERSIBLE_TOOLS = [
     "onair_guest_add",
     "onair_guest_remove",
     "onair_guest_update",
+    "points_send",
     "webhook_subscribe",
 ]
 
 
-def test_roam_effect_map_names_exactly_the_published_tools():
+def test_roam_effect_map_names_the_published_tools_every_workspace_has():
     effects = get_mcp_effect_maps()["mcp_roam"]
     assert sorted(effects.read) == ROAM_READ_TOOLS
     assert sorted(effects.external) == ROAM_CHANGE_TOOLS
@@ -117,7 +138,10 @@ def test_roam_effect_map_names_exactly_the_published_tools():
         ("folder_rename", "external"),
         ("chat_post", "irreversible"),
         ("meeting_share_link", "irreversible"),
-        # Listed by the server but not in the reference, so it asks first.
+        ("chat_draft", "read"),
+        ("chat_mark_read", "external"),
+        ("points_send", "irreversible"),
+        # A Roam Agents tool, which the map leaves out.
         ("agents_sessions_start", None),
     ],
 )
