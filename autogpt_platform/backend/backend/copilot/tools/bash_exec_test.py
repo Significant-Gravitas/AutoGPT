@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import time
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,7 +29,12 @@ from backend.copilot.sdk.file_ref import text_outside_file_refs
 from backend.data.model import APIKeyCredentials
 
 from ._test_data import make_session
-from .bash_exec import _KILL_TREE_SCRIPT, _SHELL_KILLED_MESSAGE, BashExecTool
+from .bash_exec import (
+    _KILL_TREE_SCRIPT,
+    _SHELL_KILLED_MESSAGE,
+    MAX_BASH_TIMEOUT_SECONDS,
+    BashExecTool,
+)
 from .e2b_sandbox import SandboxOwner
 from .models import BashExecResponse, ErrorResponse
 from .sandbox import MAX_OUTPUT_SIZE
@@ -49,8 +55,11 @@ def picked_credentials():
 
 @pytest.fixture(autouse=True)
 def proxy_off():
-    """No swap proxy unless a test says so: the behaviour before it existed."""
-    with patch("backend.copilot.tools.bash_exec.proxy_address", return_value=None):
+    """No box pinned to the swap proxy unless a test says so: the behaviour
+    before it existed."""
+    with patch(
+        "backend.copilot.tools.bash_exec.box_pinned", AsyncMock(return_value=False)
+    ):
         yield
 
 
@@ -115,6 +124,28 @@ def _make_sandbox(exit_code: int = 0, stdout: str = "", stderr: str = "") -> Mag
     sandbox.set_timeout = AsyncMock()
     sandbox.commands.run = AsyncMock(side_effect=run)
     return sandbox
+
+
+def _lease_env(env: dict[str, str]):
+    @asynccontextmanager
+    async def lease():
+        yield env
+
+    return lease()
+
+
+def _holding_lease(credentials: APIKeyCredentials) -> MagicMock:
+    """A credential lease that holds for as long as the command runs."""
+
+    async def holds() -> None:
+        await asyncio.Event().wait()
+
+    lease = MagicMock()
+    lease.credentials = credentials
+    lease.wait_for_failure = AsyncMock(side_effect=holds)
+    lease.validate = AsyncMock()
+    lease.release = AsyncMock()
+    return lease
 
 
 def _make_local_pc_sandbox(
@@ -199,8 +230,7 @@ async def test_local_pc_never_receives_platform_integration_secrets() -> None:
             return_value="/workspace",
         ),
         patch(
-            "backend.copilot.tools.bash_exec.get_integration_env_vars",
-            new=AsyncMock(return_value={"GH_TOKEN": "secret"}),
+            "backend.copilot.tools.bash_exec.leased_integration_env_vars",
         ) as get_integration_env,
         patch(
             "backend.copilot.tools.bash_exec.get_github_user_git_identity",
@@ -216,7 +246,7 @@ async def test_local_pc_never_receives_platform_integration_secrets() -> None:
 
     assert isinstance(result, BashExecResponse)
     assert result.stdout == "ok"
-    get_integration_env.assert_not_awaited()
+    get_integration_env.assert_not_called()
     get_git_identity.assert_not_awaited()
     run_kwargs = sandbox.commands.run.await_args.kwargs
     assert run_kwargs["envs"] == {}
@@ -326,8 +356,10 @@ class TestBashExecE2BTokenInjection:
 
         with (
             patch(
-                "backend.copilot.tools.bash_exec.get_integration_env_vars",
-                new=AsyncMock(return_value=env_vars),
+                "backend.copilot.tools.bash_exec.leased_integration_env_vars",
+                side_effect=lambda _user_id, _lease_sink=None, *_args, **_kwargs: _lease_env(
+                    env_vars
+                ),
             ) as mock_get_env,
             patch(
                 "backend.copilot.tools.bash_exec.get_github_user_git_identity",
@@ -343,16 +375,100 @@ class TestBashExecE2BTokenInjection:
             )
 
         # The session's picks reach the token lookup, not just its scopes.
-        mock_get_env.assert_awaited_once_with(
-            _USER, None, _PICKED, None, allowed_ids=None
+        mock_get_env.assert_called_once_with(
+            _USER, [], None, _PICKED, None, allowed_ids=None
         )
         # And the commit identity comes from that same GitHub account, so a
         # commit made with one account's token is not signed as another's.
-        mock_identity.assert_awaited_once_with(_USER, "cred-picked", allowed_ids=None)
+        mock_identity.assert_awaited_once_with(
+            _USER, "cred-picked", allowed_ids=None, access_token="gh-secret"
+        )
         call_kwargs = sandbox.commands.run.call_args[1]
+        assert call_kwargs["background"] is True
         assert call_kwargs["envs"]["GH_TOKEN"] == "gh-secret"
         assert call_kwargs["envs"]["GITHUB_TOKEN"] == "gh-secret"
         assert isinstance(result, BashExecResponse)
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_active_command_is_cancelled_when_credential_lease_is_lost(self):
+        tool = _make_tool()
+        session = make_session(user_id=_USER)
+        started = asyncio.Event()
+        cancelled = asyncio.Event()
+        killed = asyncio.Event()
+        released = asyncio.Event()
+        failed = asyncio.Event()
+        lease = MagicMock()
+
+        async def wait_for_failure() -> None:
+            await failed.wait()
+            raise RuntimeError("credential lease heartbeat failed")
+
+        lease.wait_for_failure = AsyncMock(side_effect=wait_for_failure)
+        lease.validate = AsyncMock()
+
+        @asynccontextmanager
+        async def leased(_user_id: str, lease_sink: list, *_args, **_kwargs):
+            lease_sink.append(lease)
+            try:
+                yield {"GH_TOKEN": "gh-secret"}
+            finally:
+                assert killed.is_set()
+                released.set()
+
+        sandbox = _make_sandbox()
+
+        async def paused_wait():
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+        handle = MagicMock(pid=42)
+        handle.wait = AsyncMock(side_effect=paused_wait)
+
+        async def kill_command(_pid):
+            killed.set()
+            return True
+
+        sandbox.commands.kill = AsyncMock(side_effect=kill_command)
+        sandbox.commands.run = AsyncMock(return_value=handle)
+        sandbox.kill = AsyncMock(return_value=True)
+        with (
+            patch(
+                "backend.copilot.tools.bash_exec._kill_children",
+                new=AsyncMock(return_value=True),
+            ) as kill_children,
+            patch(
+                "backend.copilot.tools.bash_exec.leased_integration_env_vars",
+                side_effect=leased,
+            ),
+            patch(
+                "backend.copilot.tools.bash_exec.get_github_user_git_identity",
+                new=AsyncMock(return_value=None),
+            ),
+        ):
+            execution = asyncio.create_task(
+                tool._execute_on_e2b(
+                    sandbox=sandbox,
+                    command="sleep 120",
+                    timeout=120,
+                    session_id=session.session_id,
+                    user_id=_USER,
+                )
+            )
+            await asyncio.wait_for(started.wait(), timeout=5)
+            failed.set()
+            result = await asyncio.wait_for(execution, timeout=10)
+
+        assert isinstance(result, ErrorResponse)
+        assert cancelled.is_set()
+        assert killed.is_set()
+        assert released.is_set()
+        sandbox.commands.kill.assert_awaited_once_with(42)
+        kill_children.assert_awaited_once_with(sandbox, 42)
+        sandbox.kill.assert_not_awaited()
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_git_identity_set_from_github_profile(self):
@@ -369,8 +485,10 @@ class TestBashExecE2BTokenInjection:
 
         with (
             patch(
-                "backend.copilot.tools.bash_exec.get_integration_env_vars",
-                new=AsyncMock(return_value={}),
+                "backend.copilot.tools.bash_exec.leased_integration_env_vars",
+                side_effect=lambda _user_id, _lease_sink=None, *_args, **_kwargs: _lease_env(
+                    {}
+                ),
             ),
             patch(
                 "backend.copilot.tools.bash_exec.get_github_user_git_identity",
@@ -400,8 +518,10 @@ class TestBashExecE2BTokenInjection:
 
         with (
             patch(
-                "backend.copilot.tools.bash_exec.get_integration_env_vars",
-                new=AsyncMock(return_value={}),
+                "backend.copilot.tools.bash_exec.leased_integration_env_vars",
+                side_effect=lambda _user_id, _lease_sink=None, *_args, **_kwargs: _lease_env(
+                    {}
+                ),
             ),
             patch(
                 "backend.copilot.tools.bash_exec.get_github_user_git_identity",
@@ -432,8 +552,10 @@ class TestBashExecE2BTokenInjection:
 
         with (
             patch(
-                "backend.copilot.tools.bash_exec.get_integration_env_vars",
-                new=AsyncMock(return_value={"GH_TOKEN": "gh-secret"}),
+                "backend.copilot.tools.bash_exec.leased_integration_env_vars",
+                side_effect=lambda _user_id, _lease_sink=None, *_args, **_kwargs: _lease_env(
+                    {"GH_TOKEN": "gh-secret"}
+                ),
             ),
             patch(
                 "backend.copilot.tools.bash_exec.get_github_user_git_identity",
@@ -457,15 +579,14 @@ class TestBashExecE2BTokenInjection:
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_no_token_injection_when_user_id_is_none(self):
-        """When user_id is None, get_integration_env_vars must NOT be called."""
+        """When user_id is None, integration credentials must not be acquired."""
         tool = _make_tool()
         session = make_session(user_id=_USER)
         sandbox = _make_sandbox(stdout="ok")
 
         with (
             patch(
-                "backend.copilot.tools.bash_exec.get_integration_env_vars",
-                new=AsyncMock(return_value={"GH_TOKEN": "should-not-appear"}),
+                "backend.copilot.tools.bash_exec.leased_integration_env_vars",
             ) as mock_get_env,
             patch(
                 "backend.copilot.tools.bash_exec.get_github_user_git_identity",
@@ -664,8 +785,8 @@ class TestBashExecSdkToolResultRedirect:
                 return_value=sandbox,
             ),
             patch(
-                "backend.copilot.tools.bash_exec.get_integration_env_vars",
-                new=AsyncMock(return_value={}),
+                "backend.copilot.tools.bash_exec.leased_integration_env_vars",
+                side_effect=lambda *_args, **_kwargs: _lease_env({}),
             ),
             patch(
                 "backend.copilot.tools.bash_exec.get_github_user_git_identity",
@@ -722,8 +843,10 @@ class TestBashExecSdkToolResultRedirect:
                 return_value=sandbox,
             ),
             patch(
-                "backend.copilot.tools.bash_exec.get_integration_env_vars",
-                new=AsyncMock(return_value={}),
+                "backend.copilot.tools.bash_exec.leased_integration_env_vars",
+                side_effect=lambda _user_id, _lease_sink=None, *_args, **_kwargs: _lease_env(
+                    {}
+                ),
             ),
             patch(
                 "backend.copilot.tools.bash_exec.get_github_user_git_identity",
@@ -739,52 +862,77 @@ class TestBashExecSdkToolResultRedirect:
         assert isinstance(result, BashExecResponse)
         sandbox.commands.run.assert_called_once()
 
-    @pytest.mark.asyncio(loop_scope="session")
-    async def test_redirect_on_relative_tool_outputs_path(self):
-        tool = _make_tool()
-        session = make_session(user_id=_USER)
-        sandbox = _make_sandbox()
-        with patch(
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_timeout_above_lease_window_is_rejected_before_dispatch():
+    tool = _make_tool()
+    session = make_session(user_id=_USER)
+    sandbox = _make_sandbox(stdout="never")
+    with patch(
+        "backend.copilot.tools.bash_exec.get_current_sandbox",
+        return_value=sandbox,
+    ):
+        result = await tool._execute(
+            user_id=_USER,
+            session=session,
+            command="sleep 9999",
+            timeout=MAX_BASH_TIMEOUT_SECONDS + 1,
+        )
+
+    assert isinstance(result, ErrorResponse)
+    assert result.error == "invalid_timeout"
+    sandbox.commands.run.assert_not_called()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_redirect_on_relative_tool_outputs_path():
+    tool = _make_tool()
+    session = make_session(user_id=_USER)
+    sandbox = _make_sandbox()
+    with patch(
+        "backend.copilot.tools.bash_exec.get_current_sandbox",
+        return_value=sandbox,
+    ):
+        result = await tool._execute(
+            user_id=_USER,
+            session=session,
+            command="cat tool-outputs/toolu_x.json | head -50",
+            timeout=10,
+        )
+    assert isinstance(result, ErrorResponse)
+    assert "read_tool_result" in result.message
+    sandbox.commands.run.assert_not_called()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_normal_command_still_runs():
+    tool = _make_tool()
+    session = make_session(user_id=_USER)
+    sandbox = _make_sandbox(stdout="hello")
+    with (
+        patch(
             "backend.copilot.tools.bash_exec.get_current_sandbox",
             return_value=sandbox,
-        ):
-            result = await tool._execute(
-                user_id=_USER,
-                session=session,
-                command="cat tool-outputs/toolu_x.json | head -50",
-                timeout=10,
-            )
-        assert isinstance(result, ErrorResponse)
-        assert "read_tool_result" in result.message
-        sandbox.commands.run.assert_not_called()
-
-    @pytest.mark.asyncio(loop_scope="session")
-    async def test_normal_command_still_runs(self):
-        tool = _make_tool()
-        session = make_session(user_id=_USER)
-        sandbox = _make_sandbox(stdout="hello")
-        with (
-            patch(
-                "backend.copilot.tools.bash_exec.get_current_sandbox",
-                return_value=sandbox,
+        ),
+        patch(
+            "backend.copilot.tools.bash_exec.leased_integration_env_vars",
+            side_effect=lambda _user_id, _lease_sink=None, *_args, **_kwargs: _lease_env(
+                {}
             ),
-            patch(
-                "backend.copilot.tools.bash_exec.get_integration_env_vars",
-                new=AsyncMock(return_value={}),
-            ),
-            patch(
-                "backend.copilot.tools.bash_exec.get_github_user_git_identity",
-                new=AsyncMock(return_value=None),
-            ),
-        ):
-            result = await tool._execute(
-                user_id=_USER,
-                session=session,
-                command="echo hello",
-                timeout=10,
-            )
-        assert isinstance(result, BashExecResponse)
-        sandbox.commands.run.assert_called_once()
+        ),
+        patch(
+            "backend.copilot.tools.bash_exec.get_github_user_git_identity",
+            new=AsyncMock(return_value=None),
+        ),
+    ):
+        result = await tool._execute(
+            user_id=_USER,
+            session=session,
+            command="echo hello",
+            timeout=10,
+        )
+    assert isinstance(result, BashExecResponse)
+    sandbox.commands.run.assert_called_once()
 
 
 class TestBashExecOnAnExpertsBox:
@@ -815,6 +963,11 @@ class TestBashExecOnAnExpertsBox:
         manager = MagicMock()
         manager.store.get_creds_by_provider = AsyncMock(
             side_effect=lambda _user, provider: stored if provider == "github" else []
+        )
+        manager.acquire_lease = AsyncMock(
+            side_effect=lambda _user, credential_id: _holding_lease(
+                next(c for c in stored if c.id == credential_id)
+            )
         )
         self.db = MagicMock()
         self.db.expert_allowed_credential_ids = AsyncMock(return_value=["cred-granted"])
@@ -868,13 +1021,16 @@ class TestBashExecOnAnExpertsBox:
             _USER, "expert-1"
         )
         self.identity.assert_awaited_once_with(
-            _USER, None, allowed_ids=frozenset({"cred-granted"})
+            _USER,
+            None,
+            allowed_ids=frozenset({"cred-granted"}),
+            access_token=self._GRANTED,
         )
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_behind_the_proxy_only_the_granted_credential_is_granted(self):
         with patch(
-            "backend.copilot.tools.bash_exec.proxy_address", return_value="proxy:1080"
+            "backend.copilot.tools.bash_exec.box_pinned", AsyncMock(return_value=True)
         ):
             envs = await self._envs(SandboxOwner(kind="expert", id="expert-1"))
         assert envs["GH_TOKEN"] == "hsurr:github:cred-granted"
@@ -903,7 +1059,7 @@ class TestBashExecBehindTheSwapProxy:
     @pytest.fixture(autouse=True)
     def proxy_on(self):
         with patch(
-            "backend.copilot.tools.bash_exec.proxy_address", return_value="proxy:1080"
+            "backend.copilot.tools.bash_exec.box_pinned", AsyncMock(return_value=True)
         ):
             yield
 
@@ -955,7 +1111,9 @@ class TestBashExecBehindTheSwapProxy:
                 user_id=_USER,
             )
         # Commits stay attributed to the picked account.
-        identity.assert_awaited_once_with(_USER, "cred-picked", allowed_ids=None)
+        identity.assert_awaited_once_with(
+            _USER, "cred-picked", allowed_ids=None, access_token=None
+        )
         assert isinstance(result, BashExecResponse)
         return result
 
@@ -963,7 +1121,7 @@ class TestBashExecBehindTheSwapProxy:
     async def test_the_command_gets_placeholders_and_no_token(self):
         sandbox = _make_sandbox(stdout="ok")
         with patch(
-            "backend.copilot.tools.bash_exec.get_integration_env_vars"
+            "backend.copilot.tools.bash_exec.leased_integration_env_vars"
         ) as real_tokens:
             await self._run(sandbox)
         real_tokens.assert_not_called()
@@ -1045,8 +1203,10 @@ class TestBashExecWithoutTheSwapProxy:
         session = make_session(user_id=_USER)
         with (
             patch(
-                "backend.copilot.tools.bash_exec.get_integration_env_vars",
-                new=AsyncMock(return_value={"GH_TOKEN": "gh-secret"}),
+                "backend.copilot.tools.bash_exec.leased_integration_env_vars",
+                side_effect=lambda *_args, **_kwargs: _lease_env(
+                    {"GH_TOKEN": "gh-secret"}
+                ),
             ),
             patch("backend.copilot.tools.bash_exec.placeholder_grants") as placeholders,
             patch(
@@ -1089,10 +1249,13 @@ class TestBashExecUnderAProviderCeiling:
         sandbox = _make_sandbox(stdout="ok")
         session = make_session(user_id=_USER)
         with (
-            patch("backend.copilot.tools.bash_exec.proxy_address", return_value=proxy),
             patch(
-                "backend.copilot.tools.bash_exec.get_integration_env_vars",
-                new=AsyncMock(return_value={}),
+                "backend.copilot.tools.bash_exec.box_pinned",
+                AsyncMock(return_value=proxy is not None),
+            ),
+            patch(
+                "backend.copilot.tools.bash_exec.leased_integration_env_vars",
+                side_effect=lambda *_args, **_kwargs: _lease_env({}),
             ) as real,
             patch(
                 "backend.copilot.tools.bash_exec.placeholder_grants",
@@ -1111,11 +1274,51 @@ class TestBashExecUnderAProviderCeiling:
                 session_id=session.session_id,
                 user_id=_USER,
             )
-        called = placeholders if proxy else real
-        assert called.await_args.args[3] == ()
+        # The ceiling reaches whichever lookup the box's egress uses: the
+        # placeholder grants behind the proxy, the leased tokens without it.
+        if proxy:
+            assert placeholders.await_args.args[3] == ()
+        else:
+            assert real.call_args.args[4] == ()
         # Nor is the GitHub account read for the commit identity.
         identity.assert_not_awaited()
         assert "GIT_AUTHOR_NAME" not in sandbox.commands.run.call_args[1]["envs"]
+
+
+class TestABoxPinnedWhileTheCommandIsPrepared:
+    """Another turn sharing the box can pin it while this command's real
+    tokens are fetched: the command is refused rather than run with them."""
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_real_tokens_never_reach_a_box_pinned_meanwhile(self):
+        sandbox = _make_sandbox(stdout="ok")
+        session = make_session(user_id=_USER)
+        with (
+            patch(
+                "backend.copilot.tools.bash_exec.box_pinned",
+                AsyncMock(side_effect=[False, True]),
+            ),
+            patch(
+                "backend.copilot.tools.bash_exec.leased_integration_env_vars",
+                side_effect=lambda _user_id, _lease_sink=None, *_args, **_kwargs: _lease_env(
+                    {"GH_TOKEN": "ghp_the_real_value"}
+                ),
+            ),
+            patch(
+                "backend.copilot.tools.bash_exec.get_github_user_git_identity",
+                new=AsyncMock(return_value={}),
+            ),
+        ):
+            result = await _make_tool()._execute_on_e2b(
+                sandbox=sandbox,
+                command="gh repo list",
+                timeout=10,
+                session_id=session.session_id,
+                user_id=_USER,
+            )
+        assert isinstance(result, ErrorResponse)
+        assert result.error == "egress_changed"
+        sandbox.commands.run.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

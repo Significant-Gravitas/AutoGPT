@@ -130,6 +130,8 @@ def _patched_pipeline(fixed_agent: dict, errors: list[str] | None = None):
     validator = MagicMock()
     validator.validate.return_value = (False, errors[0]) if errors else (True, None)
     validator.errors = errors
+    validator.truncated = False
+    validator.listed_error_count = len(errors)
     with (
         patch(f"{_PIPELINE}.get_blocks_as_dicts", return_value=[]),
         patch(f"{_PIPELINE}.AgentFixer", return_value=fixer),

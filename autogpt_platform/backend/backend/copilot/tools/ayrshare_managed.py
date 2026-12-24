@@ -20,6 +20,7 @@ from typing import Any
 from backend.blocks._base import AnyBlockSchema
 from backend.blocks.ayrshare._cost import AYRSHARE_POST_COSTS
 from backend.copilot.context import is_unattended_turn
+from backend.integrations.credential_scope import acting_team_expert
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.integrations.managed_providers.ayrshare import (
     AyrshareNotConfiguredError,
@@ -102,6 +103,10 @@ def is_not_linked_error(exc: BaseException) -> bool:
 async def ensure_profile(user_id: str) -> ErrorResponse | None:
     """Provision the user's profile if needed, so the card's connect button
     has one to link to, or the error the copilot should relay instead."""
+    if acting_team_expert() is not None:
+        return ErrorResponse(
+            message=TEAM_EXPERT_CANNOT_POST, error="ayrshare_not_for_team_experts"
+        )
     try:
         await provision_profile(user_id, IntegrationCredentialsManager().store)
     except AyrshareNotConfiguredError:
@@ -116,6 +121,10 @@ async def ensure_profile(user_id: str) -> ErrorResponse | None:
     return None
 
 
+TEAM_EXPERT_CANNOT_POST = (
+    "A posting profile belongs to one person, so an expert a team owns can't "
+    "use one. Tell the user that this expert can't post to social networks."
+)
 GRANT_TO_EXPERT = (
     "This expert has not been granted the user's posting profile yet, so also "
     "ask them to grant it with the Grant button on the card."
@@ -200,6 +209,12 @@ async def provision_for_block(
     out of the match (an expert grant, a pinned account): the usual card
     handles those.
     """
+    if acting_team_expert() is not None:
+        return ErrorResponse(
+            message=TEAM_EXPERT_CANNOT_POST,
+            error="ayrshare_not_for_team_experts",
+            session_id=session_id,
+        )
     store = IntegrationCredentialsManager().store
     if await store.has_managed_credential(user_id, AYRSHARE):
         return None
