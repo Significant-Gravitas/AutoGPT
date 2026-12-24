@@ -140,7 +140,7 @@ export const AGENT_TOOL_CATALOG: Record<string, ToolMeta> = {
   },
   unshare_run: {
     category: "agent",
-    running: "Unsharing workflow run",
+    running: "Stopping sharing workflow run",
     done: "Stopped sharing workflow run",
   },
   run_sub_session: {

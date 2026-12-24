@@ -54,6 +54,7 @@ def test_query_groups_link_save_store_and_write():
         ("find someone for my bookkeeping", True),
         ("send an email to someone", False),
         ("email someone the report", False),
+        ("send someone that report", False),
         ("share this file with somebody", False),
     ],
 )

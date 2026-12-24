@@ -132,8 +132,9 @@ _PLATFORM = frozenset(
         "schedule_routine",
         "setup_agent_webhook_trigger",
         # Turn a run's public link on or off. Judged, not asked, in Auto: the
-        # link goes only to the chat, and each way of handing it on (a post,
-        # a message, an email) is gated in its own right.
+        # supervisor holds a share the person didn't ask for. The link comes
+        # back to the chat, which can hand it on with any tool it has,
+        # web_fetch and browser_navigate included.
         "share_run",
         "unshare_run",
         "create_feature_request",

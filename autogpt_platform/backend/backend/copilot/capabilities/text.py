@@ -78,8 +78,9 @@ SYNONYMS: dict[str, tuple[str, ...]] = {
 
 # A person asked for by role is an expert: "someone to run my LinkedIn",
 # "somebody who knows tax". Only a role request gets that link: in "send an
-# email to someone" the person receives the action, which is still a tool's.
-_ROLE_REQUEST = re.compile(r"\b(?:someone|somebody)\s+(?:to|who|that|for)\b")
+# email to someone" or "send someone that report" the person receives the
+# action, which is still a tool's.
+_ROLE_REQUEST = re.compile(r"\b(?:someone|somebody)\s+(?:to|who|for)\b")
 
 _SUFFIXES = ("ing", "ed", "al", "ion", "or", "er")
 _MIN_STEM = 4

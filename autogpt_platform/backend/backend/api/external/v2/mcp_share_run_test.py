@@ -209,21 +209,25 @@ async def test_a_sign_in_without_share_run_neither_lists_nor_runs_the_tools(
 
 @pytest.mark.asyncio(loop_scope="session")
 @ERAS
-async def test_a_key_without_read_run_cannot_share_a_run_either(
+async def test_a_key_without_read_run_neither_shares_nor_stops_a_share(
     owner: Person, mode: str, era: str
 ):
     """The public page shows the run's outputs, so a key that can't read them
-    can't share them, as over REST's share routes."""
+    can't share them, nor stop a share, as over REST's share routes in both
+    directions."""
     key = await _key(owner, [APIKeyPermission.SHARE_RUN])
+    link = sharing.share_url(await sharing.share_execution(owner.user_id, owner.run_id))
 
     async with _mcp(key, mode) as client:
         listed = await _listed(client)
         share = await client.call_tool("share_run", {"run_id": owner.run_id})
+        unshare = await client.call_tool("unshare_run", {"run_id": owner.run_id})
 
     assert not SHARE_TOOLS & listed
-    assert share.is_error
-    assert "Missing required permission(s): READ_RUN" in share.content[0].text
-    assert not await _is_shared(owner.run_id)
+    for result in (share, unshare):
+        assert result.is_error
+        assert "Missing required permission(s): READ_RUN" in result.content[0].text
+    assert (await _open(link)).status_code == 200
 
 
 async def _person() -> Person:
