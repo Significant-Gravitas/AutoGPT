@@ -50,14 +50,15 @@ export function SwitchTierDialog({
       variant="compact"
       title={
         <div className="space-y-2 pr-7">
-          <Text variant="small" className="text-foreground-tertiary">
+          <Text variant="small" tone="muted">
             {title ? "Your subscription" : `Upgrade to ${targetTierLabel}`}
           </Text>
           <Text
             variant="h3"
+            tracking="tight"
             as="span"
-            // TODO(tokens): SECRT-3152 rare size (text-[26px])
-            className="block text-[26px] leading-8 tracking-tight"
+            // oxlint-disable-next-line design-system/no-restyle -- the dialog title sits on a 32px line under its eyebrow
+            className="block leading-8"
           >
             {title ?? `Upgrade to ${targetTierLabel}`}
           </Text>
@@ -68,10 +69,7 @@ export function SwitchTierDialog({
     >
       <Dialog.Content>
         {usageCarriesOver && (
-          <Text
-            variant="body"
-            className="mb-5 leading-6 text-foreground-secondary"
-          >
+          <Text variant="body" tone="secondary" className="mb-5">
             {usageMultiplier
               ? `${usageMultiplier} times the usage of Pro and priority support.`
               : "More room for demanding work and priority support."}
@@ -83,7 +81,9 @@ export function SwitchTierDialog({
           <>
             {priceCents !== undefined && (
               <div className="mb-5 flex flex-wrap items-baseline justify-between gap-3 rounded-2xl border border-border-base bg-surface-muted p-5">
-                <Text variant="large-medium">AutoGPT {targetTierLabel}</Text>
+                <Text variant="large" weight="medium">
+                  AutoGPT {targetTierLabel}
+                </Text>
                 <div>
                   <Text variant="h3" as="span">
                     {formatCents(priceCents)}
@@ -95,26 +95,30 @@ export function SwitchTierDialog({
                 </div>
               </div>
             )}
-            <Text variant="body" as="span" className="text-foreground-body">
+            <Text variant="body" as="span" tone="body">
               {body}
             </Text>
           </>
         )}
         {usageCarriesOver && (
-          <Text
-            variant="small"
-            tone="secondary"
-            className="mt-4 rounded-xl bg-surface-muted p-4 leading-6"
-          >
-            You can keep going once payment goes through. What you’ve already
-            used counts toward Max’s limit
-            {usageMultiplier
-              ? `, which is ${usageMultiplier} times as high as Pro’s.`
-              : "."}
-          </Text>
+          <div className="mt-4 rounded-xl bg-surface-muted p-4">
+            <Text
+              variant="small"
+              tone="secondary"
+              // oxlint-disable-next-line design-system/no-restyle -- the carry-over note is set at a 24px line height; no Text variant has it
+              className="leading-6"
+            >
+              You can keep going once payment goes through. What you’ve already
+              used counts toward Max’s limit
+              {usageMultiplier
+                ? `, which is ${usageMultiplier} times as high as Pro’s.`
+                : "."}
+            </Text>
+          </div>
         )}
         <Dialog.Footer
           className={
+            // oxlint-disable-next-line design-system/no-restyle -- the carry-over footer stacks its two buttons
             usageCarriesOver ? "flex-col items-stretch gap-2" : undefined
           }
         >

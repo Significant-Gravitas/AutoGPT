@@ -6,51 +6,81 @@ import logging
 import uuid
 from collections import defaultdict
 from dataclasses import dataclass
+from time import perf_counter
 from typing import Any
 
+from pydantic import BaseModel
 from pydantic_core import PydanticUndefined
 
 from backend.blocks import BlockType, get_block
 from backend.blocks._base import AnyBlockSchema
+from backend.blocks.helpers.review import ReviewReadError
+from backend.copilot.capabilities import block_meta
 from backend.copilot.capabilities.block_meta import get_block_provider
 from backend.copilot.constants import (
-    COPILOT_NODE_EXEC_ID_SEPARATOR,
     COPILOT_NODE_PREFIX,
     COPILOT_SESSION_PREFIX,
     MAX_TOOL_WAIT_SECONDS,
 )
 from backend.copilot.context import get_current_permissions, is_unattended_turn
-from backend.copilot.credential_selection import turn_credential_pins
+from backend.copilot.credential_selection import (
+    host_selection_key,
+    turn_credential_pins,
+)
 from backend.copilot.model import ChatSession
+from backend.copilot.pending_messages import finish_despite_cancellation
 from backend.copilot.permissions import denied_block_providers
 from backend.copilot.providers import SUPPORTED_PROVIDERS
 from backend.copilot.sdk.env import config as chat_config
 from backend.copilot.sdk.file_ref import FileRefExpansionError, expand_file_refs_in_args
 from backend.copilot.tool_display import emit_tool_display_name
 from backend.copilot.tree import charge_credits
+from backend.data.acting_for import closing_out
 from backend.data.credit import UsageTransactionMetadata
 from backend.data.db_accessors import (
     credit_db,
-    review_db,
     spend_approval_db,
     user_db,
     workspace_db,
 )
 from backend.data.execution import ExecutionContext
-from backend.data.expert_spend import add_weekly_spend
-from backend.data.model import CredentialsFieldInfo, CredentialsMetaInput
+from backend.data.expert_spend import SpendReceipt, add_weekly_spend
+from backend.data.model import (
+    APIKeyCredentials,
+    CredentialsFieldInfo,
+    CredentialsMetaInput,
+)
 from backend.executor.auto_credentials import (
     MissingAutoCredentialsError,
     acquire_auto_credentials,
+    picked_credential_ids,
+)
+from backend.executor.billing import (
+    _block_has_paid_cost_entry,
+    _with_stop_estimate,
+    billed_org_id,
 )
 from backend.executor.simulator import simulate_block
-from backend.executor.utils import block_usage_cost
+from backend.executor.utils import _bills_own_wallet, block_usage_cost
 from backend.integrations.codex.access import enforce_codex_access
-from backend.integrations.credential_lease import CredentialLease
-from backend.integrations.credentials_store import provider_matches
+from backend.integrations.credential_lease import (
+    CredentialLease,
+    iterate_with_credential_lease_guard,
+)
+from backend.integrations.credentials_store import (
+    is_system_credential,
+    provider_matches,
+)
 from backend.integrations.creds_manager import IntegrationCredentialsManager
+from backend.integrations.oauth.refresh_failure import CredentialsNeedReconnectError
 from backend.integrations.providers import ProviderName
-from backend.util.exceptions import BlockError, InsufficientBalanceError
+from backend.util.exceptions import (
+    BlockError,
+    BlockInputError,
+    InsufficientBalanceError,
+)
+from backend.util.file import separate_exec_files
+from backend.util.json import to_dict
 from backend.util.request import HTTPClientError
 from backend.util.settings import Settings
 from backend.util.timezone_utils import get_user_timezone_or_utc
@@ -60,7 +90,9 @@ from .ayrshare_managed import is_ayrshare, is_not_linked_error
 from .ayrshare_managed import not_linked_response as ayrshare_not_linked_response
 from .ayrshare_managed import provision_for_block as provision_ayrshare_for_block
 from .chat_platform_hint import bot_link_hint
+from .credential_gaps import annotate_credential_gaps, credentials_for_gaps
 from .expert_scope import (
+    CredentialScopeSnapshot,
     annotate_expert_grants,
     provider_slug,
     ungranted_credential_hint,
@@ -76,6 +108,7 @@ from .models import (
     ToolResponseBase,
     UserReadiness,
 )
+from .review_card import review_card_location
 from .utils import (
     build_missing_credentials_from_field_info,
     credential_rejection_status,
@@ -86,6 +119,10 @@ from .utils import (
 )
 
 logger = logging.getLogger(__name__)
+
+# The least a block priced on its usage is debited before it runs, where the
+# executor has no estimate of its cost (see ``_pre_run_charge``).
+_MIN_USAGE_PRICED_DEBIT = 1
 
 
 def get_inputs_from_schema(
@@ -134,13 +171,31 @@ def get_inputs_from_schema(
 
 
 def is_picker_field(schema: Any) -> bool:
-    """A field only a platform-rendered picker can fill (e.g. Google Drive).
+    """A field a platform-rendered picker fills.
 
-    The picker attaches hidden credentials to the chosen resource, so a bare
-    ID or URL typed into the chat can never stand in for it.
+    Google Drive's picker attaches hidden credentials to the chosen file, so a
+    bare ID or URL typed into the chat can never stand in for it. A
+    ``resource_picker`` (an Airtable base) lists what the user's own account
+    holds, so they choose by name instead of digging an id out of a URL.
     """
     return isinstance(schema, dict) and (
-        schema.get("format") == "google-drive-picker" or "auto_credentials" in schema
+        schema.get("format") == "google-drive-picker"
+        or "auto_credentials" in schema
+        or "resource_picker" in schema
+    )
+
+
+def missing_picker_fields(
+    input_schema: dict[str, Any], required: set[str], input_data: dict[str, Any]
+) -> list[str]:
+    """Required picker inputs the call leaves unpicked. The prompt tells the
+    model to pass an unpicked field as null, so an empty value is as missing
+    as an absent one. A call with any of these only shows its setup card."""
+    properties = input_schema.get("properties", {})
+    return sorted(
+        f
+        for f in required
+        if input_data.get(f) in (None, "") and is_picker_field(properties.get(f))
     )
 
 
@@ -148,19 +203,78 @@ def get_picker_inputs_from_schema(
     input_schema: dict[str, Any],
     exclude_fields: set[str] | None = None,
     input_data: dict[str, Any] | None = None,
+    picker_credentials: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Inputs a setup card should render: picker-backed fields only.
 
     Every other input is collected in the chat by the CoPilot asking the
-    user, so the card carries no form for them.
+    user, so the card carries no form for them. ``picker_credentials`` maps a
+    provider to the credential the run will use, which a resource picker
+    lists with.
     """
-    return [
-        entry
+    entries = [
+        _with_picker_credentials(entry, picker_credentials or {})
         for entry in get_inputs_from_schema(
             input_schema, exclude_fields=exclude_fields, input_data=input_data
         )
         if is_picker_field(entry)
     ]
+    return [entry for entry in entries if entry is not None]
+
+
+def _with_picker_credentials(
+    entry: dict[str, Any], by_provider: dict[str, str]
+) -> dict[str, Any] | None:
+    """A resource picker lists with the account the run will use. Without
+    one there is nothing to list, so the card signs in first and the picker
+    follows when the call runs again."""
+    picker = entry.get("resource_picker")
+    if not isinstance(picker, dict):
+        return entry
+    credentials_id = by_provider.get(str(picker.get("provider")))
+    if not credentials_id:
+        return None
+    return {**entry, "resource_picker": {**picker, "credentials_id": credentials_id}}
+
+
+def _unattended_picker_error(
+    block_name: str,
+    input_schema: dict[str, Any],
+    fields: list[str],
+    session_id: str,
+) -> ErrorResponse:
+    """A card in a turn nobody watches is never answered, so say what the
+    user must choose, the way a missing credential is reported."""
+    titles = " and ".join(_field_titles(input_schema, fields))
+    logger.warning(
+        "Unattended copilot turn in session %s: %s needs %s picked",
+        session_id,
+        block_name,
+        titles,
+    )
+    return ErrorResponse(
+        message=(
+            f"This step did not run: it needs the user's {titles}, which they "
+            "choose in a card, and nobody is watching this run. Tell them to "
+            "pick it in a chat, then it can run unattended."
+        ),
+        session_id=session_id,
+    ).from_outside()
+
+
+def _field_titles(input_schema: dict[str, Any], fields: list[str]) -> list[str]:
+    properties = input_schema.get("properties", {})
+    return [str(properties.get(f, {}).get("title") or f) for f in fields]
+
+
+def _picker_message(input_schema: dict[str, Any], fields: list[str]) -> str:
+    """The card's line for a pick: shown to the user as well as the model, so
+    it names each field by its title, never its key."""
+    titles = _field_titles(input_schema, fields)
+    return (
+        f"Choose your {' and '.join(titles)} in the card below. The step runs "
+        "again with your choice."
+    )
 
 
 async def _charge_block_credits(
@@ -174,44 +288,49 @@ async def _charge_block_credits(
     cost_filter: dict[str, Any],
     session_id: str,
     expert_id: str | None = None,
-) -> None:
-    """Charge credits for a block execution and log any billing leak.
+    paying_org_id: str | None = None,
+    team_id: str | None = None,
+) -> SpendReceipt | None:
+    """Debit a block run before it starts, from the wallet that pays for it
+    (``_spend_on_run_wallet``).
 
-    Centralised so the normal-path charge and the cancellation-recovery charge
-    (see ``execute_block``'s finally) use the same metadata and the same
-    leak-logging contract. ``expert_id`` also meters the charge on the
-    expert's spend counters.
+    The spend checks the balance and debits in one atomic step, so it is the
+    only balance check: it raises ``InsufficientBalanceError`` when the
+    balance cannot cover ``cost``, and any other failure propagates too, so
+    the caller never runs a block it could not charge for. ``expert_id`` also
+    meters the charge on the expert's spend counters; the receipt names the
+    counters that took it, for the run's settlement to give back from.
     """
+    await _spend_on_run_wallet(
+        _credit_db,
+        user_id=user_id,
+        paying_org_id=paying_org_id,
+        team_id=team_id,
+        cost=cost,
+        metadata=UsageTransactionMetadata(
+            chat_session_id=session_id,
+            node_exec_id=node_exec_id,
+            block_id=block_id,
+            block=block_name,
+            input=cost_filter,
+            reason="copilot_block_execution",
+        ),
+        # Minted once for the debit: the database manager's client sends it
+        # again with the same key when an answer is lost, and the key keeps
+        # the resend from debiting twice.
+        transaction_key=str(uuid.uuid4()),
+    )
     try:
-        await _credit_db.spend_credits(
-            user_id=user_id,
-            cost=cost,
-            metadata=UsageTransactionMetadata(
-                chat_session_id=session_id,
-                node_exec_id=node_exec_id,
-                block_id=block_id,
-                block=block_name,
-                input=cost_filter,
-                reason="copilot_block_execution",
-            ),
-        )
         # Before the expert metering, which can fail after the debit landed.
         await charge_credits(user_id, lambda: cost)
         if expert_id:
-            await add_weekly_spend(expert_id, cost)
+            return await add_weekly_spend(expert_id, cost)
     except Exception as e:
-        # Block already executed (with possible side effects). Never
-        # return ErrorResponse here — the user received output and
-        # deserves it. Log the billing failure for reconciliation.
-        leak_type = (
-            "INSUFFICIENT_BALANCE"
-            if isinstance(e, InsufficientBalanceError)
-            else "UNEXPECTED_ERROR"
-        )
+        # The debit landed, so the run is paid for and goes ahead; only the
+        # chat's spend metering missed it. Log it for reconciliation.
         logger.error(
-            "BILLING_LEAK[%s]: block executed but credit charge failed — "
-            "user_id=%s, block_id=%s, node_exec_id=%s, cost=%s: %s",
-            leak_type,
+            "SPEND_METERING_MISSED: block debited but spend metering "
+            "failed — user_id=%s, block_id=%s, node_exec_id=%s, cost=%s: %s",
             user_id,
             block_id,
             node_exec_id,
@@ -219,16 +338,13 @@ async def _charge_block_credits(
             e,
             extra={
                 "json_fields": {
-                    "billing_leak": True,
-                    "leak_type": leak_type,
+                    "spend_metering_missed": True,
                     "user_id": user_id,
                     "cost": str(cost),
                 }
             },
         )
-        # Intentionally swallow. Block already executed with possible side
-        # effects; the caller must still return BlockOutputResponse. The
-        # BILLING_LEAK log above is the signal for reconciliation.
+    return None
 
 
 async def execute_block(
@@ -240,7 +356,6 @@ async def execute_block(
     session_id: str,
     node_exec_id: str,
     matched_credentials: dict[str, CredentialsMetaInput],
-    sensitive_action_safe_mode: bool = False,
     dry_run: bool,
     organization_id: str | None = None,
     team_id: str | None = None,
@@ -251,14 +366,13 @@ async def execute_block(
     ``expert_id`` is the session's expert; it attributes the run so
     ``workspace://`` inputs resolve inside that expert's file scope.
 
-    This is the shared execution path used by both ``run_capability`` (after
-    review check) and ``resume_capability`` (after approval).
+    This is the shared execution path used by both ``run_capability`` and
+    ``resume_capability`` (after an approval).
 
     Returns:
         BlockOutputResponse on success, ErrorResponse on failure.
     """
     # Dry-run path: simulate the block with an LLM, no real execution.
-    # HITL review is intentionally skipped — no real execution occurs.
     if dry_run:
         try:
             # Coerce types to match the block's input schema, same as real execution.
@@ -267,7 +381,7 @@ async def execute_block(
             coerce_inputs_to_schema(input_data, block.input_schema)
             outputs: dict[str, list[Any]] = defaultdict(list)
             async for output_name, output_data in simulate_block(
-                block, input_data, user_id=user_id
+                block, input_data, user_id=user_id, org_id=organization_id
             ):
                 outputs[output_name].append(output_data)
             # simulator signals internal failure via ("error", "[SIMULATOR ERROR …]")
@@ -283,16 +397,18 @@ async def execute_block(
                     session_id=session_id,
                 ).from_outside(sim_error[0])
 
+            # Encoded like the real run's outputs below.
+            encoded = _encode_outputs(outputs)
             return BlockOutputResponse(
                 message=f"Block '{block.name}' executed successfully",
                 block_id=block_id,
                 block_name=block.name,
-                outputs=dict(outputs),
+                outputs=encoded,
                 provider=get_block_provider(block),
                 success=True,
                 is_dry_run=True,
                 session_id=session_id,
-            ).from_outside(outputs)
+            ).from_outside(encoded)
         except Exception as e:
             logger.error("Dry-run simulation failed: %s", e, exc_info=True)
             return ErrorResponse(
@@ -324,12 +440,15 @@ async def execute_block(
             node_exec_id=node_exec_id,
             workspace_id=workspace.id,
             session_id=session_id,
-            sensitive_action_safe_mode=sensitive_action_safe_mode,
             user_timezone=user_timezone,
             organization_id=organization_id,
             team_id=team_id,
+            # The wallet that pays, decided once as the executor decides a
+            # queued run's: the debit, the settlement and a refund all use it.
+            bills_own_wallet=await _bills_own_wallet(user_id, organization_id),
             expert_id=expert_id,
         )
+        paying_org_id = billed_org_id(execution_context)
 
         exec_kwargs: dict[str, Any] = {
             "user_id": user_id,
@@ -343,9 +462,20 @@ async def execute_block(
         }
 
         # Inject credentials
-        creds_manager = IntegrationCredentialsManager()
+        creds_manager = IntegrationCredentialsManager().scoped(organization_id)
         credential_leases: dict[str, CredentialLease] = {}
         credential_field_name = "credentials"
+        # A file from the picker names the login the block runs with, so that
+        # one stands in for the matched one here and in a reconnect card.
+        picked = picked_credential_ids(block.input_schema, input_data)
+        matched_credentials = {
+            name: (
+                meta.model_copy(update={"id": picked[name], "title": None})
+                if name in picked and picked[name] != meta.id
+                else meta
+            )
+            for name, meta in matched_credentials.items()
+        }
         try:
             for field_name, cred_meta in matched_credentials.items():
                 credential_field_name = field_name
@@ -353,6 +483,10 @@ async def execute_block(
                 # credential below, so the input it is priced on must name
                 # that same credential, not whatever the model passed.
                 input_data[field_name] = cred_meta.model_dump()
+                if field_name in picked:
+                    # acquire_auto_credentials leases it below; a lease here
+                    # too would make that one wait for this run's own lock.
+                    continue
                 if cred_meta.provider == ProviderName.CODEX:
                     lease = await creds_manager.acquire_lease(user_id, cred_meta.id)
                     credential_leases[field_name] = lease
@@ -367,11 +501,9 @@ async def execute_block(
                     continue
 
                 try:
-                    credentials = await creds_manager.get(
-                        user_id,
-                        cred_meta.id,
-                        lock=False,
-                    )
+                    lease = await creds_manager.acquire_lease(user_id, cred_meta.id)
+                    credential_leases[field_name] = lease
+                    credentials = lease.credentials
                 except HTTPClientError as e:
                     # The provider refused the refresh (revoked grant, expired
                     # refresh token). The user can only fix that by
@@ -403,8 +535,7 @@ async def execute_block(
                         session_id=session_id,
                     ).from_outside()
                 if not (
-                    credentials is not None
-                    and provider_matches(credentials.provider, cred_meta.provider)
+                    provider_matches(credentials.provider, cred_meta.provider)
                     and credentials.type == cred_meta.type
                 ):
                     await _release_credential_leases(credential_leases)
@@ -412,6 +543,21 @@ async def execute_block(
                         message=f"Failed to retrieve credentials for {field_name}",
                         session_id=session_id,
                     ).from_outside()
+                if (
+                    isinstance(credentials, APIKeyCredentials)
+                    and credentials.is_expired()
+                ):
+                    await _release_credential_leases(credential_leases)
+                    return _credential_rejected_response(
+                        block=block,
+                        block_id=block_id,
+                        input_data=input_data,
+                        matched_credentials={field_name: cred_meta},
+                        session_id=session_id,
+                        status_code=None,
+                        exc=credentials.expired_error(user_timezone),
+                        expired=True,
+                    )
                 exec_kwargs[field_name] = credentials
         except ValueError:
             await _release_credential_leases(credential_leases)
@@ -430,14 +576,26 @@ async def execute_block(
         # If the picker hasn't been filled, surface the existing setup-card so
         # the user can pick inline via FormRenderer's google-drive-picker; the
         # LLM re-invokes this tool once input_data carries `_credentials_id`.
-        auto_locks: list[Any] = []
+        auto_leases: list[CredentialLease] = []
         try:
-            auto_extra_kwargs, auto_locks = await acquire_auto_credentials(
+            auto_extra_kwargs, auto_leases = await acquire_auto_credentials(
                 input_model=block.input_schema,
                 input_data=input_data,
                 creds_manager=creds_manager,
                 user_id=user_id,
                 expert_id=expert_id,
+            )
+        except HTTPClientError as e:
+            # The picked login's refresh was refused: the same card as above.
+            await _release_credential_leases(credential_leases)
+            return _credential_rejected_response(
+                block=block,
+                block_id=block_id,
+                input_data=input_data,
+                matched_credentials=matched_credentials,
+                session_id=session_id,
+                status_code=credential_rejection_status(e),
+                exc=e,
             )
         except MissingAutoCredentialsError as e:
             await _release_credential_leases(credential_leases)
@@ -487,72 +645,83 @@ async def execute_block(
             # Coerce non-matching data types to the expected input schema.
             coerce_inputs_to_schema(input_data, block.input_schema)
 
-            # Pre-execution credit check (courtesy; spend_credits is atomic).
-            # Pass `use_preflight_estimate=False` because this path bypasses
-            # the executor manager and never runs reconciliation — locking in
-            # the historical-average estimate as the final charge would be
-            # incorrect for SECOND/ITEMS/COST_USD blocks. Returns 0 here for
-            # those types, preserving the pre-#13031 contract.
-            cost, cost_filter = block_usage_cost(
-                block, input_data, use_preflight_estimate=False
+            # Debited before it runs, as the graph executor charges a node,
+            # and settled to what the run cost once it ends (below).
+            cost, cost_filter = _pre_run_charge(block, input_data)
+            refused, metered = await _debit_block_run(
+                block=block,
+                input_data=input_data,
+                cost=cost,
+                cost_filter=cost_filter,
+                user_id=user_id,
+                session_id=session_id,
+                node_exec_id=node_exec_id,
+                expert_id=expert_id,
+                paying_org_id=paying_org_id,
+                team_id=team_id,
             )
-            has_cost = cost > 0
-            _credit_db = credit_db()
-            if has_cost:
-                balance = await _credit_db.get_credits(user_id)
-                if balance < cost:
-                    return ErrorResponse(
-                        message=(
-                            f"Insufficient credits to run '{block.name}'. "
-                            "Please top up your credits to continue."
-                        ),
-                        session_id=session_id,
-                    ).from_outside()
+            if refused is not None:
+                return refused
 
             # Execute the block under the shared MCP wait cap. A block is
             # expected to finish in MAX_TOOL_WAIT_SECONDS; if it doesn't, the
             # MCP handler would block the stream close to the idle timeout.
-            # wait_for cancels the generator on timeout, but the finally below
-            # still settles billing via asyncio.shield — external side effects
-            # may already have landed and the user should be charged for them.
+            # wait_for cancels the generator on timeout; the run is still
+            # settled, since external side effects may already have landed.
             outputs: dict[str, list[Any]] = defaultdict(list)
-            charge_handled = False
+            started = perf_counter()
+            refunded = stopped = False
             try:
-                await asyncio.wait_for(
-                    _collect_block_outputs(block, input_data, exec_kwargs, outputs),
-                    timeout=MAX_TOOL_WAIT_SECONDS,
-                )
-
-                # Normal (non-cancelled) path. Mark charge_handled BEFORE the
-                # await so an outer cancellation landing mid-charge can't race
-                # the finally block into a double-charge. asyncio.shield keeps
-                # the spend running to completion even if the outer awaitable
-                # is cancelled.
-                if has_cost:
-                    charge_handled = True
-                    await asyncio.shield(
-                        _charge_block_credits(
-                            _credit_db,
-                            user_id=user_id,
-                            block_name=block.name,
-                            block_id=block_id,
-                            node_exec_id=node_exec_id,
-                            cost=cost,
-                            cost_filter=cost_filter,
-                            session_id=session_id,
-                            expert_id=await metered_expert_id(user_id, expert_id),
-                        )
+                with separate_exec_files(synthetic_graph_id):
+                    await asyncio.wait_for(
+                        _collect_block_outputs(
+                            block,
+                            input_data,
+                            exec_kwargs,
+                            outputs,
+                            [*credential_leases.values(), *auto_leases],
+                        ),
+                        timeout=MAX_TOOL_WAIT_SECONDS,
                     )
-
+                # The judge locates the outside parts as placed, so declare these.
+                encoded = _encode_outputs(outputs)
                 return BlockOutputResponse(
                     message=f"Block '{block.name}' executed successfully",
                     block_id=block_id,
                     block_name=block.name,
-                    outputs=dict(outputs),
+                    outputs=encoded,
                     provider=get_block_provider(block),
                     success=True,
                     session_id=session_id,
-                ).from_outside(outputs)
+                ).from_outside(encoded)
+            except BlockError as e:
+                # A setup card (connect or reconnect), or a saved review that
+                # could not be read, before any output means the provider did
+                # no work, so it stays free.
+                if (
+                    cost > 0
+                    and not outputs
+                    and (
+                        _is_setup_card_failure(block, e, matched_credentials)
+                        or isinstance(e.__cause__, ReviewReadError)
+                    )
+                ):
+                    refunded = True
+                    await asyncio.shield(
+                        _refund_block_run(
+                            block=block,
+                            user_id=user_id,
+                            session_id=session_id,
+                            node_exec_id=node_exec_id,
+                            cost=cost,
+                            cost_filter=cost_filter,
+                            expert_id=expert_id,
+                            metered=metered,
+                            paying_org_id=paying_org_id,
+                            team_id=team_id,
+                        )
+                    )
+                raise
             except asyncio.TimeoutError:
                 # Structured record of tool-call timeouts (SECRT-2247 part 3).
                 # Grep prod logs for `copilot_tool_timeout` to find tools that
@@ -579,35 +748,39 @@ async def execute_block(
                     ),
                     session_id=session_id,
                 ).from_outside()
+            except asyncio.CancelledError:
+                # The turn was stopped while the block ran.
+                stopped = True
+                raise
             finally:
-                # Sentry r3105079148: asyncio.wait_for raises CancelledError
-                # into the generator. Normal `except Exception` doesn't catch
-                # it, so without this finally a cancelled block would skip
-                # credit charging entirely while external side effects still
-                # landed. Only run when the normal-path charge was NOT
-                # reached (the flag is set before the await, so any
-                # cancellation during charge still sets it and avoids
-                # double-billing — r3105216985).
-                if has_cost and outputs and not charge_handled:
-                    await asyncio.shield(
-                        _charge_block_credits(
-                            _credit_db,
+                if not refunded:
+                    # Finishes even if the turn is stopped meanwhile.
+                    settlement = asyncio.ensure_future(
+                        _settle_block_run(
+                            block=block,
+                            input_data=input_data,
+                            debited=cost,
+                            walltime=perf_counter() - started,
+                            stopped=stopped,
                             user_id=user_id,
-                            block_name=block.name,
-                            block_id=block_id,
-                            node_exec_id=node_exec_id,
-                            cost=cost,
-                            cost_filter=cost_filter,
                             session_id=session_id,
-                            expert_id=await metered_expert_id(user_id, expert_id),
+                            node_exec_id=node_exec_id,
+                            expert_id=expert_id,
+                            metered=metered,
+                            paying_org_id=paying_org_id,
+                            team_id=team_id,
                         )
                     )
+                    try:
+                        await asyncio.shield(settlement)
+                    except asyncio.CancelledError:
+                        await finish_despite_cancellation(settlement)
+                        raise
         finally:
             await _release_credential_leases(credential_leases)
-            # Release auto-cred locks on every exit path so Redis doesn't hold them until TTL.
-            for lock in auto_locks:
+            for lease in auto_leases:
                 try:
-                    await lock.release()
+                    await lease.release()
                 except Exception as release_exc:
                     logger.warning(
                         "Failed to release auto-credential lock: %s",
@@ -649,6 +822,293 @@ async def execute_block(
         ).from_outside(str(e))
 
 
+def _encode_outputs(outputs: dict[str, list[Any]]) -> dict[str, list[Any]]:
+    """Encode block outputs by alias, as stored graph outputs are, so a Drive
+    file keeps the `_credentials_id` the next block's picker field reads.
+
+    A model leaves out its unset fields, as the response dump did for model
+    fields; an explicit None in a plain dict is data, so it stays. The encoder
+    can't tell the two apart, so models are dumped on their own first, through
+    pydantic-core like the response dump: some block models override
+    ``model_dump`` to drop fields left at their defaults.
+    sqlalchemy_safe=False keeps keys starting with `_sa`, which the encoder
+    drops by default.
+    """
+    return to_dict(
+        dict(outputs), sqlalchemy_safe=False, custom_encoder={BaseModel: _encode_model}
+    )
+
+
+def _encode_model(model: BaseModel) -> Any:
+    return json.loads(model.model_dump_json(by_alias=True, exclude_none=True))
+
+
+async def _debit_block_run(
+    *,
+    block: AnyBlockSchema,
+    input_data: dict[str, Any],
+    cost: int,
+    cost_filter: dict[str, Any],
+    user_id: str,
+    session_id: str,
+    node_exec_id: str,
+    expert_id: str | None,
+    paying_org_id: str | None = None,
+    team_id: str | None = None,
+) -> tuple[ErrorResponse | None, SpendReceipt | None]:
+    """Charge a block run before it starts, or say why it may not run, and
+    name the expert spend counters that took the charge.
+
+    The debit is the balance check: the spend checks the balance of the
+    wallet that pays for the run (``_spend_on_run_wallet``) and debits it in
+    one atomic step, refusing to overdraw.
+    Once the run ends, ``_settle_block_run`` charges or gives back the
+    difference to what it cost, failed runs included, as the executor
+    settles a node, since a run may already have called the provider. The
+    exceptions are refunded whole: a setup card before any output (see
+    ``_is_setup_card_failure``), and a step whose saved review could not be
+    read, which stops before its provider is called.
+    """
+    if cost <= 0:
+        return None, None
+    # Invalid input fails in the block before any provider call, so refuse
+    # it here rather than charge for it.
+    if error := block.input_schema.validate_data(input_data):
+        raise BlockInputError(
+            message=f"Unable to execute block with invalid input data: {error}",
+            block_name=block.name,
+            block_id=block.id,
+        )
+    try:
+        metered = await _charge_block_credits(
+            credit_db(),
+            user_id=user_id,
+            block_name=block.name,
+            block_id=block.id,
+            node_exec_id=node_exec_id,
+            cost=cost,
+            cost_filter=cost_filter,
+            session_id=session_id,
+            expert_id=await metered_expert_id(user_id, expert_id),
+            paying_org_id=paying_org_id,
+            team_id=team_id,
+        )
+    except InsufficientBalanceError:
+        refusal = ErrorResponse(
+            message=(
+                f"Insufficient credits to run '{block.name}'. "
+                "Please top up your credits to continue."
+            ),
+            session_id=session_id,
+        ).from_outside()
+        return refusal, None
+    return None, metered
+
+
+def _pre_run_charge(
+    block: AnyBlockSchema, input_data: dict[str, Any]
+) -> tuple[int, dict[str, Any]]:
+    """What a block run is debited before it starts: the graph executor's
+    pre-flight charge for it (``billing.charge_usage``). A block priced on
+    its usage (SECOND, ITEMS or COST_USD) is debited its historical
+    estimate, or one credit where it has none, so a balance that can't
+    cover a credit can't start it. The rest is settled once the run ends
+    (``_settle_block_run``)."""
+    cost, cost_filter = block_usage_cost(block, input_data)
+    if cost <= 0 and _block_has_paid_cost_entry(block, input_data):
+        return _MIN_USAGE_PRICED_DEBIT, cost_filter
+    return cost, cost_filter
+
+
+async def _settle_block_run(
+    *,
+    block: AnyBlockSchema,
+    input_data: dict[str, Any],
+    debited: int,
+    walltime: float,
+    stopped: bool,
+    user_id: str,
+    session_id: str,
+    node_exec_id: str,
+    expert_id: str | None,
+    metered: SpendReceipt | None,
+    paying_org_id: str | None = None,
+    team_id: str | None = None,
+) -> None:
+    """Charge, or give back, the difference between a run's debit and what
+    it cost, on the wallet its debit came from, as the graph executor
+    settles a node (``billing.charge_reconciled_usage``): priced from the
+    stats the block recorded and the run's wall time, plus, for a run
+    stopped during a model call, that request's estimated input. A charge
+    may take the balance below zero, since the provider has already been
+    paid. A failure is logged, never raised, so the run's result still
+    reaches the user. ``metered`` names the expert spend counters that took
+    the debit: a refund comes off those only, as long as they still hold
+    it."""
+    try:
+        stats = block.execution_stats.model_copy(update={"walltime": walltime})
+        cost, cost_filter = block_usage_cost(block, input_data, stats=stats)
+        if stopped:
+            cost = _with_stop_estimate(block, input_data, stats, cost, debited)
+        delta = cost - debited
+        if delta == 0:
+            return
+        # A close-out, for a run already made: sent without the tool's
+        # scope, so it lands whatever the user's access is by now.
+        with closing_out():
+            await _spend_on_run_wallet(
+                credit_db(),
+                user_id=user_id,
+                paying_org_id=paying_org_id,
+                team_id=team_id,
+                cost=delta,
+                metadata=UsageTransactionMetadata(
+                    chat_session_id=session_id,
+                    node_exec_id=node_exec_id,
+                    block_id=block.id,
+                    block=block.name,
+                    input={**cost_filter, "reconciled_delta": delta},
+                    reason="copilot_block_execution_settlement",
+                ),
+                fail_insufficient_credits=False,
+            )
+    except Exception as e:
+        logger.error(
+            "BILLING_LEAK: block run not settled — user_id=%s, block_id=%s, "
+            "node_exec_id=%s, debited=%s: %s",
+            user_id,
+            block.id,
+            node_exec_id,
+            debited,
+            e,
+            extra={"json_fields": {"billing_leak": True, "user_id": user_id}},
+        )
+        return
+    try:
+        # A refund leaves the chat's spend ledger as it was, as
+        # ``_refund_block_run`` does.
+        if delta > 0:
+            await charge_credits(user_id, lambda: delta)
+        if metered_id := await metered_expert_id(user_id, expert_id):
+            await add_weekly_spend(metered_id, delta, refund_of=metered)
+    except Exception as e:
+        logger.error(
+            "SPEND_METERING_MISSED: block run settled but spend metering "
+            "failed — user_id=%s, block_id=%s, node_exec_id=%s, delta=%s: %s",
+            user_id,
+            block.id,
+            node_exec_id,
+            delta,
+            e,
+            extra={
+                "json_fields": {
+                    "spend_metering_missed": True,
+                    "user_id": user_id,
+                    "cost": str(delta),
+                }
+            },
+        )
+
+
+def _is_setup_card_failure(
+    block: AnyBlockSchema,
+    error: BlockError,
+    matched_credentials: dict[str, CredentialsMetaInput],
+) -> bool:
+    """The provider refused the account before doing any work: an Ayrshare
+    network that is not linked, or a credential of the user's own that it
+    rejected. The user gets a connect or reconnect card for these (see
+    ``execute_block``). A rejected platform-managed credential is not the
+    user's to reconnect, so it does not count."""
+    if is_ayrshare(get_block_provider(block)) and is_not_linked_error(error):
+        return True
+    users_own = any(
+        not is_system_credential(meta.id) for meta in matched_credentials.values()
+    )
+    return users_own and credential_rejection_status(error) is not None
+
+
+async def _refund_block_run(
+    *,
+    block: AnyBlockSchema,
+    user_id: str,
+    session_id: str,
+    node_exec_id: str,
+    cost: int,
+    cost_filter: dict[str, Any],
+    expert_id: str | None,
+    metered: SpendReceipt | None,
+    paying_org_id: str | None = None,
+    team_id: str | None = None,
+) -> None:
+    """Give back a run's debit, to the wallet it came from. The chat's spend
+    ledger keeps the charge, so it errs towards stopping a chat early, never
+    late. The expert's spend counters give it back only where ``metered``,
+    the debit's receipt, says they still hold it."""
+    try:
+        # A close-out, as the settlement is (`_settle_block_run`).
+        with closing_out():
+            await _spend_on_run_wallet(
+                credit_db(),
+                user_id=user_id,
+                paying_org_id=paying_org_id,
+                team_id=team_id,
+                cost=-cost,
+                metadata=UsageTransactionMetadata(
+                    chat_session_id=session_id,
+                    node_exec_id=node_exec_id,
+                    block_id=block.id,
+                    block=block.name,
+                    input=cost_filter,
+                    reason="copilot_block_execution_refund",
+                ),
+            )
+    except Exception as e:
+        logger.error(
+            f"Could not refund {cost} credits to user {user_id} for block "
+            f"{block.id} (node_exec_id={node_exec_id}): {e}"
+        )
+        return
+    if metered_id := await metered_expert_id(user_id, expert_id):
+        await add_weekly_spend(metered_id, -cost, refund_of=metered)
+
+
+async def _spend_on_run_wallet(
+    _credit_db: Any,
+    *,
+    user_id: str,
+    paying_org_id: str | None,
+    team_id: str | None,
+    cost: int,
+    metadata: UsageTransactionMetadata,
+    fail_insufficient_credits: bool = True,
+    transaction_key: str | None = None,
+) -> None:
+    """Spend ``cost`` (a refund when negative) for a block run on the wallet
+    that pays for it: ``paying_org_id``'s, the run's organization unless it
+    is the user's own personal one, decided once for the run by the rule the
+    graph executor bills a run's nodes by (``billing.billed_org_id``), or
+    the user's own wallet when that is None."""
+    if paying_org_id:
+        await _credit_db.spend_org_credits(
+            org_id=paying_org_id,
+            user_id=user_id,
+            cost=cost,
+            metadata=metadata,
+            team_id=team_id,
+            fail_insufficient_credits=fail_insufficient_credits,
+            transaction_key=transaction_key,
+        )
+        return
+    await _credit_db.spend_credits(
+        user_id=user_id,
+        cost=cost,
+        metadata=metadata,
+        fail_insufficient_credits=fail_insufficient_credits,
+        transaction_key=transaction_key,
+    )
+
+
 def _credential_rejected_response(
     *,
     block: AnyBlockSchema,
@@ -658,8 +1118,10 @@ def _credential_rejected_response(
     session_id: str,
     status_code: int | None,
     exc: BaseException,
+    expired: bool = False,
 ) -> SetupRequirementsResponse | ErrorResponse:
-    """The answer when the provider refused a stored credential.
+    """The answer when the provider refused a stored credential, or when
+    ``expired``, an API key is past the expiry its owner set.
 
     A watched turn gets the reconnect card. A scheduled turn's card would go
     unanswered (SECRT-2804), so it gets an error naming the account instead,
@@ -674,24 +1136,36 @@ def _credential_rejected_response(
             session_id=session_id,
             status_code=status_code,
             exc=exc,
+            expired=expired,
         )
     rejected, provider = _rejected_credential(block, matched_credentials)
     provider_name = provider.replace("_", " ").title() or "The provider"
     named = f" '{rejected.title}'" if rejected and rejected.title else ""
-    refused = (
-        f"{provider_name} rejected the saved credential{named} (HTTP {status_code})"
-        if status_code is not None
-        else f"The saved {provider_name} credential{named} could not be refreshed"
-    )
+    if isinstance(exc, CredentialsNeedReconnectError):
+        refused = (
+            f"The saved {provider_name} credential{named} has to be reconnected: "
+            f"{exc.marker.reason(provider_name)}"
+        )
+    elif status_code is not None:
+        refused = (
+            f"{provider_name} rejected the saved credential{named} "
+            f"(HTTP {status_code})"
+        )
+    elif expired:
+        refused = f"The saved {provider_name} credential{named} has expired"
+    else:
+        refused = f"The saved {provider_name} credential{named} could not be refreshed"
     logger.warning(
         "Unattended copilot turn in session %s: block %s did not run, %s",
         session_id,
         block.name,
         refused,
     )
+    # An expired key's error names the date and what to do about it.
+    expiry = f" {exc}" if expired else ""
     return ErrorResponse(
         message=(
-            f"{refused}, so block '{block.name}' did not run. Nobody is "
+            f"{refused}, so block '{block.name}' did not run.{expiry} Nobody is "
             "watching this turn (it was scheduled), so there is no one to "
             "reconnect it now, and it did not switch to a different account. "
             "Say plainly in your reply that this step was skipped, name that "
@@ -732,8 +1206,10 @@ def _build_credential_rejected_card(
     session_id: str,
     status_code: int | None,
     exc: BaseException,
+    expired: bool = False,
 ) -> SetupRequirementsResponse:
-    """Setup card for a credential the provider refused mid-execution.
+    """Setup card for a credential the provider refused mid-execution, or an
+    API key past its expiry.
 
     The rejected row is kept — a 401 is not proof the secret is wrong — so
     the ``rejection`` field is what stops the card re-offering it as ready.
@@ -745,14 +1221,38 @@ def _build_credential_rejected_card(
     provider_name = provider.replace("_", " ").title() or "The provider"
     named = f" '{rejected.title}'" if rejected and rejected.title else ""
     detail = sanitize_provider_message(str(exc))
-    return SetupRequirementsResponse(
-        message=(
+    if isinstance(exc, CredentialsNeedReconnectError):
+        message = (
+            f"The saved {provider_name} credential{named} has to be reconnected: "
+            f"{exc.marker.reason(provider_name)}. Reconnect it or pick a "
+            "different one, then re-run."
+        )
+    elif status_code is not None:
+        message = (
             f"{provider_name} rejected the saved credential{named} "
             f"(HTTP {status_code}). Connect or pick a different one, then re-run."
-            if status_code is not None
-            else f"The saved {provider_name} credential{named} could not be "
+        )
+    elif expired:
+        message = (
+            f"The saved {provider_name} credential{named} has expired. "
+            "Add a new key or pick a different one, then re-run."
+        )
+    else:
+        message = (
+            f"The saved {provider_name} credential{named} could not be "
             "refreshed. Reconnect it or pick a different one, then re-run."
-        ),
+        )
+    picker_inputs: list[dict[str, Any]] = []
+    if picked_credential_ids(block.input_schema, input_data):
+        # The file names its own login, so another account alone changes nothing.
+        picker_inputs = get_picker_inputs_from_schema(
+            block.input_schema.jsonschema(),
+            exclude_fields=set(block.input_schema.get_credentials_fields()),
+            input_data=input_data,
+        )
+        message += " To use a different account, also choose the file again with it."
+    return SetupRequirementsResponse(
+        message=message,
         session_id=session_id,
         setup_info=SetupInfo(
             agent_id=block_id,
@@ -764,7 +1264,7 @@ def _build_credential_rejected_card(
             ),
             requirements={
                 "credentials": list(missing_creds_dict.values()),
-                "inputs": [],
+                "inputs": picker_inputs,
                 "execution_modes": ["immediate"],
             },
         ),
@@ -783,6 +1283,7 @@ async def _collect_block_outputs(
     input_data: dict[str, Any],
     exec_kwargs: dict[str, Any],
     outputs: dict[str, list[Any]],
+    credential_leases: list[CredentialLease],
 ) -> None:
     """Drive ``block.execute`` and append each emitted pair to *outputs*.
 
@@ -791,7 +1292,11 @@ async def _collect_block_outputs(
     the cancellation path) to decide whether the block produced enough
     side-effects to warrant billing.
     """
-    async for output_name, output_data in block.execute(input_data, **exec_kwargs):
+    iterator = block.execute(input_data, **exec_kwargs)
+    async for output_name, output_data in iterate_with_credential_lease_guard(
+        iterator,
+        credential_leases,
+    ):
         outputs[output_name].append(output_data)
 
 
@@ -853,6 +1358,8 @@ async def unattended_missing_credentials_error(
     session_id: str,
     user_id: str,
     expert_id: str | None,
+    *,
+    credential_scope: CredentialScopeSnapshot | None = None,
 ) -> ErrorResponse:
     """The answer when a turn nobody watches has no credential to run with.
 
@@ -872,12 +1379,16 @@ async def unattended_missing_credentials_error(
     providers -= {""}
     names = ", ".join(sorted(providers)) or "an integration"
     pinned = await _pinned_account_error(
-        subject, providers, session_id, user_id, expert_id
+        subject, _missing_selection_keys(missing), session_id, user_id, expert_id
     )
     if pinned is not None:
         return pinned
     grant_hint = await ungranted_credential_hint(
-        user_id, expert_id, providers, missing.values()
+        user_id,
+        expert_id,
+        providers,
+        missing.values(),
+        credential_scope=credential_scope,
     )
     logger.warning(
         "Unattended copilot turn in session %s: %s has no %s credential to use",
@@ -915,6 +1426,22 @@ def _single_provider(providers: set[str]) -> dict[str, Any] | None:
     return {"provider": next(iter(providers))} if len(providers) == 1 else None
 
 
+def _missing_selection_keys(missing: dict[str, dict[str, Any]]) -> set[str]:
+    keys = set()
+    for entry in missing.values():
+        provider = provider_slug(entry.get("provider", ""))
+        if not provider:
+            continue
+        keys.add(provider)
+        if "host_scoped" in entry.get("types", []):
+            keys.update(
+                host_selection_key(provider, url)
+                for url in entry.get("discriminator_values", [])
+                if isinstance(url, str)
+            )
+    return keys
+
+
 async def _pinned_account_error(
     subject: str,
     providers: set[str],
@@ -933,7 +1460,8 @@ async def _pinned_account_error(
     unfit = sorted(
         p
         for p in pinned
-        if pins[p].id in by_id and not is_per_target_credential(by_id[pins[p].id])
+        if pins[p].id in by_id
+        and (":" in p or not is_per_target_credential(by_id[pins[p].id]))
     )
     if not lost and not unfit:
         return None
@@ -971,7 +1499,7 @@ async def _pinned_account_error(
             "another account for this schedule, before the next run."
         ),
         error="pinned_credential_missing" if lost else "pinned_credential_unusable",
-        details=_single_provider(set(lost + unfit)),
+        details=_single_provider({p.partition(":")[0] for p in lost + unfit}),
         session_id=session_id,
     ).from_outside()
 
@@ -1018,6 +1546,7 @@ async def prepare_block_for_execution(
     session_id: str,
     dry_run: bool,
     validate_only: bool = False,
+    refs_resolved: bool = False,
 ) -> "BlockPreparation | ToolResponseBase":
     """Validate and prepare a block for execution.
 
@@ -1026,8 +1555,7 @@ async def prepare_block_for_execution(
     unrecognized-field validation.
 
     Does NOT check for missing required fields (tools differ: run_capability shows a
-    schema preview) and does NOT run the HITL review check (use check_hitl_review
-    separately).
+    schema preview).
 
     Args:
         block_id: Block UUID to prepare.
@@ -1039,11 +1567,6 @@ async def prepare_block_for_execution(
     Returns:
         BlockPreparation on success, or a ToolResponseBase error/setup response.
     """
-    from backend.copilot.capabilities.block_meta import (
-        COPILOT_EXCLUDED_BLOCK_IDS,
-        COPILOT_EXCLUDED_BLOCK_TYPES,
-    )
-
     block = get_block(block_id)
     if not block:
         return ErrorResponse(
@@ -1051,32 +1574,12 @@ async def prepare_block_for_execution(
         ).from_outside()
     if block.disabled:
         return ErrorResponse(
-            message=f"Block '{block_id}' is disabled", session_id=session_id
-        ).from_outside()
-
-    if (
-        block.block_type in COPILOT_EXCLUDED_BLOCK_TYPES
-        or block.id in COPILOT_EXCLUDED_BLOCK_IDS
-    ):
-        if block.block_type == BlockType.MCP_TOOL:
-            hint = (
-                " Use run_capability on the MCP server entry from find_capability instead — it handles "
-                "MCP server discovery, authentication, and execution."
-            )
-        elif block.block_type == BlockType.AGENT:
-            hint = " Use the `run_agent` tool instead."
-        else:
-            hint = " This block is designed for use within graphs only."
-        return ErrorResponse(
-            message=f"Block '{block.name}' cannot be run directly.{hint}",
-            session_id=session_id,
+            message=block.disabled_message(), session_id=session_id
         ).from_outside()
 
     # Before credentials: resolving them can provision a managed profile.
-    if denied := _permission_denied(block_id, block.name, session_id):
-        return denied
-    if denied := _provider_denied(block, block_id, session_id):
-        return denied
+    if refusal := block_run_refusal(block, block_id, session_id):
+        return refusal
 
     emit_tool_display_name(block.name)
 
@@ -1115,8 +1618,10 @@ async def prepare_block_for_execution(
         ).from_outside()
 
     # Expand @@agptfile: refs using the block's input schema so string/list
-    # fields get the correct deserialization.
-    if input_data:
+    # fields get the correct deserialization. A call the gate reviewed arrives
+    # resolved, and resolving file content again could expand a reference
+    # that is only text inside a file.
+    if input_data and not refs_resolved:
         try:
             input_data = await expand_file_refs_in_args(
                 input_data, user_id, session, input_schema=input_schema
@@ -1139,11 +1644,9 @@ async def prepare_block_for_execution(
     # the picker inline via FormRenderer's custom-field dispatch. Detecting
     # it here (instead of only inside execute_block's auto-creds layer)
     # saves a round trip when the caller omitted the field entirely.
-    picker_fields_missing = [
-        f
-        for f in required_non_credential_keys - provided_input_keys
-        if is_picker_field(input_schema.get("properties", {}).get(f))
-    ]
+    picker_fields_missing = missing_picker_fields(
+        input_schema, required_non_credential_keys, input_data
+    )
 
     # validate_only suppresses the setup-card early-return — the caller is
     # doing static introspection, rendering a picker would violate the
@@ -1170,9 +1673,13 @@ async def prepare_block_for_execution(
         # set up, so its error or grant card stands; the bot is the hint
         # only when nothing of theirs would be.
         owners_fix = bool(grant_hint) or bool(
-            set(turn_credential_pins()) & missing_providers
+            set(turn_credential_pins()) & _missing_selection_keys(missing_entries)
         )
         bot_hint = "" if owners_fix else bot_link_hint(block.name, input_data)
+        if not missing_credentials and is_unattended_turn():
+            return _unattended_picker_error(
+                block.name, input_schema, picker_fields_missing, session_id
+            )
         if missing_credentials and is_unattended_turn():
             unattended = await unattended_missing_credentials_error(
                 f"Block '{block.name}'",
@@ -1183,11 +1690,30 @@ async def prepare_block_for_execution(
             )
             unattended.message += bot_hint
             return unattended
+        # Connected-but-short (missing scopes, refused refresh) is not "not
+        # configured": the card names what is missing and its reconnect asks
+        # for the full set of scopes.
+        missing_creds_dict, gap_messages = annotate_credential_gaps(
+            (
+                await credentials_for_gaps(user_id, session.expert_id)
+                if missing_credentials
+                else []
+            ),
+            credentials_fields_info,
+            missing_entries,
+        )
         missing_creds_dict = await annotate_expert_grants(
-            user_id, session.expert_id, missing_entries
+            user_id, session.expert_id, missing_creds_dict
         )
         missing_creds_list = list(missing_creds_dict.values())
-        if missing_credentials:
+        if gap_messages:
+            message = (
+                f"Block '{block.name}' can't run yet. "
+                + " ".join(gap_messages)
+                + grant_hint
+                + bot_hint
+            )
+        elif missing_credentials:
             message = (
                 (
                     f"Block '{block.name}' requires credentials that are not "
@@ -1198,12 +1724,7 @@ async def prepare_block_for_execution(
                 + bot_hint
             )
         else:
-            message = (
-                f"Block '{block.name}' needs "
-                f"{', '.join(repr(f) for f in picker_fields_missing)} "
-                "picked before it can run. Select in the card below; the "
-                "tool will re-run automatically."
-            )
+            message = _picker_message(input_schema, picker_fields_missing)
         return SetupRequirementsResponse(
             message=message,
             session_id=session_id,
@@ -1221,6 +1742,10 @@ async def prepare_block_for_execution(
                         input_schema,
                         exclude_fields=credentials_fields,
                         input_data=input_data,
+                        picker_credentials={
+                            provider_slug(m.provider): m.id
+                            for m in matched_credentials.values()
+                        },
                     ),
                     "execution_modes": ["immediate"],
                 },
@@ -1257,6 +1782,35 @@ async def prepare_block_for_execution(
         synthetic_graph_id=synthetic_graph_id,
         synthetic_node_id=synthetic_node_id,
     )
+
+
+def block_run_refusal(
+    block: AnyBlockSchema, block_id: str, session_id: str
+) -> ErrorResponse | None:
+    """The refusal when this turn may not run *block* directly: a block made
+    for graphs only, or one the session's permissions or provider ceiling
+    keep from the run.  Resuming an approved call answers to it too, since an
+    approval from an earlier turn is no exemption from this one's."""
+    if (
+        block.block_type in block_meta.COPILOT_EXCLUDED_BLOCK_TYPES
+        or block.id in block_meta.COPILOT_EXCLUDED_BLOCK_IDS
+    ):
+        if block.block_type == BlockType.MCP_TOOL:
+            hint = (
+                " Use run_capability on the MCP server entry from find_capability instead — it handles "
+                "MCP server discovery, authentication, and execution."
+            )
+        elif block.block_type == BlockType.AGENT:
+            hint = " Use the `run_agent` tool instead."
+        else:
+            hint = " This block is designed for use within workflows only."
+        return ErrorResponse(
+            message=f"Block '{block.name}' cannot be run directly.{hint}",
+            session_id=session_id,
+        ).from_outside()
+    if denied := _permission_denied(block_id, block.name, session_id):
+        return denied
+    return _provider_denied(block, block_id, session_id)
 
 
 def _permission_denied(
@@ -1312,93 +1866,6 @@ def required_input_keys(block: AnyBlockSchema) -> set[str]:
     return set(block.input_schema.jsonschema().get("required", [])) - credentials
 
 
-async def check_hitl_review(
-    prep: BlockPreparation,
-    user_id: str,
-    session_id: str,
-    organization_id: str | None = None,
-    team_id: str | None = None,
-) -> "tuple[str, dict[str, Any]] | ToolResponseBase":
-    """Check for an existing or new HITL review requirement.
-
-    If a review is needed, stores the review record and returns a
-    ReviewRequiredResponse.  Otherwise returns
-    ``(synthetic_node_exec_id, input_data)`` ready for execute_block.
-    """
-    block = prep.block
-    block_id = prep.block_id
-    synthetic_node_id = prep.synthetic_node_id
-    input_data = prep.input_data
-
-    # Reuse an existing WAITING review for identical input (LLM retry guard)
-    existing_reviews = await review_db().get_pending_reviews_for_chat_session(
-        session_id, user_id
-    )
-    existing_review = next(
-        (
-            r
-            for r in existing_reviews
-            if r.node_id == synthetic_node_id
-            and r.status.value == "WAITING"
-            and r.payload == input_data
-        ),
-        None,
-    )
-    if existing_review:
-        return ReviewRequiredResponse(
-            message=(
-                f"Block '{block.name}' requires human review. "
-                f"After the user approves, call resume_capability with "
-                f"review_id='{existing_review.node_exec_id}' to execute."
-            ),
-            session_id=session_id,
-            block_id=block_id,
-            block_name=block.name,
-            review_id=existing_review.node_exec_id,
-            input_data=input_data,
-        ).from_outside()
-
-    synthetic_node_exec_id = (
-        f"{synthetic_node_id}{COPILOT_NODE_EXEC_ID_SEPARATOR}{uuid.uuid4().hex[:8]}"
-    )
-
-    review_context = ExecutionContext(
-        user_id=user_id,
-        node_id=synthetic_node_id,
-        node_exec_id=synthetic_node_exec_id,
-        session_id=session_id,
-        sensitive_action_safe_mode=True,
-        organization_id=organization_id,
-        team_id=team_id,
-    )
-    should_pause, input_data = await block.is_block_exec_need_review(
-        input_data,
-        user_id=user_id,
-        node_id=synthetic_node_id,
-        node_exec_id=synthetic_node_exec_id,
-        graph_exec_id=None,
-        graph_id=None,
-        graph_version=None,
-        execution_context=review_context,
-        is_graph_execution=False,
-    )
-    if should_pause:
-        return ReviewRequiredResponse(
-            message=(
-                f"Block '{block.name}' requires human review. "
-                f"After the user approves, call resume_capability with "
-                f"review_id='{synthetic_node_exec_id}' to execute."
-            ),
-            session_id=session_id,
-            block_id=block_id,
-            block_name=block.name,
-            review_id=synthetic_node_exec_id,
-            input_data=input_data,
-        ).from_outside()
-
-    return synthetic_node_exec_id, input_data
-
-
 async def check_spend_approval(
     prep: BlockPreparation, user_id: str, session: ChatSession
 ) -> "ReviewRequiredResponse | None":
@@ -1406,11 +1873,10 @@ async def check_spend_approval(
     threshold (SECRT-2599). None means the block may run."""
     if session.expert_id is None:
         return None
-    # Price with the credentials the run will use, not the model's own.
+    # Price with the credentials the run will use, not the model's own. A
+    # block priced on its usage is paid even before its cost is known.
     resolved = {f: m.model_dump() for f, m in prep.matched_credentials.items()}
-    cost, _ = block_usage_cost(
-        prep.block, {**prep.input_data, **resolved}, use_preflight_estimate=False
-    )
+    cost, _ = _pre_run_charge(prep.block, {**prep.input_data, **resolved})
     if cost <= 0:
         return None
     needed = await spend_approval_db().spend_approval_required(
@@ -1429,7 +1895,8 @@ async def check_spend_approval(
     return ReviewRequiredResponse(
         message=(
             f"{needed.headline}. Tell the user, and after they approve "
-            "call run_capability again with the same input."
+            "call run_capability again with the same input. "
+            f"{review_card_location(session.metadata)}"
         ),
         session_id=session.session_id,
         block_id=prep.block_id,

@@ -1,8 +1,13 @@
 import logging
+import os
+from pathlib import Path
+from urllib.parse import quote
 
+import aiofiles
 import fastapi
 from gcloud.aio import storage as async_storage
 
+from backend.util.data import get_data_path
 from backend.util.gcs_utils import is_not_found_error
 from backend.util.settings import Config, Settings
 from backend.util.virus_scanner import scan_content_safe
@@ -16,6 +21,29 @@ ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/gif", "image/webp"}
 ALLOWED_VIDEO_TYPES = {"video/mp4", "video/webm"}
 MAX_FILE_SIZE = 50 * 1024 * 1024  # 50MB
 MAX_PRIVATE_IMAGE_FILE_SIZE = submission_media.PRIVATE_MEDIA_PROXY_BUFFER_BYTES
+
+
+def get_local_media_root() -> str:
+    settings = Settings()
+    return os.path.realpath(
+        settings.config.media_storage_dir or get_data_path() / "media"
+    )
+
+
+def get_local_media_path(storage_path: str) -> Path:
+    root = get_local_media_root()
+    path = os.path.realpath(os.path.join(root, storage_path))
+    if not path.startswith(os.path.join(root, "")):
+        raise ValueError("Invalid media path")
+    return Path(path)
+
+
+def _safe_path_segment(value: str) -> str:
+    normalized = value.replace("\\", "/")
+    safe_value = os.path.basename(normalized)
+    if not safe_value or safe_value in {".", ".."} or safe_value != normalized:
+        raise ValueError("Invalid media path segment")
+    return safe_value
 
 
 async def check_media_exists(user_id: str, filename: str) -> str | None:
@@ -49,7 +77,7 @@ async def check_media_exists(user_id: str, filename: str) -> str | None:
         try:
             await async_client.download_metadata(bucket_name, image_path)
             return _stored_media_url(
-                _serves_private_urls(config),
+                _buckets_are_split(config),
                 bucket_name,
                 safe_user_id,
                 "images",
@@ -63,7 +91,7 @@ async def check_media_exists(user_id: str, filename: str) -> str | None:
         try:
             await async_client.download_metadata(bucket_name, video_path)
             return _stored_media_url(
-                _serves_private_urls(config),
+                _buckets_are_split(config),
                 bucket_name,
                 safe_user_id,
                 "videos",
@@ -80,8 +108,16 @@ async def upload_media(
     user_id: str,
     file: fastapi.UploadFile,
     use_file_name: bool = False,
+    organization_id: str | None = None,
     is_avatar: bool = False,
 ) -> str:
+    """Validate, virus-scan, and upload a media file to GCS.
+
+    With `organization_id` it is that organization's avatar, served by the
+    authenticated organization avatar endpoint from where `org_avatar_bucket`
+    says. Anything else, submission media included, goes to the user's own
+    storage, as upstream keeps it.
+    """
     # Get file content for deeper validation
     try:
         content = await file.read(1024)  # Read first 1KB for validation
@@ -90,35 +126,10 @@ async def upload_media(
         logger.error(f"Error reading file content: {str(e)}")
         raise store_exceptions.FileReadError("Failed to read file content") from e
 
-    content_type = file.content_type
-    if content_type is None:
-        content_type = "image/jpeg"
-
-    # Validate file signature/magic bytes
-    if content_type in ALLOWED_IMAGE_TYPES:
-        # Check image file signatures
-        if content.startswith(b"\xff\xd8\xff"):  # JPEG
-            if content_type != "image/jpeg":
-                raise store_exceptions.InvalidFileTypeError(
-                    "File signature does not match content type"
-                )
-        elif content.startswith(b"\x89PNG\r\n\x1a\n"):  # PNG
-            if content_type != "image/png":
-                raise store_exceptions.InvalidFileTypeError(
-                    "File signature does not match content type"
-                )
-        elif content.startswith(b"GIF87a") or content.startswith(b"GIF89a"):  # GIF
-            if content_type != "image/gif":
-                raise store_exceptions.InvalidFileTypeError(
-                    "File signature does not match content type"
-                )
-        elif content.startswith(b"RIFF") and content[8:12] == b"WEBP":  # WebP
-            if content_type != "image/webp":
-                raise store_exceptions.InvalidFileTypeError(
-                    "File signature does not match content type"
-                )
-        else:
-            raise store_exceptions.InvalidFileTypeError("Invalid image file signature")
+    detected_type = _image_type_from_signature(content)
+    content_type = detected_type or file.content_type or "image/jpeg"
+    if content_type in ALLOWED_IMAGE_TYPES and detected_type is None:
+        raise store_exceptions.InvalidFileTypeError("Invalid image file signature")
 
     elif content_type in ALLOWED_VIDEO_TYPES:
         # Check video file signatures
@@ -138,7 +149,7 @@ async def upload_media(
     config = Settings().config
     bucket_name = config.resolved_private_user_data_bucket
     use_local_storage = not bucket_name
-    private_media_proxy_enabled = _serves_private_urls(config)
+    private_media_proxy_enabled = _buckets_are_split(config)
 
     try:
         # Validate file type
@@ -189,9 +200,39 @@ async def upload_media(
         await file.seek(0)
 
         media_type = "images" if content_type in ALLOWED_IMAGE_TYPES else "videos"
-        unique_filename = local_media.stored_filename(
-            file.filename or "", content_type, use_file_name and not is_avatar
-        )
+        try:
+            unique_filename = local_media.stored_filename(
+                file.filename or "", content_type, use_file_name and not is_avatar
+            )
+        except ValueError as e:
+            raise store_exceptions.InvalidFileTypeError("Invalid file name") from e
+
+        if organization_id:
+            safe_org_id = _safe_path_segment(organization_id)
+            storage_path = f"orgs/{safe_org_id}/{media_type}/{unique_filename}"
+            file_bytes = await file.read()
+            await scan_content_safe(file_bytes, filename=unique_filename)
+            avatar_bucket = org_avatar_bucket(config)
+            if avatar_bucket is None:
+                local_path = get_local_media_path(storage_path)
+                local_path.parent.mkdir(parents=True, exist_ok=True)
+                async with aiofiles.open(local_path, "wb") as local_file:
+                    await local_file.write(file_bytes)
+            else:
+                try:
+                    async with async_storage.Storage() as async_client:
+                        await async_client.upload(
+                            avatar_bucket,
+                            storage_path,
+                            file_bytes,
+                            content_type=content_type,
+                        )
+                except Exception as e:
+                    logger.error(f"GCS storage error: {str(e)}")
+                    raise store_exceptions.StorageUploadError(
+                        "Failed to upload file to storage"
+                    ) from e
+            return f"/api/orgs/{quote(safe_org_id, safe='')}/avatar/{quote(unique_filename, safe='')}"
 
         if use_local_storage:
             file_bytes = await file.read()
@@ -216,7 +257,7 @@ async def upload_media(
 
                 logger.info(f"Successfully uploaded file to: {storage_path}")
                 return _stored_media_url(
-                    _serves_private_urls(config),
+                    _buckets_are_split(config),
                     bucket_name,
                     user_id,
                     media_type,
@@ -240,8 +281,34 @@ async def upload_media(
         ) from e
 
 
-def _serves_private_urls(config: Config) -> bool:
-    """Only the legacy single-bucket setup still hands out direct GCS URLs."""
+def _image_type_from_signature(content: bytes) -> str | None:
+    if content.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if content.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if content.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if content.startswith(b"RIFF") and content[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def org_avatar_bucket(config: Config) -> str | None:
+    """Where organization avatars are kept: the private bucket other uploaded
+    media use, when it is a bucket of its own, which every server reads alike.
+    None means the local media directory: with no bucket, and with the legacy
+    single bucket, which also serves public media, so an avatar there could be
+    read without the avatar endpoint's membership check."""
+    if not _buckets_are_split(config):
+        return None
+    return config.resolved_private_user_data_bucket
+
+
+def _buckets_are_split(config: Config) -> bool:
+    """Whether private uploads have a bucket of their own, apart from the
+    public site media one. Only then is private media served through the
+    signed-in routes; the legacy single bucket still hands out direct GCS
+    URLs."""
     private_bucket = config.resolved_private_user_data_bucket
     return bool(
         private_bucket and private_bucket != config.resolved_public_site_media_bucket

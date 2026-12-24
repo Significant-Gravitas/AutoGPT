@@ -1,33 +1,78 @@
 """Tests for chat API routes: session title update, file attachment validation, usage, and rate limiting."""
 
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import get_args
 from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
 
 import fastapi
 import fastapi.testclient
 import httpx
 import pytest
 import pytest_mock
+from autogpt_libs.auth.dependencies import get_request_context
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
+from autogpt_libs.auth.models import RequestContext
 from pydantic import SecretStr
 from sentry_sdk.integrations.asgi import SentryAsgiMiddleware
 
 from backend.api.features.chat import routes as chat_routes
-from backend.api.features.chat.routes import _strip_injected_context
+from backend.api.features.chat.routes import (
+    QueuePendingMessageRequest,
+    StreamChatRequest,
+    _strip_injected_context,
+)
 from backend.copilot import pending_messages as pending_messages_module
 from backend.copilot import transports as chat_transports
 from backend.copilot.at_reset import cancel_resume_at_reset_in_background
+from backend.copilot.background_task import BackgroundSessionState
 from backend.copilot.config import CopilotLlmAuthProvider
+from backend.copilot.constants import (
+    BUDGET_EXHAUSTED_NOTICE,
+    EMPTY_COMPLETION_NOTICE,
+    NO_COMMENTARY_NOTICE,
+    STREAM_INCOMPLETE_MARKER,
+)
 from backend.copilot.continuation import KEEP_GOING_NOTE
-from backend.copilot.model import AutopilotMode, ChatSession
+from backend.copilot.db import PaginatedMessages
+from backend.copilot.model import (
+    ONBOARDING_INTERVIEW_KIND,
+    AutopilotMode,
+    ChatMessage,
+    ChatSession,
+    ChatSessionGroup,
+    ChatSessionInfo,
+    SessionIdConflictError,
+)
 from backend.copilot.offers import EntitlementUnavailable
+from backend.copilot.onboarding_interview import (
+    INTERVIEW_NO_CONNECTION_CHANGE,
+    INTERVIEW_TURN_CAP,
+    InterviewTurnPlan,
+)
+from backend.copilot.pending_messages import PendingMessage
 from backend.copilot.rate_limit import SubscriptionTier, UserPaywalledError
-from backend.copilot.response_model import StreamFinish, StreamStatus, StreamTextDelta
+from backend.copilot.response_model import (
+    StreamFinish,
+    StreamReasoningDelta,
+    StreamStatus,
+    StreamTextDelta,
+    StreamToolInputStart,
+)
+from backend.copilot.tools.local_pc_machine import (
+    MachineControlError,
+    MachineNotConnectedError,
+    MachineSessionBinding,
+)
+from backend.copilot.tools.local_pc_shim import ShimHello
 from backend.copilot.tools.models import ExpertSoulUpdatedResponse
-from backend.data.model import OAuth2Credentials
+from backend.copilot.tree import HELD_IN_TREES_KEY, TREE_KEY
+from backend.data import db_accessors
+from backend.data.entitlement import paywall_message
+from backend.data.model import HostScopedCredentials, OAuth2Credentials
 from backend.data.workspace_scope import WorkspaceScope
 from backend.integrations.codex.auth_bundle import (
     CodexAuthBundleV1,
@@ -38,7 +83,9 @@ from backend.integrations.oauth.microsoft_365_copilot import (
     Microsoft365CopilotDeviceAuthHandler,
 )
 from backend.integrations.providers import ProviderName
+from backend.platform_linking.models import BotChatRequest
 from backend.util.exceptions import DatabaseError, NotFoundError
+from backend.util.sandbox_limits import SandboxLimitError
 from backend.util.settings import BehaveAs
 
 app = fastapi.FastAPI()
@@ -54,6 +101,13 @@ async def _not_found_handler(
 
 
 client = fastapi.testclient.TestClient(app)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def graph_cleanup():
+    """These route tests mock service boundaries and do not create graphs."""
+    yield
+
 
 TEST_USER_ID = "3e53486c-cf57-477e-ba2a-cb02dc828e1a"
 VALID_CODEX_PROVIDER_STATE = encode_provider_state(
@@ -73,9 +127,25 @@ def test_tool_response_union_exports_expert_soul_response() -> None:
 
 
 @pytest.fixture(autouse=True)
-def setup_app_auth(mock_jwt_user, mocker: pytest_mock.MockerFixture):
+def setup_app_auth(
+    mock_jwt_user, mocker: pytest_mock.MockerFixture, chat_access_holds: None
+):
     """Setup auth overrides for all tests in this module"""
     from autogpt_libs.auth.dependencies import get_request_context
+
+    mocker.patch.object(chat_routes, "cancel_background_subtasks", new=AsyncMock())
+    # The cancel route's stop step is a Redis script; its tests run it for real.
+    mocker.patch.object(chat_routes, "stop_follow_ups", new=AsyncMock(return_value=[]))
+    mocker.patch.object(
+        chat_routes,
+        "background_task_db",
+        return_value=MagicMock(
+            cancel_queued_background_followup=AsyncMock(return_value=False),
+            get_session_background_state=AsyncMock(
+                return_value=BackgroundSessionState()
+            ),
+        ),
+    )
 
     app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
     app.dependency_overrides[get_request_context] = mock_jwt_user["get_request_context"]
@@ -95,6 +165,40 @@ def setup_app_auth(mock_jwt_user, mocker: pytest_mock.MockerFixture):
         new=AsyncMock(),
     )
     mocker.patch.object(
+        chat_routes,
+        "get_chat_session_metadata",
+        new=AsyncMock(
+            return_value=MagicMock(
+                organization_id="test-org",
+                team_id="test-team",
+                expert_id=None,
+            )
+        ),
+    )
+    mocker.patch.object(
+        chat_routes,
+        "has_live_resource_access",
+        new=AsyncMock(return_value=True),
+    )
+
+    # A chat's own live checks hold (`chat_access_holds`); so do queueing's.
+    mocker.patch(
+        "backend.copilot.pending_message_helpers.credit_db",
+        return_value=MagicMock(has_live_resource_access=AsyncMock(return_value=True)),
+    )
+
+    @asynccontextmanager
+    async def allowed_barrier(*_args, **_kwargs):
+        yield True
+
+    mocker.patch(
+        "backend.api.live_auth.live_resource_permission_barrier", allowed_barrier
+    )
+    mocker.patch(
+        "backend.copilot.pending_message_helpers.require_exact_chat_session_scope",
+        new=AsyncMock(),
+    )
+    mocker.patch.object(
         chat_transports,
         "user_db",
         return_value=MagicMock(
@@ -108,6 +212,10 @@ def setup_app_auth(mock_jwt_user, mocker: pytest_mock.MockerFixture):
     )
     mocker.patch.object(chat_routes.settings.config, "behave_as", BehaveAs.CLOUD)
     mocker.patch.object(chat_transports.settings.config, "behave_as", BehaveAs.CLOUD)
+    # The request's organization is a personal one unless a test says so.
+    mocker.patch.object(
+        chat_routes, "org_plan_decides", new=AsyncMock(return_value=False)
+    )
     yield
     app.dependency_overrides.clear()
 
@@ -300,9 +408,12 @@ def _mock_stream_internals(
     # (session.organization_id / session.team_id), so the stub must carry
     # both — None exercises the legacy ctx-fallback path.
     mock_session = mocker.MagicMock(
+        user_id=TEST_USER_ID,
         organization_id=None,
         team_id=None,
         expert_id=None,
+        archived_at=None,
+        is_multiplayer=False,
     )
     mock_session.metadata.llm_auth_provider = llm_auth_provider
     mock_session.metadata.llm_credential_id = (
@@ -316,6 +427,19 @@ def _mock_stream_internals(
         "backend.api.features.chat.routes.is_turn_in_flight",
         new_callable=AsyncMock,
         return_value=False,
+    )
+    mocker.patch.object(
+        chat_routes, "pending_message_was_received", AsyncMock(return_value=False)
+    )
+    mocker.patch(
+        "backend.copilot.briefing.scheduling.ensure_morning_briefing_scheduled",
+        new_callable=AsyncMock,
+    )
+    mocker.patch.object(chat_routes, "check_rate_limit", AsyncMock())
+    mocker.patch.object(
+        chat_routes,
+        "get_global_rate_limits",
+        AsyncMock(return_value=(0, 0, SubscriptionTier.BASIC)),
     )
     # The write gate only queries when ``session.expert_id`` is set; default it
     # to "still hired" so expert-scoped tests reach the logic they care about.
@@ -331,7 +455,7 @@ def _mock_stream_internals(
         return_value=None,
     )
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
         return_value=None,
     )
@@ -369,6 +493,11 @@ def _mock_stream_internals(
         new_callable=AsyncMock,
         return_value=None,
     )
+    mocker.patch.object(
+        chat_routes.stream_registry,
+        "publish_chunk",
+        new_callable=AsyncMock,
+    )
     # A sent message cancels the chat's pending resume at the budget reset;
     # keep that off the scheduler.
     mock_cancel_resume = mocker.patch(
@@ -390,13 +519,96 @@ def test_stream_chat_records_when_the_first_chunk_and_token_reached_the_client(
 ) -> None:
     """The relay's latency lands on the request's own transaction, which the
     ASGI middleware starts for it in production."""
+    _relay_through_the_stream_route(
+        mocker,
+        [
+            StreamStatus(message="Message received…"),
+            StreamTextDelta(id="t", delta="hi"),
+            StreamFinish(),
+        ],
+    )
+
+    [request] = sentry_transactions
+    data = request["contexts"]["trace"]["data"]
+    assert request["contexts"]["trace"]["op"] == "http.server"
+    assert 0 <= data["copilot.stream.first_chunk_ms"] <= data["copilot.stream.ttft_ms"]
+    assert data["copilot.stream.ttft_ms"] <= data["copilot.stream.first_text_ms"]
+    assert data["copilot.stream.chunk_count"] == 3
+
+
+@pytest.mark.parametrize(
+    "before_the_finish, answered",
+    [
+        (
+            [
+                StreamReasoningDelta(id="r", delta="thinking"),
+                StreamTextDelta(id="t", delta="hi"),
+            ],
+            True,
+        ),
+        (
+            [
+                StreamReasoningDelta(id="r", delta="thinking"),
+                StreamToolInputStart(toolCallId="c", toolName="run_block"),
+            ],
+            False,
+        ),
+        # Whitespace on its own shows nothing.
+        ([StreamTextDelta(id="t", delta="\n\n")], False),
+    ],
+)
+def test_stream_chat_records_when_the_answer_text_reached_the_client(
+    mocker: pytest_mock.MockerFixture, sentry_transactions, before_the_finish, answered
+) -> None:
+    """Reasoning and a tool call are the turn's first token, not its answer:
+    only text times the answer."""
+    _relay_through_the_stream_route(
+        mocker,
+        [StreamStatus(message="Message received…"), *before_the_finish, StreamFinish()],
+    )
+
+    [request] = sentry_transactions
+    data = request["contexts"]["trace"]["data"]
+    assert "copilot.stream.ttft_ms" in data
+    assert ("copilot.stream.first_text_ms" in data) is answered
+
+
+@pytest.mark.parametrize(
+    "notice",
+    [
+        STREAM_INCOMPLETE_MARKER,
+        EMPTY_COMPLETION_NOTICE,
+        BUDGET_EXHAUSTED_NOTICE,
+        NO_COMMENTARY_NOTICE,
+    ],
+)
+def test_stream_chat_does_not_time_a_notice_as_the_answer(
+    mocker: pytest_mock.MockerFixture, sentry_transactions, notice
+) -> None:
+    """A turn that ends without an answer streams a notice the platform wrote
+    in its place: it is neither the turn's first token nor its answer."""
+    _relay_through_the_stream_route(
+        mocker,
+        [
+            StreamStatus(message="Message received…"),
+            StreamTextDelta(id="n", delta=notice),
+            StreamFinish(),
+        ],
+    )
+
+    [request] = sentry_transactions
+    data = request["contexts"]["trace"]["data"]
+    assert "copilot.stream.ttft_ms" not in data
+    assert "copilot.stream.first_text_ms" not in data
+
+
+def _relay_through_the_stream_route(
+    mocker: pytest_mock.MockerFixture, chunks: list
+) -> None:
+    """POST a message and have the stream route relay *chunks* to the client."""
     _mock_stream_internals(mocker)
     relayed: asyncio.Queue = asyncio.Queue()
-    for chunk in (
-        StreamStatus(message="Message received…"),
-        StreamTextDelta(id="t", delta="hi"),
-        StreamFinish(),
-    ):
+    for chunk in chunks:
         relayed.put_nowait((None, chunk))
     mocker.patch.object(
         chat_routes.stream_registry,
@@ -424,11 +636,6 @@ def test_stream_chat_records_when_the_first_chunk_and_token_reached_the_client(
     )
 
     assert response.status_code == 200
-    [request] = sentry_transactions
-    data = request["contexts"]["trace"]["data"]
-    assert request["contexts"]["trace"]["op"] == "http.server"
-    assert 0 <= data["copilot.stream.first_chunk_ms"] <= data["copilot.stream.ttft_ms"]
-    assert data["copilot.stream.chunk_count"] == 3
 
 
 def test_stream_chat_accepts_20_file_ids(mocker: pytest_mock.MockerFixture):
@@ -455,6 +662,57 @@ def test_stream_chat_accepts_20_file_ids(mocker: pytest_mock.MockerFixture):
     )
     # Should get past validation — 200 streaming response expected
     assert response.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_stream_chat_pins_turn_and_files_to_persisted_session_scope(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocks = _mock_stream_internals(mocker)
+    mocks.session.organization_id = "org-1"
+    mocks.session.team_id = "team-a"
+    resolve_files = mocker.patch.object(
+        chat_routes,
+        "resolve_attachments_for_http",
+        new_callable=AsyncMock,
+        return_value=[],
+    )
+    ctx = RequestContext(
+        user_id=TEST_USER_ID,
+        org_id="org-1",
+        team_id=None,
+        is_org_owner=True,
+        is_org_admin=False,
+        is_org_billing_manager=False,
+        is_team_admin=False,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
+    file_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+    await chat_routes.stream_chat_post(
+        session_id="sess-1",
+        request=chat_routes.StreamChatRequest(
+            message="hello",
+            file_ids=[file_id],
+        ),
+        user_id=TEST_USER_ID,
+        ctx=ctx,
+        http_request=fastapi.Request(
+            {"type": "http", "method": "POST", "path": "/", "headers": []}
+        ),
+    )
+
+    resolve_files.assert_awaited_once_with(
+        TEST_USER_ID,
+        [file_id],
+        session_id="sess-1",
+        expert_id=None,
+        organization_id="org-1",
+        team_id="team-a",
+    )
+    assert mocks.enqueue.await_args.kwargs["organization_id"] == "org-1"
+    assert mocks.enqueue.await_args.kwargs["team_id"] == "team-a"
 
 
 def _mock_rate_limits_for_an_unseeded_user(mocker: pytest_mock.MockerFixture) -> None:
@@ -513,6 +771,8 @@ def test_stream_chat_queues_an_impersonated_turn_as_impersonated(
     row, so the row has to say an admin sent it."""
     app.dependency_overrides[get_jwt_payload] = mock_jwt_admin["get_jwt_payload"]
     mocks = _mock_stream_internals(mocker)
+    # The admin acts as the chat's own creator.
+    chat_routes._validate_and_get_session.return_value.user_id = target_user_id
     _mock_rate_limits_for_an_unseeded_user(mocker)
     mocks.enqueue.side_effect = chat_routes.ConcurrentTurnLimitError("busy")
     queue = mocker.patch.object(
@@ -527,6 +787,68 @@ def test_stream_chat_queues_an_impersonated_turn_as_impersonated(
 
     assert queue.await_args.kwargs["user_id"] == target_user_id
     assert queue.await_args.kwargs["impersonated"] is True
+
+
+def test_stream_chat_takes_the_chats_slot_in_its_creators_name(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocks = _mock_stream_internals(mocker)
+    _mock_rate_limits_for_an_unseeded_user(mocker)
+    chat_routes._validate_and_get_session.return_value.user_id = "the-creator"
+
+    client.post("/sessions/sess-1/stream", json={"message": "hello"})
+
+    assert mocks.enqueue.await_args.kwargs["slot_user_id"] == "the-creator"
+    assert mocks.enqueue.await_args.kwargs["user_id"] == TEST_USER_ID
+
+
+def test_stream_chat_refuses_someone_elses_turn_at_the_creators_cap_instead_of_queueing(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocks = _mock_stream_internals(mocker)
+    _mock_rate_limits_for_an_unseeded_user(mocker)
+    chat_routes._validate_and_get_session.return_value.user_id = "the-creator"
+    mocks.enqueue.side_effect = chat_routes.ConcurrentTurnLimitError("busy", cap=5)
+    queue = mocker.patch.object(
+        chat_routes.turn_queue, "try_enqueue_turn", new_callable=AsyncMock
+    )
+
+    response = client.post("/sessions/sess-1/stream", json={"message": "hello"})
+
+    assert response.status_code == 429
+    queue.assert_not_awaited()
+
+
+def test_stream_chat_a_turn_queued_behind_the_running_cap_is_sent_as_queued(
+    mocker: pytest_mock.MockerFixture,
+    chat_blocked_events: list[dict],
+    test_user_id: str,
+) -> None:
+    mocks = _mock_stream_internals(mocker)
+    _mock_rate_limits_for_an_unseeded_user(mocker)
+    mocks.enqueue.side_effect = chat_routes.ConcurrentTurnLimitError("busy", cap=5)
+    mocker.patch.object(
+        chat_routes.turn_queue, "try_enqueue_turn", new_callable=AsyncMock
+    )
+
+    assert (
+        client.post("/sessions/sess-1/stream", json={"message": "hello"}).status_code
+        == 200
+    )
+
+    assert chat_blocked_events == [
+        {
+            "distinct_id": test_user_id,
+            "reason": "rate_limit",
+            "limit": "concurrency",
+            "outcome": "queued",
+            "surface": "chat",
+            "tier": None,
+            "used": None,
+            "cap": 5,
+            "resets_at": None,
+        }
+    ]
 
 
 def test_stream_chat_allows_an_active_expert_session(
@@ -708,6 +1030,65 @@ def test_stream_chat_collapses_same_text_only_without_a_client_id(
     assert mocks.enqueue.await_args.kwargs["dedupe_content"] is dedupe_content
 
 
+# What only the server puts on a message: whose turn it starts, among others.
+_FORGED = {
+    TREE_KEY: "somebody-elses",
+    HELD_IN_TREES_KEY: ["somebody-elses"],
+    "from_session_id": "another-chat",
+    "delegated_task": True,
+    "queued_turn_refused": True,
+}
+
+
+@pytest.mark.parametrize(
+    "model", [StreamChatRequest, QueuePendingMessageRequest, BotChatRequest]
+)
+def test_a_sent_message_has_no_field_for_what_the_server_puts_on_it(model):
+    assert not {"metadata", "message_metadata", *_FORGED} & set(model.model_fields)
+
+
+@pytest.mark.parametrize(
+    "forged",
+    [_FORGED, {"metadata": _FORGED}, {"message_metadata": _FORGED}],
+    ids=["top level", "metadata", "message_metadata"],
+)
+def test_a_sent_message_carries_nothing_the_server_did_not_put_on_it(
+    forged: dict, mocker: pytest_mock.MockerFixture
+) -> None:
+    mocks = _mock_stream_internals(mocker)
+
+    response = client.post(
+        "/sessions/sess-1/stream", json={"message": "hello", **forged}
+    )
+
+    assert response.status_code == 200
+    assert mocks.enqueue.await_args.kwargs["message_metadata"] is None
+
+
+@pytest.mark.parametrize("forged", [_FORGED, {"metadata": _FORGED}])
+def test_a_follow_up_carries_nothing_the_server_did_not_put_on_it(
+    forged: dict, mocker: pytest_mock.MockerFixture
+) -> None:
+    _mock_stream_queue_internals(mocker)
+    push = mocker.patch(
+        "backend.copilot.pending_message_helpers.push_pending_message_if_session_running",
+        new_callable=AsyncMock,
+        return_value=1,
+    )
+
+    response = client.post(
+        "/sessions/sess-1/messages/pending", json={"message": "and Friday", **forged}
+    )
+
+    assert response.status_code == 200
+    [pushed] = [
+        value
+        for value in [*push.await_args.args, *push.await_args.kwargs.values()]
+        if isinstance(value, PendingMessage)
+    ]
+    assert pushed.metadata is None
+
+
 def test_stream_chat_canonicalizes_expert_kickoff(
     mocker: pytest_mock.MockerFixture,
     test_user_id: str,
@@ -781,6 +1162,7 @@ def test_stream_chat_redispatches_orphaned_expert_kickoff(
 
 def test_stream_chat_returns_retryable_limit_for_orphaned_expert_kickoff(
     mocker: pytest_mock.MockerFixture,
+    chat_blocked_events: list[dict],
 ) -> None:
     mocks = _mock_stream_internals(mocker)
     mocks.session.expert_id = "3f8b0f7e-9f30-4a3b-a6a1-000000000001"
@@ -798,6 +1180,9 @@ def test_stream_chat_returns_retryable_limit_for_orphaned_expert_kickoff(
 
     assert response.status_code == 429
     assert response.json() == {"detail": "try again"}
+    assert [(e["limit"], e["outcome"]) for e in chat_blocked_events] == [
+        ("concurrency", "refused")
+    ]
 
 
 def test_stream_chat_does_not_redispatch_running_persisted_kickoff(
@@ -954,6 +1339,7 @@ class _ClaimRedis:
 
     def __init__(self) -> None:
         self.values: dict[str, str] = {}
+        self.receipt_deadlines: dict[str, int] = {}
 
     @property
     def keys(self) -> set[str]:
@@ -970,6 +1356,9 @@ class _ClaimRedis:
     async def get(self, key: str) -> str | None:
         return self.values.get(key)
 
+    async def pexpiretime(self, key: str) -> int:
+        return self.receipt_deadlines.get(key, -2)
+
     async def eval(
         self,
         script: str,
@@ -977,10 +1366,12 @@ class _ClaimRedis:
         key: str,
         expected: str,
         new: str,
-        ttl_seconds: int,
+        expiry_value: int,
         or_missing: str,
+        expiry_mode: str,
     ) -> int:
         """``string_compare_and_set``, which settles a claim."""
+        assert expiry_mode in {"EX", "PXAT"}
         current = self.values.get(key)
         if current != expected and not (current is None and or_missing == "1"):
             return 0
@@ -1004,8 +1395,24 @@ def _mock_client_message_claims(mocker: pytest_mock.MockerFixture) -> _ClaimRedi
     return redis
 
 
-def _mock_pending_push(mocker: pytest_mock.MockerFixture) -> AsyncMock:
+def _mock_pending_push(
+    mocker: pytest_mock.MockerFixture, claims: _ClaimRedis
+) -> AsyncMock:
     """Run the real ``queue_pending_for_http`` down to the Redis push."""
+
+    async def receive(
+        session_id: str,
+        message: pending_messages_module.PendingMessage,
+        **_kwargs: object,
+    ) -> int:
+        receipt_key = pending_messages_module.pending_message_receipt_key(
+            session_id, message.id
+        )
+        claims.receipt_deadlines[receipt_key] = int(
+            (datetime.now(UTC) + timedelta(hours=1)).timestamp() * 1000
+        )
+        return 1
+
     mocker.patch(
         "backend.copilot.pending_message_helpers.get_redis_async",
         new_callable=AsyncMock,
@@ -1019,7 +1426,7 @@ def _mock_pending_push(mocker: pytest_mock.MockerFixture) -> AsyncMock:
     return mocker.patch(
         "backend.copilot.pending_message_helpers.push_pending_message_if_session_running",
         new_callable=AsyncMock,
-        return_value=1,
+        side_effect=receive,
     )
 
 
@@ -1030,7 +1437,7 @@ def test_stream_chat_retransmits_of_a_started_turn_queue_nothing(
     land once the turn is running used to be buffered as follow-ups, each
     one becoming another user message and another turn."""
     mocks = _mock_stream_internals(mocker)
-    push = _mock_pending_push(mocker)
+    push = _mock_pending_push(mocker, mocks.claims)
     in_flight = mocker.patch(
         "backend.api.features.chat.routes.is_turn_in_flight",
         new_callable=AsyncMock,
@@ -1054,7 +1461,7 @@ def test_stream_chat_retransmits_of_a_queued_send_are_buffered_once(
     send is queued. Its copies must neither queue again nor, once the turn
     has drained it, start a turn of their own."""
     mocks = _mock_stream_internals(mocker)
-    push = _mock_pending_push(mocker)
+    push = _mock_pending_push(mocker, mocks.claims)
     in_flight = mocker.patch(
         "backend.api.features.chat.routes.is_turn_in_flight",
         new_callable=AsyncMock,
@@ -1075,8 +1482,8 @@ def test_stream_chat_distinct_message_ids_are_each_queued(
     mocker: pytest_mock.MockerFixture,
 ) -> None:
     """Two clicks with the same text are two messages."""
-    _mock_stream_internals(mocker)
-    push = _mock_pending_push(mocker)
+    mocks = _mock_stream_internals(mocker)
+    push = _mock_pending_push(mocker, mocks.claims)
     mocker.patch(
         "backend.api.features.chat.routes.is_turn_in_flight",
         new_callable=AsyncMock,
@@ -1095,6 +1502,7 @@ def test_stream_chat_distinct_message_ids_are_each_queued(
 
 def test_stream_chat_refused_send_can_be_retried_with_the_same_id(
     mocker: pytest_mock.MockerFixture,
+    chat_blocked_events: list[dict],
 ) -> None:
     """A send the server turned away was never accepted, so its id must not
     stay claimed: the retry would be dropped as a duplicate of nothing."""
@@ -1104,12 +1512,19 @@ def test_stream_chat_refused_send_can_be_retried_with_the_same_id(
         chat_routes.turn_queue,
         "try_enqueue_turn",
         new_callable=AsyncMock,
-        side_effect=chat_routes.turn_queue.InflightCapExceeded(),
+        side_effect=chat_routes.turn_queue.InflightCapExceeded(used=15, cap=15),
     )
     body = {"message": "hello", "message_id": "client-click-id"}
 
     assert client.post("/sessions/sess-1/stream", json=body).status_code == 429
     assert mocks.claims.keys == set()
+    (event,) = chat_blocked_events
+    assert (event["limit"], event["outcome"], event["surface"]) == (
+        "concurrency",
+        "refused",
+        "chat",
+    )
+    assert (event["used"], event["cap"]) == (15, 15)
 
     mocks.enqueue.side_effect = None
     assert client.post("/sessions/sess-1/stream", json=body).status_code == 200
@@ -1198,6 +1613,24 @@ def _reserve_client_message(claims: _ClaimRedis, user_id: str) -> None:
     )
     key = pending_messages_module._client_message_key("sess-1", scoped_id)
     claims.values[key] = "reserved:first-copy"
+
+
+def test_stream_chat_lost_slot_is_retryable_without_accepting_the_message(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocks = _mock_stream_internals(mocker)
+    mocks.enqueue.side_effect = chat_routes.turn_queue.SessionNotIdle("sess-1")
+    request = {"message": "hello", "message_id": "client-click-id"}
+
+    response = client.post("/sessions/sess-1/stream", json=request)
+
+    assert response.status_code == 409
+    assert "send this message again" in response.json()["detail"]
+    assert not mocks.claims.values
+    mocks.enqueue.side_effect = None
+    retry = client.post("/sessions/sess-1/stream", json=request)
+    assert retry.status_code == 200
+    assert list(mocks.claims.values.values()) == ["accepted"]
 
 
 def test_stream_chat_copy_is_told_to_retry_while_the_first_is_unsettled(
@@ -1447,10 +1880,30 @@ def test_stream_chat_platform_still_enforces_paywall(
     mocks.enqueue.assert_not_awaited()
 
 
+def test_stream_chat_on_a_chatgpt_connection_is_refused_once_the_org_plan_ended(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """The person's own connection needs no plan, but an organization whose
+    plan has ended is read-only whatever the connection."""
+    mocks = _mock_stream_internals(mocker, llm_auth_provider="codex")
+    mocker.patch(
+        "backend.data.entitlement.org_plan_has_ended",
+        new=AsyncMock(return_value=True),
+    )
+
+    with pytest.raises(UserPaywalledError, match="you can't send messages until"):
+        client.post("/sessions/sess-1/stream", json={"message": "hello"})
+    mocks.paywall.assert_not_awaited()
+    mocks.enqueue.assert_not_awaited()
+
+
 def test_stream_chat_returns_429_on_weekly_rate_limit(
     mocker: pytest_mock.MockerFixture,
+    chat_blocked_events: list[dict],
+    test_user_id: str,
 ):
     """When check_rate_limit raises RateLimitExceeded for weekly limit the endpoint returns 429."""
+    from backend.copilot.limit_tracking import LimitReading
     from backend.copilot.rate_limit import RateLimitExceeded
 
     _mock_stream_internals(mocker)
@@ -1459,7 +1912,9 @@ def test_stream_chat_returns_429_on_weekly_rate_limit(
     resets_at = datetime.now(UTC) + timedelta(days=3)
     mocker.patch(
         "backend.api.features.chat.routes.check_rate_limit",
-        side_effect=RateLimitExceeded("weekly", resets_at),
+        side_effect=RateLimitExceeded(
+            "weekly", resets_at, reading=LimitReading(tier="PRO", used=0.06, cap=0.05)
+        ),
     )
 
     response = client.post(
@@ -1471,6 +1926,19 @@ def test_stream_chat_returns_429_on_weekly_rate_limit(
     message = detail["message"].lower()
     assert "weekly" in message
     assert "resets in" in message
+    assert chat_blocked_events == [
+        {
+            "distinct_id": test_user_id,
+            "reason": "usage_limit",
+            "limit": "weekly",
+            "outcome": "refused",
+            "surface": "chat",
+            "tier": "PRO",
+            "used": 0.06,
+            "cap": 0.05,
+            "resets_at": resets_at.isoformat(),
+        }
+    ]
 
 
 def test_stream_chat_429_includes_reset_time(mocker: pytest_mock.MockerFixture):
@@ -1545,7 +2013,7 @@ def test_stream_chat_returns_503_with_retry_after_when_rate_limit_unavailable(
     mocker.patch.object(chat_routes.config, "daily_cost_limit_microdollars", 10000)
     mocker.patch.object(chat_routes.config, "weekly_cost_limit_microdollars", 50000)
     # Patch the limit-resolution helper so the test does not exercise the
-    # real LaunchDarkly / tier-lookup path — keeps the assertion focused on
+    # real PostHog / tier-lookup path — keeps the assertion focused on
     # the RateLimitUnavailable → 503 mapping.
     mocker.patch(
         "backend.api.features.chat.routes.get_global_rate_limits",
@@ -1595,6 +2063,61 @@ def test_stream_chat_returns_503_when_stream_registry_unavailable(
     assert "degraded" in response.json()["detail"].lower()
 
 
+@pytest.mark.parametrize("endpoint", ["stream", "messages/pending"])
+def test_pending_history_outage_is_retryable_without_admitting_a_duplicate(
+    mocker: pytest_mock.MockerFixture, endpoint: str
+) -> None:
+    mocks = _mock_stream_internals(mocker)
+    push = _mock_pending_push(mocker, mocks.claims)
+    mocker.patch.object(chat_routes, "is_turn_in_flight", AsyncMock(return_value=True))
+    lookup = mocker.patch.object(
+        chat_routes,
+        "chat_message_has_assistant_reply",
+        AsyncMock(side_effect=ConnectionError("database unavailable")),
+    )
+    body = {"message": "Include the weekly totals", "message_id": "retry-after-db"}
+    with fastapi.testclient.TestClient(app, raise_server_exceptions=False) as requester:
+        response = requester.post(f"/sessions/sess-1/{endpoint}", json=body)
+        lookup.assert_awaited_once()
+        assert response.status_code == 503
+        assert response.headers["Retry-After"] == "30"
+        assert response.json() == {"detail": "Chat service degraded, retry shortly"}
+        push.assert_not_awaited()
+        mocks.enqueue.assert_not_awaited()
+
+        lookup.side_effect = None
+        lookup.return_value = None
+        for _ in range(2):
+            assert (
+                requester.post(f"/sessions/sess-1/{endpoint}", json=body).status_code
+                == 200
+            )
+
+    push.assert_awaited_once()
+    mocks.enqueue.assert_not_awaited()
+
+
+def test_expert_kickoff_history_outage_returns_retryable_refusal(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocks = _mock_stream_internals(mocker)
+    mocks.session.expert_id = "3f8b0f7e-9f30-4a3b-a6a1-000000000001"
+    lookup = mocker.patch.object(
+        chat_routes,
+        "chat_message_has_assistant_reply",
+        AsyncMock(side_effect=ConnectionError("database unavailable")),
+    )
+    with fastapi.testclient.TestClient(app, raise_server_exceptions=False) as requester:
+        response = requester.post(
+            "/sessions/sess-1/stream",
+            json={"message": "You were just hired.", "expert_kickoff": True},
+        )
+    lookup.assert_awaited_once()
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == "30"
+    mocks.enqueue.assert_not_awaited()
+
+
 # ─── Usage endpoint ───────────────────────────────────────────────────
 
 
@@ -1611,7 +2134,7 @@ def _mock_usage(
 
     Mocks both ``get_global_rate_limits`` (returns the given limits + tier) and
     ``get_usage_status`` so that tests exercise the endpoint without hitting
-    LaunchDarkly or Prisma.
+    PostHog or Prisma.
     """
     from backend.copilot.rate_limit import CoPilotUsageStatus, UsageWindow
 
@@ -1666,6 +2189,7 @@ def test_usage_returns_daily_and_weekly(
         weekly_cost_limit=50000,
         rate_limit_reset_cost=chat_routes.config.rate_limit_reset_cost,
         tier=SubscriptionTier.BASIC,
+        org_id="test-org",
     )
 
 
@@ -1687,6 +2211,7 @@ def test_usage_uses_config_limits(
         weekly_cost_limit=77777,
         rate_limit_reset_cost=500,
         tier=SubscriptionTier.BASIC,
+        org_id="test-org",
     )
 
 
@@ -1984,7 +2509,11 @@ def test_list_chat_transports_hosted_omits_codex_without_required_plan(
         ]
     }
     access.assert_awaited_once_with(test_user_id)
-    lookup.assert_awaited_once_with(test_user_id, ProviderName.MICROSOFT_365_COPILOT)
+    # Only Microsoft connections are read; ChatGPT ones are never looked up.
+    assert [call.args for call in lookup.await_args_list] == [
+        (test_user_id, ProviderName.MICROSOFT),
+        (test_user_id, ProviderName.MICROSOFT_365_COPILOT),
+    ]
 
 
 def test_list_chat_transports_omits_invalid_codex_credentials(
@@ -2083,6 +2612,33 @@ def test_list_chat_transports_self_hosted_deployment_stays_default_with_codex(
         "available": True,
         "default": False,
     }
+
+
+def test_someone_who_only_views_a_team_cannot_chat_there() -> None:
+    """Starting and running a chat each take a role in the team beyond
+    looking at its workflows. A billing manager is a member like any other there (`resource_roles_db_test.py`).
+    """
+    app.dependency_overrides[get_request_context] = lambda: RequestContext(
+        user_id=TEST_USER_ID,
+        org_id="test-org",
+        team_id="team-1",
+        is_org_owner=False,
+        is_org_admin=True,
+        is_org_billing_manager=True,
+        is_team_admin=False,
+        is_team_billing_manager=True,
+        seat_status="ACTIVE",
+        team_view_only=True,
+    )
+
+    responses = [
+        client.post("/sessions"),
+        client.post("/sessions/sess-1/stream", json={"message": "create a folder"}),
+    ]
+
+    assert [(r.status_code, r.json()["detail"]) for r in responses] == [
+        (403, "Your role in this workspace doesn't allow this.")
+    ] * 2
 
 
 # ─── the default connection for new chats ──────────────────────────────
@@ -2210,7 +2766,7 @@ def test_create_session_uses_the_saved_default(
     )
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -2236,7 +2792,7 @@ def test_an_explicit_route_still_beats_the_saved_default(
     )
     mock_create = _mock_create_chat_session(mocker)
     mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -2258,7 +2814,7 @@ def test_a_saved_default_that_vanished_falls_back_instead_of_failing(
     )
     mock_create = _mock_create_chat_session(mocker)
     mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -2292,6 +2848,736 @@ def test_create_session_dry_run_default_false(
 
     assert response.status_code == 200
     assert response.json()["metadata"]["dry_run"] is False
+    assert response.json()["metadata"]["execution_target"] == {"kind": "cloud"}
+
+
+def test_create_session_explicit_cloud_uses_normal_creation(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    create = _mock_create_chat_session(mocker)
+    local_create = mocker.patch(
+        "backend.api.features.chat.routes._create_local_chat_session",
+        new_callable=AsyncMock,
+    )
+
+    response = client.post(
+        "/sessions",
+        json={"execution_target": {"kind": "cloud"}},
+    )
+
+    assert response.status_code == 200
+    create.assert_awaited_once()
+    local_create.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_local_session_activation_failure_detaches_and_deletes(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    detach, delete = _patch_failing_local_activation(mocker)
+
+    with pytest.raises(fastapi.HTTPException) as raised:
+        await chat_routes._create_local_chat_session(
+            user_id="user-1",
+            organization_id="org-1",
+            team_id="team-1",
+            dry_run=False,
+            target=_LOCAL_TARGET,
+        )
+
+    assert raised.value.status_code == 503
+    detach.assert_awaited_once()
+    delete.assert_awaited_once()
+    assert delete.await_args.kwargs["organization_id"] == "org-1"
+
+
+@pytest.mark.asyncio
+async def test_local_session_cleanup_deletes_under_the_tenancy_it_was_saved_with(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """create_chat_session resolves a private expert's tenancy again. If that
+    moved since this request resolved it, the cleanup must delete under the
+    tenancy the row was saved with, or the delete matches nothing and the
+    session is orphaned."""
+    mocker.patch(
+        "backend.api.features.chat.routes.experts_db.resolve_private_expert_tenancy",
+        new_callable=AsyncMock,
+        return_value=("org-resolved", "team-resolved"),
+    )
+
+    async def create_after_a_move(user_id, *, session_id, execution_target, **_):
+        return ChatSession.new(
+            user_id,
+            dry_run=False,
+            session_id=session_id,
+            execution_target=execution_target,
+            organization_id="org-moved",
+            team_id="team-moved",
+        )
+
+    _, delete = _patch_failing_local_activation(mocker, create=create_after_a_move)
+
+    with pytest.raises(fastapi.HTTPException):
+        await chat_routes._create_local_chat_session(
+            user_id="user-1",
+            organization_id="org-1",
+            team_id="team-1",
+            dry_run=False,
+            target=_LOCAL_TARGET,
+            expert_id="expert-1",
+        )
+
+    delete.assert_awaited_once()
+    assert delete.await_args.kwargs["organization_id"] == "org-moved"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("attach_error", "undone"),
+    [
+        (MachineControlError("MACHINE_REQUEST_TIMEOUT", "no reply"), True),
+        (
+            MachineControlError("SESSION_ALREADY_ACTIVE", "busy", refused=True),
+            False,
+        ),
+    ],
+)
+async def test_an_attach_the_machine_never_answered_is_undone(
+    mocker: pytest_mock.MockerFixture, attach_error: MachineControlError, undone: bool
+) -> None:
+    """An attach that timed out may have happened on the machine, and would
+    refuse the user's retry as SESSION_ALREADY_ACTIVE; undo it. One the
+    machine refused changed nothing there, so leave the machine alone."""
+    detach, delete = _patch_failing_local_activation(mocker, attach_error=attach_error)
+
+    with pytest.raises(fastapi.HTTPException):
+        await chat_routes._create_local_chat_session(
+            user_id="user-1",
+            organization_id="org-1",
+            team_id="team-1",
+            dry_run=False,
+            target=_LOCAL_TARGET,
+        )
+
+    assert detach.await_count == (1 if undone else 0)
+    # The insert comes after the attach, so no row of this request's exists.
+    delete.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_cloud_chat_that_won_the_id_survives_the_local_cleanup(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """A Cloud create for the same id takes no Local PC lock. If it inserts
+    first, this create is refused on the id (`SessionIdConflictError`, the
+    route's 409), and the cleanup must leave the Cloud chat that won alone."""
+
+    async def insert_after_the_cloud_create(user_id, *, session_id, **_):
+        raise SessionIdConflictError(session_id)
+
+    detach, delete = _patch_failing_local_activation(
+        mocker, create=insert_after_the_cloud_create
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.get_chat_session_metadata",
+        new_callable=AsyncMock,
+        side_effect=lambda session_id, user_id: ChatSession.new(
+            user_id, dry_run=False, session_id=session_id
+        ),
+    )
+
+    with pytest.raises(SessionIdConflictError):
+        await chat_routes._create_local_chat_session(
+            user_id="user-1",
+            organization_id="org-1",
+            team_id="team-1",
+            dry_run=False,
+            target=_LOCAL_TARGET,
+        )
+
+    detach.assert_awaited_once()
+    delete.assert_not_awaited()
+
+
+_LOCAL_TARGET = chat_routes.LocalExecutionTargetRequest(
+    machine_id="machine-1",
+    expected_connection_id="connection-1",
+    browse_id="browse-1",
+    directory_ref="directory-1",
+)
+
+
+def _patch_failing_local_activation(
+    mocker: pytest_mock.MockerFixture,
+    *,
+    create=None,
+    attach_error: BaseException | None = None,
+):
+    """Stub a Local PC create through attach and save, failing at activation.
+
+    The default ``create`` saves the row under the tenancy it is given, as
+    ``create_chat_session`` does. Returns the detach and delete mocks."""
+    binding = MachineSessionBinding(
+        session_id="placeholder",
+        allowed_root="/workspace",
+        fingerprint="a" * 64,
+        revision=1,
+        root_grant="grant-1",
+    )
+
+    async def _attach(_presence, *, session_id, browse_id, directory_ref):
+        return binding.model_copy(update={"session_id": session_id})
+
+    async def _create(
+        user_id, *, session_id, execution_target, organization_id, team_id, **_
+    ):
+        return ChatSession.new(
+            user_id,
+            dry_run=False,
+            session_id=session_id,
+            execution_target=execution_target,
+            organization_id=organization_id,
+            team_id=team_id,
+        )
+
+    mocker.patch(
+        "backend.api.features.chat.routes.is_local_executor_enabled",
+        new_callable=AsyncMock,
+        return_value=True,
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.ChatConfig",
+        return_value=SimpleNamespace(
+            local_pc_executor_oauth_client_id="autogpt-local-executor",
+        ),
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.get_machine_presence",
+        new_callable=AsyncMock,
+        return_value=SimpleNamespace(connection_id="connection-1"),
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.attach_machine_session",
+        new_callable=AsyncMock,
+        side_effect=attach_error or _attach,
+    )
+    saved: dict[str, ChatSession] = {}
+
+    async def _insert(*args, **kwargs):
+        row = await (create or _create)(*args, **kwargs)
+        saved[row.session_id] = row
+        return row
+
+    mocker.patch(
+        "backend.api.features.chat.routes.create_chat_session",
+        new_callable=AsyncMock,
+        side_effect=_insert,
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.get_chat_session_metadata",
+        new_callable=AsyncMock,
+        side_effect=lambda session_id, user_id: saved.get(session_id),
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.activate_machine_session",
+        new_callable=AsyncMock,
+        side_effect=MachineControlError("ACTIVATE_FAILED", "activate failed"),
+    )
+    detach = mocker.patch(
+        "backend.api.features.chat.routes.detach_machine_session",
+        new_callable=AsyncMock,
+    )
+    delete = mocker.patch(
+        "backend.api.features.chat.routes.delete_chat_session",
+        new_callable=AsyncMock,
+        return_value=True,
+    )
+    return detach, delete
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expert_id", [None, "expert-1"])
+@pytest.mark.parametrize("llm_auth_provider", ["platform", "codex"])
+async def test_local_session_success_detaches_validation_child(
+    mocker: pytest_mock.MockerFixture,
+    expert_id: str | None,
+    llm_auth_provider: CopilotLlmAuthProvider,
+) -> None:
+    llm_credential_id = "credential-1" if llm_auth_provider == "codex" else None
+    tenancy = mocker.patch(
+        "backend.api.features.chat.routes.experts_db.resolve_private_expert_tenancy",
+        new=AsyncMock(return_value=("private-org", None)),
+    )
+    target = chat_routes.LocalExecutionTargetRequest(
+        machine_id="machine-1",
+        expected_connection_id="connection-1",
+        browse_id="browse-1",
+        directory_ref="directory-1",
+    )
+    presence = SimpleNamespace(connection_id="connection-1")
+
+    async def _attach(_presence, *, session_id, browse_id, directory_ref):
+        return MachineSessionBinding(
+            session_id=session_id,
+            allowed_root="/workspace",
+            fingerprint="a" * 64,
+            revision=1,
+            root_grant="grant-1",
+        )
+
+    async def _create(user_id, *, session_id, execution_target, **_kwargs):
+        return ChatSession.new(
+            user_id,
+            dry_run=False,
+            session_id=session_id,
+            execution_target=execution_target,
+            llm_auth_provider=_kwargs["llm_auth_provider"],
+            llm_credential_id=_kwargs["llm_credential_id"],
+            expert_id=_kwargs["expert_id"],
+            organization_id=_kwargs["organization_id"],
+        )
+
+    async def _activate(_presence, binding):
+        return binding
+
+    manager = MagicMock()
+    manager.wait_for = AsyncMock()
+    manager.get_hello_async = AsyncMock(
+        return_value=ShimHello(
+            machine_id="machine-1",
+            platform="linux",
+            arch="x86_64",
+            allowed_root="/workspace",
+        )
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.is_local_executor_enabled",
+        new_callable=AsyncMock,
+        return_value=True,
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.ChatConfig",
+        return_value=SimpleNamespace(
+            local_pc_executor_oauth_client_id="autogpt-local-executor",
+        ),
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.get_machine_presence",
+        new_callable=AsyncMock,
+        return_value=presence,
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.attach_machine_session",
+        new_callable=AsyncMock,
+        side_effect=_attach,
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.create_chat_session",
+        new_callable=AsyncMock,
+        side_effect=_create,
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.activate_machine_session",
+        new_callable=AsyncMock,
+        side_effect=_activate,
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.get_shim_manager",
+        return_value=manager,
+    )
+    detach = mocker.patch(
+        "backend.api.features.chat.routes.detach_machine_session",
+        new_callable=AsyncMock,
+    )
+
+    session = await chat_routes._create_local_chat_session(
+        user_id="user-1",
+        organization_id="org-1",
+        team_id="team-1",
+        dry_run=False,
+        target=target,
+        llm_auth_provider=llm_auth_provider,
+        llm_credential_id=llm_credential_id,
+        expert_id=expert_id,
+    )
+
+    assert session.metadata.llm_auth_provider == llm_auth_provider
+    assert session.metadata.llm_credential_id == llm_credential_id
+    assert session.expert_id == expert_id
+    if expert_id:
+        tenancy.assert_awaited_once_with("user-1", expert_id)
+        assert session.organization_id == "private-org"
+    else:
+        tenancy.assert_not_awaited()
+        assert session.organization_id == "org-1"
+    assert session.metadata.execution_target.kind == "local"
+    detach.assert_awaited_once_with(presence, session.session_id)
+
+
+@pytest.mark.asyncio
+async def test_local_session_detach_failure_preserves_valid_session(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    target = chat_routes.LocalExecutionTargetRequest(
+        machine_id="machine-1",
+        expected_connection_id="connection-1",
+        browse_id="browse-1",
+        directory_ref="directory-1",
+    )
+    presence = SimpleNamespace(connection_id="connection-1")
+
+    async def _attach(_presence, *, session_id, browse_id, directory_ref):
+        return MachineSessionBinding(
+            session_id=session_id,
+            allowed_root="/workspace",
+            fingerprint="a" * 64,
+            revision=1,
+            root_grant="grant-1",
+        )
+
+    async def _create(user_id, *, session_id, execution_target, **_kwargs):
+        return ChatSession.new(
+            user_id,
+            dry_run=False,
+            session_id=session_id,
+            execution_target=execution_target,
+        )
+
+    async def _activate(_presence, binding):
+        return binding
+
+    manager = MagicMock()
+    manager.wait_for = AsyncMock()
+    manager.get_hello_async = AsyncMock(
+        return_value=ShimHello(
+            machine_id="machine-1",
+            platform="linux",
+            arch="x86_64",
+            allowed_root="/workspace",
+        )
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.is_local_executor_enabled",
+        new_callable=AsyncMock,
+        return_value=True,
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.ChatConfig",
+        return_value=SimpleNamespace(
+            local_pc_executor_oauth_client_id="autogpt-local-executor",
+        ),
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.get_machine_presence",
+        new_callable=AsyncMock,
+        return_value=presence,
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.attach_machine_session",
+        new_callable=AsyncMock,
+        side_effect=_attach,
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.create_chat_session",
+        new_callable=AsyncMock,
+        side_effect=_create,
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.activate_machine_session",
+        new_callable=AsyncMock,
+        side_effect=_activate,
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.get_shim_manager",
+        return_value=manager,
+    )
+    detach = mocker.patch(
+        "backend.api.features.chat.routes.detach_machine_session",
+        new_callable=AsyncMock,
+        side_effect=RuntimeError("control channel unavailable"),
+    )
+    delete = mocker.patch(
+        "backend.api.features.chat.routes.delete_chat_session",
+        new_callable=AsyncMock,
+    )
+
+    session = await chat_routes._create_local_chat_session(
+        user_id="user-1",
+        organization_id="org-1",
+        team_id="team-1",
+        dry_run=False,
+        target=target,
+    )
+
+    assert session.metadata.execution_target.kind == "local"
+    detach.assert_awaited_once_with(presence, session.session_id)
+    delete.assert_not_awaited()
+
+
+def _bound_local_session(
+    session_id: str, directory_ref: str = "directory-1"
+) -> ChatSession:
+    return ChatSession.new(
+        "user-1",
+        dry_run=False,
+        session_id=session_id,
+        organization_id="org-1",
+        team_id="team-1",
+        execution_target=chat_routes.LocalExecutionTargetMetadata(
+            machine_id="machine-1",
+            directory_ref=directory_ref,
+            allowed_root="/workspace",
+            root_fingerprint="a" * 64,
+            root_grant="grant-1",
+        ),
+    )
+
+
+def _mock_local_create_preconditions(mocker: pytest_mock.MockerFixture) -> MagicMock:
+    mocker.patch(
+        "backend.api.features.chat.routes.is_local_executor_enabled",
+        new_callable=AsyncMock,
+        return_value=True,
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.ChatConfig",
+        return_value=SimpleNamespace(
+            local_pc_executor_oauth_client_id="autogpt-local-executor",
+        ),
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.get_machine_presence",
+        new_callable=AsyncMock,
+        return_value=SimpleNamespace(connection_id="connection-1"),
+    )
+    return mocker.patch(
+        "backend.api.features.chat.routes.attach_machine_session",
+        new_callable=AsyncMock,
+    )
+
+
+@pytest.mark.asyncio
+async def test_local_session_retry_adopts_the_session_its_first_attempt_made(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """A retry after a lost response names the same session id and target; it
+    gets the committed session back and never touches the machine again."""
+    session_id = str(uuid4())
+    attach = _mock_local_create_preconditions(mocker)
+    mocker.patch(
+        "backend.copilot.model.get_chat_session",
+        new_callable=AsyncMock,
+        return_value=_bound_local_session(session_id),
+    )
+    create = mocker.patch(
+        "backend.api.features.chat.routes.create_chat_session", new_callable=AsyncMock
+    )
+
+    session = await chat_routes._create_local_chat_session(
+        user_id="user-1",
+        organization_id="org-1",
+        team_id="team-1",
+        dry_run=False,
+        session_id=session_id,
+        target=chat_routes.LocalExecutionTargetRequest(
+            machine_id="machine-1",
+            expected_connection_id="connection-1",
+            browse_id="browse-1",
+            directory_ref="directory-1",
+        ),
+    )
+
+    assert session.session_id == session_id
+    attach.assert_not_awaited()
+    create.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_local_session_retry_adopts_even_while_the_machine_is_offline(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """Adopting a committed session needs nothing from the machine, so a retry
+    still gets it back after the machine went offline."""
+    session_id = str(uuid4())
+    attach = _mock_local_create_preconditions(mocker)
+    mocker.patch(
+        "backend.api.features.chat.routes.get_machine_presence",
+        new_callable=AsyncMock,
+        side_effect=MachineNotConnectedError("MACHINE_NOT_CONNECTED", "offline"),
+    )
+    mocker.patch(
+        "backend.copilot.model.get_chat_session",
+        new_callable=AsyncMock,
+        return_value=_bound_local_session(session_id),
+    )
+
+    session = await chat_routes._create_local_chat_session(
+        user_id="user-1",
+        organization_id="org-1",
+        team_id="team-1",
+        dry_run=False,
+        session_id=session_id,
+        target=_LOCAL_TARGET,
+    )
+
+    assert session.session_id == session_id
+    attach.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_local_session_id_of_another_user_is_refused_before_attaching(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """The insert would fail on another user's id only after the machine had
+    attached a folder; refuse the id before touching the machine."""
+    session_id = str(uuid4())
+    attach = _mock_local_create_preconditions(mocker)
+
+    async def _get(session_id_: str, user_id: str | None = None):
+        return None if user_id else _bound_local_session(session_id_)
+
+    mocker.patch("backend.copilot.model.get_chat_session", side_effect=_get)
+
+    with pytest.raises(SessionIdConflictError):
+        await chat_routes._create_local_chat_session(
+            user_id="user-1",
+            organization_id="org-1",
+            team_id="team-1",
+            dry_run=False,
+            session_id=session_id,
+            target=_LOCAL_TARGET,
+        )
+
+    attach.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_local_session_id_bound_elsewhere_is_refused_untouched(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """An id already bound to another folder is a conflict, and the request
+    that lost it detaches and deletes nothing."""
+    session_id = str(uuid4())
+    attach = _mock_local_create_preconditions(mocker)
+    mocker.patch(
+        "backend.copilot.model.get_chat_session",
+        new_callable=AsyncMock,
+        return_value=_bound_local_session(session_id, directory_ref="directory-2"),
+    )
+    detach = mocker.patch(
+        "backend.api.features.chat.routes.detach_machine_session",
+        new_callable=AsyncMock,
+    )
+    delete = mocker.patch(
+        "backend.api.features.chat.routes.delete_chat_session",
+        new_callable=AsyncMock,
+    )
+
+    with pytest.raises(SessionIdConflictError):
+        await chat_routes._create_local_chat_session(
+            user_id="user-1",
+            organization_id="org-1",
+            team_id="team-1",
+            dry_run=False,
+            session_id=session_id,
+            target=chat_routes.LocalExecutionTargetRequest(
+                machine_id="machine-1",
+                expected_connection_id="connection-1",
+                browse_id="browse-1",
+                directory_ref="directory-1",
+            ),
+        )
+
+    attach.assert_not_awaited()
+    detach.assert_not_awaited()
+    delete.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_local_session_creation_cancellation_still_compensates(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    target = chat_routes.LocalExecutionTargetRequest(
+        machine_id="machine-1",
+        expected_connection_id="connection-1",
+        browse_id="browse-1",
+        directory_ref="directory-1",
+    )
+    presence = SimpleNamespace(connection_id="connection-1")
+
+    async def _attach(_presence, *, session_id, browse_id, directory_ref):
+        return MachineSessionBinding(
+            session_id=session_id,
+            allowed_root="/workspace",
+            fingerprint="a" * 64,
+            revision=1,
+            root_grant="grant-1",
+        )
+
+    mocker.patch(
+        "backend.api.features.chat.routes.is_local_executor_enabled",
+        new_callable=AsyncMock,
+        return_value=True,
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.ChatConfig",
+        return_value=SimpleNamespace(
+            local_pc_executor_oauth_client_id="autogpt-local-executor",
+        ),
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.get_machine_presence",
+        new_callable=AsyncMock,
+        return_value=presence,
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.attach_machine_session",
+        new_callable=AsyncMock,
+        side_effect=_attach,
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.create_chat_session",
+        new_callable=AsyncMock,
+        side_effect=asyncio.CancelledError,
+    )
+    # The insert committed before the cancellation landed, so the row there is
+    # this request's own, bound to the folder it attached.
+    mocker.patch(
+        "backend.api.features.chat.routes.get_chat_session_metadata",
+        new_callable=AsyncMock,
+        return_value=ChatSession.new(
+            "user-1",
+            dry_run=False,
+            execution_target=chat_routes.LocalExecutionTargetMetadata(
+                machine_id="machine-1",
+                directory_ref="directory-1",
+                allowed_root="/workspace",
+                root_fingerprint="a" * 64,
+                root_grant="grant-1",
+            ),
+        ),
+    )
+    detach = mocker.patch(
+        "backend.api.features.chat.routes.detach_machine_session",
+        new_callable=AsyncMock,
+    )
+    delete = mocker.patch(
+        "backend.api.features.chat.routes.delete_chat_session",
+        new_callable=AsyncMock,
+        return_value=False,
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        await chat_routes._create_local_chat_session(
+            user_id="user-1",
+            organization_id="org-1",
+            team_id="team-1",
+            dry_run=False,
+            target=target,
+        )
+
+    detach.assert_awaited_once()
+    delete.assert_awaited_once()
 
 
 def test_create_session_rejects_nested_metadata(
@@ -2383,7 +3669,7 @@ def test_create_session_codex_route_persists_owned_credential(
 ) -> None:
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
         side_effect=fastapi.HTTPException(
             status_code=402,
@@ -2413,7 +3699,7 @@ def test_create_session_microsoft_route_persists_owned_credential(
 ) -> None:
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
     codex_gate = mocker.patch.object(
@@ -2455,7 +3741,7 @@ def test_create_session_hosted_defaults_to_platform_with_codex_connected(
     lookup.return_value = [credential]
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -2467,7 +3753,9 @@ def test_create_session_hosted_defaults_to_platform_with_codex_connected(
     assert mock_create.call_args.kwargs["llm_auth_provider"] == "platform"
     assert mock_create.call_args.kwargs["llm_credential_id"] is None
     lookup.assert_any_await(test_user_id, "codex")
-    mock_paywall.assert_awaited_once_with(test_user_id)
+    mock_paywall.assert_awaited_once_with(
+        test_user_id, "test-org", name_the_owner=True, on_screen="test-org"
+    )
 
 
 def test_create_session_self_hosted_defaults_to_codex_when_unconfigured(
@@ -2481,7 +3769,7 @@ def test_create_session_self_hosted_defaults_to_codex_when_unconfigured(
     ]
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -2547,7 +3835,7 @@ def test_create_session_self_hosted_rejects_invalid_codex_as_unconfigured(
     ]
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -2570,7 +3858,7 @@ def test_create_session_self_hosted_requires_selection_for_multiple_codex_routes
     ]
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -2588,7 +3876,7 @@ def test_create_session_respects_explicit_platform_route(
     lookup = chat_transports.credentials_manager.store.get_creds_by_provider
     mock_create = _mock_create_chat_session(mocker)
     mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -2606,7 +3894,7 @@ def test_create_session_platform_route_still_enforces_paywall(
 ) -> None:
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
         side_effect=fastapi.HTTPException(
             status_code=402,
@@ -2757,6 +4045,160 @@ def test_create_session_maps_raced_expert_validation_to_404(
     assert response.json() == {"detail": "Expert not found"}
 
 
+def test_create_session_looks_the_expert_up_alongside_the_connection(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """Neither lookup waits for the other: read one after another, the first
+    would never finish."""
+    mock_create = _mock_create_chat_session(mocker)
+    mocker.patch(
+        "backend.api.features.chat.admission.enforce_entitlement",
+        new_callable=AsyncMock,
+    )
+    barrier: dict = {"started": 0, "event": None}
+
+    async def both_started() -> None:
+        if barrier["event"] is None:
+            barrier["event"] = asyncio.Event()
+        barrier["started"] += 1
+        if barrier["started"] == 2:
+            barrier["event"].set()
+        await asyncio.wait_for(barrier["event"].wait(), timeout=5)
+
+    async def expert(*_args):
+        await both_started()
+        return _make_expert("expert-1")
+
+    async def route(*_args):
+        await both_started()
+        return ("platform", None)
+
+    mocker.patch(
+        "backend.api.features.chat.routes.experts_db.get_expert", side_effect=expert
+    )
+    mocker.patch.object(
+        chat_routes, "_resolve_new_session_llm_route", side_effect=route
+    )
+
+    response = client.post("/sessions", json={"expert_id": "expert-1"})
+
+    assert response.status_code == 200
+    assert mock_create.call_args.kwargs["expert_id"] == "expert-1"
+
+
+@pytest.mark.parametrize(
+    "expert", [None, _make_expert(is_archived=True)], ids=["missing", "archived"]
+)
+def test_create_session_reports_a_missing_or_archived_expert_before_a_bad_connection(
+    mocker: pytest_mock.MockerFixture,
+    expert,
+) -> None:
+    """Both lookups fail: the expert's 404 wins, as when it was looked up
+    first."""
+    mock_create = _mock_create_chat_session(mocker)
+    _mock_get_expert(mocker, expert)
+    mocker.patch.object(
+        chat_routes,
+        "_resolve_new_session_llm_route",
+        side_effect=fastapi.HTTPException(
+            status_code=422, detail="codex_credential_required"
+        ),
+    )
+
+    response = client.post(
+        "/sessions", json={"expert_id": "expert-1", "llm_auth_provider": "codex"}
+    )
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Expert not found"}
+    mock_create.assert_not_called()
+
+
+def test_create_session_reports_a_failed_expert_lookup_before_a_bad_connection(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """The expert lookup errors and the connection is bad: the lookup's error
+    surfaces, as when it ran first, rather than reading as a missing expert."""
+    mock_create = _mock_create_chat_session(mocker)
+    mocker.patch(
+        "backend.api.features.chat.routes.experts_db.get_expert",
+        new_callable=AsyncMock,
+        side_effect=RuntimeError("expert lookup failed"),
+    )
+    mocker.patch.object(
+        chat_routes,
+        "_resolve_new_session_llm_route",
+        side_effect=fastapi.HTTPException(
+            status_code=422, detail="codex_credential_required"
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="expert lookup failed"):
+        client.post(
+            "/sessions", json={"expert_id": "expert-1", "llm_auth_provider": "codex"}
+        )
+    mock_create.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_create_session_abandoned_mid_lookup_leaves_no_lookup_running(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """The client goes away while the expert and the connection are being
+    looked up: every lookup stops with the request, the connection's three
+    reads included, and nothing is created."""
+    mock_create = _mock_create_chat_session(mocker)
+    started: list[str] = []
+    stopped: list[str] = []
+    all_started = asyncio.Event()
+
+    async def lookup(name: str) -> None:
+        started.append(name)
+        if len(started) == 4:
+            all_started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            stopped.append(name)
+            raise
+
+    async def expert(*_args) -> None:
+        await lookup("expert")
+
+    async def connections(_user_id: str, provider: str) -> None:
+        await lookup("chatgpt" if provider == "codex" else "microsoft")
+
+    async def saved_default(_user_id: str) -> None:
+        await lookup("saved default")
+
+    mocker.patch(
+        "backend.api.features.chat.routes.experts_db.get_expert", side_effect=expert
+    )
+    chat_transports.credentials_manager.store.get_creds_by_provider.side_effect = (
+        connections
+    )
+    chat_transports.user_db().get_user_default_chat_route.side_effect = saved_default
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as async_client:
+        request = asyncio.create_task(
+            async_client.post("/sessions", json={"expert_id": "expert-1"})
+        )
+        try:
+            await asyncio.wait_for(all_started.wait(), timeout=5)
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+        finally:
+            request.cancel()
+            await asyncio.gather(request, return_exceptions=True)
+
+    assert sorted(started) == ["chatgpt", "expert", "microsoft", "saved default"]
+    assert sorted(stopped) == sorted(started)
+    mock_create.assert_not_called()
+
+
 def test_create_session_maps_missing_personal_org_to_503(
     mocker: pytest_mock.MockerFixture,
 ) -> None:
@@ -2817,10 +4259,19 @@ def _mock_stream_queue_internals(
     push_length: int | None = 1,
 ):
     """Mock dependencies for the pending-message queue path."""
+    mocker.patch.object(
+        chat_routes, "pending_message_was_received", AsyncMock(return_value=False)
+    )
+    mocker.patch.object(
+        chat_routes, "chat_message_has_assistant_reply", AsyncMock(return_value=None)
+    )
     if session_exists:
         mock_session = mocker.MagicMock()
         mock_session.id = "sess-1"
         mock_session.expert_id = None
+        # A chat in the user's personal organization.
+        mock_session.organization_id = None
+        mock_session.archived_at = None
         mocker.patch(
             "backend.api.features.chat.routes._validate_and_get_session",
             new_callable=AsyncMock,
@@ -2911,12 +4362,8 @@ def test_queue_pending_message_same_message_id_is_buffered_once(
     the turn ended is answered as accepted rather than 409 (which would send
     the client to POST /stream with the message all over again)."""
     _mock_stream_queue_internals(mocker)
-    _mock_client_message_claims(mocker)
-    push = mocker.patch(
-        "backend.copilot.pending_message_helpers.push_pending_message_if_session_running",
-        new_callable=AsyncMock,
-        return_value=1,
-    )
+    claims = _mock_client_message_claims(mocker)
+    push = _mock_pending_push(mocker, claims)
     body = {"message": "follow-up", "message_id": "client-click-id"}
 
     for _ in range(2):
@@ -3188,7 +4635,7 @@ def test_get_pending_messages_returns_200_with_empty_buffer(
     mocker.patch(
         "backend.api.features.chat.routes._validate_and_get_session",
         new_callable=AsyncMock,
-        return_value=mocker.MagicMock(),
+        return_value=mocker.MagicMock(archived_at=None),
     )
     mocker.patch(
         "backend.api.features.chat.routes.peek_pending_messages",
@@ -3211,7 +4658,7 @@ def test_get_pending_messages_returns_queued_messages(
     mocker.patch(
         "backend.api.features.chat.routes._validate_and_get_session",
         new_callable=AsyncMock,
-        return_value=mocker.MagicMock(),
+        return_value=mocker.MagicMock(archived_at=None),
     )
     mocker.patch(
         "backend.api.features.chat.routes.peek_pending_messages",
@@ -3258,6 +4705,21 @@ class TestStripInjectedContext:
     @staticmethod
     def _msg(role: str, content):
         return {"role": role, "content": content}
+
+    @pytest.mark.parametrize("role", ["user", "assistant"])
+    def test_hides_whose_turn_it_was(self, role: str) -> None:
+        """Only the server reads the trees. The saved message keeps them."""
+        metadata = {
+            "held_call": {"outcome": "approved"},
+            HELD_IN_TREES_KEY: ["task-tree"],
+            TREE_KEY: "task-tree",
+        }
+        message = {**self._msg(role, "Done"), "metadata": metadata}
+
+        result = _strip_injected_context(message)
+
+        assert result["metadata"] == {"held_call": {"outcome": "approved"}}
+        assert message["metadata"] is metadata and len(metadata) == 3
 
     def test_strips_well_formed_prefix(self) -> None:
 
@@ -3379,8 +4841,11 @@ def _make_session_info(
     source_platform: str | None = None,
     is_pinned: bool = False,
     expert_id: str | None = None,
+    organization_id: str | None = "test-org",
+    team_id: str | None = "test-team",
 ):
-    """Build a minimal ChatSessionInfo-like mock."""
+    """Build a minimal ChatSessionInfo-like mock, by default in the org and
+    team of the request context ``mock_jwt_user`` gives every test."""
     from backend.copilot.model import ChatSessionInfo, ChatSessionMetadata
 
     return ChatSessionInfo(
@@ -3393,6 +4858,8 @@ def _make_session_info(
         metadata=ChatSessionMetadata(source_platform=source_platform),
         is_pinned=is_pinned,
         expert_id=expert_id,
+        organization_id=organization_id,
+        team_id=team_id,
     )
 
 
@@ -3450,6 +4917,35 @@ def test_list_sessions_returns_source_platform(
 
     assert response.status_code == 200
     assert response.json()["sessions"][0]["source_platform"] == "discord"
+
+
+def test_list_sessions_includes_team_tenancy(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """Session rows surface team_id/organization_id for list badges (SECRT-2488)."""
+    session = _make_session_info("sess-team", organization_id="org-1", team_id="team-7")
+    mocker.patch(
+        "backend.api.features.chat.routes.get_user_sessions",
+        new_callable=AsyncMock,
+        return_value=([session], 1),
+    )
+    mock_redis = MagicMock()
+    mock_pipe = MagicMock()
+    mock_pipe.hget = MagicMock(return_value=None)
+    mock_pipe.execute = AsyncMock(return_value=["done"])
+    mock_redis.pipeline = MagicMock(return_value=mock_pipe)
+    mocker.patch(
+        "backend.api.features.chat.routes.get_redis_async",
+        new_callable=AsyncMock,
+        return_value=mock_redis,
+    )
+
+    response = client.get("/sessions")
+
+    assert response.status_code == 200
+    row = response.json()["sessions"][0]
+    assert row["team_id"] == "team-7"
+    assert row["organization_id"] == "org-1"
 
 
 def test_list_sessions_returns_is_pinned(
@@ -3602,11 +5098,136 @@ def test_list_sessions_empty(mocker: pytest_mock.MockerFixture) -> None:
     assert data["sessions"] == []
 
 
+def test_list_sessions_passes_the_otto_scope_and_pinned_filter(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """Paging through Otto's group asks for his own chats, unpinned when the
+    sidebar lists pinned chats on their own."""
+    mock_get = mocker.patch(
+        "backend.api.features.chat.routes.get_user_sessions",
+        new_callable=AsyncMock,
+        return_value=([], 0),
+    )
+
+    response = client.get("/sessions?autopilot_only=true&pinned=false")
+
+    assert response.status_code == 200
+    assert mock_get.await_args.kwargs["autopilot_only"] is True
+    assert mock_get.await_args.kwargs["pinned"] is False
+
+
+def test_list_sessions_rejects_an_expert_and_the_otto_scope_together(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mock_get = mocker.patch(
+        "backend.api.features.chat.routes.get_user_sessions",
+        new_callable=AsyncMock,
+    )
+
+    response = client.get("/sessions?expert_id=expert-1&autopilot_only=true")
+
+    assert response.status_code == 400
+    mock_get.assert_not_awaited()
+
+
+def test_list_session_groups_returns_each_group_with_its_real_total(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """Each group carries the count of all its chats next to the few listed,
+    and the running chat is marked wherever it is listed."""
+    maria = _make_session_info("sess-maria", expert_id="expert-maria")
+    otto = _make_session_info("sess-otto")
+    pinned = _make_session_info("sess-pinned", is_pinned=True)
+    mock_groups = mocker.patch(
+        "backend.api.features.chat.routes.get_user_session_groups",
+        new_callable=AsyncMock,
+        return_value=(
+            [
+                ChatSessionGroup(expert_id="expert-maria", total=17, sessions=[maria]),
+                ChatSessionGroup(expert_id=None, total=29, sessions=[otto]),
+            ],
+            [pinned],
+        ),
+    )
+    mock_redis = MagicMock()
+    mock_pipe = MagicMock()
+    mock_pipe.hget = MagicMock(return_value=None)
+    # Read in the order the route asks: pinned first, then each group's chats.
+    mock_pipe.execute = AsyncMock(return_value=["done", "running", None])
+    mock_redis.pipeline = MagicMock(return_value=mock_pipe)
+    mocker.patch(
+        "backend.api.features.chat.routes.get_redis_async",
+        new_callable=AsyncMock,
+        return_value=mock_redis,
+    )
+
+    response = client.get(
+        "/session-groups?min_per_group=5&limit=40&pinned_separately=true"
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert [(g["expert_id"], g["total"]) for g in data["groups"]] == [
+        ("expert-maria", 17),
+        (None, 29),
+    ]
+    assert [
+        (s["id"], s["is_processing"]) for g in data["groups"] for s in g["sessions"]
+    ] == [("sess-maria", True), ("sess-otto", False)]
+    assert [(s["id"], s["is_pinned"]) for s in data["pinned"]] == [
+        ("sess-pinned", True)
+    ]
+    assert mock_groups.await_args.args[1:] == (5, 40)
+    assert mock_groups.await_args.kwargs["pinned_separately"] is True
+
+
+def test_list_session_groups_with_no_chats_skips_redis(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocker.patch(
+        "backend.api.features.chat.routes.get_user_session_groups",
+        new_callable=AsyncMock,
+        return_value=([], []),
+    )
+    mock_redis = mocker.patch(
+        "backend.api.features.chat.routes.get_redis_async",
+        new_callable=AsyncMock,
+    )
+
+    response = client.get("/session-groups")
+
+    assert response.status_code == 200
+    assert response.json() == {"groups": [], "pinned": []}
+    mock_redis.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "query", ["min_per_group=0", "min_per_group=21", "limit=0", "limit=101"]
+)
+def test_list_session_groups_rejects_sizes_out_of_range(
+    mocker: pytest_mock.MockerFixture, query: str
+) -> None:
+    mock_groups = mocker.patch(
+        "backend.api.features.chat.routes.get_user_session_groups",
+        new_callable=AsyncMock,
+    )
+
+    response = client.get(f"/session-groups?{query}")
+
+    assert response.status_code == 422
+    mock_groups.assert_not_awaited()
+
+
 # ─── delete_session ───────────────────────────────────────────────────
 
 
 def test_delete_session_success(mocker: pytest_mock.MockerFixture) -> None:
     """DELETE /sessions/{id} returns 204 when deleted successfully."""
+    mocker.patch(
+        "backend.api.features.chat.routes.get_chat_session_metadata",
+        new_callable=AsyncMock,
+        return_value=_make_session_info("sess-1"),
+    )
     mocker.patch(
         "backend.api.features.chat.routes.delete_chat_session",
         new_callable=AsyncMock,
@@ -3615,7 +5236,7 @@ def test_delete_session_success(mocker: pytest_mock.MockerFixture) -> None:
     # Patch use_e2b_sandbox env-var to disable E2B so the route skips sandbox cleanup.
     # Patching the Pydantic property directly doesn't work (Pydantic v2 intercepts
     # attribute setting on BaseSettings instances and raises AttributeError).
-    mocker.patch.dict("os.environ", {"USE_E2B_SANDBOX": "false"})
+    mocker.patch.dict("os.environ", {"CHAT_USE_E2B_SANDBOX": "false"})
 
     response = client.delete("/sessions/sess-1")
 
@@ -3624,6 +5245,11 @@ def test_delete_session_success(mocker: pytest_mock.MockerFixture) -> None:
 
 def test_delete_session_not_found(mocker: pytest_mock.MockerFixture) -> None:
     """DELETE /sessions/{id} returns 404 when session not found or not owned."""
+    mocker.patch(
+        "backend.api.features.chat.routes.get_chat_session_metadata",
+        new_callable=AsyncMock,
+        return_value=None,
+    )
     mocker.patch(
         "backend.api.features.chat.routes.delete_chat_session",
         new_callable=AsyncMock,
@@ -3642,6 +5268,11 @@ def test_delete_session_without_e2b_spawns_no_cleanup(
     mocker: pytest_mock.MockerFixture,
 ) -> None:
     """With E2B inactive the delete starts no sandbox-kill task."""
+    mocker.patch(
+        "backend.api.features.chat.routes.get_chat_session_metadata",
+        new_callable=AsyncMock,
+        return_value=_make_session_info("sess-1"),
+    )
     mocker.patch(
         "backend.api.features.chat.routes.delete_chat_session",
         new_callable=AsyncMock,
@@ -3667,6 +5298,11 @@ def test_delete_session_kills_sandbox_in_background(
 ) -> None:
     """The E2B sandbox kill is handed to a background task, not awaited inline."""
     mocker.patch(
+        "backend.api.features.chat.routes.get_chat_session_metadata",
+        new_callable=AsyncMock,
+        return_value=_make_session_info("sess-1"),
+    )
+    mocker.patch(
         "backend.api.features.chat.routes.delete_chat_session",
         new_callable=AsyncMock,
         return_value=True,
@@ -3676,13 +5312,21 @@ def test_delete_session_kills_sandbox_in_background(
         "ChatConfig",
         return_value=SimpleNamespace(e2b_active=True, e2b_api_key="test-e2b-key"),
     )
+    mocker.patch.object(
+        chat_routes, "cached_chat_sandbox_id", AsyncMock(return_value="sb-1")
+    )
+    # Forgotten before the response; only the kill waits.
+    forget = mocker.patch.object(chat_routes, "forget_chat_sandbox", AsyncMock())
     kill = mocker.patch.object(chat_routes, "kill_sandbox", new_callable=AsyncMock)
     spawn = mocker.patch.object(chat_routes, "spawn_background_task")
 
     response = client.delete("/sessions/sess-1")
 
     assert response.status_code == 204
-    kill.assert_called_once_with("sess-1", "test-e2b-key")
+    forget.assert_awaited_once_with("sess-1", "sb-1")
+    kill.assert_called_once_with(
+        "sess-1", "test-e2b-key", user_id=TEST_USER_ID, sandbox_id="sb-1"
+    )
     kill.assert_not_awaited()
     spawn.assert_called_once()
     assert spawn.call_args.kwargs["name"] == "e2b-session-kill-sess-1"
@@ -3690,6 +5334,54 @@ def test_delete_session_kills_sandbox_in_background(
 
 
 # ─── cancel_session_task ──────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("deleted", [True, False])
+def test_delete_local_session_only_cleans_up_after_deletion(
+    mocker: pytest_mock.MockerFixture, deleted: bool
+) -> None:
+    session = _make_session_info()
+    session.metadata.execution_target = chat_routes.LocalExecutionTargetMetadata(
+        machine_id="machine-1",
+        directory_ref="directory-1",
+        allowed_root="/workspace",
+        root_fingerprint="a" * 64,
+        root_grant="grant-1",
+    )
+    mocker.patch.object(
+        chat_routes, "get_chat_session_metadata", AsyncMock(return_value=session)
+    )
+    delete = mocker.patch.object(
+        chat_routes, "delete_chat_session", AsyncMock(return_value=deleted)
+    )
+
+    async def presence_after_delete(*args, **kwargs):
+        delete.assert_awaited_once()
+        return None
+
+    presence = mocker.patch.object(
+        chat_routes,
+        "get_machine_presence",
+        AsyncMock(side_effect=presence_after_delete),
+    )
+    detach = mocker.patch.object(chat_routes, "detach_machine_session", AsyncMock())
+    manager = MagicMock()
+    manager.close_existing_session = AsyncMock()
+    mocker.patch.object(chat_routes, "get_shim_manager", return_value=manager)
+    mocker.patch.object(chat_routes, "kill_sandbox", AsyncMock())
+    mocker.patch.dict("os.environ", {"CHAT_USE_E2B_SANDBOX": "false"})
+
+    response = client.delete("/sessions/sess-1")
+
+    assert response.status_code == (204 if deleted else 404)
+    manager.get_or_create_shim_for_session.assert_not_called()
+    if deleted:
+        detach.assert_awaited_once_with(None, "sess-1")
+        manager.close_existing_session.assert_awaited_once_with("sess-1")
+    else:
+        presence.assert_not_awaited()
+        detach.assert_not_awaited()
+        manager.close_existing_session.assert_not_awaited()
 
 
 def _mock_validate_session(
@@ -3703,6 +5395,10 @@ def _mock_validate_session(
         "backend.api.features.chat.routes._validate_and_get_session",
         new_callable=AsyncMock,
         return_value=dummy,
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.clear_pending_messages_unsafe",
+        new_callable=AsyncMock,
     )
 
 
@@ -3775,12 +5471,14 @@ def test_cancel_session_releases_orphan_running(
                 updated_at=stale,
                 metadata=ChatSessionMetadata(),
                 chat_status="running",
+                organization_id="test-org",
+                team_id="test-team",
             )
         ),
     )
-    mock_release = AsyncMock()
+    mock_release = AsyncMock(return_value=True)
     mocker.patch(
-        "backend.api.features.chat.routes.active_turns.release_turn_slot",
+        "backend.api.features.chat.routes.cancel_orphaned_background_subtasks",
         new=mock_release,
     )
 
@@ -3790,7 +5488,7 @@ def test_cancel_session_releases_orphan_running(
     data = response.json()
     assert data["cancelled"] is True
     assert data["reason"] == "orphan_released"
-    mock_release.assert_awaited_once()
+    mock_release.assert_awaited_once_with(TEST_USER_ID, "sess-1", stale)
 
 
 def test_cancel_session_skips_orphan_release_within_race_window(
@@ -3859,6 +5557,95 @@ def test_cancel_session_dequeues_when_queued(
     assert data["reason"] == "dequeued"
 
 
+@pytest.mark.parametrize(
+    ("stored", "streams", "steps"),
+    [
+        ("running", True, ["hold", "subtasks of turn-1", "tell the executor"]),
+        # Not running after all, or waiting for a slot: the queue is asked.
+        ("running", False, ["hold", "subtasks", "queued?", "queued?"]),
+        ("queued", True, ["hold", "subtasks", "queued?", "queued?"]),
+    ],
+)
+def test_cancel_goes_straight_to_the_executor_only_for_a_running_turn(
+    mocker: pytest_mock.MockerFixture, stored: str, streams: bool, steps: list[str]
+) -> None:
+    """The steps for a queued chat match nothing on a running one, and each is
+    a wait between the user's Stop and the reply stopping. Subtasks are still
+    cancelled first: one could wake the chat as its turn ends."""
+    from backend.copilot.stream_registry import ActiveSession
+
+    _mock_validate_session(mocker)
+    chat_routes._validate_and_get_session.return_value.chat_status = stored
+    done: list[str] = []
+
+    def step(name: str, result: object = None) -> AsyncMock:
+        async def record(*args: object, **_: object) -> object:
+            turn = f" of {args[2]}" if name == "subtasks" and len(args) > 2 else ""
+            done.append(name + turn)
+            return result
+
+        return AsyncMock(side_effect=record)
+
+    mocker.patch.object(chat_routes, "stop_follow_ups", step("hold", []))
+    mocker.patch.object(chat_routes, "cancel_background_subtasks", step("subtasks"))
+    mocker.patch.object(
+        chat_routes,
+        "background_task_db",
+        return_value=MagicMock(
+            cancel_queued_background_followup=step("queued?", False)
+        ),
+    )
+    mocker.patch.object(
+        chat_routes.turn_queue, "cancel_queued_turn", step("queued?", False)
+    )
+    mocker.patch.object(chat_routes, "enqueue_cancel_task", step("tell the executor"))
+    mocker.patch.object(chat_routes, "_CANCEL_CONFIRM_POLL_INTERVAL_SECONDS", 0.01)
+    turn = ActiveSession(
+        session_id="sess-1",
+        user_id=TEST_USER_ID,
+        tool_call_id="chat_stream",
+        tool_name="chat",
+        turn_id="turn-1",
+    )
+    mocker.patch.object(
+        chat_routes.stream_registry,
+        "get_active_session",
+        AsyncMock(return_value=(turn if streams else None, "0-0")),
+    )
+    mocker.patch.object(
+        chat_routes.stream_registry, "get_session", AsyncMock(return_value=None)
+    )
+
+    response = client.post("/sessions/sess-1/cancel")
+
+    assert response.status_code == 200
+    assert response.json()["cancelled"] is True
+    assert done[: len(steps)] == steps
+    assert ("tell the executor" in done) is streams
+    if stored == "running" and streams:
+        assert done == steps
+
+
+def test_cancel_by_someone_whose_access_ended_stops_nothing(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    session = _make_session_info()
+    session.chat_status = "running"
+    mocker.patch.object(
+        chat_routes, "get_chat_session_metadata", AsyncMock(return_value=session)
+    )
+    access = mocker.patch.object(
+        chat_routes, "has_live_resource_access", AsyncMock(return_value=False)
+    )
+    stop = mocker.patch.object(chat_routes, "_cancel_session_task_live")
+
+    response = client.post("/sessions/sess-1/cancel")
+
+    assert response.status_code == 404
+    assert access.await_args.args[-1] == "execute"
+    stop.assert_not_called()
+
+
 def test_cancel_session_enqueues_cancel_and_confirms(
     mocker: pytest_mock.MockerFixture,
 ) -> None:
@@ -3900,7 +5687,8 @@ def test_cancel_session_enqueues_cancel_and_confirms(
 
     assert response.status_code == 200
     assert response.json()["cancelled"] is True
-    mock_enqueue.assert_called_once_with("sess-1")
+    # The executor ignores a cancel for a turn it no longer runs.
+    mock_enqueue.assert_called_once_with("sess-1", "turn-1")
 
 
 def test_cancel_session_timeout_completes_as_cancelled_not_as_an_error(
@@ -3999,8 +5787,8 @@ def test_cancel_confirms_once_the_next_turn_holds_the_session(
 
     assert response.json()["cancelled"] is True
     mock_registry.mark_session_completed.assert_not_awaited()
-    # Only the up-front clear; the next turn's follow-ups stay queued.
-    clear_pending.assert_awaited_once()
+    # No clear once the next turn holds the session; its follow-ups stay queued.
+    clear_pending.assert_not_awaited()
 
 
 def test_cancel_session_clears_pending_buffer(
@@ -4008,45 +5796,28 @@ def test_cancel_session_clears_pending_buffer(
 ) -> None:
     """Cancelling a turn must drop any queued follow-ups so they don't
     leak into the next unrelated turn (the pending buffer only exists to
-    feed the running turn).  Regression test for the orphan-pending bug:
-    before the fix, cancel published the executor event but left the
-    Redis buffer intact until its 1h TTL."""
+    feed the running turn), and report them for the client to give back."""
     _mock_validate_session(mocker)
     mocker.patch(
         "backend.copilot.turn_queue.cancel_queued_turn",
         new=AsyncMock(return_value=True),
     )
-    mock_clear = mocker.patch(
-        "backend.api.features.chat.routes.clear_pending_messages_unsafe",
-        new_callable=AsyncMock,
+    mock_stop = mocker.patch.object(
+        chat_routes,
+        "stop_follow_ups",
+        new=AsyncMock(
+            return_value=[
+                pending_messages_module.PendingMessage(content="typed before")
+            ]
+        ),
     )
 
     response = client.post("/sessions/sess-1/cancel")
 
     assert response.status_code == 200
     assert response.json()["cancelled"] is True
-    mock_clear.assert_awaited_once_with("sess-1")
-
-
-def test_cancel_session_survives_pending_clear_failure(
-    mocker: pytest_mock.MockerFixture,
-) -> None:
-    """A Redis hiccup while clearing the pending buffer must not block the
-    cancel itself — the clear is best-effort cleanup, the cancel is not."""
-    _mock_validate_session(mocker)
-    mocker.patch(
-        "backend.copilot.turn_queue.cancel_queued_turn",
-        new=AsyncMock(return_value=True),
-    )
-    mocker.patch(
-        "backend.api.features.chat.routes.clear_pending_messages_unsafe",
-        new=AsyncMock(side_effect=RuntimeError("redis down")),
-    )
-
-    response = client.post("/sessions/sess-1/cancel")
-
-    assert response.status_code == 200
-    assert response.json()["cancelled"] is True
+    assert response.json()["discarded_messages"] == ["typed before"]
+    mock_stop.assert_awaited_once_with("sess-1")
 
 
 def test_cancel_session_reclears_pending_buffer_after_running_settles(
@@ -4054,10 +5825,9 @@ def test_cancel_session_reclears_pending_buffer_after_running_settles(
 ) -> None:
     """The running path must clear the buffer a second time after the turn
     is confirmed stopped.  The first clear only drops what existed when
-    cancel started; a follow-up CAS-pushed during the 0-5s cancel window
-    (stream meta still ``status='running'``) would otherwise survive and
-    leak into the next turn.  Re-clearing once status flips out of running —
-    when the CAS gate rejects new writes — closes that race."""
+    cancel started; the Stop's hold keeps HTTP sends out after it, but an
+    internal sender writes past that gate during the 0-5s cancel window and
+    would otherwise leak into the next turn."""
     from backend.copilot.stream_registry import ActiveSession
 
     _mock_validate_session(mocker)
@@ -4089,6 +5859,9 @@ def test_cancel_session_reclears_pending_buffer_after_running_settles(
         "backend.api.features.chat.routes.enqueue_cancel_task",
         new_callable=AsyncMock,
     )
+    mock_stop = mocker.patch.object(
+        chat_routes, "stop_follow_ups", new=AsyncMock(return_value=[])
+    )
     mock_clear = mocker.patch(
         "backend.api.features.chat.routes.clear_pending_messages_unsafe",
         new_callable=AsyncMock,
@@ -4098,9 +5871,9 @@ def test_cancel_session_reclears_pending_buffer_after_running_settles(
 
     assert response.status_code == 200
     assert response.json()["cancelled"] is True
-    # Once up front, once after the turn settles.
-    assert mock_clear.await_count == 2
-    assert all(call.args == ("sess-1",) for call in mock_clear.await_args_list)
+    # Taken up front, cleared again after the turn settles.
+    mock_stop.assert_awaited_once_with("sess-1")
+    mock_clear.assert_awaited_once_with("sess-1")
 
 
 # ─── session_assign_user ──────────────────────────────────────────────
@@ -4153,6 +5926,7 @@ def _mock_reset_internals(
     acquire_lock: bool = True,
     reset_daily: bool = True,
     remaining_balance: int = 9_000,
+    team_org: bool = False,
 ):
     """Set up all dependencies for reset_copilot_usage tests."""
     from backend.copilot.rate_limit import CoPilotUsageStatus, UsageWindow
@@ -4160,6 +5934,11 @@ def _mock_reset_internals(
     mocker.patch.object(chat_routes.config, "rate_limit_reset_cost", cost)
     mocker.patch.object(chat_routes.config, "max_daily_resets", 3)
     mocker.patch.object(chat_routes.settings.config, "enable_credit", enable_credit)
+    mocker.patch(
+        "backend.api.features.chat.routes.org_plan_decides",
+        new_callable=AsyncMock,
+        return_value=team_org,
+    )
 
     mocker.patch(
         "backend.api.features.chat.routes.get_global_rate_limits",
@@ -4398,6 +6177,20 @@ def test_reset_usage_returns_402_when_insufficient_credits(
     assert response.status_code == 402
 
 
+def test_reset_usage_returns_409_in_a_team_org(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """A team organization's plan sets each member's limits there, so a reset
+    in one is refused before any credits are charged."""
+    mock_credit = _mock_reset_internals(mocker, team_org=True)
+
+    response = client.post("/usage/reset")
+
+    assert response.status_code == 409
+    assert "team organization" in response.json()["detail"]
+    mock_credit.spend_credits.assert_not_awaited()
+
+
 def test_reset_usage_success(mocker: pytest_mock.MockerFixture) -> None:
     """POST /usage/reset returns 200 with updated usage on success."""
     _mock_reset_internals(mocker, remaining_balance=8_900)
@@ -4431,8 +6224,51 @@ def test_reset_usage_refunds_on_redis_failure(
 # ─── resume_session_stream ───────────────────────────────────────────
 
 
+@pytest.fixture
+def resumed_chat(mocker: pytest_mock.MockerFixture):
+    """The chat a resume reads, still open; a test archives it to reset it."""
+    chat = _make_session_info(expert_id="expert-1")
+    mocker.patch(
+        "backend.api.features.chat.routes.get_chat_session_metadata",
+        new=AsyncMock(return_value=chat),
+    )
+    return chat
+
+
+@pytest.mark.parametrize("query", ["", "?turn=turn-1&after=0-0"])
+def test_resume_session_stream_of_a_reset_experts_chat_says_it_was_removed(
+    mocker: pytest_mock.MockerFixture, resumed_chat, query: str
+) -> None:
+    """A finished turn of a chat a reset removed stays in Redis until it
+    expires; resuming it answers like opening the chat, not with the turn."""
+    resumed_chat.archived_at = datetime.now(UTC)
+    mock_registry = MagicMock()
+    mocker.patch("backend.api.features.chat.routes.stream_registry", mock_registry)
+    find = mocker.patch(
+        "backend.api.features.chat.removed_chat.prisma.models.Expert.prisma"
+    )
+    expert = MagicMock(id="expert-1", isArchived=False)
+    expert.name = "Remy"
+    find.return_value.find_first = AsyncMock(return_value=expert)
+
+    response = client.get(f"/sessions/sess-1/stream{query}")
+
+    assert response.status_code == 410
+    assert response.json() == {
+        "detail": {
+            "type": "chat_removed",
+            "expert_id": "expert-1",
+            "expert_name": "Remy",
+            "message": "This chat was removed when Remy was reset.",
+        }
+    }
+    mock_registry.subscribe_to_turn.assert_not_called()
+    mock_registry.get_active_session.assert_not_called()
+    mock_registry.subscribe_to_session.assert_not_called()
+
+
 def test_resume_session_stream_no_active_session(
-    mocker: pytest_mock.MockerFixture,
+    mocker: pytest_mock.MockerFixture, resumed_chat
 ) -> None:
     """GET /sessions/{id}/stream returns 204 when no active session."""
     mock_registry = MagicMock()
@@ -4445,7 +6281,7 @@ def test_resume_session_stream_no_active_session(
 
 
 def test_resume_session_stream_no_subscriber_queue(
-    mocker: pytest_mock.MockerFixture,
+    mocker: pytest_mock.MockerFixture, resumed_chat
 ) -> None:
     """GET /sessions/{id}/stream returns 204 when subscribe_to_session returns None."""
     from backend.copilot.stream_registry import ActiveSession
@@ -4470,6 +6306,7 @@ def test_resume_session_stream_no_subscriber_queue(
         session_id="sess-1",
         user_id=TEST_USER_ID,
         last_message_id="0-0",
+        shared=False,
     )
 
 
@@ -4480,7 +6317,9 @@ def test_disconnect_stream_returns_204_and_awaits_registry(
     mocker: pytest_mock.MockerFixture,
     test_user_id: str,
 ) -> None:
-    mock_session = MagicMock()
+    mock_session = MagicMock(
+        organization_id="test-org", team_id="test-team", is_multiplayer=False
+    )
     mocker.patch(
         "backend.api.features.chat.routes.get_chat_session_metadata",
         new_callable=AsyncMock,
@@ -4496,6 +6335,27 @@ def test_disconnect_stream_returns_204_and_awaits_registry(
 
     assert response.status_code == 204
     mock_disconnect.assert_awaited_once_with("sess-1")
+
+
+def test_disconnect_stream_leaves_the_others_in_a_multiplayer_chat_connected(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocker.patch(
+        "backend.api.features.chat.routes.get_chat_session_metadata",
+        new_callable=AsyncMock,
+        return_value=MagicMock(
+            organization_id="test-org", team_id="test-team", is_multiplayer=True
+        ),
+    )
+    mock_disconnect = mocker.patch(
+        "backend.api.features.chat.routes.stream_registry.disconnect_all_listeners",
+        new_callable=AsyncMock,
+    )
+
+    response = client.delete("/sessions/sess-1/stream")
+
+    assert response.status_code == 204
+    mock_disconnect.assert_not_awaited()
 
 
 def test_disconnect_stream_returns_404_when_session_missing(
@@ -4574,6 +6434,150 @@ def test_get_session_returns_backward_paginated(
     assert "newest_sequence" not in data
 
 
+@pytest.mark.parametrize("first, has_older", [(1, True), (0, False)])
+def test_get_session_of_a_running_turn_holds_the_rows_its_checkpoint_counts(
+    mocker: pytest_mock.MockerFixture, first: int, has_older: bool
+) -> None:
+    """A turn longer than the page is returned from its checkpoint's first row;
+    one that starts the chat leaves nothing older to page to."""
+    page, mock_paginate = _make_paginated_messages(mocker, has_more=True)
+    page.messages = [ChatMessage(role="assistant", content="hi", sequence=60)]
+    page.oldest_sequence = 60
+    turn_rows = PaginatedMessages(
+        messages=[
+            ChatMessage(role="assistant", content="hi", sequence=sequence)
+            for sequence in range(first, 60)
+        ],
+        has_more=False,
+        oldest_sequence=first,
+        session=page.session,
+    )
+    mock_paginate.side_effect = [page, turn_rows]
+    running = chat_routes.stream_registry.ActiveSession(
+        session_id="sess-1",
+        user_id=TEST_USER_ID,
+        tool_call_id="",
+        tool_name="",
+        turn_id="turn-1",
+        checkpoint=chat_routes.stream_registry.TurnCheckpoint(
+            entry_id="9-0", rows=56, sequence=first
+        ),
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.stream_registry.get_active_session",
+        new_callable=AsyncMock,
+        return_value=(running, "9-0"),
+    )
+
+    response = client.get("/sessions/sess-1")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert [m["sequence"] for m in data["messages"]] == list(range(first, 61))
+    assert data["oldest_sequence"] == first
+    assert data["has_more_messages"] is has_older
+    assert mock_paginate.await_args_list[1].kwargs["after_sequence"] == first
+
+
+def test_get_session_reports_background_state_from_the_durable_record(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """A child's outcome and a parent's follow-up window come from the task
+    record, so they survive the marker rows paging out of the transcript."""
+    _make_paginated_messages(mocker)
+    mocker.patch(
+        "backend.api.features.chat.routes.stream_registry.get_active_session",
+        new_callable=AsyncMock,
+        return_value=(None, None),
+    )
+    mocker.patch.object(
+        chat_routes,
+        "background_task_db",
+        return_value=MagicMock(
+            get_session_background_state=AsyncMock(
+                return_value=BackgroundSessionState(outcome="completed", pending=True)
+            )
+        ),
+    )
+
+    response = client.get("/sessions/sess-1")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["background_outcome"] == "completed"
+    assert data["background_pending"] is True
+
+
+@pytest.mark.parametrize(
+    "expert_name, is_fired, expert_id, message",
+    [
+        ("Remy", False, "expert-1", "This chat was removed when Remy was reset."),
+        # Fired since: still named, but there is no chat with them to offer.
+        ("Remy", True, None, "This chat was removed when Remy was reset."),
+        (None, False, None, "This chat was removed when its expert was reset."),
+    ],
+)
+def test_get_session_of_a_reset_experts_chat_says_it_was_removed(
+    mocker: pytest_mock.MockerFixture,
+    expert_name: str | None,
+    is_fired: bool,
+    expert_id: str | None,
+    message: str,
+) -> None:
+    """Resetting an expert archives its chats: an old link no longer opens
+    one, though the row is kept, and the page is told why and, while the
+    expert is still on the team, which expert to chat with instead."""
+    page, _ = _make_paginated_messages(mocker)
+    page.session.archived_at = datetime.now(UTC)
+    page.session.expert_id = "expert-1"
+    find = mocker.patch(
+        "backend.api.features.chat.removed_chat.prisma.models.Expert.prisma"
+    )
+    find.return_value.find_first = AsyncMock(
+        return_value=MagicMock(name="expert") if expert_name else None
+    )
+    if expert_name:
+        expert = find.return_value.find_first.return_value
+        expert.name = expert_name
+        expert.id = "expert-1"
+        expert.isArchived = is_fired
+
+    response = client.get("/sessions/sess-1")
+
+    assert response.status_code == 410
+    assert response.json() == {
+        "detail": {
+            "type": "chat_removed",
+            "expert_id": expert_id,
+            "expert_name": expert_name,
+            "message": message,
+        }
+    }
+    find.return_value.find_first.assert_awaited_once_with(
+        where={"id": "expert-1", "ownerUserId": TEST_USER_ID}
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_reset_experts_chat_cannot_be_continued(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    archived = _make_session_info(expert_id="expert-1")
+    archived.archived_at = datetime.now(UTC)
+    mocker.patch(
+        "backend.api.features.chat.routes._validate_and_get_session",
+        new=AsyncMock(return_value=archived),
+    )
+    owns = mocker.patch(
+        "backend.api.features.chat.routes.experts_db.owns_active_expert",
+        new=AsyncMock(return_value=True),
+    )
+
+    with pytest.raises(NotFoundError):
+        await chat_routes._validate_and_get_writable_session("sess-1", TEST_USER_ID)
+    owns.assert_not_awaited()
+
+
 def test_get_session_serves_history_for_an_archived_expert_session(
     mocker: pytest_mock.MockerFixture,
 ) -> None:
@@ -4632,6 +6636,8 @@ def test_get_session_releases_orphan_when_redis_empty_and_db_running(
                 updated_at=stale,
                 metadata=ChatSessionMetadata(),
                 chat_status="running",
+                organization_id="test-org",
+                team_id="test-team",
             )
         ),
     )
@@ -4800,7 +6806,18 @@ def _mock_route_change(
     *,
     transports: list,
     success: bool = True,
+    kind: str | None = None,
 ):
+    """The route's reads stubbed: the user's transports, and the session as
+    its owner reads it (an ordinary chat unless *kind* says otherwise; none
+    at all for someone else's)."""
+    session = _make_session_info()
+    session.metadata.kind = kind
+    mocker.patch(
+        "backend.api.features.chat.routes.get_chat_session_metadata",
+        new_callable=AsyncMock,
+        return_value=session if success else None,
+    )
     mocker.patch(
         "backend.api.features.chat.routes.get_chat_transports",
         new_callable=AsyncMock,
@@ -4906,6 +6923,32 @@ def test_change_connection_on_someone_elses_session_is_a_404(
     assert response.status_code == 404
 
 
+@pytest.mark.parametrize(
+    "target",
+    [
+        {"llm_auth_provider": "platform"},
+        {"llm_auth_provider": "codex", "llm_credential_id": "cred-1"},
+    ],
+    ids=["platform", "codex"],
+)
+def test_change_connection_refuses_an_onboarding_interview(
+    mocker: pytest_mock.MockerFixture, target: dict[str, str]
+) -> None:
+    """The interview owns its route: on another one its turns would not end
+    at Otto's end signal, so it is never moved, whatever the target."""
+    mock_update = _mock_route_change(
+        mocker,
+        transports=[_transport("platform", None), _transport("codex", "cred-1")],
+        kind=ONBOARDING_INTERVIEW_KIND,
+    )
+
+    response = client.put("/sessions/sess-1/connection", json=target)
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == INTERVIEW_NO_CONNECTION_CHANGE
+    mock_update.assert_not_called()
+
+
 # ─── Advanced tier is enforced where a turn starts, not just in the picker ──
 
 
@@ -4933,7 +6976,8 @@ def test_advanced_tier_is_refused_without_the_entitlement(
 
     assert response.status_code == 403
     assert response.json()["detail"] == "advanced_tier_not_entitled"
-    validate.assert_awaited_once_with("sess-1", TEST_USER_ID)
+    validate.assert_awaited_once()
+    assert validate.await_args.args[:2] == ("sess-1", TEST_USER_ID)
 
 
 def test_advanced_tier_is_refused_when_entitlement_cannot_be_resolved(
@@ -4969,7 +7013,8 @@ def test_advanced_tier_is_refused_when_entitlement_cannot_be_resolved(
     assert detail == "advanced_tier_unavailable"
     # The underlying failure is not handed to the client.
     assert "billing down" not in str(detail)
-    validate.assert_awaited_once_with("sess-1", TEST_USER_ID)
+    validate.assert_awaited_once()
+    assert validate.await_args.args[:2] == ("sess-1", TEST_USER_ID)
 
 
 def test_advanced_tier_is_not_applied_to_microsoft_365_copilot(
@@ -5043,11 +7088,97 @@ def test_standard_tier_is_not_gated(
     allowed.assert_not_called()
 
 
+def test_a_named_local_create_runs_inside_the_session_create_lock(
+    mocker: pytest_mock.MockerFixture, test_user_id: str
+) -> None:
+    """A resent create must wait for the first attempt to keep or delete the
+    session, so the route adopts or creates only while holding the lock on
+    the session id the browser named."""
+    session_id = str(uuid4())
+    held: list[tuple[str, str | None]] = []
+    released: list[str | None] = []
+
+    @asynccontextmanager
+    async def lock(user_id: str, named: str | None):
+        held.append((user_id, named))
+        yield
+        released.append(named)
+
+    async def create_local(*, user_id: str, session_id: str | None, **_kwargs):
+        assert held == [(user_id, session_id)] and released == []
+        return ChatSession.new(
+            user_id,
+            dry_run=False,
+            session_id=session_id,
+            execution_target=chat_routes.LocalExecutionTargetMetadata(
+                machine_id="machine-1",
+                directory_ref="directory-1",
+                allowed_root="/workspace",
+                root_fingerprint="a" * 64,
+                root_grant="grant-1",
+            ),
+        )
+
+    mocker.patch.object(chat_routes, "client_named_local_create", lock)
+    mocker.patch.object(
+        chat_routes,
+        "_create_local_chat_session",
+        new=AsyncMock(side_effect=create_local),
+    )
+
+    response = client.post(
+        "/sessions",
+        json={
+            "session_id": session_id,
+            "execution_target": {
+                "kind": "local",
+                "machine_id": "machine-1",
+                "expected_connection_id": "connection-1",
+                "browse_id": "browse-1",
+                "directory_ref": "directory-1",
+            },
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["id"] == session_id
+    assert held == [(test_user_id, session_id)]
+    assert released == [session_id]
+
+
+def test_local_pc_expert_kickoff_rejects_before_session_creation(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    create = _mock_create_chat_session(mocker)
+    local_create = mocker.patch.object(
+        chat_routes, "_create_local_chat_session", new=AsyncMock()
+    )
+    response = client.post(
+        "/sessions",
+        json={
+            "expert_id": "expert-1",
+            "expert_kickoff": True,
+            "execution_target": {
+                "kind": "local",
+                "machine_id": "machine-1",
+                "expected_connection_id": "connection-1",
+                "browse_id": "browse-1",
+                "directory_ref": "directory-1",
+            },
+        },
+    )
+    assert response.status_code == 422
+    create.assert_not_awaited()
+    local_create.assert_not_awaited()
+
+
 # --- Computer -----------------------------------------------------------------
 
 
 def _session_like(expert_id: str | None):
-    return MagicMock(session_id="sess-1", user_id="u1", expert_id=expert_id)
+    return MagicMock(
+        session_id="sess-1", user_id="u1", expert_id=expert_id, archived_at=None
+    )
 
 
 def test_get_session_computer_uses_the_expert_owner_for_expert_chats(
@@ -5073,6 +7204,7 @@ def test_get_session_computer_uses_the_expert_owner_for_expert_chats(
     assert response.status_code == 200
     assert response.json()["owner_kind"] == "expert"
     owner, mounts = describe.await_args.args
+    assert describe.await_args.kwargs == {"user_id": None}
     assert owner.kind == "expert" and owner.id == "exp-9"
     assert "/home/user/shared" in mounts
 
@@ -5096,6 +7228,7 @@ def test_get_session_computer_plain_chat_is_session_owned(
     )
     assert client.get("/sessions/sess-1/computer").status_code == 200
     owner, _mounts = describe.await_args.args
+    assert describe.await_args.kwargs == {"user_id": TEST_USER_ID}
     assert owner.kind == "session" and owner.id == "sess-1"
 
 
@@ -5123,7 +7256,7 @@ def test_start_session_desktop_returns_the_stream(
     config = mocker.patch("backend.api.features.chat.routes.ChatConfig")
     config.return_value.active_e2b_api_key = "e2b-key"
     mocker.patch(
-        "backend.api.features.chat.routes.open_desktop",
+        "backend.api.features.chat.routes.open_desktop_from_ui",
         new_callable=AsyncMock,
         return_value=(
             DesktopStream(url="https://6080-sbx.e2b.app/vnc.html", sandbox_id="sbx"),
@@ -5134,6 +7267,53 @@ def test_start_session_desktop_returns_the_stream(
     response = client.post("/sessions/sess-1/desktop")
     assert response.status_code == 200
     assert response.json()["sandbox_id"] == "sbx"
+
+
+def test_start_session_desktop_refused_under_a_sandbox_limit_is_a_429_saying_so(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocker.patch(
+        "backend.api.features.chat.routes.get_chat_session_metadata",
+        new_callable=AsyncMock,
+        return_value=_session_like(None),
+    )
+    config = mocker.patch("backend.api.features.chat.routes.ChatConfig")
+    config.return_value.active_e2b_api_key = "e2b-key"
+    mocker.patch(
+        "backend.api.features.chat.routes.open_desktop_from_ui",
+        new_callable=AsyncMock,
+        side_effect=SandboxLimitError("Too many sandboxes are running right now."),
+    )
+    response = client.post("/sessions/sess-1/desktop")
+    assert response.status_code == 429
+    assert response.json()["detail"] == "Too many sandboxes are running right now."
+
+
+def test_start_session_desktop_past_the_usage_allowance_is_a_429_and_opens_nothing(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """No turn's admission stands behind the panel's open, so the route itself
+    must refuse a box on the platform's E2B key once the allowance is spent."""
+    mocker.patch(
+        "backend.api.features.chat.routes.get_chat_session_metadata",
+        new_callable=AsyncMock,
+        return_value=_session_like(None),
+    )
+    config = mocker.patch("backend.api.features.chat.routes.ChatConfig")
+    config.return_value.active_e2b_api_key = "e2b-key"
+    mocker.patch(
+        "backend.copilot.computer.platform_spend_refusal",
+        new_callable=AsyncMock,
+        return_value="You've reached your daily usage limit.",
+    )
+    mocker.patch("backend.copilot.computer._charge_box_time", new_callable=AsyncMock)
+    open_desktop = mocker.patch(
+        "backend.copilot.computer.open_desktop", new_callable=AsyncMock
+    )
+    response = client.post("/sessions/sess-1/desktop")
+    assert response.status_code == 429
+    assert response.json()["detail"] == "You've reached your daily usage limit."
+    open_desktop.assert_not_awaited()
 
 
 def test_start_session_desktop_without_e2b_is_503(
@@ -5147,6 +7327,37 @@ def test_start_session_desktop_without_e2b_is_503(
     config = mocker.patch("backend.api.features.chat.routes.ChatConfig")
     config.return_value.active_e2b_api_key = None
     assert client.post("/sessions/sess-1/desktop").status_code == 503
+
+
+def test_start_session_desktop_is_refused_for_a_local_pc_chat(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """A Local PC chat's commands run on the user's computer, so the panel must
+    not start a cloud box and show it as that chat's machine."""
+    session = _session_like(None)
+    session.metadata.execution_target = chat_routes.LocalExecutionTargetMetadata(
+        machine_id="machine-1",
+        directory_ref="directory-1",
+        allowed_root="/workspace",
+        root_fingerprint="a" * 64,
+        root_grant="grant-1",
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.get_chat_session_metadata",
+        new_callable=AsyncMock,
+        return_value=session,
+    )
+    config = mocker.patch("backend.api.features.chat.routes.ChatConfig")
+    config.return_value.active_e2b_api_key = "e2b-key"
+    open_desktop = mocker.patch(
+        "backend.api.features.chat.routes.open_desktop_from_ui", new_callable=AsyncMock
+    )
+
+    response = client.post("/sessions/sess-1/desktop")
+
+    assert response.status_code == 409
+    assert "Local PC" in response.json()["detail"]
+    open_desktop.assert_not_awaited()
 
 
 def test_start_session_desktop_is_refused_for_an_archived_experts_chat(
@@ -5165,7 +7376,7 @@ def test_start_session_desktop_is_refused_for_an_archived_experts_chat(
         return_value=False,
     )
     open_desktop = mocker.patch(
-        "backend.api.features.chat.routes.open_desktop", new_callable=AsyncMock
+        "backend.api.features.chat.routes.open_desktop_from_ui", new_callable=AsyncMock
     )
     response = client.post("/sessions/sess-1/desktop")
     # Same non-enumerable 404 a turn gets for a fired or foreign expert.
@@ -5175,6 +7386,18 @@ def test_start_session_desktop_is_refused_for_an_archived_experts_chat(
     open_desktop.assert_not_awaited()
 
 
+def _session_in_request_scope() -> MagicMock:
+    """A chat session in the org and team the request acts in."""
+    return MagicMock(organization_id="test-org", team_id="test-team", expert_id=None)
+
+
+def _manager_scoped_to(store: MagicMock) -> MagicMock:
+    """The route reads credentials through the session org's scoped manager."""
+    manager = MagicMock()
+    manager.scoped.return_value = MagicMock(store=store)
+    return manager
+
+
 def test_credential_selection_rejects_a_provider_named_twice(
     mocker: pytest_mock.MockerFixture,
 ) -> None:
@@ -5182,13 +7405,13 @@ def test_credential_selection_rejects_a_provider_named_twice(
     later one would silently drop a credential the request had validated."""
     mocker.patch(
         "backend.api.features.chat.routes.get_chat_session_metadata",
-        new=AsyncMock(return_value=MagicMock()),
+        new=AsyncMock(return_value=_session_in_request_scope()),
     )
     store = MagicMock()
     store.get_creds_by_id = AsyncMock(return_value=MagicMock(provider="github"))
     mocker.patch(
         "backend.api.features.chat.routes.IntegrationCredentialsManager",
-        return_value=MagicMock(store=store),
+        return_value=_manager_scoped_to(store),
     )
     remember = mocker.patch(
         "backend.api.features.chat.routes.remember_selection", new=AsyncMock()
@@ -5201,6 +7424,91 @@ def test_credential_selection_rejects_a_provider_named_twice(
 
     assert response.status_code == 422
     assert response.json()["detail"] == "duplicate_provider"
+    remember.assert_not_awaited()
+
+
+@pytest.mark.parametrize("host", ["api.linear.app", "api.github.com"])
+def test_credential_selection_keeps_host_scoped_picks(mocker, host):
+    mocker.patch(
+        "backend.api.features.chat.routes.get_chat_session_metadata",
+        new=AsyncMock(return_value=_session_in_request_scope()),
+    )
+    store = MagicMock()
+    store.get_creds_by_id = AsyncMock(
+        return_value=HostScopedCredentials(
+            id="work-key",
+            provider="http",
+            host=host,
+        )
+    )
+    manager = _manager_scoped_to(store)
+    mocker.patch(
+        "backend.api.features.chat.routes.IntegrationCredentialsManager",
+        return_value=manager,
+    )
+    remember = mocker.patch(
+        "backend.api.features.chat.routes.remember_selection", new=AsyncMock()
+    )
+    response = client.put(
+        "/sessions/sess-1/credential-selection",
+        json={"selections": {f"http:{host}": "work-key"}},
+    )
+    assert response.status_code == 200
+    manager.scoped.assert_called_once_with("test-org")
+    store.get_creds_by_id.assert_awaited_once_with(TEST_USER_ID, "work-key")
+    remember.assert_awaited_once_with("sess-1", {f"http:{host}": "work-key"})
+
+
+def test_credential_selection_rejects_a_pick_for_another_host(mocker):
+    mocker.patch(
+        "backend.api.features.chat.routes.get_chat_session_metadata",
+        new=AsyncMock(return_value=_session_in_request_scope()),
+    )
+    store = MagicMock()
+    store.get_creds_by_id = AsyncMock(
+        return_value=HostScopedCredentials(
+            id="work-key",
+            provider="http",
+            host="api.github.com",
+        )
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.IntegrationCredentialsManager",
+        return_value=_manager_scoped_to(store),
+    )
+    remember = mocker.patch(
+        "backend.api.features.chat.routes.remember_selection", new=AsyncMock()
+    )
+    response = client.put(
+        "/sessions/sess-1/credential-selection",
+        json={"selections": {"http:api.linear.app": "work-key"}},
+    )
+    assert response.status_code == 404
+    remember.assert_not_awaited()
+
+
+@pytest.mark.parametrize("missing", ["session", "credential"])
+def test_host_credential_selection_rejects_inaccessible_resources(mocker, missing):
+    mocker.patch(
+        "backend.api.features.chat.routes.get_chat_session_metadata",
+        new=AsyncMock(
+            return_value=None if missing == "session" else _session_in_request_scope()
+        ),
+    )
+    store = MagicMock()
+    store.get_creds_by_id = AsyncMock(return_value=None)
+    mocker.patch(
+        "backend.api.features.chat.routes.IntegrationCredentialsManager",
+        return_value=_manager_scoped_to(store),
+    )
+    remember = mocker.patch(
+        "backend.api.features.chat.routes.remember_selection", new=AsyncMock()
+    )
+    response = client.put(
+        "/sessions/sess-1/credential-selection",
+        json={"selections": {"http:api.linear.app": "another-users-key"}},
+    )
+    assert response.status_code == 404
     remember.assert_not_awaited()
 
 
@@ -5365,7 +7673,17 @@ def test_create_session_replay_keeps_the_mode_it_was_created_with(
     async def _persist(**kwargs):
         if kwargs["session_id"] in store:
             raise DatabaseError("duplicate session id")
-        return SimpleNamespace(expert_id=kwargs["expert_id"])
+        return ChatSessionInfo(
+            session_id=kwargs["session_id"],
+            user_id=kwargs["user_id"],
+            usage=[],
+            started_at=datetime.now(UTC),
+            updated_at=datetime.now(UTC),
+            metadata=kwargs["metadata"],
+            organization_id=kwargs["organization_id"],
+            team_id=kwargs["team_id"],
+            expert_id=kwargs["expert_id"],
+        )
 
     mock_experts_db = MagicMock()
     mock_experts_db.resolve_private_expert_tenancy = AsyncMock(
@@ -5511,3 +7829,809 @@ def test_a_builder_session_keeps_the_picked_mode(
 
     assert response.status_code == 200
     assert mock_get_or_create.await_args.kwargs["autopilot_mode"] == "ask_first"
+
+
+# ─── A user message is stored as the engines will read it ─────────────
+
+
+@pytest.mark.parametrize("is_user_message", [True, False])
+def test_a_user_message_is_stored_without_server_only_blocks(
+    mocker: pytest_mock.MockerFixture, is_user_message: bool
+) -> None:
+    """The stored row is what later turns replay as history, after the
+    engines' own entry sanitising, so it gets the same normalisation first."""
+    mocks = _mock_stream_internals(mocker)
+    with_block = "<user_context>\nA note.\n</user_context>\n\nhello"
+
+    response = client.post(
+        "/sessions/sess-1/stream",
+        json={"message": with_block, "is_user_message": is_user_message},
+    )
+
+    assert response.status_code == 200
+    sent = mocks.enqueue.await_args.kwargs["message"]
+    assert sent == ("hello" if is_user_message else with_block)
+
+
+def test_a_message_with_nothing_of_the_users_own_is_refused(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """A message that is all server-only blocks would otherwise start a turn
+    with no message of the user's at all."""
+    mocks = _mock_stream_internals(mocker)
+
+    response = client.post(
+        "/sessions/sess-1/stream",
+        json={"message": "<user_context>\nA note.\n</user_context>\n\n"},
+    )
+
+    assert response.status_code == 422
+    mocks.enqueue.assert_not_awaited()
+
+
+def test_attachments_do_not_carry_a_message_of_only_server_only_blocks(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocks = _mock_stream_internals(mocker)
+
+    response = client.post(
+        "/sessions/sess-1/stream",
+        json={
+            "message": "<user_context>\nA note.\n</user_context>",
+            "file_ids": ["00000000-0000-0000-0000-000000000001"],
+        },
+    )
+
+    assert response.status_code == 422
+    mocks.enqueue.assert_not_awaited()
+
+
+def test_a_refused_message_writes_nothing_first(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """The refusal comes before the mode change and every other write."""
+    mocks = _mock_stream_internals(mocker)
+    apply_mode = mocker.patch.object(
+        chat_routes, "_apply_autopilot_mode", new=AsyncMock()
+    )
+
+    response = client.post(
+        "/sessions/sess-1/stream",
+        json={
+            "message": "<user_context>\nA note.\n</user_context>",
+            "autopilot_mode": "unsupervised",
+        },
+    )
+
+    assert response.status_code == 422
+    apply_mode.assert_not_awaited()
+    mocks.enqueue.assert_not_awaited()
+
+
+def test_a_turn_stream_stops_once_the_readers_access_goes(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """A turn's stream holds no locks per frame: it checks the reader's access
+    once a second (here far more often) and ends, without the turn's finish,
+    once it is gone, even while it waits for the next chunk."""
+    _mock_stream_internals(mocker)
+    access = {"allowed": True}
+
+    async def has_access(*_args) -> bool:
+        return access["allowed"]
+
+    mocker.patch.object(
+        chat_routes,
+        "credit_db",
+        return_value=MagicMock(
+            has_live_resource_access=AsyncMock(side_effect=has_access)
+        ),
+    )
+    mocker.patch.object(db_accessors.ChatSessionAccessGuard, "check_interval", 0.01)
+    relayed: asyncio.Queue = asyncio.Queue()
+    relayed.put_nowait((None, StreamTextDelta(id="t", delta="first")))
+    mocker.patch.object(
+        chat_routes.stream_registry,
+        "subscribe_to_session",
+        new_callable=AsyncMock,
+        return_value=relayed,
+    )
+    mocker.patch.object(
+        chat_routes.stream_registry, "unsubscribe_from_session", new_callable=AsyncMock
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.get_global_rate_limits",
+        new_callable=AsyncMock,
+        return_value=(0, 0, SubscriptionTier.BASIC),
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.check_rate_limit", new_callable=AsyncMock
+    )
+
+    # The test client reads the whole body, so access goes as the first frame
+    # is sent rather than when the client reads it. The turn's finish follows
+    # later, so a stream that went on would end with it rather than hang.
+    sse_frame = chat_routes.stream_registry.sse_frame
+
+    def send_then_lose_access(entry):
+        if access["allowed"]:
+            access["allowed"] = False
+            asyncio.get_running_loop().call_later(
+                5.0, relayed.put_nowait, (None, StreamFinish())
+            )
+        return sse_frame(entry)
+
+    mocker.patch.object(
+        chat_routes.stream_registry, "sse_frame", side_effect=send_then_lose_access
+    )
+
+    response = fastapi.testclient.TestClient(app).post(
+        "/sessions/sess-1/stream", json={"message": "hello"}
+    )
+
+    assert response.status_code == 200
+    assert "first" in response.text
+    assert '"type":"finish"' not in response.text
+
+
+@pytest.mark.parametrize(
+    "method, path, read",
+    [
+        ("GET", "/sessions/sess-1", "get_chat_messages_paginated"),
+        ("GET", "/sessions/sess-1/messages/pending", "peek_pending_messages"),
+        ("GET", "/sessions/sess-1/stream", "stream_registry.get_active_session"),
+        (
+            "GET",
+            "/sessions/sess-1/stream?turn=t-1",
+            "stream_registry.subscribe_to_turn",
+        ),
+        (
+            "DELETE",
+            "/sessions/sess-1/stream",
+            "stream_registry.disconnect_all_listeners",
+        ),
+    ],
+)
+def test_a_read_refuses_a_reader_who_has_lost_the_chat(
+    mocker: pytest_mock.MockerFixture, method: str, path: str, read: str
+) -> None:
+    """A read holds no locks: it checks first, once, that the reader may still
+    see the chat, and reads nothing when they can't."""
+    mocker.patch(
+        "backend.api.features.chat.routes._validate_and_get_session",
+        new_callable=AsyncMock,
+        return_value=mocker.MagicMock(archived_at=None, is_multiplayer=False),
+    )
+    mocker.patch.object(
+        chat_routes,
+        "credit_db",
+        return_value=MagicMock(has_live_resource_access=AsyncMock(return_value=False)),
+    )
+    reader = mocker.patch(
+        f"backend.api.features.chat.routes.{read}", new_callable=AsyncMock
+    )
+
+    response = client.request(method, path)
+
+    assert response.status_code == 404
+    reader.assert_not_awaited()
+
+
+def test_a_turn_stream_whose_access_cannot_be_confirmed_ends_with_an_error(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """No answer to the stream's access check isn't a "no": the reader hears
+    the stream failed, as for any other error, not a quiet end that reads as
+    lost access."""
+    _mock_stream_internals(mocker)
+    mocker.patch.object(
+        chat_routes,
+        "credit_db",
+        return_value=MagicMock(
+            has_live_resource_access=AsyncMock(side_effect=ConnectionError("down"))
+        ),
+    )
+    relayed: asyncio.Queue = asyncio.Queue()
+    relayed.put_nowait((None, StreamTextDelta(id="t", delta="never sent")))
+    mocker.patch.object(
+        chat_routes.stream_registry,
+        "subscribe_to_session",
+        new_callable=AsyncMock,
+        return_value=relayed,
+    )
+    mocker.patch.object(
+        chat_routes.stream_registry, "unsubscribe_from_session", new_callable=AsyncMock
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.get_global_rate_limits",
+        new_callable=AsyncMock,
+        return_value=(0, 0, SubscriptionTier.BASIC),
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.check_rate_limit", new_callable=AsyncMock
+    )
+
+    response = fastapi.testclient.TestClient(app).post(
+        "/sessions/sess-1/stream", json={"message": "hello"}
+    )
+
+    assert response.status_code == 200
+    assert '"type":"error"' in response.text
+    assert '"type":"finish"' in response.text
+    assert "never sent" not in response.text
+
+
+# ─── Onboarding interview turns ───────────────────────────────────────
+
+# The interview's functions, where the chat routes call them.
+_ROUTES = "backend.api.features.chat.routes"
+
+
+def _interview_charge(mocker: pytest_mock.MockerFixture) -> AsyncMock:
+    """The interview's turn budget, charged when a turn is dispatched."""
+    return mocker.patch(
+        f"{_ROUTES}.enforce_onboarding_interview_allowance",
+        new_callable=AsyncMock,
+    )
+
+
+def test_an_interview_turn_is_admitted_by_the_interview_alone(
+    mocker: pytest_mock.MockerFixture, test_user_id: str
+) -> None:
+    """In place of the paywall and allowance every other turn passes, so the
+    interview's one allowance decides its kickoff and all its turns."""
+    mocks = _mock_stream_internals(mocker)
+    mocks.session.metadata.kind = ONBOARDING_INTERVIEW_KIND
+    plan = InterviewTurnPlan(reply=INTERVIEW_TURN_CAP)
+    admit = mocker.patch(
+        f"{_ROUTES}.admit_onboarding_interview_turn",
+        new_callable=AsyncMock,
+        return_value=plan,
+    )
+    started = mocker.patch(
+        f"{_ROUTES}.record_onboarding_interview_turn_started",
+        new_callable=AsyncMock,
+    )
+    platform_allowance = mocker.patch(
+        "backend.api.features.chat.routes.enforce_platform_allowance",
+        new_callable=AsyncMock,
+    )
+    charge = _interview_charge(mocker)
+
+    response = client.post(
+        "/sessions/sess-1/stream", json={"message": "Yes, that's right."}
+    )
+
+    assert response.status_code == 200
+    assert admit.await_args.kwargs == {
+        "is_user_message": True,
+        "expert_kickoff": False,
+        "has_attachments": False,
+    }
+    mocks.paywall.assert_not_awaited()
+    platform_allowance.assert_not_awaited()
+    charge.assert_awaited_once_with(test_user_id)
+    mocks.enqueue.assert_awaited_once()
+    # The goodbye turn is dispatched: its hand-off is lined up behind it.
+    started.assert_awaited_once_with(test_user_id, "sess-1", plan)
+
+
+def test_an_interview_message_queued_behind_the_running_cap_counts_as_started(
+    mocker: pytest_mock.MockerFixture, test_user_id: str
+) -> None:
+    """Queued for a free slot rather than dispatched, the message is in the
+    interview all the same, and its message id stays taken."""
+    mocks = _mock_stream_internals(mocker)
+    mocks.session.metadata.kind = ONBOARDING_INTERVIEW_KIND
+    plan = InterviewTurnPlan(reply=3)
+    mocker.patch(
+        f"{_ROUTES}.admit_onboarding_interview_turn",
+        new_callable=AsyncMock,
+        return_value=plan,
+    )
+    _interview_charge(mocker)
+    accepted = mocker.patch(f"{_ROUTES}.typed_message_accepted", new_callable=AsyncMock)
+    started = mocker.patch(
+        f"{_ROUTES}.record_onboarding_interview_turn_started",
+        new_callable=AsyncMock,
+    )
+    mocks.enqueue.side_effect = chat_routes.ConcurrentTurnLimitError("busy", cap=5)
+    queue = mocker.patch.object(
+        chat_routes.turn_queue, "try_enqueue_turn", new_callable=AsyncMock
+    )
+
+    response = client.post(
+        "/sessions/sess-1/stream",
+        json={"message": "We bake bread.", "message_id": "client-click-id"},
+    )
+
+    assert response.status_code == 200
+    queue.assert_awaited_once()
+    accepted.assert_awaited_once_with(test_user_id)
+    started.assert_awaited_once_with(test_user_id, "sess-1", plan)
+    assert list(mocks.claims.values.values()) == ["accepted"]
+
+
+def test_a_turn_the_interview_refuses_is_never_stored(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocks = _mock_stream_internals(mocker)
+    mocks.session.metadata.kind = ONBOARDING_INTERVIEW_KIND
+    mocker.patch(
+        f"{_ROUTES}.admit_onboarding_interview_turn",
+        new_callable=AsyncMock,
+        side_effect=fastapi.HTTPException(status_code=409, detail="closed"),
+    )
+
+    response = client.post("/sessions/sess-1/stream", json={"message": "One more?"})
+
+    assert response.status_code == 409
+    mocks.enqueue.assert_not_awaited()
+
+
+def _interview_turn(mocker: pytest_mock.MockerFixture) -> SimpleNamespace:
+    mocks = _mock_stream_internals(mocker)
+    mocks.session.metadata.kind = ONBOARDING_INTERVIEW_KIND
+    mocker.patch(
+        f"{_ROUTES}.admit_onboarding_interview_turn",
+        new_callable=AsyncMock,
+        return_value=InterviewTurnPlan(reply=3),
+    )
+    mocker.patch(
+        f"{_ROUTES}.record_onboarding_interview_turn_started",
+        new_callable=AsyncMock,
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.is_turn_in_flight",
+        new_callable=AsyncMock,
+        return_value=False,
+    )
+    mocks.accepted = mocker.patch(
+        f"{_ROUTES}.typed_message_accepted", new_callable=AsyncMock
+    )
+    return mocks
+
+
+def test_an_interview_turn_is_charged_just_before_it_is_dispatched(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocks = _interview_turn(mocker)
+    order: list[str] = []
+    charge = _interview_charge(mocker)
+    charge.side_effect = lambda *_: order.append("charge")
+
+    async def dispatch(**_):
+        order.append("dispatch")
+        return "turn-id-mock"
+
+    mocks.enqueue.side_effect = dispatch
+
+    response = client.post(
+        "/sessions/sess-1/stream",
+        json={"message": "We bake for cafes.", "message_id": "click-1"},
+    )
+
+    assert response.status_code == 200
+    assert order == ["charge", "dispatch"]
+
+
+def test_a_retransmit_of_an_interview_turn_already_taken_costs_nothing(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocks = _interview_turn(mocker)
+    charge = _interview_charge(mocker)
+    body = {"message": "We bake for cafes.", "message_id": "click-1"}
+
+    assert client.post("/sessions/sess-1/stream", json=body).status_code == 200
+    assert client.post("/sessions/sess-1/stream", json=body).status_code == 200
+
+    charge.assert_awaited_once()
+    mocks.enqueue.assert_awaited_once()
+
+
+def test_an_interview_turn_its_budget_refuses_releases_the_send_for_a_retry(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """Refused at the charge: nothing is stored, and the same send can be
+    tried again once the budget allows it."""
+    mocks = _interview_turn(mocker)
+    charge = _interview_charge(mocker)
+    charge.side_effect = fastapi.HTTPException(
+        status_code=429, detail="You have sent a lot of messages in a short time."
+    )
+    body = {"message": "We bake for cafes.", "message_id": "click-1"}
+
+    refused = client.post("/sessions/sess-1/stream", json=body)
+
+    assert refused.status_code == 429
+    mocks.enqueue.assert_not_awaited()
+    assert mocks.claims.keys == set()
+
+    charge.side_effect = None
+    assert client.post("/sessions/sess-1/stream", json=body).status_code == 200
+    mocks.enqueue.assert_awaited_once()
+
+
+def test_an_interview_message_supersedes_an_ended_call_once_dispatched(
+    mocker: pytest_mock.MockerFixture, test_user_id: str
+) -> None:
+    """The message is the person's from its dispatch: a voice call of theirs
+    that ended before it is outranked then, and not before."""
+    mocks = _interview_turn(mocker)
+    order: list[str] = []
+    charge = _interview_charge(mocker)
+    charge.side_effect = lambda *_: order.append("charge")
+    mocks.accepted.side_effect = lambda *_: order.append("supersede")
+
+    async def dispatch(**_):
+        order.append("dispatch")
+        return "turn-id-mock"
+
+    mocks.enqueue.side_effect = dispatch
+
+    response = client.post(
+        "/sessions/sess-1/stream", json={"message": "We bake for cafes."}
+    )
+
+    assert response.status_code == 200
+    assert order == ["charge", "dispatch", "supersede"]
+    mocks.accepted.assert_awaited_once_with(test_user_id)
+
+
+def test_an_interview_message_its_budget_refuses_supersedes_nothing(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocks = _interview_turn(mocker)
+    charge = _interview_charge(mocker)
+    charge.side_effect = fastapi.HTTPException(
+        status_code=429, detail="You have sent a lot of messages in a short time."
+    )
+
+    response = client.post(
+        "/sessions/sess-1/stream", json={"message": "We bake for cafes."}
+    )
+
+    assert response.status_code == 429
+    mocks.enqueue.assert_not_awaited()
+    mocks.accepted.assert_not_awaited()
+
+
+def _interview_follow_up(
+    mocker: pytest_mock.MockerFixture, *, call_count: int = 1
+) -> SimpleNamespace:
+    session = _mock_stream_queue_internals(mocker, call_count=call_count)
+    session.metadata.kind = ONBOARDING_INTERVIEW_KIND
+    session.metadata.llm_auth_provider = "platform"
+    mocker.patch(
+        f"{_ROUTES}.admit_onboarding_interview_turn",
+        new_callable=AsyncMock,
+        return_value=InterviewTurnPlan(reply=3),
+    )
+    mocker.patch(
+        "backend.api.features.chat.admission.enforce_entitlement",
+        new_callable=AsyncMock,
+    )
+    return SimpleNamespace(
+        session=session,
+        accepted=mocker.patch(
+            f"{_ROUTES}.typed_message_accepted", new_callable=AsyncMock
+        ),
+    )
+
+
+def test_a_follow_up_queued_in_an_interview_supersedes_an_ended_call(
+    mocker: pytest_mock.MockerFixture, test_user_id: str
+) -> None:
+    mocks = _interview_follow_up(mocker)
+
+    response = client.post(
+        "/sessions/sess-1/messages/pending", json={"message": "And weddings."}
+    )
+
+    assert response.status_code == 200
+    mocks.accepted.assert_awaited_once_with(test_user_id)
+
+
+def _interview_message(
+    mocker: pytest_mock.MockerFixture, endpoint: str, org_id: str
+) -> SimpleNamespace:
+    """An interview turn sent to *endpoint* in *org_id*: a new turn on
+    ``stream``, one queued behind the running turn on ``messages/pending``.
+    ``taken`` is what admitting it calls."""
+    if endpoint == "stream":
+        mocks = _interview_turn(mocker)
+        _interview_charge(mocker)
+        mocks.session.organization_id = org_id
+        return SimpleNamespace(taken=mocks.enqueue)
+    mocks = _interview_follow_up(mocker)
+    mocks.session.organization_id = org_id
+    return SimpleNamespace(taken=mocks.accepted)
+
+
+@pytest.mark.parametrize("endpoint", ["stream", "messages/pending"])
+def test_an_interview_turn_is_refused_once_its_org_plan_ended(
+    mocker: pytest_mock.MockerFixture, ended_org_plan: str, endpoint: str
+) -> None:
+    """An interview needs no plan, but an organization whose plan has ended
+    is read-only whatever the turn: refused as every other turn there is."""
+    mocks = _interview_message(mocker, endpoint, ended_org_plan)
+
+    with pytest.raises(UserPaywalledError) as refused:
+        client.post(f"/sessions/sess-1/{endpoint}", json={"message": "We bake."})
+
+    assert str(refused.value) == paywall_message(
+        "org_plan_ended", "send messages", renewal="Ask its owner to renew it."
+    )
+    mocks.taken.assert_not_awaited()
+
+
+@pytest.mark.parametrize("endpoint", ["stream", "messages/pending"])
+def test_an_interview_turn_in_the_personal_org_needs_no_plan(
+    mocker: pytest_mock.MockerFixture, ended_org_plan: str, endpoint: str
+) -> None:
+    mocks = _interview_message(mocker, endpoint, "personal-org")
+
+    response = client.post(f"/sessions/sess-1/{endpoint}", json={"message": "We bake."})
+
+    assert response.status_code == 200
+    mocks.taken.assert_awaited_once()
+
+
+def _interview_send_behind_a_running_turn(
+    mocker: pytest_mock.MockerFixture,
+) -> SimpleNamespace:
+    mocks = _interview_turn(mocker)
+    mocker.patch(
+        "backend.api.features.chat.routes.is_turn_in_flight",
+        new_callable=AsyncMock,
+        return_value=True,
+    )
+    mocks.queue_pending = mocker.patch(
+        "backend.api.features.chat.routes.queue_pending_for_http",
+        side_effect=_queue_that_keeps_the_message,
+    )
+    return mocks
+
+
+async def _queue_that_keeps_the_message(**kwargs) -> None:
+    """The queue as it answers a message it kept: it tells the caller."""
+    if kwargs["on_queued"] is not None:
+        await kwargs["on_queued"]()
+
+
+def test_an_interview_send_queued_behind_a_running_turn_supersedes_an_ended_call(
+    mocker: pytest_mock.MockerFixture, test_user_id: str
+) -> None:
+    mocks = _interview_send_behind_a_running_turn(mocker)
+
+    response = client.post("/sessions/sess-1/stream", json={"message": "And weddings."})
+
+    assert response.status_code == 200
+    mocks.queue_pending.assert_awaited_once()
+    mocks.accepted.assert_awaited_once_with(test_user_id)
+    mocks.enqueue.assert_not_awaited()
+
+
+def test_an_ordinary_send_queued_behind_a_running_turn_supersedes_nothing(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocks = _mock_stream_internals(mocker)
+    mocker.patch(
+        "backend.api.features.chat.routes.is_turn_in_flight",
+        new_callable=AsyncMock,
+        return_value=True,
+    )
+    queue_pending = mocker.patch(
+        "backend.api.features.chat.routes.queue_pending_for_http",
+        side_effect=_queue_that_keeps_the_message,
+    )
+    accepted = mocker.patch(f"{_ROUTES}.typed_message_accepted", new_callable=AsyncMock)
+
+    response = client.post("/sessions/sess-1/stream", json={"message": "And weddings."})
+
+    assert response.status_code == 200
+    queue_pending.assert_awaited_once()
+    assert queue_pending.await_args.kwargs["on_queued"] is None
+    accepted.assert_not_awaited()
+    mocks.enqueue.assert_not_awaited()
+
+
+def test_a_follow_up_kept_past_the_rate_cap_supersedes_an_ended_call(
+    mocker: pytest_mock.MockerFixture, test_user_id: str
+) -> None:
+    """The rate cap's 429 keeps the message in the queue, so it is in the
+    interview all the same."""
+    from backend.copilot.pending_message_helpers import PENDING_CALL_LIMIT
+
+    mocks = _interview_follow_up(mocker, call_count=PENDING_CALL_LIMIT + 1)
+
+    response = client.post(
+        "/sessions/sess-1/messages/pending", json={"message": "And weddings."}
+    )
+
+    assert response.status_code == 429
+    mocks.accepted.assert_awaited_once_with(test_user_id)
+
+
+def test_attachments_in_an_interview_go_to_the_interview_s_admission(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocks = _mock_stream_internals(mocker)
+    mocks.session.metadata.kind = ONBOARDING_INTERVIEW_KIND
+    admit = mocker.patch(
+        f"{_ROUTES}.admit_onboarding_interview_turn",
+        new_callable=AsyncMock,
+        side_effect=fastapi.HTTPException(status_code=422, detail="no files"),
+    )
+
+    response = client.post(
+        "/sessions/sess-1/stream",
+        json={"message": "Here's my menu.", "file_ids": ["f-1"]},
+    )
+
+    assert response.status_code == 422
+    assert admit.await_args.kwargs["has_attachments"] is True
+    mocks.enqueue.assert_not_awaited()
+
+
+def test_a_follow_up_queued_in_an_interview_is_admitted_by_the_interview(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    session = _mock_stream_queue_internals(mocker)
+    session.metadata.kind = ONBOARDING_INTERVIEW_KIND
+    session.metadata.llm_auth_provider = "platform"
+    admit = mocker.patch(
+        f"{_ROUTES}.admit_onboarding_interview_turn",
+        new_callable=AsyncMock,
+        return_value=InterviewTurnPlan(reply=3),
+    )
+    paywall = mocker.patch(
+        "backend.api.features.chat.admission.enforce_entitlement",
+        new_callable=AsyncMock,
+    )
+
+    charge = _interview_charge(mocker)
+
+    response = client.post(
+        "/sessions/sess-1/messages/pending", json={"message": "And weddings."}
+    )
+
+    assert response.status_code == 200
+    assert admit.await_args.kwargs == {"has_attachments": False}
+    paywall.assert_not_awaited()
+    # It rides the running turn and starts nothing, so it costs nothing.
+    charge.assert_not_awaited()
+
+
+def test_an_interview_turn_ignores_the_request_s_model_voice_and_approval_mode(
+    mocker: pytest_mock.MockerFixture, test_user_id: str
+) -> None:
+    """Before the plan step nobody picks a costlier model, and the typed
+    interview keeps its own style: the switches a request can carry are not
+    the interview's to change."""
+    mocks = _mock_stream_internals(mocker)
+    mocks.session.metadata.kind = ONBOARDING_INTERVIEW_KIND
+    mocker.patch(
+        f"{_ROUTES}.admit_onboarding_interview_turn",
+        new_callable=AsyncMock,
+        return_value=InterviewTurnPlan(reply=3),
+    )
+    mocker.patch(
+        f"{_ROUTES}.record_onboarding_interview_turn_started",
+        new_callable=AsyncMock,
+    )
+    _interview_charge(mocker)
+    entitled = mocker.patch(
+        "backend.api.features.chat.routes.advanced_tier_entitled",
+        new_callable=AsyncMock,
+        return_value=False,
+    )
+    apply_mode = mocker.patch(
+        "backend.api.features.chat.routes._apply_autopilot_mode",
+        new_callable=AsyncMock,
+    )
+
+    response = client.post(
+        "/sessions/sess-1/stream",
+        json={
+            "message": "We use Gmail.",
+            "model": "advanced",
+            "voice": True,
+            "autopilot_mode": "unsupervised",
+        },
+    )
+
+    # Not refused for the Advanced tier: the tier never reaches the turn.
+    assert response.status_code == 200
+    entitled.assert_not_awaited()
+    apply_mode.assert_awaited_once_with(mocks.session, test_user_id, None)
+    sent = mocks.enqueue.await_args.kwargs
+    assert sent["model"] is None
+    assert sent["voice"] is False
+    assert sent["message"] == "We use Gmail."
+
+
+def test_an_interview_turn_takes_no_page_context(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocks = _mock_stream_internals(mocker)
+    mocks.session.metadata.kind = ONBOARDING_INTERVIEW_KIND
+    mocker.patch(
+        f"{_ROUTES}.admit_onboarding_interview_turn",
+        new_callable=AsyncMock,
+        return_value=InterviewTurnPlan(reply=3),
+    )
+    mocker.patch(
+        f"{_ROUTES}.record_onboarding_interview_turn_started",
+        new_callable=AsyncMock,
+    )
+    _interview_charge(mocker)
+
+    response = client.post(
+        "/sessions/sess-1/stream",
+        json={
+            "message": "We use Gmail.",
+            "context": {"url": "https://page.example.com", "content": "Page text"},
+        },
+    )
+
+    assert response.status_code == 200
+    assert mocks.enqueue.await_args.kwargs["context"] is None
+
+
+def test_a_follow_up_queued_in_an_interview_takes_no_page_context(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    session = _mock_stream_queue_internals(mocker)
+    session.metadata.kind = ONBOARDING_INTERVIEW_KIND
+    session.metadata.llm_auth_provider = "platform"
+    mocker.patch(
+        f"{_ROUTES}.admit_onboarding_interview_turn",
+        new_callable=AsyncMock,
+        return_value=InterviewTurnPlan(reply=3),
+    )
+    _interview_charge(mocker)
+    queue = mocker.patch(
+        f"{_ROUTES}.queue_pending_for_http",
+        new_callable=AsyncMock,
+        return_value={
+            "buffer_length": 1,
+            "max_buffer_length": 10,
+            "turn_in_flight": True,
+        },
+    )
+
+    response = client.post(
+        "/sessions/sess-1/messages/pending",
+        json={
+            "message": "And weddings.",
+            "context": {"url": "https://page.example.com", "content": "Page text"},
+        },
+    )
+
+    assert response.status_code == 200
+    assert queue.await_args.kwargs["context"] is None
+
+
+def test_an_ordinary_chat_still_takes_the_request_s_switches(
+    mocker: pytest_mock.MockerFixture, test_user_id: str
+) -> None:
+    mocks = _mock_stream_internals(mocker)
+    mocker.patch(
+        "backend.api.features.chat.routes.advanced_tier_entitled",
+        new_callable=AsyncMock,
+        return_value=True,
+    )
+    apply_mode = mocker.patch(
+        "backend.api.features.chat.routes._apply_autopilot_mode",
+        new_callable=AsyncMock,
+    )
+
+    response = client.post(
+        "/sessions/sess-1/stream",
+        json={"message": "Hi.", "model": "advanced", "autopilot_mode": "auto"},
+    )
+
+    assert response.status_code == 200
+    apply_mode.assert_awaited_once_with(mocks.session, test_user_id, "auto")
+    assert mocks.enqueue.await_args.kwargs["model"] == "advanced"

@@ -20,7 +20,8 @@ vi.mock("next/link", () => ({
   useLinkStatus: () => ({ pending: false }),
 }));
 
-vi.mock("@/lib/auth/actions", () => ({
+vi.mock("@/lib/auth/actions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/auth/actions")>()),
   getCurrentUser: vi.fn().mockResolvedValue({ user: null }),
 }));
 
@@ -34,7 +35,10 @@ vi.mock("@/components/molecules/Popover/Popover", () => {
   function PopoverContent({ children }: { children: React.ReactNode }) {
     return <div>{children}</div>;
   }
-  return { Popover, PopoverTrigger, PopoverContent };
+  function PopoverClose({ children }: { children: React.ReactNode }) {
+    return <>{children}</>;
+  }
+  return { Popover, PopoverTrigger, PopoverContent, PopoverClose };
 });
 
 const baseGroups: MenuItemGroup[] = [
@@ -82,8 +86,19 @@ describe("AccountMenu", () => {
     vi.stubEnv("NEXT_PUBLIC_BEHAVE_AS", "CLOUD");
   });
 
+  // Opening the walkthrough from it is covered with the real app chrome in
+  // PlatformChrome/__tests__/firstRunGuidance.test.tsx.
+  test("offers Show me around beside Log out", () => {
+    render(<AccountMenu userName="Ada Lovelace" menuItemGroups={baseGroups} />);
+
+    const row = screen.getByRole("button", { name: "Show me around" });
+    const logOut = screen.getByText("Log out");
+    expect(row.closest("ul")).toBe(logOut.closest("ul"));
+  });
+
   afterEach(() => {
     vi.unstubAllEnvs();
+    delete process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS;
   });
 
   test("renders user name and email when loaded", () => {
@@ -170,6 +185,7 @@ describe("AccountMenu", () => {
   });
 
   test("renders the organization switcher header trigger", () => {
+    process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
     render(
       <AccountMenu
         userName="Ada"
@@ -179,6 +195,24 @@ describe("AccountMenu", () => {
     );
 
     expect(screen.getByTestId("account-menu-org-trigger")).toBeDefined();
+  });
+
+  test("keeps account details without an organization trigger when the flag is off", () => {
+    process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "false";
+    render(
+      <AccountMenu
+        userName="Ada"
+        userEmail="ada@example.com"
+        menuItemGroups={baseGroups}
+      />,
+    );
+
+    expect(screen.getByText("Ada")).toBeDefined();
+    expect(screen.getByTestId("account-menu-user-email").textContent).toBe(
+      "ada@example.com",
+    );
+    expect(screen.queryByTestId("account-menu-org-trigger")).toBeNull();
+    expect(screen.queryByTestId("account-menu-org-popover")).toBeNull();
   });
 
   test("renders the agent activity row trigger", () => {

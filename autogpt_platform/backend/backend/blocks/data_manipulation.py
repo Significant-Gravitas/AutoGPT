@@ -1,4 +1,7 @@
+import json
 from typing import Any, List
+
+from fastapi.encoders import jsonable_encoder
 
 from backend.blocks._base import (
     Block,
@@ -9,9 +12,10 @@ from backend.blocks._base import (
     BlockSchemaOutput,
 )
 from backend.data.model import SchemaField
-from backend.util.json import loads
+from backend.util.json import dumps, loads
 from backend.util.mock import MockObject
 from backend.util.prompt import estimate_token_count_str
+from backend.util.type import check_json_value_count
 
 # =============================================================================
 # Dictionary Manipulation Blocks
@@ -190,6 +194,7 @@ class FindInDictionaryBlock(Block):
         key = input_data.key
 
         if isinstance(obj, str):
+            check_json_value_count(obj)
             obj = loads(obj)
 
         if isinstance(obj, dict) and key in obj:
@@ -650,8 +655,7 @@ class RemoveFromListBlock(Block):
             if input_data.index is not None:
                 removed = lst.pop(input_data.index)
             elif input_data.value is not None:
-                lst.remove(input_data.value)
-                removed = input_data.value
+                removed = lst.pop(lst.index(input_data.value))
             else:
                 raise ValueError("No index or value provided for removal")
         except (IndexError, ValueError):
@@ -819,29 +823,50 @@ def _deduplicate_list(items: List[Any]) -> List[Any]:
     seen: set = set()
     result: List[Any] = []
     for item in items:
-        item_id = _make_hashable(item)
+        item_id = _set_key(item)
         if item_id not in seen:
             seen.add(item_id)
             result.append(item)
     return result
 
 
+def _set_key(item: Any) -> str:
+    """Key for finding *item* in a set: equal items get equal strings."""
+    # A string key, so lookups don't depend on how the items themselves hash.
+    return repr(_make_hashable(item))
+
+
 def _make_hashable(item: Any):
     """
     Create a hashable representation of any item for deduplication.
     Converts unhashable types (dicts, lists) into deterministic tuple structures.
+    Dicts, lists and bools are tagged with their kind, so values of different
+    kinds never share a key, whatever they contain (e.g. ``{}`` vs ``[]``,
+    ``True`` vs ``1``, ``{}`` vs ``["dict", []]``). Equal numbers share a key,
+    so ``1`` and ``1.0`` still match.
     """
     if isinstance(item, dict):
-        return tuple(
-            sorted(
-                ((_make_hashable(k), _make_hashable(v)) for k, v in item.items()),
-                key=lambda x: (str(type(x[0])), str(x[0])),
-            )
+        return (
+            "dict",
+            tuple(
+                sorted(
+                    ((_make_hashable(k), _make_hashable(v)) for k, v in item.items()),
+                    key=lambda x: (str(type(x[0])), str(x[0])),
+                )
+            ),
         )
     if isinstance(item, (list, tuple)):
-        return tuple(_make_hashable(i) for i in item)
-    if isinstance(item, set):
-        return frozenset(_make_hashable(i) for i in item)
+        return ("list", tuple(_make_hashable(i) for i in item))
+    if isinstance(item, (set, frozenset)):
+        # Sorted, so equal sets get the same repr in _set_key.
+        return ("set", tuple(sorted((_make_hashable(i) for i in item), key=repr)))
+    if isinstance(item, bool):
+        return ("bool", item)
+    if isinstance(item, float) and item.is_integer():
+        item = int(item)  # 1.0 equals 1, so it gets 1's key.
+    # repr() refuses ints longer than sys.get_int_max_str_digits(); hex() doesn't.
+    if isinstance(item, int) and item.bit_length() > 64:
+        return ("number", hex(item))
     return item
 
 
@@ -894,15 +919,14 @@ def _interleave_lists(lists: List[List[Any]]) -> List[Any]:
     """
     if not lists:
         return []
-    filtered = [lst for lst in lists if lst is not None]
-    if not filtered:
-        return []
+    # Visits only lists with an item left at position i; empty ones cost nothing.
+    remaining = [lst for lst in lists if lst]
     result: List[Any] = []
-    max_len = max(len(lst) for lst in filtered)
-    for i in range(max_len):
-        for lst in filtered:
-            if i < len(lst):
-                result.append(lst[i])
+    i = 0
+    while remaining:
+        result.extend(lst[i] for lst in remaining)
+        i += 1
+        remaining = [lst for lst in remaining if i < len(lst)]
     return result
 
 
@@ -1186,6 +1210,12 @@ class InterleaveListsBlock(Block):
         yield "length", len(result)
 
 
+# Most bytes a zipped result may add to its input, as JSON: the fill value
+# written into each padded cell, plus the separators around every cell and
+# group. Each input element appears in the result at most once.
+ZIP_LISTS_MAX_ADDED_BYTES = 4 * 1024 * 1024
+
+
 class ZipListsBlock(Block):
     """
     Zips multiple lists together into a list of grouped tuples/lists.
@@ -1291,6 +1321,17 @@ class ZipListsBlock(Block):
             yield "length", 0
             return
 
+        added_bytes = _zipped_added_bytes(
+            input_data.lists, input_data.pad_to_longest, input_data.fill_value
+        )
+        if added_bytes > ZIP_LISTS_MAX_ADDED_BYTES:
+            yield "error", (
+                f"The zipped result would add {added_bytes / 2**20:.1f} MiB to "
+                f"its input, more than the limit of "
+                f"{ZIP_LISTS_MAX_ADDED_BYTES / 2**20:g} MiB."
+            )
+            return
+
         if input_data.pad_to_longest:
             result = self._zip_pad(input_data.lists, input_data.fill_value)
         else:
@@ -1298,6 +1339,35 @@ class ZipListsBlock(Block):
 
         yield "zipped_list", result
         yield "length", len(result)
+
+
+def _zipped_added_bytes(
+    lists: list[list[Any]], pad_to_longest: bool, fill_value: Any
+) -> int:
+    """JSON bytes the zipped result adds to its input, computed without building it."""
+    lengths = [len(lst) for lst in lists if lst is not None]
+    if not lengths:
+        return 0
+    groups = max(lengths) if pad_to_longest else min(lengths)
+    cells = groups * len(lengths)
+    padded_cells = cells - sum(min(length, groups) for length in lengths)
+    fill_bytes = _json_bytes(fill_value) if padded_cells else 0
+    # A "," after each cell, "[]," around each group.
+    return padded_cells * fill_bytes + cells + groups * 3
+
+
+def _json_bytes(value: Any) -> int:
+    try:
+        return len(dumps(value).encode())
+    except TypeError:
+        # orjson stops at 64-bit integers; Python's json does not. Normalise
+        # first, as dumps does, so dates and models beside such an integer
+        # still serialize.
+        return len(
+            json.dumps(
+                jsonable_encoder(value), separators=(",", ":"), ensure_ascii=False
+            ).encode()
+        )
 
 
 class ListDifferenceBlock(Block):
@@ -1366,17 +1436,17 @@ class ListDifferenceBlock(Block):
 
     def _compute_difference(self, list_a: List[Any], list_b: List[Any]) -> List[Any]:
         """Compute elements in list_a not in list_b."""
-        b_hashes = {_make_hashable(item) for item in list_b}
-        return [item for item in list_a if _make_hashable(item) not in b_hashes]
+        b_hashes = {_set_key(item) for item in list_b}
+        return [item for item in list_a if _set_key(item) not in b_hashes]
 
     def _compute_symmetric_difference(
         self, list_a: List[Any], list_b: List[Any]
     ) -> List[Any]:
         """Compute elements in either list but not both."""
-        a_hashes = {_make_hashable(item) for item in list_a}
-        b_hashes = {_make_hashable(item) for item in list_b}
-        only_in_a = [item for item in list_a if _make_hashable(item) not in b_hashes]
-        only_in_b = [item for item in list_b if _make_hashable(item) not in a_hashes]
+        a_hashes = {_set_key(item) for item in list_a}
+        b_hashes = {_set_key(item) for item in list_b}
+        only_in_a = [item for item in list_a if _set_key(item) not in b_hashes]
+        only_in_b = [item for item in list_b if _set_key(item) not in a_hashes]
         return only_in_a + only_in_b
 
     async def run(self, input_data: Input, **kwargs) -> BlockOutput:
@@ -1446,11 +1516,11 @@ class ListIntersectionBlock(Block):
 
     def _compute_intersection(self, list_a: List[Any], list_b: List[Any]) -> List[Any]:
         """Compute elements present in both lists, preserving order from list_a."""
-        b_hashes = {_make_hashable(item) for item in list_b}
+        b_hashes = {_set_key(item) for item in list_b}
         seen: set = set()
         result: List[Any] = []
         for item in list_a:
-            h = _make_hashable(item)
+            h = _set_key(item)
             if h in b_hashes and h not in seen:
                 result.append(item)
                 seen.add(h)

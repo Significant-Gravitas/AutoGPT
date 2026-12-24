@@ -12,6 +12,7 @@ import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { WorkflowTile } from "./components/WorkflowTile";
 import { INSTALL_WORKFLOW_SOURCES, workflowSubtitle } from "./helpers";
 import { useInstallWorkflowPicker } from "./useInstallWorkflowPicker";
+import { resolveExpertAvatarUrl } from "@/components/molecules/ExpertAvatar/helpers";
 
 interface Props {
   mode: "pick-expert" | "pick-workflow";
@@ -76,7 +77,7 @@ export function InstallWorkflowPicker({
             <Text
               variant="body"
               data-slot="install-workflow-picker-empty"
-              className="text-foreground-tertiary"
+              tone="muted"
             >
               No hired experts yet.
             </Text>
@@ -98,7 +99,7 @@ export function InstallWorkflowPicker({
                     {expert.avatar_url ? (
                       <AvatarImage
                         data-slot="install-workflow-picker-option-avatar-image"
-                        src={expert.avatar_url}
+                        src={resolveExpertAvatarUrl(expert.avatar_url)}
                         alt={expert.name}
                       />
                     ) : null}
@@ -111,7 +112,8 @@ export function InstallWorkflowPicker({
                     className="min-w-0 flex-1"
                   >
                     <Text
-                      variant="body-medium"
+                      variant="body"
+                      weight="medium"
                       data-slot="install-workflow-picker-option-title"
                       className="truncate"
                     >
@@ -120,7 +122,7 @@ export function InstallWorkflowPicker({
                     <Text
                       variant="small"
                       data-slot="install-workflow-picker-option-subtitle"
-                      className="!text-foreground-tertiary"
+                      tone="muted"
                     >
                       {expert.role}
                     </Text>
@@ -155,6 +157,7 @@ export function InstallWorkflowPicker({
                   type="button"
                   variant="toggle"
                   size="xs"
+                  shape="sharp"
                   data-slot="install-workflow-picker-source"
                   aria-pressed={source === option.id}
                   onClick={() => setSource(option.id)}
@@ -179,23 +182,29 @@ export function InstallWorkflowPicker({
               data-slot="install-workflow-picker-search"
             />
             {isSearching ? (
-              <Text
-                variant="small"
-                data-slot="install-workflow-picker-status"
-                className="py-2 text-center !text-foreground-tertiary"
-              >
-                Searching…
-              </Text>
+              <div className="py-2">
+                <Text
+                  variant="small"
+                  data-slot="install-workflow-picker-status"
+                  tone="muted"
+                  align="center"
+                >
+                  Searching…
+                </Text>
+              </div>
             ) : isEmpty ? (
-              <Text
-                variant="small"
-                data-slot="install-workflow-picker-empty"
-                className="py-2 text-center !text-foreground-tertiary"
-              >
-                {source === "library"
-                  ? "No workflows in your library."
-                  : "No workflows found."}
-              </Text>
+              <div className="py-2">
+                <Text
+                  variant="small"
+                  data-slot="install-workflow-picker-empty"
+                  tone="muted"
+                  align="center"
+                >
+                  {source === "library"
+                    ? "No workflows in your library."
+                    : "No workflows found."}
+                </Text>
+              </div>
             ) : (
               <div
                 data-slot="install-workflow-picker-list"
@@ -215,7 +224,8 @@ export function InstallWorkflowPicker({
                           className="min-w-0 flex-1"
                         >
                           <Text
-                            variant="body-medium"
+                            variant="body"
+                            weight="medium"
                             data-slot="install-workflow-picker-option-title"
                             className="truncate"
                           >
@@ -224,7 +234,8 @@ export function InstallWorkflowPicker({
                           <Text
                             variant="small"
                             data-slot="install-workflow-picker-option-subtitle"
-                            className="truncate !text-foreground-tertiary"
+                            tone="muted"
+                            className="truncate"
                           >
                             {workflowSubtitle(agent.description)}
                           </Text>
@@ -253,7 +264,8 @@ export function InstallWorkflowPicker({
                           className="min-w-0 flex-1"
                         >
                           <Text
-                            variant="body-medium"
+                            variant="body"
+                            weight="medium"
                             data-slot="install-workflow-picker-option-title"
                             className="truncate"
                           >
@@ -262,7 +274,7 @@ export function InstallWorkflowPicker({
                           <Text
                             variant="small"
                             data-slot="install-workflow-picker-option-subtitle"
-                            className="!text-foreground-tertiary"
+                            tone="muted"
                           >
                             by {agent.creator}
                           </Text>

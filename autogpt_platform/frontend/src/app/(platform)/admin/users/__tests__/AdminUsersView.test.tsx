@@ -1,3 +1,5 @@
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import type { User } from "@/lib/auth/types";
 import { ImpersonationState } from "@/lib/impersonation";
 import { server } from "@/mocks/mock-server";
 import {
@@ -55,6 +57,8 @@ beforeEach(() => {
   mockToast.mockReset();
   reloadMock.mockReset();
   auth.user = { id: "admin-self" };
+  // A target is recorded against the admin the auth store has signed in.
+  useAuthStore.setState({ user: { id: "admin-self", role: "admin" } as User });
   // happy-dom can't navigate; a started impersonation reloads the page.
   Object.defineProperty(window.location, "reload", {
     configurable: true,
@@ -63,7 +67,10 @@ beforeEach(() => {
   mockUserRoutes(ALEX);
 });
 
-afterEach(() => ImpersonationState.clear());
+afterEach(() => {
+  ImpersonationState.clear();
+  useAuthStore.setState({ user: null });
+});
 
 describe("/admin/users", () => {
   it("shows a user found by exact email with their plan, organisations and filtered money links", async () => {
@@ -283,6 +290,88 @@ describe("/admin/users", () => {
     expect(await within(section).findByText("Acme Inc")).toBeDefined();
   });
 
+  it("turns organization features on for the account being looked up", async () => {
+    const enabled = mockEnableOrgAccess();
+    renderPage(`?user=${ALEX.id}`);
+
+    const control = await screen.findByTestId("org-access-control");
+    expect(within(control).getByText("Off")).toBeDefined();
+    fireEvent.click(within(control).getByRole("button", { name: "Turn on" }));
+
+    await waitFor(() => expect(enabled).toEqual([ALEX.id]));
+    const updated = await screen.findByTestId("org-access-control");
+    expect(await within(updated).findByText("On")).toBeDefined();
+    expect(within(updated).getByText(/by admin@agpt\.co/)).toBeDefined();
+  });
+
+  it("names the team organization turning an account on switches on too", async () => {
+    server.use(
+      http.put(`*/api/admin/org-access/users/${ALEX.id}`, () =>
+        HttpResponse.json({
+          ...orgAccess(ALEX, true),
+          owned_organizations: [
+            { org_id: "org-acme", org_name: "Acme Inc", enabled: true },
+          ],
+        }),
+      ),
+    );
+    renderPage(`?user=${ALEX.id}`);
+
+    const control = await screen.findByTestId("org-access-control");
+    fireEvent.click(within(control).getByRole("button", { name: "Turn on" }));
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: `Organizations are on for ${ALEX.email}`,
+          description: "The team organization they own is on too: Acme Inc.",
+          variant: "success",
+        }),
+      ),
+    );
+  });
+
+  it("says when a customer setup goes on waiting after turning an account off", async () => {
+    server.use(
+      http.get(`*/api/admin/org-access/users/${ALEX.id}`, () =>
+        HttpResponse.json(orgAccess(ALEX, true)),
+      ),
+      http.delete(`*/api/admin/org-access/users/${ALEX.id}`, () =>
+        HttpResponse.json({
+          ...orgAccess(ALEX, false),
+          setup_keeps_waiting: true,
+        }),
+      ),
+    );
+    renderPage(`?user=${ALEX.id}`);
+
+    const control = await screen.findByTestId("org-access-control");
+    fireEvent.click(
+      await within(control).findByRole("button", { name: "Turn off" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Turn off" }));
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith({
+        title: `Organizations are off for ${ALEX.email}`,
+        description: expect.stringMatching(/still waiting for this address/),
+        variant: "success",
+      }),
+    );
+  });
+
+  it("links to the team plans of the account being looked up", async () => {
+    renderPage(`?user=${ALEX.id}`);
+
+    const control = await screen.findByTestId("org-access-control");
+    expect(
+      within(control)
+        .getByRole("link", { name: "Team plans" })
+        .getAttribute("href"),
+    ).toBe(`/admin/organizations?account=${encodeURIComponent(ALEX.email)}`);
+  });
+
   it("offers no ban or impersonation until the signed-in admin is known", async () => {
     auth.user = null;
     renderPage(`?user=${ALEX.id}`);
@@ -336,9 +425,47 @@ function mockUserRoutes(user: typeof ALEX) {
     http.get(`*/api/admin/users/${user.id}/organizations`, () =>
       HttpResponse.json([ORGANISATION]),
     ),
+    http.get(`*/api/admin/org-access/users/${user.id}`, () =>
+      HttpResponse.json(orgAccess(user, false)),
+    ),
     // The admin's own session, for the Sign-ins card's "that's you" warning.
     http.get("*/api/auth/get-session", () => HttpResponse.json(null)),
   );
+}
+
+function orgAccess(user: typeof ALEX, hasAccess: boolean) {
+  return {
+    user_id: user.id,
+    email: user.email,
+    grant: hasAccess
+      ? {
+          user_id: user.id,
+          email: user.email,
+          name: user.name,
+          granted_at: "2026-11-02T10:00:00Z",
+          granted_by_user_id: "admin-self",
+          granted_by_email: "admin@agpt.co",
+          note: null,
+        }
+      : null,
+    inherited_from: [],
+    owned_organizations: [],
+    has_access: hasAccess,
+  };
+}
+
+function mockEnableOrgAccess() {
+  const enabled: string[] = [];
+  server.use(
+    http.get(`*/api/admin/org-access/users/${ALEX.id}`, () =>
+      HttpResponse.json(orgAccess(ALEX, enabled.length > 0)),
+    ),
+    http.put(`*/api/admin/org-access/users/${ALEX.id}`, () => {
+      enabled.push(ALEX.id);
+      return HttpResponse.json(orgAccess(ALEX, true));
+    }),
+  );
+  return enabled;
 }
 
 function mockBan() {

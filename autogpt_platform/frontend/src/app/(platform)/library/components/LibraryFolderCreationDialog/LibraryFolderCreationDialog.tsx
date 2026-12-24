@@ -21,10 +21,14 @@ import {
   getGetV2ListLibraryFoldersQueryKey,
 } from "@/app/api/__generated__/endpoints/folders/folders";
 import { useToast } from "@/components/molecules/Toast/use-toast";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useQueryClient } from "@tanstack/react-query";
 import { FOLDER_COLORS } from "../folder-constants";
 import { Folder01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
+import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
+import { CreateSurface } from "@/components/contextual/TeamPicker/helpers";
 
 const LazyEmojiPicker = dynamic(
   () =>
@@ -47,8 +51,11 @@ export default function LibraryFolderCreationDialog() {
   const [isOpen, setIsOpen] = useState(false);
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const { teamId, setTeamId, hasTeams, teamRequestInit, isReady } =
+    useCreateTeamSelection(CreateSurface.LibraryFolder);
 
   const { mutate: createFolder, isPending } = usePostV2CreateFolder({
+    request: teamRequestInit,
     mutation: {
       onSuccess: () => {
         queryClient.invalidateQueries({
@@ -61,10 +68,14 @@ export default function LibraryFolderCreationDialog() {
           description: "Your folder has been created successfully.",
         });
       },
-      onError: () => {
+      onError: (error: unknown) => {
         toast({
           title: "Error",
-          description: "Failed to create folder. Please try again.",
+          // A 400 or 409 says why the folder can't be made; a retry won't help.
+          description:
+            error instanceof ApiError && [400, 409].includes(error.status)
+              ? error.message
+              : "Failed to create folder. Please try again.",
           variant: "destructive",
         });
       },
@@ -110,14 +121,16 @@ export default function LibraryFolderCreationDialog() {
           size="small"
         >
           <Icon icon={Folder01Icon} width={18} height={18} />
-          <span className="create-folder">Create folder</span>
+          <span>Create folder</span>
         </Button>
       </Dialog.Trigger>
       <Dialog.Content>
         <Form
           form={form}
           onSubmit={(values) => onSubmit(values)}
-          className="flex flex-col justify-center gap-2 px-1"
+          spacing="stack-tight"
+          focusInset
+          className="justify-center"
         >
           <FormField
             control={form.control}
@@ -139,6 +152,14 @@ export default function LibraryFolderCreationDialog() {
             )}
           />
 
+          <TeamPicker
+            surfaceKey={CreateSurface.LibraryFolder}
+            hasTeams={hasTeams}
+            value={teamId}
+            onChange={setTeamId}
+            wrapperClassName="!mb-0"
+          />
+
           <FormField
             control={form.control}
             name="folderColor"
@@ -157,6 +178,7 @@ export default function LibraryFolderCreationDialog() {
                       icon: (
                         <div
                           className="h-4 w-4 rounded-full"
+                          // oxlint-disable-next-line design-system/no-inline-styles -- the swatch shows the folder colour, a runtime value
                           style={{ backgroundColor: color.value }}
                         />
                       ),
@@ -181,24 +203,17 @@ export default function LibraryFolderCreationDialog() {
             render={({ field }) => (
               <FormItem>
                 <div className="flex flex-col gap-2">
-                  <Text
-                    variant="large-medium"
-                    as="span"
-                    className="text-foreground-base"
-                  >
+                  <Text variant="large" weight="medium" as="span">
                     Folder icon
                   </Text>
                   <div className="flex flex-col gap-3">
                     <div className="flex items-center gap-3">
-                      <Text
-                        variant="small"
-                        className="text-foreground-tertiary"
-                      >
+                      <Text variant="small" tone="muted">
                         Selected:
                       </Text>
-                      <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-border-base bg-surface-muted text-2xl">
+                      <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-border-base bg-surface-muted text-heading-md">
                         {form.watch("folderIcon") || (
-                          <span className="text-sm text-foreground-subtle">
+                          <span className="text-body text-foreground-subtle">
                             —
                           </span>
                         )}
@@ -222,7 +237,7 @@ export default function LibraryFolderCreationDialog() {
             type="submit"
             variant="primary"
             className="mt-2 min-w-[18rem]"
-            disabled={!form.formState.isValid || isPending}
+            disabled={!form.formState.isValid || isPending || !isReady}
             loading={isPending}
           >
             Create

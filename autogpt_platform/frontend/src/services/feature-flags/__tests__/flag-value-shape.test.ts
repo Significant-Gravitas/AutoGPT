@@ -38,18 +38,28 @@ describe("resolveFlagValue", () => {
   });
 
   it("keeps a boolean for a boolean flag, both ways", () => {
-    expect(resolveFlagValue(Flag.ENABLE_PLATFORM_PAYMENT, true)).toBe(true);
-    expect(resolveFlagValue(Flag.ENABLE_PLATFORM_PAYMENT, false)).toBe(false);
+    expect(resolveFlagValue(Flag.CHAT_PINNING, true)).toBe(true);
+    expect(resolveFlagValue(Flag.CHAT_PINNING, false)).toBe(false);
   });
 
   it("falls back when a boolean flag is answered with a string", () => {
-    expect(resolveFlagValue(Flag.ENABLE_PLATFORM_PAYMENT, "on")).toBe(false);
+    expect(resolveFlagValue(Flag.CHAT_PINNING, "on")).toBe(false);
   });
 
   it("falls back on null and undefined", () => {
-    expect(resolveFlagValue(Flag.ENABLE_PLATFORM_PAYMENT, null)).toBe(false);
-    expect(resolveFlagValue(Flag.ENABLE_PLATFORM_PAYMENT, undefined)).toBe(
-      false,
-    );
+    expect(resolveFlagValue(Flag.CHAT_PINNING, null)).toBe(false);
+    expect(resolveFlagValue(Flag.CHAT_PINNING, undefined)).toBe(false);
   });
+
+  it.each([
+    [Flag.ONBOARDING_STEP_ORDER, []],
+    [Flag.COPILOT_STREAM_SHADOW, 0],
+    [Flag.WORKFLOW_RECORDING, false],
+  ])(
+    "serves %s its default when switched off, as when PostHog lacks it",
+    (flag, fallback) => {
+      expect(resolveFlagValue(flag, null)).toEqual(fallback);
+      expect(resolveFlagValue(flag, false)).toEqual(fallback);
+    },
+  );
 });

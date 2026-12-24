@@ -1,3 +1,4 @@
+import { Text } from "@/components/atoms/Text/Text";
 import { type ReactNode, useState } from "react";
 import {
   OutputRenderer,
@@ -5,10 +6,11 @@ import {
   DownloadContent,
   CopyContent,
 } from "../types";
-import { parseWorkspaceURI, isWorkspaceURI } from "@/lib/workspace-uri";
+import { listWorkspaceURIs, parseWorkspaceURI } from "@/lib/workspace-uri";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Download04Icon, File02Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { getWorkspaceDownloadHref } from "@/services/org-team/workspace";
 
 const imageMimeTypes = [
   "image/jpeg",
@@ -33,20 +35,36 @@ const audioMimeTypes = [
   "audio/mpeg",
   "audio/ogg",
   "audio/wav",
+  "audio/x-wav",
   "audio/webm",
   "audio/aac",
   "audio/flac",
+  "audio/x-flac",
 ];
 
-function buildDownloadURL(fileID: string, shareToken?: string): string {
-  if (shareToken) {
-    return `/api/proxy/api/public/shared/${shareToken}/files/${fileID}/download`;
+// Audio types whose subtype isn't the extension players know the file by.
+const audioExtensions: Record<string, string> = {
+  "audio/mpeg": "mp3",
+  "audio/x-wav": "wav",
+};
+
+function buildDownloadURL(fileID: string, metadata?: OutputMetadata): string {
+  const encodedID = encodeURIComponent(fileID);
+  if (metadata?.shareToken) {
+    return `/api/proxy/api/public/shared/${metadata.shareToken}/files/${encodedID}/download`;
   }
-  return `/api/proxy/api/workspace/files/${fileID}/download`;
+  if (metadata && ("organizationId" in metadata || "teamId" in metadata)) {
+    return getWorkspaceDownloadHref(
+      fileID,
+      metadata.organizationId ?? null,
+      metadata.teamId ?? null,
+    );
+  }
+  return `/api/proxy/api/workspace/files/${encodedID}/download`;
 }
 
 function canRenderWorkspaceFile(value: unknown): boolean {
-  return isWorkspaceURI(value);
+  return listWorkspaceURIs(value).length > 0;
 }
 
 function getFileTypeLabel(mimeType: string | null): string {
@@ -64,12 +82,11 @@ function WorkspaceImage({ src, alt }: { src: string; alt: string }) {
       {!loaded && (
         <Skeleton className="absolute inset-0 h-full min-h-40 w-full rounded-md" />
       )}
-      {/* eslint-disable-next-line @next/next/no-img-element */}
+      {/* eslint-disable-next-line @next/next/no-img-element -- remote URL from any host, which next/image would need configured */}
       <img
         src={src}
         alt={alt}
-        // TODO(tokens): no exact role for border-gray-200 #e5e7eb; #e5e7eb is sidebar-border, the sidebar only
-        className={`h-auto max-w-full rounded-md border border-gray-200 ${loaded ? "opacity-100" : "min-h-40 opacity-0"}`}
+        className={`h-auto max-w-full rounded-md border border-border-base ${loaded ? "opacity-100" : "min-h-40 opacity-0"}`}
         loading="lazy"
         onLoad={() => setLoaded(true)}
         onError={() => setLoaded(true)}
@@ -88,8 +105,7 @@ function WorkspaceVideo({ src, mimeType }: { src: string; mimeType: string }) {
       )}
       <video
         controls
-        // TODO(tokens): no exact role for border-gray-200 #e5e7eb; #e5e7eb is sidebar-border, the sidebar only
-        className={`h-auto max-w-full rounded-md border border-gray-200 ${loaded ? "opacity-100" : "min-h-40 opacity-0"}`}
+        className={`h-auto max-w-full rounded-md border border-border-base ${loaded ? "opacity-100" : "min-h-40 opacity-0"}`}
         preload="metadata"
         onLoadedMetadata={() => setLoaded(true)}
         onError={() => setLoaded(true)}
@@ -123,14 +139,30 @@ function WorkspaceAudio({ src, mimeType }: { src: string; mimeType: string }) {
   );
 }
 
-function renderWorkspaceFile(
+function renderWorkspaceFiles(
   value: unknown,
   metadata?: OutputMetadata,
 ): ReactNode {
-  const uri = parseWorkspaceURI(String(value));
+  const uris = listWorkspaceURIs(value);
+  if (uris.length === 1) return renderWorkspaceFile(uris[0], metadata);
+
+  return (
+    <div className="flex flex-col gap-3">
+      {uris.map((uri, index) => (
+        <div key={index}>{renderWorkspaceFile(uri, metadata)}</div>
+      ))}
+    </div>
+  );
+}
+
+function renderWorkspaceFile(
+  value: string,
+  metadata?: OutputMetadata,
+): ReactNode {
+  const uri = parseWorkspaceURI(value);
   if (!uri) return null;
 
-  const downloadURL = buildDownloadURL(uri.fileID, metadata?.shareToken);
+  const downloadURL = buildDownloadURL(uri.fileID, metadata);
   const mimeType = uri.mimeType || metadata?.mimeType || null;
 
   if (mimeType && imageMimeTypes.includes(mimeType)) {
@@ -150,37 +182,27 @@ function renderWorkspaceFile(
   // Generic file card with icon and download link
   const label = getFileTypeLabel(mimeType);
   return (
-    <div
-      // TODO(tokens): no exact role for border-gray-200 #e5e7eb, bg-gray-50 #f9fafb; #e5e7eb is sidebar-border, the sidebar only
-      className="flex items-center gap-3 rounded-lg border border-gray-200 bg-gray-50 p-3"
-    >
+    <div className="flex items-center gap-3 rounded-lg border border-border-base bg-surface-muted p-3">
       <Icon
         icon={File02Icon}
         size={28}
-        // TODO(tokens): no exact role for text-gray-500 #6b7280
-        className="flex-shrink-0 text-gray-500"
+        tone="muted"
+        className="flex-shrink-0"
       />
       <div className="flex min-w-0 flex-1 flex-col">
-        <span
-          // TODO(tokens): no exact role for text-gray-900 #111827
-          className="truncate text-sm font-medium text-gray-900"
-        >
+        <span className="truncate text-body font-medium text-foreground-base">
           {metadata?.filename || label}
         </span>
         {mimeType && (
-          <span
-            // TODO(tokens): no exact role for text-gray-500 #6b7280
-            className="text-xs text-gray-500"
-          >
+          <Text variant="small" leading="4" as="span" tone="muted">
             {mimeType}
-          </span>
+          </Text>
         )}
       </div>
       <a
         href={downloadURL}
         download
-        // TODO(tokens): no exact role for text-gray-500 #6b7280, hover:bg-gray-200 #e5e7eb, hover:text-gray-700 #374151; #e5e7eb is sidebar-border, the sidebar only
-        className="flex-shrink-0 rounded-md p-1.5 text-gray-500 transition-colors hover:bg-gray-200 hover:text-gray-700"
+        className="flex-shrink-0 rounded-md p-1.5 text-foreground-tertiary transition-colors hover:bg-surface-active hover:text-foreground-body"
       >
         <Icon icon={Download04Icon} size={18} />
       </a>
@@ -192,10 +214,13 @@ function getCopyContentWorkspaceFile(
   value: unknown,
   metadata?: OutputMetadata,
 ): CopyContent | null {
+  const uris = listWorkspaceURIs(value);
+  if (uris.length > 1) return { mimeType: "text/plain", data: uris.join("\n") };
+
   const uri = parseWorkspaceURI(String(value));
   if (!uri) return null;
 
-  const downloadURL = buildDownloadURL(uri.fileID, metadata?.shareToken);
+  const downloadURL = buildDownloadURL(uri.fileID, metadata);
   const mimeType =
     uri.mimeType || metadata?.mimeType || "application/octet-stream";
 
@@ -222,11 +247,11 @@ function getDownloadContentWorkspaceFile(
 
   const mimeType =
     uri.mimeType || metadata?.mimeType || "application/octet-stream";
-  const ext = mimeType.split("/")[1] || "bin";
+  const ext = audioExtensions[mimeType] || mimeType.split("/")[1] || "bin";
   const filename = metadata?.filename || `file.${ext}`;
 
   return {
-    data: buildDownloadURL(uri.fileID, metadata?.shareToken),
+    data: buildDownloadURL(uri.fileID, metadata),
     filename,
     mimeType,
   };
@@ -240,7 +265,7 @@ export const workspaceFileRenderer: OutputRenderer = {
   name: "WorkspaceFileRenderer",
   priority: 50, // Higher than video (45) and image (40) so it matches first
   canRender: canRenderWorkspaceFile,
-  render: renderWorkspaceFile,
+  render: renderWorkspaceFiles,
   getCopyContent: getCopyContentWorkspaceFile,
   getDownloadContent: getDownloadContentWorkspaceFile,
   isConcatenable: isConcatenableWorkspaceFile,

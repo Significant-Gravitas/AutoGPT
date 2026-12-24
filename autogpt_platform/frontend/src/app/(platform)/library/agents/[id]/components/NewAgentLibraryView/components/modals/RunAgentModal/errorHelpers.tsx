@@ -1,6 +1,7 @@
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import Link from "next/link";
 import React from "react";
+import { getBuilderHref } from "@/services/org-team/builder";
 
 type ValidationErrorDetail = {
   type: string;
@@ -11,6 +12,8 @@ type ValidationErrorDetail = {
 type AgentInfo = {
   graph_id: string;
   graph_version: number;
+  organization_id: string | null;
+  team_id: string | null;
 };
 
 export function formatValidationError(
@@ -49,16 +52,21 @@ export function formatValidationError(
     if (errorItems.length > 0) {
       return (
         <div className="space-y-1">
-          <div className="font-medium text-action-foreground">
+          <div className="font-medium text-foreground-inverse">
             {detail.message || "Validation failed"}
           </div>
-          <div className="mt-2 space-y-1 text-xs">{errorItems}</div>
+          <div className="mt-2 space-y-1 text-caption">{errorItems}</div>
           {agentInfo && (
-            <div className="mt-3 text-xs">
+            <div className="mt-3 text-caption">
               Open the workflow in the builder and try running it there for more
               details.{" "}
               <Link
-                href={`/build?flowID=${agentInfo.graph_id}&flowVersion=${agentInfo.graph_version}`}
+                href={getBuilderHref({
+                  graphId: agentInfo.graph_id,
+
+                  organizationId: agentInfo.organization_id,
+                  teamId: agentInfo.team_id,
+                })}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="cursor-pointer underline hover:no-underline"

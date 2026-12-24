@@ -2,29 +2,44 @@
 
 import { ChatInput } from "@/app/(platform)/copilot/components/ChatInput/ChatInput";
 import { HomeRecap } from "@/app/(platform)/home/components/HomeRecap/HomeRecap";
+import { tourTarget } from "@/lib/tour-targets";
+import { useFirstRunTourAutoStart } from "@/app/(platform)/components/FirstRunTour/useFirstRunTourAutoStart";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { cn } from "@/lib/utils";
 import { motion } from "framer-motion";
-import type { ComponentProps, ReactNode } from "react";
+import { useEffect, type ComponentProps, type ReactNode } from "react";
+import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
+import { useCopilotUIStore } from "../../store";
+import { CLEAR_OF_BAND_CLASS } from "../../helpers/floatingControlsBand";
 import type { WorkspaceAttachment } from "../../helpers/workspaceAttachments";
 import { ConnectionPicker } from "../ChatInput/components/ConnectionPicker/ConnectionPicker";
 import { RecipientChip } from "../ChatInput/components/RecipientChip";
 import { OnboardingIntroCard } from "../OnboardingIntroCard/OnboardingIntroCard";
 import { useOnboardingIntroCard } from "../OnboardingIntroCard/useOnboardingIntroCard";
-import { OnboardingWelcomeDialog } from "../OnboardingWelcomeDialog/OnboardingWelcomeDialog";
-import { SEND_AT_RESET_PLACEHOLDER } from "../SendAtReset/helpers";
 import { SuggestedTasksBlock } from "../SuggestedTasks/SuggestedTasksBlock";
+import { useCollapsedSuggestions } from "../SuggestedTasks/useCollapsedSuggestions";
 import { useSuggestedTasks } from "../SuggestedTasks/useSuggestedTasks";
+import { ChatOwnerLine } from "./components/ChatOwnerLine";
 import { EmptyHero } from "./components/EmptyHero";
+import { ExecutionTargetPicker } from "./components/ExecutionTargetPicker/ExecutionTargetPicker";
 import { ExpertKickoffLoader } from "./components/ExpertKickoffLoader/ExpertKickoffLoader";
 import { GreetingLoader } from "./components/GreetingLoader";
+import { useHomeTeamChip } from "./components/TeamChip/useHomeTeamChip";
 import {
-  getExpertInputPlaceholder,
+  getComposerPlaceholder,
   getGreetingName,
   getIntroLine,
 } from "./helpers";
+import { useChatDestination } from "./useChatDestination";
 import { useHomeComposer } from "./useHomeComposer";
 import { useRecipientPicker } from "./useRecipientPicker";
+import { usePrivateResourceScope } from "@/services/org-team/private-resource-scope";
+import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
+import { useCopilotTenantScope } from "../../CopilotTenantScopeContext";
+import { duration } from "@/components/styles/motion";
+
+const COMPOSER_ID = "chat-input-empty";
+const OWNER_LINE_ID = `${COMPOSER_ID}-owner`;
 
 interface Props {
   isCreatingSession: boolean;
@@ -40,8 +55,15 @@ interface Props {
   droppedFiles?: File[];
   onDroppedFilesConsumed?: () => void;
   isInteractionLocked?: boolean;
+  /** Out of usage, with nothing to wait for: the draft stays editable, and
+   *  nothing sends. */
+  isSendPaused?: boolean;
   isKickoffStarting?: boolean;
   expertName?: string;
+  createTeamId: string | null;
+  onCreateTeamChange: (teamId: string | null) => void;
+  isTeamContextReady: boolean;
+  canSelectCreateTeam: boolean;
   /** Expert the new conversation will address; scopes workspace-file pickers. */
   expertId?: string | null;
   /** Starts voice mode from the + menu. Absent when the flag is off. */
@@ -65,8 +87,13 @@ export function EmptySession({
   droppedFiles,
   onDroppedFilesConsumed,
   isInteractionLocked,
+  isSendPaused = false,
   isKickoffStarting,
   expertName,
+  createTeamId,
+  onCreateTeamChange,
+  isTeamContextReady,
+  canSelectCreateTeam,
   expertId = null,
   voiceMode,
   modeSelector,
@@ -76,30 +103,89 @@ export function EmptySession({
 }: Props) {
   const { user } = useAuth();
   const greetingName = getGreetingName(user);
+  const isLocalPCEnabled = useGetFlag(Flag.LOCAL_PC_EXECUTOR);
+  const resetNewChatExecutionTarget = useCopilotUIStore(
+    (state) => state.resetNewChatExecutionTarget,
+  );
+  const newChatExecutionTarget = useCopilotUIStore(
+    (state) => state.newChatExecutionTarget,
+  );
   const intro = useOnboardingIntroCard();
+  useFirstRunTourAutoStart({
+    isPending: intro.isFirstRunPending,
+    onFinished: intro.finishFirstRun,
+  });
 
   const {
     options,
+    experts,
+    expertsById,
+    isRosterLoaded,
+    hasRosterFailed,
     recipient,
     selectedExpert,
     isLoadingRecipient,
     selectRecipient,
   } = useRecipientPicker();
-  const isComposerDisabled = isCreatingSession || !!isInteractionLocked;
+  // An organization whose plan has ended is read-only: no new chats start.
+  // The organization the new chat runs in decides: an expert's, where the
+  // expert was hired (the roster lists only that organization's experts),
+  // or the one a chat with Otto would be made in.
+  const { organizationId } = useCopilotTenantScope();
+  const rosterScope = usePrivateResourceScope();
+  const { readOnlyReason } = useOrgPlanStatus(
+    selectedExpert ? rosterScope.organizationId : organizationId,
+  );
+  const isComposerDisabled =
+    isCreatingSession ||
+    !!isInteractionLocked ||
+    !isTeamContextReady ||
+    readOnlyReason !== null;
   const suggestions = useSuggestedTasks({
     surface: intro.isVisible ? "intro" : "home",
     onSend: onStartTask ?? onSend,
     enabled: !intro.isAwaitingGreeting,
+    experts,
+    expertsById,
+    isRosterLoaded,
+    hasRosterFailed,
+    recipientID: recipient.id,
+    selectRecipient,
+    // A task starts its own chat only through onStartTask, which the page
+    // withholds while it resolves the recipient or the turn is locked.
+    canSend: Boolean(onStartTask) && !isComposerDisabled && !isSendPaused,
+    isRecipientResolving: isLoadingRecipient,
   });
+  const collapse = useCollapsedSuggestions();
   const introLine = isLoadingRecipient ? null : getIntroLine(selectedExpert);
   const recipientPicker = (
     <RecipientChip
       recipient={recipient}
       options={options}
       isLoading={isLoadingRecipient}
+      isDisabled={isCreatingSession}
       onSelect={selectRecipient}
     />
   );
+
+  const destination = useChatDestination({
+    expertID: selectedExpert?.id ?? null,
+    isLoadingRecipient,
+    createTeamID: createTeamId,
+    isTeamContextReady,
+  });
+  // An expert works in a team of its own, so there is none to pick, however
+  // the expert was picked: in the greeting or through a link.
+  const isForExpert = Boolean(selectedExpert) || isLoadingRecipient;
+  const teamChip = useHomeTeamChip({
+    destination,
+    onSelect: onCreateTeamChange,
+    composerID: COMPOSER_ID,
+    canChange: canSelectCreateTeam && !isForExpert,
+    isCreating: isCreatingSession,
+    isLoading: !isTeamContextReady && !isForExpert,
+    hasSentence: !intro.isVisible,
+  });
 
   const { inputPlaceholder } = useHomeComposer({
     enabled:
@@ -107,39 +193,52 @@ export function EmptySession({
     greetingPath: intro.isVisible ? intro.path : null,
   });
 
+  useEffect(() => {
+    resetNewChatExecutionTarget();
+  }, [resetNewChatExecutionTarget]);
+
   if (isKickoffStarting) {
     return <ExpertKickoffLoader expertName={expertName} />;
   }
 
   return (
-    <div className="relative flex h-full flex-1 items-start justify-center overflow-y-auto px-0 py-5 md:px-6 md:py-10">
-      <OnboardingWelcomeDialog
-        isOpen={intro.isWelcomeOpen}
-        onClose={intro.closeWelcome}
-      />
+    <div
+      className={cn(
+        "relative flex h-full flex-1 items-start justify-center overflow-y-auto px-0 py-5 md:px-6 md:py-10",
+        CLEAR_OF_BAND_CLASS,
+      )}
+    >
       {/* Which connection the new chat runs on, kept out of the composer and
           in the page corner, level with the inset header's controls. */}
-      <div className="absolute right-3 top-3 z-30 empty:hidden">
+      <div className="absolute top-3 right-3 z-floating empty:hidden">
         <ConnectionPicker className="ml-0" />
       </div>
       <motion.div
-        className={cn("relative z-10 w-full text-center", "max-w-[1120px]")}
+        className={cn("relative z-raised w-full text-center", "max-w-[1120px]")}
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
-        transition={{ duration: 0.3 }}
+        transition={{ duration: duration.slow }}
       >
-        <div className="mx-auto max-w-[52rem] pt-6">
+        <div
+          className={cn(
+            "mx-auto max-w-[52rem] pt-6",
+            // Clear of a phone's floating controls. The regular hero has its
+            // own room above it.
+            intro.isVisible && "max-md:pt-14",
+          )}
+        >
           {intro.isVisible ? (
             <OnboardingIntroCard
               name={greetingName}
               greeting={intro.greeting}
               suggestions={suggestions}
+              collapse={collapse}
               transcript={intro.transcript}
-              disabled={isComposerDisabled || !!atReset}
+              disabled={isComposerDisabled || isSendPaused || !!atReset}
             />
           ) : intro.isAwaitingGreeting ? (
-            // Behind the welcome modal's blur and for as long as the
-            // pipeline is still writing. The orb it renders is the same
+            // For as long as the pipeline is still writing, which can be
+            // behind the first-run walkthrough. The orb it renders is the same
             // element the card above puts in its heading, so the swap
             // moves it there rather than replacing it.
             <GreetingLoader />
@@ -148,6 +247,9 @@ export function EmptySession({
               name={greetingName}
               intro={introLine}
               recipientPicker={recipientPicker}
+              teamChip={teamChip.sentenceChip}
+              teamChipRef={teamChip.sentenceChipRef}
+              isInOrganization={teamChip.organization !== null}
               isExpert={Boolean(selectedExpert)}
               expertRole={selectedExpert?.role}
             />
@@ -158,15 +260,16 @@ export function EmptySession({
           {!intro.isAwaitingGreeting && (
             <div className={cn("mb-6", intro.isVisible && "max-w-[48rem]")}>
               <div
+                {...tourTarget("composer")}
                 className={cn(
                   "text-left transition-colors duration-300 ease-out",
-                  // The greeting's prompt card bleeds 1.25rem past the text
-                  // (-mx-5); the composer stretches the same amount so their
-                  // edges line up. No chrome of its own: the composer card is
-                  // the only outline on screen. The regular hero keeps it
-                  // centered.
+                  // From md up the composer bleeds 1.25rem past the greeting's
+                  // text; a phone has no margin to bleed into, so there it
+                  // keeps to the text's edges. No chrome of its own: the
+                  // composer card is the only outline on screen. The regular
+                  // hero keeps it centered.
                   intro.isVisible
-                    ? "-mx-5 max-w-[50.5rem]"
+                    ? "max-w-[50.5rem] md:-mx-5"
                     : "mx-auto w-full max-w-[42rem]",
                 )}
               >
@@ -174,22 +277,30 @@ export function EmptySession({
                   <div className="mb-3 text-left">{usageNotice}</div>
                 )}
                 <ChatInput
-                  inputId="chat-input-empty"
+                  inputId={COMPOSER_ID}
+                  describedBy={
+                    teamChip.organization ? OWNER_LINE_ID : undefined
+                  }
                   draftKey={`new:${selectedExpert?.id ?? expertId ?? "default"}`}
                   stacked
                   voiceMode={voiceMode}
                   modeSelector={modeSelector}
                   onSend={onSend}
                   disabled={isComposerDisabled}
+                  sendDisabled={isSendPaused}
                   atReset={atReset}
                   isUploadingFiles={isUploadingFiles}
-                  placeholder={
-                    atReset
-                      ? SEND_AT_RESET_PLACEHOLDER
-                      : selectedExpert
-                        ? getExpertInputPlaceholder(selectedExpert.name)
-                        : inputPlaceholder
-                  }
+                  placeholder={getComposerPlaceholder({
+                    readOnlyReason,
+                    isAtReset: Boolean(atReset),
+                    expertName: selectedExpert?.name ?? null,
+                    isInOrganization:
+                      teamChip.organization !== null && !intro.isVisible,
+                    placeName: teamChip.canChange
+                      ? (teamChip.place?.name ?? null)
+                      : null,
+                    defaultPlaceholder: inputPlaceholder,
+                  })}
                   className={cn(
                     "w-full max-md:[&_[data-slot=input-group-control]]:min-h-16",
                     "[&_textarea]:min-h-[4.5rem]",
@@ -198,23 +309,50 @@ export function EmptySession({
                   onDroppedFilesConsumed={onDroppedFilesConsumed}
                   expertId={expertId}
                   expertName={expertName}
+                  assistantName={selectedExpert?.name ?? expertName ?? null}
                   recipientPicker={
-                    intro.isVisible ? recipientPicker : undefined
+                    intro.isVisible ? (
+                      <>
+                        {recipientPicker}
+                        {teamChip.composerChip}
+                      </>
+                    ) : (
+                      teamChip.composerChip
+                    )
                   }
                 />
+                {teamChip.organization && (
+                  <ChatOwnerLine
+                    id={OWNER_LINE_ID}
+                    place={teamChip.place}
+                    organizationName={teamChip.organization.name}
+                    makerName={recipient.name}
+                  />
+                )}
+                {/* Where the chat runs, as a quiet row on the composer's own
+                    edges. Not in the card's bottom row: that already holds
+                    the +, the overflow menu, the mic and send, and has no
+                    room for a computer and a folder at phone width. */}
+                {isLocalPCEnabled || newChatExecutionTarget.kind === "local" ? (
+                  <ExecutionTargetPicker />
+                ) : null}
                 {lowHint}
               </div>
             </div>
           )}
 
-          {/* These prompts are Otto's, so they go while an expert is the
-              recipient. */}
-          {!intro.isVisible && !intro.isAwaitingGreeting && !selectedExpert && (
-            <SuggestedTasksBlock
-              suggestions={suggestions}
-              disabled={isComposerDisabled || !!atReset}
-            />
-          )}
+          {/* The greeting's list once the greeting has retired. Each task
+              goes to its own owner, whoever the composer is addressed to. */}
+          {!intro.isVisible &&
+            !intro.isAwaitingGreeting &&
+            suggestions.isStored && (
+              <SuggestedTasksBlock
+                suggestions={suggestions}
+                collapse={collapse}
+                disabled={isComposerDisabled || isSendPaused || !!atReset}
+                className="mx-auto mb-6 max-w-[42rem]"
+              />
+            )}
         </div>
 
         {!intro.isVisible && !intro.isAwaitingGreeting && <HomeRecap />}

@@ -9,6 +9,7 @@ import { AuthCard } from "@/components/auth/AuthCard";
 import { CredentialsInput } from "@/components/contextual/CredentialsInput/CredentialsInput";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { CREDENTIALS_TYPES } from "@/lib/autogpt-server-api";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import type {
   BlockIOCredentialsSubSchema,
   CredentialsMetaInput,
@@ -19,6 +20,13 @@ import { useSearchParams } from "next/navigation";
 import { useMemo, useRef, useState } from "react";
 import { CircleIcon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { LocalAppNotice } from "../../authorize/components/LocalAppNotice";
+import { UnreviewedAppNotice } from "../../authorize/components/UnreviewedAppNotice";
+import {
+  appInfoErrorTitle,
+  isBusyAnswer,
+  staysOnThisDevice,
+} from "../../authorize/helpers";
 
 /**
  * Provider configuration for the setup wizard.
@@ -105,10 +113,18 @@ export default function IntegrationSetupWizardPage() {
     data: appInfo,
     isLoading,
     error,
+    refetch,
   } = useGetOauthGetOauthAppInfo(
     encodeURIComponent(clientID || ""),
     { redirect_uri: redirectURI },
-    { query: { enabled: !!clientID && !!redirectURI, select: okData } },
+    {
+      query: {
+        enabled: !!clientID && !!redirectURI,
+        select: okData,
+        // Each attempt can count against the user's new-client limit.
+        retry: false,
+      },
+    },
   );
 
   // Parse providers from base64-encoded JSON
@@ -212,14 +228,23 @@ export default function IntegrationSetupWizardPage() {
 
   // appInfo loads only once the backend accepts redirectURI for this client
   if (error || !appInfo) {
+    const status = error instanceof ApiError ? error.status : undefined;
+    const busy = isBusyAnswer(status);
     return (
       <div className="flex h-full min-h-[85vh] flex-col items-center justify-center py-10">
-        <AuthCard title="Invalid Request">
+        <AuthCard title={appInfoErrorTitle(status)}>
           <ErrorCard
             context="application"
             responseError={error ? error : { message: "Application not found" }}
-            hint="Please contact the administrator of the app that sent you here."
-            isOurProblem={false}
+            hint={
+              busy
+                ? undefined
+                : "Please contact the administrator of the app that sent you here."
+            }
+            onRetry={busy ? refetch : undefined}
+            // ErrorCard shows its retry only for a problem of ours, and a
+            // 429 or 503 is ours to clear.
+            isOurProblem={busy}
           />
         </AuthCard>
       </div>
@@ -252,10 +277,17 @@ export default function IntegrationSetupWizardPage() {
     <div className="flex h-full min-h-[85vh] flex-col items-center justify-center py-10">
       <AuthCard title="Connect Your Accounts">
         <div className="flex w-full flex-col gap-6">
-          <Text variant="body" className="text-center text-slate-600">
+          <Text variant="body" tone="secondary" className="text-center">
             <strong>{appInfo.name}</strong> is requesting you to connect the
             following integrations to your AutoGPT account.
           </Text>
+
+          {appInfo.self_registered && !appInfo.verified && (
+            <UnreviewedAppNotice redirectURI={redirectURI!} />
+          )}
+          {appInfo.verified && staysOnThisDevice(redirectURI!) && (
+            <LocalAppNotice appName={appInfo.name} redirectURI={redirectURI!} />
+          )}
 
           {/* Provider credentials list */}
           <div className="space-y-4">
@@ -266,7 +298,7 @@ export default function IntegrationSetupWizardPage() {
               return (
                 <div
                   key={config.provider}
-                  className="relative rounded-xl border border-slate-200 bg-white p-4"
+                  className="relative rounded-xl border border-border-base bg-surface p-4"
                 >
                   <div className="mb-4 flex items-center gap-2">
                     <div className="relative size-8">
@@ -277,25 +309,17 @@ export default function IntegrationSetupWizardPage() {
                         className="object-contain group-disabled:opacity-50"
                       />
                     </div>
-                    <Text className="mx-1" variant="large-medium">
+                    <Text className="mx-1" variant="large" weight="medium">
                       {toDisplayName(config.provider)}
                     </Text>
                     <div className="grow"></div>
                     {isSelected ? (
-                      <Icon
-                        icon={Tick02Icon}
-                        size={20}
-                        className="text-green-500"
-                      />
+                      <Icon icon={Tick02Icon} size={20} tone="success" />
                     ) : (
-                      <Icon
-                        icon={CircleIcon}
-                        size={20}
-                        className="text-slate-300"
-                      />
+                      <Icon icon={CircleIcon} size={20} tone="disabled" />
                     )}
                     {isSelected && (
-                      <Text variant="small" className="text-green-600">
+                      <Text variant="small" tone="success">
                         Connected
                       </Text>
                     )}
@@ -321,7 +345,8 @@ export default function IntegrationSetupWizardPage() {
               variant="primary"
               onClick={handleComplete}
               disabled={!isAllComplete}
-              className="w-full text-lg"
+              textSize="body-md"
+              className="w-full"
             >
               {isAllComplete
                 ? "Continue"
@@ -330,19 +355,20 @@ export default function IntegrationSetupWizardPage() {
             <Button
               variant="secondary"
               onClick={handleCancel}
-              className="w-full text-lg"
+              textSize="body-md"
+              className="w-full"
             >
               Cancel
             </Button>
           </div>
 
           {/* Link to integrations settings */}
-          <Text variant="small" className="text-center text-slate-500">
+          <Text variant="small" tone="secondary" className="text-center">
             You can view and manage all your integrations in your{" "}
             <Link
               href="/settings/integrations"
               target="_blank"
-              className="text-purple-600 underline hover:text-purple-800"
+              className="text-brand-hover underline hover:text-accent-strong"
             >
               integration settings
             </Link>

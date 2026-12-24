@@ -77,7 +77,10 @@ async def test_a_single_id_resolves_to_its_name_and_page():
         meta=[Fact(text="0 workflows"), Fact(text="0 subfolders")],
         summary="0 workflows · 0 subfolders",
     )
-    lib.get_folder.assert_awaited_once_with("f-111", "user-1")
+    # Read where the folder lives.
+    lib.get_folder.assert_awaited_once_with(
+        "f-111", "user-1", organization_id="org-1", team_id_restriction="team-1"
+    )
 
 
 async def test_an_id_that_does_not_resolve_keeps_the_raw_id_and_no_link():
@@ -246,6 +249,55 @@ async def test_a_pending_team_change_is_named_only_in_its_own_chat(
     redis.delete.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "change, hand_off, name, kind",
+    [
+        (
+            "hire",
+            True,
+            "Ada to take on the Printify order pipeline",
+            "New hire with a first task",
+        ),
+        ("hire", False, "Ada", "New hire"),
+        # SECRT-3401: a created expert takes its task the same way.
+        (
+            "raise",
+            True,
+            "Ada to take on the Printify order pipeline",
+            "New expert with a first task",
+        ),
+    ],
+)
+async def test_a_held_hire_names_the_task_its_confirm_would_start(
+    change, hand_off, name, kind
+):
+    """Confirming a hire's hand-off id also starts the task, so a held confirm
+    must say so; the hire-only id of the same hire reads as the plain hire
+    (#16101 review)."""
+    from backend.copilot.tools.expert_proposal import ExpertChangeProposal
+    from backend.copilot.tools.models import ExpertChangePreview, ExpertHandoffTask
+
+    session = _session()
+    proposal = ExpertChangeProposal(
+        user_id="user-1",
+        session_id=session.session_id,
+        preview=ExpertChangePreview(kind=change, name="Ada"),
+        handoff=ExpertHandoffTask(
+            title="the Printify order pipeline", brief="Move Etsy orders."
+        ),
+        hand_off=hand_off,
+        sibling_confirmation_id="c-2",
+    )
+    redis = MagicMock(get=AsyncMock(return_value=proposal.model_dump_json()))
+    with patch.object(references, "get_redis_async", AsyncMock(return_value=redis)):
+        [ref] = await resolve_references(
+            "confirm_expert_change", {"confirmation_id": "c-1"}, "user-1", session
+        )
+
+    assert ref.name == name
+    assert ref.kind == kind
+
+
 async def test_a_held_hire_is_named_however_slow_the_whole_roster_is():
     """Prod timed out listing every template inside the budget and showed the
     raw id instead of the name (2026-09-30); the template is read by id now."""
@@ -291,7 +343,7 @@ def _library(
 ):
     folders, agents = folders or {}, agents or {}
 
-    async def get_folder(folder_id: str, user_id: str):
+    async def get_folder(folder_id: str, user_id: str, **_scope):
         if folder_id not in folders:
             raise NotFoundError(f"Folder #{folder_id} not found")
         return _folder(folder_id, user_id, folders[folder_id])
@@ -306,13 +358,16 @@ def _library(
         return agent
 
     lib = MagicMock()
+    # Every id is a folder of the user's, in one workspace, which `get_folder`
+    # then reads.
+    lib.get_folder_scope = AsyncMock(return_value=("org-1", "team-1"))
     lib.get_folder = AsyncMock(side_effect=get_folder)
     lib.get_library_agent = AsyncMock(side_effect=get_library_agent)
     return lib
 
 
 def _folder_or_hang(folders: dict[str, str]):
-    async def get_folder(folder_id: str, user_id: str):
+    async def get_folder(folder_id: str, user_id: str, **_scope):
         if folder_id not in folders:
             await asyncio.Event().wait()
         return _folder(folder_id, user_id, folders[folder_id])

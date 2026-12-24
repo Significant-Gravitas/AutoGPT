@@ -3,10 +3,13 @@ import type { UIDataTypes, UIMessage, UITools } from "ai";
 import {
   convertChatSessionMessagesToUiMessages,
   createTurnLogRenderer,
+  extractDbSequence,
+  savedTurnBubbleIds,
+  type TurnStats,
   type TurnStatsMap,
 } from "../helpers/convertChatSessionToUiMessages";
 import type { RuntimeSnapshot } from "./turnRuntime";
-import type { RowsSegment } from "./turnTail";
+import { drainedChips, type RowsSegment } from "./turnTail";
 
 type UiMessage = UIMessage<unknown, UIDataTypes, UITools>;
 
@@ -24,13 +27,14 @@ export function createTailRenderer(sessionId: string) {
   return function renderTail(snapshot: RuntimeSnapshot) {
     const messages: UiMessage[] = [];
     const stats: TurnStatsMap = new Map();
-    const drained = drainedTexts(snapshot);
+    function patch(id: string, fields: TurnStats) {
+      stats.set(id, { ...stats.get(id), ...fields });
+    }
+    const drained = drainedChips(snapshot.segments);
     for (const seg of snapshot.segments) {
       if (seg.kind === "user") {
         // A drained row in the turn stands in for its promoted chip.
-        if (seg.origin === "chip" && takeOne(drained, textOf(seg.message))) {
-          continue;
-        }
+        if (drained.has(seg)) continue;
         messages.push(seg.message as UiMessage);
         if (seg.rawId || seg.createdAt) {
           stats.set(seg.key, {
@@ -49,6 +53,13 @@ export function createTailRenderer(sessionId: string) {
           rowsMessages.set(seg, converted);
         }
         messages.push(...converted);
+        for (const message of converted) {
+          if (
+            message.role === "assistant" &&
+            extractDbSequence(message) !== null
+          )
+            patch(message.id, { savedMessageId: message.id });
+        }
       } else {
         let render = turnRenderers.get(seg.key);
         if (!render) {
@@ -57,14 +68,23 @@ export function createTailRenderer(sessionId: string) {
         }
         const rendered = render(seg.log);
         messages.push(...rendered);
+        const savedIds = seg.reconciled
+          ? savedTurnBubbleIds(sessionId, seg.log)
+          : null;
         for (const message of rendered) {
           const at = seg.rowCreatedAt[message.id];
           if (message.role === "user" && at)
-            stats.set(message.id, { createdAt: at });
+            patch(message.id, { createdAt: at });
+          const savedMessageId = savedIds?.get(message.id);
+          if (savedMessageId) patch(message.id, { savedMessageId });
         }
         const last = rendered.findLast((m) => m.role === "assistant");
+        if (last && !seg.reconciled && seg.lastReplySequence !== null)
+          patch(last.id, {
+            savedMessageId: `${sessionId}-seq-${seg.lastReplySequence}`,
+          });
         if (last && (seg.durationMs !== null || seg.createdAt)) {
-          stats.set(last.id, {
+          patch(last.id, {
             ...(seg.durationMs !== null ? { durationMs: seg.durationMs } : {}),
             ...(seg.createdAt ? { createdAt: seg.createdAt } : {}),
           });
@@ -119,8 +139,17 @@ export function statsOfAssistantRuns(
       continue;
     }
     const later = stats.get(message.id);
-    if (later)
-      joined.set(runStart.id, { ...joined.get(runStart.id), ...later });
+    // A joined bubble is rated by its latest turn's reply, so the earlier
+    // turn's saved id (or a history bubble's own id) must not stand in while
+    // the later one has none yet: null says "not rateable yet".
+    const savedMessageId =
+      later?.savedMessageId ??
+      (extractDbSequence(message) !== null ? message.id : null);
+    joined.set(runStart.id, {
+      ...joined.get(runStart.id),
+      ...later,
+      savedMessageId,
+    });
   }
   return joined;
 }
@@ -135,29 +164,4 @@ function continuesAssistantRun(
     !run.metadata &&
     !message.metadata
   );
-}
-
-function drainedTexts(snapshot: RuntimeSnapshot) {
-  const texts = new Map<string, number>();
-  for (const seg of snapshot.segments) {
-    if (seg.kind !== "turn") continue;
-    for (const row of seg.log.rows) {
-      if (row.role !== "user") continue;
-      texts.set(row.content, (texts.get(row.content) ?? 0) + 1);
-    }
-  }
-  return texts;
-}
-
-function takeOne(texts: Map<string, number>, text: string) {
-  const count = texts.get(text) ?? 0;
-  if (count === 0) return false;
-  texts.set(text, count - 1);
-  return true;
-}
-
-function textOf(message: UIMessage) {
-  return message.parts
-    .map((part) => (part.type === "text" ? part.text : ""))
-    .join("");
 }

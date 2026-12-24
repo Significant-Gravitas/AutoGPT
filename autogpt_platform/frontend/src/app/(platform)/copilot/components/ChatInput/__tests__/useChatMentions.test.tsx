@@ -8,7 +8,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import React, { useState, type ReactNode } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { connectedIntegrationsFromCredentials } from "../helpers";
 import { useChatMentions } from "../useChatMentions";
 
@@ -17,6 +17,7 @@ const mockFolders = vi.fn(() => ({ data: { folders: [] } }));
 vi.mock("@/app/api/__generated__/endpoints/workspace/workspace", () => ({
   listWorkspaceFiles: (...args: unknown[]) => mockListWorkspaceFiles(...args),
   useListWorkspaceFolders: () => mockFolders(),
+  getListWorkspaceFoldersQueryKey: () => ["/api/workspace/folders"],
 }));
 
 const FILE = {
@@ -54,6 +55,25 @@ function keyEvent(key: string, composing: boolean | "keyCode229" = false) {
   } as unknown as React.KeyboardEvent<HTMLTextAreaElement>;
 }
 
+/** Opens Connect from the mention in `textarea` and returns its request. */
+function chooseConnect(
+  result: { current: ReturnType<typeof useChatMentions> },
+  textarea: {
+    value: string;
+    selectionStart: number;
+    setSelectionRange: () => void;
+  },
+) {
+  act(() => result.current.detect(textarea));
+  act(() => {
+    result.current.onKeyDown(keyEvent("ArrowDown"));
+  });
+  act(() => {
+    result.current.onKeyDown(keyEvent("Enter"));
+  });
+  return result.current.connectRequest!;
+}
+
 const GOOGLE = {
   credentialId: "google-1",
   providerName: "Google",
@@ -77,91 +97,50 @@ afterEach(() => {
 
 describe("useChatMentions", () => {
   it("opens on an @token at the caret and queries workspace files", async () => {
-    mockListWorkspaceFiles.mockResolvedValue({
-      status: 200,
-      data: { files: [FILE], has_more: false },
-    });
+    mockFiles([FILE]);
 
-    const { result } = renderHook(
-      () =>
-        useChatMentions({
-          enabled: true,
-          value: "hi @al",
-          setValue: vi.fn(),
-          addWorkspaceFile: vi.fn(),
-          addWorkspaceFolder: vi.fn(),
-        }),
-      { wrapper: Wrapper },
-    );
+    const { result } = renderMentions({ value: "hi @al" });
 
     act(() => result.current.detect(fakeTextarea("hi @al")));
     expect(result.current.isOpen).toBe(true);
 
-    await waitFor(() => expect(result.current.options).toHaveLength(1));
+    await waitFor(() => expect(result.current.options).toHaveLength(2));
     await waitFor(() =>
-      expect(mockListWorkspaceFiles).toHaveBeenCalledWith({
-        limit: 8,
-        q: "al",
-      }),
+      expect(mockListWorkspaceFiles).toHaveBeenCalledWith(
+        { limit: 8, q: "al" },
+        // The chat's own workspace; here, none is open.
+        { headers: { "X-Org-Id": "", "X-Team-Id": "" } },
+      ),
     );
   });
 
   it("stays closed when there is no @token before the caret", () => {
-    const { result } = renderHook(
-      () =>
-        useChatMentions({
-          enabled: true,
-          value: "hello world",
-          setValue: vi.fn(),
-          addWorkspaceFile: vi.fn(),
-          addWorkspaceFolder: vi.fn(),
-        }),
-      { wrapper: Wrapper },
-    );
+    const { result } = renderMentions({ value: "hello world" });
 
     act(() => result.current.detect(fakeTextarea("hello world")));
     expect(result.current.isOpen).toBe(false);
   });
 
   it("does not open while disabled", () => {
-    const { result } = renderHook(
-      () =>
-        useChatMentions({
-          enabled: false,
-          value: "hi @al",
-          setValue: vi.fn(),
-          addWorkspaceFile: vi.fn(),
-          addWorkspaceFolder: vi.fn(),
-        }),
-      { wrapper: Wrapper },
-    );
+    const { result } = renderMentions({ enabled: false, value: "hi @al" });
 
     act(() => result.current.detect(fakeTextarea("hi @al")));
     expect(result.current.isOpen).toBe(false);
   });
 
   it("strips the @query and attaches the file when accepted via Enter", async () => {
-    mockListWorkspaceFiles.mockResolvedValue({
-      status: 200,
-      data: { files: [FILE], has_more: false },
-    });
+    mockFiles([FILE]);
     const setValue = vi.fn();
     const addWorkspaceFile = vi.fn();
 
-    const { result } = renderHook(
-      () =>
-        useChatMentions({
-          enabled: true,
-          value: "hi @al",
-          setValue,
-          addWorkspaceFile,
-          addWorkspaceFolder: vi.fn(),
-        }),
-      { wrapper: Wrapper },
-    );
+    const { result } = renderMentions({
+      value: "hi @al",
+      setValue,
+      addWorkspaceFile,
+    });
 
     act(() => result.current.detect(fakeTextarea("hi @al")));
-    await waitFor(() => expect(result.current.options).toHaveLength(1));
+    await waitFor(() => expect(result.current.options).toHaveLength(2));
 
     let handled = false;
     act(() => {
@@ -175,26 +154,13 @@ describe("useChatMentions", () => {
   });
 
   it("closes on Escape without attaching", async () => {
-    mockListWorkspaceFiles.mockResolvedValue({
-      status: 200,
-      data: { files: [FILE], has_more: false },
-    });
+    mockFiles([FILE]);
     const addWorkspaceFile = vi.fn();
 
-    const { result } = renderHook(
-      () =>
-        useChatMentions({
-          enabled: true,
-          value: "hi @al",
-          setValue: vi.fn(),
-          addWorkspaceFile,
-          addWorkspaceFolder: vi.fn(),
-        }),
-      { wrapper: Wrapper },
-    );
+    const { result } = renderMentions({ value: "hi @al", addWorkspaceFile });
 
     act(() => result.current.detect(fakeTextarea("hi @al")));
-    await waitFor(() => expect(result.current.options).toHaveLength(1));
+    await waitFor(() => expect(result.current.options).toHaveLength(2));
 
     act(() => {
       result.current.onKeyDown(keyEvent("Escape"));
@@ -205,28 +171,12 @@ describe("useChatMentions", () => {
   });
 
   it("navigates results with arrow keys but ignores composing keydowns", async () => {
-    mockListWorkspaceFiles.mockResolvedValue({
-      status: 200,
-      data: {
-        files: [FILE, { ...FILE, id: "file-2", name: "beta.txt" }],
-        has_more: false,
-      },
-    });
+    mockFiles([FILE, { ...FILE, id: "file-2", name: "beta.txt" }]);
 
-    const { result } = renderHook(
-      () =>
-        useChatMentions({
-          enabled: true,
-          value: "hi @",
-          setValue: vi.fn(),
-          addWorkspaceFile: vi.fn(),
-          addWorkspaceFolder: vi.fn(),
-        }),
-      { wrapper: Wrapper },
-    );
+    const { result } = renderMentions({ value: "hi @" });
 
     act(() => result.current.detect(fakeTextarea("hi @")));
-    await waitFor(() => expect(result.current.options).toHaveLength(2));
+    await waitFor(() => expect(result.current.options).toHaveLength(3));
 
     act(() => {
       expect(result.current.onKeyDown(keyEvent("ArrowDown"))).toBe(true);
@@ -245,27 +195,18 @@ describe("useChatMentions", () => {
   });
 
   it("does not accept a mention on a composing Enter or Tab", async () => {
-    mockListWorkspaceFiles.mockResolvedValue({
-      status: 200,
-      data: { files: [FILE], has_more: false },
-    });
+    mockFiles([FILE]);
     const setValue = vi.fn();
     const addWorkspaceFile = vi.fn();
 
-    const { result } = renderHook(
-      () =>
-        useChatMentions({
-          enabled: true,
-          value: "hi @al",
-          setValue,
-          addWorkspaceFile,
-          addWorkspaceFolder: vi.fn(),
-        }),
-      { wrapper: Wrapper },
-    );
+    const { result } = renderMentions({
+      value: "hi @al",
+      setValue,
+      addWorkspaceFile,
+    });
 
     act(() => result.current.detect(fakeTextarea("hi @al")));
-    await waitFor(() => expect(result.current.options).toHaveLength(1));
+    await waitFor(() => expect(result.current.options).toHaveLength(2));
 
     for (const event of [
       keyEvent("Enter", true),
@@ -284,27 +225,18 @@ describe("useChatMentions", () => {
   });
 
   it("ignores accept when the highlighted item is out of bounds", async () => {
-    mockListWorkspaceFiles.mockResolvedValue({
-      status: 200,
-      data: { files: [FILE], has_more: false },
-    });
+    mockFiles([FILE]);
     const setValue = vi.fn();
     const addWorkspaceFile = vi.fn();
 
-    const { result } = renderHook(
-      () =>
-        useChatMentions({
-          enabled: true,
-          value: "hi @al",
-          setValue,
-          addWorkspaceFile,
-          addWorkspaceFolder: vi.fn(),
-        }),
-      { wrapper: Wrapper },
-    );
+    const { result } = renderMentions({
+      value: "hi @al",
+      setValue,
+      addWorkspaceFile,
+    });
 
     act(() => result.current.detect(fakeTextarea("hi @al")));
-    await waitFor(() => expect(result.current.options).toHaveLength(1));
+    await waitFor(() => expect(result.current.options).toHaveLength(2));
 
     // A shrinking result list can leave the highlighted index pointing past
     // the end before the clamp effect runs — accepting that must be a no-op,
@@ -316,65 +248,43 @@ describe("useChatMentions", () => {
   });
 
   it("lists matching integrations above the file results", async () => {
-    mockListWorkspaceFiles.mockResolvedValue({
-      status: 200,
-      data: { files: [FILE], has_more: false },
-    });
+    mockFiles([FILE]);
 
-    const { result } = renderHook(
-      () =>
-        useChatMentions({
-          enabled: true,
-          value: "hi @g",
-          setValue: vi.fn(),
-          addWorkspaceFile: vi.fn(),
-          addWorkspaceFolder: vi.fn(),
-          integrations: [GITHUB, GOOGLE],
-        }),
-      { wrapper: Wrapper },
-    );
+    const { result } = renderMentions({
+      value: "hi @g",
+      integrations: [GITHUB, GOOGLE],
+    });
 
     act(() => result.current.detect(fakeTextarea("hi @g")));
     expect(result.current.hasIntegrations).toBe(true);
     expect(result.current.options).toEqual([
       { kind: "integration", integration: GITHUB },
       { kind: "integration", integration: GOOGLE },
+      { kind: "connect", query: "g" },
     ]);
 
-    await waitFor(() => expect(result.current.options).toHaveLength(3));
+    await waitFor(() => expect(result.current.options).toHaveLength(4));
     expect(result.current.options[2]).toEqual({ kind: "file", file: FILE });
+    expect(result.current.options[3]).toEqual({ kind: "connect", query: "g" });
   });
 
   it("narrows integrations by the typed query without waiting on the debounce", () => {
-    mockListWorkspaceFiles.mockResolvedValue({
-      status: 200,
-      data: { files: [], has_more: false },
-    });
+    mockFiles([]);
 
-    const { result } = renderHook(
-      () =>
-        useChatMentions({
-          enabled: true,
-          value: "hi @goo",
-          setValue: vi.fn(),
-          addWorkspaceFile: vi.fn(),
-          addWorkspaceFolder: vi.fn(),
-          integrations: [GITHUB, GOOGLE],
-        }),
-      { wrapper: Wrapper },
-    );
+    const { result } = renderMentions({
+      value: "hi @goo",
+      integrations: [GITHUB, GOOGLE],
+    });
 
     act(() => result.current.detect(fakeTextarea("hi @goo")));
     expect(result.current.options).toEqual([
       { kind: "integration", integration: GOOGLE },
+      { kind: "connect", query: "goo" },
     ]);
   });
 
   it("inserts the integration token into the prompt and moves the caret after it", async () => {
-    mockListWorkspaceFiles.mockResolvedValue({
-      status: 200,
-      data: { files: [], has_more: false },
-    });
+    mockFiles([]);
     const addWorkspaceFile = vi.fn();
 
     function Harness() {
@@ -480,41 +390,25 @@ describe("useChatMentions", () => {
     );
   });
 
-  it("never opens when workspace files are off and nothing is connected", () => {
-    const { result } = renderHook(
-      () =>
-        useChatMentions({
-          enabled: true,
-          value: "hi @",
-          setValue: vi.fn(),
-          addWorkspaceFile: vi.fn(),
-          addWorkspaceFolder: vi.fn(),
-          includeWorkspaceFiles: false,
-          integrations: [],
-        }),
-      { wrapper: Wrapper },
-    );
+  it("offers only the way to connect one when workspace files are off and nothing is connected", () => {
+    const { result } = renderMentions({
+      value: "hi @",
+      includeWorkspaceFiles: false,
+      integrations: [],
+    });
 
     act(() => result.current.detect(fakeTextarea("hi @")));
-    expect(result.current.isOpen).toBe(false);
-    expect(result.current.options).toEqual([]);
+    expect(result.current.isOpen).toBe(true);
+    expect(result.current.options).toEqual([{ kind: "connect", query: "" }]);
     expect(mockListWorkspaceFiles).not.toHaveBeenCalled();
   });
 
   it("offers only integrations and never queries files when workspace files are off", () => {
-    const { result } = renderHook(
-      () =>
-        useChatMentions({
-          enabled: true,
-          value: "hi @",
-          setValue: vi.fn(),
-          addWorkspaceFile: vi.fn(),
-          addWorkspaceFolder: vi.fn(),
-          includeWorkspaceFiles: false,
-          integrations: [GOOGLE],
-        }),
-      { wrapper: Wrapper },
-    );
+    const { result } = renderMentions({
+      value: "hi @",
+      includeWorkspaceFiles: false,
+      integrations: [GOOGLE],
+    });
 
     act(() => result.current.detect(fakeTextarea("hi @")));
     expect(result.current.isOpen).toBe(true);
@@ -522,7 +416,273 @@ describe("useChatMentions", () => {
     expect(result.current.isLoading).toBe(false);
     expect(result.current.options).toEqual([
       { kind: "integration", integration: GOOGLE },
+      { kind: "connect", query: "" },
     ]);
     expect(mockListWorkspaceFiles).not.toHaveBeenCalled();
   });
+
+  it("hands the @query to the connect dialog and reopens it once connected", () => {
+    const setValue = vi.fn();
+    const { result } = renderMentions({
+      value: "ask @linear",
+      setValue,
+      includeWorkspaceFiles: false,
+      integrations: [GOOGLE],
+    });
+
+    const textarea = caretTextarea("ask @linear");
+    act(() => result.current.detect(textarea));
+    expect(result.current.options).toEqual([
+      { kind: "connect", query: "linear" },
+    ]);
+
+    expect(result.current.highlightedIndex).toBe(-1);
+    act(() => {
+      expect(result.current.onKeyDown(keyEvent("ArrowDown"))).toBe(true);
+    });
+    expect(result.current.highlightedIndex).toBe(0);
+    act(() => {
+      expect(result.current.onKeyDown(keyEvent("Enter"))).toBe(true);
+    });
+    const request = result.current.connectRequest!;
+    expect(request).toEqual({
+      trigger: "@",
+      query: "linear",
+      start: 4,
+      end: 11,
+    });
+    expect(result.current.isOpen).toBe(false);
+    expect(setValue).not.toHaveBeenCalled();
+
+    act(() => result.current.resumeAfterConnect(request, "cred-new"));
+    expect(result.current.connectRequest).toBeNull();
+    expect(result.current.isOpen).toBe(true);
+    expect(textarea.setSelectionRange).toHaveBeenCalledWith(11, 11);
+  });
+
+  it("lets Enter through to send when nothing matched and the connect row was not chosen", () => {
+    const { result } = renderMentions({
+      value: "ask @john",
+      includeWorkspaceFiles: false,
+      integrations: [GOOGLE],
+    });
+
+    act(() => result.current.detect(fakeTextarea("ask @john")));
+    const enter = keyEvent("Enter");
+    act(() => {
+      expect(result.current.onKeyDown(enter)).toBe(false);
+    });
+    expect(enter.preventDefault).not.toHaveBeenCalled();
+    expect(result.current.connectRequest).toBeNull();
+  });
+
+  it("does not reopen once the user has typed on while the grant was in flight", () => {
+    const { result } = renderMentions({
+      value: "ask @sentry",
+      includeWorkspaceFiles: false,
+    });
+    const textarea = caretTextarea("ask @sentry");
+    const request = chooseConnect(result, textarea);
+
+    textarea.value = "ask @sentry2";
+    act(() => result.current.resumeAfterConnect(request, "cred-new"));
+    expect(result.current.isOpen).toBe(false);
+    expect(textarea.setSelectionRange).not.toHaveBeenCalled();
+  });
+
+  it("does not reopen when the @query is no longer where it was", () => {
+    const { result, rerender } = renderMentions({
+      value: "ask @linear",
+      includeWorkspaceFiles: false,
+    });
+    const textarea = caretTextarea("ask @linear");
+    const request = chooseConnect(result, textarea);
+
+    textarea.value = "ask @lin";
+    rerender({ value: "ask @lin" });
+    act(() => result.current.resumeAfterConnect(request, "cred-new"));
+    expect(result.current.isOpen).toBe(false);
+  });
+
+  it("an earlier connect finishing late leaves a newer Connect dialog open", () => {
+    const { result } = renderMentions({
+      value: "ask @sentry",
+      includeWorkspaceFiles: false,
+    });
+    const textarea = caretTextarea("ask @sentry");
+    const first = chooseConnect(result, textarea);
+    // The dialog closes on success while the expert grant is still running.
+    act(() => result.current.cancelConnect());
+    const second = chooseConnect(result, textarea);
+
+    act(() => result.current.resumeAfterConnect(first, "cred-new"));
+    expect(result.current.connectRequest).toBe(second);
+    expect(result.current.isOpen).toBe(false);
+  });
+
+  it("lists the account just connected even when the @query found it by its description", () => {
+    const SENTRY = {
+      credentialId: "cred-sentry",
+      providerName: "Sentry",
+      username: null,
+      provider: "mcp",
+      name: "mcp.sentry.dev",
+      token: "@mcp.sentry.dev",
+    };
+    const { result, rerender } = renderMentions({
+      value: "ask @errors",
+      includeWorkspaceFiles: false,
+      integrations: [GOOGLE],
+    });
+    const textarea = caretTextarea("ask @errors");
+    const request = chooseConnect(result, textarea);
+
+    rerender({ integrations: [GOOGLE, SENTRY] });
+    act(() => result.current.resumeAfterConnect(request, "cred-sentry"));
+    expect(result.current.options).toEqual([
+      { kind: "integration", integration: SENTRY },
+      { kind: "connect", query: "errors" },
+    ]);
+
+    // Only for that mention: the next one filters as usual.
+    act(() => result.current.close());
+    act(() => result.current.detect(fakeTextarea("ask @errors")));
+    expect(result.current.options).toEqual([
+      { kind: "connect", query: "errors" },
+    ]);
+  });
+
+  it("forgets a Connect highlight once the mention ends", () => {
+    const { result } = renderMentions({
+      value: "ask @john",
+      includeWorkspaceFiles: false,
+      integrations: [GOOGLE],
+    });
+
+    act(() => result.current.detect(fakeTextarea("ask @john")));
+    act(() => {
+      result.current.onKeyDown(keyEvent("ArrowDown"));
+    });
+    expect(result.current.highlightedIndex).toBe(0);
+
+    act(() => result.current.close());
+    act(() => result.current.detect(fakeTextarea("ask @john")));
+    expect(result.current.highlightedIndex).toBe(-1);
+    act(() => {
+      expect(result.current.onKeyDown(keyEvent("Enter"))).toBe(false);
+    });
+    expect(result.current.connectRequest).toBeNull();
+  });
+
+  describe("Connect row always ends the mention list", () => {
+    beforeEach(() => {
+      // Each search answers only its own query, so a stale result is visible.
+      mockListWorkspaceFiles.mockImplementation(({ q }: { q?: string }) =>
+        Promise.resolve(filesPage([fileNamed(`${q ?? ""}.txt`)])),
+      );
+    });
+
+    function fileNamed(name: string) {
+      return { ...FILE, id: `file-${name}`, name };
+    }
+
+    it("stays last, carrying the live query, while a second integration is typed before the file search catches up", async () => {
+      const { result, rerender } = renderMentions({
+        value: "hi @gi",
+        integrations: [GITHUB, GOOGLE],
+      });
+
+      act(() => result.current.detect(fakeTextarea("hi @gi")));
+      await waitFor(() =>
+        expect(result.current.options).toContainEqual({
+          kind: "file",
+          file: fileNamed("gi.txt"),
+        }),
+      );
+
+      // The next integration, typed inside the 200ms debounce: integrations
+      // narrow at once while the file results still belong to "gi".
+      rerender({ value: "hi @goo" });
+      act(() => result.current.detect(fakeTextarea("hi @goo")));
+      expect(result.current.options[0]).toEqual({
+        kind: "integration",
+        integration: GOOGLE,
+      });
+      expect(result.current.options.at(-1)).toEqual({
+        kind: "connect",
+        query: "goo",
+      });
+      expect(
+        result.current.options.filter((option) => option.kind === "connect"),
+      ).toHaveLength(1);
+
+      await waitFor(() =>
+        expect(result.current.options).toEqual([
+          { kind: "integration", integration: GOOGLE },
+          { kind: "file", file: fileNamed("goo.txt") },
+          { kind: "connect", query: "goo" },
+        ]),
+      );
+    });
+
+    it("opens the dialog for the latest query when Connect is reached by keyboard mid-race", async () => {
+      const { result, rerender } = renderMentions({
+        value: "hi @gi",
+        integrations: [GITHUB, GOOGLE],
+      });
+
+      act(() => result.current.detect(fakeTextarea("hi @gi")));
+      await waitFor(() => expect(result.current.options).toHaveLength(3));
+
+      rerender({ value: "hi @goo" });
+      act(() => result.current.detect(fakeTextarea("hi @goo")));
+      const last = result.current.options.length - 1;
+      for (let step = 0; step < last; step++) {
+        act(() => {
+          result.current.onKeyDown(keyEvent("ArrowDown"));
+        });
+      }
+      expect(result.current.highlightedIndex).toBe(last);
+      act(() => {
+        expect(result.current.onKeyDown(keyEvent("Enter"))).toBe(true);
+      });
+
+      expect(result.current.connectRequest).toEqual({
+        trigger: "@",
+        query: "goo",
+        start: 3,
+        end: 7,
+      });
+    });
+  });
 });
+
+type MentionArgs = Parameters<typeof useChatMentions>[0];
+
+function renderMentions(args: Partial<MentionArgs> & { value: string }) {
+  return renderHook(
+    (props: Partial<MentionArgs>) =>
+      useChatMentions({
+        enabled: true,
+        setValue: vi.fn(),
+        addWorkspaceFile: vi.fn(),
+        addWorkspaceFolder: vi.fn(),
+        ...args,
+        ...props,
+      }),
+    { wrapper: Wrapper, initialProps: {} as Partial<MentionArgs> },
+  );
+}
+
+function mockFiles(files: (typeof FILE)[]) {
+  mockListWorkspaceFiles.mockResolvedValue(filesPage(files));
+}
+
+function filesPage(files: (typeof FILE)[]) {
+  return { status: 200, data: { files, has_more: false } };
+}
+
+/** A textarea whose caret the hook can move, at the end of `value`. */
+function caretTextarea(value: string) {
+  return { value, selectionStart: value.length, setSelectionRange: vi.fn() };
+}

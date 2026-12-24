@@ -11,6 +11,7 @@ import { PromptInputTextarea } from "@/components/organisms/PromptInput/PromptIn
 import { parseCredentialMentions } from "./helpers";
 import { isKey } from "@/lib/keyboard";
 import { isTouchDevice } from "@/lib/platform";
+import { HIDDEN_FROM_REPLAY } from "@/lib/replay-privacy";
 import { cn } from "@/lib/utils";
 import type { MentionInput } from "../ChatInput/useChatMentions";
 import { CredentialMentionBadge } from "./CredentialMentionBadge";
@@ -24,6 +25,8 @@ import { useCredentialMentionEditor } from "./useCredentialMentionEditor";
 
 interface Props {
   id?: string;
+  /** Id of text read out with the field when it takes focus. */
+  describedBy?: string;
   value: string;
   onChange: (value: string, input: MentionInput) => void;
   onKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
@@ -53,6 +56,7 @@ function restoreSelection(input: HTMLElement, selection: PendingSelection) {
 
 export function CredentialMentionEditor({
   id,
+  describedBy,
   value,
   onChange,
   onKeyDown,
@@ -154,6 +158,7 @@ export function CredentialMentionEditor({
       <PromptInputTextarea
         id={inputId}
         aria-label="Chat message input"
+        aria-describedby={describedBy}
         value={value}
         onChange={handleTextareaChange}
         onKeyDown={onKeyDown}
@@ -169,12 +174,19 @@ export function CredentialMentionEditor({
 
   return (
     <>
-      <input type="hidden" name="message" value={value} />
+      {/* Both hold the message, so both stay out of session replays. */}
+      <input
+        type="hidden"
+        name="message"
+        value={value}
+        className={HIDDEN_FROM_REPLAY}
+      />
       <div
         ref={attachEditor}
         id={inputId}
         role="textbox"
         aria-label="Chat message input"
+        aria-describedby={describedBy}
         aria-multiline="true"
         aria-disabled={disabled}
         data-slot="input-group-control"
@@ -189,7 +201,8 @@ export function CredentialMentionEditor({
         onFocus={handleFocus}
         onBlur={handleBlur}
         className={cn(
-          "max-h-48 min-h-10 w-full overflow-y-auto whitespace-pre-wrap break-words bg-transparent px-3 py-2 text-left text-base leading-7 outline-none empty:before:pointer-events-none empty:before:text-foreground-subtle empty:before:content-[attr(data-placeholder)]",
+          HIDDEN_FROM_REPLAY,
+          "max-h-48 min-h-10 w-full overflow-y-auto bg-transparent px-3 py-2 text-left text-body-lg leading-7 break-words whitespace-pre-wrap outline-none empty:before:pointer-events-none empty:before:text-foreground-subtle empty:before:content-[attr(data-placeholder)]",
           disabled && "cursor-not-allowed opacity-50",
           className,
         )}

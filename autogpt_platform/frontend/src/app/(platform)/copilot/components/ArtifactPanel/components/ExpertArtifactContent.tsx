@@ -1,11 +1,13 @@
 "use client";
 
-import { useGetExpert } from "@/app/api/__generated__/endpoints/experts/experts";
+import { useGetExpert } from "@/services/experts/scoped-queries";
 import { okData } from "@/app/api/helpers";
 import { swatchClassFor } from "@/app/(platform)/raise/components/ColorStep/helpers";
 import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
 import { cn } from "@/lib/utils";
 import type { ExpertArtifact } from "../../../store";
+import { useCardExpertTitle } from "../../ToolChain/useCardExpertTitle";
+import { Text } from "@/components/atoms/Text/Text";
 
 interface Props {
   expert: ExpertArtifact;
@@ -19,13 +21,13 @@ interface SectionProps {
 // Same section labels as the team page's soul editor (SoulDrawer), so the
 // charter reads the same here as where it gets edited.
 const LABEL =
-  "mb-1.5 text-xs font-medium uppercase tracking-caps text-foreground-body";
+  "mb-1.5 text-caption font-medium uppercase tracking-caps text-foreground-body";
 
 function Section({ title, text }: SectionProps) {
   return (
     <section>
       <div className={LABEL}>{title}</div>
-      <p className="whitespace-pre-line text-sm leading-relaxed text-foreground-secondary">
+      <p className="text-body leading-relaxed whitespace-pre-line text-foreground-secondary">
         {text}
       </p>
     </section>
@@ -50,6 +52,7 @@ function useCharterFallback(artifact: ExpertArtifact): ExpertArtifact {
   return {
     ...artifact,
     role: artifact.role ?? record.role,
+    jobTitle: artifact.jobTitle ?? record.job_title ?? null,
     tagline: artifact.tagline ?? record.tagline ?? null,
     about: record.identity || null,
     boundaries: record.boundaries || null,
@@ -65,6 +68,13 @@ function useCharterFallback(artifact: ExpertArtifact): ExpertArtifact {
  *  the chat shows one line, this is everything the model wrote for them. */
 export function ExpertArtifactContent({ expert: artifact }: Props) {
   const expert = useCharterFallback(artifact);
+  // Resolved here, not when Details opened, so the panel follows the card
+  // when the roster answers after it opened.
+  const title = useCardExpertTitle({
+    id: expert.id,
+    role: expert.role,
+    job_title: expert.jobTitle,
+  });
   const status = expert.applied
     ? "On the team"
     : "Proposed — nothing created yet";
@@ -79,18 +89,24 @@ export function ExpertArtifactContent({ expert: artifact }: Props) {
           size={48}
         />
         <div className="min-w-0">
-          <p className="truncate text-base font-semibold text-foreground-strong">
+          <Text
+            variant="large"
+            weight="semibold"
+            leading="6"
+            tone="primary"
+            className="truncate"
+          >
             {expert.name}
-          </p>
-          {expert.role && (
-            <p className="truncate text-sm text-foreground-tertiary">
-              {expert.role}
-            </p>
+          </Text>
+          {title && (
+            <Text variant="body" leading="5" tone="muted" className="truncate">
+              {title}
+            </Text>
           )}
         </div>
       </div>
       {expert.tagline && (
-        <p className="text-sm leading-relaxed text-foreground-body">
+        <p className="text-body leading-relaxed text-foreground-body">
           {expert.tagline}
         </p>
       )}
@@ -116,7 +132,7 @@ export function ExpertArtifactContent({ expert: artifact }: Props) {
       {expert.color && swatchClassFor(expert.color) && (
         <section>
           <div className={LABEL}>Accent</div>
-          <div className="flex items-center gap-2 text-sm text-foreground-secondary">
+          <div className="flex items-center gap-2 text-body text-foreground-secondary">
             <span
               aria-hidden="true"
               className={cn(

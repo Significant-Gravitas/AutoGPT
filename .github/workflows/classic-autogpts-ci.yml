@@ -1,13 +1,14 @@
 name: Classic - Agent smoke tests
 
+# No schedule: each run makes paid Claude calls, and the benchmark's weekly
+# regression run already checks Classic against the live model.
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '0 8 * * *'
   push:
     branches: [ master, dev, ci-test* ]
     paths:
       - '.github/workflows/classic-autogpts-ci.yml'
+      - '.github/actions/classic-ci-claude-token/**'
       - 'classic/original_autogpt/**'
       - 'classic/forge/**'
       - 'classic/direct_benchmark/**'
@@ -18,12 +19,16 @@ on:
     branches: [ master, dev, release-* ]
     paths:
       - '.github/workflows/classic-autogpts-ci.yml'
+      - '.github/actions/classic-ci-claude-token/**'
       - 'classic/original_autogpt/**'
       - 'classic/forge/**'
       - 'classic/direct_benchmark/**'
       - 'classic/pyproject.toml'
       - 'classic/poetry.lock'
       - '!**/*.md'
+
+permissions:
+  contents: read
 
 defaults:
   run:
@@ -32,8 +37,20 @@ defaults:
 
 jobs:
   serve-agent-protocol:
+    # Calls Claude, so it runs only where the federation rule gives out a token:
+    # pull requests from this repository's branches, and dev and master. Fork
+    # pull requests get no OIDC token, and Dependabot's shouldn't spend.
+    if: >-
+      (github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.login != 'dependabot[bot]')
+      || (github.event_name != 'pull_request'
+      && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/master'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write # exchanged for a short-lived Claude API token
     env:
       min-python-version: '3.12'
     steps:
@@ -42,6 +59,7 @@ jobs:
         with:
           fetch-depth: 0
           submodules: true
+          persist-credentials: false
 
       - name: Set up Python ${{ env.min-python-version }}
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -55,6 +73,10 @@ jobs:
       - name: Install dependencies
         run: poetry install
 
+      - name: Get a Claude API token
+        id: claude
+        uses: $/.github/actions/classic-ci-claude-token
+
       - name: Run smoke tests with direct-benchmark
         run: |
           poetry run direct-benchmark run \
@@ -64,7 +86,7 @@ jobs:
             --json
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_AUTH_TOKEN: ${{ steps.claude.outputs.token }}
           REQUESTS_CA_BUNDLE: /etc/ssl/certs/ca-certificates.crt
           NONINTERACTIVE_MODE: "true"
           CI: true

@@ -8,6 +8,8 @@
  *   - No access to parent page cookies, localStorage, or sessionStorage
  *   - No form submissions or popups (no allow-forms / allow-popups)
  *   - Treated as a unique opaque origin by the browser
+ *   - No view of the embedding page URL: SandboxedHtmlFrame loads the
+ *     document from a blob: URL (not srcdoc) with no referrer
  *
  * What's allowed inside the iframe:
  *   - Inline script execution (needed to render React components)
@@ -40,7 +42,7 @@ export function escapeHtml(value: string): string {
  * Previously this copied ALL host stylesheets (200KB+ Tailwind) into every
  * preview iframe. Now we provide a self-contained reset and let artifacts
  * declare their own styles. This avoids tight coupling between the app's CSS
- * and artifact rendering, and keeps the srcdoc size small.
+ * and artifact rendering, and keeps the preview document small.
  */
 export function collectPreviewStyles() {
   return `<style>
@@ -57,9 +59,6 @@ export function buildReactArtifactSrcDoc(
   const safeTitle = escapeHtml(title);
   const runtime = JSON.stringify(compiledCode).replace(/</g, "\\u003c");
 
-  // TODO(tokens): no exact role for the raw colours and font stacks in this
-  // document (#f8fafc, #18181b, #fecaca, #fff1f2, #991b1b): it renders in the
-  // sandboxed artifact iframe, which does not load the app's tokens.
   return `<!doctype html>
 <html lang="en">
   <head>

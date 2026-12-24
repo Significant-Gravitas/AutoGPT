@@ -3,6 +3,7 @@
 import { LowCreditBanner } from "@/components/layout/TopUpPrompt/LowCreditBanner/LowCreditBanner";
 import { SidebarProvider } from "@/components/molecules/Sidebar/Sidebar";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
+import { cn } from "@/lib/utils";
 import dynamic from "next/dynamic";
 import { parseAsString, useQueryState } from "nuqs";
 import { useState } from "react";
@@ -12,6 +13,10 @@ import { CopilotModals } from "./components/CopilotModals/CopilotModals";
 import { FileDropZone } from "./components/FileDropZone/FileDropZone";
 import { NotificationBanner } from "./components/NotificationBanner/NotificationBanner";
 import { ScaleLoader } from "./components/ScaleLoader/ScaleLoader";
+import {
+  FLOATING_CONTROLS_BAND_CLASS,
+  FLOATING_CONTROLS_BAND_ID,
+} from "./helpers/floatingControlsBand";
 import { useIsMobile } from "./useIsMobile";
 
 const ArtifactPanel = dynamic(
@@ -43,9 +48,8 @@ export function CopilotPage() {
 
   if (isUserLoading || !isLoggedIn) {
     return (
-      // TODO(tokens): no exact role for #F6F7FB / neutral-400
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#f6f7fb]">
-        <ScaleLoader className="text-neutral-400" />
+      <div className="fixed inset-0 z-overlay flex items-center justify-center bg-canvas">
+        <ScaleLoader className="text-foreground-subtle" />
       </div>
     );
   }
@@ -63,8 +67,7 @@ export function CopilotPage() {
       // header overlays the chat (see PlatformChrome) instead of stacking
       // above it, so the full viewport is available. `svh` keeps the input
       // visible when mobile browser chrome is shown.
-      style={{ height: "100svh" }}
-      className="min-h-0"
+      className="h-svh min-h-0"
     >
       <MainArea
         isMobile={isMobile}
@@ -95,16 +98,16 @@ function MainArea({
 }: MainAreaProps) {
   return (
     <div className="flex h-full w-full flex-row overflow-hidden">
-      {/* TODO(tokens): no exact role for #F6F7FB */}
-      <div className="relative flex min-w-0 flex-1 overflow-hidden bg-[#f6f7fb]">
+      <div className="relative flex min-w-0 flex-1 overflow-hidden bg-canvas">
         <FileDropZone
           className="relative flex min-w-0 flex-1 flex-col overflow-hidden px-0"
           onFilesDropped={setDroppedFiles}
         >
           {/* max-lg:pt-16 clears the floating inset-header controls (sidebar
               toggle + workspace-files trigger) that overlay the top-left
-              corner. */}
-          <div className="flex flex-col gap-3 px-4 pt-4 empty:hidden max-lg:pt-16">
+              corner. The chat's plan banner, in the chat host, takes that
+              place when this holds nothing (peer). */}
+          <div className="peer flex flex-col gap-3 px-4 pt-4 empty:hidden max-lg:pt-16">
             <LowCreditBanner />
             <NotificationBanner />
           </div>
@@ -114,6 +117,19 @@ function MainArea({
             onDroppedFilesConsumed={() => setDroppedFiles([])}
             floatingControls="newLayout"
           />
+          {/* A phone's menu button floats over a new chat's page, which
+              scrolls: what scrolls up goes under this band, not under the
+              button. An open chat's thread header has its own. */}
+          {!sessionId && (
+            <div
+              aria-hidden
+              id={FLOATING_CONTROLS_BAND_ID}
+              className={cn(
+                "absolute inset-x-0 top-0 z-raised bg-canvas",
+                FLOATING_CONTROLS_BAND_CLASS,
+              )}
+            />
+          )}
           {/* Owns the session-entry reset that forgets the previous chat's
               artifact. */}
           <ContextPanelAutoOpen

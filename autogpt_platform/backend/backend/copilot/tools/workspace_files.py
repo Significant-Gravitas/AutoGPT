@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import json
 import logging
 import mimetypes
 import os
@@ -17,10 +18,13 @@ from backend.copilot.context import (
     get_sdk_cwd,
     get_workspace_manager,
     is_allowed_local_path,
+    is_local_pc_executor,
     looks_like_sdk_tool_result_path,
+    resolve_allowed_local_path,
     sdk_tool_result_redirect_hint,
 )
 from backend.copilot.google_data_redaction import GOOGLE_DATA_METADATA_KEY
+from backend.copilot.host_fs import open_no_follow
 from backend.copilot.model import ChatSession
 from backend.copilot.tool_image import (
     BINARY_IMAGE_READ_GUIDANCE,
@@ -38,8 +42,10 @@ from backend.copilot.tools.workdir import (
     validate_ephemeral_path,
 )
 from backend.data.activity_event import ActivityEventDraft
+from backend.data.tenancy import ResourceAccess
 from backend.data.workspace_folder import WorkspaceFolder
 from backend.data.workspace_scope import WorkspaceAccessDeniedError
+from backend.util.sandbox_output import read_sandbox_file
 from backend.util.settings import Config
 from backend.util.workspace import WorkspaceManager
 
@@ -120,16 +126,18 @@ async def _resolve_write_content(
 
 
 async def _read_source_path(source_path: str, session_id: str) -> bytes | ErrorResponse:
-    """Read *source_path* from E2B sandbox or local ephemeral directory."""
-
+    """Read *source_path* from E2B sandbox or local ephemeral directory, up to
+    one byte past the size limit, which the caller then refuses."""
+    max_size = _MAX_FILE_SIZE_MB * 1024 * 1024
     sandbox = get_current_sandbox()
     if sandbox is not None:
         remote = resolve_sandbox_path_or_error(source_path, session_id, "source_path")
         if isinstance(remote, ErrorResponse):
             return remote
         try:
-            data = await sandbox.files.read(remote, format="bytes")
-            return bytes(data)
+            if is_local_pc_executor(sandbox):
+                return await sandbox.files.read_capped(remote, max_size)
+            return await read_sandbox_file(sandbox, remote, max_size)
         except Exception as exc:
             return ErrorResponse(
                 message=f"Source file not found on sandbox: {source_path} ({exc})",
@@ -143,8 +151,8 @@ async def _read_source_path(source_path: str, session_id: str) -> bytes | ErrorR
     if isinstance(validated, ErrorResponse):
         return validated
     try:
-        with open(validated, "rb") as f:
-            return f.read()
+        with open(validated, "rb", opener=open_no_follow) as f:
+            return f.read(max_size + 1)
     except FileNotFoundError:
         return ErrorResponse(
             message=f"Source file not found: {source_path}",
@@ -186,7 +194,9 @@ async def _resolve_file(
         file_info = await manager.get_file_info(file_id)
         if file_info is None:
             return ErrorResponse(
-                message=f"File not found: {file_id}", session_id=session_id
+                message=f"File not found: {file_id}",
+                error="file_not_found",
+                session_id=session_id,
             )
         return file_id, file_info
 
@@ -194,7 +204,9 @@ async def _resolve_file(
     file_info = await manager.get_file_info_by_path(path)
     if file_info is None:
         return ErrorResponse(
-            message=f"File not found at path: {path}", session_id=session_id
+            message=f"File not found at path: {path}",
+            error="file_not_found",
+            session_id=session_id,
         )
     return file_info.id, file_info
 
@@ -212,14 +224,15 @@ class WorkspaceFileListResponse(ToolResponseBase):
 
 
 class WorkspaceFileContentResponse(ToolResponseBase):
-    """Response containing workspace file content (legacy, for small text files)."""
+    """A file's content inline: text as ``content``, other bytes as ``content_base64``."""
 
     type: ResponseType = ResponseType.WORKSPACE_FILE_CONTENT
     file_id: str
     name: str
     path: str
     mime_type: str
-    content_base64: str
+    content: str | None = None
+    content_base64: str | None = None
 
 
 _MAX_LOCAL_TOOL_RESULT_BYTES = 10 * 1024 * 1024  # 10 MB
@@ -233,9 +246,14 @@ _MAX_RANGE_CHARS = 1_000_000
 # serves the whole file.
 _MAX_EXTERNAL_RANGE_END = 1_000_000
 
-# The most text one External API ranged read returns: its base64 has to fit in
-# the 100,000 characters a tool result keeps, or the slice would come back cut.
+# The most text one External API ranged read returns: escaped as JSON, it has
+# to fit in the 100,000 characters a tool result keeps, or it comes back cut.
 _MAX_EXTERNAL_RANGE_BYTES = 60_000
+_MAX_EXTERNAL_RANGE_ESCAPED = 80_000
+# Escaped as JSON, with its metadata, an internal read must stay below the 45K
+# tool-output persistence threshold, or its window is saved again as a preview.
+_MAX_INTERNAL_RANGE_BYTES = 30_000
+_MAX_INTERNAL_RANGE_ESCAPED = 40_000
 
 
 def _fit_utf8(text: str, max_bytes: int) -> str:
@@ -260,22 +278,19 @@ def _read_local_tool_result(
     ``read_workspace_file`` with an SDK tool-result path that only exists on
     the host filesystem, not in cloud workspace storage.
 
-    Defence-in-depth: validates *path* via :func:`is_allowed_local_path`
+    Defence-in-depth: validates *path* via :func:`resolve_allowed_local_path`
     regardless of what the caller has already checked.
     """
-    # TOCTOU: path validated then opened separately. Acceptable because
-    # the tool-results directory is server-controlled, not user-writable.
-    expanded = os.path.realpath(os.path.expanduser(path))
-    # Defence-in-depth: re-check with resolved path (caller checked raw path).
-    if not is_allowed_local_path(expanded, sdk_cwd or get_sdk_cwd()):
+    expanded = resolve_allowed_local_path(path, sdk_cwd or get_sdk_cwd())
+    if expanded is None:
         return ErrorResponse(
             message=f"Path not allowed: {os.path.basename(path)}", session_id=session_id
         )
     try:
-        # The 10 MB cap (_MAX_LOCAL_TOOL_RESULT_BYTES) bounds memory usage.
-        # Pre-read size check prevents loading files far above the cap;
-        # the remaining TOCTOU gap is acceptable for server-controlled paths.
-        file_size = os.path.getsize(expanded)
+        # The 10 MB cap bounds memory: read one byte past it, never the whole file.
+        with open(expanded, "rb", opener=open_no_follow) as fh:
+            raw = fh.read(_MAX_LOCAL_TOOL_RESULT_BYTES + 1)
+        file_size = len(raw)
         if file_size > _MAX_LOCAL_TOOL_RESULT_BYTES:
             return ErrorResponse(
                 message=(f"File too large: {os.path.basename(path)}"),
@@ -284,8 +299,6 @@ def _read_local_tool_result(
 
         # Detect binary files: try strict UTF-8 first, fall back to
         # base64-encoding the raw bytes for binary content.
-        with open(expanded, "rb") as fh:
-            raw = fh.read()
         try:
             text_content = raw.decode("utf-8")
         except UnicodeDecodeError:
@@ -306,7 +319,10 @@ def _read_local_tool_result(
         end = (
             char_offset + char_length if char_length is not None else len(text_content)
         )
-        slice_text = text_content[char_offset:end]
+        slice_text = _fit_escaped(
+            _fit_utf8(text_content[char_offset:end], _MAX_INTERNAL_RANGE_BYTES),
+            _MAX_INTERNAL_RANGE_ESCAPED,
+        )
     except FileNotFoundError:
         return ErrorResponse(
             message=f"File not found: {os.path.basename(path)}", session_id=session_id
@@ -321,7 +337,7 @@ def _read_local_tool_result(
         name=os.path.basename(path),
         path=path,
         mime_type=mimetypes.guess_type(path)[0] or "text/plain",
-        content_base64=base64.b64encode(slice_text.encode("utf-8")).decode("ascii"),
+        content=slice_text,
         message=(
             f"Read chars {char_offset}\u2013{char_offset + len(slice_text)} "
             f"of {len(text_content):,} chars from local tool-result "
@@ -346,6 +362,10 @@ class WorkspaceFileMetadataResponse(ToolResponseBase):
 
 # What write_workspace_file stamps on every file it writes.
 AGENT_CREATED_METADATA = {"origin": "agent-created"}
+# An MCP client names what it saves, so a name Otto reserves for its own
+# working files (build_state.json) is the user's choice there: the purpose
+# keeps the file listed.
+CLIENT_SAVED_METADATA = {**AGENT_CREATED_METADATA, "purpose": "deliverable"}
 
 
 class WorkspaceWriteResponse(ToolResponseBase):
@@ -362,6 +382,9 @@ class WorkspaceWriteResponse(ToolResponseBase):
     download_url: str
     source: str | None = None  # "content", "base64", or "copied from <path>"
     content_preview: str | None = None  # First 200 chars for text files
+    # The file this overwrite replaced, whose id is now dead. A client showing
+    # that file follows it to file_id.
+    replaced_file_id: str | None = None
     # Otto's own working file (e.g. build_state.json), as the write marked it.
     # For the activity log only; neither the model nor the client sees it.
     is_internal: bool = Field(default=False, exclude=True)
@@ -378,6 +401,8 @@ class WorkspaceDeleteResponse(ToolResponseBase):
 class ListWorkspaceFilesTool(BaseTool):
     """Tool for listing files in user's workspace."""
 
+    echoes_caller_paths = True
+
     @property
     def name(self) -> str:
         return "list_workspace_files"
@@ -389,12 +414,33 @@ class ListWorkspaceFilesTool(BaseTool):
     @property
     def description(self) -> str:
         return (
-            "List persistent workspace files, with the folders at that level. "
-            "Files uploaded on the Files page sit at the workspace root or in "
-            "a folder; pass folder_id to list one, then read a file with "
-            "read_workspace_file. For ephemeral session files, use SDK "
-            "Glob/Read instead."
+            "List workspace storage (the user's uploads and saved files, none "
+            "on the sandbox disk) with the folders at that level. Files-page "
+            "uploads sit at the root or in a folder; pass folder_id to list "
+            "one, then read a file with read_workspace_file."
         )
+
+    @property
+    def external_description(self) -> str:
+        return (
+            "List the user's files, as the Files page shows them, with the "
+            "folders at that level. Paths start at the workspace root and stay "
+            "the same from call to call. Pass folder_id to list one folder, "
+            "then read a file with read_workspace_file."
+        )
+
+    @property
+    def external_parameters(self) -> dict[str, Any]:
+        # An MCP call has no chat of its own to narrow the list to.
+        params = parameters_without(self.parameters, "include_all_sessions")
+        params["properties"]["folder_id"] = {
+            **params["properties"]["folder_id"],
+            "description": (
+                "Files in this folder. Omit for every file and the folders at "
+                "the workspace root."
+            ),
+        }
+        return params
 
     @property
     def parameters(self) -> dict[str, Any]:
@@ -469,9 +515,22 @@ class ListWorkspaceFilesTool(BaseTool):
                 session_id=session_id,
             )
 
+        # An MCP call works from the workspace root, so it lists what the
+        # Files page does: every file, Otto's own working files aside.
+        external = session.external_caller
         try:
             manager = await get_workspace_manager(user_id, session_id)
-            folders = await manager.list_folders()
+            folders = await manager.list_folders(include_internal=not external)
+            if folder_id and folder_id not in {f.id for f in folders}:
+                # Listed, a folder that isn't there would read as an empty one.
+                return ErrorResponse(
+                    message=(
+                        f"Folder '{folder_id}' not found among the folders "
+                        "this call can see"
+                    ),
+                    error="folder_not_found",
+                    session_id=session_id,
+                )
             descend = folder_id if recursive else None
             subtree, unsearched = (
                 _folder_subtree(folders, descend) if descend else ([], 0)
@@ -483,11 +542,13 @@ class ListWorkspaceFilesTool(BaseTool):
                 path=path_prefix,
                 limit=limit,
                 include_all_sessions=include_all_sessions,
+                include_internal=not external,
                 **list_kwargs,
             )
             total = await manager.get_file_count(
                 path=path_prefix,
                 include_all_sessions=include_all_sessions,
+                include_internal=not external,
                 **list_kwargs,
             )
             file_infos = [
@@ -512,11 +573,12 @@ class ListWorkspaceFilesTool(BaseTool):
             ]
             scope = "all sessions" if include_all_sessions else "current session"
             names = {f.id: f.name for f in folders}
-            where = (
-                f"folder {names.get(folder_id, folder_id)}"
-                if folder_id
-                else f"workspace ({scope})"
-            )
+            if folder_id:
+                where = f"folder {names.get(folder_id, folder_id)}"
+            elif external:
+                where = "the workspace"
+            else:
+                where = f"workspace ({scope})"
             total_size = sum(f.size_bytes for f in file_infos)
 
             # Build a human-readable summary so the agent can relay details.
@@ -536,6 +598,17 @@ class ListWorkspaceFilesTool(BaseTool):
                     "list them with folder_id."
                 )
             lines.append(f"Total size: {total_size:,} bytes")
+            # A routine or a new chat starts with no files of its own, so an
+            # empty current-chat listing reads as "the user's file is gone".
+            if not include_all_sessions and folder_id is None and not external:
+                lines.append(
+                    "Only this chat's files are listed. For files the user "
+                    "uploaded or saved elsewhere, "
+                    "list again with include_all_sessions=true. In expert chats, "
+                    "this covers the expert's own and delegated chats and the "
+                    "Files page, not unrelated chats. Open those files in Otto "
+                    "or put them on the Files page."
+                )
 
             return WorkspaceFileListResponse(
                 files=file_infos,
@@ -599,6 +672,10 @@ def _folder_subtree(
 class ReadWorkspaceFileTool(BaseTool):
     """Tool for reading file content from workspace."""
 
+    # ``save_to_path`` copies the file into the sandbox.
+    writes_files = True
+    echoes_caller_paths = True
+
     MAX_INLINE_SIZE_BYTES = 32 * 1024
     PREVIEW_SIZE = 500
 
@@ -623,6 +700,17 @@ class ReadWorkspaceFileTool(BaseTool):
             + "save_to_path copies for processing; offset/length paginate text. "
             "Paths are session-relative; use /sessions/<id>/... or file_id elsewhere. "
             "Expert chats can read their own/delegated conversations and the user's files."
+        )
+
+    @property
+    def external_description(self) -> str:
+        return (
+            "Read a workspace file by file_id or path. Small text comes back "
+            "inline; other files return metadata and a URL. "
+            + IMAGE_READ_DESCRIPTION
+            + "offset/length paginate text. Paths start at the workspace root "
+            "and stay the same from call to call; files from Otto's chats sit "
+            "under /sessions/<id>/."
         )
 
     @property
@@ -815,23 +903,27 @@ class ReadWorkspaceFileTool(BaseTool):
                         _MAX_EXTERNAL_RANGE_END,
                         char_offset + _MAX_EXTERNAL_RANGE_BYTES,
                     )
+                else:
+                    end = min(end, char_offset + _MAX_INTERNAL_RANGE_BYTES)
                 raw = cached_content or await manager.read_file_head_by_id(
                     target_file_id, 4 * end
                 )
                 text = raw[: 4 * end].decode("utf-8", errors="replace")
                 slice_text = text[char_offset:end]
-                per_read = f"{_MAX_RANGE_CHARS:,} chars"
                 if session.external_caller:
-                    slice_text = _fit_utf8(slice_text, _MAX_EXTERNAL_RANGE_BYTES)
-                    per_read = f"{_MAX_EXTERNAL_RANGE_BYTES:,} bytes"
+                    max_bytes = _MAX_EXTERNAL_RANGE_BYTES
+                    max_escaped = _MAX_EXTERNAL_RANGE_ESCAPED
+                else:
+                    max_bytes = _MAX_INTERNAL_RANGE_BYTES
+                    max_escaped = _MAX_INTERNAL_RANGE_ESCAPED
+                slice_text = _fit_escaped(_fit_utf8(slice_text, max_bytes), max_escaped)
+                per_read = f"{max_bytes:,} bytes"
                 return WorkspaceFileContentResponse(
                     file_id=file_info.id,
                     name=file_info.name,
                     path=file_info.path,
                     mime_type="text/plain",
-                    content_base64=base64.b64encode(slice_text.encode("utf-8")).decode(
-                        "utf-8"
-                    ),
+                    content=slice_text,
                     message=(
                         f"Read chars {char_offset}–"
                         f"{char_offset + len(slice_text)} "
@@ -854,12 +946,21 @@ class ReadWorkspaceFileTool(BaseTool):
                 )
                 if save_to_path:
                     msg += f" — also saved to {save_to_path}"
+                text, encoded = _inline(
+                    content,
+                    (
+                        _MAX_EXTERNAL_RANGE_ESCAPED
+                        if session.external_caller
+                        else _MAX_INTERNAL_RANGE_ESCAPED
+                    ),
+                )
                 return WorkspaceFileContentResponse(
                     file_id=file_info.id,
                     name=file_info.name,
                     path=file_info.path,
                     mime_type=file_info.mime_type,
-                    content_base64=base64.b64encode(content).decode("utf-8"),
+                    content=text,
+                    content_base64=encoded,
                     message=msg,
                     session_id=session_id,
                 ).with_google_data(google_data)
@@ -926,6 +1027,33 @@ class ReadWorkspaceFileTool(BaseTool):
             )
 
 
+def _fit_escaped(text: str, max_chars: int) -> str:
+    """The longest start of *text* whose JSON string is at most *max_chars* long."""
+
+    def fits(n: int) -> bool:
+        return len(json.dumps(text[:n], ensure_ascii=False)) - 2 <= max_chars
+
+    if fits(len(text)):
+        return text
+    low, high = 0, len(text)
+    while high - low > 1:
+        middle = (low + high) // 2
+        low, high = (middle, high) if fits(middle) else (low, middle)
+    return text[:low]
+
+
+def _inline(raw: bytes, max_escaped: int) -> tuple[str | None, str | None]:
+    """``(content, content_base64)``: UTF-8 text no longer than *max_escaped* once
+    escaped as JSON, else the bytes' base64, which a whole read's size cap bounds."""
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        text = None
+    if text is not None and _fit_escaped(text, max_escaped) == text:
+        return text, None
+    return None, base64.b64encode(raw).decode("ascii")
+
+
 # Paths under ``/skills/`` and ``/experts/<id>/skills/`` are managed by the
 # skills registry — the ``store_skill`` / ``delete_skill`` tools enforce
 # frontmatter validation, the per-expert cap, name regex, and content
@@ -967,6 +1095,9 @@ def _path_under_skills_registry(path: str | None) -> bool:
 class WriteWorkspaceFileTool(BaseTool):
     """Tool for writing files to workspace."""
 
+    writes_files = True
+    echoes_caller_paths = True
+
     @property
     def name(self) -> str:
         return "write_workspace_file"
@@ -989,6 +1120,16 @@ class WriteWorkspaceFileTool(BaseTool):
             "Paths scoped to current session; use /sessions/<id>/... for "
             "cross-session access (expert chats are limited to their own "
             "conversations)."
+        )
+
+    @property
+    def external_description(self) -> str:
+        return (
+            "Write a file to the user's workspace, where it stays and shows on "
+            "the Files page. Provide exactly one of: content (text) or "
+            f"content_base64 (binary). Max {_MAX_FILE_SIZE_MB}MB. Paths start at "
+            "the workspace root and stay the same from call to call; set "
+            "overwrite to replace a file."
         )
 
     @property
@@ -1031,6 +1172,10 @@ class WriteWorkspaceFileTool(BaseTool):
     @property
     def requires_auth(self) -> bool:
         return True
+
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "create"
 
     def activity_event(
         self,
@@ -1128,15 +1273,24 @@ class WriteWorkspaceFileTool(BaseTool):
                 session_id=session_id,
             )
 
+        # An MCP client can't see Otto's working files, so a name only one of
+        # them holds is free to it: without overwrite, its write may replace
+        # such a file, never one of the user's own.
+        replace_hidden = session.external_caller and not overwrite
         try:
-            manager = await get_workspace_manager(user_id, session_id)
+            manager = await get_workspace_manager(user_id, session_id, access="create")
             rec = await manager.write_file(
                 content=content_bytes,
                 filename=filename,
                 path=path,
                 mime_type=mime_type,
-                overwrite=overwrite,
-                metadata=AGENT_CREATED_METADATA,
+                overwrite=overwrite or replace_hidden,
+                replace_internal_only=replace_hidden,
+                metadata=(
+                    CLIENT_SAVED_METADATA
+                    if session.external_caller
+                    else AGENT_CREATED_METADATA
+                ),
             )
 
             # Build informative source label and message.
@@ -1183,6 +1337,7 @@ class WriteWorkspaceFileTool(BaseTool):
                 download_url=download_url,
                 source=source,
                 content_preview=preview,
+                replaced_file_id=rec.replaced_file_id,
                 message=msg,
                 session_id=session_id,
                 is_internal=rec.is_internal,
@@ -1210,7 +1365,7 @@ class WriteWorkspaceFileTool(BaseTool):
             msg = str(e)
             if msg.startswith("Storage limit exceeded"):
                 msg += (
-                    " Use tool:list_workspace_files to find candidates, then "
+                    " Use list_workspace_files to find candidates, then "
                     "tool:delete_workspace_file to free space and retry — or ask "
                     "the user to upgrade their plan."
                 )
@@ -1227,6 +1382,9 @@ class WriteWorkspaceFileTool(BaseTool):
 class DeleteWorkspaceFileTool(BaseTool):
     """Tool for deleting files from workspace."""
 
+    writes_files = True
+    echoes_caller_paths = True
+
     @property
     def name(self) -> str:
         return "delete_workspace_file"
@@ -1238,6 +1396,13 @@ class DeleteWorkspaceFileTool(BaseTool):
     @property
     def description(self) -> str:
         return "Delete a file from persistent workspace. Specify file_id or path. Paths scoped to current session; use /sessions/<id>/... for cross-session access."
+
+    @property
+    def external_description(self) -> str:
+        return (
+            "Delete a file from the user's workspace. Specify file_id or path; "
+            "paths start at the workspace root, as in the other file tools."
+        )
 
     @property
     def parameters(self) -> dict[str, Any]:
@@ -1260,6 +1425,10 @@ class DeleteWorkspaceFileTool(BaseTool):
     @property
     def requires_auth(self) -> bool:
         return True
+
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "create"
 
     def activity_event(
         self,
@@ -1301,7 +1470,7 @@ class DeleteWorkspaceFileTool(BaseTool):
             return ErrorResponse(message=_SKILLS_REGISTRY_ERROR, session_id=session_id)
 
         try:
-            manager = await get_workspace_manager(user_id, session_id)
+            manager = await get_workspace_manager(user_id, session_id, access="create")
             resolved = await _resolve_file(manager, file_id, path, session_id)
             if isinstance(resolved, ErrorResponse):
                 return resolved
@@ -1320,7 +1489,9 @@ class DeleteWorkspaceFileTool(BaseTool):
 
             if not await manager.delete_file(target_file_id):
                 return ErrorResponse(
-                    message=f"File not found: {target_file_id}", session_id=session_id
+                    message=f"File not found: {target_file_id}",
+                    error="file_not_found",
+                    session_id=session_id,
                 )
             return WorkspaceDeleteResponse(
                 file_id=target_file_id,

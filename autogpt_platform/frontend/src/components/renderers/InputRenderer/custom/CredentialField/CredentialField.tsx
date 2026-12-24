@@ -4,6 +4,7 @@ import { Switch } from "@/components/atoms/Switch/Switch";
 import { CredentialsInput } from "@/components/contextual/CredentialsInput/CredentialsInput";
 import {
   BlockIOCredentialsSubSchema,
+  BlockUIType,
   CredentialsMetaInput,
 } from "@/lib/autogpt-server-api";
 import { Text } from "@/components/atoms/Text/Text";
@@ -163,7 +164,7 @@ export const CredentialsField = (props: FieldProps) => {
         <Text
           id={unavailableNoteId}
           variant="small"
-          className="text-foreground-tertiary"
+          tone="muted"
           aria-live="polite"
         >
           Not available on your account.
@@ -181,10 +182,12 @@ export const CredentialsField = (props: FieldProps) => {
         variant="node"
       />
 
-      {/* Optional credentials toggle - only show in builder canvas, not run dialogs */}
+      {/* Optional credentials toggle - only show in builder canvas, not run
+          dialogs. An MCP Tool step is never skipped: it runs without one. */}
       {nodeId &&
         !formContext?.readOnly &&
-        formContext?.showOptionalToggle !== false && (
+        formContext?.showOptionalToggle !== false &&
+        formContext?.uiType !== BlockUIType.MCP_TOOL && (
           <div className="mt-1 flex items-center gap-2">
             <Switch
               id={optionalToggleId}
@@ -195,8 +198,7 @@ export const CredentialsField = (props: FieldProps) => {
             />
             <label
               htmlFor={optionalToggleId}
-              // TODO(tokens): no exact role for text-gray-500 #6b7280
-              className="cursor-pointer text-xs text-gray-500"
+              className="cursor-pointer text-caption text-foreground-tertiary"
             >
               Optional - skip block if not configured
             </label>

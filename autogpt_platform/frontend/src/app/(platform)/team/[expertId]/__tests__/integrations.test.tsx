@@ -48,6 +48,18 @@ vi.mock("@/components/contextual/DeviceAuth/DeviceAuthConnectButton", () => ({
   ),
 }));
 
+// A sign-in stops at its window: the test checks where it was sent.
+vi.mock("@/lib/oauth-popup", async (importActual) => ({
+  ...(await importActual<typeof import("@/lib/oauth-popup")>()),
+  preOpenOAuthPopup: vi.fn(() => null),
+  openOAuthPopup: vi.fn(() => ({
+    promise: Promise.reject(new Error("The sign-in window was closed")),
+    cleanup: { abort: vi.fn() },
+    popupBlocked: false,
+    fallbackBlocked: false,
+  })),
+}));
+
 vi.mock("framer-motion", async (importActual) => {
   const actual = await importActual<typeof import("framer-motion")>();
   return { ...actual, useReducedMotion: () => true };
@@ -135,6 +147,19 @@ async function openIntegrationsTab() {
   await userEvent.click(
     await screen.findByRole("tab", { name: /integrations/i }),
   );
+}
+
+/** The button stays disabled until the credentials list loads. */
+async function openUseExistingDialog() {
+  await waitFor(() =>
+    expect(
+      screen
+        .getByRole("button", { name: /Use existing/ })
+        .hasAttribute("disabled"),
+    ).toBe(false),
+  );
+  await userEvent.click(screen.getByRole("button", { name: /Use existing/ }));
+  return screen.findByRole("dialog");
 }
 
 describe("managing an expert's integrations", () => {
@@ -374,6 +399,151 @@ describe("managing an expert's integrations", () => {
     );
 
     await waitFor(() => expect(granted).toEqual(["cred-notion-2"]));
+  });
+
+  it("names untitled accounts by their email when choosing one", async () => {
+    // A Google sign-in stores no title, only the account's email.
+    server.use(
+      getListExpertCredentialsMockHandler([linkedin]),
+      http.get("*/api/integrations/credentials", () =>
+        HttpResponse.json([
+          {
+            id: "cred-google-work",
+            provider: "google",
+            type: "oauth2",
+            title: null,
+            username: "work@example.com",
+          },
+          {
+            id: "cred-google-personal",
+            provider: "google",
+            type: "oauth2",
+            title: null,
+            username: "me@example.com",
+          },
+        ]),
+      ),
+    );
+
+    render(<ExpertDetailPage />);
+
+    await openIntegrationsTab();
+    const dialog = await openUseExistingDialog();
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: /Google/ }),
+    );
+
+    const choices = await within(dialog).findByRole("list", {
+      name: "Google connections",
+    });
+    expect(
+      within(choices).getByRole("button", {
+        name: "Let Maria use work@example.com",
+      }),
+    ).toBeDefined();
+    expect(
+      within(choices).getByRole("button", {
+        name: "Let Maria use me@example.com",
+      }),
+    ).toBeDefined();
+  });
+
+  it("searches untitled accounts by their email", async () => {
+    server.use(
+      getListExpertCredentialsMockHandler([linkedin]),
+      http.get("*/api/integrations/credentials", () =>
+        HttpResponse.json([
+          {
+            id: "cred-google-work",
+            provider: "google",
+            type: "oauth2",
+            title: null,
+            username: "work@example.com",
+          },
+          {
+            id: "cred-notion",
+            provider: "notion",
+            type: "oauth2",
+            title: null,
+            username: "personal@example.com",
+          },
+        ]),
+      ),
+    );
+
+    render(<ExpertDetailPage />);
+
+    await openIntegrationsTab();
+    const dialog = await openUseExistingDialog();
+    const search = within(dialog).getByPlaceholderText("Search connections");
+    await userEvent.type(search, "work@");
+
+    expect(
+      within(dialog).getByRole("button", { name: /Google/ }),
+    ).toBeDefined();
+    expect(within(dialog).queryByRole("button", { name: /Notion/ })).toBeNull();
+  });
+
+  it("searches titled accounts by their email too", async () => {
+    server.use(
+      getListExpertCredentialsMockHandler([linkedin]),
+      http.get("*/api/integrations/credentials", () =>
+        HttpResponse.json([
+          {
+            id: "cred-google-work",
+            provider: "google",
+            type: "oauth2",
+            title: "Work",
+            username: "work@example.com",
+          },
+          {
+            id: "cred-notion",
+            provider: "notion",
+            type: "oauth2",
+            title: null,
+            username: "personal@example.com",
+          },
+        ]),
+      ),
+    );
+
+    render(<ExpertDetailPage />);
+
+    await openIntegrationsTab();
+    const dialog = await openUseExistingDialog();
+    const search = within(dialog).getByPlaceholderText("Search connections");
+    await userEvent.type(search, "work@");
+
+    expect(
+      within(dialog).getByRole("button", { name: /Google/ }),
+    ).toBeDefined();
+    expect(within(dialog).queryByRole("button", { name: /Notion/ })).toBeNull();
+  });
+
+  it("shows an untitled account by its email when it is the only one for that provider", async () => {
+    server.use(
+      getListExpertCredentialsMockHandler([linkedin]),
+      http.get("*/api/integrations/credentials", () =>
+        HttpResponse.json([
+          {
+            id: "cred-google-single",
+            provider: "google",
+            type: "oauth2",
+            title: null,
+            username: "solo@example.com",
+          },
+        ]),
+      ),
+    );
+
+    render(<ExpertDetailPage />);
+
+    await openIntegrationsTab();
+    const dialog = await openUseExistingDialog();
+
+    expect(
+      within(dialog).getByText("solo@example.com", { exact: false }),
+    ).toBeDefined();
   });
 
   it("opens a separate dialog for each header button", async () => {
@@ -787,6 +957,63 @@ describe("managing an expert's integrations", () => {
     await userEvent.click(screen.getByRole("tab", { name: /workflows/i }));
     expect(await screen.findByText("Scheduled")).toBeDefined();
     expect(screen.queryByText("Needs setup")).toBeNull();
+  });
+
+  it("asks for the Zendesk address and signs in on that account", async () => {
+    const signIns: (string | null)[] = [];
+    server.use(
+      getListExpertCredentialsMockHandler([]),
+      http.get("*/api/integrations/providers", () =>
+        HttpResponse.json([
+          {
+            name: "zendesk",
+            description: "Support tickets, replies and customers",
+            supported_auth_types: ["oauth2"],
+          },
+        ]),
+      ),
+      http.get("*/api/integrations/zendesk/login", ({ request }) => {
+        signIns.push(new URL(request.url).searchParams.get("server"));
+        return HttpResponse.json({
+          login_url: "https://acme.zendesk.com/oauth/authorizations/new",
+          state_token: "state-1",
+        });
+      }),
+    );
+
+    render(<ExpertDetailPage />);
+    await openIntegrationsTab();
+    await userEvent.click(
+      (await screen.findAllByRole("button", { name: /Add integration/ }))[0],
+    );
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(
+      within(
+        await within(dialog).findByRole("list", { name: "Services" }),
+      ).getByRole("button", { name: /Zendesk/ }),
+    );
+    await userEvent.click(
+      await within(dialog).findByRole("button", { name: /OAuth/ }),
+    );
+
+    // Without an address, Continue says what to enter and signs in nowhere.
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Continue" }),
+    );
+    expect(
+      await within(dialog).findByText(/Enter your Zendesk account's address/),
+    ).toBeDefined();
+    expect(signIns).toEqual([]);
+
+    await userEvent.type(
+      within(dialog).getByLabelText("Zendesk address"),
+      "acme",
+    );
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Continue" }),
+    );
+
+    await waitFor(() => expect(signIns).toEqual(["acme.zendesk.com"]));
   });
 
   it("grants the approved device credential to the expert", async () => {

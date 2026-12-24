@@ -1,4 +1,8 @@
 import type { ProviderMetadata } from "@/app/api/__generated__/models/providerMetadata";
+import {
+  credentialHosts,
+  credentialService,
+} from "@/components/contextual/CredentialsInput/service-identity";
 import type { CredentialField } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/helpers";
 import { formatProviderName } from "@/components/contextual/IntegrationsPanel/helpers";
 import type { CredentialsMetaInput } from "@/lib/autogpt-server-api/types";
@@ -7,7 +11,7 @@ import type { ExpertGrant } from "../SetupRequirementsCard/helpers";
 import type {
   ClarifyingQuestion,
   QuestionAnswer,
-} from "../../tools/clarifying-questions";
+} from "../../helpers/clarifying-questions";
 
 /** One question card's ask. The card owns the inputs; the asking component
  *  keeps the answers so it can still build its own message. */
@@ -69,10 +73,11 @@ export interface ConnectorRequest {
   fields: CredentialField[];
   selected: Record<string, CredentialsMetaInput | undefined>;
   onChange: (key: string, value?: CredentialsMetaInput) => void;
-  /** The user finished a sign-in on this row. Distinct from a credential
-   *  merely being present, which is also true of a card re-rendered from
-   *  chat history. Carries the credential the sign-in reported, if it did. */
-  onConnected: (credentialId?: string) => void;
+  /** The user picked or signed in to an account for the field `key` on this
+   *  row. Distinct from a credential merely being present, which is also true
+   *  of a card re-rendered from chat history. Carries the credential the
+   *  sign-in reported, if it did. */
+  onConnected: (key: string, credentialId?: string) => void;
   /** A saved credential the provider refused when the tool ran. It stays on
    *  file, so without this the row would auto-select it and read Connected
    *  with nothing to click. */
@@ -80,6 +85,8 @@ export interface ConnectorRequest {
 }
 
 export interface ConnectorRow {
+  key?: string;
+  iconId?: string;
   provider: string;
   displayName: string;
   description: string | null;
@@ -95,14 +102,23 @@ export interface ConnectorRow {
    *  reports the FIRST target's value, so without this a second card asking
    *  for the same provider reads as answered while its field is still empty. */
   hasUnansweredTarget: boolean;
+  /** Selections on a merged row can lose access independently when scopes widen. */
+  selectedTargets?: {
+    requestId: string;
+    field: string;
+    credentialId: string;
+    clear: () => void;
+  }[];
+  /** Copy a shared selection to unanswered fields without reporting a sign-in. */
+  fillMissing?: () => void;
   /** Saved credentials a merged card reported refused. None is usable until
    *  the user signs in to it again from this row. */
   rejectedCredentialIds: string[];
 }
 
-/** Flattens every request into one row per provider: two tools asking for
- *  GitHub is one "Connect GitHub", and connecting it answers both. Fields
- *  whose provider can't be resolved are dropped — nothing to connect. */
+/** Group requests by provider, host and credential types. Two compatible
+ *  GitHub requests share one "Connect GitHub" row that answers both.
+ *  Skip fields whose provider cannot be resolved. */
 export function toConnectorRows(
   requests: ConnectorRequest[],
   providers: ProviderMetadata[],
@@ -122,9 +138,20 @@ export function toConnectorRows(
     for (const [key, schema] of request.fields) {
       const provider = schema.credentials_provider?.[0];
       if (!provider) continue;
-      const row = rows.get(provider);
+      const hosts = credentialHosts(schema);
+      // A Discord bot token and a Discord OAuth account cannot answer
+      // each other's cards. Only merge identical sets of accepted types.
+      const types = [...new Set<string>(schema.credentials_types ?? [])].sort();
+      // MCP OAuth matches the full server URL, including the path. Unlike
+      // host-scoped credentials, two servers can share the same host.
+      const servers =
+        provider === "mcp" && (!types.length || types.includes("oauth2"))
+          ? [...new Set<string>(schema.discriminator_values ?? [])].sort()
+          : undefined;
+      const rowKey = JSON.stringify([provider, hosts, types, servers]);
+      const row = rows.get(rowKey);
       if (!row) {
-        rows.set(provider, {
+        rows.set(rowKey, {
           schema,
           targets: [{ request, key }],
           selected: request.selected[key],
@@ -138,40 +165,73 @@ export function toConnectorRows(
         row.expertGrant,
         schema.expert_grant as ExpertGrant | undefined,
       );
-      // One row answers every card that asked for this provider, so it must
-      // request the union of their scopes — keeping only the first card's
-      // leaves the others permanently unsatisfiable. Scopes only: merging
-      // `credentials_types` would offer a method some cards cannot accept, and
-      // that needs a per-card row rather than a wider one.
+      // A shared account must cover the scopes required by every card.
       row.schema = withUnionedScopes(row.schema, schema);
       row.targets.push({ request, key });
       row.selected = row.selected ?? request.selected[key];
     }
   }
 
-  return [...rows.entries()].map(([provider, row]) => ({
-    provider,
-    displayName: formatProviderName(provider),
-    description:
-      byName.get(provider)?.description ?? row.schema.description ?? null,
-    schema: row.schema,
-    selected: row.selected,
-    expertGrant: row.expertGrant,
-    hasUnansweredTarget: row.targets.some(
-      ({ request, key }) => request.selected[key]?.id !== row.selected?.id,
-    ),
-    rejectedCredentialIds: [
-      ...new Set(
-        row.targets.flatMap(({ request }) =>
-          request.rejectedCredentialId ? [request.rejectedCredentialId] : [],
+  return [...rows.entries()].map(([key, row]) => {
+    const provider = row.schema.credentials_provider![0];
+    const service = credentialService(row.schema);
+    const selected = row.selected;
+    const selectedTargets = row.targets.flatMap(({ request, key }) => {
+      const credential = request.selected[key];
+      if (!credential) return [];
+      return [
+        {
+          requestId: request.id,
+          field: key,
+          credentialId: credential.id,
+          clear: () => request.onChange(key, undefined),
+        },
+      ];
+    });
+    const missing = row.targets.filter(
+      ({ request, key }) => !request.selected[key],
+    );
+    // A later card may already hold a different account. Leave that choice
+    // to the user rather than silently changing which account a tool uses.
+    const conflict = selectedTargets.some(
+      ({ credentialId }) => credentialId !== selected?.id,
+    );
+    return {
+      key,
+      iconId: service?.icon,
+      provider,
+      displayName:
+        service?.name ?? service?.host ?? formatProviderName(provider),
+      description: service
+        ? `Access for ${service.host}`
+        : (byName.get(provider)?.description ?? row.schema.description ?? null),
+      schema: row.schema,
+      selected: row.selected,
+      expertGrant: row.expertGrant,
+      hasUnansweredTarget: conflict || (!!selected && missing.length > 0),
+      selectedTargets: row.targets.length > 1 ? selectedTargets : undefined,
+      fillMissing:
+        selected && missing.length > 0 && !conflict && !row.expertGrant
+          ? () =>
+              missing.forEach(({ request, key }) =>
+                request.onChange(key, selected),
+              )
+          : undefined,
+      rejectedCredentialIds: [
+        ...new Set(
+          row.targets.flatMap(({ request }) =>
+            request.rejectedCredentialId ? [request.rejectedCredentialId] : [],
+          ),
         ),
-      ),
-    ],
-    select: (value?: CredentialsMetaInput) =>
-      row.targets.forEach(({ request, key }) => request.onChange(key, value)),
-    onConnected: (credentialId?: string) =>
-      row.targets.forEach(({ request }) => request.onConnected(credentialId)),
-  }));
+      ],
+      select: (value?: CredentialsMetaInput) =>
+        row.targets.forEach(({ request, key }) => request.onChange(key, value)),
+      onConnected: (credentialId?: string) =>
+        row.targets.forEach(({ request, key }) =>
+          request.onConnected(key, credentialId),
+        ),
+    };
+  });
 }
 
 /** Grant candidates eligible for both requirements. A requirement the server

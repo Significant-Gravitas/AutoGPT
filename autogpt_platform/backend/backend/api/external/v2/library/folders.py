@@ -1,6 +1,7 @@
 """V2 External API - Library Folder Endpoints"""
 
 import logging
+from collections.abc import Callable
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query, Security
@@ -8,6 +9,8 @@ from prisma.enums import APIKeyPermission
 from starlette import status
 
 from backend.api.features.library import db as library_db
+from backend.api.features.library.model import LibraryFolderTree as InternalFolderTree
+from backend.data.tenancy import live_resource_delete_barrier
 
 from ..models import (
     LibraryFolder,
@@ -17,7 +20,8 @@ from ..models import (
     LibraryFolderUpdateRequest,
 )
 from ..pagination import Page, PageRequest, page_request
-from ..tenancy import TenantContext, in_tenant, require_permission
+from ..tenancy import TenantContext, require_permission
+from .helpers import folder_in_tenant, folder_reach, folder_reach_where
 
 logger = logging.getLogger(__name__)
 
@@ -37,13 +41,18 @@ async def list_folders(
     auth: TenantContext = Security(require_permission(APIKeyPermission.READ_LIBRARY)),
 ) -> Page[LibraryFolder]:
     """List folders in the user's library."""
+    reached = await folder_reach(auth)
     folders = await library_db.list_folders(
-        user_id=auth.user_id,
-        parent_id=parent_id,
-        organization_id=auth.organization_id,
+        user_id=auth.user_id, parent_id=parent_id, reach=folder_reach_where(auth)
     )
 
-    return page.slice([LibraryFolder.from_internal(f) for f in folders])
+    return page.slice(
+        [
+            LibraryFolder.from_internal(f)
+            for f in folders
+            if reached(f.organization_id, f.team_id)
+        ]
+    )
 
 
 @folders_router.get(
@@ -59,11 +68,14 @@ async def get_folder_tree(
 
     Pagination applies to the root folders; each item carries its whole subtree.
     """
+    reached = await folder_reach(auth)
     tree = await library_db.get_folder_tree(
-        user_id=auth.user_id, organization_id=auth.organization_id
+        user_id=auth.user_id, reach=folder_reach_where(auth)
     )
 
-    return page.slice([LibraryFolderTree.from_internal(f) for f in tree])
+    return page.slice(
+        [LibraryFolderTree.from_internal(f) for f in _reached_tree(tree, reached)]
+    )
 
 
 @folders_router.get(
@@ -76,12 +88,7 @@ async def get_folder(
     auth: TenantContext = Security(require_permission(APIKeyPermission.READ_LIBRARY)),
 ) -> LibraryFolder:
     """Get details of a specific folder."""
-    folder = in_tenant(
-        await library_db.get_folder(folder_id=folder_id, user_id=auth.user_id),
-        auth,
-        f"Folder #{folder_id}",
-    )
-    return LibraryFolder.from_internal(folder)
+    return LibraryFolder.from_internal(await folder_in_tenant(folder_id, auth))
 
 
 @folders_router.post(
@@ -96,7 +103,7 @@ async def create_folder(
 ) -> LibraryFolder:
     """Create a new folder in the user's library."""
     if request.parent_id:
-        await _assert_folder_in_tenant(request.parent_id, auth)
+        await folder_in_tenant(request.parent_id, auth)
 
     folder = await library_db.create_folder(
         user_id=auth.user_id,
@@ -121,7 +128,7 @@ async def update_folder(
     auth: TenantContext = Security(require_permission(APIKeyPermission.WRITE_LIBRARY)),
 ) -> LibraryFolder:
     """Update properties of a folder."""
-    await _assert_folder_in_tenant(folder_id, auth)
+    current = await folder_in_tenant(folder_id, auth)
 
     folder = await library_db.update_folder(
         folder_id=folder_id,
@@ -129,6 +136,8 @@ async def update_folder(
         name=request.name,
         icon=request.icon,
         color=request.color,
+        organization_id=current.organization_id,
+        team_id_restriction=current.team_id,
     )
     return LibraryFolder.from_internal(folder)
 
@@ -144,14 +153,16 @@ async def move_folder(
     auth: TenantContext = Security(require_permission(APIKeyPermission.WRITE_LIBRARY)),
 ) -> LibraryFolder:
     """Move a folder to a new parent. Set target_parent_id to null to move to root."""
-    await _assert_folder_in_tenant(folder_id, auth)
+    current = await folder_in_tenant(folder_id, auth)
     if request.target_parent_id:
-        await _assert_folder_in_tenant(request.target_parent_id, auth)
+        await folder_in_tenant(request.target_parent_id, auth)
 
     folder = await library_db.move_folder(
         folder_id=folder_id,
         user_id=auth.user_id,
         target_parent_id=request.target_parent_id,
+        organization_id=current.organization_id,
+        team_id_restriction=current.team_id,
     )
     return LibraryFolder.from_internal(folder)
 
@@ -168,19 +179,29 @@ async def delete_folder(
 ) -> None:
     """
     Delete a folder and its subfolders. Agents in this folder will be moved to root.
+
+    Needs the role that deletes it in the web app, where the folder lives.
     """
-    await _assert_folder_in_tenant(folder_id, auth)
+    current = await folder_in_tenant(folder_id, auth)
 
-    await library_db.delete_folder(
-        folder_id=folder_id,
-        user_id=auth.user_id,
-    )
+    async with live_resource_delete_barrier(
+        auth.user_id, current.organization_id, current.team_id
+    ):
+        await library_db.delete_folder(
+            folder_id=folder_id,
+            user_id=auth.user_id,
+            organization_id=current.organization_id,
+            team_id_restriction=current.team_id,
+        )
 
 
-async def _assert_folder_in_tenant(folder_id: str, auth: TenantContext) -> None:
-    """404 before mutating a folder the credentials cannot reach."""
-    in_tenant(
-        await library_db.get_folder(folder_id=folder_id, user_id=auth.user_id),
-        auth,
-        f"Folder #{folder_id}",
-    )
+def _reached_tree(
+    nodes: list[InternalFolderTree],
+    reached: Callable[[Optional[str], Optional[str]], bool],
+) -> list[InternalFolderTree]:
+    """The folders the credential reaches, each with its reached subfolders."""
+    return [
+        node.model_copy(update={"children": _reached_tree(node.children, reached)})
+        for node in nodes
+        if reached(node.organization_id, node.team_id)
+    ]

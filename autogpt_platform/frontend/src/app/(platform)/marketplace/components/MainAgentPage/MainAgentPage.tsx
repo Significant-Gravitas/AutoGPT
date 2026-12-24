@@ -1,6 +1,5 @@
 "use client";
 import { okData } from "@/app/api/helpers";
-import { Separator } from "@/components/atoms/Separator/Separator";
 import { Button } from "@/components/atoms/Button/Button";
 import { Breadcrumbs } from "@/components/molecules/Breadcrumbs/Breadcrumbs";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
@@ -27,6 +26,7 @@ export function MainAgentPage({ params }: Props) {
     similarAgents,
     otherAgents,
     libraryAgent,
+    isLibraryAgentPending,
   } = useMainAgentPage({ params });
 
   if (isLoading) {
@@ -100,6 +100,7 @@ export function MainAgentPage({ params }: Props) {
           <div className="w-full lg:w-2/5">
             <AgentInfo
               user={user}
+              agentGraphID={agentData.graph_id}
               name={agentData.agent_name ?? ""}
               creator={agentData.creator ?? ""}
               creatorAvatar={agentData.creator_avatar ?? ""}
@@ -119,7 +120,8 @@ export function MainAgentPage({ params }: Props) {
                   : "1"
               }
               storeListingVersionId={agentData.store_listing_version_id ?? ""}
-              isAgentAddedToLibrary={Boolean(libraryAgent)}
+              libraryAgent={libraryAgent}
+              libraryAgentPending={isLibraryAgentPending}
               creatorSlug={params.creator}
               agentSlug={params.slug}
             />
@@ -152,14 +154,14 @@ export function MainAgentPage({ params }: Props) {
             })()}
           />
         </div>
-        <Separator className="my-6 bg-transparent" />
+        <div className="my-6 h-px w-full shrink-0" />
         {otherAgents && (
           <AgentsSection
             agents={otherAgents.agents}
             sectionTitle={`Other AI workflows by ${agentData.creator ?? ""}`}
           />
         )}
-        <Separator className="mb-[25px] mt-[60px] bg-transparent" />
+        <div className="mt-[60px] mb-[25px] h-px w-full shrink-0" />
         {similarAgents && similarAgents.agents.length > 0 ? (
           <AgentsSection
             agents={similarAgents.agents}

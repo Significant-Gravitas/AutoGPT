@@ -1,16 +1,23 @@
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Optional, cast, overload
+from typing import TYPE_CHECKING, Optional, cast
 
 from backend.blocks._base import BlockSchema
+from backend.blocks.autopilot import AutoPilotTransport
+from backend.copilot.constants import AUTOPILOT_BLOCK_ID
 from backend.data.graph import set_node_webhook
 from backend.data.integrations import get_webhook
+from backend.data.user import connected_credential_ids
+from backend.integrations.credential_scope import credential_scope
 from backend.integrations.creds_manager import IntegrationCredentialsManager
+from backend.util.exceptions import GraphActivationError, SharedCredentialsRefusedError
+from backend.util.url_redaction import mask_credential
 
 from . import get_webhook_manager, supports_webhooks
+from .utils import prune_webhook_with_credential_lease
 
 if TYPE_CHECKING:
-    from backend.data.graph import BaseGraph, GraphModel, Node, NodeModel
+    from backend.data.graph import GraphModel, Node, NodeModel
     from backend.data.model import Credentials
 
     from ._base import BaseWebhooksManager
@@ -19,16 +26,9 @@ logger = logging.getLogger(__name__)
 credentials_manager = IntegrationCredentialsManager()
 
 
-class GraphActivationError(Exception):
-    """Raised when a graph cannot be activated (e.g. a required credential is
-    missing, revoked, or its OAuth token can no longer be refreshed).
-
-    Callers in the API layer should map this to HTTP 400 so the user sees a
-    clear, actionable message instead of an opaque 500.
-    """
-
-
-async def before_graph_activate(graph: "GraphModel", user_id: str) -> "GraphModel":
+async def before_graph_activate(
+    graph: "GraphModel", user_id: str, *, organization_id: str | None
+) -> "GraphModel":
     """
     Pre-activation hook: validates node credentials and clears stale optional
     credential references in-memory, along with picked files whose embedded
@@ -42,22 +42,29 @@ async def before_graph_activate(graph: "GraphModel", user_id: str) -> "GraphMode
 
     ⚠️ Assumes node entities are not re-used between graph versions. ⚠️
 
+    Args:
+        organization_id: Where the graph is saved, whose logins its steps may
+            name; None is the user's personal organization. The graph can't
+            say: one that isn't saved yet has none.
+
     Raises:
         GraphActivationError: when a required node credential is missing or
             unusable.
     """
-    await clear_unowned_auto_credentials(graph, user_id)
-    graph = await _before_graph_activate(graph, user_id)
-    graph.sub_graphs = await asyncio.gather(
-        *(_before_graph_activate(sub_graph, user_id) for sub_graph in graph.sub_graphs)
-    )
-    return graph
+    with credential_scope(organization_id):
+        await clear_unowned_auto_credentials(
+            graph, user_id, organization_id=organization_id
+        )
+        return await _before_graph_activate(graph, user_id)
 
 
-async def clear_unowned_auto_credentials(graph: "GraphModel", user_id: str) -> None:
+async def clear_unowned_auto_credentials(
+    graph: "GraphModel", user_id: str, *, organization_id: str | None
+) -> None:
     """
     Keep picker-selected files (e.g. from the Google Drive picker) that embed one
-    of the user's own credentials, and clear the rest. The user's own picks must
+    of the user's own credentials in *organization_id*, where the graph is saved
+    (None is their personal one), and clear the rest. The user's own picks must
     survive a save. An agent imported from someone else's export still embeds
     their `_credentials_id`, which the executor can't resolve for this user.
 
@@ -66,7 +73,12 @@ async def clear_unowned_auto_credentials(graph: "GraphModel", user_id: str) -> N
     """
     if not graph.auto_credentials_refs():
         return
-    owned_ids = {c.id for c in await credentials_manager.store.get_all_creds(user_id)}
+    owned_ids = {
+        c.id
+        for c in await credentials_manager.scoped(organization_id).store.get_all_creds(
+            user_id
+        )
+    }
     for node, field_name, credentials_id in graph.clear_auto_credentials(
         keep_ids=owned_ids
     ):
@@ -76,22 +88,16 @@ async def clear_unowned_auto_credentials(graph: "GraphModel", user_id: str) -> N
         )
 
 
-@overload
-async def _before_graph_activate(graph: "GraphModel", user_id: str) -> "GraphModel": ...
-
-
-@overload
-async def _before_graph_activate(graph: "BaseGraph", user_id: str) -> "BaseGraph": ...
-
-
-async def _before_graph_activate(graph: "BaseGraph | GraphModel", user_id: str):
+async def _before_graph_activate(graph: "GraphModel", user_id: str) -> "GraphModel":
     get_credentials = credentials_manager.cached_getter(user_id)
 
     # Collect every (node, field) credential reference up front so we can
     # resolve them in one parallel batch — important when a graph has
     # several distinct OAuth credentials that each need a refresh round-trip.
     refs: list[tuple["Node | NodeModel", str, dict, BlockSchema]] = []
-    for new_node in graph.nodes:
+    # One batch for the graph and all its sub-graphs, so a save loads the user's
+    # credentials once however many sub-graphs it carries.
+    for new_node in (n for g in (graph, *graph.sub_graphs) for n in g.nodes):
         block_input_schema = cast(BlockSchema, new_node.block.input_schema)
         for creds_field_name in block_input_schema.get_credentials_fields():
             creds_meta = new_node.input_default.get(creds_field_name)
@@ -112,6 +118,13 @@ async def _before_graph_activate(graph: "BaseGraph | GraphModel", user_id: str):
     cred_by_id: dict[str, "Credentials | None | BaseException"] = dict(
         zip(unique_ids, results)
     )
+    # Only for the refusal's words: an optional one is cleared either way.
+    missing = [
+        meta["id"]
+        for node, field, meta, schema in refs
+        if cred_by_id[meta["id"]] is None and not _may_be_empty(node, field, schema)
+    ]
+    elsewhere = await connected_credential_ids(user_id, missing) if missing else set()
 
     for new_node, creds_field_name, creds_meta, block_input_schema in refs:
         _apply_credential_result(
@@ -120,6 +133,7 @@ async def _before_graph_activate(graph: "BaseGraph | GraphModel", user_id: str):
             creds_meta,
             block_input_schema,
             cred_by_id[creds_meta["id"]],
+            in_another_organization=creds_meta["id"] in elsewhere,
         )
 
     return graph
@@ -131,6 +145,8 @@ def _apply_credential_result(
     creds_meta: dict,
     block_input_schema: BlockSchema,
     result: "Credentials | None | BaseException",
+    *,
+    in_another_organization: bool = False,
 ) -> None:
     """Apply the resolution outcome for one credential reference: leave
     usable ones alone, clear stale optional ones in-memory, or raise
@@ -140,6 +156,9 @@ def _apply_credential_result(
     (OAuth refresh raised, infra error) as "unusable" — failures are
     logged here so the caller doesn't have to.
     """
+    if isinstance(result, SharedCredentialsRefusedError):
+        raise GraphActivationError(str(result))
+
     refresh_error: str | None = None
     unavailable = False
     if isinstance(result, BaseException):
@@ -181,13 +200,17 @@ def _apply_credential_result(
 
     # If the credential field is optional (has a default in the schema, or
     # node metadata marks it optional), clear the stale reference instead
-    # of blocking the save.
-    creds_field_optional = (
-        new_node.credentials_optional
-        or creds_field_name not in block_input_schema.get_required_fields()
-    )
-    if creds_field_optional:
-        new_node.input_default[creds_field_name] = {}
+    # of blocking the save. An infra failure says nothing about the
+    # credential, so keep the reference and fail below instead.
+    if (
+        _may_be_empty(new_node, creds_field_name, block_input_schema)
+        and not unavailable
+    ):
+        # A stored node says "not configured" by leaving the key out, as the
+        # builder does; an id-less object fails the field's credentials
+        # schema anywhere it isn't cleared first.
+        _preserve_legacy_autopilot_transport(new_node, creds_field_name)
+        new_node.input_default.pop(creds_field_name, None)
         logger.warning(
             f"Node #{new_node.id}: cleared stale optional "
             f"credentials #{creds_meta['id']} for "
@@ -217,10 +240,42 @@ def _apply_credential_result(
         raise GraphActivationError(
             f"{credential_ref} could not be loaded just now. Please try again."
         )
+    if in_another_organization:
+        raise GraphActivationError(
+            f"{credential_ref} is connected in another of your organizations, not in "
+            "this one. Please connect it here or pick a different credential, and "
+            "try again."
+        )
     raise GraphActivationError(
         f"{credential_ref} no longer exists. Please pick a different "
         "credential and try again."
     )
+
+
+def _may_be_empty(
+    node: "Node | NodeModel", creds_field_name: str, block_input_schema: BlockSchema
+) -> bool:
+    return (
+        node.credentials_optional
+        or creds_field_name not in block_input_schema.get_required_fields()
+    )
+
+
+def _preserve_legacy_autopilot_transport(
+    new_node: "Node | NodeModel", creds_field_name: str
+) -> None:
+    """A submitted legacy AutoPilot node encodes ChatGPT billing as the
+    presence of `codex_credentials` and has no `transport`. Persist that
+    choice before dropping a deleted reference so `AutoPilotBlock.run`
+    reports the missing connection instead of billing platform credits.
+    """
+    if creds_field_name != "codex_credentials":
+        return
+    if new_node.input_default.get("transport") is not None:
+        return
+    if new_node.block_id != AUTOPILOT_BLOCK_ID:
+        return
+    new_node.input_default["transport"] = AutoPilotTransport.CODEX_APP_SERVER.value
 
 
 async def on_graph_deactivate(graph: "GraphModel", user_id: str):
@@ -230,7 +285,10 @@ async def on_graph_deactivate(graph: "GraphModel", user_id: str):
     ⚠️ Assuming node entities are not re-used between graph versions, ⚠️
     this hook calls `on_node_deactivate` on all nodes in `graph`.
     """
-    get_credentials = credentials_manager.cached_getter(user_id)
+    # A webhook registered earlier on a platform key must still deregister.
+    get_credentials = credentials_manager.scoped(graph.organization_id).cached_getter(
+        user_id, allow_sdk_default=True
+    )
     updated_nodes = []
     for node in graph.nodes:
         block_input_schema = cast(BlockSchema, node.block.input_schema)
@@ -293,7 +351,7 @@ async def on_node_deactivate(
 
     if webhook_id := node.webhook_id:
         logger.warning(
-            f"Node #{node.id} still attached to webhook #{webhook_id} - "
+            f"Node #{node.id} still attached to webhook #{mask_credential(webhook_id)} - "
             "did migration by `migrate_legacy_triggered_graphs` fail? "
             "Triggered nodes are deprecated since Significant-Gravitas/AutoGPT#10418."
         )
@@ -306,17 +364,18 @@ async def on_node_deactivate(
         # Prune and deregister the webhook if it is no longer used anywhere
         logger.debug(
             f"Pruning{' and deregistering' if credentials else ''} "
-            f"webhook #{webhook_id}"
+            f"webhook #{mask_credential(webhook_id)}"
         )
-        await webhooks_manager.prune_webhook_if_dangling(
-            user_id, webhook_id, credentials
-        )
+        if webhook.credentials_id:
+            await prune_webhook_with_credential_lease(user_id, webhook)
+        else:
+            await webhooks_manager.prune_webhook_if_dangling(user_id, webhook_id, None)
         if (
             cast(BlockSchema, block.input_schema).get_credentials_fields()
             and not credentials
         ):
             logger.warning(
-                f"Cannot deregister webhook #{webhook_id}: credentials "
+                f"Cannot deregister webhook #{mask_credential(webhook_id)}: credentials "
                 f"#{webhook.credentials_id} not available "
                 f"({webhook.provider.value} webhook ID: {webhook.provider_webhook_id})"
             )

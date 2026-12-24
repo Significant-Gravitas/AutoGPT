@@ -1,12 +1,16 @@
 """Tests for credentials API security: no secret leakage, SDK defaults filtered."""
 
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import fastapi
 import fastapi.testclient
+import httpx
 import pytest
+from autogpt_libs.auth import get_request_context, get_user_id
+from autogpt_libs.auth.models import RequestContext
 from pydantic import SecretStr
 
 from backend.api.features.integrations.router import _get_provider_oauth_handler, router
@@ -36,12 +40,24 @@ async def _not_found_handler(
     return fastapi.responses.JSONResponse(status_code=404, content={"detail": str(exc)})
 
 
+@app.exception_handler(ValueError)
+async def _value_error_handler(
+    request: fastapi.Request, exc: ValueError
+) -> fastapi.responses.JSONResponse:
+    """Mirror the production ValueError → 400 mapping from the REST app."""
+    return fastapi.responses.JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
 client = fastapi.testclient.TestClient(app)
 
 TEST_USER_ID = "test-user-id"
 # The id the mock_jwt_user fixture authenticates as, i.e. what the endpoints
 # must scope every store operation to.
 JWT_USER_ID = "3e53486c-cf57-477e-ba2a-cb02dc828e1a"
+
+
+async def _run_with_credential_lease(action, _leases):
+    return await action
 
 
 def _make_webhook(
@@ -115,10 +131,27 @@ def _make_sdk_default_cred(provider: str = "openai"):
 
 
 @pytest.fixture(autouse=True)
-def setup_auth(mock_jwt_user):
-    from autogpt_libs.auth.jwt_utils import get_jwt_payload
+def setup_auth():
+    from backend.api.credential_scope import credential_user_id
 
-    app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
+    app.dependency_overrides[credential_user_id] = (
+        lambda: "3e53486c-cf57-477e-ba2a-cb02dc828e1a"
+    )
+    app.dependency_overrides[get_user_id] = (
+        lambda: "3e53486c-cf57-477e-ba2a-cb02dc828e1a"
+    )
+    # The routes' paywall dependency reads the request's verified context.
+    app.dependency_overrides[get_request_context] = lambda: RequestContext(
+        user_id="3e53486c-cf57-477e-ba2a-cb02dc828e1a",
+        org_id="test-org",
+        team_id=None,
+        is_org_owner=True,
+        is_org_admin=True,
+        is_org_billing_manager=False,
+        is_team_admin=False,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
     yield
     app.dependency_overrides.clear()
 
@@ -220,7 +253,11 @@ class TestGetCredentialReturnsMetaOnly:
 
 
 class TestSdkDefaultCredentialsNotAccessible:
-    """SDK default credentials (ID ending in '-default') must be hidden."""
+    """A refused SDK default credential stays hidden.
+
+    ``openai-default`` is the SDK key of a provider whose shared key may not
+    run (not in ``RUNNABLE_SDK_DEFAULT_PROVIDERS``), so nothing may offer it.
+    """
 
     def test_get_sdk_default_returns_404(self):
         with patch(
@@ -275,6 +312,61 @@ class TestSdkDefaultCredentialsNotAccessible:
         mock_mgr.store.get_creds_by_id.assert_not_called()
 
 
+class TestRunnableSdkDefaultIsAPlatformKey:
+    """A runnable SDK default (``firecrawl-default``) is one of the platform's
+    keys, listed and protected exactly like a built-in system credential, so
+    every view can offer it the way it offers "Use Credits for OpenAI"
+    (SECRT-3207)."""
+
+    def test_list_includes_it_marked_as_system(self):
+        user_cred = _make_api_key_cred()
+        platform_key = _make_sdk_default_cred("firecrawl")
+        with patch(
+            "backend.api.features.integrations.router.creds_manager"
+        ) as mock_mgr:
+            mock_mgr.store.get_all_creds = AsyncMock(
+                return_value=[user_cred, platform_key]
+            )
+            resp = client.get("/credentials")
+
+        assert resp.status_code == 200
+        by_id = {c["id"]: c for c in resp.json()}
+        assert by_id["firecrawl-default"]["is_system"] is True
+        assert by_id["cred-123"]["is_system"] is False
+        assert "sk-platform-secret-key" not in resp.text
+
+    def test_get_returns_its_metadata(self):
+        with patch(
+            "backend.api.features.integrations.router.creds_manager"
+        ) as mock_mgr:
+            mock_mgr.get = AsyncMock(return_value=_make_sdk_default_cred("firecrawl"))
+            resp = client.get("/firecrawl/credentials/firecrawl-default")
+
+        assert resp.status_code == 200
+        assert resp.json()["is_system"] is True
+        assert "sk-platform-secret-key" not in resp.text
+
+    def test_delete_is_refused_like_a_system_credential(self):
+        with patch(
+            "backend.api.features.integrations.router.creds_manager"
+        ) as mock_mgr:
+            mock_mgr.store.get_creds_by_id = AsyncMock()
+            resp = client.request("DELETE", "/firecrawl/credentials/firecrawl-default")
+
+        assert resp.status_code == 403
+        mock_mgr.store.get_creds_by_id.assert_not_called()
+
+    def test_system_providers_include_it(self):
+        with patch(
+            "backend.sdk.registry.AutoRegistry.get_all_credentials",
+            return_value=[_make_sdk_default_cred("firecrawl")],
+        ):
+            resp = client.get("/providers/system")
+
+        assert resp.status_code == 200
+        assert "firecrawl" in resp.json()
+
+
 class TestCreateCredentialNoSecretInResponse:
     """POST /{provider}/credentials must not return secrets."""
 
@@ -318,6 +410,172 @@ class TestCreateCredentialNoSecretInResponse:
 
         assert resp.status_code == 403
         mock_mgr.create.assert_not_called()
+
+
+class TestCreateScopedUserPasswordCredential:
+    """smtp and database logins are created with a valid scope for their
+    provider; other logins take none."""
+
+    @staticmethod
+    def _create(provider: str, **extra: str):
+        with patch(
+            "backend.api.features.integrations.router.creds_manager"
+        ) as mock_mgr:
+            mock_mgr.create = AsyncMock()
+            resp = client.post(
+                f"/{provider}/credentials",
+                json={
+                    "provider": provider,
+                    "type": "user_password",
+                    "title": "My login",
+                    "username": "user",
+                    "password": "pass",
+                    **extra,
+                },
+            )
+        return resp, mock_mgr.create
+
+    @pytest.mark.parametrize(
+        "provider,extra",
+        [
+            ("smtp", {}),
+            ("database", {}),
+            ("smtp", {"scope": ""}),
+            ("smtp", {"scope": "smtp.example.com:587"}),
+            ("database", {"scope": "smtp://db.example.com"}),
+            ("smtp", {"scope": "smtp://*.example.com"}),
+            ("webshare_proxy", {"scope": "smtp://smtp.example.com"}),
+        ],
+    )
+    def test_missing_empty_or_malformed_scope_rejected(
+        self, provider: str, extra: dict[str, str]
+    ):
+        resp, create = self._create(provider, **extra)
+        assert resp.status_code == 400
+        create.assert_not_called()
+
+    def test_out_of_range_port_refused_in_terms_of_the_server(self):
+        resp, create = self._create("smtp", scope="smtp://smtp.example.com:99999")
+
+        assert resp.status_code == 400
+        assert resp.json()["detail"] == (
+            "Enter a valid server, like smtp.example.com or smtp.example.com:587 "
+            "(port 1-65535)"
+        )
+        create.assert_not_called()
+
+    def test_login_with_scope_stored_and_returned(self):
+        resp, create = self._create("database", scope="mysql://db.example.com:3306")
+
+        assert resp.status_code == 201
+        assert resp.json()["scope"] == "mysql://db.example.com:3306"
+        assert resp.json()["host"] is None
+        assert create.call_args.args[1].scope == "mysql://db.example.com:3306"
+
+    def test_fixed_host_provider_login_needs_no_scope(self):
+        resp, _ = self._create("webshare_proxy")
+
+        assert resp.status_code == 201
+        assert resp.json()["scope"] is None
+
+    @pytest.mark.parametrize(
+        "provider", ["ProviderName.CODEX", "ProviderName.SMTP", "ProviderName.AIRTABLE"]
+    )
+    def test_provider_in_the_python_3_13_form_refused(self, provider: str):
+        resp, create = self._create(provider)
+
+        assert resp.status_code == 422
+        create.assert_not_called()
+
+
+class TestCreateCredentialRejectsBlankSecrets:
+    """POST /{provider}/credentials must reject blank secrets and strip padding
+    before anything is stored (#15727)."""
+
+    @staticmethod
+    def _post(body: dict) -> tuple[httpx.Response, AsyncMock]:
+        with patch(
+            "backend.api.features.integrations.router.creds_manager"
+        ) as mock_mgr:
+            mock_mgr.create = AsyncMock()
+            resp = client.post("/openai/credentials", json=body)
+        return resp, mock_mgr.create
+
+    @pytest.mark.parametrize(
+        "secret, detail",
+        [
+            ({"type": "api_key", "api_key": "   "}, "API key must not be empty"),
+            (
+                {"type": "user_password", "username": " ", "password": "hunter2-pw"},
+                "Username must not be empty",
+            ),
+        ],
+    )
+    def test_blank_secret_rejected(self, secret: dict, detail: str):
+        # credential_input_test.py covers each rule; this checks the route
+        # applies them before storing, and quotes no secret back.
+        resp, create = self._post({"provider": "openai", "title": "K", **secret})
+
+        assert resp.status_code == 400
+        assert resp.json()["detail"] == detail
+        assert "hunter2-pw" not in resp.text
+        create.assert_not_called()
+
+    def test_padded_api_key_stored_stripped(self):
+        resp, create = self._post(
+            {
+                "provider": "openai",
+                "type": "api_key",
+                "title": "  My key  ",
+                "api_key": "  sk-padded \n",
+            }
+        )
+
+        assert resp.status_code == 201
+        create.assert_awaited_once()
+        stored = create.await_args.args[1]
+        assert isinstance(stored, APIKeyCredentials)
+        assert stored.api_key.get_secret_value() == "sk-padded"
+        assert stored.title == "My key"
+        assert "sk-padded" not in resp.text
+
+
+class TestCreateCredentialChecksExpiry:
+    """POST /{provider}/credentials rejects an API key whose expiry has passed
+    (#16234)."""
+
+    @staticmethod
+    def _post(expires_at: int | None) -> tuple[httpx.Response, AsyncMock]:
+        with patch(
+            "backend.api.features.integrations.router.creds_manager"
+        ) as mock_mgr:
+            mock_mgr.create = AsyncMock()
+            resp = client.post(
+                "/openai/credentials",
+                json={
+                    "provider": "openai",
+                    "type": "api_key",
+                    "title": "K",
+                    "api_key": "sk-x",
+                    "expires_at": expires_at,
+                },
+            )
+        return resp, mock_mgr.create
+
+    def test_past_expiry_rejected(self):
+        resp, create = self._post(int(time.time()) - 60)
+
+        assert resp.status_code == 400
+        assert resp.json()["detail"] == "Expiry must be in the future"
+        create.assert_not_called()
+
+    @pytest.mark.parametrize("offset", [86400, None], ids=["future", "none"])
+    def test_future_or_no_expiry_stored(self, offset: int | None):
+        expires_at = None if offset is None else int(time.time()) + offset
+        resp, create = self._post(expires_at)
+
+        assert resp.status_code == 201
+        assert create.await_args.args[1].expires_at == expires_at
 
 
 class TestManagedCredentials:
@@ -850,7 +1108,7 @@ class TestWebhookPingOwnership:
         assert resp.status_code == 404
         # Ownership check must short-circuit before any side effects.
         mock_get_mgr.assert_not_called()
-        mock_creds.get.assert_not_called()
+        mock_creds.acquire_lease.assert_not_called()
 
     def test_nonexistent_webhook_returns_404(self):
         with patch(
@@ -861,10 +1119,41 @@ class TestWebhookPingOwnership:
 
         assert resp.status_code == 404
 
-    def test_owned_webhook_pings(self, test_user_id):
-        webhook = _make_webhook(user_id=test_user_id)
+    def test_revoked_webhook_scope_returns_403_without_pinging(self):
+        webhook = _make_webhook(user_id=JWT_USER_ID)
+
+        @asynccontextmanager
+        async def deny_scope(*_args, **_kwargs):
+            yield False
+
+        with (
+            patch(
+                "backend.api.features.integrations.router.get_webhook",
+                AsyncMock(return_value=webhook),
+            ),
+            patch(
+                "backend.api.features.integrations.router.live_resource_permission_barrier",
+                deny_scope,
+            ),
+            patch(
+                "backend.api.features.integrations.router.get_webhook_manager"
+            ) as mock_get_mgr,
+            patch(
+                "backend.api.features.integrations.router.creds_manager"
+            ) as mock_creds,
+        ):
+            resp = client.post("/webhooks/wh-123/ping")
+
+        assert resp.status_code == 403
+        mock_get_mgr.assert_not_called()
+        mock_creds.acquire_lease.assert_not_called()
+
+    def test_owned_webhook_pings(self):
+        webhook = _make_webhook(user_id=JWT_USER_ID)
         webhook_manager = MagicMock()
         webhook_manager.trigger_ping = AsyncMock()
+        lease = MagicMock(credentials=_make_oauth2_cred())
+        lease.release = AsyncMock()
         with (
             patch(
                 "backend.api.features.integrations.router.get_webhook",
@@ -881,13 +1170,23 @@ class TestWebhookPingOwnership:
                 "backend.api.features.integrations.router.wait_for_webhook_event",
                 AsyncMock(return_value=True),
             ),
+            patch(
+                "backend.api.features.integrations.router.run_with_credential_lease_guard",
+                new=_run_with_credential_lease,
+            ),
         ):
-            mock_creds.get = AsyncMock(return_value=None)
+            mock_creds.scoped.return_value = mock_creds
+            mock_creds.acquire_lease = AsyncMock(return_value=lease)
             resp = client.post("/webhooks/wh-123/ping")
 
         assert resp.status_code == 200
         assert resp.json() is True
+        # A webhook registered on a platform key still pings (allow_sdk_default).
+        mock_creds.acquire_lease.assert_awaited_once_with(
+            JWT_USER_ID, "cred-456", allow_sdk_default=True
+        )
         webhook_manager.trigger_ping.assert_awaited_once()
+        lease.release.assert_awaited_once()
 
 
 class TestOAuthHandlerResolutionForDeviceProviders:
@@ -918,7 +1217,7 @@ class TestOAuthHandlerResolutionForDeviceProviders:
             ),
             pytest.raises(fastapi.HTTPException) as exc,
         ):
-            _get_provider_oauth_handler(MagicMock(), self.DEVICE_ONLY_PROVIDER)
+            _get_provider_oauth_handler(self.DEVICE_ONLY_PROVIDER)
 
         assert exc.value.status_code == 400
         assert "device code" in exc.value.detail
@@ -943,7 +1242,7 @@ class TestOAuthHandlerResolutionForDeviceProviders:
             ),
             pytest.raises(fastapi.HTTPException) as exc,
         ):
-            _get_provider_oauth_handler(MagicMock(), self.UNREGISTERED_PROVIDER)
+            _get_provider_oauth_handler(self.UNREGISTERED_PROVIDER)
 
         assert exc.value.status_code == 404
         assert "does not support OAuth" in exc.value.detail
@@ -1056,6 +1355,49 @@ class TestDeviceAuthEndpoints:
         kwargs = mock_mgr.store.store_state_token.await_args.kwargs
         assert kwargs["expires_in_seconds"] > 600
         assert kwargs["state_metadata"]["device_code"] == "dev-code-secret"
+
+    def test_initiate_binds_the_code_to_the_connection_it_upgrades(self):
+        """A code that adds permissions to a connection must come back to it.
+
+        Without the binding, whoever signs in on the code's page becomes a
+        separate connection, which the panel then switches to.
+        """
+        handler = MagicMock()
+        handler.handle_default_scopes.side_effect = lambda scopes: scopes
+        handler.initiate_device_auth = AsyncMock(return_value=self._initiation())
+        mock_mgr = MagicMock()
+        mock_mgr.store.store_state_token = AsyncMock(
+            return_value=("state-token", "verifier")
+        )
+        upgrade = AsyncMock(return_value=["userinfo:read", "already:granted"])
+
+        p1, p2, p3, p4 = self._patched(handler, mock_mgr)
+        with (
+            p1,
+            p2,
+            p3,
+            p4,
+            patch(
+                "backend.api.features.integrations.router._prepare_scope_upgrade",
+                upgrade,
+            ),
+        ):
+            response = client.post(
+                f"/{self.PROVIDER}/device-auth/initiate"
+                "?scopes=userinfo:read&credential_id=cred-1"
+            )
+
+        assert response.status_code == 200
+        assert upgrade.await_args.args[1:] == (
+            ProviderName(self.PROVIDER),
+            "cred-1",
+            ["userinfo:read"],
+        )
+        handler.initiate_device_auth.assert_awaited_once_with(
+            ["userinfo:read", "already:granted"]
+        )
+        kwargs = mock_mgr.store.store_state_token.await_args.kwargs
+        assert kwargs["credential_id"] == "cred-1"
 
     def test_initiate_does_not_leak_upstream_error_text(self):
         handler = MagicMock()
@@ -1566,3 +1908,36 @@ class TestAyrshareSSOURL:
 
         assert response.status_code == 502
         assert response.json()["detail"] == "Failed to generate JWT"
+
+
+class TestNativeLogin:
+    def _login(self, params: dict):
+        handler = MagicMock()
+        handler.get_login_url.return_value = "https://github.com/login/oauth/authorize"
+        with (
+            patch(
+                "backend.api.features.integrations.router._get_provider_oauth_handler",
+                return_value=handler,
+            ),
+            patch("backend.api.features.integrations.router.creds_manager") as mock_mgr,
+        ):
+            mock_mgr.store.store_state_token = AsyncMock(return_value=("tok", "v"))
+            response = client.get("/github/login", params=params)
+        return response, mock_mgr.store.store_state_token.await_args
+
+    def test_native_client_asks_for_a_native_state(self):
+        response, call = self._login({"client": "native"})
+
+        assert response.status_code == 200
+        assert call.kwargs["native"] is True
+
+    def test_web_login_keeps_the_plain_state(self):
+        response, call = self._login({})
+
+        assert response.status_code == 200
+        assert call.kwargs["native"] is False
+
+    def test_unknown_client_is_rejected(self):
+        response, _ = self._login({"client": "desktop"})
+
+        assert response.status_code == 422

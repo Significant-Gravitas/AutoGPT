@@ -51,11 +51,7 @@ function SafeModeButton({
           {isEnabled ? (
             <>
               <Icon icon={SecurityCheckIcon} size={16} />
-              <Text
-                // TODO(tokens): no fitting role for text-zinc-200 #DADADC; #DADADC is surface-active (a surface fill), border-base (a border colour)
-                variant="body"
-                className="text-zinc-200"
-              >
+              <Text variant="body" className="text-border-base">
                 {label}: ON
               </Text>
             </>
@@ -71,13 +67,21 @@ function SafeModeButton({
       </TooltipTrigger>
       <TooltipContent>
         <div className="text-center">
-          <Text variant="small-medium-lh-normal" as="div" tone="inherit">
+          <Text
+            variant="small"
+            weight="medium"
+            leading="normal"
+            as="div"
+            tone="inherit"
+          >
             {label}: {isEnabled ? "ON" : "OFF"}
           </Text>
           <Text
-            variant="small-tight"
+            variant="small"
+            leading="4"
+            tone="muted"
             as="div"
-            className="mt-1 text-muted-foreground"
+            className="mt-1"
           >
             {isEnabled ? tooltipEnabled : tooltipDisabled}
           </Text>
@@ -96,9 +100,6 @@ export function FloatingSafeModeToggle({
     currentHITLSafeMode,
     showHITLToggle,
     handleHITLToggle,
-    currentSensitiveActionSafeMode,
-    showSensitiveActionToggle,
-    handleSensitiveActionToggle,
     isPending,
     shouldShowToggle,
   } = useAgentSafeMode(graph);
@@ -108,7 +109,7 @@ export function FloatingSafeModeToggle({
   }
 
   return (
-    <div className={cn("fixed z-50 flex flex-col gap-2", className)}>
+    <div className={cn("fixed z-overlay flex flex-col gap-2", className)}>
       {showHITLToggle && (
         <SafeModeButton
           isEnabled={currentHITLSafeMode}
@@ -116,17 +117,6 @@ export function FloatingSafeModeToggle({
           tooltipEnabled="The workflow will pause at human-in-the-loop blocks and wait for your approval"
           tooltipDisabled="Human in the loop blocks will proceed automatically"
           onToggle={handleHITLToggle}
-          isPending={isPending}
-          fullWidth={fullWidth}
-        />
-      )}
-      {showSensitiveActionToggle && (
-        <SafeModeButton
-          isEnabled={currentSensitiveActionSafeMode}
-          label="Sensitive actions blocks approval"
-          tooltipEnabled="The workflow will pause at sensitive action blocks and wait for your approval"
-          tooltipDisabled="Sensitive action blocks will proceed automatically"
-          onToggle={handleSensitiveActionToggle}
           isPending={isPending}
           fullWidth={fullWidth}
         />

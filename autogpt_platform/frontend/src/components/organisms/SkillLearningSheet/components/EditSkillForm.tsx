@@ -58,7 +58,7 @@ export function EditSkillForm({
           >
             <summary
               data-slot="edit-skill-form-conflict-summary"
-              className="cursor-pointer text-sm font-medium"
+              className="cursor-pointer text-body font-medium"
             >
               Review changes against v{currentVersion.version}
             </summary>
@@ -69,9 +69,7 @@ export function EditSkillForm({
             ) : null}
             <pre
               data-slot="edit-skill-form-conflict-diff"
-              // TODO(tokens): no foreground role for zinc-100 (#EFEFF0) on the
-              // dark code surface.
-              className="my-3 overflow-x-auto rounded-lg bg-action-hover p-3 text-xs text-zinc-100"
+              className="my-3 overflow-x-auto rounded-lg bg-surface-inverse-hover p-3 text-caption text-foreground-inverse"
             >
               {lineDiff(currentVersion.body ?? "", draft.body) ||
                 "Your procedure matches the current version."}
@@ -91,7 +89,7 @@ export function EditSkillForm({
       <Input
         id="skill-edit-description"
         label="Description"
-        labelVariant="small-medium"
+        labelVariant="small"
         value={draft.description}
         maxLength={1024}
         required
@@ -101,7 +99,7 @@ export function EditSkillForm({
       <Input
         id="skill-edit-body"
         label="Procedure (Markdown)"
-        labelVariant="small-medium"
+        labelVariant="small"
         type="textarea"
         rows={12}
         value={draft.body}

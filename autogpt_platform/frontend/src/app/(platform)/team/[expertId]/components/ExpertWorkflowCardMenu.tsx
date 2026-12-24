@@ -1,9 +1,7 @@
 "use client";
 
-import {
-  getGetExpertQueryKey,
-  useRemoveExpertWorkflow,
-} from "@/app/api/__generated__/endpoints/experts/experts";
+import { getGetExpertQueryKey } from "@/app/api/__generated__/endpoints/experts/experts";
+import { useRemoveExpertWorkflow } from "@/services/experts/scoped-mutations";
 import { ExpertWorkflowRef } from "@/app/api/__generated__/models/expertWorkflowRef";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -80,6 +78,7 @@ export function ExpertWorkflowCardMenu({
             type="button"
             variant={variant}
             size={size}
+            shape={size === "icon-sm" ? "soft" : "sharp"}
             aria-label="More actions"
             leadingIcon={MoreHorizontalIcon}
           />
@@ -101,8 +100,8 @@ export function ExpertWorkflowCardMenu({
           {libraryHref && expertId ? <DropdownMenuSeparator /> : null}
           {expertId ? (
             <DropdownMenuItem
-              // TODO(tokens): no fitting role for text-red-600 #D93636; #D93636 is error-hover (a hover fill); no fitting role for focus:text-red-600 #D93636; #D93636 is error-hover (a hover fill)
-              className="flex items-center gap-2 text-red-600 focus:text-red-600"
+              // oxlint-disable-next-line design-system/no-restyle -- DropdownMenuItem has no destructive variant (src/components is P9's)
+              className="flex items-center gap-2 text-error-foreground focus:text-error-foreground"
               onSelect={() => setIsRemoveOpen(true)}
             >
               <Icon icon={Delete02Icon} size={16} />

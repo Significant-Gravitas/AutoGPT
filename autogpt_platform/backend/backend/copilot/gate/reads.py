@@ -31,7 +31,7 @@ from pydantic import BaseModel, ConfigDict
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
 from backend.copilot.constants import AUTOPILOT_NAME, COPILOT_NODE_PREFIX
 from backend.copilot.context import get_current_envelope
-from backend.copilot.model import ChatSession
+from backend.copilot.model import ONBOARDING_INTERVIEW_KIND, ChatSession
 from backend.copilot.tool_image import parse_held_image
 from backend.copilot.tools.models import ApprovalRequiredResponse, ResponseType
 from backend.copilot.trial_cost_context import capture_cost_context
@@ -39,12 +39,13 @@ from backend.data.db_accessors import experts_db
 from backend.data.workspace_scope import is_skill_package_path
 from backend.util.feature_flag import Flag, get_flag_variant
 
-from . import answerable, held, resolve_mode
+from . import answered_from_chat_of_origin, held, resolve_mode
 from . import review as review_store
 from . import shadow
 from .content import ContentVerdict, Image, judge_content
 from .headline import Headline, named
 from .policy import DEFAULT_MODE
+from .spent_approval import UnconfirmedSpend
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +62,9 @@ JUDGED_READS: frozenset[str] = frozenset(
         "browser_navigate",
         "browser_screenshot",
         "delegate_to_expert",
+        "desktop_browser",
+        # Only a graph it returns that another user owns, or a copy, reaches the judge.
+        "find_library_agent",
         "get_sub_session_result",
         "read_expert_chat",
         "read_skill",
@@ -87,6 +91,7 @@ _SOURCE_KINDS = {
     "browser_act": "web",
     "browser_navigate": "web",
     "browser_screenshot": "web",
+    "desktop_browser": "web",
     "delegate_to_expert": "chat",
     "get_sub_session_result": "chat",
     "read_expert_chat": "chat",
@@ -97,11 +102,18 @@ _SOURCE_KINDS = {
     "grep": "file",
     "read_file": "file",
     "read_tool_result": "file",
+    "find_library_agent": "workflow",
     "run_agent": "workflow",
     "view_agent_output": "workflow",
     "search_feature_requests": "platform",
     "web_fetch": "web",
     "web_search": "web",
+}
+
+# What a card calls a read no argument names, where the tool's name is not copy.
+_READ_LABELS = {
+    "find_library_agent": "the library search",
+    "desktop_browser": "the desktop browser",
 }
 
 # The SDK engine caps a registry tool's text again after ``BaseTool.execute``
@@ -176,7 +188,7 @@ async def release_held_read(
     Checked before the tool runs, so a released read is the bytes the user
     approved and not a second fetch that might differ.
     """
-    if tool_name not in JUDGED_READS:
+    if tool_name not in JUDGED_READS or unscreened_read(tool_name, session):
         return None
     if await screen_mode(user_id, session) != "enforce":
         return None
@@ -190,12 +202,12 @@ async def release_held_read(
         return Release(
             output=_stub(tool_name, source, _WAITING, session), success=False
         )
-    consumed = await review_store.consume(review_id, user_id)
     if review.status == ReviewStatus.REJECTED:
+        await review_store.discard(review, user_id)
         return Release(
             output=_stub(tool_name, source, _REJECTED, session), success=False
         )
-    if not consumed:
+    if not await review_store.consume(review, user_id):
         # The late result took the approved bytes first.
         return Release(
             output=_stub(tool_name, source, _DELIVERED, session), success=False
@@ -220,9 +232,14 @@ async def answered_read(
     Never re-runs the read, and never sets a chat rule: a rejected page says
     nothing about the tool that fetched it.
     """
-    consumed = await review_store.consume(review.node_exec_id, user_id)
     if review.status != ReviewStatus.APPROVED:
+        await review_store.discard(review, user_id)
         return "rejected", _REJECTED
+    try:
+        consumed = await review_store.consume(review, user_id)
+    except Exception as failed:
+        # Nothing was delivered; UnconfirmedSpend tells the fold so.
+        raise UnconfirmedSpend(review.node_exec_id) from failed
     if not consumed:
         # An identical re-read already received the released bytes.
         return "closed", _DELIVERED
@@ -264,7 +281,11 @@ async def screen_read(
     outside AutoGPT, placed in ``full``, the result before any cap; None judges
     ``text`` whole. Any failure in here withholds the read.
     """
-    if tool_name not in JUDGED_READS or trusted_read(tool_name, args, output):
+    if (
+        tool_name not in JUDGED_READS
+        or unscreened_read(tool_name, session)
+        or trusted_read(tool_name, args, output)
+    ):
         return None
     source = source_of(tool_name, args)
     try:
@@ -295,6 +316,7 @@ async def screen_read(
             args=args,
             envelope=get_current_envelope(),
             cost_context=await capture_cost_context(user_id),
+            generation=held.card_generation(),
         )
         return await _hold(
             call,
@@ -315,7 +337,7 @@ async def screen_mode(user_id: str | None, session: ChatSession) -> ScreenMode:
     """``copilot-read-screen``: true or "enforce" holds a flagged read, "shadow"
     judges and records without holding, anything else is off. It runs only
     where a signed-in user can answer the card, as the action gate does."""
-    if not answerable(user_id, session):
+    if not user_id or not await answered_from_chat_of_origin(user_id, session):
         return "off"
     value = await get_flag_variant(Flag.COPILOT_READ_SCREEN, user_id)
     if value is True or value == "enforce":
@@ -365,6 +387,17 @@ def _source_kind(tool_name: str, args: dict[str, Any]) -> str:
         prefix, colon, _ = capability.partition(":")
         return prefix if colon and prefix in ("block", "mcp") else "capability"
     return _SOURCE_KINDS.get(tool_name, "other")
+
+
+def unscreened_read(tool_name: str, session: ChatSession) -> bool:
+    """Whether the read is an onboarding interview's page read, which is
+    handed over unjudged: its address is one the person typed, the read is
+    bounded, and the interview can only ask questions and end. Those bounds
+    are ``WebFetchTool._interview_fetch``'s, which every interview read
+    takes."""
+    return tool_name == "web_fetch" and session.metadata.kind == (
+        ONBOARDING_INTERVIEW_KIND
+    )
 
 
 def trusted_read(tool_name: str, args: dict[str, Any], output: str) -> bool:
@@ -592,8 +625,7 @@ def read_headline(tool_name: str, args: dict[str, Any], actor: str) -> Headline:
     """``actor`` is who reads it: the chat's Expert, or Otto in a plain chat."""
     headline = named(f"Let {actor} read", _SOURCE_KEYS, args)
     if headline.object is None:
-        label = tool_name.replace("_", " ")
-        return Headline(ask=f"Let {actor} read what {label} returned")
+        return Headline(ask=f"Let {actor} read what {_label(tool_name)} returned")
     return headline
 
 
@@ -641,6 +673,7 @@ async def _hold(
         "passage": passage,
         "judged": judged,
         "success": success,
+        review_store.HELD_GENERATION: call.generation,
         # Both seams hand over JSON-encoded text, whose control characters are
         # escaped, so the column's sanitiser leaves it byte-identical.
         "content": output,
@@ -653,6 +686,8 @@ async def _hold(
         headline.text,
     ):
         return _stub(tool_name, source, _UNRECORDABLE, session)
+    if not await held.kept_for_its_card(user_id, session.session_id, call):
+        return _stub(tool_name, source, _WAITING, session)
     return _stub(tool_name, source, _HELD, session, call.review_id)
 
 
@@ -695,10 +730,10 @@ def _stub(
         reason=reason,
         review_id=review_id,
         # The chain row's words; the card asks from ``read_headline``.
-        ask=(
-            "Read"
-            if named_source
-            else f"Read what {tool_name.replace('_', ' ')} returned"
-        ),
+        ask="Read" if named_source else f"Read what {_label(tool_name)} returned",
         object=named_source or None,
     ).model_dump_json()
+
+
+def _label(tool_name: str) -> str:
+    return _READ_LABELS.get(tool_name, tool_name.replace("_", " "))

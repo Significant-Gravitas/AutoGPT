@@ -11,8 +11,8 @@ a confirmed forget is ``recall_forget.retract``, with the guarantees and
 limits ``graphiti/AGENTS.md`` lists.
 """
 
-import asyncio
 import logging
+from asyncio import sleep
 from datetime import datetime, timezone
 from typing import Any
 
@@ -23,6 +23,7 @@ from backend.copilot.graphiti.memory_model import (
     MemoryForgetFailure,
     MemoryForgetFailureCode,
 )
+from backend.copilot.graphiti.multiplayer import MULTIPLAYER_MEMORY_OFF
 from backend.copilot.graphiti.recall import (
     FORGOTTEN_FACT,
     fact_status,
@@ -32,8 +33,14 @@ from backend.copilot.graphiti.recall import (
 from backend.copilot.graphiti.recall_forget import retract
 from backend.copilot.graphiti.recall_recheck import recheck
 from backend.copilot.graphiti.recall_render import fact_text, fact_validity
+from backend.copilot.graphiti.rollout import (
+    SHARED_MEMORY_DISABLED,
+    shared_memory_enabled,
+)
 from backend.copilot.graphiti.scope import MemoryScope
+from backend.copilot.graphiti.scope_resolution import resolve_memory_scope
 from backend.copilot.model import ChatSession
+from backend.data.tenancy import ResourceAccess
 
 from .base import BaseTool
 from .models import (
@@ -65,6 +72,17 @@ SOFT_FORGET_NOTE = (
 
 logger = logging.getLogger(__name__)
 
+# Deleting shared memory is an admin / ratification concern and is out of
+# scope for v1 — forget only ever touches the caller's PERSONAL graph. When
+# pointed at a shared tier we refuse explicitly (rather than silently
+# searching personal and reporting "no matches") so the model doesn't think
+# it deleted a shared fact it merely couldn't see.
+_SHARED_TIER_FORGET_MESSAGE = (
+    "Memory deletion is only available for your personal memory. Facts labelled "
+    "'org memory' or 'team memory (<name>)' are shared and are managed by "
+    "organization/team admins — they can't be forgotten from here."
+)
+
 
 class MemoryForgetSearchTool(BaseTool):
     """Search the current assistant's memories for deletion candidates."""
@@ -90,6 +108,15 @@ class MemoryForgetSearchTool(BaseTool):
                     "type": "string",
                     "description": "Natural language description of what to forget (e.g. 'the Q2 marketing budget')",
                 },
+                "tier": {
+                    "type": "string",
+                    "enum": ["personal", "team", "org"],
+                    "description": (
+                        "Only 'personal' (default) is supported; team/org "
+                        "memory is admin-managed and will be refused."
+                    ),
+                    "default": "personal",
+                },
                 "include_forgotten": {
                     "type": "boolean",
                     "description": "Also find already-forgotten memories, to delete them permanently.",
@@ -102,18 +129,38 @@ class MemoryForgetSearchTool(BaseTool):
     def requires_auth(self) -> bool:
         return True
 
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "view"
+
     async def _execute(
         self,
         user_id: str | None,
         session: ChatSession,
         *,
         query: str = "",
+        tier: str = "personal",
         include_forgotten: bool = False,
         **kwargs,
     ) -> ToolResponseBase:
         if not user_id:
             return ErrorResponse(
                 message="Authentication required.",
+                session_id=session.session_id,
+            )
+        if session.is_multiplayer:
+            return ErrorResponse(
+                message=MULTIPLAYER_MEMORY_OFF,
+                session_id=session.session_id,
+            )
+
+        if tier and tier != "personal":
+            return ErrorResponse(
+                message=(
+                    _SHARED_TIER_FORGET_MESSAGE
+                    if await shared_memory_enabled(user_id)
+                    else SHARED_MEMORY_DISABLED
+                ),
                 session_id=session.session_id,
             )
 
@@ -124,7 +171,9 @@ class MemoryForgetSearchTool(BaseTool):
             )
 
         try:
-            memory_scope = MemoryScope.build(user_id, session.expert_id)
+            memory_scope = await resolve_memory_scope(
+                user_id, session.expert_id, session.organization_id
+            )
         except ValueError:
             return ErrorResponse(
                 message="Invalid user ID for memory operations.",
@@ -208,6 +257,15 @@ class MemoryForgetConfirmTool(BaseTool):
                     "default": False,
                     "title": "Deletes permanently",
                 },
+                "tier": {
+                    "type": "string",
+                    "enum": ["personal", "team", "org"],
+                    "description": (
+                        "Only 'personal' (default) is supported; team/org "
+                        "memory is admin-managed and will be refused."
+                    ),
+                    "default": "personal",
+                },
             },
             "required": ["uuids"],
         }
@@ -216,6 +274,10 @@ class MemoryForgetConfirmTool(BaseTool):
     def requires_auth(self) -> bool:
         return True
 
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "delete"
+
     async def _execute(
         self,
         user_id: str | None,
@@ -223,11 +285,27 @@ class MemoryForgetConfirmTool(BaseTool):
         *,
         uuids: list[str] | None = None,
         hard_delete: bool = False,
+        tier: str = "personal",
         **kwargs,
     ) -> ToolResponseBase:
         if not user_id:
             return ErrorResponse(
                 message="Authentication required.",
+                session_id=session.session_id,
+            )
+        if session.is_multiplayer:
+            return ErrorResponse(
+                message=MULTIPLAYER_MEMORY_OFF,
+                session_id=session.session_id,
+            )
+
+        if tier and tier != "personal":
+            return ErrorResponse(
+                message=(
+                    _SHARED_TIER_FORGET_MESSAGE
+                    if await shared_memory_enabled(user_id)
+                    else SHARED_MEMORY_DISABLED
+                ),
                 session_id=session.session_id,
             )
 
@@ -238,7 +316,9 @@ class MemoryForgetConfirmTool(BaseTool):
             )
 
         try:
-            memory_scope = MemoryScope.build(user_id, session.expert_id)
+            memory_scope = await resolve_memory_scope(
+                user_id, session.expert_id, session.organization_id
+            )
         except ValueError:
             return ErrorResponse(
                 message="Invalid user ID for memory operations.",
@@ -284,7 +364,7 @@ async def _retract_once_more_if_busy(
     result = await retract(scope, uuids, hard=hard)
     if not any(f.code == MemoryForgetFailureCode.BUSY for f in result.failures):
         return result
-    await asyncio.sleep(_BUSY_RETRY_SECONDS)
+    await sleep(_BUSY_RETRY_SECONDS)
     return await retract(scope, uuids, hard=hard)
 
 

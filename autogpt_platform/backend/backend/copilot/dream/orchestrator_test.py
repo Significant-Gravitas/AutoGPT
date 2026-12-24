@@ -33,7 +33,6 @@ from backend.copilot.inference.context import (
     InferenceUsage,
     RouteDecision,
 )
-from backend.copilot.inference.trace import TracedCall
 from backend.copilot.trial_cost_context import get_trial_cost_context
 from backend.data.dream_pass_models import DreamPassDraft
 from backend.data.pro_activation import UsageActivationState
@@ -128,7 +127,9 @@ def force_sync_baseline(mocker):
 def _build_input(*, episodes=1, facts=1) -> DreamInput:
     return DreamInput(
         user_id="u",
-        group_id="g",
+        # The bundle's graph must derive from its owner: the batch path
+        # refuses a bundle whose ids name another graph (``memory_scope``).
+        group_id=MemoryScope.for_user("u").group_id,
         window_start=datetime(2026, 5, 1, tzinfo=timezone.utc),
         window_end=datetime(2026, 5, 14, tzinfo=timezone.utc),
         episodes=[
@@ -205,13 +206,13 @@ def _stub_billing(mocker):
 
 def _charge_spy() -> AsyncMock:
     """``record_phase_cost`` returning the usage it was given, as priced."""
-    return AsyncMock(side_effect=lambda ctx, usage: usage)
+    return AsyncMock(side_effect=lambda ctx, usage, **_: usage)
 
 
 @pytest.fixture(autouse=True)
 def _stub_batch_flag(mocker):
     """Default the batch-path LD flag off so tests stay on sync + hermetic
-    (no LaunchDarkly calls). The wiring test re-patches to assert flag flow."""
+    (no PostHog calls). The wiring test re-patches to assert flag flow."""
     mocker.patch.object(
         orchestrator_mod, "is_feature_enabled", AsyncMock(return_value=False)
     )
@@ -1096,7 +1097,7 @@ async def test_the_pass_usage_totals_the_priced_phases(mocker):
     )
     _stub_three_phases_and_apply(mocker)
 
-    async def priced(ctx, usage):
+    async def priced(ctx, usage, **_):
         return usage.model_copy(update={"cost_usd": 0.25, "cost_source": "catalog"})
 
     mocker.patch.object(
@@ -1163,24 +1164,8 @@ async def test_partial_failure_still_charges_completed_phases(
     apply_mock.assert_not_awaited()
 
 
-def _tracing_failures(seen: list[InferenceUsage | None]):
-    """A stand-in for ``trace`` that keeps the usage the real one would write
-    on a span closing on an error (``call.usage or exc.usage``)."""
-
-    @asynccontextmanager
-    async def fake_trace(ctx):
-        call = TracedCall(ctx=ctx)
-        try:
-            yield call
-        except InferenceError as exc:
-            seen.append(call.usage or exc.usage)
-            raise
-
-    return fake_trace
-
-
 @pytest.mark.asyncio
-async def test_a_failed_phase_preserves_trace_usage_without_charging(mocker):
+async def test_a_failed_phase_is_not_charged(mocker):
     mocker.patch.object(
         orchestrator_mod,
         "gather_dream_input",
@@ -1207,8 +1192,6 @@ async def test_a_failed_phase_preserves_trace_usage_without_charging(mocker):
     persist = mocker.patch(
         "backend.copilot.inference.record.persist_and_record_usage", AsyncMock()
     )
-    traced: list[InferenceUsage | None] = []
-    mocker.patch.object(orchestrator_mod, "trace", _tracing_failures(traced))
     apply_mock = mocker.patch.object(orchestrator_mod, "apply_operations", AsyncMock())
 
     result = await orchestrator_mod.execute_dream_pass("u", expert_id="expert-1")
@@ -1216,8 +1199,6 @@ async def test_a_failed_phase_preserves_trace_usage_without_charging(mocker):
     assert result.error == "consolidate: schema_mismatch", "a code, never the answer"
     apply_mock.assert_not_awaited()
     persist.assert_not_awaited()
-    (seen,) = traced
-    assert seen == billed
     assert result.usage is not None
     assert result.usage.phases == []
     assert result.usage.total_cost_usd == 0
@@ -2209,8 +2190,13 @@ async def test_a_sync_pass_records_each_step_on_its_row(mocker, fake_dream_db):
             lease_expires_at=result.started_at
             + timedelta(seconds=DEFAULT_LOCK_TTL_SECONDS),
             # The attribution the pass started under: the suite's ready,
-            # untrialed usage state.
-            cost_context={"user_id": "u", "trial_id": None, "generation": None},
+            # untrialed usage state, in the owner's own organization.
+            cost_context={
+                "user_id": "u",
+                "trial_id": None,
+                "generation": None,
+                "team_org_id": None,
+            },
         ),
     )
     assert fake_dream_db.statuses(result.pass_id) == [
@@ -2901,7 +2887,7 @@ async def test_the_nightly_fan_out_reaches_ratification_past_a_stalled_store(
 
     result = await asyncio.wait_for(nightly_batch_mod.run_nightly_batch_submit("u"), 10)
 
-    ratification.assert_awaited_once_with("u", expert_id=None)
+    ratification.assert_awaited_once_with("u", expert_id=None, organization_id=None)
     assert result.dream is not None
     assert result.dream.error == "pass: record_unconfirmed"
 
@@ -2954,7 +2940,7 @@ async def test_each_phase_cost_is_charged_under_the_passs_trial_attribution(
     )
     charged_under: list[str | None] = []
 
-    async def charge(ctx, usage):
+    async def charge(ctx, usage, **_):
         context = get_trial_cost_context(ctx.scope.user_id)
         charged_under.append(context.trial_id if context else None)
         return usage

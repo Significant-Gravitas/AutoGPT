@@ -12,18 +12,25 @@ import logging
 import time
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from typing import Any, AsyncGenerator, Awaitable, Callable, Optional
 
 from pydantic import BaseModel
 
 from backend.copilot import stream_registry, woken_turns
 from backend.copilot.config import CopilotLLMModel
-from backend.copilot.model import get_chat_session
 from backend.copilot.response_model import (
     StreamError,
     StreamFinish,
     StreamTextDelta,
     StreamToolOutputAvailable,
+    StreamTurnPaused,
+)
+from backend.copilot.turn_pause import TurnPause
+from backend.data.db_accessors import (
+    LiveResourceAccessRevoked,
+    PlatformLinkLost,
+    PlatformLinkOwnerGuard,
 )
 from backend.data.redis_client import get_redis_async
 from backend.platform_linking.models import (
@@ -53,12 +60,14 @@ from backend.util.exceptions import (
 )
 
 from .adapters.base import InboundAttachment
+from .pauses import pause_note
 from .prompt import clamp_prompt
 
 # How long to wait for a single chunk from the copilot stream before giving
 # up. Covers the case where the backend crashes mid-stream and never sends
 # ``StreamFinish`` — without this, the bot would hang forever on ``queue.get()``.
 STREAM_CHUNK_TIMEOUT_SECONDS = 120
+PLATFORM_LINK_REVOKED_CANCEL_MESSAGE = "platform_link_revoked"
 
 # A card answered mid-reply is woken by that turn's end, so a follow waits out
 # any running turn, up to the life of a turn's stream.
@@ -75,12 +84,31 @@ class BotStreamError(Exception):
     """A copilot stream couldn't produce a successful reply.
 
     Carries a bounded ``error_kind`` so the handler can attribute analytics
-    accurately instead of guessing from the inline text.
+    accurately instead of guessing from the inline text, and the backend's
+    ``code`` (when the stream sent one) so the user can be told what kind of
+    failure it was.
     """
 
-    def __init__(self, error_kind: str, message: str):
+    def __init__(self, error_kind: str, message: str, code: str | None = None):
         super().__init__(message)
         self.error_kind = error_kind
+        self.code = code
+
+
+class PlatformLinkRevokedError(Exception):
+    pass
+
+
+def _link_check_failure(failed: LiveResourceAccessRevoked) -> Exception:
+    """What a check of the platform link that stopped the work becomes: the
+    link no longer its owner's (`PlatformLinkLost`) ends the turn quietly
+    (`PlatformLinkRevokedError`); a check that got no answer is a failure the
+    user is told of (`BotStreamError`)."""
+    if isinstance(failed, PlatformLinkLost):
+        return PlatformLinkRevokedError()
+    return BotStreamError(
+        "link_check_unanswered", "the platform link's check got no answer"
+    )
 
 
 class ChatTurnDeniedError(Exception):
@@ -302,6 +330,40 @@ class BotBackend:
             user_id=user_id,
         )
 
+    async def is_platform_link_owner(
+        self,
+        platform: str,
+        platform_server_id: str | None,
+        platform_user_id: str,
+        expected_owner_user_id: str,
+    ) -> bool:
+        return await self._client.is_platform_link_owner(
+            platform=Platform(platform.upper()),
+            platform_server_id=platform_server_id,
+            platform_user_id=platform_user_id,
+            expected_owner_user_id=expected_owner_user_id,
+        )
+
+    async def _deliver_while_linked(
+        self,
+        platform: str,
+        platform_server_id: str | None,
+        platform_user_id: str,
+        owner_user_id: str,
+        deliver: Callable[[], Awaitable[None]],
+    ) -> None:
+        """Run ``deliver`` only while the platform link still belongs to
+        ``owner_user_id``: checked before it starts, once a second while it
+        runs, and after it ends, as ``stream_turn`` watches every streamed
+        chunk, for a one-off send outside it."""
+        link = platform_link_guard(
+            self, platform, platform_server_id, platform_user_id, owner_user_id
+        )
+        try:
+            await link.run(deliver())
+        except LiveResourceAccessRevoked as failed:
+            raise _link_check_failure(failed) from failed
+
     async def refresh_server_name(
         self, platform: str, platform_server_id: str, server_name: str
     ) -> None:
@@ -364,10 +426,6 @@ class BotBackend:
             link_url=resp.link_url,
             expires_at=resp.expires_at.isoformat(),
         )
-
-    async def get_session_title(self, session_id: str) -> str | None:
-        session = await get_chat_session(session_id)
-        return session.title if session else None
 
     async def list_user_chats(
         self, platform: str, platform_user_id: str, limit: int = 25
@@ -523,9 +581,11 @@ class BotBackend:
         expert_id: str | None = None,
         model: CopilotLLMModel | None = None,
         on_session_id: Optional[Callable[[str], Awaitable[None]]] = None,
+        on_owner_user_id: Optional[Callable[[str], Awaitable[None]]] = None,
         on_notice: Optional[Callable[[str], Awaitable[None]]] = None,
         on_setup_required: SetupRequiredCallback | None = None,
         on_setup_dropped: SetupDroppedCallback | None = None,
+        on_finish: Callable[[], Awaitable[None]] | None = None,
         on_clarification_needed: ClarificationNeededCallback | None = None,
         on_approval_needed: ApprovalNeededCallback | None = None,
     ) -> AsyncGenerator[str, None]:
@@ -553,12 +613,24 @@ class BotBackend:
             # Refused before running (paywall / rate limit) — no stream exists
             # to subscribe to. Surface the denial for the handler to render.
             raise ChatTurnDeniedError(handle.denial)
+        if on_owner_user_id:
+            await on_owner_user_id(handle.user_id)
         if on_session_id:
             await on_session_id(handle.session_id)
         if handle.notice and on_notice:
-            await on_notice(handle.notice)
+            await self._deliver_while_linked(
+                platform,
+                platform_server_id,
+                platform_user_id,
+                handle.user_id,
+                partial(on_notice, handle.notice),
+            )
         async for chunk in self.stream_turn(
             handle,
+            platform=platform,
+            platform_user_id=platform_user_id,
+            platform_server_id=platform_server_id,
+            on_finish=on_finish,
             on_setup_required=on_setup_required,
             on_setup_dropped=on_setup_dropped,
             on_clarification_needed=on_clarification_needed,
@@ -592,6 +664,11 @@ class BotBackend:
         on_setup_dropped: SetupDroppedCallback | None = None,
         on_clarification_needed: ClarificationNeededCallback | None = None,
         on_approval_needed: ApprovalNeededCallback | None = None,
+        on_finish: Callable[[], Awaitable[None]] | None = None,
+        *,
+        platform: str,
+        platform_user_id: str,
+        platform_server_id: str | None = None,
     ) -> AsyncGenerator[str, None]:
         """Yield a running or finished turn's text deltas, from its start."""
         try:
@@ -619,88 +696,168 @@ class BotBackend:
         # ("…first thought.second thought…").
         last_text_block_id: str | None = None
 
+        link = platform_link_guard(
+            self, platform, platform_server_id, platform_user_id, handle.user_id
+        )
+        # The task delivering a chunk, while it does.
+        delivering: asyncio.Task | None = None
+
+        def stop_a_delivery() -> None:
+            # Lost while a chunk is being delivered: that delivery stops. Between
+            # chunks, the wait for the next one stops instead (`run_step`).
+            if delivering is not None:
+                delivering.cancel(PLATFORM_LINK_REVOKED_CANCEL_MESSAGE)
+
         try:
+            try:
+                await link.validate()
+            except LiveResourceAccessRevoked as failed:
+                raise _link_check_failure(failed) from failed
+            link.start_heartbeat()
+            link.on_loss(stop_a_delivery)
             while True:
                 try:
-                    _, chunk = await asyncio.wait_for(
-                        queue.get(), timeout=STREAM_CHUNK_TIMEOUT_SECONDS
+                    _, chunk = await link.run_step(
+                        _next_chunk(queue, handle.session_id)
                     )
-                except asyncio.TimeoutError:
-                    logger.warning(
-                        "Stream idle timeout after %ss for session %s",
-                        STREAM_CHUNK_TIMEOUT_SECONDS,
-                        handle.session_id,
-                    )
-                    raise BotStreamError(
-                        "stream_timeout",
-                        "response timed out",
-                    )
-                if isinstance(chunk, StreamTextDelta):
-                    if chunk.delta:
-                        if (
-                            last_text_block_id is not None
-                            and chunk.id != last_text_block_id
+                except LiveResourceAccessRevoked as failed:
+                    raise _link_check_failure(failed) from failed
+                delivering = asyncio.current_task()
+                try:
+                    # Lost after the step handed its chunk over but before
+                    # `delivering` was set, when `stop_a_delivery` had nothing
+                    # to stop: the chunk doesn't go.
+                    try:
+                        link.raise_if_lost()
+                    except LiveResourceAccessRevoked as failed:
+                        raise _link_check_failure(failed) from failed
+                    if isinstance(chunk, StreamTextDelta):
+                        if chunk.delta:
+                            if (
+                                last_text_block_id is not None
+                                and chunk.id != last_text_block_id
+                            ):
+                                yield "\n\n"
+                            last_text_block_id = chunk.id
+                            yield chunk.delta
+                    elif isinstance(chunk, StreamToolOutputAvailable):
+                        setup_output = _extract_setup_requirements(chunk.output)
+                        if setup_output and on_setup_required and not setup_notified:
+                            setup_notified = True
+                            await on_setup_required(
+                                handle.session_id,
+                                setup_output,
+                                chunk.toolName,
+                            )
+                        elif (
+                            setup_output is None
+                            and not setup_notified
+                            and not setup_drop_notified
+                            and on_setup_dropped
+                            and _is_corrupted_setup_requirements(chunk.output)
                         ):
+                            # The link was dropped (corrupted payload).
+                            # Tell the user once so they aren't left
+                            # waiting on a sign-in prompt that will never
+                            # arrive.
+                            setup_drop_notified = True
+                            await on_setup_dropped(handle.session_id, chunk.toolName)
+                        clarification_output = _extract_clarification_needed(
+                            chunk.output
+                        )
+                        if (
+                            clarification_output
+                            and on_clarification_needed
+                            and not clarification_notified
+                        ):
+                            clarification_notified = True
+                            await on_clarification_needed(
+                                handle.session_id,
+                                clarification_output,
+                                chunk.toolName,
+                            )
+                        review_id = _extract_held_review_id(chunk.output)
+                        if (
+                            review_id
+                            and on_approval_needed
+                            and review_id not in cards_posted
+                        ):
+                            cards_posted.add(review_id)
+                            await on_approval_needed(handle.session_id, review_id)
+                    elif isinstance(chunk, StreamTurnPaused):
+                        # The turn stopped at a limit on purpose;
+                        # StreamFinish follows. Say how to pick it up,
+                        # after its checkpoint.
+                        if last_text_block_id is not None:
                             yield "\n\n"
-                        last_text_block_id = chunk.id
-                        yield chunk.delta
-                elif isinstance(chunk, StreamToolOutputAvailable):
-                    setup_output = _extract_setup_requirements(chunk.output)
-                    if setup_output and on_setup_required and not setup_notified:
-                        setup_notified = True
-                        await on_setup_required(
-                            handle.session_id,
-                            setup_output,
-                            chunk.toolName,
+                        yield pause_note(TurnPause.model_validate(chunk.pause))
+                    elif isinstance(chunk, StreamFinish):
+                        if on_finish is not None:
+                            await on_finish()
+                        return
+                    elif isinstance(chunk, StreamError):
+                        # Reported once, with its chat reference, by the
+                        # turn streamer; logging it at error here too
+                        # would double it.
+                        logger.warning(
+                            "Stream error from backend: %s (code=%s)",
+                            chunk.errorText,
+                            chunk.code,
                         )
-                    elif (
-                        setup_output is None
-                        and not setup_notified
-                        and not setup_drop_notified
-                        and on_setup_dropped
-                        and _is_corrupted_setup_requirements(chunk.output)
-                    ):
-                        # The link was dropped (corrupted payload). Tell the
-                        # user once so they aren't left waiting on a sign-in
-                        # prompt that will never arrive.
-                        setup_drop_notified = True
-                        await on_setup_dropped(handle.session_id, chunk.toolName)
-                    clarification_output = _extract_clarification_needed(chunk.output)
-                    if (
-                        clarification_output
-                        and on_clarification_needed
-                        and not clarification_notified
-                    ):
-                        clarification_notified = True
-                        await on_clarification_needed(
-                            handle.session_id,
-                            clarification_output,
-                            chunk.toolName,
+                        raise BotStreamError(
+                            "backend_stream_error",
+                            chunk.errorText,
+                            code=chunk.code,
                         )
-                    review_id = _extract_held_review_id(chunk.output)
-                    if (
-                        review_id
-                        and on_approval_needed
-                        and review_id not in cards_posted
-                    ):
-                        cards_posted.add(review_id)
-                        await on_approval_needed(handle.session_id, review_id)
-                elif isinstance(chunk, StreamFinish):
-                    return
-                elif isinstance(chunk, StreamError):
-                    logger.error("Stream error from backend: %s", chunk.errorText)
-                    raise BotStreamError(
-                        "backend_stream_error",
-                        chunk.errorText,
-                    )
+                finally:
+                    delivering = None
                 # Other StreamX types (StreamStart, StreamTextStart, tool events,
                 # etc.) are emitted by the executor for the frontend UI and
                 # aren't useful for the plain-text bot transcript.
         finally:
+            await link.stop_heartbeat()
             await stream_registry.unsubscribe_from_session(
                 session_id=handle.session_id,
                 subscriber_queue=queue,
             )
+
+
+async def _next_chunk(
+    queue: asyncio.Queue[stream_registry.StreamEntry], session_id: str
+) -> stream_registry.StreamEntry:
+    """The turn's next stream entry; `BotStreamError` once none comes for
+    `STREAM_CHUNK_TIMEOUT_SECONDS`."""
+    try:
+        async with asyncio.timeout(STREAM_CHUNK_TIMEOUT_SECONDS):
+            return await queue.get()
+    except TimeoutError:
+        logger.warning(
+            "Stream idle timeout after %ss for session %s",
+            STREAM_CHUNK_TIMEOUT_SECONDS,
+            session_id,
+        )
+        raise BotStreamError("stream_timeout", "response timed out")
+
+
+def platform_link_guard(
+    api: BotBackend,
+    platform: str,
+    platform_server_id: str | None,
+    platform_user_id: str,
+    owner_user_id: str,
+) -> PlatformLinkOwnerGuard:
+    """A guard on the platform link still being *owner_user_id*'s, asked of
+    the platform-linking service (`BotBackend.is_platform_link_owner`)."""
+    return PlatformLinkOwnerGuard(
+        partial(
+            api.is_platform_link_owner,
+            platform,
+            platform_server_id,
+            platform_user_id,
+            owner_user_id,
+        ),
+        f"{platform}:{platform_server_id or platform_user_id}",
+    )
 
 
 async def _claim(follow: CardTurn, turn_id: str) -> ChatTurnHandle | None:
@@ -756,7 +913,30 @@ def _extract_setup_requirements(output: str | dict[str, Any]) -> dict[str, Any] 
         return None
     if parsed.get("type") != "setup_requirements":
         return None
+    if _needs_nothing_from_user(parsed):
+        # The "you're connected" card (run_mcp_tool answers a connection check
+        # with it). On the web it renders a Reconnect pill; here it would post
+        # "finish setup" for a setup that is already done.
+        logger.info("Not surfacing a setup card that needs no user action")
+        return None
     return parsed
+
+
+def _needs_nothing_from_user(card: dict[str, Any]) -> bool:
+    """True when a setup_requirements card reports everything in place:
+    ready to run, no missing credentials, no rejected credential. Only an
+    explicit readiness block counts; a bare card still asks for setup."""
+    if card.get("rejection"):
+        return False
+    info = card.get("setup_info")
+    readiness = info.get("user_readiness") if isinstance(info, dict) else None
+    if not isinstance(readiness, dict):
+        return False
+    return (
+        readiness.get("ready_to_run") is True
+        and readiness.get("has_all_credentials") is True
+        and not readiness.get("missing_credentials")
+    )
 
 
 def _extract_clarification_needed(

@@ -8,12 +8,20 @@ import {
   fireEvent,
   waitFor,
 } from "@/tests/integrations/test-utils";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import { UsageLimitReachedCard } from "../UsageLimitReachedCard";
 import {
   setTrialUser,
   trialOffer,
   trialResponse,
 } from "@/tests/integrations/trial-fixtures";
+const payments = vi.hoisted(() => ({
+  enabled: true,
+  isResolved: true,
+  isError: false,
+  retry: vi.fn(),
+}));
 const provider = vi.hoisted(() => ({ use: vi.fn(), continueHere: vi.fn() }));
 vi.mock("../../../ProviderLimitDialog/useProviderLimitDialog", () => ({
   useProviderLimitDialog: provider.use,
@@ -34,10 +42,29 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => ({
   >()),
   useGetFlag: () => true,
 }));
+
+vi.mock("@/hooks/usePlatformPayment", () => ({
+  usePlatformPayment: () => ({
+    isPaymentEnabled: payments.enabled,
+    isResolved: payments.isResolved,
+    isError: payments.isError,
+    retry: payments.retry,
+  }),
+}));
 afterEach(() => {
   cleanup();
   setTrialUser(null);
+  Object.assign(payments, { enabled: true, isResolved: true, isError: false });
+  payments.retry.mockClear();
+  useOrgTeamStore.setState({ activeOrgID: null, orgs: [], isLoaded: false });
 });
+function openAcme() {
+  useOrgTeamStore.setState({
+    activeOrgID: ACME.id,
+    orgs: [PERSONAL, ACME],
+    isLoaded: true,
+  });
+}
 function setup(tier = "PRO", daily = 100, weekly = 40) {
   server.use(
     http.get("*/api/chat/usage", () =>
@@ -58,6 +85,53 @@ function setup(tier = "PRO", daily = 100, weekly = 40) {
   );
 }
 describe("Usage notice", () => {
+  it("offers no personal upgrade in a team organization, and says who can ask for more", async () => {
+    openAcme();
+    setup("PRO");
+    render(<UsageLimitReachedCard />);
+
+    expect(
+      await screen.findByText(
+        "Your organization's plan sets this limit. Its owner, admins and billing managers can ask AutoGPT for more.",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByText(/upgrade|start pro/i)).toBeNull();
+    expect(screen.queryByRole("link", { name: /contact/i })).toBeNull();
+  });
+
+  it("asks for the organization's plan, not a personal one, where it has none", async () => {
+    openAcme();
+    setup("NO_TIER");
+    render(<UsageLimitReachedCard />);
+
+    expect(
+      await screen.findByText("Your organization needs an active plan"),
+    ).toBeDefined();
+    expect(screen.queryByText(/choose a plan|start pro/i)).toBeNull();
+  });
+
+  it("promises no refresh when it can't tell whether a plan is needed, and asks again", async () => {
+    Object.assign(payments, { enabled: false, isError: true });
+    openAcme();
+    setup("NO_TIER");
+    render(<UsageLimitReachedCard />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+
+    expect(screen.queryByText(/You can continue/)).toBeNull();
+    expect(payments.retry).toHaveBeenCalled();
+  });
+
+  it("with payments off, says when usage refreshes, not that a plan is needed", async () => {
+    payments.enabled = false;
+    openAcme();
+    setup("NO_TIER");
+    render(<UsageLimitReachedCard />);
+
+    expect(await screen.findByText(/^You can continue /)).toBeDefined();
+    expect(screen.queryByText(/active plan|organization's plan/i)).toBeNull();
+  });
+
   it("shows the accepted trial price and its automatic Pro start date", async () => {
     setTrialUser();
     setup("TRIAL");

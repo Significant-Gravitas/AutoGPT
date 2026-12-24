@@ -7,11 +7,14 @@ import pytest
 from redis.exceptions import RedisClusterException, RedisError
 
 from backend.copilot import rate_limit, usage_activation
+from backend.copilot.limit_tracking import LimitReading
 from backend.copilot.trial_cost_context import TrialCostContext
 from backend.copilot.trial_reads import trial_reads_shared
 from backend.data import pro_activation
+from backend.data.entitlement_limits import build_budget_ctx
 from backend.data.pro_activation import UsageActivationState
 from backend.data.subscription_trial import TrialState
+from backend.util import feature_flag
 
 from .rate_limit import (
     _DEFAULT_TIER_MULTIPLIERS,
@@ -34,7 +37,6 @@ from .rate_limit import (
     _weekly_key,
     _weekly_reset_time,
     acquire_reset_lock,
-    build_budget_ctx,
     check_rate_limit,
     get_daily_reset_count,
     get_global_rate_limits,
@@ -273,6 +275,9 @@ class TestCheckRateLimit:
                     _USER, daily_cost_limit=10000, weekly_cost_limit=50000
                 )
             assert exc_info.value.window == "daily"
+        # Where the account stood, in dollars, for chat_blocked.
+        assert exc_info.value.reading == LimitReading(tier="PRO", used=0.01, cap=0.01)
+        assert exc_info.value.refills_at == exc_info.value.resets_at
 
     @pytest.mark.asyncio
     async def test_skip_daily_bypasses_daily_cap_but_still_checks_weekly(self):
@@ -323,6 +328,7 @@ class TestCheckRateLimit:
                     _USER, daily_cost_limit=10000, weekly_cost_limit=50000
                 )
             assert exc_info.value.window == "weekly"
+        assert exc_info.value.reading == LimitReading(tier="PRO", used=0.05, cap=0.05)
 
     @pytest.mark.asyncio
     async def test_both_windows_used_up_names_the_one_that_refills_last(self):
@@ -533,7 +539,9 @@ class TestEnforcePaymentPaywall:
     failures to 503 rather than treating unknown entitlement as NO_TIER."""
 
     @pytest.mark.asyncio
-    async def test_blocks_no_tier_user_when_flag_on(self, mocker):
+    async def test_blocks_no_tier_user_when_payment_on(
+        self, mocker, set_platform_payment
+    ):
         """Headline behaviour: NO_TIER + ENABLE_PLATFORM_PAYMENT on raises
         :class:`UserPaywalledError`. The app-level exception handler in
         ``rest_api.py`` (and the external API's ``fastapi_app.py``) maps
@@ -543,30 +551,25 @@ class TestEnforcePaymentPaywall:
             "backend.copilot.rate_limit._fetch_user_tier",
             new=AsyncMock(return_value=SubscriptionTier.NO_TIER),
         )
-        mocker.patch(
-            "backend.copilot.rate_limit.is_feature_enabled",
-            new=AsyncMock(return_value=True),
-        )
-        from .rate_limit import UserPaywalledError, enforce_payment_paywall
+        set_platform_payment(True)
+        from backend.data.entitlement import enforce_entitlement
+
+        from .rate_limit import UserPaywalledError
 
         with pytest.raises(UserPaywalledError) as exc_info:
-            await enforce_payment_paywall(_USER)
+            await enforce_entitlement(_USER)
         assert "subscription" in str(exc_info.value).lower()
 
     @pytest.mark.asyncio
-    async def test_allows_no_tier_user_when_flag_off(self, mocker):
-        """Beta cohort: flag off → NO_TIER user passes through (no exception)."""
+    async def test_allows_no_tier_user_when_payment_off(self, mocker):
+        """Payment off: a NO_TIER user passes through (no exception)."""
         mocker.patch(
             "backend.copilot.rate_limit._fetch_user_tier",
             new=AsyncMock(return_value=SubscriptionTier.NO_TIER),
         )
-        mocker.patch(
-            "backend.copilot.rate_limit.is_feature_enabled",
-            new=AsyncMock(return_value=False),
-        )
-        from .rate_limit import enforce_payment_paywall
+        from backend.data.entitlement import enforce_entitlement
 
-        await enforce_payment_paywall(_USER)  # must not raise
+        await enforce_entitlement(_USER)  # must not raise
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -579,22 +582,18 @@ class TestEnforcePaymentPaywall:
             SubscriptionTier.ENTERPRISE,
         ],
     )
-    async def test_allows_paid_tier_even_when_flag_on(self, mocker, tier):
-        """Even with the flag on, paid tiers must never be blocked."""
+    async def test_allows_paid_tier_even_when_payment_on(
+        self, mocker, set_platform_payment, tier
+    ):
+        """Even with payment on, paid tiers must never be blocked."""
         mocker.patch(
             "backend.copilot.rate_limit._fetch_user_tier",
             new=AsyncMock(return_value=tier),
         )
-        is_feature_enabled_mock = mocker.patch(
-            "backend.copilot.rate_limit.is_feature_enabled",
-            new=AsyncMock(return_value=True),
-        )
-        from .rate_limit import enforce_payment_paywall
+        set_platform_payment(True)
+        from backend.data.entitlement import enforce_entitlement
 
-        await enforce_payment_paywall(_USER)  # must not raise
-        # Short-circuits on tier check; flag lookup never happens for paid
-        # tiers (avoids an unnecessary LD round-trip per paywalled route).
-        is_feature_enabled_mock.assert_not_called()
+        await enforce_entitlement(_USER)  # must not raise
 
 
 class TestIsUserPaywalled:
@@ -604,32 +603,41 @@ class TestIsUserPaywalled:
     (route → 503; background job → fail or retry without spending)."""
 
     @pytest.mark.asyncio
-    async def test_no_tier_with_flag_on_is_paywalled(self, mocker):
+    async def test_no_tier_with_payment_on_is_paywalled(
+        self, mocker, set_platform_payment
+    ):
         mocker.patch(
             "backend.copilot.rate_limit._fetch_user_tier",
             new=AsyncMock(return_value=SubscriptionTier.NO_TIER),
         )
-        mocker.patch(
-            "backend.copilot.rate_limit.is_feature_enabled",
-            new=AsyncMock(return_value=True),
-        )
+        set_platform_payment(True)
         from .rate_limit import is_user_paywalled
 
         assert await is_user_paywalled(_USER) is True
 
     @pytest.mark.asyncio
-    async def test_no_tier_with_flag_off_is_not_paywalled(self, mocker):
+    async def test_no_tier_with_payment_off_is_not_paywalled(self, mocker):
         mocker.patch(
             "backend.copilot.rate_limit._fetch_user_tier",
             new=AsyncMock(return_value=SubscriptionTier.NO_TIER),
         )
-        mocker.patch(
-            "backend.copilot.rate_limit.is_feature_enabled",
-            new=AsyncMock(return_value=False),
-        )
         from .rate_limit import is_user_paywalled
 
         assert await is_user_paywalled(_USER) is False
+
+    @pytest.mark.asyncio
+    async def test_payment_on_paywalls_no_tier_with_no_flag_client(
+        self, mocker, set_platform_payment
+    ):
+        """Payment is a deployment setting, read without a flag client."""
+        mocker.patch(
+            "backend.copilot.rate_limit._fetch_user_tier",
+            new=AsyncMock(return_value=SubscriptionTier.NO_TIER),
+        )
+        mocker.patch.object(feature_flag.posthog, "get_flag_client", return_value=None)
+        set_platform_payment(True)
+
+        assert await rate_limit.is_user_paywalled(_USER) is True
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -642,19 +650,17 @@ class TestIsUserPaywalled:
             SubscriptionTier.ENTERPRISE,
         ],
     )
-    async def test_paid_tier_short_circuits_without_flag_lookup(self, mocker, tier):
+    async def test_paid_tier_is_not_paywalled_with_payment_on(
+        self, mocker, set_platform_payment, tier
+    ):
         mocker.patch(
             "backend.copilot.rate_limit._fetch_user_tier",
             new=AsyncMock(return_value=tier),
         )
-        flag_mock = mocker.patch(
-            "backend.copilot.rate_limit.is_feature_enabled",
-            new=AsyncMock(return_value=True),
-        )
+        set_platform_payment(True)
         from .rate_limit import is_user_paywalled
 
         assert await is_user_paywalled(_USER) is False
-        flag_mock.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_propagates_lookup_failure(self, mocker):
@@ -672,7 +678,9 @@ class TestIsUserPaywalled:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("payment_enabled", [True, False])
-    async def test_user_not_found_fails_closed(self, mocker, payment_enabled):
+    async def test_user_not_found_fails_closed(
+        self, mocker, set_platform_payment, payment_enabled
+    ):
         """Missing users cannot establish entitlement, regardless of payment flags."""
         accessor = MagicMock()
         accessor.get_usage_activation_state = pro_activation.get_usage_activation_state
@@ -685,15 +693,12 @@ class TestIsUserPaywalled:
         mocker.patch.object(
             rate_limit, "get_ready_usage_state", usage_activation.get_ready_usage_state
         )
-        flag = mocker.patch.object(
-            rate_limit, "is_feature_enabled", AsyncMock(return_value=payment_enabled)
-        )
+        set_platform_payment(payment_enabled)
 
         with pytest.raises(RateLimitUnavailable) as error:
             await rate_limit.is_user_paywalled(_USER)
 
         assert isinstance(error.value.__cause__, ValueError)
-        flag.assert_not_awaited()
 
 
 class TestUserPaywalledError:
@@ -757,10 +762,10 @@ class TestFetchUserTierErrorPropagation:
         mocker.patch("backend.copilot.rate_limit.user_db", return_value=mock_db)
         from fastapi import HTTPException
 
-        from .rate_limit import enforce_payment_paywall
+        from backend.data.entitlement import enforce_entitlement
 
         with pytest.raises(HTTPException) as exc_info:
-            await enforce_payment_paywall(_USER)
+            await enforce_entitlement(_USER)
         assert exc_info.value.status_code == 503  # not 402
         assert exc_info.value.headers.get("Retry-After") == "30"
 
@@ -772,19 +777,18 @@ class TestEnforcePaymentPaywallInline:
     transitively by the chat / internal-block route tests via FastAPI."""
 
     @pytest.mark.asyncio
-    async def test_blocks_paywalled_user(self, mocker):
+    async def test_blocks_paywalled_user(self, mocker, set_platform_payment):
         mocker.patch(
             "backend.copilot.rate_limit._fetch_user_tier",
             new=AsyncMock(return_value=SubscriptionTier.NO_TIER),
         )
-        mocker.patch(
-            "backend.copilot.rate_limit.is_feature_enabled",
-            new=AsyncMock(return_value=True),
-        )
-        from .rate_limit import UserPaywalledError, enforce_payment_paywall
+        set_platform_payment(True)
+        from backend.data.entitlement import enforce_entitlement
+
+        from .rate_limit import UserPaywalledError
 
         with pytest.raises(UserPaywalledError):
-            await enforce_payment_paywall(_USER)
+            await enforce_entitlement(_USER)
 
     @pytest.mark.asyncio
     async def test_passes_paid_user(self, mocker):
@@ -792,9 +796,9 @@ class TestEnforcePaymentPaywallInline:
             "backend.copilot.rate_limit._fetch_user_tier",
             new=AsyncMock(return_value=SubscriptionTier.PRO),
         )
-        from .rate_limit import enforce_payment_paywall
+        from backend.data.entitlement import enforce_entitlement
 
-        await enforce_payment_paywall(_USER)  # must not raise
+        await enforce_entitlement(_USER)  # must not raise
 
     @pytest.mark.asyncio
     async def test_db_failure_raises_503(self, mocker):
@@ -807,10 +811,10 @@ class TestEnforcePaymentPaywallInline:
         )
         from fastapi import HTTPException
 
-        from .rate_limit import enforce_payment_paywall
+        from backend.data.entitlement import enforce_entitlement
 
         with pytest.raises(HTTPException) as exc_info:
-            await enforce_payment_paywall(_USER)
+            await enforce_entitlement(_USER)
         assert exc_info.value.status_code == 503
         assert exc_info.value.headers.get("Retry-After") == "30"
 
@@ -821,7 +825,7 @@ class TestEnforcePaymentPaywallContinued:
     block stays compact above."""
 
     @pytest.mark.asyncio
-    async def test_db_failure_raises_503_not_402(self, mocker):
+    async def test_db_failure_raises_503_not_402(self, mocker, set_platform_payment):
         """Transient DB outage during tier lookup must NOT 402 every paid
         user (the silent-bypass concern raised by sentry/CodeRabbit on
         the previous round). It must surface as 503 with a Retry-After
@@ -831,21 +835,15 @@ class TestEnforcePaymentPaywallContinued:
             "backend.copilot.rate_limit._fetch_user_tier",
             new=AsyncMock(side_effect=RuntimeError("DB down")),
         )
-        is_feature_enabled_mock = mocker.patch(
-            "backend.copilot.rate_limit.is_feature_enabled",
-            new=AsyncMock(return_value=True),
-        )
+        set_platform_payment(True)
         from fastapi import HTTPException
 
-        from .rate_limit import enforce_payment_paywall
+        from backend.data.entitlement import enforce_entitlement
 
         with pytest.raises(HTTPException) as exc_info:
-            await enforce_payment_paywall(_USER)
+            await enforce_entitlement(_USER)
         assert exc_info.value.status_code == 503
         assert exc_info.value.headers.get("Retry-After") == "30"
-        # Flag lookup never runs when tier is indeterminate — we don't
-        # know which cohort to apply.
-        is_feature_enabled_mock.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -1642,6 +1640,14 @@ class TestSetUserTier:
         """Clear the get_user_tier cache before each test."""
         get_user_tier.cache_clear()  # type: ignore[attr-defined]
 
+    @pytest.fixture(autouse=True)
+    def _no_person_sync(self):
+        """The PostHog person sync it schedules is tested on its own
+        (``posthog_lifecycle_hooks_test``); here it would only run in the
+        background against unmocked boundaries."""
+        with patch("backend.copilot.rate_limit.schedule_posthog_lifecycle_sync"):
+            yield
+
     @pytest.mark.asyncio
     async def test_updates_db_and_invalidates_cache(self):
         """set_user_tier should persist to DB and invalidate the tier cache."""
@@ -1715,8 +1721,8 @@ class TestSetUserTier:
         assert tier_after == SubscriptionTier.ENTERPRISE
 
     @pytest.mark.asyncio
-    async def test_drift_check_swallows_launchdarkly_failure(self):
-        """LaunchDarkly price-id lookup failures inside the drift check must
+    async def test_drift_check_swallows_posthog_failure(self):
+        """PostHog price-id lookup failures inside the drift check must
         never bubble up and 500 the admin tier write — the DB update is
         already committed by the time we check drift."""
         mock_prisma = AsyncMock()
@@ -1727,7 +1733,7 @@ class TestSetUserTier:
 
         mock_sub = MagicMock()
         mock_sub.id = "sub_abc"
-        mock_sub["items"].data = [MagicMock(price=MagicMock(id="price_mismatch"))]
+        mock_sub.items.data = [MagicMock(price=MagicMock(id="price_mismatch"))]
 
         with (
             patch(
@@ -1962,11 +1968,10 @@ class TestGetGlobalRateLimitsWithTiers:
 
     @pytest.mark.asyncio
     async def test_no_tier_with_payment_disabled_upgrades_to_basic(self):
-        """Beta cohort regression test: a NO_TIER user passing through
-        the route-level paywall (because ENABLE_PLATFORM_PAYMENT is off)
-        must NOT then hit (0, 0) at check_rate_limit. The fallback to
-        BASIC's multiplier (1.0) keeps daily/weekly intact so beta
-        testers retain access without bypassing usage caps."""
+        """A NO_TIER user passing through the route-level paywall (because
+        ENABLE_PLATFORM_PAYMENT is off) must NOT then hit (0, 0) at
+        check_rate_limit. The fallback to BASIC's multiplier (1.0) keeps
+        daily/weekly intact without bypassing usage caps."""
 
         async def _ld(flag_key: str, _uid: str, default):
             if "cost-limits" in flag_key.lower():
@@ -1981,10 +1986,6 @@ class TestGetGlobalRateLimitsWithTiers:
             patch(
                 "backend.copilot.rate_limit.get_feature_flag_value",
                 side_effect=_ld,
-            ),
-            patch(
-                "backend.copilot.rate_limit.is_feature_enabled",
-                new=AsyncMock(return_value=False),  # beta cohort
             ),
         ):
             daily, weekly, tier = await get_global_rate_limits(
@@ -2791,7 +2792,7 @@ class TestWarnIfStripeSubscriptionDriftsYearly:
 
         mock_sub = MagicMock()
         mock_sub.id = "sub_yearly"
-        mock_sub["items"].data = [MagicMock(price=MagicMock(id="price_pro_yearly"))]
+        mock_sub.items.data = [MagicMock(price=MagicMock(id="price_pro_yearly"))]
 
         async def price_lookup(tier, billing_cycle="monthly"):
             if tier == SubscriptionTier.PRO and billing_cycle == "monthly":
@@ -2835,7 +2836,7 @@ class TestWarnIfStripeSubscriptionDriftsYearly:
 
         mock_sub = MagicMock()
         mock_sub.id = "sub_drift"
-        mock_sub["items"].data = [MagicMock(price=MagicMock(id="price_max_yearly"))]
+        mock_sub.items.data = [MagicMock(price=MagicMock(id="price_max_yearly"))]
 
         async def price_lookup(tier, billing_cycle="monthly"):
             if tier == SubscriptionTier.PRO and billing_cycle == "monthly":
@@ -3164,7 +3165,7 @@ class TestGetStripeSweepRevertWarning:
         items = MagicMock()
         items.data = [item]
         sub = MagicMock(id="sub_1")
-        sub.__getitem__.side_effect = lambda key: {"items": items}[key]
+        sub.items = items
         return sub
 
     @pytest.mark.asyncio

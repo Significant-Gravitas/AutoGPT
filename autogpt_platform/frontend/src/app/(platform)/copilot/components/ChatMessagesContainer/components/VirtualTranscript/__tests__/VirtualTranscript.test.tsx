@@ -56,8 +56,17 @@ function message(index: number, role?: "user" | "assistant"): ChatMessage {
   } as ChatMessage;
 }
 
-function toRows(messages: ChatMessage[]): TranscriptRow[] {
-  return messages.map((m, rowIndex) => ({ message: m, rowIndex }));
+/** `keys` gives a row a key other than its message id, as a saved copy keeps
+ *  the key of the streamed message it replaced. */
+function toRows(
+  messages: ChatMessage[],
+  keys: Record<string, string> = {},
+): TranscriptRow[] {
+  return messages.map((m, rowIndex) => ({
+    message: m,
+    rowIndex,
+    renderKey: keys[m.id] ?? m.id,
+  }));
 }
 
 function Counter({ id }: { id: string }) {
@@ -71,13 +80,19 @@ function Counter({ id }: { id: string }) {
 
 let jump: JumpToMessage | null = null;
 
-function Transcript({ messages }: { messages: ChatMessage[] }) {
+function Transcript({
+  messages,
+  keys,
+}: {
+  messages: ChatMessage[];
+  keys?: Record<string, string>;
+}) {
   const jumpRef = useRef<JumpToMessage | null>(null);
   jump = (id) => jumpRef.current?.(id);
   const lastUser = messages.findLast((m) => m.role === "user");
   return (
     <VirtualTranscript
-      rows={toRows(messages)}
+      rows={toRows(messages, keys)}
       renderRow={({ message: m }) => (
         <div data-message-id={m.id}>
           <span>{(m.parts[0] as { text: string }).text}</span>
@@ -97,11 +112,45 @@ function mountedIDs() {
   );
 }
 
+// jsdom has no ResizeObserver. Where a test installs this one, it reports
+// each newly observed element once the scroll has rendered, as a browser does
+// after layout: the virtualizer measures a row mounted mid-scroll only then.
+const resizeObservers = new Set<FakeResizeObserver>();
+
+class FakeResizeObserver {
+  private observed: Element[] = [];
+
+  constructor(private callback: ResizeObserverCallback) {
+    resizeObservers.add(this);
+  }
+
+  observe(target: Element) {
+    this.observed.push(target);
+  }
+
+  unobserve() {}
+
+  disconnect() {
+    resizeObservers.delete(this);
+  }
+
+  report() {
+    const entries = this.observed.map(
+      (target) => ({ target }) as ResizeObserverEntry,
+    );
+    this.observed = [];
+    if (entries.length > 0) {
+      this.callback(entries, this as unknown as ResizeObserver);
+    }
+  }
+}
+
 function scrollTo(top: number) {
   act(() => {
     stick.scroller!.scrollTop = top;
     stick.scroller!.dispatchEvent(new Event("scroll"));
   });
+  act(() => resizeObservers.forEach((observer) => observer.report()));
 }
 
 function bottomOffset(count: number) {
@@ -288,6 +337,7 @@ describe("VirtualTranscript", () => {
     }
 
     beforeEach(() => {
+      vi.stubGlobal("ResizeObserver", FakeResizeObserver);
       Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
         configurable: true,
         get(this: HTMLElement) {
@@ -306,6 +356,11 @@ describe("VirtualTranscript", () => {
       };
     });
 
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      resizeObservers.clear();
+    });
+
     it("moves the scroll position by the error of a row that enters above the viewport", () => {
       const messages = Array.from({ length: 500 }, (_, i) => message(i));
       renderTranscript(messages);
@@ -320,6 +375,22 @@ describe("VirtualTranscript", () => {
       expect(mountedIDs()).toContain(`m${TALL_INDEX}`);
       expect(stick.scroller!.scrollTop).toBe(
         476 * ROW_STRIDE + (TALL_HEIGHT - ROW_HEIGHT),
+      );
+    });
+
+    it("moves the scroll position for a row that enters across the top of the viewport", () => {
+      const messages = Array.from({ length: 500 }, (_, i) => message(i));
+      renderTranscript(messages);
+      stick.state.isAtBottom = false;
+      scrollTo(478 * ROW_STRIDE);
+      expect(mountedIDs()).not.toContain(`m${TALL_INDEX}`);
+
+      // Its guessed height ends below the top of the viewport.
+      scrollTo(TALL_INDEX * ROW_STRIDE + 50);
+
+      expect(mountedIDs()).toContain(`m${TALL_INDEX}`);
+      expect(stick.scroller!.scrollTop).toBe(
+        TALL_INDEX * ROW_STRIDE + 50 + (TALL_HEIGHT - ROW_HEIGHT),
       );
     });
 
@@ -348,6 +419,37 @@ describe("VirtualTranscript", () => {
 
       expect(mountedIDs()).toContain("m50");
       expect(stick.scroller!.scrollTop).toBe(50 * ROW_STRIDE);
+    });
+
+    it("keeps a row's measured height when its saved copy takes over its key", () => {
+      const messages = Array.from({ length: 500 }, (_, i) => message(i));
+      const { rerender } = renderTranscript(messages);
+      stick.state.isAtBottom = false;
+      scrollTo(TALL_INDEX * ROW_STRIDE);
+      expect(mountedIDs()).toContain(`m${TALL_INDEX}`);
+
+      // The tall row's saved copy arrives under a new id and the old key, so
+      // the row on screen stays mounted and is not measured again.
+      const savedID = `saved-${TALL_INDEX}`;
+      rerender(
+        <Transcript
+          messages={messages.map((m, i) =>
+            i === TALL_INDEX ? { ...m, id: savedID } : m,
+          )}
+          keys={{ [savedID]: `m${TALL_INDEX}` }}
+        />,
+      );
+      expect(mountedIDs()).toContain(savedID);
+      scrollTo((TALL_INDEX + 20) * ROW_STRIDE);
+      expect(mountedIDs()).not.toContain(savedID);
+
+      // The padding above the window still holds the row's real height.
+      const firstRow = document.querySelector<HTMLElement>("[data-index]")!;
+      const list = firstRow.parentElement as HTMLElement;
+      expect(parseFloat(list.style.paddingTop)).toBe(
+        Number(firstRow.dataset.index) * ROW_STRIDE +
+          (TALL_HEIGHT - ROW_HEIGHT),
+      );
     });
 
     it("does not move for a row that enters below the viewport", () => {

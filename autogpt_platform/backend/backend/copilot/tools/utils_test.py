@@ -1,15 +1,18 @@
 """Tests for chat tools utility functions."""
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from pydantic import SecretStr
 
-from backend.api.features.library.exceptions import (
-    LibraryAgentInAnotherOrganizationError,
-)
 from backend.blocks.http import SendAuthenticatedWebRequestBlock
-from backend.copilot.tools.utils import get_or_create_library_agent
+from backend.copilot.credential_selection import CredentialPin, set_turn_credential_pins
+from backend.copilot.tools.helpers import unattended_missing_credentials_error
+from backend.copilot.tools.utils import (
+    find_matching_credential,
+    get_or_create_library_agent,
+)
 from backend.data.model import CredentialsFieldInfo, HostScopedCredentials
 
 
@@ -71,6 +74,7 @@ async def test_match_user_credentials_excludes_auto_creds():
         mock_store = AsyncMock()
         mock_store.get_all_creds.return_value = []
         MockCredsMgr.return_value.store = mock_store
+        MockCredsMgr.return_value.scoped.return_value = MockCredsMgr.return_value
 
         matched, missing = await match_user_credentials_to_graph(
             user_id="test-user", graph=mock_graph
@@ -215,14 +219,21 @@ async def _resolve_for(expert_id: str | None, allowed: list[str]):
     from backend.copilot.tools.helpers import resolve_block_credentials
 
     experts = MagicMock()
-    experts.expert_allowed_credential_ids = AsyncMock(return_value=allowed)
+    # Saved in the account's own workspace, whose credentials it reads.
+    experts.resolve_private_expert_tenancy = AsyncMock(return_value=(None, None))
+    experts.seeded_expert_credential_ids = AsyncMock(return_value=allowed)
     with (
         patch(
             "backend.copilot.tools.utils.IntegrationCredentialsManager"
         ) as MockCredsMgr,
         patch("backend.data.db_accessors.experts_db", return_value=experts),
     ):
+        # The organization-scoped manager and store are the ones stubbed.
+        MockCredsMgr.return_value.scoped.return_value = MockCredsMgr.return_value
         MockCredsMgr.return_value.store = AsyncMock()
+        MockCredsMgr.return_value.store.scoped = MagicMock(
+            return_value=MockCredsMgr.return_value.store
+        )
         MockCredsMgr.return_value.store.get_all_creds.return_value = [
             _host_cred("ungranted-cred"),
             _host_cred("granted-cred"),
@@ -255,6 +266,31 @@ def test_the_credential_the_user_picked_wins():
     creds = [_key_cred("work"), _key_cred("personal")]
     picked = _find(creds, {"github": "personal"}, ask=True)
     assert picked is not None and picked.id == "personal"
+
+
+def test_http_hosts_keep_their_own_account_picks():
+    credentials = [
+        HostScopedCredentials(id=f"{host}-{account}", provider="http", host=host)
+        for host in ("api.linear.app", "api.github.com")
+        for account in ("work", "personal")
+    ]
+    selected = {
+        "http:api.linear.app": "api.linear.app-work",
+        "http:api.github.com": "api.github.com-personal",
+    }
+    for host, account in (("api.linear.app", "work"), ("api.github.com", "personal")):
+        field = CredentialsFieldInfo.model_validate(
+            {
+                "credentials_provider": ["http"],
+                "credentials_types": ["host_scoped"],
+                "discriminator_values": [f"https://{host}/v1"],
+            },
+            by_alias=True,
+        )
+        picked = find_matching_credential(
+            credentials, field, selected, ask_when_ambiguous=True
+        )
+        assert picked is not None and picked.id == f"{host}-{account}"
 
 
 def test_a_chat_tool_asks_rather_than_choosing_between_two_accounts():
@@ -290,6 +326,68 @@ def test_a_system_credential_is_used_when_the_user_has_none_of_their_own():
     assert _find([openai_credentials], ask=True, field=field) is openai_credentials
     own = _key_cred("own-openai", provider="openai")
     assert _find([own, openai_credentials], ask=True, field=field) is own
+
+
+def _exa_field() -> CredentialsFieldInfo:
+    return CredentialsFieldInfo.model_validate(
+        {"credentials_provider": ["exa"], "credentials_types": ["api_key"]},
+        by_alias=True,
+    )
+
+
+@pytest.mark.parametrize("ask", [True, False], ids=["watched", "unattended"])
+def test_a_refused_sdk_default_is_never_picked_over_the_system_credential(ask):
+    # get_all_creds lists the system credential first and the SDK default
+    # after it. exa-default can't run (Exa isn't a runnable SDK default
+    # provider), so the system credential must be picked, watched or not.
+    from backend.integrations.credentials_store import exa_credentials
+
+    exa_default = _key_cred("exa-default", provider="exa")
+    picked = _find([exa_credentials, exa_default], ask=ask, field=_exa_field())
+    assert picked is exa_credentials
+    assert _find([exa_default], ask=ask, field=_exa_field()) is None
+
+
+def test_a_refused_sdk_default_does_not_stop_the_users_own_key_being_used():
+    own = _key_cred("own-exa", provider="exa")
+    exa_default = _key_cred("exa-default", provider="exa")
+    assert _find([own, exa_default], ask=True, field=_exa_field()) is own
+    assert _find([exa_default, own], field=_exa_field()) is own
+
+
+@pytest.mark.parametrize("ask", [True, False], ids=["watched", "unattended"])
+def test_a_runnable_sdk_default_still_counts_as_a_usable_credential(ask):
+    field = CredentialsFieldInfo.model_validate(
+        {"credentials_provider": ["tavily"], "credentials_types": ["api_key"]},
+        by_alias=True,
+    )
+    tavily_default = _key_cred("tavily-default", provider="tavily")
+    assert _find([tavily_default], ask=ask, field=field) is tavily_default
+
+
+@pytest.mark.parametrize("ask", [True, False], ids=["watched", "unattended"])
+def test_an_expired_key_never_shadows_a_valid_one(ask):
+    # #16234: an expired key stored first must not be picked by a scheduled
+    # turn (only to be refused) or offered as a second account to choose from.
+    expired = _key_cred("expired")
+    expired.expires_at = 1_000_000_000  # 2001
+    valid = _key_cred("valid")
+
+    assert _find([expired, valid], ask=ask) is valid
+    # Alone it fits nothing, so the user is asked to connect a key.
+    assert _find([expired], ask=ask) is None
+
+
+@pytest.mark.parametrize("ask", [True, False], ids=["watched", "unattended"])
+def test_an_expired_key_the_user_picked_is_kept_not_swapped(ask):
+    # A pick never moves to another account: the run refuses the expired key
+    # and says so, rather than quietly running on a different one.
+    expired = _key_cred("expired")
+    expired.expires_at = 1_000_000_000  # 2001
+    valid = _key_cred("valid")
+
+    assert _find([valid, expired], {"github": "expired"}, ask=ask) is expired
+    assert _find([expired, valid], {"github": "valid"}, ask=ask) is valid
 
 
 # ---------------------------------------------------------------------------
@@ -328,6 +426,8 @@ async def _match_with_pins(saved: list, requirements: dict, pins: dict):
                 AsyncMock(return_value=MagicMock(hgetall=AsyncMock(return_value={}))),
             ),
         ):
+            # The organization-scoped manager is the one stubbed.
+            creds_mgr.return_value.scoped.return_value = creds_mgr.return_value
             creds_mgr.return_value.store = AsyncMock()
             creds_mgr.return_value.store.get_all_creds.return_value = saved
             return await match_credentials_to_requirements(
@@ -384,6 +484,64 @@ async def test_a_pin_for_one_host_leaves_the_credentials_for_other_hosts():
         {"http": CredentialPin(id="example-host", title="example-host")},
     )
     assert matched["credentials"].id == "other-host"
+
+
+async def test_a_deleted_host_pin_never_switches_to_another_key():
+    field = CredentialsFieldInfo.model_validate(
+        {
+            "credentials_provider": ["http"],
+            "credentials_types": ["host_scoped"],
+            "discriminator_values": ["https://api.linear.app/graphql"],
+        },
+        by_alias=True,
+    )
+    matched, missing = await _match_with_pins(
+        [HostScopedCredentials(id="personal", provider="http", host="api.linear.app")],
+        {"credentials": field},
+        {"http:api.linear.app": CredentialPin(id="deleted-work")},
+    )
+    assert matched == {}
+    assert len(missing) == 1
+
+
+@pytest.mark.parametrize(
+    "host, expected",
+    [
+        ("api.linear.app", "pinned_credential_missing"),
+        ("api.github.com", "missing_credentials"),
+    ],
+)
+async def test_a_missing_host_account_names_only_its_own_pin(host, expected):
+    async def turn():
+        set_turn_credential_pins(
+            {
+                "http:api.linear.app": CredentialPin(
+                    id="deleted-work", title="Linear work"
+                )
+            }
+        )
+        with patch(
+            "backend.copilot.tools.helpers.get_user_credentials",
+            AsyncMock(return_value=[]),
+        ):
+            return await unattended_missing_credentials_error(
+                "HTTP request",
+                {
+                    "credentials": {
+                        "provider": "http",
+                        "types": ["host_scoped"],
+                        "discriminator_values": [f"https://{host}/v1"],
+                    }
+                },
+                "s1",
+                "test-user",
+                None,
+            )
+
+    result = await asyncio.create_task(turn())
+    assert result.error == expected
+    assert ("Linear work" in result.message) is (host == "api.linear.app")
+    assert result.details == {"provider": "http"}
 
 
 async def test_the_error_names_a_pinned_account_that_cannot_do_the_step():
@@ -461,16 +619,21 @@ async def test_a_pin_for_one_host_is_not_blamed_for_a_step_on_another():
 @pytest.mark.asyncio
 async def test_a_library_entry_in_another_organization_is_not_reused():
     """Running a marketplace agent over the External API reuses the user's
-    entry for it, which must be the key's organization's."""
+    entry for it only in the key's organization and team. Library entries are
+    per scope, so another organization's entry is left alone and the agent
+    gets its own entry in this one."""
     lib = MagicMock()
     lib.get_library_agent_by_graph_id = AsyncMock(
-        return_value=MagicMock(organization_id="org-b")
+        return_value=MagicMock(organization_id="org-b", team_id="team-b")
     )
-    lib.create_library_agent = AsyncMock()
+    created = MagicMock(organization_id="org-a", team_id="team-a")
+    lib.create_library_agent = AsyncMock(return_value=[created])
 
     with patch("backend.copilot.tools.utils.library_db", return_value=lib):
-        with pytest.raises(LibraryAgentInAnotherOrganizationError):
-            await get_or_create_library_agent(
-                MagicMock(id="graph-1"), "user-1", "org-a", "team-a"
-            )
-    lib.create_library_agent.assert_not_awaited()
+        result = await get_or_create_library_agent(
+            MagicMock(id="graph-1"), "user-1", "org-a", "team-a"
+        )
+
+    assert result is created
+    create = lib.create_library_agent.await_args.kwargs
+    assert (create["organization_id"], create["team_id"]) == ("org-a", "team-a")

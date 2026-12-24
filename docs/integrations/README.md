@@ -1,10 +1,11 @@
 ---
+description: A list of every AutoGPT block, grouped by what it does, with a one-line summary of each and a link to its inputs, outputs and use cases.
 layout:
   width: default
   title:
     visible: true
   description:
-    visible: true
+    visible: false
   tableOfContents:
     visible: false
   outline:
@@ -120,7 +121,10 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Exa Get Import](block-integrations/exa/websets_import_export.md#exa-get-import) | Get the status and details of an import |
 | [Exa Get New Items](block-integrations/exa/websets_items.md#exa-get-new-items) | Get items added since a cursor - enables incremental processing without reprocessing |
 | [Exa List Imports](block-integrations/exa/websets_import_export.md#exa-list-imports) | List all imports with pagination support |
+| [Exa Update Import](block-integrations/exa/websets_import_update.md#exa-update-import) | Update the title or metadata of an Exa Websets import |
 | [File Read](block-integrations/data.md#file-read) | Reads a file and returns its content as a string, with optional chunking by delimiter and size limits |
+| [Firecrawl Find Data Tools](block-integrations/firecrawl/alexandria.md#firecrawl-find-data-tools) | Finds structured-data tools in Firecrawl Alexandria, free of charge: people and company search and enrichment (work emails, job titles, firmographics via Apollo, People Data Labs, FullEnrich), jobs, finance and filings, public records, places, retail and thousands more |
+| [Firecrawl Run Data Tool](block-integrations/firecrawl/alexandria.md#firecrawl-run-data-tool) | Runs a Firecrawl Alexandria data tool and returns its typed, sourced records: find people by title and company, get verified work emails, enrich a company from its domain, and thousands more |
 | [Google Calendar Read Events](block-integrations/google/calendar.md#google-calendar-read-events) | Retrieves upcoming events from a Google Calendar with filtering options |
 | [Google Docs Append Markdown](block-integrations/google/docs.md#google-docs-append-markdown) | Append Markdown content to the end of a Google Doc with full formatting - ideal for LLM/AI output |
 | [Google Docs Append Plain Text](block-integrations/google/docs.md#google-docs-append-plain-text) | Append plain text to the end of a Google Doc (no formatting applied) |
@@ -181,6 +185,13 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [JSON Encoder](block-integrations/data.md#json-encoder) | Encodes any value or data structure into a JSON string |
 | [Keyword Suggestion Extractor](block-integrations/dataforseo/keyword_suggestions.md#keyword-suggestion-extractor) | Extract individual fields from a KeywordSuggestion object |
 | [Persist Information](block-integrations/data.md#persist-information) | Persists a key-value pair for use across multiple runs of an agent |
+| [Quick Books Create Invoice](block-integrations/quickbooks/invoices.md#quick-books-create-invoice) | Create a QuickBooks Online invoice for a customer from product or service lines, in the customer's currency |
+| [Quick Books Find Bills](block-integrations/quickbooks/bills.md#quick-books-find-bills) | Find QuickBooks Online bills from suppliers that are unpaid, overdue or paid, for one vendor, by number or by due date |
+| [Quick Books Find Invoices](block-integrations/quickbooks/invoices.md#quick-books-find-invoices) | Find QuickBooks Online invoices that are unpaid, overdue or paid, for one customer, by number or by due date |
+| [Quick Books Find Items](block-integrations/quickbooks/lookups.md#quick-books-find-items) | Find QuickBooks Online products and services by name, with the id and price an invoice line needs |
+| [Quick Books Find Payments](block-integrations/quickbooks/payments.md#quick-books-find-payments) | Find payments QuickBooks Online received from customers, by customer or date, with the invoices each one paid |
+| [Quick Books Get Bill](block-integrations/quickbooks/bills.md#quick-books-get-bill) | Get one QuickBooks Online bill, with its lines, expense accounts and what is still owed |
+| [Quick Books Get Invoice](block-integrations/quickbooks/invoices.md#quick-books-get-invoice) | Get one QuickBooks Online invoice, with its lines and what is still owed |
 | [RMFG Analyze Design](block-integrations/rmfg/designs.md#rmfg-analyze-design) | Uploads a STEP file to RMFG, a manufacturer that makes and ships real sheet-metal and tube-laser parts, and returns its analyzed parts: the first step before a live quote, cart or order |
 | [RMFG Create Cart](block-integrations/rmfg/carts.md#rmfg-create-cart) | Creates an RMFG cart with a website checkout link for one or more configured designs, priced live with shipping and tax once an address is set |
 | [RMFG Create DFM Report](block-integrations/rmfg/dfm.md#rmfg-create-dfm-report) | Runs an RMFG manufacturability (DFM) check on a configured design |
@@ -215,6 +226,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Stripe Link MPP Pay](block-integrations/stripe_link/mpp.md#stripe-link-mpp-pay) | MPP step 3 of 3: spend an approved Shared Payment Token at the merchant's endpoint |
 | [Stripe Link Retrieve Card](block-integrations/stripe_link/spend_request.md#stripe-link-retrieve-card) | Get the one-time virtual card number and CVC for an approved spend request, to type into a normal checkout form |
 | [Stripe Subscription Trigger](block-integrations/stripe/triggers.md#stripe-subscription-trigger) | Triggers on Stripe subscription events (new, upgrade, cancel) |
+| [Treg Extract Structured Data](block-integrations/treg/pages.md#treg-extract-structured-data) | Pull typed data out of a web page, described by a JSON schema or a plain-English instruction, through Treg |
 
 ## Text Processing
 
@@ -246,20 +258,24 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [AI Image Editor](block-integrations/llm.md#ai-image-editor) | Edit images using Flux Kontext or Google Nano Banana models |
 | [AI Image Generator](block-integrations/llm.md#ai-image-generator) | Generate images using various AI models through a unified interface |
 | [AI List Generator](block-integrations/llm.md#ai-list-generator) | A block that creates lists of items based on prompts using a Large Language Model (LLM), with optional source data for context |
-| [AI Music Generator](block-integrations/llm.md#ai-music-generator) | This block generates music using Meta's MusicGen model on Replicate |
+| [AI Music Generator](block-integrations/llm.md#ai-music-generator) | This block makes a music track from a description, with Google's Lyria or Stability AI's Stable Audio on Replicate |
 | [AI Screenshot To Video Ad](block-integrations/llm.md#ai-screenshot-to-video-ad) | Turns a screenshot into an engaging, avatar‑narrated video advert |
 | [AI Shortform Video Creator](block-integrations/llm.md#ai-shortform-video-creator) | Creates a shortform video using revid |
 | [AI Structured Response Generator](block-integrations/llm.md#ai-structured-response-generator) | A block that generates structured JSON responses using a Large Language Model (LLM), with schema validation and format enforcement |
 | [AI Text Generator](block-integrations/llm.md#ai-text-generator) | A block that produces text responses using a Large Language Model (LLM) based on customizable prompts and system instructions |
 | [AI Text Summarizer](block-integrations/llm.md#ai-text-summarizer) | A block that summarizes long texts using a Large Language Model (LLM), with configurable focus topics and summary styles |
 | [AI Video Generator](block-integrations/fal/ai_video_generator.md#ai-video-generator) | Generate videos using FAL AI models |
+| [Ask Google Developer Docs](block-integrations/google/developer_docs.md#ask-google-developer-docs) | Answer a question about Google developer products with an answer Google writes from its official documentation, plus the passages it used |
 | [Bannerbear Text Overlay](block-integrations/bannerbear/text_overlay.md#bannerbear-text-overlay) | Add text overlay to images using Bannerbear templates |
 | [Claude Code](block-integrations/llm.md#claude-code) | Execute tasks using Claude Code in an E2B sandbox |
 | [Code Generation](block-integrations/llm.md#code-generation) | Generate or refactor code using an OpenAI API key or a connected ChatGPT plan through Codex App Server |
+| [Create HeyGen Avatar Video](block-integrations/heygen/avatar_video.md#create-heygen-avatar-video) | Creates a video of a HeyGen avatar speaking your script |
 | [Create Talking Avatar Video](block-integrations/llm.md#create-talking-avatar-video) | This block integrates with D-ID to create video clips and retrieve their URLs |
-| [Exa Answer](block-integrations/exa/answers.md#exa-answer) | Get an LLM answer to a question informed by Exa search results |
+| [Exa Agent Run](block-integrations/exa/agent.md#exa-agent-run) | Run Exa Agent, Exa's research agent, for deep research, list building and enrichment |
+| [Exa Answer](block-integrations/exa/answers.md#exa-answer) | Get an LLM answer to a question informed by Exa search results, with citations; optionally as structured JSON |
 | [Exa Create Enrichment](block-integrations/exa/websets_enrichment.md#exa-create-enrichment) | Create enrichments to extract additional structured data from webset items |
-| [Exa Create Research](block-integrations/exa/research.md#exa-create-research) | Create research task with optional waiting - explores web and synthesizes findings with citations |
+| [Exa Create Research](block-integrations/exa/research.md#exa-create-research) | Create a research task with optional waiting |
+| [Get Google Maps Platform Coding Instructions](block-integrations/google/maps_platform_docs.md#get-google-maps-platform-coding-instructions) | Get Google's system prompt for AI assistants that write Google Maps Platform code |
 | [Ideogram Model](block-integrations/llm.md#ideogram-model) | This block runs Ideogram models with both simple and advanced settings |
 | [Jev Ask Many](block-integrations/typesafe/ask_many.md#jev-ask-many) | Ask multiple Choice, Score, or Noul questions of one shared state with Jev in a single call |
 | [Jev Choice](block-integrations/typesafe/choice.md#jev-choice) | Make a typed choice with Jev |
@@ -289,38 +305,65 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [AnySearch Extract](block-integrations/anysearch/extract.md#anysearch-extract) | Extracts readable content from a single URL using AnySearch, optimized for LLM consumption |
 | [AnySearch Parallel Search](block-integrations/anysearch/parallel_search.md#anysearch-parallel-search) | Runs several AnySearch queries in parallel (client-side concurrency via asyncio) |
 | [Ask Wolfram](block-integrations/wolfram/llm_api.md#ask-wolfram) | Ask Wolfram Alpha a question |
+| [Exa Batch Search Monitors](block-integrations/exa/search_monitors_batch.md#exa-batch-search-monitors) | Delete, pause or unpause every Exa Search Monitor matching a name, status or metadata filter (previews by default) |
 | [Exa Bulk Webset Items](block-integrations/exa/websets_items.md#exa-bulk-webset-items) | Get all items from a webset in bulk (with configurable limits) |
+| [Exa Cancel Agent Run](block-integrations/exa/agent_manage.md#exa-cancel-agent-run) | Cancel an Exa Agent run immediately |
 | [Exa Cancel Enrichment](block-integrations/exa/websets_enrichment.md#exa-cancel-enrichment) | Cancel a running enrichment operation |
 | [Exa Cancel Webset](block-integrations/exa/websets.md#exa-cancel-webset) | Cancel all operations being performed on a Webset |
 | [Exa Cancel Webset Search](block-integrations/exa/websets_search.md#exa-cancel-webset-search) | Cancel a running webset search |
-| [Exa Contents](block-integrations/exa/contents.md#exa-contents) | Retrieves document contents using Exa's contents API |
+| [Exa Contents](block-integrations/exa/contents.md#exa-contents) | Fetches clean text, highlights or summaries for known URLs with Exa Contents, using cached copies or fresh fetches |
 | [Exa Create Monitor](block-integrations/exa/websets_monitor.md#exa-create-monitor) | Create automated monitors to keep websets updated with fresh data on a schedule |
 | [Exa Create Or Find Webset](block-integrations/exa/websets.md#exa-create-or-find-webset) | Create a new webset or return existing one by external_id (idempotent operation) |
+| [Exa Create Search Monitor](block-integrations/exa/search_monitors.md#exa-create-search-monitor) | Create an Exa Search Monitor that re-runs a search on a schedule and posts only new results to a webhook (pair it with the Exa Search Monitor Trigger block) |
 | [Exa Create Webset](block-integrations/exa/websets.md#exa-create-webset) | Create a new Exa Webset for persistent web search collections with optional waiting for initial results |
 | [Exa Create Webset Search](block-integrations/exa/websets_search.md#exa-create-webset-search) | Add a new search to an existing webset to find more items |
+| [Exa Create Webset Webhook](block-integrations/exa/websets_webhooks.md#exa-create-webset-webhook) | Create an Exa Websets webhook that sends the chosen events to a URL, and get its one-time signing secret |
+| [Exa Delete Agent Run](block-integrations/exa/agent_manage.md#exa-delete-agent-run) | Permanently delete a stored Exa Agent run and its output |
 | [Exa Delete Enrichment](block-integrations/exa/websets_enrichment.md#exa-delete-enrichment) | Delete an enrichment from a webset |
 | [Exa Delete Monitor](block-integrations/exa/websets_monitor.md#exa-delete-monitor) | Delete a monitor from a webset |
+| [Exa Delete Search Monitor](block-integrations/exa/search_monitors_manage.md#exa-delete-search-monitor) | Permanently delete an Exa Search Monitor, stopping its runs |
 | [Exa Delete Webset](block-integrations/exa/websets.md#exa-delete-webset) | Delete a Webset and all its items |
 | [Exa Delete Webset Item](block-integrations/exa/websets_items.md#exa-delete-webset-item) | Delete a specific item from a webset |
+| [Exa Delete Webset Webhook](block-integrations/exa/websets_webhooks.md#exa-delete-webset-webhook) | Delete an Exa Websets webhook so Exa stops delivering to it |
 | [Exa Find Or Create Search](block-integrations/exa/websets_search.md#exa-find-or-create-search) | Find existing search by query or create new - prevents duplicate searches in workflows |
-| [Exa Find Similar](block-integrations/exa/similar.md#exa-find-similar) | Finds similar links using Exa's findSimilar API |
+| [Exa Find Similar](block-integrations/exa/similar.md#exa-find-similar) | Deprecated by Exa: prefer the Exa Search block with a query describing the source page |
+| [Exa Get Agent Run](block-integrations/exa/agent_lookup.md#exa-get-agent-run) | Get an Exa Agent run's status and, once it has finished, its answer, structured output, citations and cost |
 | [Exa Get Enrichment](block-integrations/exa/websets_enrichment.md#exa-get-enrichment) | Get the status and details of a webset enrichment |
 | [Exa Get Monitor](block-integrations/exa/websets_monitor.md#exa-get-monitor) | Get the details and status of a webset monitor |
-| [Exa Get Research](block-integrations/exa/research.md#exa-get-research) | Get status and results of a research task |
+| [Exa Get Research](block-integrations/exa/research_queries.md#exa-get-research) | Get status and results of a research task |
+| [Exa Get Search Monitor](block-integrations/exa/search_monitors_manage.md#exa-get-search-monitor) | Get an Exa Search Monitor's query, schedule, webhook and status |
+| [Exa Get Search Monitor Run](block-integrations/exa/search_monitor_runs.md#exa-get-search-monitor-run) | Get an Exa Search Monitor run's status, new results and synthesized findings |
 | [Exa Get Webset](block-integrations/exa/websets.md#exa-get-webset) | Retrieve a Webset by ID or external ID |
+| [Exa Get Webset Event](block-integrations/exa/websets_events.md#exa-get-webset-event) | Get one Exa Websets event and the resource it is about |
 | [Exa Get Webset Item](block-integrations/exa/websets_items.md#exa-get-webset-item) | Get a specific item from a webset by its ID |
+| [Exa Get Webset Monitor Run](block-integrations/exa/websets_monitor_runs.md#exa-get-webset-monitor-run) | Get the status and outcome of one scheduled run of a Websets monitor |
 | [Exa Get Webset Search](block-integrations/exa/websets_search.md#exa-get-webset-search) | Get the status and details of a webset search |
+| [Exa Get Webset Webhook](block-integrations/exa/websets_webhooks.md#exa-get-webset-webhook) | Get an Exa Websets webhook's URL, events, status and metadata |
+| [Exa Get Websets Team Info](block-integrations/exa/websets_team.md#exa-get-websets-team-info) | Get your team's Websets concurrency usage and limits, to check capacity before launching large websets |
+| [Exa List Agent Run Events](block-integrations/exa/agent_manage.md#exa-list-agent-run-events) | List an Exa Agent run's stored events (created, started, completed, failed, cancelled, plus progress) |
+| [Exa List Agent Runs](block-integrations/exa/agent_manage.md#exa-list-agent-runs) | List your Exa Agent runs, newest first, with paging |
 | [Exa List Monitors](block-integrations/exa/websets_monitor.md#exa-list-monitors) | List all monitors with optional webset filtering |
-| [Exa List Research](block-integrations/exa/research.md#exa-list-research) | List all research tasks with pagination support |
+| [Exa List Research](block-integrations/exa/research.md#exa-list-research) | List research tasks with pagination support |
+| [Exa List Search Monitor Runs](block-integrations/exa/search_monitor_runs.md#exa-list-search-monitor-runs) | List an Exa Search Monitor's runs, newest first, with status and output |
+| [Exa List Search Monitors](block-integrations/exa/search_monitors_manage.md#exa-list-search-monitors) | List Exa Search Monitors, filtered by status, name or metadata |
+| [Exa List Webset Events](block-integrations/exa/websets_events.md#exa-list-webset-events) | List Exa Websets events (new items, finished searches, monitor runs and more) from the last 60 days |
 | [Exa List Webset Items](block-integrations/exa/websets_items.md#exa-list-webset-items) | List items in a webset with pagination support |
-| [Exa List Websets](block-integrations/exa/websets.md#exa-list-websets) | List all Websets with pagination support |
+| [Exa List Webset Monitor Runs](block-integrations/exa/websets_monitor_runs.md#exa-list-webset-monitor-runs) | List the scheduled runs of a Websets monitor, to check whether its updates succeeded |
+| [Exa List Webset Webhook Attempts](block-integrations/exa/websets_webhook_attempts.md#exa-list-webset-webhook-attempts) | List an Exa Websets webhook's delivery attempts, with status codes and responses, to debug failed deliveries |
+| [Exa List Webset Webhooks](block-integrations/exa/websets_webhook_attempts.md#exa-list-webset-webhooks) | List your team's active Exa Websets webhooks |
+| [Exa List Websets](block-integrations/exa/websets.md#exa-list-websets) | List all Websets with pagination support, optionally filtered by ID, external ID or title |
 | [Exa Preview Webset](block-integrations/exa/websets.md#exa-preview-webset) | Preview how a search query will be interpreted before creating a webset |
-| [Exa Search](block-integrations/exa/search.md#exa-search) | Searches the web using Exa's advanced search API |
+| [Exa Search](block-integrations/exa/search.md#exa-search) | Searches the web with Exa and returns ranked pages with their text or highlights |
+| [Exa Stop Agent Run](block-integrations/exa/agent_manage.md#exa-stop-agent-run) | Stop an Exa Agent run early and return the results gathered so far (stop reason 'stopped') |
+| [Exa Trigger Search Monitor](block-integrations/exa/search_monitor_runs.md#exa-trigger-search-monitor) | Run an Exa Search Monitor now; results go to its webhook and can also be read with List/Get Search Monitor Runs |
 | [Exa Update Enrichment](block-integrations/exa/websets_enrichment.md#exa-update-enrichment) | Update an existing enrichment configuration |
-| [Exa Update Monitor](block-integrations/exa/websets_monitor.md#exa-update-monitor) | Update a monitor's status, schedule, or metadata |
-| [Exa Update Webset](block-integrations/exa/websets.md#exa-update-webset) | Update metadata for an existing Webset |
+| [Exa Update Monitor](block-integrations/exa/websets_monitor.md#exa-update-monitor) | Update a monitor's status, schedule, search settings or metadata |
+| [Exa Update Search Monitor](block-integrations/exa/search_monitors_update.md#exa-update-search-monitor) | Update an Exa Search Monitor: pause or resume it, or change its query, schedule, output format or webhook |
+| [Exa Update Webset](block-integrations/exa/websets.md#exa-update-webset) | Update the title or metadata of an existing Webset |
+| [Exa Update Webset Webhook](block-integrations/exa/websets_webhooks.md#exa-update-webset-webhook) | Update an Exa Websets webhook's URL, events or metadata |
+| [Exa Wait For Agent Run](block-integrations/exa/agent_lookup.md#exa-wait-for-agent-run) | Wait for an Exa Agent run to finish, then return its answer, structured output, citations and cost |
 | [Exa Wait For Enrichment](block-integrations/exa/websets_polling.md#exa-wait-for-enrichment) | Wait for a webset enrichment to complete with progress tracking |
-| [Exa Wait For Research](block-integrations/exa/research.md#exa-wait-for-research) | Wait for a research task to complete with configurable timeout |
+| [Exa Wait For Research](block-integrations/exa/research_queries.md#exa-wait-for-research) | Wait for a research task to complete with configurable timeout |
 | [Exa Wait For Search](block-integrations/exa/websets_polling.md#exa-wait-for-search) | Wait for a specific webset search to complete with progress tracking |
 | [Exa Wait For Webset](block-integrations/exa/websets_polling.md#exa-wait-for-webset) | Wait for a webset to reach a specific status with progress tracking |
 | [Exa Webset Items Summary](block-integrations/exa/websets_items.md#exa-webset-items-summary) | Get a summary of webset items without retrieving all data |
@@ -335,11 +378,15 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Firecrawl Search](block-integrations/firecrawl/search.md#firecrawl-search) | Firecrawl searches the web for the given query |
 | [Get Person Detail](block-integrations/apollo/person.md#get-person-detail) | Get detailed person data with Apollo API, including email reveal |
 | [Get Wikipedia Summary](block-integrations/search.md#get-wikipedia-summary) | This block fetches the summary of a given topic from Wikipedia |
-| [Google Maps Search](block-integrations/search.md#google-maps-search) | This block searches for local businesses using Google Maps API |
+| [Google Maps Search](block-integrations/search.md#google-maps-search) | Search Google Maps for businesses and other places that match a text query |
 | [Hacker News Get Item](block-integrations/hacker_news/items.md#hacker-news-get-item) | Get a Hacker News story, comment, poll or job by its id or link, with its comments as a list in reading order |
 | [Hacker News Get Stories](block-integrations/hacker_news/stories.md#hacker-news-get-stories) | Get the top (front page), new, best, Ask HN, Show HN or job stories from Hacker News, in the order Hacker News ranks them |
 | [Hacker News Get User](block-integrations/hacker_news/users.md#hacker-news-get-user) | Get a Hacker News user's profile by username: karma, when the account was created, the about text and how many items they have posted |
 | [Hacker News Search](block-integrations/hacker_news/search.md#hacker-news-search) | Search Hacker News stories and comments by keyword, author, date, points or linked domain, sorted by relevance or newest first |
+| [Parallel Ask Many Decisions](block-integrations/parallel/ask_many.md#parallel-ask-many-decisions) | Ask several yes/no, choice and score questions about one subject in a single Parallel request, answered from shared current web evidence |
+| [Parallel Score Decision](block-integrations/parallel/score.md#parallel-score-decision) | Rate something on an ordered scale you define, using current web evidence from Parallel |
+| [Sam Gov Get Registration](block-integrations/sam_gov/entities.md#sam-gov-get-registration) | Check a public SAM |
+| [Sam Gov Search Opportunities](block-integrations/sam_gov/opportunities.md#sam-gov-search-opportunities) | Find federal contract opportunities on SAM |
 | [Search Filter Typeahead](block-integrations/dataforb2b/typeahead.md#search-filter-typeahead) | Resolve the exact filter value (company, industry, job title, skill, school, investor, location, category) for people and company searches with DataForB2B |
 | [Search Organizations](block-integrations/apollo/organization.md#search-organizations) | Search for organizations in Apollo |
 | [Search People](block-integrations/apollo/people.md#search-people) | Search for people in Apollo |
@@ -348,6 +395,12 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Tavily Extract](block-integrations/tavily/extract.md#tavily-extract) | Extracts page content from one or more URLs using Tavily, optimized for LLM consumption |
 | [Tavily Map](block-integrations/tavily/map.md#tavily-map) | Maps a website's structure with Tavily, discovering its URLs without extracting content |
 | [Tavily Search](block-integrations/tavily/search.md#tavily-search) | Searches the web using Tavily's AI-native search API |
+| [Treg Extract Web Page](block-integrations/treg/pages.md#treg-extract-web-page) | Read a web page's main content as clean text, through Treg's cheapest working page extractor |
+| [Treg Get LinkedIn Company](block-integrations/treg/linkedin.md#treg-get-linkedin-company) | Read a LinkedIn company page through Treg, without a LinkedIn account or scraper |
+| [Treg Get LinkedIn Profile](block-integrations/treg/linkedin.md#treg-get-linkedin-profile) | Read a LinkedIn member's public profile through Treg, without a LinkedIn account or scraper |
+| [Treg Google Maps Search](block-integrations/treg/search.md#treg-google-maps-search) | Find businesses and places on Google Maps through Treg |
+| [Treg Map Website](block-integrations/treg/pages.md#treg-map-website) | List the pages on a website, through Treg |
+| [Treg Web Search](block-integrations/treg/search.md#treg-web-search) | Search the web, news, Google, research papers or YouTube through Treg, which picks the cheapest working search provider |
 | [Validate Emails](block-integrations/zerobounce/validate_emails.md#validate-emails) | Validate emails |
 
 ## Social Media and Content
@@ -474,6 +527,8 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Twitter Unpin List](block-integrations/twitter/pinned_lists.md#twitter-unpin-list) | This block allows the authenticated user to unpin a specified List |
 | [Twitter Update List](block-integrations/twitter/manage_lists.md#twitter-update-list) | This block updates a specified Twitter List owned by the authenticated user |
 | [Unban Subreddit User](block-integrations/misc.md#unban-subreddit-user) | Unbans a user from a subreddit |
+| [Word Press Create Post](block-integrations/wordpress/blog.md#word-press-create-post) | Create a new post on WordPress |
+| [Word Press Get All Posts](block-integrations/wordpress/blog.md#word-press-get-all-posts) | Fetch all posts from WordPress |
 
 ## Communication
 
@@ -530,7 +585,15 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Gmail Reply](block-integrations/google/gmail.md#gmail-reply) | Reply to Gmail threads with automatic HTML detection and proper text formatting |
 | [Gmail Send](block-integrations/google/gmail.md#gmail-send) | Send emails via Gmail with automatic HTML detection and proper text formatting |
 | [Hub Spot Engagement](block-integrations/hubspot/engagement.md#hub-spot-engagement) | Manages HubSpot engagements - sends emails and tracks engagement metrics |
+| [Quick Books Send Invoice](block-integrations/quickbooks/invoices.md#quick-books-send-invoice) | Email a QuickBooks Online invoice to the customer, with QuickBooks' link to view and pay it |
 | [Send Email To Me](block-integrations/communication.md#send-email-to-me) | Email yourself: sends a message to your own inbox, at your account's email address, from the platform, with no email account to sign in to |
+| [Zendesk Add Internal Note](block-integrations/zendesk/comments.md#zendesk-add-internal-note) | Add an internal note to a Zendesk ticket: Zendesk agents see it, the requester does not |
+| [Zendesk Create Ticket](block-integrations/zendesk/tickets.md#zendesk-create-ticket) | Create a Zendesk ticket with a subject and first message, for a requester by email, whom the account's triggers may email |
+| [Zendesk Get Ticket](block-integrations/zendesk/tickets.md#zendesk-get-ticket) | Get a Zendesk ticket with its replies and internal notes, and the requester's ID |
+| [Zendesk List View Tickets](block-integrations/zendesk/tickets.md#zendesk-list-view-tickets) | List the tickets in a Zendesk view, such as 'Unassigned tickets' or a team's queue |
+| [Zendesk Reply To Ticket](block-integrations/zendesk/comments.md#zendesk-reply-to-ticket) | Post a public reply on a Zendesk ticket |
+| [Zendesk Search Tickets](block-integrations/zendesk/tickets.md#zendesk-search-tickets) | Search a Zendesk account's tickets with Zendesk's search syntax, such as status:open, and words from the ticket |
+| [Zendesk Update Ticket](block-integrations/zendesk/tickets.md#zendesk-update-ticket) | Set a Zendesk ticket's status, priority or assignee |
 
 ## Developer Tools
 
@@ -554,9 +617,10 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Conductor Manage Session](block-integrations/conductor/manage_session.md#conductor-manage-session) | Rename, cancel or archive a Conductor agent session |
 | [Conductor Manage Workspace](block-integrations/conductor/manage_workspace.md#conductor-manage-workspace) | Change a Conductor workspace: rename it, archive, unarchive or sleep it, share or stop sharing a port at its public preview URL, or move it into a section |
 | [Conductor Send Message](block-integrations/conductor/send_message.md#conductor-send-message) | Send a prompt to a Conductor agent session and, by default, wait for the agent to finish and return its reply |
-| [Exa Code Context](block-integrations/exa/code_context.md#exa-code-context) | Search billions of GitHub repos, docs, and Stack Overflow for relevant code examples |
+| [Exa Code Context](block-integrations/exa/code_context.md#exa-code-context) | Legacy: Exa no longer documents its code context API; for new workflows use the Exa Search block, which Exa's Code & Docs guide recommends (e |
 | [Execute Code](block-integrations/misc.md#execute-code) | Executes code in a sandbox environment with internet access |
 | [Execute Code Step](block-integrations/misc.md#execute-code-step) | Execute code in a previously instantiated sandbox |
+| [Get Google Developer Docs](block-integrations/google/developer_docs.md#get-google-developer-docs) | Get whole pages of Google's developer documentation as Markdown, up to 20 at a time |
 | [Github Add Label](block-integrations/github/issues.md#github-add-label) | A block that adds a label to a GitHub issue or pull request for categorization and organization |
 | [Github Assign Issue](block-integrations/github/issues.md#github-assign-issue) | A block that assigns a GitHub user to an issue for task ownership and tracking |
 | [Github Assign PR Reviewer](block-integrations/github/pull_requests.md#github-assign-pr-reviewer) | This block assigns a reviewer to a specified GitHub pull request |
@@ -619,7 +683,12 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Github Update File](block-integrations/github/repo_files.md#github-update-file) | This block updates an existing file in a GitHub repository |
 | [Instantiate Code Sandbox](block-integrations/misc.md#instantiate-code-sandbox) | Instantiate a sandbox environment with internet access in which you can execute code with the Execute Code Step block |
 | [MCP Tool](block-integrations/mcp/block.md#mcp-tool) | Connect to any MCP server and execute its tools |
+| [Search Google Developer Docs](block-integrations/google/developer_docs.md#search-google-developer-docs) | Search Google's developer documentation and return the best-matching passages with links to their pages |
+| [Search Google Maps Platform Docs](block-integrations/google/maps_platform_docs.md#search-google-maps-platform-docs) | Search Google Maps Platform documentation and code samples and return the best-matching passages with their source links |
 | [Slant3D Order Webhook](block-integrations/slant3d/webhook.md#slant3d-order-webhook) | This block triggers on Slant3D order status updates and outputs the event details, including tracking information when orders are shipped |
+| [Treg Call Tool](block-integrations/treg/call_tool.md#treg-call-tool) | Call any of Treg's 4,000+ tools by id (SEO, social, ads, people and company data, scraping, generation), or a tool your Treg team registered |
+| [Treg Get Tool](block-integrations/treg/catalog.md#treg-get-tool) | Look up one Treg tool before calling it: the inputs it takes, its price, and every other provider of the same job |
+| [Treg Search Catalog](block-integrations/treg/catalog.md#treg-search-catalog) | Search Treg's catalog of 4,000+ tools by the job you need done, with each tool's price and success rate |
 
 ## Media Generation
 
@@ -637,6 +706,20 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 
 | Block Name | Description |
 |------------|-------------|
+| [Asana Add Comment](block-integrations/asana/comments.md#asana-add-comment) | Add a comment to an Asana task |
+| [Asana Complete Task](block-integrations/asana/tasks.md#asana-complete-task) | Mark an Asana task complete, or reopen a completed one |
+| [Asana Create Subtask](block-integrations/asana/tasks.md#asana-create-subtask) | Create a subtask under an Asana task, with a title, description, assignee and due date |
+| [Asana Create Task](block-integrations/asana/tasks.md#asana-create-task) | Create an Asana task with a title, description, assignee and due date, in a project (and section) or in a workspace |
+| [Asana Get Task](block-integrations/asana/tasks.md#asana-get-task) | Get an Asana task: its title, description, assignee, due date, projects, parent and whether it is done |
+| [Asana List Projects](block-integrations/asana/projects.md#asana-list-projects) | List the projects in an Asana workspace, with their IDs |
+| [Asana List Sections](block-integrations/asana/projects.md#asana-list-sections) | List the sections of an Asana project: the columns of its board or the headings of its list |
+| [Asana List Subtasks](block-integrations/asana/task_lists.md#asana-list-subtasks) | List the subtasks of an Asana task, done or not |
+| [Asana List Tasks](block-integrations/asana/task_lists.md#asana-list-tasks) | List the open tasks in an Asana project or section, or the tasks assigned to someone in a workspace |
+| [Asana List Users](block-integrations/asana/workspaces.md#asana-list-users) | List the people in an Asana workspace with their user IDs and emails, for choosing who a task is assigned to |
+| [Asana List Workspaces](block-integrations/asana/workspaces.md#asana-list-workspaces) | List the Asana workspaces and organizations you belong to, with the IDs the other Asana blocks ask for |
+| [Asana Move Task To Section](block-integrations/asana/projects.md#asana-move-task-to-section) | Move an Asana task to another section of its project, such as another column of a board |
+| [Asana Search Tasks](block-integrations/asana/task_lists.md#asana-search-tasks) | Search an Asana workspace's tasks by text, assignee, project or section |
+| [Asana Update Task](block-integrations/asana/tasks.md#asana-update-task) | Update an Asana task's title, description, assignee or due date, leaving the fields you leave blank as they are |
 | [Google Calendar Create Event](block-integrations/google/calendar.md#google-calendar-create-event) | This block creates a new event in Google Calendar with customizable parameters |
 | [Notion Append To Page](block-integrations/notion/append_to_page.md#notion-append-to-page) | Add content to the end of an existing Notion page |
 | [Notion Create Page](block-integrations/notion/create_page.md#notion-create-page) | Create a new page in Notion |
@@ -685,6 +768,8 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Data Sampling](block-integrations/logic.md#data-sampling) | This block samples data from a given dataset using various sampling methods |
 | [Exa Webset Ready Check](block-integrations/exa/websets.md#exa-webset-ready-check) | Check if webset is ready for next operation - enables conditional workflow branching |
 | [If Input Matches](block-integrations/logic.md#if-input-matches) | Handles conditional logic based on comparison operators |
+| [Parallel Choice Decision](block-integrations/parallel/choice.md#parallel-choice-decision) | Pick one of several options using current web evidence from Parallel, with a probability for each option |
+| [Parallel Yes No Decision](block-integrations/parallel/yes_no.md#parallel-yes-no-decision) | Answer a yes/no question using current web evidence from Parallel, and forward data to the yes, no or unsure output |
 | [Pinecone Init](block-integrations/logic.md#pinecone-init) | Initializes a Pinecone index |
 | [Pinecone Insert](block-integrations/logic.md#pinecone-insert) | Upload data to a Pinecone index |
 | [Pinecone Query](block-integrations/logic.md#pinecone-query) | Queries a Pinecone index |
@@ -694,7 +779,8 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 
 | Block Name | Description |
 |------------|-------------|
-| [Exa Webset Webhook](block-integrations/exa/webhook_blocks.md#exa-webset-webhook) | Receive webhook notifications for Exa webset events |
+| [Exa Search Monitor Trigger](block-integrations/exa/search_monitor_trigger.md#exa-search-monitor-trigger) | Triggers when an Exa Search Monitor reports new results |
+| [Exa Webset Webhook](block-integrations/exa/webhook_blocks.md#exa-webset-webhook) | Triggers when Exa reports a Websets event, such as a new item, a finished search, a completed export or a monitor run |
 | [Generic Webhook Trigger](block-integrations/generic_webhook/triggers.md#generic-webhook-trigger) | This block will output the contents of the generic input for the webhook |
 | [Read RSS Feed](block-integrations/misc.md#read-rss-feed) | Reads RSS feed entries from a given URL |
 | [Send Authenticated Web Request](block-integrations/misc.md#send-authenticated-web-request) | Make an authenticated HTTP request with host-scoped credentials (JSON / form / multipart) |
@@ -716,11 +802,30 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Company Enrichment](block-integrations/dataforb2b/enrich.md#company-enrichment) | Look up and enrich a company using DataForB2B's B2B database — firmographics, headcount/size, industry, domain and social profiles from a company domain, name or LinkedIn URL |
 | [Company Search](block-integrations/dataforb2b/search.md#company-search) | Search companies and accounts by structured filters — industry, headcount/size, location, funding, keywords — using DataForB2B's database |
 | [Create Campaign](block-integrations/smartlead/campaign.md#create-campaign) | Create a campaign in SmartLead |
+| [Hub Spot Associate Deal](block-integrations/hubspot/deal.md#hub-spot-associate-deal) | Associates a HubSpot deal with a contact or a company |
 | [Hub Spot Company](block-integrations/hubspot/company.md#hub-spot-company) | Manages HubSpot companies - create, update, and retrieve company information |
 | [Hub Spot Contact](block-integrations/hubspot/contact.md#hub-spot-contact) | Manages HubSpot contacts - create, update, and retrieve contact information |
+| [Hub Spot Deal](block-integrations/hubspot/deal.md#hub-spot-deal) | Creates or updates a HubSpot deal |
+| [Hub Spot Deal Pipelines](block-integrations/hubspot/deal.md#hub-spot-deal-pipelines) | Lists the HubSpot deal pipelines and their stages |
+| [Hub Spot Get Deal](block-integrations/hubspot/deal.md#hub-spot-get-deal) | Gets a HubSpot deal by ID, with its contacts and companies |
+| [Hub Spot Search Deals](block-integrations/hubspot/deal.md#hub-spot-search-deals) | Searches HubSpot deals by text, pipeline, stage or any deal property; HubSpot's search trails writes by a few seconds, so a deal created or changed just before may not be found yet |
 | [People Search](block-integrations/dataforb2b/search.md#people-search) | Search people and B2B leads by structured filters — job title, company, location, industry, seniority, skills — using DataForB2B's database |
 | [Profile Enrichment](block-integrations/dataforb2b/enrich.md#profile-enrichment) | Look up and enrich a professional profile from a LinkedIn URL using DataForB2B's B2B database — returns the full profile (current role, experience and skills) plus work email, personal email and GitHub |
+| [Quick Books Find Customers](block-integrations/quickbooks/lookups.md#quick-books-find-customers) | Find QuickBooks Online customers by name or email, with the id the invoice and payment blocks need and what each one owes |
+| [Quick Books Find Vendors](block-integrations/quickbooks/lookups.md#quick-books-find-vendors) | Find QuickBooks Online vendors (suppliers) by name or email, with the id Find QuickBooks Bills needs and what is owed to each |
 | [Save Campaign Sequences](block-integrations/smartlead/campaign.md#save-campaign-sequences) | Save sequences within a campaign |
+| [Treg Enrich Company](block-integrations/treg/companies.md#treg-enrich-company) | Look up a company (what it does, size, industry, founding year, headquarters and LinkedIn) from its domain, name, LinkedIn page or an employee's email, through Treg |
+| [Treg Enrich Person](block-integrations/treg/people.md#treg-enrich-person) | Look up a person (name, job title, company, LinkedIn and location) from an email, a LinkedIn URL, or a name and company domain, through Treg |
+| [Treg Find Company Jobs](block-integrations/treg/companies.md#treg-find-company-jobs) | List a company's open job listings, a strong signal of what it is investing in, through Treg |
+| [Treg Find LinkedIn From Email](block-integrations/treg/people.md#treg-find-linkedin-from-email) | Find the LinkedIn profile behind a work email, through Treg |
+| [Treg Find Personal Email](block-integrations/treg/emails.md#treg-find-personal-email) | Find a person's personal email (Gmail, Outlook and so on) from their LinkedIn URL or work email, through Treg |
+| [Treg Find Phone Number](block-integrations/treg/phone.md#treg-find-phone-number) | Find a person's phone number from their LinkedIn URL, email, or name and company domain |
+| [Treg Find Similar Companies](block-integrations/treg/companies.md#treg-find-similar-companies) | Find companies similar to one you name, through Treg |
+| [Treg Find Work Email](block-integrations/treg/emails.md#treg-find-work-email) | Find a person's work email from their name and company domain, or their LinkedIn URL |
+| [Treg Search Companies](block-integrations/treg/companies.md#treg-search-companies) | Find companies by description, name, industry or the technology they use |
+| [Treg Search People](block-integrations/treg/people.md#treg-search-people) | Find people by description, company, job title or name |
+| [Treg Verify Email](block-integrations/treg/emails.md#treg-verify-email) | Check whether an email address accepts mail before you send to it, through Treg's cheapest available verifier |
+| [Zendesk Get User](block-integrations/zendesk/users.md#zendesk-get-user) | Get a Zendesk user by id, such as the customer who asked for a ticket: name, email, role, organization and time zone |
 
 ## AI Safety
 

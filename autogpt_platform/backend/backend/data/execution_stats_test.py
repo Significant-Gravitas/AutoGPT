@@ -6,7 +6,13 @@ from backend.data.execution import ExecutionStatus, GraphExecutionMeta
 from backend.util.exceptions import ExecutionFailureReason
 
 
-def _db_execution(*, status: ExecutionStatus, stats: dict, inputs: object = None):
+def _db_execution(
+    *,
+    status: ExecutionStatus,
+    stats: dict,
+    inputs: object = None,
+    parent_execution_id: str | None = None,
+):
     return SimpleNamespace(
         id="exec-1",
         userId="user-1",
@@ -24,6 +30,7 @@ def _db_execution(*, status: ExecutionStatus, stats: dict, inputs: object = None
         shareToken=None,
         organizationId=None,
         teamId=None,
+        parentGraphExecutionId=parent_execution_id,
         expertId=None,
         triggerSource=None,
         triggerRef=None,
@@ -123,3 +130,15 @@ def test_persisted_string_inputs_are_normalized(persisted_inputs, expected_input
     )
 
     assert execution.inputs == expected_inputs
+
+
+def test_parent_execution_id_round_trips_from_persisted_row():
+    execution = GraphExecutionMeta.from_db(
+        _db_execution(
+            status=ExecutionStatus.RUNNING,
+            stats={},
+            parent_execution_id="parent-exec",
+        )
+    )
+
+    assert execution.parent_execution_id == "parent-exec"

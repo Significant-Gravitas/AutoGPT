@@ -39,6 +39,7 @@ export function chatShareUrl(token: string): string {
 // nowhere else needs to be touched.
 
 const FILE_UUID_GROUP =
+  // oxlint-disable-next-line design-system/no-arbitrary-values -- a UUID regex, not a class list
   "([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})";
 
 function escapeRegex(value: string): string {
@@ -46,7 +47,7 @@ function escapeRegex(value: string): string {
 }
 
 export function sharedChatFileUrl(shareToken: string, fileId: string): string {
-  return `/api/proxy/api/public/shared/chats/${shareToken}/files/${fileId}/download`;
+  return `/api/proxy/api/public/shared/chats/${shareToken}/files/${encodeURIComponent(fileId)}/download`;
 }
 
 export function sharedChatFilePattern(shareToken: string): RegExp {

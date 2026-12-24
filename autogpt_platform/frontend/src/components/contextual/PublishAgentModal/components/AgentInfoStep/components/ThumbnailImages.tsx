@@ -3,7 +3,6 @@
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import Image from "next/image";
-import { isLocalStoreMediaUrl } from "@/lib/store-media";
 import { useThumbnailImages } from "./useThumbnailImages";
 import { cn } from "@/lib/utils";
 import {
@@ -13,9 +12,12 @@ import {
   PlusSignIcon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { shouldBypassImageOptimization } from "@/lib/utils/image";
 
 interface ThumbnailImagesProps {
   agentId: string | null;
+  organizationId?: string | null;
+  teamId?: string | null;
   onImagesChange: (images: string[]) => void;
   initialImages?: string[];
   initialSelectedImage?: string | null;
@@ -24,6 +26,8 @@ interface ThumbnailImagesProps {
 
 export function ThumbnailImages({
   agentId,
+  organizationId = null,
+  teamId = null,
   onImagesChange,
   initialImages = [],
   initialSelectedImage = null,
@@ -42,6 +46,8 @@ export function ThumbnailImages({
     handleImageSelect,
   } = useThumbnailImages({
     agentId,
+    organizationId,
+    teamId,
     onImagesChange,
     initialImages,
     initialSelectedImage,
@@ -51,23 +57,27 @@ export function ThumbnailImages({
     <div className="space-y-4">
       <div className="flex flex-col gap-1">
         <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
-          <Text variant="body-medium" as="h3" className="text-textBlack">
+          <Text variant="body" weight="medium" as="h3">
             Media
           </Text>
-          <Text variant="small" as="span" className="text-foreground-tertiary">
+          <Text variant="small" as="span" tone="muted">
             {images.length}/5 images
           </Text>
         </div>
-        <Text variant="small" className="text-foreground-tertiary">
+        <Text variant="small" tone="muted">
           The selected image is submitted first and appears as the marketplace
           thumbnail.
         </Text>
-        {errorMessage && <p className="text-sm text-error">{errorMessage}</p>}
+        {errorMessage && (
+          <Text variant="body" leading="5" tone="error">
+            {errorMessage}
+          </Text>
+        )}
       </div>
 
       <div
         ref={thumbnailsContainerRef}
-        className="relative z-10 flex flex-col gap-3"
+        className="relative z-raised flex flex-col gap-3"
       >
         {images.length === 0 ? (
           <div className="flex flex-col gap-2 sm:flex-row">
@@ -76,8 +86,7 @@ export function ThumbnailImages({
               aria-disabled={isUploading}
               data-testid="thumbnail-add-image-empty"
               className={cn(
-                // TODO(tokens): no exact role for border-zinc-700 #505057, hover:border-zinc-700 #505057; #505057 is foreground-body, a text colour
-                "inline-flex h-[2.25rem] min-w-[5.5rem] cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-zinc-700 bg-transparent px-3 py-2 font-sans text-sm font-medium leading-snug text-foreground-base transition-colors hover:border-zinc-700 hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-focus",
+                "inline-flex h-[2.25rem] min-w-[5.5rem] cursor-pointer items-center justify-center gap-1.5 rounded-pill border border-foreground-body bg-transparent px-3 py-2 font-sans text-body leading-snug font-medium whitespace-nowrap text-foreground-base transition-colors hover:border-foreground-body hover:bg-surface-hover focus-visible:ring-1 focus-visible:ring-focus focus-visible:outline-none",
                 isUploading && "pointer-events-none opacity-60",
               )}
             >
@@ -90,7 +99,7 @@ export function ThumbnailImages({
                 className="hidden"
               />
               {isUploading ? (
-                <Icon icon={Loading03Icon} size={16} className="animate-spin" />
+                <Icon icon={Loading03Icon} size={16} spin />
               ) : (
                 <Icon icon={PlusSignIcon} size={16} />
               )}
@@ -117,8 +126,7 @@ export function ThumbnailImages({
                     type="button"
                     onClick={() => handleImageSelect(src)}
                     className={cn(
-                      // TODO(tokens): no exact role for focus-visible:ring-zinc-900 #2C2C30; #2C2C30 is action-hover, the button fill
-                      "relative aspect-video h-28 w-44 overflow-hidden rounded-[10px] border-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900 focus-visible:ring-offset-2",
+                      "relative aspect-video h-28 w-44 overflow-hidden rounded-lg border-2 transition-colors focus-visible:ring-2 focus-visible:ring-action-hover focus-visible:ring-offset-2 focus-visible:outline-none",
                       selectedImage === src
                         ? "border-action-hover"
                         : "border-transparent hover:border-border-strong",
@@ -128,10 +136,10 @@ export function ThumbnailImages({
                   >
                     <Image
                       src={src}
-                      unoptimized={isLocalStoreMediaUrl(src)}
                       alt={`Thumbnail ${index + 1}`}
                       fill
-                      style={{ objectFit: "cover" }}
+                      unoptimized={shouldBypassImageOptimization(src)}
+                      className="object-cover"
                     />
                   </button>
                   <button
@@ -141,14 +149,14 @@ export function ThumbnailImages({
                       e.stopPropagation();
                       handleRemoveImage(index);
                     }}
-                    className="absolute right-1.5 top-1.5 z-30 inline-flex size-7 cursor-pointer items-center justify-center rounded-full bg-action-hover/85 text-action-foreground shadow-sm backdrop-blur-sm transition-colors hover:bg-action-hover"
+                    className="absolute top-1.5 right-1.5 z-floating inline-flex size-7 cursor-pointer items-center justify-center rounded-pill bg-action-hover/85 text-action-foreground shadow-sm backdrop-blur-sm transition-colors hover:bg-action-hover"
                     aria-label={`Remove image ${index + 1}`}
                     data-testid={`thumbnail-remove-${index}`}
                   >
                     <Icon icon={Cancel01Icon} size={14} />
                   </button>
                   {index === 0 ? (
-                    <span className="mt-1 block text-center text-caption-sm font-medium leading-inherit text-foreground-tertiary">
+                    <span className="mt-1 block text-center text-caption-sm leading-inherit font-medium text-foreground-tertiary">
                       Thumbnail
                     </span>
                   ) : null}

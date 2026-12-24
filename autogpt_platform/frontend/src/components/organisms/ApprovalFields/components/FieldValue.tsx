@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import {
   CLAMP_LINES,
   fieldKind,
+  formatsAsMarkdown,
   formattedText,
   humanize,
   lineCount,
@@ -13,6 +14,7 @@ import {
   REDACTED,
   scalarText,
 } from "../helpers";
+import { MarkdownText } from "./MarkdownText";
 
 interface Props {
   name: string;
@@ -44,9 +46,7 @@ export function FieldValue({ name, value, clipped, format }: Props) {
           translate="no"
           data-slot="field-value-code"
           // max-h-64: twelve lines at leading-5 plus py-2.
-          // TODO(tokens): no foreground role for zinc-100 (#EFEFF0) on the
-          // dark code surface.
-          className="max-h-64 overflow-auto whitespace-pre-wrap rounded-lg bg-action-hover px-3 py-2 font-mono text-body-sm leading-5 text-zinc-100"
+          className="max-h-64 overflow-auto rounded-lg bg-surface-inverse-hover px-3 py-2 font-mono text-body-sm leading-5 whitespace-pre-wrap text-foreground-inverse"
         >
           {String(value)}
           {shortened}
@@ -103,7 +103,7 @@ export function FieldValue({ name, value, clipped, format }: Props) {
           </summary>
           <pre
             data-slot="field-value-json-body"
-            className="mt-1.5 max-h-64 overflow-auto rounded-lg bg-surface-muted px-3 py-2 font-mono text-xs text-foreground-emphasis"
+            className="mt-1.5 max-h-64 overflow-auto rounded-lg bg-surface-muted px-3 py-2 font-mono text-caption text-foreground-emphasis"
           >
             {JSON.stringify(value, null, 2)}
           </pre>
@@ -126,6 +126,7 @@ interface LongTextProps {
 
 function LongText({ text, shortened }: LongTextProps) {
   const [open, setOpen] = useState(false);
+  const markdown = formatsAsMarkdown(text);
   return (
     <div
       data-slot="field-value-long-text"
@@ -137,25 +138,39 @@ function LongText({ text, shortened }: LongTextProps) {
         className={cn(
           "w-full rounded-lg bg-surface-muted px-3 py-2",
           open &&
-            "max-h-96 overflow-y-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-strong",
+            "max-h-96 overflow-y-auto focus-visible:ring-2 focus-visible:ring-border-strong focus-visible:outline-none",
         )}
       >
-        <p
-          data-slot="field-value-long-text-content"
-          // line-clamp-3 is CLAMP_LINES.
-          className={cn("whitespace-pre-wrap", !open && "line-clamp-3")}
-        >
-          {text}
-          {shortened}
-        </p>
+        {markdown ? (
+          <div
+            data-slot="field-value-long-text-content"
+            // 3lh is CLAMP_LINES. Capped by height: line-clamp counts no lines
+            // inside the formatted text's blocks, so it would show them all.
+            className={cn(!open && "relative max-h-[3lh] overflow-hidden")}
+          >
+            <MarkdownText text={text} />
+            {shortened}
+            {!open && (
+              <div
+                aria-hidden="true"
+                data-slot="field-value-long-text-fade"
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-6 bg-gradient-to-t from-surface-muted to-transparent"
+              />
+            )}
+          </div>
+        ) : (
+          <p
+            data-slot="field-value-long-text-content"
+            // line-clamp-3 is CLAMP_LINES.
+            className={cn("whitespace-pre-wrap", !open && "line-clamp-3")}
+          >
+            {text}
+            {shortened}
+          </p>
+        )}
       </div>
       {!open && (
-        <Button
-          variant="link"
-          size="small"
-          className="h-auto min-w-0 px-0 py-0 text-sm"
-          onClick={() => setOpen(true)}
-        >
+        <Button variant="link" size="inline" onClick={() => setOpen(true)}>
           {lineCount(text) > CLAMP_LINES
             ? `Show all ${lineCount(text)} lines`
             : "Show all"}

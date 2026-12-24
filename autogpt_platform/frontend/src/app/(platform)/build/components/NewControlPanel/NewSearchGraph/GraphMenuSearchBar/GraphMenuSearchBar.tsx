@@ -33,7 +33,8 @@ export const GraphMenuSearchBar: React.FC<GraphMenuSearchBarProps> = ({
       <div className="flex h-6 w-6 items-center justify-center">
         <Icon
           icon={Search01Icon}
-          className="h-6 w-6 text-foreground-body"
+          tone="body"
+          className="h-6 w-6"
           strokeWidth={2}
         />
       </div>
@@ -44,22 +45,22 @@ export const GraphMenuSearchBar: React.FC<GraphMenuSearchBarProps> = ({
         onChange={(e) => onSearchChange(e.target.value)}
         onKeyDown={onKeyDown}
         placeholder={"Search this workflow for blocks, inputs, outputs..."}
-        className={cn(
-          "m-0 border-none p-0 font-sans text-body-lg font-normal leading-6 text-foreground-emphasis shadow-none outline-none",
-          "placeholder:text-foreground-subtle focus:shadow-none focus:outline-none focus:ring-0",
-        )}
+        variant="bare"
         autoFocus
       />
       {searchQuery.length > 0 && (
         <Button
-          variant="legacy-ghost"
-          size={"legacy-sm"}
+          variant="ghost"
+          size="icon-xs"
+          shape="sharp"
+          aria-label="Clear search"
+          withTooltip={false}
           onClick={handleClear}
-          className="p-0 hover:bg-transparent"
         >
           <Icon
             icon={Cancel01Icon}
-            className="h-6 w-6 text-foreground-body"
+            tone="body"
+            className="h-6 w-6"
             strokeWidth={2}
           />
         </Button>

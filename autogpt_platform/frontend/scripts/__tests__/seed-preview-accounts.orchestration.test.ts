@@ -102,6 +102,7 @@ describe("seedPreviewAccounts", () => {
     await expect(
       seedPreviewAccounts(pool, OPTIONS, {
         hashPassword: vi.fn(),
+        verifyPassword: vi.fn(),
         reportLog,
       }),
     ).resolves.toBe(NO_BETTER_AUTH_EXIT_CODE);
@@ -115,7 +116,10 @@ describe("seedPreviewAccounts", () => {
     const { pool, connect } = fakePool("identity-only");
 
     await expect(
-      seedPreviewAccounts(pool, OPTIONS, { hashPassword: vi.fn() }),
+      seedPreviewAccounts(pool, OPTIONS, {
+        hashPassword: vi.fn(),
+        verifyPassword: vi.fn(),
+      }),
     ).rejects.toThrow(/half-applied migration/);
     expect(connect).not.toHaveBeenCalled();
   });
@@ -125,12 +129,14 @@ describe("seedPreviewAccounts", () => {
     const seedRoster = vi.fn(async () => ({
       createdIdentities: 5,
       createdAccounts: 5,
+      refused: [],
     }));
     const reportLog = vi.fn();
 
     await expect(
       seedPreviewAccounts(pool, OPTIONS, {
         hashPassword: vi.fn(async () => "hash"),
+        verifyPassword: vi.fn(),
         seedRoster,
         reportLog,
       }),
@@ -149,15 +155,66 @@ describe("seedPreviewAccounts", () => {
     await expect(
       seedPreviewAccounts(pool, OPTIONS, {
         hashPassword: vi.fn(async () => "hash"),
+        verifyPassword: vi.fn(),
         seedRoster: vi.fn(async () => ({
           createdIdentities: 0,
           createdAccounts: 0,
+          refused: [],
         })),
         reportLog,
       }),
     ).resolves.toBe(SEEDED_EXIT_CODE);
     expect(reportLog).toHaveBeenCalledWith(
       "Preview accounts are now up to date; no new identities or credential accounts created.",
+    );
+  });
+
+  it("checks stored hashes against the configured password", async () => {
+    const { pool } = fakePool("present");
+    const verifyPassword = vi.fn(async () => true);
+
+    await seedPreviewAccounts(pool, OPTIONS, {
+      hashPassword: vi.fn(async () => "hash"),
+      verifyPassword,
+      seedRoster: vi.fn(async (_client, { passwordMatches }) => {
+        await passwordMatches("stored-hash");
+        return { createdIdentities: 0, createdAccounts: 0, refused: [] };
+      }),
+    });
+
+    expect(verifyPassword).toHaveBeenCalledWith(
+      OPTIONS.password,
+      "stored-hash",
+    );
+  });
+
+  it("commits the rest of the roster but exits 1 and names each refused address", async () => {
+    const { pool, transactionQueries } = fakePool("present");
+    const reportError = vi.fn();
+
+    await expect(
+      seedPreviewAccounts(pool, OPTIONS, {
+        hashPassword: vi.fn(async () => "hash"),
+        verifyPassword: vi.fn(),
+        seedRoster: vi.fn(async () => ({
+          createdIdentities: 4,
+          createdAccounts: 4,
+          refused: [
+            {
+              email: "preview-admin@previews.agpt.co",
+              reason: "its password is not PREVIEW_ACCOUNTS_PASSWORD",
+            },
+          ],
+        })),
+        reportLog: vi.fn(),
+        reportError,
+      }),
+    ).resolves.toBe(FAILURE_EXIT_CODE);
+    expect(transactionQueries).toEqual(["BEGIN", "COMMIT"]);
+    expect(reportError).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /REFUSED to seed preview-admin@previews\.agpt\.co: .*its password is not PREVIEW_ACCOUNTS_PASSWORD/,
+      ),
     );
   });
 });

@@ -7,11 +7,14 @@ import {
   createCopilotTransport,
   type MutableValue,
 } from "./copilotStreamTransport";
+import { countAnswerTowardStarToast } from "./helpers/githubStarToast";
 import type { CopilotLlmModel } from "./store";
+import type { CopilotTenantScope } from "./helpers";
 
 interface CopilotChatRuntime {
   chat: Chat<UIMessage>;
   copilotModelRef: MutableValue<CopilotLlmModel | undefined>;
+  tenantScopeRef: MutableValue<CopilotTenantScope | undefined>;
   onFinish?: (args: {
     isDisconnect?: boolean;
     isAbort?: boolean;
@@ -75,6 +78,9 @@ export function getOrCreateCopilotChatRuntime(sessionId: string) {
   const copilotModelRef: MutableValue<CopilotLlmModel | undefined> = {
     current: undefined,
   };
+  const tenantScopeRef: MutableValue<CopilotTenantScope | undefined> = {
+    current: undefined,
+  };
   const callbacks: Pick<CopilotChatRuntime, "onFinish" | "onError" | "onData"> =
     {};
   const chat = new Chat<UIMessage>({
@@ -82,11 +88,13 @@ export function getOrCreateCopilotChatRuntime(sessionId: string) {
     transport: createCopilotTransport({
       sessionId,
       copilotModelRef,
+      tenantScopeRef,
     }),
     onFinish: (args) => {
       if (args.isDisconnect) {
         markChatRuntimeDisconnected(sessionId);
       }
+      countAnswerTowardStarToast(args);
       return callbacks.onFinish?.(args);
     },
     onError: (error) => {
@@ -102,6 +110,7 @@ export function getOrCreateCopilotChatRuntime(sessionId: string) {
   const runtime = {
     chat,
     copilotModelRef,
+    tenantScopeRef,
     get onData() {
       return callbacks.onData;
     },
@@ -135,6 +144,13 @@ export function setCopilotChatRuntimeModel(
   model: CopilotLlmModel | undefined,
 ) {
   runtime.copilotModelRef.current = model;
+}
+
+export function setCopilotChatRuntimeTenantScope(
+  runtime: CopilotChatRuntime,
+  scope: CopilotTenantScope | undefined,
+) {
+  runtime.tenantScopeRef.current = scope;
 }
 
 export function attachCopilotChatRuntimeCallbacks(

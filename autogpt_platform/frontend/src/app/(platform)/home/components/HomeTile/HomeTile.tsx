@@ -43,11 +43,13 @@ export function HomeTile({
           <Icon
             icon={icon}
             size={15}
-            className="shrink-0 text-foreground-subtle"
+            tone="subtle"
+            className="shrink-0"
             aria-hidden="true"
           />
           <Text
-            variant="body-medium"
+            variant="body"
+            weight="medium"
             as="h2"
             tone="primary"
             className="truncate"
@@ -57,7 +59,7 @@ export function HomeTile({
           {badge}
         </div>
         {meta ? (
-          <div className="flex shrink-0 items-center gap-2 text-xs text-foreground-tertiary">
+          <div className="flex shrink-0 items-center gap-2 text-caption text-foreground-tertiary">
             {meta}
           </div>
         ) : null}

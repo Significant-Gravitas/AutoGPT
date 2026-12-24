@@ -14,7 +14,11 @@ from backend.util.exceptions import NotFoundError
 def _transaction_losing_the_insert():
     tx = SimpleNamespace(
         expert=SimpleNamespace(
-            find_first=AsyncMock(return_value=SimpleNamespace(id="expert-1"))
+            find_first=AsyncMock(
+                return_value=SimpleNamespace(
+                    id="expert-1", organizationId="business-org", teamId="default-team"
+                )
+            )
         ),
         expertworkflow=SimpleNamespace(
             create=AsyncMock(side_effect=prisma.errors.UniqueViolationError({}))
@@ -32,7 +36,18 @@ def _transaction_losing_the_insert():
 async def _marketplace_install_race(existing: object | None):
     """Marketplace install where a concurrent raise already made the row."""
     workflow_client = SimpleNamespace(find_first=AsyncMock(return_value=existing))
+    version_client = SimpleNamespace(
+        find_unique=AsyncMock(
+            return_value=SimpleNamespace(agentGraphId="agent-graph-1")
+        )
+    )
+
+    @asynccontextmanager
+    async def allow_attachment(*_args, **_kwargs):
+        yield
+
     with (
+        patch.object(raise_attachments, "resolve_skill_registry_scope", AsyncMock()),
         patch.object(
             raise_attachments, "transaction", _transaction_losing_the_insert()
         ),
@@ -47,27 +62,46 @@ async def _marketplace_install_race(existing: object | None):
             "add_store_agent_to_library_in_transaction",
             new_callable=AsyncMock,
             return_value=SimpleNamespace(id="library-agent-1"),
-        ),
+        ) as add_to_library,
         patch.object(
             prisma.models.ExpertWorkflow, "prisma", return_value=workflow_client
         ),
+        patch.object(
+            prisma.models.StoreListingVersion,
+            "prisma",
+            return_value=version_client,
+        ),
+        patch.object(
+            raise_attachments,
+            "agent_graph_attachment_barrier",
+            allow_attachment,
+        ),
     ):
-        yield workflow_client
+        yield workflow_client, add_to_library
 
 
 async def test_install_marketplace_workflow_accepts_concurrent_winner():
     winner = SimpleNamespace(id="workflow-1")
 
-    async with _marketplace_install_race(winner) as workflow_client:
+    async with _marketplace_install_race(winner) as (workflow_client, add):
         await raise_attachments.install_marketplace_workflow(
             "user-1", "expert-1", "slv-1"
         )
 
     workflow_client.find_first.assert_awaited_once()
+    # The workflow is installed in the expert's own organization and team, read
+    # in the install's transaction, and handed in.
+    assert (
+        add.await_args.kwargs["organization_id"],
+        add.await_args.kwargs["team_id"],
+    ) == (
+        "business-org",
+        "default-team",
+    )
 
 
 async def test_install_marketplace_workflow_reraises_race_without_winner():
-    async with _marketplace_install_race(None) as workflow_client:
+    async with _marketplace_install_race(None) as (workflow_client, _):
         with pytest.raises(prisma.errors.UniqueViolationError):
             await raise_attachments.install_marketplace_workflow(
                 "user-1", "expert-1", "slv-1"
@@ -116,7 +150,13 @@ async def test_install_marketplace_skills_reports_a_broken_install():
     assert [f.reason for f in failures] == ["installation_failed"]
 
 
-async def test_install_marketplace_skills_installs_each_slug_and_skips_library():
+@pytest.mark.parametrize("is_starter", [False, True])
+async def test_install_marketplace_skills_counts_only_explicit_installs(
+    is_starter: bool,
+):
+    marketplace = _hub_skill("seo-playbook").model_copy(
+        update={"is_starter": is_starter}
+    )
     library = raise_attachments.ResolvedSkill(
         attachment=RaiseAttachment(kind="skill", source="library", id="my-skill"),
         name="my-skill",
@@ -127,11 +167,13 @@ async def test_install_marketplace_skills_installs_each_slug_and_skips_library()
         new_callable=AsyncMock,
     ) as install:
         failures = await raise_attachments.install_marketplace_skills(
-            "user-1", "expert-1", [_hub_skill("seo-playbook"), library]
+            "user-1", "expert-1", [marketplace, library]
         )
 
     assert failures == []
-    install.assert_awaited_once_with("user-1", "seo-playbook", expert_id="expert-1")
+    install.assert_awaited_once_with(
+        "user-1", "seo-playbook", expert_id="expert-1", count_install=not is_starter
+    )
 
 
 async def test_resolve_skill_addresses_a_hub_listing_by_slug():
@@ -152,6 +194,31 @@ async def test_resolve_skill_addresses_a_hub_listing_by_slug():
         ("seo-playbook", "seo-playbook")
     ]
     assert resolved.library_skill_names == []
+
+
+@pytest.mark.parametrize(
+    "library_id, library_name",
+    [("seo-playbook", "seo-playbook"), (" SEO-Playbook ", "SEO Playbook")],
+)
+async def test_starter_does_not_replace_an_explicit_library_skill_in_its_folder(
+    library_id: str, library_name: str
+):
+    attachment = RaiseAttachment(kind="skill", source="library", id=library_id)
+    with patch.object(
+        raise_attachments,
+        "_resolve_skill",
+        return_value=raise_attachments.ResolvedSkill(
+            attachment=attachment, name=library_name
+        ),
+    ):
+        resolved = await raise_attachments.resolve_attachments(
+            "user-1",
+            [attachment],
+            starter_skill_slugs=["seo-playbook", "invoice-reminders"],
+        )
+
+    assert resolved.skill_names == [library_name, "invoice-reminders"]
+    assert resolved.library_skill_names == [library_name]
 
 
 async def test_resolve_skill_rejects_a_listing_that_is_not_there():

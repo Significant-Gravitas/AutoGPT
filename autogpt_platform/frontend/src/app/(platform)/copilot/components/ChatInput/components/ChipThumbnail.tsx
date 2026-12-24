@@ -2,10 +2,8 @@
 
 import { cn } from "@/lib/utils";
 import { type ReactNode, useState } from "react";
-import {
-  type Attachment,
-  workspaceFileDownloadUrl,
-} from "../../../helpers/workspaceAttachments";
+import { getWorkspaceDownloadHref } from "@/services/org-team/workspace";
+import type { Attachment } from "../../../helpers/workspaceAttachments";
 import { LocalFileImage } from "../../LocalFileImage/LocalFileImage";
 
 interface Props {
@@ -35,9 +33,13 @@ export function ChipThumbnail({ attachment, stacked, fallback }: Props) {
   }
   if (attachment.kind === "workspace") {
     return (
-      // eslint-disable-next-line @next/next/no-img-element
+      // eslint-disable-next-line @next/next/no-img-element -- an authenticated workspace download URL next/image cannot optimise
       <img
-        src={workspaceFileDownloadUrl(attachment.fileId)}
+        src={getWorkspaceDownloadHref(
+          attachment.fileId,
+          attachment.organizationId ?? null,
+          attachment.teamId ?? null,
+        )}
         alt=""
         className={className}
         onError={() => setFailed(true)}

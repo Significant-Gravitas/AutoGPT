@@ -5,14 +5,25 @@ from datetime import timedelta
 from typing import Callable
 
 import stripe
+from autogpt_libs.auth.closed_accounts import ACCOUNT_CLOSED_DETAIL
+from fastapi import HTTPException
 from pydantic import BaseModel
 
+from backend.data import account_deletion
 from backend.data.db import query_raw_with_schema, transaction
-from backend.data.stripe_client import stripe_call, stripe_list_items
+from backend.data.stripe_client import stripe_call, stripe_dict, stripe_list_items
 from backend.data.subscription_trial import get_subscription_trial
 
 _ENDED_STATUSES = ("canceled", "incomplete_expired")
 _ACCESS_STATUSES = ("active", "trialing")
+# Since Stripe API 2025-09-30.clover a new subscription bills in flexible mode
+# unless it asks for this. Ours rely on classic mode: a switch between monthly
+# and yearly starts a new period today, ending a trial with
+# proration_behavior="none" still invoices its first period, and a cancel in the
+# billing portal sets cancel_at_period_end. A subscription can't go back to it.
+CLASSIC_BILLING_MODE: (
+    stripe.params.checkout.SessionCreateParamsSubscriptionDataBillingMode
+) = {"type": "classic"}
 ANOTHER_PLAN_LIVE = "Another plan is already active. Manage it in billing."
 
 
@@ -56,6 +67,35 @@ async def expire_other_subscription_checkouts(
     async for session in stripe_list_items(sessions):
         if session.mode == "subscription" and session.id != keep_session_id:
             await stripe_call(stripe.checkout.Session.expire_async, session.id)
+
+
+async def expire_all_open_checkouts(customer_id: str) -> None:
+    """Expire every Checkout the customer still has open, whatever its mode:
+    plan, trial or credit top-up. For a closed account, which must not be
+    subscribed or charged by finishing one later."""
+    sessions = await stripe_call(
+        stripe.checkout.Session.list_async,
+        customer=customer_id,
+        status="open",
+        limit=100,
+    )
+    async for session in stripe_list_items(sessions):
+        await stripe_call(stripe.checkout.Session.expire_async, session.id)
+
+
+async def expire_if_account_closed(user_id: str, session_id: str) -> None:
+    """Right after a Checkout is made: expire it and refuse (HTTP 401) if the
+    account closed while Stripe made it.
+
+    Starting a Checkout refuses a closed account first
+    (``refuse_closed_account``), but the account can close between that read
+    and Stripe's reply. Either this read sees the close, or the close came
+    after the Checkout existed and closing's sweep, which runs after it,
+    expires the Checkout (``cancel_all_subscriptions_now``).
+    """
+    if await account_deletion.is_account_closed(user_id):
+        await stripe_call(stripe.checkout.Session.expire_async, session_id)
+        raise HTTPException(status_code=401, detail=ACCOUNT_CLOSED_DETAIL)
 
 
 async def other_plan_is_live(customer_id: str, exclude_subscription_id: str) -> bool:
@@ -104,7 +144,8 @@ async def ensure_no_unconverted_trial(user_id: str, customer_id: str) -> None:
     trial_is_cancel_pending = another_plan_is_live = False
     async for subscription in stripe_list_items(subscriptions):
         live = subscription.status not in _ENDED_STATUSES
-        if (subscription.metadata or {}).get("trial_enrollment_id") != trial.id:
+        metadata = stripe_dict(subscription.metadata)
+        if metadata.get("trial_enrollment_id") != trial.id:
             another_plan_is_live |= live
         elif not _ends_without_converting(subscription):
             raise SubscriptionCheckoutUnavailable(
@@ -125,5 +166,5 @@ def _ends_without_converting(subscription: stripe.Subscription) -> bool:
     if subscription.status in _ENDED_STATUSES:
         return True
     return subscription.status == "trialing" and bool(
-        subscription.get("cancel_at_period_end")
+        stripe_dict(subscription).get("cancel_at_period_end")
     )

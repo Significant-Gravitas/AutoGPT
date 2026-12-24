@@ -19,8 +19,10 @@ import {
   attachCopilotChatRuntimeCallbacks,
   detachCopilotChatRuntimeCallbacks,
   setCopilotChatRuntimeModel,
+  setCopilotChatRuntimeTenantScope,
   takeCopilotChatRuntime,
 } from "./copilotChatRegistry";
+import type { CopilotTenantScope } from "./helpers";
 import { handleStreamError } from "./copilotStreamErrorHandlers";
 import { useCopilotStreamStore } from "./copilotStreamStore";
 import {
@@ -34,6 +36,7 @@ import {
   deduplicateMessages,
   extractSendMessageText,
   extractSendMessageAttachments,
+  getEffectiveChatStatus,
   getSendSuppressionReason,
   hasActiveBackendStream,
   hasInProgressAssistantParts,
@@ -109,6 +112,7 @@ interface UseCopilotStreamArgs {
   refetchSession: () => Promise<{ data?: unknown }>;
   /** Model tier override. `undefined` = let backend decide. */
   copilotModel: CopilotLlmModel | undefined;
+  sessionTenantScope?: CopilotTenantScope;
 }
 
 export function useCopilotStream({
@@ -123,6 +127,7 @@ export function useCopilotStream({
   hasActiveStream,
   refetchSession,
   copilotModel,
+  sessionTenantScope,
 }: UseCopilotStreamArgs) {
   const queryClient = useQueryClient();
   const setInitialPrompt = useCopilotUIStore((s) => s.setInitialPrompt);
@@ -155,7 +160,9 @@ export function useCopilotStream({
   );
   // Before any effect or handler of this commit can send with it.
   useInsertionEffect(() => {
-    if (chatRuntime) setCopilotChatRuntimeModel(chatRuntime, copilotModel);
+    if (!chatRuntime) return;
+    setCopilotChatRuntimeModel(chatRuntime, copilotModel);
+    setCopilotChatRuntimeTenantScope(chatRuntime, sessionTenantScope);
   });
 
   // Transient per-mount flags. The parent keys this subtree by sessionId,
@@ -196,12 +203,16 @@ export function useCopilotStream({
   // resumeStream" is resolved by deferring both through refs.
   const resumeStreamRef = useRef<() => void>(() => {});
   const handleReconnectRef = useRef<() => void>(() => {});
+  // Resumes asked for and not yet over. AI SDK 7 reports a resume only once
+  // its GET has returned a stream; until then the turn being resumed still
+  // counts as in flight, so a held follow-up cannot go out beside it.
+  const [pendingResumes, setPendingResumes] = useState(0);
 
   const {
     messages: rawMessages,
     sendMessage: sdkSendMessage,
     stop: sdkStop,
-    status,
+    status: sdkStatus,
     error,
     setMessages,
     resumeStream,
@@ -214,6 +225,11 @@ export function useCopilotStream({
       : {
           id: "new",
         },
+  );
+  const status = getEffectiveChatStatus(
+    sdkStatus,
+    rawMessages,
+    pendingResumes > 0,
   );
 
   useEffect(() => {
@@ -361,6 +377,13 @@ export function useCopilotStream({
           keepSendMemory = true;
           restoreUnsentSend();
         },
+        // A kickoff is no one's message to hand back; it keeps its old path.
+        onConflict: kickoffExpertId
+          ? undefined
+          : () => {
+              keepSendMemory = true;
+              restoreUnsentSend();
+            },
         isUserStoppingRef,
       });
       // A turn that failed before answering can leave its echo as the newest
@@ -521,7 +544,8 @@ export function useCopilotStream({
       }
       return hasInProgressAssistantParts(last) ? prev.slice(0, -1) : prev;
     });
-    resumeStream();
+    setPendingResumes((count) => count + 1);
+    void resumeStream().finally(() => setPendingResumes((count) => count - 1));
   }
   const sessionIdRef = useRef(sessionId);
 
@@ -568,7 +592,13 @@ export function useCopilotStream({
       isReconnectScheduled: reconnectScheduledRef.current,
       lastSubmittedText: coord?.lastSubmittedMessageText ?? null,
       messages: chatRuntime?.chat.messages ?? rawMessages,
-      status: chatRuntime?.chat.status ?? status,
+      status: chatRuntime
+        ? getEffectiveChatStatus(
+            chatRuntime.chat.status,
+            chatRuntime.chat.messages,
+            pendingResumes > 0,
+          )
+        : status,
     });
 
     if (suppressReason === "reconnecting") {
@@ -684,6 +714,7 @@ export function useCopilotStream({
   const stopSdkStream = sdkStopStream(sdkStop, setMessages);
   const stop = useCopilotStop({
     sessionId,
+    sessionTenantScope,
     stopStream: () => {
       // A turn stopped before it streams stores no marker, so after a reload
       // its echo is the newest row; the guard must not treat a resend as a double-click.
@@ -732,6 +763,7 @@ export function useCopilotStream({
   });
 
   const { followBackendTurn } = useFollowBackendTurn({
+    sessionId,
     status,
     refetchSession,
     hasResumedRef,
@@ -932,7 +964,10 @@ export function useCopilotStream({
     sendMessage,
     stop,
     status,
-    error: isReconnecting || isUserStopping ? undefined : error,
+    error:
+      isReconnecting || isUserStopping || pendingResumes > 0
+        ? undefined
+        : error,
     isReconnecting,
     isFinishProbing,
     isRestoringActiveSession,

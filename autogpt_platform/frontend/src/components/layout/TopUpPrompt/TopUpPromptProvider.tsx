@@ -4,7 +4,9 @@ import { ReactNode, useEffect, useState } from "react";
 
 import useCredits from "@/hooks/useCredits";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
-import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
+import { usePlatformPayment } from "@/hooks/usePlatformPayment";
+import { useActiveOrgWallet } from "@/services/org-team/useActiveOrgWallet";
+import { useOnboarding } from "@/providers/onboarding/onboarding-provider";
 
 import { DailyTopUpAutoOpener } from "./DailyTopUpAutoOpener";
 import { TopUpDialog } from "./TopUpDialog/TopUpDialog";
@@ -17,11 +19,16 @@ interface Props {
 export function TopUpPromptProvider({ children }: Props) {
   const { user, isLoggedIn } = useAuth();
   const identityKey = user?.id ?? null;
-  const isBillingEnabled = useGetFlag(Flag.ENABLE_PLATFORM_PAYMENT);
+  const { isPaymentEnabled: isBillingEnabled } = usePlatformPayment();
+  // A team organization's credits can't be bought, so nothing here nudges
+  // anyone to top one up.
+  const { isTeamOrg } = useActiveOrgWallet();
+  const canPromptTopUp = isLoggedIn && !isTeamOrg;
+  const { isOnboardingComplete } = useOnboarding();
   const { credits, autoTopUpConfig } = useCredits({
     identityKey,
-    fetchInitialCredits: isLoggedIn,
-    fetchInitialAutoTopUpConfig: isLoggedIn,
+    fetchInitialCredits: canPromptTopUp,
+    fetchInitialAutoTopUpConfig: canPromptTopUp,
   });
 
   // Backend treats amount === 0 as disabled, so auto-refill only actually
@@ -33,8 +40,11 @@ export function TopUpPromptProvider({ children }: Props) {
   // spuriously. It is also fail-closed by design: if GET /credits/auto-top-up
   // errors, autoTopUpConfig stays null and the prompt stays hidden, rather than
   // risk nudging a user who actually has auto-refill enabled.
+  // A new account has 0 credits until onboarding sets up its plan.
   const isOutOfCredits =
     !!isBillingEnabled &&
+    !isTeamOrg &&
+    isOnboardingComplete === true &&
     credits !== null &&
     credits <= 0 &&
     autoTopUpConfig !== null &&
@@ -59,7 +69,11 @@ export function TopUpPromptProvider({ children }: Props) {
       value={{ isOutOfCredits, openTopUp, closeTopUp }}
     >
       {children}
-      <TopUpDialog isOpen={isOpen} onClose={closeTopUp} />
+      <TopUpDialog
+        key={identityKey ?? "anonymous"}
+        isOpen={isOpen && !isTeamOrg}
+        onClose={closeTopUp}
+      />
       {isOutOfCredits && <DailyTopUpAutoOpener />}
     </TopUpPromptContext.Provider>
   );

@@ -1,12 +1,14 @@
 import logging
 import urllib.parse
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from typing import Literal
 
 import autogpt_libs.auth
 import fastapi
 import fastapi.responses
 import prisma.enums
+from autogpt_libs.auth.permissions import OrgAction, TeamAction
 from fastapi import Depends, Query, Security
 from pydantic import BaseModel
 from starlette.datastructures import Headers
@@ -15,17 +17,19 @@ import backend.data.graph
 import backend.util.json
 from backend.api.features.search import hybrid_search as search_engine
 from backend.api.features.search.rate_limit import enforce_public_search_rate_limit
+from backend.api.live_auth import requires_live_resource_permission
 from backend.api.utils.client_ip import ClientIP
-from backend.copilot.rate_limit import enforce_payment_paywall
+from backend.data.db_accessors import credit_db
+from backend.data.entitlement import enforce_payment_paywall
 from backend.util.exceptions import NotFoundError
-from backend.util.models import Pagination
+from backend.util.models import MAX_PAGE, MAX_PAGE_SIZE, Pagination
 from backend.util.product_analytics import track_listing_downloaded
 
 from . import cache as store_cache
 from . import categories as store_categories
 from . import db as store_db
 from . import image_gen as store_image_gen
-from . import local_media
+from . import live_submission, local_media
 from . import media as store_media
 from . import model as store_model
 from . import submission_media
@@ -34,11 +38,40 @@ logger = logging.getLogger(__name__)
 
 router = fastapi.APIRouter()
 
+# The request's org (and team) must let the caller see its workflows to list
+# its submissions, and publish them to submit, edit or withdraw one.
+_view_submissions = autogpt_libs.auth.requires_resource_permission(
+    autogpt_libs.auth.OrgAction.VIEW_RESOURCES,
+    autogpt_libs.auth.TeamAction.VIEW_AGENTS,
+)
+_publish_submissions = autogpt_libs.auth.requires_resource_permission(
+    autogpt_libs.auth.OrgAction.PUBLISH_TO_STORE,
+    autogpt_libs.auth.TeamAction.PUBLISH_AGENTS,
+)
+
 SubmissionSortKey = Literal["submitted", "runs"]
 SubmissionSortDir = Literal["asc", "desc"]
+PUBLIC_SEARCH_CONTENT_TYPES = (
+    prisma.enums.ContentType.STORE_AGENT,
+    prisma.enums.ContentType.BLOCK,
+    prisma.enums.ContentType.DOCUMENTATION,
+)
+_PUBLIC_SEARCH_CONTENT_TYPE_SET = frozenset(PUBLIC_SEARCH_CONTENT_TYPES)
 
-# Same bound as global search: caps what one query can cost to embed.
-MAX_SEARCH_QUERY_LENGTH = 512
+
+@asynccontextmanager
+async def _live_store_media_action(
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+) -> AsyncIterator[None]:
+    """The action, once a check says *user_id* may still create in the
+    workspace; a 403 otherwise."""
+    if not await credit_db().has_live_resource_access(
+        user_id, organization_id, team_id, "create"
+    ):
+        raise fastapi.HTTPException(status_code=403, detail="Access revoked")
+    yield
 
 
 ##############################################
@@ -90,13 +123,13 @@ async def update_or_create_profile(
 )
 async def unified_search(
     client: ClientIP,
-    query: str = Query(max_length=MAX_SEARCH_QUERY_LENGTH),
+    query: str = Query(max_length=search_engine.MAX_SEARCH_QUERY_LENGTH),
     content_types: list[prisma.enums.ContentType] | None = Query(
         default=None,
         description="Content types to search. If not specified, searches all.",
     ),
-    page: int = Query(ge=1, default=1),
-    page_size: int = Query(ge=1, default=20),
+    page: int = Query(ge=1, le=MAX_PAGE, default=1),
+    page_size: int = Query(ge=1, le=MAX_PAGE_SIZE, default=20),
     user_id: str | None = Security(
         autogpt_libs.auth.get_optional_user_id, use_cache=False
     ),
@@ -107,6 +140,18 @@ async def unified_search(
 
     Combines semantic (embedding-based) and lexical (text-based) search for best results.
     """
+    if content_types is None:
+        content_types = list(PUBLIC_SEARCH_CONTENT_TYPES)
+    elif private_types := set(content_types) - _PUBLIC_SEARCH_CONTENT_TYPE_SET:
+        raise fastapi.HTTPException(
+            status_code=422,
+            detail=(
+                "Store search only supports public content types: "
+                + ", ".join(
+                    sorted(content_type.value for content_type in private_types)
+                )
+            ),
+        )
     await enforce_public_search_rate_limit(client, user_id=user_id)
 
     # Perform unified hybrid search
@@ -168,15 +213,15 @@ async def get_agents(
     category: str | None = Query(default=None, description="Filter agents by category"),
     search_query: str | None = Query(
         default=None,
-        max_length=MAX_SEARCH_QUERY_LENGTH,
+        max_length=search_engine.MAX_SEARCH_QUERY_LENGTH,
         description="Literal + semantic search on names and descriptions",
     ),
     sorted_by: store_db.StoreAgentsSortOptions | None = Query(
         default=None,
         description="Property to sort results by. Ignored if search_query is provided.",
     ),
-    page: int = Query(ge=1, default=1),
-    page_size: int = Query(ge=1, default=20),
+    page: int = Query(ge=1, le=MAX_PAGE, default=1),
+    page_size: int = Query(ge=1, le=MAX_PAGE_SIZE, default=20),
     user_id: str | None = Security(
         autogpt_libs.auth.get_optional_user_id, use_cache=False
     ),
@@ -265,6 +310,8 @@ async def post_user_review_for_agent(
 
     created_review = await store_db.create_store_review(
         user_id=user_id,
+        username=username,
+        agent_name=agent_name,
         store_listing_version_id=review.store_listing_version_id,
         score=review.score,
         comments=review.comments,
@@ -294,9 +341,13 @@ async def get_agent_by_listing_version(
 )
 async def get_graph_meta_by_store_listing_version_id(
     store_listing_version_id: str,
+    user_id: str = Security(autogpt_libs.auth.get_user_id),
 ) -> backend.data.graph.GraphModelWithoutNodes:
     """Get outline of graph belonging to a specific marketplace listing version"""
-    graph = await store_db.get_available_graph(store_listing_version_id)
+    # Its creator may also read a version that isn't public yet.
+    graph = await store_db.get_available_graph(
+        store_listing_version_id, user_id=user_id
+    )
     # Public outline: it names the workflow, not the account that published it.
     return graph.shared_copy()
 
@@ -346,7 +397,7 @@ async def get_creators(
         default=None, description="Literal + semantic search on names and descriptions"
     ),
     sorted_by: store_db.StoreCreatorsSortOptions | None = None,
-    page: int = Query(ge=1, default=1),
+    page: int = Query(ge=1, le=MAX_PAGE, default=1),
     page_size: int = Query(ge=1, le=100, default=20),
 ) -> store_model.CreatorsResponse:
     """List or search marketplace creators"""
@@ -385,8 +436,11 @@ async def get_creator(username: str) -> store_model.CreatorDetails:
 )
 async def get_my_unpublished_agents(
     user_id: str = Security(autogpt_libs.auth.get_user_id),
-    page: int = Query(ge=1, default=1),
-    page_size: int = Query(ge=1, default=20),
+    ctx: autogpt_libs.auth.RequestContext = requires_live_resource_permission(
+        OrgAction.VIEW_RESOURCES, TeamAction.VIEW_AGENTS
+    ),
+    page: int = Query(ge=1, le=MAX_PAGE, default=1),
+    page_size: int = Query(ge=1, le=MAX_PAGE_SIZE, default=20),
     sort_by: store_model.MyAgentsSortBy = Query(
         default=store_model.MyAgentsSortBy.MOST_RECENT
     ),
@@ -399,6 +453,8 @@ async def get_my_unpublished_agents(
         page_size=page_size,
         sort_by=sort_by,
         search_query=search_query,
+        organization_id=ctx.org_id,
+        team_id_restriction=ctx.team_id,
     )
     return agents
 
@@ -412,17 +468,18 @@ async def get_my_unpublished_agents(
 async def delete_submission(
     submission_id: str,
     user_id: str = Security(autogpt_libs.auth.get_user_id),
-    ctx: autogpt_libs.auth.RequestContext = Security(
-        autogpt_libs.auth.get_request_context
+    ctx: autogpt_libs.auth.RequestContext = requires_live_resource_permission(
+        OrgAction.PUBLISH_TO_STORE, TeamAction.PUBLISH_AGENTS
     ),
 ) -> bool:
     """Delete a marketplace listing submission"""
-    result = await store_db.delete_store_submission(
+    await store_db.delete_store_submission_or_raise(
         user_id=user_id,
         store_listing_version_id=submission_id,
         organization_id=getattr(ctx, "org_id", None),
+        team_id_restriction=ctx.team_id,
     )
-    return result
+    return True
 
 
 @router.get(
@@ -433,11 +490,11 @@ async def delete_submission(
 )
 async def get_submissions(
     user_id: str = Security(autogpt_libs.auth.get_user_id),
-    ctx: autogpt_libs.auth.RequestContext = Security(
-        autogpt_libs.auth.get_request_context
+    ctx: autogpt_libs.auth.RequestContext = requires_live_resource_permission(
+        OrgAction.VIEW_RESOURCES, TeamAction.VIEW_AGENTS
     ),
-    page: int = Query(ge=1, default=1),
-    page_size: int = Query(ge=1, default=20),
+    page: int = Query(ge=1, le=MAX_PAGE, default=1),
+    page_size: int = Query(ge=1, le=MAX_PAGE_SIZE, default=20),
     search_query: str | None = Query(default=None, max_length=100),
     statuses: str | None = Query(default=None),
     sort_key: SubmissionSortKey | None = Query(default=None),
@@ -454,6 +511,7 @@ async def get_submissions(
         statuses=parsed_statuses,
         sort_key=sort_key,
         sort_dir=sort_dir,
+        team_id_restriction=ctx.team_id,
     )
     return listings
 
@@ -479,6 +537,30 @@ def _parse_status_filter(
         raise fastapi.HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+@router.get(
+    "/submissions/live/{graph_id}",
+    summary="Get my live submission",
+    tags=["store", "private"],
+    dependencies=[Security(autogpt_libs.auth.requires_user)],
+)
+async def get_live_submission(
+    graph_id: str,
+    user_id: str = Security(autogpt_libs.auth.get_user_id),
+    ctx: autogpt_libs.auth.RequestContext = requires_live_resource_permission(
+        OrgAction.VIEW_RESOURCES, TeamAction.VIEW_AGENTS
+    ),
+) -> store_model.LiveStoreSubmission | None:
+    """The version of your listing for this workflow that the Marketplace
+    shows, with its recommended schedule, or null when the workflow has no
+    listing of yours or none of it is live."""
+    return await live_submission.get_live_submission(
+        user_id=user_id,
+        graph_id=graph_id,
+        organization_id=getattr(ctx, "org_id", None),
+        team_id=getattr(ctx, "team_id", None),
+    )
+
+
 @router.post(
     "/submissions",
     summary="Create store submission",
@@ -491,16 +573,11 @@ def _parse_status_filter(
 async def create_submission(
     submission_request: store_model.StoreSubmissionRequest,
     user_id: str = Security(autogpt_libs.auth.get_user_id),
-    ctx: autogpt_libs.auth.RequestContext = Security(
-        autogpt_libs.auth.get_request_context
+    ctx: autogpt_libs.auth.RequestContext = requires_live_resource_permission(
+        OrgAction.PUBLISH_TO_STORE, TeamAction.PUBLISH_AGENTS
     ),
 ) -> store_model.StoreSubmission:
     """Submit a new marketplace listing for review"""
-    # Defensive: ``ctx`` may be the unresolved ``Security()`` sentinel when
-    # this function is invoked outside FastAPI's dependency-injection path
-    # (e.g. some integration tests). ``getattr`` with a default returns
-    # None instead of raising AttributeError on the sentinel.
-    org_id = getattr(ctx, "org_id", None)
     result = await store_db.create_store_submission(
         user_id=user_id,
         graph_id=submission_request.graph_id,
@@ -516,7 +593,8 @@ async def create_submission(
         categories=submission_request.categories,
         changes_summary=submission_request.changes_summary or "Initial Submission",
         recommended_schedule_cron=submission_request.recommended_schedule_cron,
-        organization_id=org_id,
+        organization_id=ctx.org_id,
+        team_id_restriction=ctx.team_id,
     )
     return result
 
@@ -534,8 +612,8 @@ async def edit_submission(
     store_listing_version_id: str,
     submission_request: store_model.StoreSubmissionEditRequest,
     user_id: str = Security(autogpt_libs.auth.get_user_id),
-    ctx: autogpt_libs.auth.RequestContext = Security(
-        autogpt_libs.auth.get_request_context
+    ctx: autogpt_libs.auth.RequestContext = requires_live_resource_permission(
+        OrgAction.PUBLISH_TO_STORE, TeamAction.PUBLISH_AGENTS
     ),
 ) -> store_model.StoreSubmission:
     """Update a pending marketplace listing submission"""
@@ -543,6 +621,7 @@ async def edit_submission(
         user_id=user_id,
         store_listing_version_id=store_listing_version_id,
         organization_id=getattr(ctx, "org_id", None),
+        team_id_restriction=ctx.team_id,
         name=submission_request.name,
         video_url=submission_request.video_url,
         agent_output_demo_url=submission_request.agent_output_demo_url,
@@ -602,13 +681,17 @@ def get_store_media(
 async def upload_submission_media(
     file: fastapi.UploadFile,
     user_id: str = Security(autogpt_libs.auth.get_user_id),
+    ctx: autogpt_libs.auth.RequestContext = requires_live_resource_permission(
+        OrgAction.PUBLISH_TO_STORE, TeamAction.PUBLISH_AGENTS
+    ),
     purpose: Literal["submission", "expert-avatar"] = "submission",
 ) -> str:
     """Upload media for a marketplace listing submission or Expert appearance."""
 
-    return await store_media.upload_media(
-        user_id=user_id, file=file, is_avatar=purpose == "expert-avatar"
-    )
+    async with _live_store_media_action(user_id, ctx.org_id, ctx.team_id):
+        return await store_media.upload_media(
+            user_id=user_id, file=file, is_avatar=purpose == "expert-avatar"
+        )
 
 
 @router.get(
@@ -644,13 +727,14 @@ async def get_private_submission_media(
     user: autogpt_libs.auth.User = Security(autogpt_libs.auth.requires_user),
 ) -> fastapi.Response:
     """
-    Serve a user's private media to them, to members of an organization they
-    share, and to admins. Anyone else gets a 404, as if it did not exist.
+    Serve a user's private media to them, to admins, and to members of an
+    organization whose own submission shows this file. Anyone else gets a 404,
+    as if it did not exist.
     """
     content_type = local_media.content_type_for_filename(filename)
     if content_type is None:
         raise NotFoundError("Media not found")
-    if not await submission_media.can_read(user, owner_user_id):
+    if not await submission_media.can_read(user, owner_user_id, media_type, filename):
         raise NotFoundError("Media not found")
     try:
         metadata = await submission_media.metadata(owner_user_id, media_type, filename)
@@ -761,42 +845,51 @@ class ImageURLResponse(BaseModel):
 async def generate_image(
     graph_id: str,
     user_id: str = Security(autogpt_libs.auth.get_user_id),
+    ctx: autogpt_libs.auth.RequestContext = requires_live_resource_permission(
+        OrgAction.PUBLISH_TO_STORE, TeamAction.PUBLISH_AGENTS
+    ),
 ) -> ImageURLResponse:
     """
     Generate an image for a marketplace listing submission based on the properties
     of a given graph.
     """
-    graph = await backend.data.graph.get_graph(
-        graph_id=graph_id, version=None, user_id=user_id
-    )
+    async with _live_store_media_action(user_id, ctx.org_id, ctx.team_id):
+        graph = await backend.data.graph.get_graph(
+            graph_id=graph_id,
+            version=None,
+            user_id=user_id,
+            organization_id=ctx.org_id,
+            team_id=ctx.team_id,
+        )
 
-    if not graph:
-        raise NotFoundError(f"Agent graph #{graph_id} not found")
-    # Use .jpeg here since we are generating JPEG images
-    filename = f"agent_{graph_id}.jpeg"
+        if not graph:
+            raise NotFoundError(f"Agent graph #{graph_id} not found")
+        filename = f"agent_{graph_id}.jpeg"
 
-    try:
-        existing_url = await store_media.check_media_exists(user_id, filename)
-    except Exception:
-        logger.exception(f"Could not check for an existing image of graph {graph_id}")
-        existing_url = None
-    if existing_url:
-        logger.info(f"Using existing image for agent graph {graph_id}")
-        return ImageURLResponse(image_url=existing_url)
-    # Generate agent image as JPEG
-    image = await store_image_gen.generate_agent_image(agent=graph)
+        try:
+            existing_url = await store_media.check_media_exists(user_id, filename)
+        except Exception:
+            logger.exception(
+                f"Could not check for an existing image of graph {graph_id}"
+            )
+            existing_url = None
+        if existing_url:
+            logger.info(f"Using existing image for agent graph {graph_id}")
+            return ImageURLResponse(image_url=existing_url)
+        # Generate agent image as JPEG
+        image = await store_image_gen.generate_agent_image(agent=graph, user_id=user_id)
 
-    # Create UploadFile with the correct filename and content_type
-    image_file = fastapi.UploadFile(
-        file=image,
-        filename=filename,
-        headers=Headers({"content-type": "image/jpeg"}),
-    )
-    image_url = await store_media.upload_media(
-        user_id=user_id, file=image_file, use_file_name=True
-    )
+        # Create UploadFile with the correct filename and content_type
+        image_file = fastapi.UploadFile(
+            file=image,
+            filename=filename,
+            headers=Headers({"content-type": "image/jpeg"}),
+        )
+        image_url = await store_media.upload_media(
+            user_id=user_id, file=image_file, use_file_name=True
+        )
 
-    return ImageURLResponse(image_url=image_url)
+        return ImageURLResponse(image_url=image_url)
 
 
 ##############################################
@@ -809,8 +902,11 @@ async def generate_image(
     summary="Get cache metrics in Prometheus format",
     tags=["store", "metrics"],
     response_class=fastapi.responses.PlainTextResponse,
+    dependencies=[Security(autogpt_libs.auth.requires_admin_user)],
 )
-async def get_cache_metrics():
+# Not async: cache_info() scans Redis with the blocking client, so this runs in
+# FastAPI's thread pool rather than on the event loop.
+def get_cache_metrics():
     """
     Get cache metrics in Prometheus text format.
 

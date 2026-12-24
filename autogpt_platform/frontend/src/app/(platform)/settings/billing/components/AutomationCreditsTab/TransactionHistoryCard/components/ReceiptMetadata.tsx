@@ -5,12 +5,16 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import {
   formatActivityDate,
+  isSomeoneElses,
   statusLabel,
   taskHref,
   type Transaction,
 } from "../helpers";
 
 type Props = { transaction: Transaction };
+
+const WITHHELD_NOTE =
+  "Only the person who ran it, their team's admins, and the owner and admins see what it was for";
 
 export function ReceiptMetadata({ transaction }: Props) {
   const started = formatActivityDate(transaction.execution_started_at);
@@ -21,7 +25,7 @@ export function ReceiptMetadata({ transaction }: Props) {
       <div className="flex flex-wrap gap-x-6 gap-y-3">
         {transaction.execution_status && (
           <div className="flex flex-col items-start gap-1">
-            <Text variant="small" className="text-foreground-secondary">
+            <Text variant="small" tone="secondary">
               Run status
             </Text>
             <Badge
@@ -80,7 +84,7 @@ function MetadataField({
 }) {
   return (
     <div className="flex flex-col gap-1">
-      <Text variant="small" className="text-foreground-secondary">
+      <Text variant="small" tone="secondary">
         {label}
       </Text>
       <Text variant="small" title={title}>
@@ -109,6 +113,24 @@ function ReceiptDestination({ transaction }: Props) {
       </Button>
     );
   }
+  if (transaction.details_hidden)
+    return (
+      <Text variant="small" tone="secondary">
+        {WITHHELD_NOTE}
+      </Text>
+    );
+  // Only a usage charge was a run or a conversation. A receipt for credits
+  // added, granted or refunded gets no note about opening one, whoever
+  // started it.
+  if (transaction.transaction_type !== "USAGE") return null;
+  if (isSomeoneElses(transaction))
+    return (
+      <Text variant="small" tone="secondary">
+        {transaction.activity_type === "copilot_tools"
+          ? "Only its owner can open the conversation"
+          : "Only the person who ran it can open the run"}
+      </Text>
+    );
   if (transaction.activity_type === "agent_run") {
     const label = transaction.library_agent_id
       ? "Run unavailable"
@@ -116,14 +138,14 @@ function ReceiptDestination({ transaction }: Props) {
         ? "Not in your library"
         : "Workflow and run unavailable";
     return (
-      <Text variant="small" className="text-foreground-secondary">
+      <Text variant="small" tone="secondary">
         {label}
       </Text>
     );
   }
   if (transaction.activity_type === "copilot_tools")
     return (
-      <Text variant="small" className="text-foreground-secondary">
+      <Text variant="small" tone="secondary">
         Conversation unavailable
       </Text>
     );

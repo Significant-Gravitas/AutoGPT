@@ -56,6 +56,7 @@ from .tenancy import (
     require_auth,
     require_paid_permission,
     require_permission,
+    within_tenant,
 )
 
 logger = logging.getLogger(__name__)
@@ -259,7 +260,7 @@ async def get_profile(
             detail="Profile not found",
         )
 
-    creator = await store_cache.get_cached_creator_details(username=profile.username)
+    creator = await store_db.get_store_creator(profile.username, include_unlisted=True)
     return MarketplaceCreatorDetails.from_internal(creator)
 
 
@@ -307,10 +308,14 @@ async def list_submissions(
         page=page.page,
         page_size=page.limit,
         organization_id=auth.organization_id,
+        team_id_restriction=auth.team_id_restriction,
     )
 
     return page.paged(
-        [MarketplaceAgentSubmission.from_internal(s) for s in result.submissions],
+        [
+            MarketplaceAgentSubmission.from_internal(s)
+            for s in within_tenant(result.submissions, auth)
+        ],
         total_count=result.pagination.total_items,
     )
 
@@ -344,6 +349,9 @@ async def create_submission(
         changes_summary=request.changes_summary or "Initial Submission",
         recommended_schedule_cron=request.recommended_schedule_cron,
         organization_id=auth.organization_id,
+        # The team the request acts in: the key's own, or the one it picks
+        # with X-Team-Id, where the workflow is looked for.
+        team_id_restriction=auth.team_id,
     )
 
     return MarketplaceAgentSubmission.from_internal(submission)
@@ -379,6 +387,7 @@ async def edit_submission(
         recommended_schedule_cron=request.recommended_schedule_cron,
         instructions=request.instructions,
         organization_id=auth.organization_id,
+        team_id_restriction=auth.team_id_restriction,
     )
     return MarketplaceAgentSubmission.from_internal(submission)
 
@@ -399,6 +408,7 @@ async def delete_submission(
         user_id=auth.user_id,
         store_listing_version_id=version_id,
         organization_id=auth.organization_id,
+        team_id_restriction=auth.team_id_restriction,
     )
 
 

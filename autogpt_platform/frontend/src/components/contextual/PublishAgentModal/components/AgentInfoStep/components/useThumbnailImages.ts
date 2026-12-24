@@ -3,14 +3,18 @@ import { useState, useRef, useEffect } from "react";
 import { postV2GenerateSubmissionImage } from "@/app/api/__generated__/endpoints/store/store";
 import { resolveResponse } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import {
   isFileTooLarge,
   SUBMISSION_MEDIA_MAX_SIZE_MB,
   uploadSubmissionMediaDirect,
 } from "@/lib/direct-upload";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 
 interface UseThumbnailImagesProps {
   agentId: string | null;
+  organizationId: string | null;
+  teamId: string | null;
   onImagesChange: (images: string[]) => void;
   initialImages?: string[];
   initialSelectedImage?: string | null;
@@ -18,6 +22,8 @@ interface UseThumbnailImagesProps {
 
 export function useThumbnailImages({
   agentId,
+  organizationId,
+  teamId,
   onImagesChange,
   initialImages = [],
   initialSelectedImage = null,
@@ -112,7 +118,10 @@ export function useThumbnailImages({
 
     setIsUploading(true);
     try {
-      const imageUrl = await uploadSubmissionMediaDirect(file);
+      const imageUrl = await uploadSubmissionMediaDirect(file, {
+        organizationId,
+        teamId,
+      });
 
       setImagesWithValidation([...images, imageUrl]);
       if (!selectedImage) {
@@ -142,7 +151,10 @@ export function useThumbnailImages({
         throw new Error("Workflow ID is required");
       }
       const { image_url } = await resolveResponse(
-        postV2GenerateSubmissionImage({ graph_id: agentId }),
+        postV2GenerateSubmissionImage(
+          { graph_id: agentId },
+          getTenantRequestInit(organizationId, teamId),
+        ),
       );
       setImagesWithValidation([...images, image_url]);
       if (!selectedImage) {
@@ -153,6 +165,15 @@ export function useThumbnailImages({
         toastIfPlanRequired(error, "Generating an image needs an active plan")
       )
         return;
+      if (error instanceof ApiError && error.status === 429) {
+        toast({
+          title: "Daily image limit reached",
+          description:
+            "You can generate more within 24 hours. Until then, upload an image instead.",
+          variant: "destructive",
+        });
+        return;
+      }
       toast({
         title: "Generation failed",
         description: "Failed to generate image. Please try again.",

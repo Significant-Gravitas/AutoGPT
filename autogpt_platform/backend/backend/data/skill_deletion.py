@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from backend.data.db import query_raw_with_schema, transaction
 from backend.data.skill_content_approvals import content_approvals_json
 from backend.data.skill_learning import owner_key_for
+from backend.data.skill_owner_keys import canonical_owner_key, find_head_row
 from backend.data.skill_publication_settlement import settle_publication_in
 from backend.data.skill_version_files import version_files_json
 from backend.data.skill_versions import (
@@ -65,6 +66,7 @@ async def record_skill_deletion(
     expected_current_version_id: str | None,
     behaviors: list[DeletedBehavior],
     actor_user_id: str | None,
+    organization_id: str | None = None,
 ) -> SkillDeletion:
     """End *skill_name*'s history and suppress *behaviors*, or change nothing.
 
@@ -87,6 +89,7 @@ async def record_skill_deletion(
                 expected_current_version_id=expected_current_version_id,
                 behaviors=behaviors,
                 actor_user_id=actor_user_id,
+                organization_id=organization_id,
             )
     except (_HeadChanged, prisma.errors.UniqueViolationError):
         return SkillDeletion(committed=False)
@@ -101,22 +104,23 @@ async def _record(
     expected_current_version_id: str | None,
     behaviors: list[DeletedBehavior],
     actor_user_id: str | None,
+    organization_id: str | None = None,
 ) -> SkillDeletion:
-    owner_key = owner_key_for(expert_id)
-    head = await tx.skillhead.find_unique(
-        where={
-            "userId_ownerKey_skillName": {
-                "userId": user_id,
-                "ownerKey": owner_key,
-                "skillName": skill_name,
-            }
-        }
-    )
+    owner_key = owner_key_for(expert_id, organization_id=organization_id)
+    head = await find_head_row(tx, user_id, owner_key, skill_name)
     current_id = head.currentVersionId if head is not None else None
     if current_id != expected_current_version_id:
         raise _HeadChanged()
     if behaviors:
-        await _suppress(tx, user_id, expert_id, skill_name, behaviors, actor_user_id)
+        await _suppress(
+            tx,
+            user_id,
+            expert_id,
+            skill_name,
+            behaviors,
+            actor_user_id,
+            organization_id=organization_id,
+        )
     if head is None:
         # A skill saved before version history has no head. It gets one, so
         # the deletion is on record and a learning run that read the package
@@ -125,6 +129,7 @@ async def _record(
             data={
                 "userId": user_id,
                 "expertId": expert_id,
+                "organizationId": organization_id,
                 "ownerKey": owner_key,
                 "skillName": skill_name,
             }
@@ -178,13 +183,16 @@ async def _suppress(
     skill_name: str,
     behaviors: list[DeletedBehavior],
     actor_user_id: str | None,
+    *,
+    organization_id: str | None = None,
 ) -> None:
     await tx.skillsuppression.create_many(
         data=[
             {
                 "userId": user_id,
                 "expertId": expert_id,
-                "ownerKey": owner_key_for(expert_id),
+                "organizationId": organization_id,
+                "ownerKey": owner_key_for(expert_id, organization_id=organization_id),
                 "skillName": skill_name,
                 "behaviorFingerprint": behavior.behavior_fingerprint,
                 "behaviorTokens": list(behavior.behavior_tokens),
@@ -207,10 +215,11 @@ async def _append_marker(
         data={
             "userId": head.userId,
             "expertId": head.expertId,
-            "ownerKey": head.ownerKey,
+            "organizationId": head.organizationId,
+            "ownerKey": canonical_owner_key(head.ownerKey, head.organizationId),
             "skillName": head.skillName,
             "headId": head.id,
-            "version": await next_version_number(head.id),
+            "version": await next_version_number(head.id, client=tx),
             "content": "",
             "contentHash": content_hash(""),
             "packageFiles": version_files_json(None),

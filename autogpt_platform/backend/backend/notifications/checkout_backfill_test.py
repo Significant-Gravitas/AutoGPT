@@ -114,7 +114,7 @@ def test_an_address_mailerlite_would_refuse_is_skipped():
 @pytest.mark.asyncio
 async def test_each_opener_is_one_paced_upsert_into_the_group(monkeypatch, caplog):
     sleep = AsyncMock()
-    monkeypatch.setattr(checkout_backfill.asyncio, "sleep", sleep)
+    monkeypatch.setattr(checkout_backfill, "sleep", sleep)
     plan = checkout_backfill.plan(
         [_opener(email="a@acme.com"), _opener(email="b@acme.com")], {}, {}
     )
@@ -145,7 +145,7 @@ async def test_a_live_write_made_during_the_run_is_not_overwritten(monkeypatch):
     """Planned from an early snapshot as Indian by timezone; while the run
     went on, the live event recorded a German billing address. The write is
     merged against a fresh read, so Germany and the exclusion stay."""
-    monkeypatch.setattr(checkout_backfill.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(checkout_backfill, "sleep", AsyncMock())
     opener = _opener()
     plan = checkout_backfill.plan([opener], current={}, members={})
     fresh = {
@@ -173,7 +173,7 @@ async def test_a_live_write_made_during_the_run_is_not_overwritten(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_someone_already_up_to_date_is_skipped(monkeypatch):
-    monkeypatch.setattr(checkout_backfill.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(checkout_backfill, "sleep", AsyncMock())
     opener = _opener()
     plan = checkout_backfill.plan(
         [opener], current={"sam@acme.com": {}}, members={"sam@acme.com": "1"}
@@ -194,7 +194,7 @@ async def test_someone_already_up_to_date_is_skipped(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_failed_reread_is_counted_and_retried_later(monkeypatch, caplog):
-    monkeypatch.setattr(checkout_backfill.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(checkout_backfill, "sleep", AsyncMock())
     plan = checkout_backfill.plan([_opener()], current={}, members={})
     client = MagicMock(post=AsyncMock())
     with (
@@ -229,7 +229,7 @@ async def test_a_failed_write_is_counted_and_the_run_goes_on(monkeypatch, caplog
     """A network error on one person's write must not end a run of
     thousands: it is counted, logged without the address, and the next
     person is still written."""
-    monkeypatch.setattr(checkout_backfill.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(checkout_backfill, "sleep", AsyncMock())
     plan = checkout_backfill.plan(
         [_opener(email="a@acme.com"), _opener(email="b@acme.com")], {}, {}
     )
@@ -264,7 +264,7 @@ def _now_with(**update):
 
 
 async def _apply_with(monkeypatch, plan, *, held, refresh, kept_out=None):
-    monkeypatch.setattr(checkout_backfill.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(checkout_backfill, "sleep", AsyncMock())
     client = MagicMock(post=AsyncMock(return_value=MagicMock(status=200)))
     with (
         patch.object(checkout_backfill, "_client", return_value=client),

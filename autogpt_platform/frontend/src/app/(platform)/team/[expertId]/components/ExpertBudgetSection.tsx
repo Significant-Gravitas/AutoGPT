@@ -3,13 +3,14 @@
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
-import { creditsToUsdLabel } from "@/lib/credits";
 import { cn } from "@/lib/utils";
 import { PencilEdit02Icon } from "@hugeicons/core-free-icons";
 import { useState } from "react";
 import { SpendMeter } from "../../components/ExpertTeamCard/components/SpendMeter";
-import { getWeeklySpend } from "../../helpers";
+import { getWeeklySpend, getWeeklySpendLabel } from "../../helpers";
 import { EditBudgetDialog } from "./EditBudgetDialog/EditBudgetDialog";
+import { ShortWindowMeter } from "./ShortWindowMeter";
+import { useResetBudgetWindow } from "./useResetBudgetWindow";
 
 interface Props {
   expert: Expert;
@@ -21,6 +22,10 @@ interface Props {
 export function ExpertBudgetSection({ expert, color, className }: Props) {
   const weeklySpend = getWeeklySpend(expert);
   const [isEditOpen, setIsEditOpen] = useState(false);
+  const { reset: resetWeek, isPending: isResettingWeek } = useResetBudgetWindow(
+    expert,
+    "week",
+  );
 
   return (
     <section
@@ -28,18 +33,19 @@ export function ExpertBudgetSection({ expert, color, className }: Props) {
       style={
         color
           ? {
-              color: `color-mix(in srgb, ${color} 55%, rgb(var(--color-secondary-foreground)))`,
+              // oxlint-disable-next-line design-system/no-inline-styles -- tinted by the expert's own colour, which is runtime data
+              color: `color-mix(in srgb, ${color} 55%, rgb(var(--color-foreground-strong)))`,
             }
           : undefined
       }
       className={cn("flex w-full shrink-0 flex-col gap-1.5", className)}
     >
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex items-center justify-between gap-2 tabular-nums">
         <div className="flex items-center gap-1">
           <Text
-            variant="body-medium"
-            tone="secondary"
-            className={cn(color && "!text-inherit")}
+            variant="body"
+            weight="medium"
+            tone={color ? "inherit" : "secondary"}
           >
             Budget
           </Text>
@@ -47,21 +53,40 @@ export function ExpertBudgetSection({ expert, color, className }: Props) {
             type="button"
             variant="ghost"
             size="icon-xs"
+            shape="sharp"
             leadingIcon={PencilEdit02Icon}
             aria-label="Edit budget"
-            className={cn(color && "text-inherit hover:bg-surface/50")}
+            tone={color ? "inherit" : undefined}
+            // oxlint-disable-next-line design-system/no-restyle -- the ghost Button has no variant with a tinted card's translucent hover
+            className={cn(color && "hover:bg-surface/50")}
             onClick={() => setIsEditOpen(true)}
           />
         </div>
-        <Text
-          variant="body-medium"
-          tone="secondary"
-          className={cn("tabular-nums", color && "!text-inherit")}
-        >
-          {weeklySpend
-            ? `${creditsToUsdLabel(weeklySpend.spent)} / ${creditsToUsdLabel(weeklySpend.budget)}`
-            : "No budget"}
-        </Text>
+        <div className="flex items-center gap-1">
+          <Text
+            variant="body"
+            weight="medium"
+            tone={color ? "inherit" : "secondary"}
+          >
+            {getWeeklySpendLabel(expert)}
+          </Text>
+          {/* Enabled at $0 too: a weekly-budget pause can outlast its count,
+              into a new week or past a reset whose resume failed, and this
+              Reset is what lifts it. */}
+          {weeklySpend ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="small"
+              aria-label="Reset weekly spend"
+              tone={color ? "inherit" : undefined}
+              loading={isResettingWeek}
+              onClick={resetWeek}
+            >
+              Reset
+            </Button>
+          ) : null}
+        </div>
       </div>
       <SpendMeter
         spent={weeklySpend?.spent ?? 0}
@@ -69,6 +94,8 @@ export function ExpertBudgetSection({ expert, color, className }: Props) {
         muted={!weeklySpend}
         color={color}
       />
+      <ShortWindowMeter expert={expert} window="fivehour" color={color} />
+      <ShortWindowMeter expert={expert} window="day" color={color} />
       <EditBudgetDialog
         expert={expert}
         open={isEditOpen}

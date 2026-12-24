@@ -1,10 +1,17 @@
 import { getSystemHeaders } from "@/lib/impersonation";
 import { getPostHogSessionHeader } from "@/services/analytics/posthog-request-context";
 import { getWebSocketToken } from "@/lib/auth/actions";
+import { getOrgContextHeaders } from "@/services/org-team/headers";
+import {
+  ORG_HEADER_NAME,
+  TEAM_HEADER_NAME,
+} from "@/services/org-team/header-names";
+import { AuthTokenUnavailableError } from "@/lib/autogpt-server-api/helpers";
 import type { ChatStatus, UIMessage } from "ai";
 
 import { deleteV2DisconnectSessionStream } from "@/app/api/__generated__/endpoints/chat/chat";
 import { TOOL_PART_PREFIX } from "./components/JobStatsBar/constants";
+import { withStoredRowOf } from "./helpers/convertChatSessionToUiMessages";
 import { parseSpecialMarkers } from "./helpers/messageMarkers";
 import { WORKSPACE_FOLDER_PART_TYPE } from "./helpers/workspaceAttachments";
 import { TURN_PAUSED_PART_TYPE } from "./turnPause";
@@ -32,8 +39,16 @@ export const COPILOT_COMPLETION_NOTIFICATION = {
  * Use this for all direct-to-backend fetch/SSE calls so that admin user
  * impersonation works consistently across the entire copilot feature.
  */
-export async function getCopilotAuthHeaders(): Promise<Record<string, string>> {
-  const { token, error } = await getWebSocketToken();
+export interface CopilotTenantScope {
+  organizationId: string | null;
+  teamId: string | null;
+}
+
+export async function getCopilotAuthHeaders(
+  scope?: CopilotTenantScope,
+): Promise<Record<string, string>> {
+  const { token, error, retryable } = await getWebSocketToken();
+  if (error && retryable) throw new AuthTokenUnavailableError();
   if (error || !token) {
     console.warn("[Copilot] Failed to get auth token:", error);
     throw new CopilotAuthError();
@@ -42,6 +57,14 @@ export async function getCopilotAuthHeaders(): Promise<Record<string, string>> {
     Authorization: `Bearer ${token}`,
     ...getSystemHeaders(),
     ...getPostHogSessionHeader(),
+    ...(scope
+      ? {
+          ...(scope.organizationId
+            ? { [ORG_HEADER_NAME]: scope.organizationId }
+            : {}),
+          [TEAM_HEADER_NAME]: scope.teamId ?? "",
+        }
+      : getOrgContextHeaders()),
   };
 }
 
@@ -106,26 +129,61 @@ export function hasActiveBackendStream(result: { data?: unknown }): boolean {
   );
 }
 
+export type VisiblePartKind = "text" | "reasoning" | "tool";
+
+/**
+ * What an assistant part visibly renders: text or reasoning with non-empty
+ * content, or a tool card (tool cards render regardless of state). Null for
+ * the bookkeeping parts (`step-start`, `data-*`) and empty blocks a stream
+ * sends before any content.
+ */
+export function getVisiblePartKind(
+  part: UIMessage["parts"][number],
+): VisiblePartKind | null {
+  if (part.type === "text") return part.text.trim() ? "text" : null;
+  if (part.type === "reasoning") return part.text.trim() ? "reasoning" : null;
+  return part.type.startsWith(TOOL_PART_PREFIX) ? "tool" : null;
+}
+
+/**
+ * The chat's status as the copilot reads it, which AI SDK 7 reports later
+ * than the copilot needs:
+ * - a resume is "submitted" from the moment it is asked for, not only once
+ *   its GET has returned a stream;
+ * - a turn is "streaming" once its `start` chunk has added the reply's
+ *   assistant message, which is when the turn has a name and a Stop can reach
+ *   it, not only at its first content chunk, which would hide Stop for as
+ *   long as the model takes to say anything.
+ */
+export function getEffectiveChatStatus<Status extends string>(
+  status: Status,
+  messages: UIMessage[],
+  isResumePending: boolean,
+): Status | "submitted" | "streaming" {
+  if (isResumePending && (status === "ready" || status === "error")) {
+    return "submitted";
+  }
+  return status === "submitted" && messages.at(-1)?.role === "assistant"
+    ? "streaming"
+    : status;
+}
+
 /**
  * Whether the trailing assistant message has at least one part the UI
- * would visibly render: text with non-empty content, reasoning with
- * non-empty content, any tool part (tool cards render regardless of
- * state), or a Paused card — a turn refused before it ran streams nothing
- * else. Used to gate the resume-snapshot discard — the replay may stream
- * empty reasoning-start / step-start chunks for minutes before any
- * rendered content (e.g. Perplexity deep research), and we do not want to
- * drop the pre-replay snapshot until the user actually sees something.
+ * would visibly render (see `getVisiblePartKind`), or a Paused card — a
+ * turn refused before it ran streams nothing else. Used to gate the
+ * resume-snapshot discard — the replay may stream empty reasoning-start /
+ * step-start chunks for minutes before any rendered content (e.g.
+ * Perplexity deep research), and we do not want to drop the pre-replay
+ * snapshot until the user actually sees something.
  */
 export function hasVisibleAssistantContent(messages: UIMessage[]): boolean {
   const last = messages[messages.length - 1];
   if (last?.role !== "assistant") return false;
-  return last.parts.some((part) => {
-    if (part.type === "text" && part.text.trim().length > 0) return true;
-    if (part.type === "reasoning" && part.text.trim().length > 0) return true;
-    if (part.type.startsWith(TOOL_PART_PREFIX)) return true;
-    if (part.type === TURN_PAUSED_PART_TYPE) return true;
-    return false;
-  });
+  return last.parts.some(
+    (part) =>
+      getVisiblePartKind(part) !== null || part.type === TURN_PAUSED_PART_TYPE,
+  );
 }
 
 /** Mark any in-progress tool parts as completed/errored so spinners stop. */
@@ -138,9 +196,22 @@ export function resolveInProgressTools(
     parts: msg.parts.map((part) =>
       "state" in part &&
       (part.state === "input-streaming" || part.state === "input-available")
-        ? outcome === "cancelled"
-          ? { ...part, state: "output-error" as const, errorText: "Cancelled" }
-          : { ...part, state: "output-available" as const, output: "" }
+        ? withStoredRowOf(
+            part,
+            outcome === "cancelled"
+              ? {
+                  ...part,
+                  state: "output-error" as const,
+                  input: part.input,
+                  errorText: "Cancelled",
+                }
+              : {
+                  ...part,
+                  state: "output-available" as const,
+                  input: part.input,
+                  output: "",
+                },
+          )
         : part,
     ),
   }));
@@ -195,14 +266,15 @@ export function resolveInterruptedMessage(messages: UIMessage[]): UIMessage[] {
   const resolvedParts = last.parts.map((part) => {
     if (!("state" in part) || typeof part.state !== "string") return part;
     if (part.state === "input-streaming" || part.state === "input-available") {
-      return {
+      return withStoredRowOf(part, {
         ...part,
         state: "output-error" as const,
+        input: part.input,
         errorText: "Interrupted",
-      };
+      });
     }
     if (part.state === "streaming") {
-      return { ...part, state: "done" as const };
+      return withStoredRowOf(part, { ...part, state: "done" as const });
     }
     return part;
   });

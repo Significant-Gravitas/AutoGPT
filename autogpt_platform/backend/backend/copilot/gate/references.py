@@ -15,7 +15,7 @@ from backend.copilot.context import get_workspace_manager
 from backend.copilot.model import ChatSession, get_chat_session_metadata
 from backend.data.db_accessors import experts_db, library_db, store_db
 from backend.data.redis_client import get_redis_async
-from backend.executor.scheduler import GraphExecutionJobInfo
+from backend.executor.scheduler_models import GraphExecutionJobInfo
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.util.clients import get_scheduler_client
 
@@ -181,7 +181,9 @@ async def _resolve(ref: Reference, call: _Call) -> Reference:
 
 
 async def _library_folder(folder_id: str, call: _Call) -> _Found | None:
-    folder = await library_db().get_folder(folder_id, call.user_id)
+    folder = await _users_folder(folder_id, call)
+    if folder is None:
+        return None
     parent = await _parent_folder(folder.parent_id, call) if folder.parent_id else None
     return _Found(
         kind="Library folder",
@@ -280,7 +282,10 @@ async def _chat_session(session_id: str, call: _Call) -> _Found | None:
 
 async def _expert(expert_id: str, call: _Call) -> _Found | None:
     expert = await experts_db().get_expert(
-        call.user_id, expert_id, include_workflows=False
+        call.user_id,
+        expert_id,
+        include_workflows=False,
+        organization_id=call.session.organization_id,
     )
     return _teammate(expert) if expert else None
 
@@ -289,7 +294,7 @@ async def _expert_or_name(reference: str, call: _Call) -> _Found | None:
     # Lazy: the tools package imports the gate.
     from backend.copilot.tools.expert_delegation import resolve_target_expert
 
-    expert = await resolve_target_expert(call.user_id, reference)
+    expert = await resolve_target_expert(call.user_id, reference, call.session)
     return _teammate(expert) if expert else None
 
 
@@ -319,7 +324,9 @@ async def _credential(credential_id: str, call: _Call) -> _Found | None:
 async def _routine(routine_id: str, call: _Call) -> _Found | None:
     # get_routine is unscoped, so the owner's own listing is the lookup.
     expert_id = call.args.get("expert_id") or call.session.expert_id
-    routines = await experts_db().list_routines(call.user_id, expert_id)
+    routines = await experts_db().list_routines(
+        call.user_id, expert_id, organization_id=call.session.organization_id
+    )
     routine = next((r for r in routines if r.id == routine_id), None)
     if routine is None:
         return None
@@ -389,9 +396,16 @@ async def _team_change(confirmation_id: str, call: _Call) -> _Found | None:
         if preview.template_id
         else None
     )
+    # Confirming a hire's hand-off id also starts a task, so a held confirm
+    # names it: otherwise its card reads like the plain hire.
+    task = proposal.handoff if proposal.hand_off else None
     return _Found(
-        kind=_TEAM_CHANGE_KINDS[preview.kind],
-        name=preview.name,
+        kind=(
+            f"{_TEAM_CHANGE_KINDS[preview.kind]} with a first task"
+            if task
+            else _TEAM_CHANGE_KINDS[preview.kind]
+        ),
+        name=f"{preview.name} to take on {task.title}" if task else preview.name,
         href=_team_href(proposal.expert_id) if proposal.expert_id else None,
         description=preview.tagline or preview.about,
         meta=[preview.job_title or preview.role, _area(template) if template else None],
@@ -455,10 +469,25 @@ def _team_href(expert_id: str) -> str:
 
 async def _parent_folder(parent_id: str, call: _Call) -> LibraryFolder | None:
     try:
-        return await library_db().get_folder(parent_id, call.user_id)
+        return await _users_folder(parent_id, call)
     except Exception:
         # The folder itself resolved; a missing parent only drops the line.
         return None
+
+
+async def _users_folder(folder_id: str, call: _Call) -> LibraryFolder | None:
+    """The caller's own folder, read in the org and team it lives in: the
+    folder a held call names can be in any of their workspaces."""
+    scope = await library_db().get_folder_scope(folder_id, call.user_id)
+    if scope is None:
+        return None
+    organization_id, team_id = scope
+    return await library_db().get_folder(
+        folder_id,
+        call.user_id,
+        organization_id=organization_id,
+        team_id_restriction=team_id,
+    )
 
 
 def _agent(agent: LibraryAgent) -> _Found:
@@ -491,7 +520,7 @@ def _teammate(expert: Expert) -> _Found:
 
 
 async def _template(template_id: str, user_id: str) -> ExpertTemplate | None:
-    template = await experts_db().get_template(template_id)
+    template = await experts_db().get_template(template_id, user_id)
     if template is None:
         return None
     [card] = await experts_db().with_bundled_skills([template], user_id)

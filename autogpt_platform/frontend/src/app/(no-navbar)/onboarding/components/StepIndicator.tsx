@@ -12,9 +12,10 @@ export function StepIndicator({ totalSteps, currentStep }: Props) {
         <div
           key={i}
           className={cn(
-            "h-1.5 rounded-full transition-all",
-            // TODO(tokens): no fitting role for bg-zinc-300 #C5C5C9; #C5C5C9 is foreground-disabled (a text colour) and border-strong (a border colour), not a fill
-            i + 1 === currentStep ? "w-4 bg-action-hover" : "w-1.5 bg-zinc-300",
+            "h-1.5 transition-all",
+            i + 1 === currentStep
+              ? "w-4 rounded-pill bg-action-hover"
+              : "w-1.5 rounded-full bg-surface-active",
           )}
         />
       ))}

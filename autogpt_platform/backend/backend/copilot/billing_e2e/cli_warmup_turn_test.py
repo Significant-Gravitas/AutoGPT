@@ -36,6 +36,7 @@ from .provider import FakeProvider
 from .scenarios import SCENARIOS
 from .thread_billing_test import PROMPTS, _config, _session
 from .trial_account import usage_state_of
+from .workspace_access import granted_access
 
 [SCENARIO] = [s for s in SCENARIOS if s.id == "sdk-openrouter"]
 # How long the stuck warm-up holds; a turn that waited for it would end after.
@@ -49,7 +50,9 @@ def _paying_user(monkeypatch: pytest.MonkeyPatch) -> None:
     """A user on a paid plan: no trial, and the budget is not under test."""
     if _resolve_cli_path() is None:
         pytest.skip("No Claude Code CLI binary available")
-    store = MagicMock(get_subscription_trial=AsyncMock(return_value=None))
+    store = MagicMock(
+        get_subscription_trial=AsyncMock(return_value=None), **granted_access()
+    )
     monkeypatch.setattr(db_accessors, "credit_db", lambda: store)
     usage = MagicMock(
         get_usage_activation_state=AsyncMock(
@@ -64,7 +67,9 @@ def _paying_user(monkeypatch: pytest.MonkeyPatch) -> None:
         "get_redis_async",
         AsyncMock(return_value=MagicMock(get=AsyncMock(return_value=None))),
     )
-    monkeypatch.setattr(sdk_service, "get_user_tier", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        sdk_service, "_graphiti_enabled", lambda _user_id, _session: False
+    )
     monkeypatch.setattr(
         sdk_service,
         "_fetch_graphiti_context",

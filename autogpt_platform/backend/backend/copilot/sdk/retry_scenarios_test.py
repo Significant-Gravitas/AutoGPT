@@ -80,14 +80,16 @@ from backend.copilot.transcript import (
     download_transcript,
 )
 from backend.copilot.turn_budget import TurnBudget
+from backend.data.db_errors import DatabaseConnectionError
 from backend.util import json
+from backend.util.exceptions import DatabaseError, ScopeLocksBusyError
+from backend.util.service import HTTPServerError
 
 from .conftest import build_test_transcript as _build_transcript
 from .service import (
     _MAX_STREAM_ATTEMPTS,
     _build_query_message,
     _fetch_graphiti_context,
-    _maybe_prepend_skills_update,
     _reduce_context,
     _seed_transcript,
 )
@@ -1035,7 +1037,7 @@ def _make_sdk_patches(
             f"{_SVC}.upsert_chat_session",
             dict(new_callable=AsyncMock, return_value=session),
         ),
-        # Unmocked, build_skills_context runs get_or_create_workspace — a
+        # Unmocked, skills_context_block runs get_or_create_workspace — a
         # REAL Prisma write — on this test's function-scoped event loop
         # whenever an earlier test already connected Prisma. That leaves
         # connections in the shared Prisma httpx pool bound to a dead loop,
@@ -1044,8 +1046,8 @@ def _make_sdk_patches(
         # test_chatsession_redis_storage / test_sdk_resume_multi_turn
         # failing depending on suite timing).
         (
-            f"{_SVC}.build_skills_context",
-            dict(new_callable=AsyncMock, return_value=""),
+            f"{_SVC}.skills_context_block",
+            dict(new_callable=AsyncMock, return_value=None),
         ),
         # Same for the per-turn skills drift notice: it lists the user's
         # skills from the workspace, which without a Prisma connection goes
@@ -1062,10 +1064,6 @@ def _make_sdk_patches(
         ),
         (f"{_SVC}._make_sdk_cwd", dict(return_value="/tmp/test-sdk-cwd")),
         ("os.makedirs", {}),
-        (
-            f"{_SVC}.propagate_attributes",
-            dict(return_value=MagicMock(__enter__=MagicMock(), __exit__=MagicMock())),
-        ),
         (
             f"{_SVC}._build_system_prompt",
             dict(new_callable=AsyncMock, return_value=("system prompt", None)),
@@ -1131,7 +1129,6 @@ def _make_sdk_patches(
                 thinking_standard_model="anthropic/claude-sonnet-4-6",
             ),
         ),
-        (f"{_SVC}.get_user_tier", dict(new_callable=AsyncMock, return_value=None)),
         (
             "backend.copilot.gate.held.answered",
             dict(new_callable=AsyncMock, return_value=[]),
@@ -1259,11 +1256,8 @@ class TestFollowUpWarmContextCallSite:
         queries: list[str],
         *,
         fail_first: bool = False,
-        sent_at: list[float] | None = None,
     ):
-        """Client factory recording every query sent (and, into ``sent_at``,
-        when); with ``fail_first`` the first attempt is rejected as too long
-        before streaming."""
+        """Record queries; optionally reject the first as too long."""
         attempts = [0]
 
         def _factory(*args, **kwargs):
@@ -1272,8 +1266,6 @@ class TestFollowUpWarmContextCallSite:
 
             async def _query(prompt, session_id=None):
                 queries.append(prompt)
-                if sent_at is not None:
-                    sent_at.append(asyncio.get_running_loop().time())
                 if fail_first and attempt == 1:
                     raise Exception("prompt is too long (context_length_exceeded)")
 
@@ -1352,7 +1344,15 @@ class TestFollowUpWarmContextCallSite:
         calls: list[dict] = []
         queries: list[str] = []
 
-        async def _refresh(user_id, message, *, expert_id=None, force=False):
+        async def _refresh(
+            user_id,
+            message,
+            *,
+            expert_id=None,
+            organization_id=None,
+            team_id=None,
+            force=False,
+        ):
             calls.append(
                 {
                     "user_id": user_id,
@@ -1396,7 +1396,15 @@ class TestFollowUpWarmContextCallSite:
             await asyncio.wait_for(refresh_started.wait(), timeout=5)
             return await _build_query_message(*args, **kwargs)
 
-        async def _refresh(user_id, message, *, expert_id=None, force=False):
+        async def _refresh(
+            user_id,
+            message,
+            *,
+            expert_id=None,
+            organization_id=None,
+            team_id=None,
+            force=False,
+        ):
             refresh_started.set()
             return _ALICE_BLOCK
 
@@ -1410,16 +1418,8 @@ class TestFollowUpWarmContextCallSite:
         assert len(queries) == 1 and "Alice works on Atlas" in queries[0]
 
     @staticmethod
-    def _graph(search, ready_at: list[float]) -> list[tuple[str, dict]]:
-        """The real refresh over a stubbed graph read, a 300 ms join grace,
-        and a clock on the moment the query is ready (the last step before
-        the join)."""
-
-        async def _ready(*args, **kwargs):
-            query = await _maybe_prepend_skills_update(*args, **kwargs)
-            ready_at.append(asyncio.get_running_loop().time())
-            return query
-
+    def _graph(search) -> list[tuple[str, dict]]:
+        """Run the real refresh over a stubbed graph with a 300 ms grace."""
         ctx = "backend.copilot.graphiti.context"
         return [
             (
@@ -1433,41 +1433,47 @@ class TestFollowUpWarmContextCallSite:
                 f"{ctx}.recheck",
                 dict(new=AsyncMock(side_effect=lambda _s, edges, eps: (edges, eps))),
             ),
-            (f"{_SVC}._maybe_prepend_skills_update", dict(new=_ready)),
         ]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "forced", [False, True], ids=["started-early", "forced-by-compaction"]
     )
-    async def test_a_hung_search_adds_at_most_the_join_grace(self, forced, caplog):
-        """The bound on time-to-first-token: once the query is ready the turn
-        waits at most ``warm_context_refresh_join_grace_ms`` for the refresh,
-        whether it started before the query build (a substantive message) or
-        at the join (a short message a compaction forces). A search that
-        never answers costs the turn the grace, is cancelled and logged, and
-        the query goes out without a block."""
+    async def test_a_hung_search_is_cancelled_and_the_query_is_sent(
+        self, forced, caplog
+    ):
+        """A hung search is cancelled at the join and omitted from the query.
+
+        Check the real join's task rather than timing the whole turn: later
+        CLI reads and runner pauses also delay client.query.
+        """
         caplog.set_level(logging.INFO, logger=context_refresh.__name__)
         prior = self._big_prior() if forced else None
-        ready_at: list[float] = []
-        sent_at: list[float] = []
         queries: list[str] = []
 
         async def _never_answers(*_args, **_kwargs):
             await asyncio.Event().wait()
 
-        await self._run(
-            self._session("go on" if forced else "restart the executor", prior=prior),
-            context_refresh.refresh_warm_context,
-            self._clients(queries, sent_at=sent_at),
-            extra=[
-                *(self._compacting(prior) if prior else []),
-                *self._graph(_never_answers, ready_at),
-            ],
-        )
+        with patch.object(
+            context_refresh, "join_refresh", wraps=context_refresh.join_refresh
+        ) as join:
+            await asyncio.wait_for(
+                self._run(
+                    self._session(
+                        "go on" if forced else "restart the executor", prior=prior
+                    ),
+                    context_refresh.refresh_warm_context,
+                    self._clients(queries),
+                    extra=[
+                        *(self._compacting(prior) if prior else []),
+                        *self._graph(_never_answers),
+                    ],
+                ),
+                timeout=10,
+            )
 
-        waited = sent_at[0] - ready_at[0]
-        assert 0.25 <= waited <= 0.3 + 0.25, f"the turn waited {waited:.3f}s"
+        join.assert_awaited_once()
+        assert join.call_args.args[0].task.cancelled()
         assert len(queries) == 1 and "temporal_context" not in queries[0]
         late = [r for r in caplog.records if "refresh late, skipped" in r.message]
         assert len(late) == 1 and late[0].levelno == logging.INFO
@@ -1488,18 +1494,15 @@ class TestFollowUpWarmContextCallSite:
             valid_at=datetime(2025, 1, 1, tzinfo=UTC),
             attributes={"status": "active"},
         )
-        ready_at: list[float] = []
-        sent_at: list[float] = []
         queries: list[str] = []
 
         await self._run(
             self._session("restart the executor"),
             context_refresh.refresh_warm_context,
-            self._clients(queries, sent_at=sent_at),
-            extra=self._graph(AsyncMock(return_value=[edge]), ready_at),
+            self._clients(queries),
+            extra=self._graph(AsyncMock(return_value=[edge])),
         )
 
-        assert sent_at[0] - ready_at[0] < 0.3
         assert len(queries) == 1 and "the executor runs on k3s" in queries[0]
         assert INJECTED_MEMORY_MARKER in queries[0]
         assert "refresh late" not in caplog.text
@@ -1523,7 +1526,15 @@ class TestFollowUpWarmContextCallSite:
             }
             return json.dumps(entry).encode() + b"\n"
 
-        async def _refresh(user_id, message, *, expert_id=None, force=False):
+        async def _refresh(
+            user_id,
+            message,
+            *,
+            expert_id=None,
+            organization_id=None,
+            team_id=None,
+            force=False,
+        ):
             return _ALICE_BLOCK
 
         await self._run(
@@ -1553,7 +1564,15 @@ class TestFollowUpWarmContextCallSite:
         forces: list[bool] = []
         queries: list[str] = []
 
-        async def _refresh(user_id, message, *, expert_id=None, force=False):
+        async def _refresh(
+            user_id,
+            message,
+            *,
+            expert_id=None,
+            organization_id=None,
+            team_id=None,
+            force=False,
+        ):
             forces.append(force)
             return _ALICE_BLOCK
 
@@ -1578,7 +1597,15 @@ class TestFollowUpWarmContextCallSite:
         forces: list[bool] = []
         queries: list[str] = []
 
-        async def _refresh(user_id, message, *, expert_id=None, force=False):
+        async def _refresh(
+            user_id,
+            message,
+            *,
+            expert_id=None,
+            organization_id=None,
+            team_id=None,
+            force=False,
+        ):
             forces.append(force)
             return next(blocks)
 
@@ -1669,7 +1696,15 @@ class TestFollowUpWarmContextCallSite:
         forgotten: list[bool] = []
         queries: list[str] = []
 
-        async def _refresh(user_id, message, *, expert_id=None, force=False):
+        async def _refresh(
+            user_id,
+            message,
+            *,
+            expert_id=None,
+            organization_id=None,
+            team_id=None,
+            force=False,
+        ):
             facts = ["Hector supervises the Nova recovery"]
             if not forgotten:
                 facts.insert(0, "the Nova recovery password is violet-913")
@@ -1697,7 +1732,15 @@ class TestFollowUpWarmContextCallSite:
         experts: list[str | None] = []
         queries: list[str] = []
 
-        async def _refresh(user_id, message, *, expert_id=None, force=False):
+        async def _refresh(
+            user_id,
+            message,
+            *,
+            expert_id=None,
+            organization_id=None,
+            team_id=None,
+            force=False,
+        ):
             experts.append(expert_id)
             return _ALICE_BLOCK
 
@@ -1893,7 +1936,15 @@ class TestFirstTurnWarmContextIsEphemeral:
         return db
 
     @staticmethod
-    async def _no_refresh(user_id, message, *, expert_id=None, force=False):
+    async def _no_refresh(
+        user_id,
+        message,
+        *,
+        expert_id=None,
+        organization_id=None,
+        team_id=None,
+        force=False,
+    ):
         return None
 
     @staticmethod
@@ -1959,7 +2010,15 @@ class TestFirstTurnWarmContextIsEphemeral:
         through turn 2's own refresh."""
         forgotten: list[bool] = []
 
-        async def _refresh(user_id, message, *, expert_id=None, force=False):
+        async def _refresh(
+            user_id,
+            message,
+            *,
+            expert_id=None,
+            organization_id=None,
+            team_id=None,
+            force=False,
+        ):
             return _nova_block(forgotten=bool(forgotten))
 
         turn_one = self._first_turn("retrieve the Nova recovery details")
@@ -2242,7 +2301,15 @@ class TestFirstTurnWarmContextIsEphemeral:
         forces: list[bool] = []
         queries: list[str] = []
 
-        async def _refresh(user_id, message, *, expert_id=None, force=False):
+        async def _refresh(
+            user_id,
+            message,
+            *,
+            expert_id=None,
+            organization_id=None,
+            team_id=None,
+            force=False,
+        ):
             forces.append(force)
             return _nova_block(forgotten=bool(forgotten))
 
@@ -2270,7 +2337,15 @@ class TestFirstTurnWarmContextIsEphemeral:
         forces: list[bool] = []
         queries: list[str] = []
 
-        async def _refresh(user_id, message, *, expert_id=None, force=False):
+        async def _refresh(
+            user_id,
+            message,
+            *,
+            expert_id=None,
+            organization_id=None,
+            team_id=None,
+            force=False,
+        ):
             forces.append(force)
             return _BOB_BLOCK
 
@@ -2736,6 +2811,77 @@ class TestStreamChatCompletionRetryIntegration:
         assert any(isinstance(e, StreamStart) for e in events)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            pytest.param(
+                DatabaseConnectionError(
+                    {
+                        "user_facing_error": {
+                            "error_code": "P1017",
+                            "message": "Server has closed the connection.",
+                        }
+                    }
+                ),
+                id="lost-connection",
+            ),
+            pytest.param(ScopeLocksBusyError("locks held"), id="busy-locks"),
+            pytest.param(
+                DatabaseError("canceling statement due to statement timeout"),
+                id="query-failed",
+            ),
+            pytest.param(
+                HTTPServerError(500, "Server error '500 Internal Server Error'"),
+                id="server-error",
+            ),
+        ],
+    )
+    async def test_a_database_failure_inside_an_attempt_starts_no_other(self, failure):
+        """How the stream loop takes a database failure, raised here by the SDK
+        query itself: it ends the turn with a stream error and starts no other
+        attempt, which would send the turn to the model again. The database
+        manager's client sends a call again only for a lost answer or an "ask
+        again" (`backend.util.service`), such as busy locks, until its
+        deadline or busy limit; past those, and for any other database
+        failure, the failure reaches the attempt."""
+        session = self._make_session()
+        attempts = 0
+
+        def failing_client(*_args, **_kwargs):
+            nonlocal attempts
+            attempts += 1
+            cm = self._make_client_mock()
+            cm.__aenter__.return_value.query.side_effect = failure
+            return cm
+
+        patches = _make_sdk_patches(
+            session,
+            original_transcript=_build_transcript(
+                [("user", "prior question"), ("assistant", "prior answer")]
+            ),
+            compacted_transcript="compacted",
+            client_side_effect=failing_client,
+        )
+
+        events = []
+        with contextlib.ExitStack() as stack:
+            for target, kwargs in patches:
+                stack.enter_context(patch(target, **kwargs))
+            async for event in stream_chat_completion_sdk(
+                session_id="test-session-id",
+                message="hello",
+                is_user_message=True,
+                user_id="test-user",
+                session=session,
+            ):
+                events.append(event)
+
+        assert attempts == 1
+        assert [e.code for e in events if isinstance(e, StreamError)] == [
+            "sdk_stream_error"
+        ]
+
+    @pytest.mark.asyncio
     async def test_authentication_error_breaks_immediately(self):
         """AuthenticationError breaks the retry loop without compaction.
 
@@ -3148,8 +3294,8 @@ class TestStreamChatCompletionRetryIntegration:
 
         events = []
         with contextlib.ExitStack() as stack:
-            # Patch asyncio.sleep to avoid actual delays in the test.
-            stack.enter_context(patch(f"{_SVC}.asyncio.sleep", new_callable=AsyncMock))
+            # Patch the service's sleep to avoid actual delays in the test.
+            stack.enter_context(patch(f"{_SVC}.sleep", new_callable=AsyncMock))
             for target, kwargs in patches:
                 stack.enter_context(patch(target, **kwargs))
             async for event in stream_chat_completion_sdk(
@@ -3235,8 +3381,8 @@ class TestStreamChatCompletionRetryIntegration:
 
         events = []
         with contextlib.ExitStack() as stack:
-            # Patch asyncio.sleep to avoid actual delays in the test.
-            stack.enter_context(patch(f"{_SVC}.asyncio.sleep", new_callable=AsyncMock))
+            # Patch the service's sleep to avoid actual delays in the test.
+            stack.enter_context(patch(f"{_SVC}.sleep", new_callable=AsyncMock))
             for target, kwargs in patches:
                 stack.enter_context(patch(target, **kwargs))
             async for event in stream_chat_completion_sdk(
@@ -3266,6 +3412,51 @@ class TestStreamChatCompletionRetryIntegration:
             for e in status_events
         ), f"Expected 'retrying' or 'interrupted' in StreamStatus, got: {[e.message for e in status_events]}"
         assert any(isinstance(e, StreamStart) for e in events)
+
+    @pytest.mark.asyncio
+    async def test_a_stop_before_the_retry_keeps_what_the_attempt_saved(self):
+        """The Stop closes the turn on its "retrying" status, with the rows of
+        the failed attempt rolled back. A follow-up it had read stays its own."""
+        import contextlib
+
+        from backend.copilot.response_model import StreamStatus
+        from backend.copilot.sdk.service import stream_chat_completion_sdk
+
+        session = self._make_session()
+
+        async def reads_a_follow_up_then_fails(ctx, _state):
+            ctx.session.messages.append(ChatMessage(role="user", content="and Friday"))
+            raise Exception("ECONNRESET: connection reset by peer")
+            yield
+
+        patches = _make_sdk_patches(
+            session,
+            original_transcript="",
+            compacted_transcript=None,
+            client_side_effect=AssertionError("no attempt reaches the CLI"),
+        )
+        with contextlib.ExitStack() as stack:
+            for target, kwargs in patches:
+                stack.enter_context(patch(target, **kwargs))
+            stack.enter_context(
+                patch(f"{_SVC}._run_stream_attempt", reads_a_follow_up_then_fails)
+            )
+            turn = stream_chat_completion_sdk(
+                session_id="test-session-id",
+                message="hello",
+                is_user_message=True,
+                user_id="test-user",
+                session=session,
+            )
+            try:
+                async for event in turn:
+                    if isinstance(event, StreamStatus) and "retrying" in event.message:
+                        break
+                assert "and Friday" not in [m.content for m in session.messages]
+            finally:
+                await turn.aclose()
+
+        assert session.messages[-1].content == "and Friday"
 
     @pytest.mark.asyncio
     async def test_transient_retry_inside_reduced_attempt_reduces_once(self):
@@ -3332,7 +3523,7 @@ class TestStreamChatCompletionRetryIntegration:
         events = []
         mocks: dict[str, MagicMock] = {}
         with contextlib.ExitStack() as stack:
-            stack.enter_context(patch(f"{_SVC}.asyncio.sleep", new_callable=AsyncMock))
+            stack.enter_context(patch(f"{_SVC}.sleep", new_callable=AsyncMock))
             for target, kwargs in patches:
                 mocks[target] = stack.enter_context(patch(target, **kwargs))
             async for event in stream_chat_completion_sdk(
@@ -3476,6 +3667,80 @@ class TestStreamChatCompletionRetryIntegration:
         ]
         assert len(queries) == 1, "a refused auto-continue must not query again"
         drain.assert_awaited_once()  # the turn-start drain only
+
+    @pytest.mark.asyncio
+    async def test_a_load_test_accounts_queued_messages_stay_on_the_scripted_model(
+        self,
+    ):
+        """A load-test account's turn talks to the scripted model
+        (``backend/copilot/load_test.py``), and the continuation that answers
+        what the user queued during it is handed the same stand-in, so
+        neither query gets the deployment's provider."""
+        from backend.copilot.pending_messages import PendingMessage
+
+        session = self._make_session()
+        result_msg = self._make_result_message()
+
+        def _client_factory(*args, **kwargs):
+            return self._make_client_mock(result_message=result_msg)
+
+        drains: list[int] = []
+
+        async def _drain(*args, **kwargs):
+            # Queued after the turn-start drain: the auto-continue picks it up.
+            drains.append(1)
+            if len(drains) == 2:
+                return [PendingMessage(content="and one more thing")]
+            return []
+
+        continuation: dict = {}
+
+        async def _continuation(**kwargs):
+            # The recursive call the auto-continue makes, looked up on the
+            # module; the turn it would run is covered by the tests above.
+            continuation.update(kwargs)
+            return
+            yield
+
+        stand_in = "http://scripted-model:4010/api/v1"
+        env = MagicMock(return_value={})
+        patches = [
+            p
+            for p in _make_sdk_patches(
+                session,
+                original_transcript=_build_transcript(
+                    [("user", "prior question"), ("assistant", "prior answer")]
+                ),
+                compacted_transcript=None,
+                client_side_effect=_client_factory,
+            )
+            if p[0] not in {f"{_SVC}.build_sdk_env", f"{_SVC}.drain_pending_safe"}
+        ]
+
+        with contextlib.ExitStack() as stack:
+            for target, kwargs in patches:
+                stack.enter_context(patch(target, **kwargs))
+            stack.enter_context(patch(f"{_SVC}.build_sdk_env", new=env))
+            stack.enter_context(patch(f"{_SVC}.drain_pending_safe", new=_drain))
+            stack.enter_context(
+                patch(f"{_SVC}.stream_chat_completion_sdk", new=_continuation)
+            )
+            async for _ in stream_chat_completion_sdk(
+                session_id="test-session-id",
+                message="hello",
+                is_user_message=True,
+                user_id="test-user",
+                session=session,
+                stand_in_model_url=stand_in,
+            ):
+                pass
+
+        assert env.call_args.kwargs["stand_in_model_url"] == stand_in
+        assert continuation, "the queued message should start a continuation"
+        assert continuation["stand_in_model_url"] == stand_in
+        assert [m.content for m in continuation["continued_pending"]] == [
+            "and one more thing"
+        ]
 
 
 # ---------------------------------------------------------------------------

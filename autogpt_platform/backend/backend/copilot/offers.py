@@ -10,11 +10,13 @@ This module states them once, on the side that knows. It is additive —
 ``GET /transports`` keeps its shape, so nothing has to migrate at once.
 """
 
+import asyncio
 import logging
 
 from pydantic import BaseModel
 
 from backend.copilot.config import ChatConfig, CopilotLlmAuthProvider, CopilotLLMModel
+from backend.copilot.model_router import ModelMode
 from backend.copilot.provider_tiers import (
     TIER_LABELS,
     codex_tier_models,
@@ -27,19 +29,28 @@ from backend.copilot.transports import (
     is_deployment_chat_available,
     settings,
 )
+from backend.data.entitlement import org_whose_plan_decides
 from backend.integrations.codex.access import CODEX_MINIMUM_PLAN_ERROR, has_codex_access
-from backend.util.entitlements import Entitlement, has_entitlement
-from backend.util.feature_flag import Flag, is_feature_enabled
+from backend.util.entitlements import (
+    Entitlement,
+    EntitlementVerdict,
+    entitlement_verdict,
+)
+from backend.util.feature_flag import Flag, get_flag_variant
 from backend.util.settings import BehaveAs
 
 logger = logging.getLogger(__name__)
+
+# The arm of the chat-connection-upsell experiment that sees the locked
+# ChatGPT connection; control, or no enrolment, keeps today's list.
+UPSELL_ARM = "upsell"
 
 
 class ConnectionTier(BaseModel):
     """One quality level on a connection.
 
     ``display_model`` is the model this tier resolves to, run through the
-    same router the turn will use — LaunchDarkly cell, then registry, then
+    same router the turn will use — feature-flag cell, then registry, then
     config — so it cannot drift from what actually answers.
 
     On a ChatGPT connection it is the model the catalog pins for that cell,
@@ -82,24 +93,44 @@ class AIConnectionOffersResponse(BaseModel):
     offers: list[AIConnectionOffer]
 
 
-async def get_connection_offers(user_id: str) -> list[AIConnectionOffer]:
-    """Describe every connection, naming the models where they are knowable.
+async def get_connection_offers(
+    user_id: str, org_id: str | None
+) -> list[AIConnectionOffer]:
+    """Describe every connection for chats in *org_id*, naming the models where
+    they are knowable.
 
     The engine is resolved once for the user rather than per offer: it is a
-    property of the deployment and the user, not of which connection they
-    pick.
+    property of the deployment, not of which connection the user picks.
     """
     config = ChatConfig()
-    mode = await resolve_engine_mode(user_id, config)
-    models = await platform_tier_models(mode, user_id, config)
+    (mode, models), advanced_lock, transports = await asyncio.gather(
+        _platform_models(user_id, config),
+        advanced_tier_lock(user_id, org_id, "platform"),
+        get_chat_transports(user_id),
+    )
     codex_models = codex_tier_models(mode)
-    advanced_allowed = await advanced_tier_allowed(user_id)
+    own_lock = advanced_lock
+    if any(transport.auth_provider == "codex" for transport in transports):
+        own_lock = await advanced_tier_lock(user_id, org_id, "codex")
     offers = [
-        _offer(transport, models, codex_models, advanced_allowed)
-        for transport in await get_chat_transports(user_id)
+        _offer(
+            transport,
+            models,
+            codex_models,
+            advanced_lock if transport.auth_provider == "platform" else own_lock,
+        )
+        for transport in transports
     ]
     locked = await _locked_codex_offer(user_id, offers, codex_models)
     return offers + ([locked] if locked else [])
+
+
+async def _platform_models(
+    user_id: str, config: ChatConfig
+) -> tuple[ModelMode, dict[CopilotLLMModel, str | None]]:
+    """The engine, and what each platform tier resolves to on it."""
+    mode = resolve_engine_mode(config)
+    return mode, await platform_tier_models(mode, user_id, config)
 
 
 async def _locked_codex_offer(
@@ -138,7 +169,11 @@ async def _locked_codex_offer(
     if entitled:
         # Entitled but unconnected: the settings page owns that invitation.
         return None
-    if not await is_feature_enabled(Flag.CHAT_CONNECTION_UPSELL, user_id):
+    # Read last: the read is the experiment's exposure, so only someone the
+    # upsell could reach is counted. An override forcing the flag on reads
+    # True, and shows it too.
+    arm = await get_flag_variant(Flag.CHAT_CONNECTION_UPSELL, user_id, None)
+    if arm is not True and arm != UPSELL_ARM:
         return None
 
     return AIConnectionOffer(
@@ -185,6 +220,14 @@ def offer_id_for(transport: ChatTransportResponse) -> str:
 
 
 ADVANCED_TIER_LOCK_REASON = "A Max plan or higher is required for Advanced."
+TEAM_ADVANCED_TIER_LOCK_REASON = (
+    "This organization's plan doesn't include Advanced. Ask its owner about "
+    "adding it."
+)
+NO_ORG_ACCESS_LOCK_REASON = "You can no longer work in this organization."
+OWN_CONNECTION_ADVANCED_TIER_LOCK_REASON = (
+    "Advanced on your own ChatGPT connection needs a personal Max plan or higher."
+)
 
 
 class EntitlementUnavailable(Exception):
@@ -195,23 +238,43 @@ class EntitlementUnavailable(Exception):
     """
 
 
-async def advanced_tier_entitled(user_id: str) -> bool:
-    """Whether this user actually holds the Advanced entitlement.
+async def advanced_tier_entitled(
+    user_id: str, org_id: str | None, route: CopilotLlmAuthProvider
+) -> bool:
+    """Whether :func:`advanced_tier_verdict` grants it."""
+    return (await advanced_tier_verdict(user_id, org_id, route)).granted
+
+
+async def advanced_tier_verdict(
+    user_id: str, org_id: str | None, route: CopilotLlmAuthProvider
+) -> EntitlementVerdict:
+    """Whether this user holds the Advanced entitlement for a chat in *org_id*
+    on *route*, both of which callers read from the chat itself. On AutoGPT's
+    own connection a team organization's plan decides there. Anywhere else, and
+    on a connection of the user's own, which costs the team nothing, the user's
+    own plan does.
 
     This is the enforcement answer, so it never invents one: a lookup that
     fails raises rather than returning a verdict. The presentation answer
-    lives in ``advanced_tier_allowed`` and is deliberately more forgiving --
+    lives in ``advanced_tier_lock`` and is deliberately more forgiving --
     the two must not be the same function, because a billing hiccup that
     should merely leave a control enabled must not also authorize spend.
     """
     try:
-        return await has_entitlement(user_id, Entitlement.ADVANCED_MODEL_TIER)
+        return await entitlement_verdict(
+            user_id,
+            Entitlement.ADVANCED_MODEL_TIER,
+            org_id if route == "platform" else None,
+        )
     except Exception as exc:
         raise EntitlementUnavailable(str(exc)) from exc
 
 
-async def advanced_tier_allowed(user_id: str) -> bool:
-    """Whether to offer this user the Advanced tier in the picker.
+async def advanced_tier_lock(
+    user_id: str, org_id: str | None, route: CopilotLlmAuthProvider
+) -> str | None:
+    """Why the picker locks the Advanced tier in *org_id* on *route*, or None to
+    offer it.
 
     Presentation only. A failure to resolve the entitlement leaves the tier
     on offer rather than locked: a billing hiccup should not make someone's
@@ -220,21 +283,34 @@ async def advanced_tier_allowed(user_id: str) -> bool:
     being generous here costs nothing.
     """
     try:
-        return await advanced_tier_entitled(user_id)
-    except EntitlementUnavailable:
+        verdict = await advanced_tier_verdict(user_id, org_id, route)
+        if verdict.granted:
+            return None
+        if verdict.no_access:
+            return NO_ORG_ACCESS_LOCK_REASON
+        if verdict.by_org_plan:
+            return TEAM_ADVANCED_TIER_LOCK_REASON
+        # In a team, say that it is this connection that goes by their own plan.
+        in_a_team = (
+            route != "platform" and await org_whose_plan_decides(org_id) is not None
+        )
+    except Exception:
         logger.warning(
             "Could not resolve the Advanced tier entitlement; leaving it on "
             "offer. The turn is still enforced separately.",
             exc_info=True,
         )
-        return True
+        return None
+    if in_a_team:
+        return OWN_CONNECTION_ADVANCED_TIER_LOCK_REASON
+    return ADVANCED_TIER_LOCK_REASON
 
 
 def _offer(
     transport: ChatTransportResponse,
     platform_models: dict[CopilotLLMModel, str | None],
     codex_models: dict[CopilotLLMModel, str | None],
-    advanced_allowed: bool,
+    advanced_lock: str | None,
 ) -> AIConnectionOffer:
     return AIConnectionOffer(
         offer_id=offer_id_for(transport),
@@ -252,7 +328,7 @@ def _offer(
             transport,
             platform_models,
             codex_models,
-            advanced_allowed,
+            advanced_lock,
         ),
         limitations=_limitations(transport),
     )
@@ -262,7 +338,7 @@ def _tiers_for(
     transport: ChatTransportResponse,
     platform_models: dict[CopilotLLMModel, str | None],
     codex_models: dict[CopilotLLMModel, str | None],
-    advanced_allowed: bool,
+    advanced_lock: str | None,
 ) -> list[ConnectionTier]:
     if transport.auth_provider == "microsoft_365_copilot":
         return []
@@ -272,14 +348,10 @@ def _tiers_for(
             tier=tier,
             label=label,
             selectable=(
-                transport.available and (advanced_allowed or tier != "advanced")
+                transport.available and (advanced_lock is None or tier != "advanced")
             ),
             display_model=models.get(tier),
-            lock_reason=(
-                None
-                if advanced_allowed or tier != "advanced"
-                else ADVANCED_TIER_LOCK_REASON
-            ),
+            lock_reason=advanced_lock if tier == "advanced" else None,
         )
         for tier, label in TIER_LABELS.items()
     ]

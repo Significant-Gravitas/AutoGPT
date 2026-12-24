@@ -1,9 +1,13 @@
+import { throwNotFoundErrorsLikeBrowsers } from "@/tests/integrations/translation";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ErrorEvent } from "@sentry/nextjs";
 
 const mirrorEvent = vi.hoisted(() => vi.fn((event: ErrorEvent) => event));
 vi.mock("@/services/analytics/sentry-posthog", () => ({
   createPostHogSentryProcessor: () => mirrorEvent,
+}));
+vi.mock("@/services/analytics/posthog-capture", () => ({
+  capturePostHogEvent: vi.fn(),
 }));
 
 const { initMock, reportingObserverIntegrationMock } = vi.hoisted(() => ({
@@ -21,6 +25,7 @@ vi.mock("@sentry/nextjs", () => {
 
   return {
     init: initMock,
+    getClient: () => undefined,
     reportingObserverIntegration: reportingObserverIntegrationMock,
     captureConsoleIntegration: stubIntegration("CaptureConsole"),
     extraErrorDataIntegration: stubIntegration("ExtraErrorData"),
@@ -28,12 +33,20 @@ vi.mock("@sentry/nextjs", () => {
     httpClientIntegration: stubIntegration("HttpClient"),
     featureFlagsIntegration: stubIntegration("FeatureFlags"),
     replayIntegration: stubIntegration("Replay"),
+    browserSessionIntegration: stubIntegration("BrowserSession"),
+    userTimingIntegration: stubIntegration("UserTiming"),
+    withStaticSpan: <T>(callback: T) => callback,
     captureRouterTransitionStart: vi.fn(),
   };
 });
 
+const nativeRemoveChild = Node.prototype.removeChild;
+const nativeInsertBefore = Node.prototype.insertBefore;
+
 afterEach(() => {
   vi.unstubAllEnvs();
+  Node.prototype.removeChild = nativeRemoveChild;
+  Node.prototype.insertBefore = nativeInsertBefore;
 });
 
 describe("Sentry client instrumentation", () => {
@@ -195,15 +208,17 @@ describe("Sentry client instrumentation", () => {
     expect(mirrorEvent).toHaveBeenCalledTimes(2);
   });
 
-  it("traces every transaction but profiles one in ten", async () => {
+  it("traces every transaction but profiles one session in ten", async () => {
     vi.resetModules();
     initMock.mockClear();
     await import("../../instrumentation-client");
 
-    const { tracesSampleRate, profilesSampleRate } = initMock.mock.calls[0][0];
+    const { tracesSampleRate, profileSessionSampleRate, profileLifecycle } =
+      initMock.mock.calls[0][0];
 
     expect(tracesSampleRate).toBe(1);
-    expect(profilesSampleRate).toBe(0.1);
+    expect(profileSessionSampleRate).toBe(0.1);
+    expect(profileLifecycle).toBe("trace");
   });
 
   it("records no session replay", async () => {
@@ -242,5 +257,23 @@ describe("Sentry client instrumentation", () => {
     expect(initMock.mock.calls[0][0].environment).toBe(
       "app:local-behave:local",
     );
+  });
+
+  it("keeps text a page translator replaced from throwing when React next updates it", async () => {
+    throwNotFoundErrorsLikeBrowsers();
+    vi.resetModules();
+    await import("../../instrumentation-client");
+
+    const parent = document.createElement("p");
+    parent.append("Due Friday");
+    const replacedByTranslator = document.createTextNode(
+      "Draft the weekly report",
+    );
+
+    expect(() => parent.removeChild(replacedByTranslator)).not.toThrow();
+    expect(() =>
+      parent.insertBefore(document.createElement("span"), replacedByTranslator),
+    ).not.toThrow();
+    expect(parent.innerHTML).toBe("Due Friday");
   });
 });

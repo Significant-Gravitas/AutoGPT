@@ -53,10 +53,6 @@ async def test_run_block_emits_name_before_execution_or_setup(
             "backend.copilot.tools.helpers.expand_file_refs_in_args",
             new=AsyncMock(side_effect=lambda data, *args, **kwargs: data),
         ),
-        patch(
-            "backend.copilot.tools.run_block.check_hitl_review",
-            new=AsyncMock(return_value=("execution-id", {})),
-        ),
         patch("backend.copilot.tools.run_block.execute_block", new=execute),
     ):
         result = await RunBlockTool()._execute(
@@ -201,6 +197,9 @@ def _block() -> MagicMock:
     block.name = _BLOCK_NAME
     block.description = "Downloads HTTP content"
     block.disabled = False
+    block.disabled_message.return_value = (
+        f'The "{_BLOCK_NAME}" step is switched off and can\'t run.'
+    )
     block.block_type = BlockType.STANDARD
     block.input_schema.get_credentials_fields.return_value = {}
     block.input_schema.get_credentials_fields_info.return_value = {}
@@ -231,5 +230,6 @@ def _review_database(session: ChatSession, review_id: str) -> MagicMock:
             )
         }
     )
+    database.claim_approved_review = AsyncMock(return_value=True)
     database.delete_review_by_node_exec_id = AsyncMock()
     return database

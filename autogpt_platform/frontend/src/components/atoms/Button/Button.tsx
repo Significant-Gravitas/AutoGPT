@@ -1,19 +1,14 @@
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/atoms/Tooltip/BaseTooltip";
+import { IconButtonTooltip } from "./IconButtonTooltip";
 import { cn } from "@/lib/utils";
 import NextLink, { type LinkProps } from "next/link";
 import React from "react";
 import {
   BUTTON_ICON_SIZE,
   ButtonProps,
+  defaultButtonShape,
   extendedButtonVariants,
   ICON_ONLY_SIZES,
-  isLegacyButton,
 } from "./helpers";
-import { LegacyButton } from "./LegacyButton";
 import { CompactButtonProps, isCompactButton } from "./compact-variants";
 import { CompactButton } from "./CompactButton";
 import { Loading03Icon } from "@hugeicons/core-free-icons";
@@ -21,13 +16,14 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 
 export function Button(props: ButtonProps | CompactButtonProps) {
   if (isCompactButton(props)) return <CompactButton {...props} />;
-  if (isLegacyButton(props)) return <LegacyButton {...props} />;
 
   const {
     className: callerClassName,
     textSize = "body",
     variant,
     size,
+    shape,
+    tone,
     loading = false,
     withTooltip = true,
     leadingIcon,
@@ -42,6 +38,8 @@ export function Button(props: ButtonProps | CompactButtonProps) {
     textSize === "body-md"
       ? cn(callerClassName, "text-body-md")
       : callerClassName;
+
+  const resolvedShape = shape ?? defaultButtonShape(variant);
 
   const disabled = "disabled" in props ? props.disabled : false;
   const isDisabled = disabled;
@@ -68,12 +66,7 @@ export function Button(props: ButtonProps | CompactButtonProps) {
   const wrapWithTooltip = (buttonElement: React.ReactElement) => {
     if (shouldShowTooltip) {
       return (
-        <Tooltip>
-          <TooltipTrigger asChild>{buttonElement}</TooltipTrigger>
-          <TooltipContent data-slot="button-tooltip">
-            {ariaLabel}
-          </TooltipContent>
-        </Tooltip>
+        <IconButtonTooltip label={ariaLabel}>{buttonElement}</IconButtonTooltip>
       );
     }
     return buttonElement;
@@ -85,7 +78,8 @@ export function Button(props: ButtonProps | CompactButtonProps) {
         <Icon
           data-slot="button-spinner"
           icon={Loading03Icon}
-          className="h-4 w-4 animate-spin"
+          spin
+          className="h-4 w-4"
         />
       )}
       {!loading && resolvedLeftIcon}
@@ -107,7 +101,13 @@ export function Button(props: ButtonProps | CompactButtonProps) {
       <button
         data-slot="button"
         className={cn(
-          extendedButtonVariants({ variant: "link", className }),
+          extendedButtonVariants({
+            variant: "link",
+            size,
+            shape: resolvedShape,
+            tone,
+            className,
+          }),
           loading && "pointer-events-none opacity-60",
           isDisabled && "pointer-events-none opacity-50",
         )}
@@ -125,12 +125,25 @@ export function Button(props: ButtonProps | CompactButtonProps) {
     const loadingClassName =
       variant === "ghost"
         ? cn(
-            extendedButtonVariants({ variant, size, className }),
+            extendedButtonVariants({
+              variant,
+              size,
+              shape: resolvedShape,
+              tone,
+              className,
+            }),
             "pointer-events-none",
           )
-        : cn(
-            extendedButtonVariants({ variant: "primary", size, className }),
-            "pointer-events-none border-foreground-tertiary bg-foreground-tertiary text-action-foreground",
+        : // Loading draws the primary look, so it takes primary's corner unless
+          // the call site sets a shape.
+          cn(
+            extendedButtonVariants({
+              variant: "primary",
+              size,
+              shape,
+              className,
+            }),
+            "pointer-events-none border-foreground-tertiary bg-fill-soft text-action-foreground",
           );
 
     if (as === "NextLink") {
@@ -170,7 +183,13 @@ export function Button(props: ButtonProps | CompactButtonProps) {
         data-slot="button"
         {...(restProps as LinkProps)}
         className={cn(
-          extendedButtonVariants({ variant, size, className }),
+          extendedButtonVariants({
+            variant,
+            size,
+            shape: resolvedShape,
+            tone,
+            className,
+          }),
           loading && "pointer-events-none",
           isDisabled && "pointer-events-none opacity-50",
         )}
@@ -187,7 +206,13 @@ export function Button(props: ButtonProps | CompactButtonProps) {
     <button
       data-slot="button"
       className={cn(
-        extendedButtonVariants({ variant, size, className }),
+        extendedButtonVariants({
+          variant,
+          size,
+          shape: resolvedShape,
+          tone,
+          className,
+        }),
         loading && "pointer-events-none",
       )}
       disabled={isDisabled}

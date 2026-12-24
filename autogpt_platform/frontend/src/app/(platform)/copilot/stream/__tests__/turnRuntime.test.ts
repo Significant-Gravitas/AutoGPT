@@ -9,7 +9,10 @@ import {
   type Mock,
 } from "vitest";
 
-import { CopilotAuthError } from "../../helpers";
+import { getWebSocketToken } from "@/lib/auth/actions";
+import { AuthTokenUnavailableError } from "@/lib/autogpt-server-api/helpers";
+import { describeChatError } from "../../chatErrorGuidance";
+import { CopilotAuthError, getCopilotAuthHeaders } from "../../helpers";
 import { createTailRenderer } from "../renderTail";
 import {
   ANOMALY_TOAST,
@@ -17,13 +20,18 @@ import {
   LIVENESS_MS,
   MessageTooLongError,
   ROTATE_AFTER_MS,
+  SendInFlightError,
   SendRefusedError,
   TurnRuntime,
   type RuntimeDeps,
   type RuntimeSnapshot,
 } from "../turnRuntime";
+import { appendDrainedUserRows, emptyTurnLog } from "../turnLog";
+import { chipKey, newTurnSegment, tailEndSequence } from "../turnTail";
 import { fakeBackend, type FakeBackend } from "./fakeBackend";
 import { loadRecordedTurn } from "./recordedTurns";
+
+vi.mock("@/lib/auth/actions", () => ({ getWebSocketToken: vi.fn() }));
 
 const toolTurn = loadRecordedTurn("baseline-tool-turn");
 const PROMPT = String(toolTurn.rows[0].content);
@@ -67,6 +75,32 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
   setVisibility("visible");
+});
+
+it("shows a repeated chip until its own drained row replaces it", async () => {
+  runtime.appendLocalUserRows([{ id: "new", text: "mike", drainedBefore: 1 }]);
+  await vi.advanceTimersToNextTimerAsync();
+  const current = snapshot();
+  const render = createTailRenderer("session-1");
+  const saved = (id: string) =>
+    newTurnSegment(
+      id,
+      appendDrainedUserRows(emptyTurnLog(), [
+        { id, content: "mike\n\n[Page URL: https://example.com]" },
+      ]),
+    );
+  const segments = [saved("older"), ...current.segments];
+
+  const waiting = render({ ...current, segments }).messages;
+  expect(waiting).toHaveLength(2);
+  expect(waiting[1].id).toBe(chipKey("new"));
+
+  const after = render({
+    ...current,
+    segments: [...segments, saved("later")],
+  }).messages;
+  expect(after).toHaveLength(2);
+  expect(after.some((message) => message.id === chipKey("new"))).toBe(false);
 });
 
 describe("§1.7 — every disconnect cause is expected but one", () => {
@@ -722,6 +756,34 @@ describe("refusals no retry can change", () => {
     expect(snapshot().phase).toBe("live");
   });
 
+  it("a send while the server cannot mint a token says at once to try again, not to sign in", async () => {
+    const onError = vi.fn();
+    mintToken(() => false);
+    // The outage that fails the mint fails the session read too.
+    runtime.bind({ onError }, async () => null);
+    void runtime.send({ text: PROMPT }, undefined);
+    await advance(2_000);
+
+    expect(backend.requests.filter((r) => r.method === "POST")).toHaveLength(0);
+    expect(snapshot().error).toBeInstanceOf(AuthTokenUnavailableError);
+    expect(onError).toHaveBeenCalledExactlyOnceWith(snapshot().error, null);
+    expect(snapshot().notice).toBeNull();
+    expect(describeChatError(snapshot().error as Error).action).toBeNull();
+  });
+
+  it("a send whose token mint fails once goes out a second later", async () => {
+    let failures = 1;
+    mintToken(() => failures-- <= 0);
+    void runtime.send({ text: PROMPT }, undefined);
+    await advance(1_500);
+    backend.publish(FIRST_BLOCK_DONE);
+    await advance(100);
+
+    expect(backend.requests.filter((r) => r.method === "POST")).toHaveLength(1);
+    expect(snapshot().error).toBeNull();
+    expect(snapshot().phase).toBe("live");
+  });
+
   it("a resume whose token fails once resumes", async () => {
     await sendAndPublish(FIRST_BLOCK_DONE);
     tokenFailsFirst(1);
@@ -734,11 +796,13 @@ describe("refusals no retry can change", () => {
     );
   });
 
-  it("a second send while a send waits out its token retry opens no second request", async () => {
+  it("a second send while a send waits out its token retry is refused and opens no second request", async () => {
     tokenFailsFirst(1);
     void runtime.send({ text: PROMPT }, undefined);
     await advance(500);
-    void runtime.send({ text: "And example.org?" }, undefined);
+    await expect(
+      runtime.send({ text: "And example.org?" }, undefined),
+    ).rejects.toThrow(SendInFlightError);
     await advance(1_000);
     backend.publish(FIRST_BLOCK_DONE);
     await advance(100);
@@ -747,6 +811,15 @@ describe("refusals no retry can change", () => {
     expect(backend.connections.some((c) => c.aborted)).toBe(false);
     expect(snapshot().error).toBeNull();
     expect(snapshot().phase).toBe("live");
+  });
+
+  it("a send reads as in flight in the snapshot that first shows its prompt", () => {
+    void runtime.send({ text: PROMPT }, undefined);
+
+    // The page routes a send made now by this snapshot: an idle one sends it
+    // past the request still open, and the runtime refuses it.
+    expect(snapshot().phase).toBe("connecting");
+    expect(textsOf(render())).toEqual([PROMPT]);
   });
 
   it("a stop while a send waits out its token retry sends nothing after", async () => {
@@ -1111,6 +1184,16 @@ describe("the end-of-turn reconcile", () => {
     expect(report).not.toHaveBeenCalled();
   });
 
+  it("reports the end-of-turn check as still settling until it is done", async () => {
+    await sendAndPublish(toolTurn.sse.length);
+    expect(snapshot().phase).toBe("finished");
+    expect(snapshot().probing).toBe(true);
+
+    await advance(5_000);
+
+    expect(snapshot().probing).toBe(false);
+  });
+
   it("replaces a row that differs under its own key, and reports it", async () => {
     await sendAndPublish(toolTurn.sse.length - 1);
     const before = render();
@@ -1131,6 +1214,257 @@ describe("the end-of-turn reconcile", () => {
       "finish",
       expect.objectContaining({ diffs: ["2: content"] }),
     );
+  });
+
+  it("keeps the reply of a turn longer than the session window rateable", async () => {
+    await sendAndPublish(toolTurn.sse.length - 1);
+    backend.publish();
+    // The session read returns a window that starts inside the turn.
+    vi.spyOn(backend, "view").mockImplementation(() => ({
+      messages: toolTurn.rows
+        .map((row, sequence) => ({ ...row, sequence }))
+        .slice(2),
+      has_more_messages: true,
+      active_stream: null,
+    }));
+    await advance(1_000);
+
+    const turn = turnSegment();
+    expect(turn.reconciled).toBe(false);
+    expect(turn.lastReplySequence).toBe(3);
+    const { stats } = renderTail(snapshot());
+    expect(stats.get(turn.key)?.savedMessageId).toBe("session-1-seq-3");
+
+    // A later window holds none of the turn's replies: the id stays.
+    runtime.observe({
+      messages: [{ role: "user", content: "Another question", sequence: 4 }],
+      has_more_messages: true,
+      active_stream: null,
+    });
+    await advance(0);
+    expect(turnSegment().lastReplySequence).toBe(3);
+  });
+});
+
+describe("recovered terminal errors", () => {
+  function recovered(
+    turnId = backend.turnId,
+    errorText = "provider unavailable",
+  ) {
+    return `data: ${JSON.stringify({ type: "data-turn-error", data: { turnId, errorText }, transient: true })}\n\n`;
+  }
+
+  it.each(["absent", "matching", "different", "missing_reply"] as const)(
+    "reports only real drift with a %s persisted error marker",
+    async (persistedMarker) => {
+      await sendAndPublish(toolTurn.sse.length - 1);
+      backend.stopWithoutFinish();
+      vi.spyOn(backend, "view").mockImplementation(() => {
+        const marker = turnSegment().recoveredError;
+        return {
+          messages: [
+            ...(persistedMarker === "missing_reply"
+              ? toolTurn.rows.slice(0, -1)
+              : toolTurn.rows
+            ).map((row, sequence) => ({ ...row, sequence })),
+            ...((persistedMarker === "matching" ||
+              persistedMarker === "different") &&
+            marker
+              ? [
+                  {
+                    role: "assistant",
+                    content:
+                      persistedMarker === "matching"
+                        ? marker.content
+                        : "different",
+                    sequence: toolTurn.rows.length,
+                  },
+                ]
+              : []),
+          ],
+          has_more_messages: false,
+          active_stream: null,
+        };
+      });
+      backend.connections[0].send(recovered());
+      await advance(1_000);
+
+      expect(turnSegment().reconciled).toBe(true);
+      if (
+        persistedMarker === "different" ||
+        persistedMarker === "missing_reply"
+      ) {
+        expect(report).toHaveBeenCalledWith(
+          "finish",
+          expect.objectContaining({
+            diffs: [
+              persistedMarker === "different" ? "3: content" : "2: missing",
+            ],
+          }),
+        );
+      } else {
+        expect(report).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it.each([false, true])(
+    "fails a resumed turn once, stored finish=%s",
+    async (finish) => {
+      const onError = vi.fn();
+      const onTurnEnd = vi.fn();
+      runtime.bind({ onError, onTurnEnd }, async () => backend.view());
+      await sendAndPublish(FIRST_BLOCK_DONE);
+      backend.connections[0].fail();
+      await advance(3_000);
+      const connection = backend.connections.at(-1)!;
+      expect(connection.method).toBe("GET");
+      expect(connection.url.searchParams.get("after")).toBe("9-0");
+      backend.stopWithoutFinish();
+      connection.send(
+        recovered() +
+          recovered() +
+          'data: {"type":"error","errorText":"provider unavailable"}\n\n' +
+          (finish
+            ? `id: ${backend.turnId}:999-0\ndata: {"type":"finish"}\n\n`
+            : "") +
+          "data: [DONE]\n\n",
+      );
+      connection.cut();
+      await advance(1_000);
+      expect(snapshot().phase).toBe("failed");
+      expect(turnSegment().log.cursor).toBe("9-0");
+      expect(
+        turnSegment().log.rows.filter((row) =>
+          row.content.includes("provider unavailable"),
+        ),
+      ).toHaveLength(1);
+      expect(onError).toHaveBeenCalledOnce();
+      expect(onTurnEnd).toHaveBeenCalledOnce();
+      expect(backend.connections).toHaveLength(2);
+      expect(toast).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([false, true])(
+    "keeps a first-frame failure after database reconciliation, persisted marker=%s",
+    async (persistedMarker) => {
+      const onError = vi.fn();
+      runtime.bind({ onError }, async () => backend.view());
+      void runtime.send({ text: PROMPT }, undefined);
+      await advance(0);
+      backend.connections[0].send(recovered());
+      await advance(0);
+      expect(turnSegment().log.turnId).toBe(backend.turnId);
+      expect(turnSegment().log.cursor).toBeNull();
+      expect(snapshot().phase).toBe("failed");
+      const errorRow = turnSegment().log.rows.at(-1)!;
+      const view = {
+        messages: [
+          { role: "user", content: PROMPT, sequence: 0 },
+          { role: "assistant", content: "Saved partial reply", sequence: 1 },
+          ...(persistedMarker
+            ? [{ role: "assistant", content: errorRow.content, sequence: 2 }]
+            : []),
+        ],
+        has_more_messages: false,
+        active_stream: null,
+        chat_status: "idle",
+      };
+      runtime.observe(view);
+      runtime.observe(view);
+      await advance(0);
+      expect(turnSegment().reconciled).toBe(true);
+      expect(turnSegment().log.rows.map((row) => row.content)).toEqual([
+        "Saved partial reply",
+        errorRow.content,
+      ]);
+      expect(turnSegment().log.cursor).toBeNull();
+      expect(turnSegment().log.rows.at(-1)?.sequence).toBe(
+        persistedMarker ? 2 : null,
+      );
+      expect(onError).toHaveBeenCalledOnce();
+      expect(tailEndSequence([turnSegment()])).toBe(persistedMarker ? 2 : 1);
+    },
+  );
+
+  it.each([
+    null,
+    {},
+    { turnId: "other", errorText: "wrong turn" },
+    { turnId: "", errorText: "empty" },
+    { turnId: "t", errorText: 1 },
+  ])("ignores malformed or unrelated recovery %j", async (data) => {
+    const onError = vi.fn();
+    runtime.bind({ onError }, async () => backend.view());
+    await sendAndPublish(FIRST_BLOCK_DONE);
+    backend.connections[0].send(
+      `data: ${JSON.stringify({ type: "data-turn-error", data, transient: true })}\n\n`,
+    );
+    await advance(100);
+    expect(snapshot().phase).toBe("live");
+    expect(onError).not.toHaveBeenCalled();
+    expect(turnSegment().log.cursor).toBe("9-0");
+  });
+
+  it("keeps untagged transport errors resumable", async () => {
+    const onError = vi.fn();
+    runtime.bind({ onError }, async () => backend.view());
+    await sendAndPublish(FIRST_BLOCK_DONE);
+    backend.connections[0].send(
+      'data: {"type":"error","errorText":"connection interrupted"}\n\ndata: {"type":"finish"}\n\ndata: [DONE]\n\n',
+    );
+    backend.connections[0].cut();
+    await advance(1_000);
+    expect(backend.connections).toHaveLength(2);
+    expect(backend.connections[1].url.searchParams.get("after")).toBe("9-0");
+    expect(onError).not.toHaveBeenCalled();
+    expect(snapshot().phase).toBe("resuming");
+    backend.publish(1);
+    await advance(100);
+    expect(snapshot().phase).toBe("live");
+  });
+
+  it("does not replace explicit Stop with a queued recovered error", async () => {
+    const onError = vi.fn();
+    runtime.bind({ onError }, async () => backend.view());
+    await sendAndPublish(FIRST_BLOCK_DONE);
+    backend.connections[0].send(recovered());
+    runtime.stop();
+    await advance(1_000);
+    expect(snapshot().stopped).toBe(true);
+    expect(onError).not.toHaveBeenCalled();
+    expect(textsOf(render()).at(-1)).toContain("Operation cancelled");
+  });
+});
+
+describe("watching for a turn the server starts", () => {
+  it("says so from the start of the watch until that turn attaches", async () => {
+    runtime.followBackendTurn();
+    expect(snapshot()).toMatchObject({
+      probing: true,
+      phase: "idle",
+    });
+    await advance(1_200);
+    expect(snapshot().probing).toBe(true);
+
+    backend.beginRunning();
+    backend.publish(FIRST_BLOCK_DONE);
+    await advance(1_000);
+    expect(snapshot()).toMatchObject({
+      probing: false,
+      phase: "live",
+    });
+  });
+
+  it("stops saying so when no turn comes", async () => {
+    runtime.followBackendTurn();
+    // Eight looks, 500 ms apart.
+    await advance(5_000);
+    expect(snapshot()).toMatchObject({
+      probing: false,
+      phase: "idle",
+    });
   });
 });
 
@@ -1163,6 +1497,24 @@ function signOut(isSignedOut: () => boolean, onError = vi.fn()) {
   runtime.bind({ onError }, async () =>
     isSignedOut() ? null : backend.view(),
   );
+}
+
+// The real header path, over a token action whose mint fails while `succeeds` is false.
+function mintToken(succeeds: () => boolean) {
+  vi.mocked(getWebSocketToken).mockImplementation(async () =>
+    succeeds()
+      ? { token: "jwt" }
+      : { token: null, error: "connection timeout", retryable: true },
+  );
+  runtime.dispose();
+  runtime = new TurnRuntime("session-1", {
+    baseUrl: () => "http://backend.test",
+    headers: getCopilotAuthHeaders,
+    fetch: backend.fetch,
+    fetchSession: async () => backend.view(),
+    toast,
+    report,
+  });
 }
 
 // The token action fails the next `count` times, then hands out tokens again.

@@ -1,5 +1,6 @@
 import json
 import re
+from collections import Counter
 from datetime import datetime
 from functools import cache
 from typing import TYPE_CHECKING, Any, Dict, List, Literal, Union
@@ -12,6 +13,9 @@ from backend.copilot.constants import legacy_chat_session_id
 
 if TYPE_CHECKING:
     from prisma.models import PendingHumanReview
+
+# The most review items one request may carry.
+MAX_REVIEWS_PER_REQUEST = 1000
 
 # SafeJson-compatible type alias for review data
 SafeJsonData = Union[Dict[str, Any], List[Any], str, int, float, bool, None]
@@ -56,6 +60,8 @@ class PendingHumanReviewModel(BaseModel):
     session_id: str | None = Field(
         default=None, description="Chat session ID; None for a graph review"
     )
+    organization_id: str | None = None
+    team_id: str | None = None
     payload: SafeJsonData = Field(description="The actual data payload awaiting review")
     instructions: str | None = Field(
         description="Instructions or message for the reviewer", default=None
@@ -125,6 +131,8 @@ class PendingHumanReviewModel(BaseModel):
             graph_id=review.graphId if is_graph else None,
             graph_version=review.graphVersion if is_graph else None,
             session_id=review.chatSessionId or legacy_session_id,
+            organization_id=review.organizationId,
+            team_id=review.teamId,
             payload=review.payload,
             instructions=review.instructions,
             editable=review.editable,
@@ -253,6 +261,17 @@ class ReviewRequest(BaseModel):
         description="Set by a chat's own queue, which can continue: no turn starts while other cards in the chat still wait",
     )
 
+    @field_validator("reviews", mode="before")
+    @classmethod
+    def validate_review_count(cls, reviews: Any) -> Any:
+        """Refuse an oversized list before any of its items is validated."""
+        if isinstance(reviews, list) and len(reviews) > MAX_REVIEWS_PER_REQUEST:
+            raise ValueError(
+                f"At most {MAX_REVIEWS_PER_REQUEST} reviews can be sent in one "
+                f"request, got {len(reviews)}"
+            )
+        return reviews
+
     @model_validator(mode="after")
     def validate_review_completeness(self):
         """Validate that we have at least one review to process and no duplicates."""
@@ -260,9 +279,9 @@ class ReviewRequest(BaseModel):
             raise ValueError("At least one review must be provided")
 
         # Ensure no duplicate node_exec_ids
-        node_ids = [review.node_exec_id for review in self.reviews]
-        if len(node_ids) != len(set(node_ids)):
-            duplicates = [nid for nid in set(node_ids) if node_ids.count(nid) > 1]
+        counts = Counter(review.node_exec_id for review in self.reviews)
+        duplicates = [nid for nid, count in counts.items() if count > 1]
+        if duplicates:
             raise ValueError(f"Duplicate review IDs found: {', '.join(duplicates)}")
 
         return self

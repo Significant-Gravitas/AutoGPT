@@ -19,6 +19,8 @@ interface Props {
   executionId: string;
   isShared?: boolean;
   shareToken?: string | null;
+  organizationId: string | null;
+  teamId: string | null;
 }
 
 export function ShareRunButton({
@@ -26,6 +28,8 @@ export function ShareRunButton({
   executionId,
   isShared: initialIsShared = false,
   shareToken: initialShareToken,
+  organizationId,
+  teamId,
 }: Props) {
   const {
     isShared,
@@ -40,6 +44,8 @@ export function ShareRunButton({
     executionId,
     isShared: initialIsShared,
     shareToken: initialShareToken,
+    organizationId,
+    teamId,
   });
 
   return (
@@ -54,7 +60,7 @@ export function ShareRunButton({
           aria-label="Share results"
           className={isShared ? "relative" : ""}
         >
-          <Icon icon={Share08Icon} size={18} className="text-foreground-body" />
+          <Icon icon={Share08Icon} size={18} />
         </Button>
       </Dialog.Trigger>
 
@@ -101,15 +107,16 @@ export function ShareRunButton({
                   wrapperClassName="flex-1"
                 />
                 <Button
-                  variant="secondary"
+                  variant="icon"
                   onClick={handleCopy}
                   size="small"
-                  className="mt-0.5 !min-w-0"
+                  aria-label="Copy share link"
+                  className="mt-0.5"
                 >
                   {copied ? (
-                    <Icon icon={Tick02Icon} size={16} />
+                    <Icon icon={Tick02Icon} size={16} aria-hidden />
                   ) : (
-                    <Icon icon={Copy01Icon} size={16} />
+                    <Icon icon={Copy01Icon} size={16} aria-hidden />
                   )}
                 </Button>
               </div>

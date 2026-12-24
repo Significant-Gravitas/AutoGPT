@@ -15,9 +15,9 @@ from backend.api.features import subscription_routes_test as routes_test
 from backend.api.features.subscription_routes_test import (
     TEST_FRONTEND_ORIGIN,
     TEST_USER_ID,
-    _patch_payment_flag,
 )
 from backend.data import subscription_trial_conversion as conversion
+from backend.data.stripe_client import stripe_dict
 from backend.data.subscription_trial import TrialState
 
 pytest_plugins = ("backend.data.subscription_trial_fixtures",)
@@ -60,7 +60,9 @@ def _subscription_list(*subscriptions: dict) -> stripe.ListObject:
 
 @pytest.fixture
 def trial_conversion(
-    mocker: pytest_mock.MockFixture, cancel_pending_trial: TrialState
+    mocker: pytest_mock.MockFixture,
+    cancel_pending_trial: TrialState,
+    set_platform_payment,
 ) -> MagicMock:
     """A TRIAL-tier user whose trial is cancel-pending, with every Stripe and
     database boundary of the in-place conversion recorded in call order."""
@@ -88,7 +90,8 @@ def trial_conversion(
         },
     }
     converted = stripe.Subscription.construct_from(
-        {**live, "status": "active", "cancel_at_period_end": False}, "test-key"
+        {**stripe_dict(live), "status": "active", "cancel_at_period_end": False},
+        "test-key",
     )
 
     def recorded(name: str, result: object = None) -> AsyncMock:
@@ -111,7 +114,7 @@ def trial_conversion(
         new_callable=AsyncMock,
         return_value=Mock(subscription_tier=SubscriptionTier.TRIAL),
     )
-    _patch_payment_flag(mocker)
+    set_platform_payment(True)
     mocker.patch.object(
         conversion,
         "get_subscription_trial",
@@ -232,7 +235,9 @@ def test_update_subscription_tier_cancel_pending_trial_converts_its_own_plan(
         trial_end="now",
         payment_behavior="error_if_incomplete",
     )
-    trial_conversion.sync.assert_awaited_once_with(dict(trial_conversion.converted))
+    trial_conversion.sync.assert_awaited_once_with(
+        stripe_dict(trial_conversion.converted)
+    )
     trial_conversion.modify_for_tier.assert_not_awaited()
     trial_conversion.checkout.assert_not_awaited()
     track_checkout_started.assert_not_awaited()

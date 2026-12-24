@@ -13,6 +13,8 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/atoms/Tooltip/BaseTooltip";
+import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
+import { CreateSurface } from "@/components/contextual/TeamPicker/helpers";
 import { useControlPanelStore } from "../../../stores/controlPanelStore";
 import { ControlPanelButton } from "../ControlPanelButton";
 import { useNewSaveControl } from "./useNewSaveControl";
@@ -20,7 +22,16 @@ import { FloppyDiskIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 
 export const NewSaveControl = () => {
-  const { form, isSaving, graphVersion, handleSave } = useNewSaveControl();
+  const {
+    form,
+    isSaving,
+    graphVersion,
+    handleSave,
+    teamId,
+    setTeamId,
+    showTeamPicker,
+    isReady,
+  } = useNewSaveControl();
   const { saveControlOpen, setSaveControlOpen, forceOpenSave } =
     useControlPanelStore();
 
@@ -37,32 +48,26 @@ export const NewSaveControl = () => {
         <TooltipTrigger asChild>
           <PopoverTrigger asChild>
             <ControlPanelButton
+              aria-label="Save"
               data-id="save-control-popover-trigger"
               data-testid="save-control-save-button"
               selected={saveControlOpen}
               className="rounded-none"
             >
-              <Icon icon={FloppyDiskIcon} className="size-5" />
+              <Icon icon={FloppyDiskIcon} className="size-5" aria-hidden />
             </ControlPanelButton>
           </PopoverTrigger>
         </TooltipTrigger>
         <TooltipContent side="right">Save</TooltipContent>
       </Tooltip>
-      {/* TODO(tokens): today's popover look. No exact role: border-neutral-200
-          #E5E5E5; text-neutral-950 #0A0A0A is the `focus` role, a ring colour,
-          not a text colour (SECRT-3154). */}
       <PopoverContent
         side="right"
         sideOffset={15}
         align="start"
         data-id="save-control-popover-content"
-        className="w-96 max-w-[400px] rounded-xlarge border-neutral-200 text-neutral-950 dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-50"
+        className="w-96 max-w-[400px] rounded-xlarge border-border-base text-foreground-base"
       >
-        <Card
-          variant="outlined"
-          // TODO(tokens): dark-mode classes kept as written (QUALITY 43): no exact role: dark:bg-slate-900 #2A313A
-          className="border-none dark:bg-slate-900"
-        >
+        <Card variant="outlined" className="border-none">
           <FormProvider {...form}>
             <form onSubmit={form.handleSubmit(handleSave)}>
               <CardContent className="p-0">
@@ -103,6 +108,14 @@ export const NewSaveControl = () => {
                     )}
                   />
 
+                  <TeamPicker
+                    surfaceKey={CreateSurface.BuilderSave}
+                    hasTeams={showTeamPicker}
+                    value={teamId}
+                    onChange={setTeamId}
+                    wrapperClassName="!mb-0"
+                  />
+
                   {graphVersion && (
                     <Input
                       id="version"
@@ -124,11 +137,10 @@ export const NewSaveControl = () => {
                   variant="primary"
                   type="submit"
                   size="small"
-                  // TODO(tokens): dark-mode classes kept as written (QUALITY 43): no exact role: dark:bg-slate-700 #475263, dark:text-slate-100 #EFF1F4, dark:hover:bg-slate-800 #475263
-                  className="w-full dark:bg-slate-700 dark:text-slate-100 dark:hover:bg-slate-800"
+                  className="w-full"
                   data-id="save-control-save-agent"
                   data-testid="save-control-save-agent-button"
-                  disabled={isSaving}
+                  disabled={isSaving || !isReady}
                   loading={isSaving}
                 >
                   Save Workflow

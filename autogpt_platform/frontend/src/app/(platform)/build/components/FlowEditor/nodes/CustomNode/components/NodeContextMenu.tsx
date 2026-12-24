@@ -17,6 +17,8 @@ import {
   MoreVerticalIcon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { useBuilderTenantScope } from "@/app/(platform)/build/hooks/useBuilderTenantScope";
+import { getBuilderHref } from "@/services/org-team/builder";
 
 type Props = {
   nodeId: string;
@@ -24,6 +26,7 @@ type Props = {
 };
 
 export const NodeContextMenu = ({ nodeId, subGraphID }: Props) => {
+  const tenantScope = useBuilderTenantScope();
   const { deleteElements } = useReactFlow();
 
   function handleCopy() {
@@ -44,61 +47,39 @@ export const NodeContextMenu = ({ nodeId, subGraphID }: Props) => {
 
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger className="py-2">
+      <DropdownMenuTrigger className="py-2" aria-label="Block actions">
         <Icon icon={MoreVerticalIcon} size={16} />
       </DropdownMenuTrigger>
       <SecondaryDropdownMenuContent side="right" align="start">
         <SecondaryDropdownMenuItem onClick={handleCopy}>
-          <Icon
-            icon={Copy01Icon}
-            size={20}
-            // TODO(tokens): dark-mode classes kept as written (QUALITY 43): no exact role: dark:text-gray-100 #F3F4F6
-            className="mr-2 dark:text-gray-100"
-          />
-          <span
-            // TODO(tokens): dark-mode classes kept as written (QUALITY 43): no exact role: dark:text-gray-100 #F3F4F6
-            className="dark:text-gray-100"
-          >
-            Copy
-          </span>
+          <Icon icon={Copy01Icon} size={20} className="mr-2" />
+          <span>Copy</span>
         </SecondaryDropdownMenuItem>
         <SecondaryDropdownMenuSeparator />
 
         {subGraphID && (
           <>
             <SecondaryDropdownMenuItem
-              onClick={() => window.open(`/build?flowID=${subGraphID}`)}
+              onClick={() =>
+                window.open(
+                  getBuilderHref({
+                    graphId: subGraphID,
+                    organizationId: tenantScope.organizationId,
+                    teamId: tenantScope.teamId,
+                  }),
+                )
+              }
             >
-              <Icon
-                icon={LinkSquare01Icon}
-                size={20}
-                // TODO(tokens): dark-mode classes kept as written (QUALITY 43): no exact role: dark:text-gray-100 #F3F4F6
-                className="mr-2 dark:text-gray-100"
-              />
-              <span
-                // TODO(tokens): dark-mode classes kept as written (QUALITY 43): no exact role: dark:text-gray-100 #F3F4F6
-                className="dark:text-gray-100"
-              >
-                Open workflow
-              </span>
+              <Icon icon={LinkSquare01Icon} size={20} className="mr-2" />
+              <span>Open workflow</span>
             </SecondaryDropdownMenuItem>
             <SecondaryDropdownMenuSeparator />
           </>
         )}
 
         <SecondaryDropdownMenuItem variant="destructive" onClick={handleDelete}>
-          <Icon
-            icon={Delete02Icon}
-            size={20}
-            // TODO(tokens): dark-mode classes kept as written (QUALITY 43): no exact role: dark:text-red-400 #F26969
-            className="mr-2 text-error dark:text-red-400"
-          />
-          <span
-            // TODO(tokens): dark-mode classes kept as written (QUALITY 43): no exact role: dark:text-red-400 #F26969
-            className="dark:text-red-400"
-          >
-            Delete
-          </span>
+          <Icon icon={Delete02Icon} size={20} tone="error" className="mr-2" />
+          <span>Delete</span>
         </SecondaryDropdownMenuItem>
       </SecondaryDropdownMenuContent>
     </DropdownMenu>

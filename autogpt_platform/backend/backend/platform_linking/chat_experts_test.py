@@ -1,6 +1,6 @@
 """Expert routing and model-tier checks for bot chat turns."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -23,7 +23,33 @@ CHAT = "backend.platform_linking.chat"
 EXPERTS = "backend.platform_linking.chat_experts"
 
 
+async def _while_still_linked(*args):
+    """The work, as if its platform link stays its owner's throughout."""
+    return await args[-1]
+
+
+@pytest.fixture(autouse=True)
+def _live_tenant_access():
+    """The owner still has the org/team access and the platform link these
+    turns run under, and the rollout lets them start; those checks are
+    covered in chat_test.py."""
+    with (
+        patch(
+            f"{CHAT}.credit_db",
+            return_value=MagicMock(
+                has_live_resource_access=AsyncMock(return_value=True)
+            ),
+        ),
+        patch(f"{CHAT}._while_linked", new=_while_still_linked),
+        patch(f"{CHAT}.background_start_refusal", new=AsyncMock(return_value=None)),
+    ):
+        yield
+
+
 def _session(session_id: str = "s1", expert_id: str | None = None, **kw) -> MagicMock:
+    # A plain session is in the owner's default team (see ``_turn_patches``).
+    kw.setdefault("organization_id", "org")
+    kw.setdefault("team_id", "team")
     session = MagicMock(session_id=session_id, expert_id=expert_id, **kw)
     session.metadata.llm_auth_provider = "platform"
     return session
@@ -209,16 +235,21 @@ def _turn_patches(stack: ExitStack, *, cached, created, experts_db, entitled=Tru
             f"{CHAT}.append_and_save_message", new=AsyncMock(return_value=MagicMock())
         )
     )
-    registry = stack.enter_context(patch(f"{CHAT}.stream_registry"))
-    registry.create_session = AsyncMock()
-    enqueue = stack.enter_context(
-        patch(f"{CHAT}.enqueue_copilot_turn", new=AsyncMock())
+    stack.enter_context(
+        patch(f"{CHAT}.count_inflight_turns", new=AsyncMock(return_value=0))
     )
+    stack.enter_context(patch(f"{CHAT}.acquire_turn_slot", new=_granted_slot))
+    enqueue = stack.enter_context(patch(f"{CHAT}.dispatch_turn", new=AsyncMock()))
     stack.enter_context(patch(f"{EXPERTS}.experts_db", return_value=experts_db))
     stack.enter_context(
         patch(f"{EXPERTS}.advanced_tier_entitled", new=AsyncMock(return_value=entitled))
     )
     return create, enqueue
+
+
+@asynccontextmanager
+async def _granted_slot(_user_id, _session_id, capacity=None):
+    yield MagicMock()
 
 
 def _req(**kw) -> BotChatRequest:

@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import stripe
+from fastapi import HTTPException
 from prisma.enums import SubscriptionTier
 from prisma.errors import PrismaError, UniqueViolationError
 from prisma.models import User
@@ -431,7 +432,9 @@ async def test_sync_subscription_from_stripe_cancelled(billing_boundaries):
     ):
         billing_boundaries.subscription.return_value = stripe_sub
         await sync_subscription_from_stripe(stripe_sub)
-        mock_set.assert_awaited_once_with("user-1", SubscriptionTier.NO_TIER)
+        mock_set.assert_awaited_once_with(
+            "user-1", SubscriptionTier.NO_TIER, track_lifecycle=False
+        )
 
 
 @pytest.mark.asyncio
@@ -468,7 +471,9 @@ async def test_sync_subscription_from_stripe_past_due_downgrades_to_no_tier(
     ):
         billing_boundaries.subscription.return_value = stripe_sub
         await sync_subscription_from_stripe(stripe_sub)
-        mock_set.assert_awaited_once_with("user-1", SubscriptionTier.NO_TIER)
+        mock_set.assert_awaited_once_with(
+            "user-1", SubscriptionTier.NO_TIER, track_lifecycle=False
+        )
 
 
 @pytest.mark.asyncio
@@ -492,6 +497,7 @@ async def test_sync_subscription_from_stripe_cancelled_applies_no_tier_storage_l
     async def _set_tier(
         _user_id: str,
         tier: SubscriptionTier,
+        **_kwargs: object,
     ) -> None:
         mock_user.subscriptionTier = tier
 
@@ -1002,9 +1008,12 @@ async def test_get_proration_credit_cents_with_active_sub():
     period_end = now + 15 * 24 * 3600  # 15 days ahead
     mock_sub = {
         "id": "sub_abc",
+        "items": {
+            "data": [
+                {"current_period_start": period_start, "current_period_end": period_end}
+            ]
+        },
         "status": "active",
-        "current_period_start": period_start,
-        "current_period_end": period_end,
     }
 
     with (
@@ -1029,9 +1038,10 @@ async def test_get_proration_credit_cents_trialing_sub_returns_zero():
     """A trialing sub has no paid time to prorate — returns 0 (active-only)."""
     mock_sub = {
         "id": "sub_trial",
+        "items": {
+            "data": [{"current_period_start": 1, "current_period_end": 10_000_000_000}]
+        },
         "status": "trialing",
-        "current_period_start": 1,
-        "current_period_end": 10_000_000_000,
     }
     with (
         patch(
@@ -1134,10 +1144,15 @@ async def test_create_subscription_checkout_offers_saved_payment_methods(
             success_url="https://app.example.com/success",
             cancel_url="https://app.example.com/cancel",
         )
-    assert mock_create.call_args.kwargs["saved_payment_method_options"] == {
+    created = mock_create.call_args.kwargs
+    assert created["saved_payment_method_options"] == {
         "payment_method_save": "enabled",
         "allow_redisplay_filters": ["always", "limited"],
     }
+    # Without it Stripe bills the plan in flexible mode, where a switch to
+    # yearly keeps the monthly billing date and a cancel in the billing portal
+    # leaves cancel_at_period_end unset.
+    assert created["subscription_data"]["billing_mode"] == {"type": "classic"}
 
 
 @pytest.mark.asyncio
@@ -1169,8 +1184,13 @@ def checkout_guard():
             "backend.data.credit._expire_open_subscription_sessions",
             new_callable=AsyncMock,
         ),
+        patch(
+            "backend.data.account_deletion.is_account_closed",
+            new_callable=AsyncMock,
+            return_value=False,
+        ) as closed,
     ):
-        yield
+        yield closed
 
 
 @pytest.mark.asyncio
@@ -1313,7 +1333,9 @@ async def test_sync_subscription_from_stripe_business_tier(billing_boundaries):
     ):
         billing_boundaries.subscription.return_value = stripe_sub
         await sync_subscription_from_stripe(stripe_sub)
-        mock_set.assert_awaited_once_with("user-1", SubscriptionTier.BUSINESS)
+        mock_set.assert_awaited_once_with(
+            "user-1", SubscriptionTier.BUSINESS, track_lifecycle=False
+        )
 
 
 @pytest.mark.asyncio
@@ -1368,7 +1390,9 @@ async def test_sync_subscription_from_stripe_basic_tier_via_ld_price(
     ):
         billing_boundaries.subscription.return_value = stripe_sub
         await sync_subscription_from_stripe(stripe_sub)
-        mock_set.assert_awaited_once_with("user-1", SubscriptionTier.BASIC)
+        mock_set.assert_awaited_once_with(
+            "user-1", SubscriptionTier.BASIC, track_lifecycle=False
+        )
 
 
 @pytest.mark.asyncio
@@ -1424,7 +1448,9 @@ async def test_sync_subscription_from_stripe_cancels_stale_subs(billing_boundari
     ):
         billing_boundaries.subscription.return_value = stripe_sub
         await sync_subscription_from_stripe(stripe_sub)
-        mock_set.assert_awaited_once_with("user-1", SubscriptionTier.BUSINESS)
+        mock_set.assert_awaited_once_with(
+            "user-1", SubscriptionTier.BUSINESS, track_lifecycle=False
+        )
         # Only the stale sub should be cancelled — never the new one.
         mock_cancel.assert_called_once_with("sub_old")
 
@@ -2250,7 +2276,21 @@ async def test_handle_subscription_payment_success_skips_non_subscription_invoic
 
 
 @pytest.mark.asyncio
-async def test_handle_subscription_payment_success_skips_paid_out_of_band():
+@pytest.mark.parametrize(
+    "paid_outside",
+    [
+        {"paid_out_of_band": True},
+        {
+            "payments": {
+                "data": [{"status": "paid", "payment": {"type": "payment_record"}}]
+            }
+        },
+    ],
+    ids=["acacia", "basil"],
+)
+async def test_handle_subscription_payment_success_skips_paid_out_of_band(
+    paid_outside,
+):
     """When the failure handler covered the invoice from the user's balance and
     marked it ``paid_out_of_band=True``, the success-handler webhook that
     follows must NOT grant credits — doing so would reverse the balance debit
@@ -2262,7 +2302,7 @@ async def test_handle_subscription_payment_success_skips_paid_out_of_band():
         "subscription": "sub_abc123",
         "amount_paid": 5000,
         "billing_reason": "subscription_cycle",
-        "paid_out_of_band": True,
+        **paid_outside,
     }
 
     add_tx_mock = AsyncMock()
@@ -2438,7 +2478,7 @@ async def test_handle_subscription_payment_success_idempotent_on_unique_violatio
 async def test_get_active_subscription_period_end_returns_unix_timestamp():
     """Happy path: returns int(current_period_end) for an active sub."""
     mock_sub = stripe.Subscription.construct_from(
-        {"id": "sub_abc", "current_period_end": 1779340148}, "k"
+        {"id": "sub_abc", "items": {"data": [{"current_period_end": 1779340148}]}}, "k"
     )
     mock_list = MagicMock()
     mock_list.data = [mock_sub]
@@ -2538,6 +2578,11 @@ async def test_top_up_intent_uses_inline_product_data_when_flag_unset():
             new=create_mock,
         ),
         patch.object(credit_system, "_add_transaction", new_callable=AsyncMock),
+        patch(
+            "backend.data.account_deletion.is_account_closed",
+            new_callable=AsyncMock,
+            return_value=False,
+        ),
     ):
         await credit_system.top_up_intent(user_id="user-1", amount=500)
 
@@ -2577,6 +2622,11 @@ async def test_top_up_intent_references_product_id_when_flag_set():
             new=create_mock,
         ),
         patch.object(credit_system, "_add_transaction", new_callable=AsyncMock),
+        patch(
+            "backend.data.account_deletion.is_account_closed",
+            new_callable=AsyncMock,
+            return_value=False,
+        ),
     ):
         await credit_system.top_up_intent(user_id="user-1", amount=2500)
 
@@ -2931,9 +2981,16 @@ async def test_modify_stripe_subscription_for_tier_downgrade_creates_schedule():
     mock_sub = stripe.Subscription.construct_from(
         {
             "id": "sub_biz",
-            "items": {"data": [{"id": "si_biz", "price": {"id": "price_biz_monthly"}}]},
-            "current_period_start": now - 3 * 24 * 3600,
-            "current_period_end": period_end,
+            "items": {
+                "data": [
+                    {
+                        "id": "si_biz",
+                        "price": {"id": "price_biz_monthly"},
+                        "current_period_start": now - 3 * 24 * 3600,
+                        "current_period_end": period_end,
+                    }
+                ]
+            },
             "schedule": None,
             "cancel_at_period_end": False,
         },
@@ -3397,7 +3454,7 @@ async def test_get_pending_subscription_change_cancel_at_period_end():
     mock_sub = stripe.Subscription.construct_from(
         {
             "id": "sub_pro",
-            "current_period_end": period_end,
+            "items": {"data": [{"current_period_end": period_end}]},
             "cancel_at_period_end": True,
             "schedule": None,
         },
@@ -3453,7 +3510,7 @@ async def test_get_pending_subscription_change_from_schedule():
     mock_sub = stripe.Subscription.construct_from(
         {
             "id": "sub_biz",
-            "current_period_end": period_end,
+            "items": {"data": [{"current_period_end": period_end}]},
             "cancel_at_period_end": False,
             "schedule": "sub_sched_1",
         },
@@ -3535,7 +3592,7 @@ async def test_get_pending_subscription_change_yearly_next_phase_maps_to_tier():
     mock_sub = stripe.Subscription.construct_from(
         {
             "id": "sub_biz_yearly",
-            "current_period_end": period_end,
+            "items": {"data": [{"current_period_end": period_end}]},
             "cancel_at_period_end": False,
             "schedule": "sub_sched_yearly",
         },
@@ -3622,7 +3679,7 @@ async def test_get_pending_subscription_change_from_schedule_to_basic():
     mock_sub = stripe.Subscription.construct_from(
         {
             "id": "sub_pro",
-            "current_period_end": period_end,
+            "items": {"data": [{"current_period_end": period_end}]},
             "cancel_at_period_end": False,
             "schedule": "sub_sched_2",
         },
@@ -3704,7 +3761,7 @@ async def test_get_pending_subscription_change_none_when_no_schedule_or_cancel()
     mock_sub = stripe.Subscription.construct_from(
         {
             "id": "sub_pro",
-            "current_period_end": now + 10 * 24 * 3600,
+            "items": {"data": [{"current_period_end": now + 10 * 24 * 3600}]},
             "cancel_at_period_end": False,
             "schedule": None,
         },
@@ -3757,7 +3814,7 @@ async def test_get_pending_subscription_change_same_tier_yearly_to_monthly_repor
     mock_sub = stripe.Subscription.construct_from(
         {
             "id": "sub_pro_yearly",
-            "current_period_end": period_end,
+            "items": {"data": [{"current_period_end": period_end}]},
             "cancel_at_period_end": False,
             "schedule": "sub_sched_cycle",
         },
@@ -4027,9 +4084,16 @@ async def test_schedule_downgrade_releases_existing_schedule():
             "id": "sub_biz",
             "schedule": "sub_sched_old",
             "cancel_at_period_end": False,
-            "items": {"data": [{"id": "si_biz", "price": {"id": "price_biz_monthly"}}]},
-            "current_period_start": now - 3 * 24 * 3600,
-            "current_period_end": now + 27 * 24 * 3600,
+            "items": {
+                "data": [
+                    {
+                        "id": "si_biz",
+                        "price": {"id": "price_biz_monthly"},
+                        "current_period_start": now - 3 * 24 * 3600,
+                        "current_period_end": now + 27 * 24 * 3600,
+                    }
+                ]
+            },
         },
         "k",
     )
@@ -4101,9 +4165,16 @@ async def test_schedule_downgrade_clears_cancel_at_period_end():
             "id": "sub_biz",
             "schedule": None,
             "cancel_at_period_end": True,
-            "items": {"data": [{"id": "si_biz", "price": {"id": "price_biz_monthly"}}]},
-            "current_period_start": now - 3 * 24 * 3600,
-            "current_period_end": now + 27 * 24 * 3600,
+            "items": {
+                "data": [
+                    {
+                        "id": "si_biz",
+                        "price": {"id": "price_biz_monthly"},
+                        "current_period_start": now - 3 * 24 * 3600,
+                        "current_period_end": now + 27 * 24 * 3600,
+                    }
+                ]
+            },
         },
         "k",
     )
@@ -4172,9 +4243,16 @@ async def test_schedule_downgrade_rolls_back_orphan_on_modify_failure():
             "id": "sub_biz",
             "schedule": None,
             "cancel_at_period_end": False,
-            "items": {"data": [{"id": "si_biz", "price": {"id": "price_biz_monthly"}}]},
-            "current_period_start": now - 3 * 24 * 3600,
-            "current_period_end": now + 27 * 24 * 3600,
+            "items": {
+                "data": [
+                    {
+                        "id": "si_biz",
+                        "price": {"id": "price_biz_monthly"},
+                        "current_period_start": now - 3 * 24 * 3600,
+                        "current_period_end": now + 27 * 24 * 3600,
+                    }
+                ]
+            },
         },
         "k",
     )
@@ -4497,9 +4575,11 @@ async def test_release_pending_subscription_schedule_invalidates_cache_on_partia
     mock_sub = stripe.Subscription.construct_from(
         {
             "id": "sub_mixed",
+            "items": {
+                "data": [{"current_period_end": int(time_mod.time()) + 10 * 24 * 3600}]
+            },
             "schedule": "sub_sched_to_release",
             "cancel_at_period_end": True,
-            "current_period_end": int(time_mod.time()) + 10 * 24 * 3600,
         },
         "k",
     )
@@ -4622,6 +4702,79 @@ async def test_admin_get_user_history_include_inactive_omits_filter():
 
 
 @pytest.mark.asyncio
+async def test_admin_get_user_history_shows_a_deleted_accounts_rows():
+    """The ledger outlives the account (no foreign key to User), so a row
+    whose account is gone lists without an email instead of failing the
+    whole page."""
+    from datetime import datetime, timezone
+
+    from prisma.enums import CreditTransactionType
+
+    from backend.data.credit import admin_get_user_history
+
+    row = MagicMock(
+        transactionKey="tx-1",
+        createdAt=datetime(2026, 4, 1, tzinfo=timezone.utc),
+        type=CreditTransactionType.USAGE,
+        amount=-5,
+        runningBalance=10,
+        userId="deleted-user-id",
+        metadata={},
+    )
+    prisma_mock = MagicMock(
+        find_many=AsyncMock(return_value=[row]),
+        count=AsyncMock(return_value=1),
+    )
+    with (
+        patch("backend.data.credit.CreditTransaction.prisma", return_value=prisma_mock),
+        patch("backend.data.credit.user_emails", AsyncMock(return_value={})),
+        patch(
+            "backend.data.credit.get_user_credit_model",
+            AsyncMock(
+                return_value=MagicMock(
+                    _get_credits=AsyncMock(
+                        return_value=(10, datetime.now(timezone.utc))
+                    )
+                )
+            ),
+        ),
+    ):
+        result = await admin_get_user_history()
+
+    assert result.history[0].user_id == "deleted-user-id"
+    assert result.history[0].user_email is None
+    assert "include" not in prisma_mock.find_many.await_args.kwargs
+
+
+@pytest.mark.asyncio
+async def test_admin_get_user_history_searches_emails_through_the_lookup():
+    """A search matches the user ID, email or name, as before; emails and
+    names are matched in SQL since the ledger has no relation to User."""
+    from backend.data.credit import admin_get_user_history
+
+    prisma_mock = MagicMock(
+        find_many=AsyncMock(return_value=[]),
+        count=AsyncMock(return_value=0),
+    )
+    search = AsyncMock(return_value=([("tx-1", "u1")], 1))
+    with (
+        patch("backend.data.credit.CreditTransaction.prisma", return_value=prisma_mock),
+        patch("backend.data.credit.search_history_keys", search),
+        patch("backend.data.credit.user_emails", AsyncMock(return_value={})),
+    ):
+        result = await admin_get_user_history(search="sam@", page=2, page_size=10)
+
+    kwargs = search.await_args.kwargs
+    assert search.await_args.args == ("sam@",)
+    assert (kwargs["skip"], kwargs["take"]) == (10, 10)
+    assert kwargs["include_inactive"] is False
+    where = prisma_mock.find_many.await_args.kwargs["where"]
+    assert where == {"OR": [{"transactionKey": "tx-1", "userId": "u1"}]}
+    assert result.pagination.total_items == 1
+    prisma_mock.count.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_modify_stripe_subscription_same_tier_yearly_to_monthly_schedules_downgrade():
     """Same-tier yearly→monthly is a cycle downgrade: defer to period end via
     Subscription Schedule, NOT immediate always_invoice modify.
@@ -4637,10 +4790,15 @@ async def test_modify_stripe_subscription_same_tier_yearly_to_monthly_schedules_
         {
             "id": "sub_pro_yearly",
             "items": {
-                "data": [{"id": "si_pro_y", "price": {"id": "price_pro_yearly"}}]
+                "data": [
+                    {
+                        "id": "si_pro_y",
+                        "price": {"id": "price_pro_yearly"},
+                        "current_period_start": now - 165 * 24 * 3600,
+                        "current_period_end": period_end,
+                    }
+                ]
             },
-            "current_period_start": now - 165 * 24 * 3600,
-            "current_period_end": period_end,
             "schedule": None,
             "cancel_at_period_end": False,
         },
@@ -4941,3 +5099,75 @@ async def test_build_price_to_tier_map_skips_unconfigured_prices():
         price_to_tier = await build_price_to_tier_map()
 
     assert price_to_tier == {"price_pro_monthly": SubscriptionTier.PRO}
+
+
+@pytest.mark.asyncio
+async def test_create_subscription_checkout_refuses_a_closed_account(checkout_guard):
+    """Asked of the database first, before a Stripe customer is made: for a
+    few seconds after the close, another worker's cache can still let an old
+    token through."""
+    checkout_guard.return_value = True
+    with (
+        patch(
+            "backend.data.credit.get_stripe_customer_id",
+            new_callable=AsyncMock,
+            return_value="cus_123",
+        ) as customer,
+        patch(
+            "backend.data.credit.stripe.checkout.Session.create_async",
+            new_callable=AsyncMock,
+        ) as create,
+    ):
+        with pytest.raises(HTTPException) as refused:
+            await _checkout_pro()
+
+    assert (refused.value.status_code, refused.value.detail) == (
+        401,
+        "This account is closed.",
+    )
+    checkout_guard.assert_awaited_once_with("user-1")
+    customer.assert_not_awaited()
+    create.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_checkout_made_as_the_account_closed_is_expired(checkout_guard):
+    """The account closed while Stripe made the Checkout: closing's sweep may
+    have run already, so the Checkout is expired here instead."""
+    checkout_guard.side_effect = [False, True]
+    session = MagicMock(id="cs_late", url="https://checkout.stripe.com/c/cs_late")
+    with (
+        patch(
+            "backend.data.credit.get_subscription_price_id",
+            new_callable=AsyncMock,
+            return_value="price_pro_monthly",
+        ),
+        patch(
+            "backend.data.credit.get_stripe_customer_id",
+            new_callable=AsyncMock,
+            return_value="cus_123",
+        ),
+        patch(
+            "backend.data.credit.stripe.checkout.Session.create_async",
+            new_callable=AsyncMock,
+            return_value=session,
+        ),
+        patch(
+            "backend.data.subscription_checkout.stripe.checkout.Session.expire_async",
+            new_callable=AsyncMock,
+        ) as expire,
+    ):
+        with pytest.raises(HTTPException) as refused:
+            await _checkout_pro()
+
+    assert refused.value.status_code == 401
+    expire.assert_awaited_once_with("cs_late")
+
+
+async def _checkout_pro() -> str:
+    return await create_subscription_checkout(
+        user_id="user-1",
+        tier=SubscriptionTier.PRO,
+        success_url="https://app.example.com/success",
+        cancel_url="https://app.example.com/cancel",
+    )

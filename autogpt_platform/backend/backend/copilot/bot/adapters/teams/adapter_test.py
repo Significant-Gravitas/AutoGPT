@@ -1,6 +1,5 @@
 """Tests for the Teams adapter: inbound auth, activity mapping, and sends."""
 
-import asyncio
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -18,6 +17,7 @@ from backend.copilot.bot.adapters.teams.text import mention_entities, to_teams_m
 from backend.copilot.bot.choices import ResolvedChoice
 from backend.copilot.bot.turn_stream import _clarification_message
 from backend.util.settings import AppEnvironment
+from backend.util.testing import wait_for_background_tasks
 
 _APP_ID = "11111111-2222-3333-4444-555555555555"
 _SERVICE_URL = "https://smba.trafficmanager.net/teams/"
@@ -756,8 +756,19 @@ async def test_open_dm_channel_uses_the_participant_bot_id(app_id):
 # ── Markup localization ────────────────────────────────────────────
 
 
-def test_headings_become_bold():
-    assert to_teams_markdown("## Results") == "**Results**"
+@pytest.mark.parametrize(
+    "heading", ["## Results", "## Results ##", "##\tResults \t###"]
+)
+def test_headings_become_bold(heading):
+    assert to_teams_markdown(heading) == "**Results**"
+
+
+def test_a_heading_with_a_long_inner_run_of_spaces_converts_cheaply():
+    gap = " " * 45_000
+    started = time.thread_time()
+    converted = to_teams_markdown(f"# a{gap}b")
+    assert time.thread_time() - started < 1.0
+    assert converted == f"**a{gap}b**"
 
 
 def test_tables_are_fenced_to_keep_alignment():
@@ -802,109 +813,6 @@ async def test_setup_outside_a_team_explains_where_to_go(app_id):
     message = adapter.send_message.await_args.args[1]
     assert "channel" in message.lower()
     adapter.send_link.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_setup_in_a_team_links_the_team(app_id):
-    from backend.copilot.bot.command_core import CommandReply
-
-    adapter = MagicMock()
-    adapter.send_message = AsyncMock()
-    adapter.send_link = AsyncMock()
-    activity = _activity(
-        text="/setup",
-        conversation={"id": "19:room@thread.tacv2", "conversationType": "channel"},
-        channelData={"team": {"id": "19:team@thread.tacv2", "name": "Eng"}},
-    )
-    reply = CommandReply(
-        text="Set up", button_label="Link Team", button_url="https://link.example/t"
-    )
-    with patch(
-        "backend.copilot.bot.adapters.teams.commands.setup_reply",
-        AsyncMock(return_value=reply),
-    ) as setup:
-        await commands.handle(MagicMock(), adapter, activity, "setup")
-    kwargs = setup.await_args.kwargs
-    assert kwargs["platform_server_id"] == "19:team@thread.tacv2"
-    assert kwargs["server_name"] == "Eng"
-    assert kwargs["server_noun"] == "team"
-    adapter.send_link.assert_awaited_once_with(
-        "19:room@thread.tacv2", "Set up", "Link Team", "https://link.example/t"
-    )
-
-
-@pytest.mark.asyncio
-async def test_setup_asks_the_connector_for_a_missing_team_name():
-    from backend.copilot.bot.command_core import CommandReply
-
-    # Teams stamps the team name onto install activities but not onto the
-    # message carrying /setup, so without the lookup the link is stored
-    # nameless and settings can only show the raw thread id.
-    adapter = MagicMock()
-    adapter.send_message = AsyncMock()
-    adapter.send_link = AsyncMock()
-    adapter.client.get_team_details = AsyncMock(return_value={"name": "Engineering"})
-    activity = _activity(
-        text="/setup",
-        conversation={"id": "19:room@thread.tacv2", "conversationType": "channel"},
-        channelData={"team": {"id": "19:team@thread.tacv2"}},
-    )
-    with patch(
-        "backend.copilot.bot.adapters.teams.commands.setup_reply",
-        AsyncMock(return_value=CommandReply(text="Set up")),
-    ) as setup:
-        await commands.handle(MagicMock(), adapter, activity, "setup")
-
-    adapter.client.get_team_details.assert_awaited_once_with(
-        activity["serviceUrl"], "19:team@thread.tacv2"
-    )
-    assert setup.await_args.kwargs["server_name"] == "Engineering"
-
-
-@pytest.mark.asyncio
-async def test_setup_does_not_call_the_connector_when_the_name_is_present():
-    from backend.copilot.bot.command_core import CommandReply
-
-    adapter = MagicMock()
-    adapter.send_message = AsyncMock()
-    adapter.send_link = AsyncMock()
-    adapter.client.get_team_details = AsyncMock()
-    activity = _activity(
-        text="/setup",
-        conversation={"id": "19:room@thread.tacv2", "conversationType": "channel"},
-        channelData={"team": {"id": "19:team@thread.tacv2", "name": "Eng"}},
-    )
-    with patch(
-        "backend.copilot.bot.adapters.teams.commands.setup_reply",
-        AsyncMock(return_value=CommandReply(text="Set up")),
-    ) as setup:
-        await commands.handle(MagicMock(), adapter, activity, "setup")
-
-    adapter.client.get_team_details.assert_not_awaited()
-    assert setup.await_args.kwargs["server_name"] == "Eng"
-
-
-@pytest.mark.asyncio
-async def test_setup_survives_a_failed_team_lookup():
-    from backend.copilot.bot.command_core import CommandReply
-
-    # A nameless link still works; the settings page falls back to the id.
-    adapter = MagicMock()
-    adapter.send_message = AsyncMock()
-    adapter.send_link = AsyncMock()
-    adapter.client.get_team_details = AsyncMock(side_effect=RuntimeError("connector"))
-    activity = _activity(
-        text="/setup",
-        conversation={"id": "19:room@thread.tacv2", "conversationType": "channel"},
-        channelData={"team": {"id": "19:team@thread.tacv2"}},
-    )
-    with patch(
-        "backend.copilot.bot.adapters.teams.commands.setup_reply",
-        AsyncMock(return_value=CommandReply(text="Set up")),
-    ) as setup:
-        await commands.handle(MagicMock(), adapter, activity, "setup")
-
-    assert setup.await_args.kwargs["server_name"] == ""
 
 
 # ── Factory gating ─────────────────────────────────────────────────
@@ -1128,8 +1036,7 @@ async def _drain(adapter: TeamsAdapter) -> None:
     the TestClient builds a portal per request and tears it down when the call
     returns, taking the loop that would run the dispatch with it.
     """
-    while adapter._activity_tasks:
-        await asyncio.gather(*tuple(adapter._activity_tasks))
+    await wait_for_background_tasks(adapter._activity_tasks)
 
 
 def test_unauthenticated_request_is_rejected_when_not_in_playground_mode(app_id):

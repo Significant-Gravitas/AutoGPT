@@ -27,6 +27,11 @@ from backend.api.features.library.exceptions import (
     LibraryAgentInAnotherOrganizationError,
 )
 from backend.api.features.store.exceptions import UnauthorizedError as StoreForbidden
+from backend.api.utils.exceptions import (
+    REQUEST_SLOT_RETRY_AFTER_SECONDS,
+    REQUEST_SLOT_UNAVAILABLE_DETAIL,
+)
+from backend.api.utils.validation_errors import bounded_validation_errors
 from backend.copilot.rate_limit import UserPaywalledError
 from backend.integrations.webhooks.graph_lifecycle_hooks import GraphActivationError
 from backend.util.exceptions import (
@@ -34,7 +39,9 @@ from backend.util.exceptions import (
     MissingConfigError,
     NotAuthorizedError,
     NotFoundError,
+    OrgAccessRefusedError,
     PreconditionFailed,
+    RequestSlotUnavailableError,
     WebhookRegistrationError,
     WebhookSetupUnavailableError,
 )
@@ -66,6 +73,7 @@ def add_v2_exception_handlers(app: fastapi.FastAPI) -> None:
         StoreForbidden: status.HTTP_404_NOT_FOUND,
         NotAuthorizedError: status.HTTP_403_FORBIDDEN,
         UserPaywalledError: status.HTTP_402_PAYMENT_REQUIRED,
+        OrgAccessRefusedError: status.HTTP_403_FORBIDDEN,
         PreconditionFailed: status.HTTP_428_PRECONDITION_REQUIRED,
         FolderAlreadyExistsError: status.HTTP_409_CONFLICT,
         ConflictError: status.HTTP_409_CONFLICT,
@@ -81,6 +89,9 @@ def add_v2_exception_handlers(app: fastapi.FastAPI) -> None:
     }.items():
         app.add_exception_handler(exception, _handler_for(status_code))
 
+    app.add_exception_handler(
+        RequestSlotUnavailableError, _handle_request_slot_unavailable
+    )
     app.add_exception_handler(StarletteHTTPException, _handle_http_exception)
     app.add_exception_handler(RequestValidationError, _handle_validation_error)
     app.add_exception_handler(pydantic.ValidationError, _handle_validation_error)
@@ -122,6 +133,7 @@ _ERROR_CODES = {
     status.HTTP_405_METHOD_NOT_ALLOWED: "method_not_allowed",
     status.HTTP_409_CONFLICT: "conflict",
     status.HTTP_413_CONTENT_TOO_LARGE: "payload_too_large",
+    status.HTTP_415_UNSUPPORTED_MEDIA_TYPE: "unsupported_media_type",
     status.HTTP_422_UNPROCESSABLE_CONTENT: "validation_error",
     status.HTTP_428_PRECONDITION_REQUIRED: "precondition_required",
     status.HTTP_429_TOO_MANY_REQUESTS: "rate_limit_exceeded",
@@ -147,6 +159,22 @@ def _handler_for(status_code: int):
     return handler
 
 
+def _handle_request_slot_unavailable(
+    request: fastapi.Request, exc: Exception
+) -> fastapi.responses.JSONResponse:
+    """Nothing was done; the caller may ask again once ``Retry-After`` passes
+    (`backend.data.request_slots`)."""
+    # A warning, which Sentry doesn't file, where `_log` would file every 5xx:
+    # the wait metric (autogpt_live_request_slot_wait_seconds) is what shows a
+    # process that keeps refusing.
+    logger.warning(f"{request.method} {request.url.path} -> 503: {exc}")
+    return error_response(
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        REQUEST_SLOT_UNAVAILABLE_DETAIL,
+        headers={"Retry-After": str(REQUEST_SLOT_RETRY_AFTER_SECONDS)},
+    )
+
+
 def _handle_http_exception(
     request: fastapi.Request, exc: Exception
 ) -> fastapi.responses.JSONResponse:
@@ -167,23 +195,19 @@ def _handle_http_exception(
 def _handle_validation_error(
     request: fastapi.Request, exc: Exception
 ) -> fastapi.responses.JSONResponse:
-    _log(request, status.HTTP_422_UNPROCESSABLE_CONTENT, exc)
+    # Bounded first: `ctx` can hold a live ValueError, which the dump below
+    # would choke on, and the ValueError -> 400 entry above would then swallow
+    # this handler's own failure.
     errors = (
-        exc.errors()
+        bounded_validation_errors(exc)
         if isinstance(exc, (RequestValidationError, pydantic.ValidationError))
         else []
     )
+    _log(request, status.HTTP_422_UNPROCESSABLE_CONTENT, exc, text=errors)
     return error_response(
         status.HTTP_422_UNPROCESSABLE_CONTENT,
         f"Invalid data for {request.method} {request.url.path}",
-        details={
-            # A `@field_validator` leaves its live ValueError in `ctx`; without a
-            # fallback the dump raises, and the ValueError -> 400 entry above
-            # then swallows this handler's own failure.
-            "errors": pydantic.TypeAdapter(JsonValue).dump_python(
-                errors, mode="json", warnings=False, fallback=str
-            )
-        },
+        details={"errors": pydantic.TypeAdapter(JsonValue).dump_python(errors)},
     )
 
 
@@ -197,10 +221,16 @@ _UNLOGGED_STATUSES = (
 )
 
 
-def _log(request: fastapi.Request, status_code: int, exc: Exception) -> None:
+def _log(
+    request: fastapi.Request, status_code: int, exc: Exception, text: object = None
+) -> None:
+    """`text`, when given, is logged in place of the exception's own rendering."""
+    rendered = exc if text is None else text
     if status_code >= 500:
         logger.exception(
-            f"{request.method} {request.url.path} failed: {exc}", exc_info=exc
+            f"{request.method} {request.url.path} failed: {rendered}", exc_info=exc
         )
     elif status_code not in _UNLOGGED_STATUSES:
-        logger.warning(f"{request.method} {request.url.path} -> {status_code}: {exc}")
+        logger.warning(
+            f"{request.method} {request.url.path} -> {status_code}: {rendered}"
+        )

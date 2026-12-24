@@ -1,5 +1,6 @@
 "use client";
 
+// oxlint-disable-next-line design-system/no-legacy-import -- a menu trigger the size of its label; the Button atom's min-width would widen it
 import { extendedButtonVariants } from "@/components/atoms/Button/helpers";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import {
@@ -29,6 +30,7 @@ export function NewMenu({ selectedFolderId, selectedFolderName }: Props) {
   const {
     fileInputRef,
     isUploading,
+    canUpload,
     openFilePicker,
     handleFilesSelected,
     isCreateOpen,
@@ -46,12 +48,14 @@ export function NewMenu({ selectedFolderId, selectedFolderName }: Props) {
             disabled={isUploading}
             className={cn(
               extendedButtonVariants({ variant: "primary", size: "small" }),
-              "min-w-0 gap-1.5 pl-4 pr-3",
+              "min-w-0 gap-1.5 pr-3 pl-4",
             )}
             data-testid="artifacts-new-menu"
           >
             {isUploading ? (
-              <Icon icon={Loading03Icon} size={16} className="animate-spin" />
+              <span className="flex animate-spin">
+                <Icon icon={Loading03Icon} size={16} />
+              </span>
             ) : null}
             {isUploading ? "Uploading…" : "New"}
             <Icon icon={ArrowDown01Icon} size={16} />
@@ -60,6 +64,7 @@ export function NewMenu({ selectedFolderId, selectedFolderName }: Props) {
         <DropdownMenuContent align="end" className="w-44">
           <DropdownMenuItem
             onSelect={openFilePicker}
+            disabled={!canUpload}
             data-testid="artifacts-upload-file"
           >
             <Icon icon={Upload03Icon} size={16} className="mr-2" />

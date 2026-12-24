@@ -4,9 +4,11 @@ import { OverflowText } from "@/components/atoms/OverflowText/OverflowText";
 import { Text } from "@/components/atoms/Text/Text";
 import NextLink from "next/link";
 import { cn } from "@/lib/utils";
+import { stashCopilotPrompt } from "@/services/copilot/prompt-handoff";
 import { useRouter } from "next/navigation";
 import type { SitrepItemData, SitrepPriority } from "../../types";
 import { ContextualActionButton } from "../ContextualActionButton/ContextualActionButton";
+import { RunningForMessage } from "./components/RunningForMessage";
 import { buildAutoPilotPrompt } from "./helpers";
 import {
   Alert02Icon,
@@ -21,6 +23,10 @@ import {
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import {
+  getCopilotStartHref,
+  getLibraryAgentHref,
+} from "@/services/org-team/builder";
 import { useImageFallback } from "@/hooks/useImageFallback";
 
 interface Props {
@@ -48,12 +54,12 @@ const PRIORITY_CONFIG: Record<
   },
   stale: {
     icon: ClockFadingIcon,
-    color: "text-yellow-600",
-    bg: "bg-yellow-50",
+    color: "text-yellow-foreground",
+    bg: "bg-warning-surface",
   },
   warning: {
     icon: Alert02Icon,
-    color: "text-amber-600",
+    color: "text-warning-foreground",
     bg: "bg-warning-surface",
   },
   success: {
@@ -64,12 +70,12 @@ const PRIORITY_CONFIG: Record<
   listening: {
     icon: EarIcon,
     color: "text-brand",
-    bg: "bg-purple-50",
+    bg: "bg-accent-surface",
   },
   scheduled: {
     icon: Calendar03Icon,
-    color: "text-yellow-600",
-    bg: "bg-yellow-50",
+    color: "text-yellow-foreground",
+    bg: "bg-warning-surface",
   },
   idle: {
     icon: MoonIcon,
@@ -84,9 +90,11 @@ export function SitrepItem({ item }: Props) {
   const router = useRouter();
 
   function handleAskAutoPilot() {
-    const prompt = buildAutoPilotPrompt(item);
-    const encoded = encodeURIComponent(prompt);
-    router.push(`/home?autosubmit=true#prompt=${encoded}`);
+    stashCopilotPrompt({
+      prompt: buildAutoPilotPrompt(item),
+      autosubmit: true,
+    });
+    router.push(getCopilotStartHref(item.organizationId, item.teamId));
   }
 
   return (
@@ -97,6 +105,7 @@ export function SitrepItem({ item }: Props) {
     >
       <div className="flex min-w-0 flex-1 items-center gap-3">
         {showImage && item.agentImageUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element -- a workflow image URL from any host, which next/image would need configured
           <img
             src={item.agentImageUrl}
             alt={item.agentName}
@@ -108,41 +117,47 @@ export function SitrepItem({ item }: Props) {
             className={cn(
               "flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full",
               config.bg,
+              config.color,
             )}
           >
             {config.cssSpinner ? (
               <div
-                // TODO(tokens): no token for the ring spinner's gradient and mask (#0000, #000)
-                className="aspect-square h-[21px] w-[21px] animate-spin rounded-[50%] text-foreground-emphasis [-webkit-mask:radial-gradient(farthest-side,#0000_calc(100%_-_3px),#000_0)] [background:radial-gradient(farthest-side,currentColor_94%,#0000)_top/3px_3px_no-repeat,conic-gradient(#0000_30%,currentColor)] [mask:radial-gradient(farthest-side,#0000_calc(100%_-_3px),#000_0)]"
+                // oxlint-disable-next-line design-system/no-arbitrary-values -- the CSS ring spinner is drawn with a gradient and mask; no token
+                className="aspect-square h-[21px] w-[21px] animate-spin rounded-full [-webkit-mask:radial-gradient(farthest-side,#0000_calc(100%_-_3px),#000_0)] [background:radial-gradient(farthest-side,currentColor_94%,#0000)_top/3px_3px_no-repeat,conic-gradient(#0000_30%,currentColor)] [mask:radial-gradient(farthest-side,#0000_calc(100%_-_3px),#000_0)]"
               />
             ) : (
-              config.icon && (
-                <Icon icon={config.icon} size={14} className={config.color} />
-              )
+              config.icon && <Icon icon={config.icon} size={14} />
             )}
           </div>
         )}
 
         <div className="min-w-0 flex-1">
-          <Text
-            variant="body-medium"
-            className="leading-tight text-foreground-strong"
-          >
+          <Text variant="body" weight="medium" leading="snug" tone="primary">
             {item.agentName}
           </Text>
-          <OverflowText
-            value={item.message}
-            variant="small"
-            className="leading-tight text-foreground-tertiary"
-          />
+          {item.runningSince ? (
+            <RunningForMessage startedAt={item.runningSince} />
+          ) : (
+            <OverflowText
+              value={item.message}
+              variant="small"
+              leading="tight"
+              tone="muted"
+            />
+          )}
         </div>
       </div>
 
       <div className="flex flex-shrink-0 flex-wrap items-center justify-center gap-1.5 sm:flex-nowrap sm:justify-end">
         {item.priority === "success" || item.priority === "warning" ? (
           <NextLink
-            href={`/library/agents/${item.agentID}${item.executionID ? `?activeItem=${item.executionID}` : ""}`}
-            className="inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-body-sm font-medium leading-inherit text-foreground-secondary transition-colors hover:bg-surface-muted hover:text-foreground-emphasis"
+            href={getLibraryAgentHref(
+              item.agentID,
+              item.organizationId,
+              item.teamId,
+              item.executionID,
+            )}
+            className="inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-body-sm leading-inherit font-medium text-foreground-secondary transition-colors hover:bg-surface-muted hover:text-foreground-emphasis"
           >
             <Icon icon={EyeIcon} size={14} className="shrink-0" />
             See task
@@ -152,12 +167,14 @@ export function SitrepItem({ item }: Props) {
             status={item.status}
             agentID={item.agentID}
             executionID={item.executionID}
+            organizationID={item.organizationId}
+            teamID={item.teamId}
           />
         )}
         <button
           type="button"
           onClick={handleAskAutoPilot}
-          className="inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-body-sm font-medium leading-inherit text-foreground-secondary transition-colors hover:bg-surface-muted hover:text-foreground-emphasis"
+          className="inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-body-sm leading-inherit font-medium text-foreground-secondary transition-colors hover:bg-surface-muted hover:text-foreground-emphasis"
         >
           <Icon icon={Chatting01Icon} size={14} className="shrink-0" />
           Ask Otto

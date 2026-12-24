@@ -15,6 +15,8 @@ import { z } from "zod";
 import { useLibraryUploadAgentDialog } from "./useLibraryUploadAgentDialog";
 import { Upload03Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
+import { CreateSurface } from "@/components/contextual/TeamPicker/helpers";
 
 export const uploadAgentFormSchema = z.object({
   agentFile: z.string().min(1, "Workflow file is required"),
@@ -23,8 +25,18 @@ export const uploadAgentFormSchema = z.object({
 });
 
 export default function LibraryUploadAgentDialog() {
-  const { onSubmit, isUploading, isOpen, setIsOpen, form, agentObject } =
-    useLibraryUploadAgentDialog();
+  const {
+    onSubmit,
+    isUploading,
+    isOpen,
+    setIsOpen,
+    form,
+    agentObject,
+    teamId,
+    setTeamId,
+    hasTeams,
+    isReady,
+  } = useLibraryUploadAgentDialog();
 
   return (
     <Dialog
@@ -46,14 +58,14 @@ export default function LibraryUploadAgentDialog() {
           size="small"
         >
           <Icon icon={Upload03Icon} width={18} height={18} />
-          <span className="">Upload workflow</span>
+          <span>Upload workflow</span>
         </Button>
       </Dialog.Trigger>
       <Dialog.Content>
         <Form
           form={form}
           onSubmit={onSubmit}
-          className="flex flex-col justify-center gap-0 px-1"
+          className="mx-1 flex flex-col justify-center"
         >
           <FormField
             control={form.control}
@@ -65,7 +77,7 @@ export default function LibraryUploadAgentDialog() {
                     {...field}
                     id={field.name}
                     label="Workflow name"
-                    className="w-full rounded-[10px]"
+                    className="w-full"
                   />
                 </FormControl>
                 <FormMessage />
@@ -84,7 +96,7 @@ export default function LibraryUploadAgentDialog() {
                     id={field.name}
                     label="Workflow description"
                     type="textarea"
-                    className="w-full rounded-[10px]"
+                    className="w-full"
                   />
                 </FormControl>
                 <FormMessage />
@@ -106,7 +118,7 @@ export default function LibraryUploadAgentDialog() {
                     placeholder="Workflow file"
                     maxFileSize={10 * 1024 * 1024}
                     showStorageNote={false}
-                    className="mb-8 mt-4"
+                    className="mt-4 mb-8"
                   />
                 </FormControl>
                 <FormMessage />
@@ -114,18 +126,23 @@ export default function LibraryUploadAgentDialog() {
             )}
           />
 
+          <TeamPicker
+            surfaceKey={CreateSurface.LibraryUpload}
+            hasTeams={hasTeams}
+            value={teamId}
+            onChange={setTeamId}
+            wrapperClassName="!mb-4"
+          />
+
           <Button
             type="submit"
             variant="primary"
             className="min-w-[18rem]"
-            disabled={!agentObject || isUploading}
+            disabled={!agentObject || isUploading || !isReady}
           >
             {isUploading ? (
               <div className="flex items-center gap-2">
-                <LoadingSpinner
-                  size="small"
-                  className="text-action-foreground"
-                />
+                <LoadingSpinner size="small" />
                 <span>Uploading...</span>
               </div>
             ) : (

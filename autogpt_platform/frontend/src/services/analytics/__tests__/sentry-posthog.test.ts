@@ -143,6 +143,92 @@ describe("Sentry to PostHog correlation", () => {
     },
   );
 
+  it("mirrors an error-level message as an exception PostHog can group", () => {
+    const event: ErrorEvent = {
+      type: undefined,
+      event_id: "0123456789abcdef0123456789abcdef",
+      level: "error",
+      message: "Request failed on client: GET /api/chat/sessions 502",
+    };
+    expect(processEvent(event)).toBe(event);
+    expect(event.exception).toBeUndefined();
+    expect(event.tags).toHaveProperty("PostHog Person URL");
+    expect(posthog.capture).toHaveBeenCalledWith(
+      "$exception",
+      expect.objectContaining({
+        $exception_message:
+          "Request failed on client: GET /api/chat/sessions 502",
+        $exception_list: [
+          expect.objectContaining({
+            type: "Error",
+            value: "Request failed on client: GET /api/chat/sessions 502",
+          }),
+        ],
+      }),
+      expect.anything(),
+    );
+  });
+
+  it("mirrors a message without its URL query or IDs, so one message stays one issue", () => {
+    processEvent({
+      type: undefined,
+      event_id: "0123456789abcdef0123456789abcdef",
+      level: "error",
+      message:
+        "Failed to fetch https://files.example.com/out.png?X-Goog-Signature=abc&e=1: 403 (block 9c1f6a52-3c0e-4b7e-9d0a-6f1e2b3c4d5e)",
+    });
+    expect(posthog.capture).toHaveBeenCalledWith(
+      "$exception",
+      expect.objectContaining({
+        $exception_list: [
+          expect.objectContaining({
+            value:
+              "Failed to fetch https://files.example.com/out.png: 403 (block {id})",
+          }),
+        ],
+      }),
+      expect.anything(),
+    );
+  });
+
+  it.each([
+    [
+      "WebSocket closed: wss://api.example.com/ws?redirect=https://example.com&token=secret",
+      "WebSocket closed: wss://api.example.com/ws",
+    ],
+    [
+      "Failed to fetch https://files.example.com/a.png?t=1:2, retrying.",
+      "Failed to fetch https://files.example.com/a.png, retrying.",
+    ],
+    [
+      "Redirect failed (https://app.example.com/login?return_to=/foo)bar&token=secret) retrying",
+      "Redirect failed (https://app.example.com/login) retrying",
+    ],
+    [
+      "Failed to fetch https://example.com/?label='quoted'&token=secret retrying",
+      "Failed to fetch https://example.com/ retrying",
+    ],
+    [
+      "?token=secret&label='quoted'",
+      "Error message with no text but a URL query",
+    ],
+  ])("removes the whole query, colons included: %s", (message, value) => {
+    processEvent({
+      type: undefined,
+      event_id: "0123456789abcdef0123456789abcdef",
+      level: "error",
+      message,
+    });
+    expect(posthog.capture).toHaveBeenCalledWith(
+      "$exception",
+      expect.objectContaining({
+        $exception_message: value,
+        $exception_list: [expect.objectContaining({ value })],
+      }),
+      expect.anything(),
+    );
+  });
+
   it.each(["fetch", "xhr"])(
     "does not mirror a failed %s response the HttpClient integration reports",
     (type) => {
@@ -227,5 +313,158 @@ describe("Sentry to PostHog correlation", () => {
     const event = sentryEvent();
     expect(processEvent(event)).toBe(event);
     expect(posthog.capture).toHaveBeenCalledOnce();
+  });
+});
+
+describe("stack frames PostHog can resolve to source", () => {
+  const origin = window.location.origin;
+  const pageScript = `${origin}/_next/static/chunks/app/(platform)/library/agents/%5Bid%5D/page-4f2a.js?dpl=dpl_1`;
+  const sharedScript = `${origin}/_next/static/chunks/18993-6c50.js?dpl=dpl_1`;
+  const mainScript = `${origin}/_next/static/chunks/main-app-1.js?dpl=dpl_1`;
+
+  type ChunkIDs = { _posthogChunkIds?: Record<string, string> };
+
+  // posthog-js and Sentry both run before the chunk IDs of later scripts
+  // appear, so each test sets them as a loaded page would have.
+  function loadScripts(chunkIDs: Record<string, string> | undefined) {
+    (globalThis as ChunkIDs)._posthogChunkIds = chunkIDs;
+  }
+
+  afterEach(() => {
+    delete (globalThis as ChunkIDs)._posthogChunkIds;
+  });
+
+  function eventWithFrames(filenames: string[]): ErrorEvent {
+    return {
+      type: undefined,
+      event_id: "0123456789abcdef0123456789abcdef",
+      level: "error",
+      exception: {
+        values: [
+          {
+            type: "TypeError",
+            value: "Cannot read properties of undefined",
+            stacktrace: {
+              frames: filenames.map((filename, index) => ({
+                filename,
+                function: `f${index}`,
+                lineno: 1,
+                colno: 100 + index,
+                in_app: true,
+              })),
+            },
+          },
+        ],
+      },
+    };
+  }
+
+  function mirroredFrames() {
+    const [[, properties]] = vi.mocked(posthog.capture).mock.calls;
+    return (
+      properties as {
+        $exception_list: {
+          stacktrace: { frames: Record<string, unknown>[] };
+        }[];
+      }
+    ).$exception_list[0].stacktrace.frames;
+  }
+
+  it("gives each frame its script's real URL and chunk ID, whichever browser recorded it", () => {
+    loadScripts({
+      // Each browser formats the stack a script records its own way.
+      [`Error\n    at Module.<anonymous> (${pageScript}:1:31)\n    at ${origin}/_next/static/chunks/webpack-1.js:1:900`]:
+        "chunk-page",
+      [`@${sharedScript}:1:31\n@${origin}/_next/static/chunks/webpack-1.js:1:900`]:
+        "chunk-shared",
+      [`global code@${mainScript}:1:31`]: "chunk-main",
+    });
+    const event = eventWithFrames([
+      "app:///_next/static/chunks/main-app-1.js?dpl=dpl_1",
+      "app:///_next/static/chunks/18993-6c50.js?dpl=dpl_1",
+      "app:///_next/static/chunks/app/(platform)/library/agents/[id]/page-4f2a.js?dpl=dpl_1",
+    ]);
+    const sentryFrames = structuredClone(
+      event.exception!.values![0].stacktrace,
+    );
+
+    expect(processEvent(event)).toBe(event);
+
+    expect(mirroredFrames()).toEqual([
+      expect.objectContaining({
+        filename: mainScript,
+        chunk_id: "chunk-main",
+        function: "f0",
+        lineno: 1,
+        colno: 100,
+        in_app: true,
+      }),
+      expect.objectContaining({
+        filename: sharedScript,
+        chunk_id: "chunk-shared",
+        colno: 101,
+      }),
+      expect.objectContaining({
+        filename: pageScript,
+        chunk_id: "chunk-page",
+        colno: 102,
+      }),
+    ]);
+    expect(event.exception!.values![0].stacktrace).toEqual(sentryFrames);
+    expect(event.tags).toHaveProperty("PostHog Person URL");
+  });
+
+  it("finds the chunk ID of a frame Sentry left as a URL", () => {
+    loadScripts({ [`Error\n    at ${sharedScript}:1:31`]: "chunk-shared" });
+
+    processEvent(eventWithFrames([sharedScript]));
+
+    expect(mirroredFrames()).toEqual([
+      expect.objectContaining({
+        filename: sharedScript,
+        chunk_id: "chunk-shared",
+      }),
+    ]);
+  });
+
+  it.each([
+    ["no script recorded a chunk ID", undefined],
+    [
+      "only other scripts recorded one",
+      { [`Error\n    at ${sharedScript}:1:31`]: "chunk-shared" },
+    ],
+  ])(
+    "still gives our script its URL when %s, so PostHog can fetch its public map",
+    (_, chunkIDs) => {
+      loadScripts(chunkIDs);
+
+      processEvent(
+        eventWithFrames([
+          "app:///_next/static/chunks/app/(platform)/library/agents/[id]/page-4f2a.js?dpl=dpl_1",
+        ]),
+      );
+
+      const [frame] = mirroredFrames();
+      expect(frame.filename).toBe(
+        `${origin}/_next/static/chunks/app/(platform)/library/agents/[id]/page-4f2a.js?dpl=dpl_1`,
+      );
+      expect(frame).not.toHaveProperty("chunk_id");
+    },
+  );
+
+  it("leaves frames that are not our scripts as Sentry has them", () => {
+    loadScripts({ [`Error\n    at ${sharedScript}:1:31`]: "chunk-shared" });
+    const filenames = [
+      "app:///uc.js",
+      "https://consent.cookiebot.com/uc.js",
+      "<anonymous>",
+    ];
+
+    processEvent(eventWithFrames(filenames));
+
+    expect(mirroredFrames().map((frame) => frame.filename)).toEqual(filenames);
+    for (const frame of mirroredFrames()) {
+      expect(frame).not.toHaveProperty("chunk_id");
+    }
   });
 });

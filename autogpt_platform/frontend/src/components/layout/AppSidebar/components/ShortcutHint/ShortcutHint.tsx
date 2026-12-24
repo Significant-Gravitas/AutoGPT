@@ -19,15 +19,14 @@ export function ShortcutHint({ letter, className }: Props) {
     <span
       aria-hidden
       className={cn(
-        "ml-auto flex items-center gap-0.5 opacity-0 group-hover/menu-item:opacity-100 group-data-[collapsible=icon]:hidden",
+        "ml-auto hidden items-center gap-0.5 group-hover/menu-item:flex group-data-[collapsible=icon]:!hidden",
         className,
       )}
     >
       {keys.map((key) => (
         <kbd
           key={key}
-          // TODO(tokens): SECRT-3152, rare size text-[0.7rem]
-          className="rounded border border-border-strong bg-surface-muted px-1.5 py-1 font-sans text-[0.7rem] leading-none text-foreground-body"
+          className="rounded border border-border-strong bg-surface-muted px-1.5 py-1 font-sans text-caption-sm leading-none text-foreground-body"
         >
           {key}
         </kbd>

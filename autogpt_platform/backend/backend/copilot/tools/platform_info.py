@@ -6,7 +6,10 @@ from typing import Any
 from prisma.enums import APIKeyPermission
 
 from backend.copilot.model import ChatSession
-from backend.copilot.rate_limit import get_user_tier
+from backend.copilot.rate_limit import SubscriptionTier
+from backend.data.entitlement import get_user_tier
+from backend.data.entitlement_limits import org_plan_decides
+from backend.util.platform_payment import is_platform_payment_enabled
 
 from .base import BaseTool
 from .models import ErrorResponse, PlatformInfoResponse, ToolResponseBase
@@ -22,6 +25,34 @@ _TIER_DISPLAY_NAMES: dict[str, str] = {
     "BUSINESS": "Business",
     "ENTERPRISE": "Enterprise",
 }
+
+# Otto's own instructions for talking about the platform it runs on. An MCP
+# client's model answers to its own instructions, so it gets the facts alone.
+_OTTO_PLATFORM_GUIDANCE = (
+    "You are running on the AutoGPT platform. "
+    "Under the hood you may use models via OpenRouter or Claude SDK, "
+    "but only mention the AutoGPT platform to the user — "
+    "that is the only thing they can manage or change. "
+    "Never direct users to external AI provider billing pages."
+)
+
+
+def _for_caller(facts: str, external_caller: bool) -> str:
+    """*facts*, followed by Otto's guidance unless an MCP client is asking."""
+    return facts if external_caller else f"{facts} {_OTTO_PLATFORM_GUIDANCE}"
+
+
+def _team_plan_facts(tier: SubscriptionTier) -> str:
+    """A team organization's plan, which applies in its chats: a tier it gives,
+    or none (no plan counts, as before one is set or once it has ended)."""
+    applies = (
+        "The organization's plan applies here, not the user's own; its owner "
+        "arranges plans with AutoGPT."
+    )
+    if tier == SubscriptionTier.NO_TIER:
+        return f"This chat is in a team organization with no active plan. {applies}"
+    plan = _TIER_DISPLAY_NAMES.get(tier.value, tier.value)
+    return f"This chat is in a team organization on the {plan} plan. {applies}"
 
 
 class PlatformInfoTool(BaseTool):
@@ -67,7 +98,9 @@ class PlatformInfoTool(BaseTool):
         session_id = session.session_id
 
         if topic == "subscription":
-            return await self._handle_subscription(user_id, session_id)
+            return await self._handle_subscription(
+                user_id, session_id, session.organization_id, session.external_caller
+            )
 
         return ErrorResponse(
             message=f"Unknown topic '{topic}'. Available topics: subscription",
@@ -79,6 +112,8 @@ class PlatformInfoTool(BaseTool):
         self,
         user_id: str | None,
         session_id: str | None,
+        organization_id: str | None,
+        external_caller: bool,
     ) -> ToolResponseBase:
         if not user_id:
             return ErrorResponse(
@@ -87,23 +122,14 @@ class PlatformInfoTool(BaseTool):
                 session_id=session_id,
             )
 
-        # When billing is disabled (self-hosted, beta cohort), skip tier
-        # lookup and report open access — there is no billing page to manage.
-        from backend.util.feature_flag import Flag, is_feature_enabled
-
-        billing_enabled = await is_feature_enabled(
-            Flag.ENABLE_PLATFORM_PAYMENT, user_id
-        )
-        if not billing_enabled:
+        # A deployment without payment has no billing page to manage, so skip
+        # the tier lookup and report open access.
+        if not is_platform_payment_enabled():
             return PlatformInfoResponse(
-                message=(
+                message=_for_caller(
                     "Billing is not enabled on this deployment. "
-                    "You have open access to the platform. "
-                    "You are running on the AutoGPT platform. "
-                    "Under the hood you may use models via OpenRouter or Claude SDK, "
-                    "but only mention the AutoGPT platform to the user — "
-                    "that is the only thing they can manage or change. "
-                    "Never direct users to external AI provider billing pages."
+                    "You have open access to the platform.",
+                    external_caller,
                 ),
                 topic="subscription",
                 tier="OPEN_ACCESS",
@@ -112,7 +138,8 @@ class PlatformInfoTool(BaseTool):
             )
 
         try:
-            tier = await get_user_tier(user_id)
+            tier = await get_user_tier(user_id, organization_id)
+            org_plan = await org_plan_decides(organization_id)
         except Exception:
             logger.exception("Failed to fetch subscription info for user %s", user_id)
             return ErrorResponse(
@@ -122,16 +149,20 @@ class PlatformInfoTool(BaseTool):
             )
 
         display_name = _TIER_DISPLAY_NAMES.get(tier.value, tier.value)
+        if org_plan:
+            return PlatformInfoResponse(
+                message=_for_caller(_team_plan_facts(tier), external_caller),
+                topic="subscription",
+                tier=tier.value,
+                billing_url=None,
+                session_id=session_id,
+            )
 
         return PlatformInfoResponse(
-            message=(
+            message=_for_caller(
                 f"You are on the {display_name} plan. "
-                "You can manage your billing and subscription at Settings → Billing. "
-                "You are running on the AutoGPT platform. "
-                "Under the hood you may use models via OpenRouter or Claude SDK, "
-                "but only mention the AutoGPT platform to the user — "
-                "that is the only thing they can manage or change. "
-                "Never direct users to external AI provider billing pages."
+                "You can manage your billing and subscription at Settings → Billing.",
+                external_caller,
             ),
             topic="subscription",
             tier=tier.value,

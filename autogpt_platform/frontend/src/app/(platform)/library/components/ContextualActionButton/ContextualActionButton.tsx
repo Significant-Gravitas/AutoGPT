@@ -9,11 +9,14 @@ import {
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { getLibraryAgentHref } from "@/services/org-team/builder";
 
 interface Props {
   status: AgentStatus;
   agentID: string;
   executionID?: string;
+  organizationID: string | null;
+  teamID: string | null;
   className?: string;
 }
 
@@ -21,6 +24,8 @@ export function ContextualActionButton({
   status,
   agentID,
   executionID,
+  organizationID,
+  teamID,
   className,
 }: Props) {
   const router = useRouter();
@@ -32,10 +37,15 @@ export function ContextualActionButton({
     e.preventDefault();
     e.stopPropagation();
 
-    const params = new URLSearchParams();
-    if (executionID) params.set("activeItem", executionID);
-    const query = params.toString();
-    router.push(`/library/agents/${agentID}${query ? `?${query}` : ""}`);
+    router.push(
+      getLibraryAgentHref(
+        agentID,
+        organizationID,
+        teamID,
+        executionID,
+        executionID ? "runs" : null,
+      ),
+    );
   }
 
   return (
@@ -43,7 +53,7 @@ export function ContextualActionButton({
       type="button"
       onClick={handleClick}
       className={cn(
-        "inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-body-sm font-medium leading-inherit text-foreground-secondary transition-colors hover:bg-surface-muted hover:text-foreground-emphasis",
+        "inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-body-sm leading-inherit font-medium text-foreground-secondary transition-colors hover:bg-surface-muted hover:text-foreground-emphasis",
         className,
       )}
     >

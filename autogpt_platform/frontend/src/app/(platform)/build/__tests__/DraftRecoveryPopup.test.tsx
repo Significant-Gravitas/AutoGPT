@@ -17,6 +17,7 @@ vi.mock("../components/DraftRecoveryDialog/useDraftRecoveryPopup", () => ({
       nodes: { added: 1, removed: 0, modified: 2 },
       edges: { added: 1, removed: 1, modified: 0 },
     },
+    isFromEarlierVersion: false,
     savedAt: Date.now(),
     onLoad: mockOnLoad,
     onDiscard: mockOnDiscard,
@@ -101,6 +102,14 @@ describe("DraftRecoveryPopup", () => {
       fireEvent.click(buttons[0]);
       expect(mockOnDiscard).toHaveBeenCalledOnce();
     });
+
+    it("shows only the popup's own tooltip on the discard button", async () => {
+      renderWithProviders(<DraftRecoveryPopup isInitialLoadComplete={true} />);
+      const discard = screen.getByRole("button", { name: "Discard changes" });
+      fireEvent.focus(discard);
+      expect(await screen.findByRole("tooltip")).toBeDefined();
+      expect(document.querySelector('[data-slot="button-tooltip"]')).toBeNull();
+    });
   });
 
   describe("when closed", () => {
@@ -114,6 +123,7 @@ describe("DraftRecoveryPopup", () => {
         nodeCount: 0,
         edgeCount: 0,
         diff: null,
+        isFromEarlierVersion: false,
         savedAt: 0,
         onLoad: vi.fn(),
         onDiscard: vi.fn(),
@@ -137,6 +147,7 @@ describe("DraftRecoveryPopup", () => {
         nodeCount: 5,
         edgeCount: 1,
         diff: null,
+        isFromEarlierVersion: false,
         savedAt: Date.now(),
         onLoad: vi.fn(),
         onDiscard: vi.fn(),
@@ -158,6 +169,7 @@ describe("DraftRecoveryPopup", () => {
         nodeCount: 1,
         edgeCount: 0,
         diff: null,
+        isFromEarlierVersion: false,
         savedAt: Date.now(),
         onLoad: vi.fn(),
         onDiscard: vi.fn(),

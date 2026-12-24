@@ -5,6 +5,7 @@ import pytest
 import pytest_mock
 
 from backend.copilot.constants import (
+    CANCELLED_MESSAGE,
     COPILOT_ERROR_PREFIX,
     COPILOT_RETRYABLE_ERROR_PREFIX,
     STREAM_ERROR_MARKER,
@@ -14,6 +15,7 @@ from backend.copilot.markers import (
     append_error_marker,
     has_trailing_marker,
     is_error_marker,
+    is_stopped_marker,
     provider_failure_of,
 )
 from backend.copilot.model import ChatMessage, ChatSession
@@ -29,6 +31,20 @@ def _session(messages: list[ChatMessage] | None = None) -> ChatSession:
         updated_at=now,
         messages=messages or [],
     )
+
+
+@pytest.mark.parametrize(
+    "text, stopped",
+    [(CANCELLED_MESSAGE, True), (f"{CANCELLED_MESSAGE} by upstream", False)],
+)
+def test_only_a_stop_is_a_stopped_marker(text: str, stopped: bool) -> None:
+    session = _session()
+    append_error_marker(session, text, retryable=False)
+    [marker] = session.messages
+
+    assert is_error_marker(marker)
+    assert is_stopped_marker(marker) is stopped
+    assert not is_stopped_marker(ChatMessage(role="assistant", content=text))
 
 
 class TestAFailureSurvivesTheStream:
@@ -242,7 +258,12 @@ class TestTheFailureReachesTheDatabase:
 
         captured: dict[str, object] = {}
 
-        async def _capture(session_id: str, messages: list, start_sequence: int) -> int:
+        async def _capture(
+            session_id: str,
+            messages: list,
+            start_sequence: int,
+            session_fields: object = None,
+        ) -> int:
             captured["messages"] = messages
             return start_sequence
 

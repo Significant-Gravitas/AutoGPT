@@ -2,6 +2,7 @@
 
 import { ChatInput } from "@/app/(platform)/copilot/components/ChatInput/ChatInput";
 import { ChatMessagesContainer } from "@/app/(platform)/copilot/components/ChatMessagesContainer/ChatMessagesContainer";
+import { CopilotTenantScopeProvider } from "@/app/(platform)/copilot/CopilotTenantScopeContext";
 import { CopilotChatActionsProvider } from "@/app/(platform)/copilot/components/CopilotChatActionsProvider/CopilotChatActionsProvider";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -13,13 +14,16 @@ interface Props {
   isStarting: boolean;
   startError: boolean;
   sessionId: string | null;
+  organizationId: string | null;
   messages: React.ComponentProps<typeof ChatMessagesContainer>["messages"];
   status: React.ComponentProps<typeof ChatMessagesContainer>["status"];
   error: React.ComponentProps<typeof ChatMessagesContainer>["error"];
   queuedMessages: React.ComponentProps<
     typeof ChatMessagesContainer
   >["queuedMessages"];
+  isTurnSettling: boolean;
   onSend: (message: string) => Promise<void>;
+  onBackendTurn: () => void;
   onStop: () => void;
   onRetry: () => void;
   onClose: () => void;
@@ -31,11 +35,14 @@ export function MemoryChatPanel({
   isStarting,
   startError,
   sessionId,
+  organizationId,
   messages,
   status,
   error,
   queuedMessages,
+  isTurnSettling,
   onSend,
+  onBackendTurn,
   onStop,
   onRetry,
   onClose,
@@ -45,22 +52,17 @@ export function MemoryChatPanel({
   const isStreaming = status === "streaming" || status === "submitted";
 
   return (
-    <div className="pointer-events-none fixed bottom-4 right-4 z-50 flex flex-col items-end">
-      <CopilotChatActionsProvider onSend={onSend}>
+    <div className="pointer-events-none fixed right-4 bottom-4 z-overlay flex flex-col items-end">
+      <CopilotChatActionsProvider onSend={onSend} onBackendTurn={onBackendTurn}>
         <div
           role="complementary"
           aria-label="Memory chat panel"
           className="pointer-events-auto flex h-[70vh] max-h-[calc(100vh-6rem)] w-[26rem] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-xl border border-border-base bg-surface shadow-2xl sm:h-[75vh]"
         >
           <div className="flex items-center justify-between border-b border-separator px-4 py-3">
-            <div className="flex items-center gap-2">
-              <Icon
-                // TODO(tokens): no exact role (text-violet-600 #7C3AED)
-                icon={BrainIcon}
-                size={18}
-                className="text-violet-600"
-              />
-              <span className="text-sm font-semibold text-foreground-emphasis">
+            <div className="flex items-center gap-2 text-brand">
+              <Icon icon={BrainIcon} size={18} />
+              <span className="text-body font-semibold text-foreground-emphasis">
                 {scopeName}&apos;s memory
               </span>
             </div>
@@ -76,7 +78,7 @@ export function MemoryChatPanel({
 
           <div className="flex h-0 min-h-0 flex-1 flex-col">
             {startError ? (
-              <div className="flex flex-1 flex-col items-center justify-center gap-3 px-4 py-6 text-center text-sm text-foreground-secondary">
+              <div className="flex flex-1 flex-col items-center justify-center gap-3 px-4 py-6 text-center text-body text-foreground-secondary">
                 <p className="font-medium text-foreground-emphasis">
                   Could not start the memory chat
                 </p>
@@ -88,11 +90,14 @@ export function MemoryChatPanel({
                 </Button>
               </div>
             ) : isStarting || !sessionId ? (
-              <div className="flex flex-1 items-center justify-center px-4 py-6 text-sm text-foreground-tertiary">
+              <div className="flex flex-1 items-center justify-center px-4 py-6 text-body text-foreground-tertiary">
                 Starting memory chat…
               </div>
             ) : (
-              <>
+              <CopilotTenantScopeProvider
+                organizationId={organizationId}
+                teamId={null}
+              >
                 <div className="flex min-h-0 flex-1 flex-col">
                   <ChatMessagesContainer
                     messages={messages}
@@ -101,9 +106,10 @@ export function MemoryChatPanel({
                     isLoading={false}
                     sessionID={sessionId}
                     queuedMessages={queuedMessages}
+                    isTurnSettling={isTurnSettling}
                   />
                 </div>
-                <div className="relative shrink-0 border-t border-separator bg-surface px-3 pb-2 pt-2">
+                <div className="relative shrink-0 border-t border-separator bg-surface px-3 pt-2 pb-2">
                   <ChatInput
                     inputId="memory-chat-input"
                     onSend={onSend}
@@ -116,7 +122,7 @@ export function MemoryChatPanel({
                     hasSession={true}
                   />
                 </div>
-              </>
+              </CopilotTenantScopeProvider>
             )}
           </div>
         </div>

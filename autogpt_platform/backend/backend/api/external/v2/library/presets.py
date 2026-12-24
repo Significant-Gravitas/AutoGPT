@@ -19,11 +19,20 @@ from backend.api.features.library import triggers
 from backend.api.features.library.model import (
     LibraryAgentPreset,
     LibraryAgentPresetCreatable,
+    node_input_mask_key,
+    split_stored_trigger_inputs,
+    stored_trigger_mask_key,
 )
 from backend.blocks import get_blocks
 from backend.data import graph as graph_db
+from backend.data.tenancy import live_resource_delete_barrier
 from backend.executor import utils as execution_utils
-from backend.util.exceptions import ConflictError, ExpertRunPausedError, NotFoundError
+from backend.util.exceptions import (
+    ConflictError,
+    ExpertRunPausedError,
+    InvalidInputError,
+    NotFoundError,
+)
 
 from ..errors import ErrorResponse
 from ..idempotency import (
@@ -45,8 +54,10 @@ from ..rate_limit import enforce, graph_exec_limiter
 from ..tenancy import (
     TenantContext,
     in_tenant,
+    pinned_scope,
     require_paid_permission,
     require_permission,
+    within_tenant,
 )
 from .helpers import assert_can_pay, assert_inputs_match
 
@@ -66,16 +77,22 @@ async def list_presets(
     auth: TenantContext = Security(require_permission(APIKeyPermission.READ_LIBRARY)),
 ) -> Page[AgentPreset]:
     """List presets in the user's library, optionally filtered by graph ID."""
+    _, team_id, held = _pinned_preset_scope(auth)
     result = await library_db.list_presets(
         user_id=auth.user_id,
         page=page.page,
         page_size=page.limit,
         graph_id=graph_id,
         organization_id=auth.organization_id,
+        team_id=team_id,
+        enforce_team_scope=held,
     )
 
     return page.paged(
-        [AgentPreset.from_internal(p, secret_trigger_inputs()) for p in result.presets],
+        [
+            AgentPreset.from_internal(p, secret_trigger_inputs())
+            for p in within_tenant(result.presets, auth)
+        ],
         total_count=result.pagination.total_items,
     )
 
@@ -121,6 +138,16 @@ async def create_preset(
         raise _run_permission_missing()
     assert_inputs_match(graph.input_schema, request.inputs, partial=True)
 
+    # As on the internal routes: a graph one hired expert installed runs as
+    # that expert's, under its budget, pause and credential grants.
+    expert_id = await _expert_for_graph(request.graph_id, auth)
+    if expert_id:
+        await execution_utils._enforce_expert_credential_scope(
+            auth.user_id, expert_id, request.credentials_inputs
+        )
+    # Made where the request acts, as the web app makes one in the team
+    # selected or at the organization's home: on a workflow of that scope,
+    # or one in its library there.
     preset = await library_db.create_preset(
         user_id=auth.user_id,
         preset=LibraryAgentPresetCreatable(
@@ -132,11 +159,10 @@ async def create_preset(
             credentials=request.credentials_inputs,
             is_active=request.is_active,
         ),
-        # As on the internal routes: a graph one hired expert installed runs as
-        # that expert's, under its budget and pause.
-        expert_id=await experts_db.resolve_expert_for_graph(
-            auth.user_id, request.graph_id
-        ),
+        expert_id=expert_id,
+        organization_id=auth.organization_id,
+        team_id=auth.team_id,
+        enforce_scope=True,
     )
     return AgentPreset.from_internal(preset)
 
@@ -160,12 +186,14 @@ async def setup_trigger(
 
     The agent's `trigger_setup_info` describes the required trigger configuration
     schema and credentials. Use it to populate `trigger_config` and
-    `credentials_inputs`. For a trigger you set up by hand in the other service,
+    `credentials_inputs`, and `inputs` for any inputs of the agent's own. For a
+    trigger you set up by hand in the other service,
     the response's `webhook_url` is where that service must send its events.
     This response is the only one that returns the trigger's secret settings.
     """
     await _graph_in_tenant(request.graph_id, request.graph_version, auth)
 
+    # As `create_preset`: set up where the request acts.
     preset = await triggers.setup_triggered_preset(
         user_id=auth.user_id,
         graph_id=request.graph_id,
@@ -173,10 +201,11 @@ async def setup_trigger(
         name=request.name,
         description=request.description,
         trigger_config=request.trigger_config,
+        constant_inputs=request.inputs,
         agent_credentials=request.credentials_inputs,
-        expert_id=await experts_db.resolve_expert_for_graph(
-            auth.user_id, request.graph_id
-        ),
+        expert_id=await _expert_for_graph(request.graph_id, auth),
+        organization_id=auth.organization_id,
+        team_id=auth.team_id,
     )
     return AgentPreset.from_internal(preset)
 
@@ -195,11 +224,12 @@ async def update_preset(
 ) -> AgentPreset:
     """Update properties of a preset. Only provided fields will be updated.
 
-    New `inputs` or `credentials_inputs` on a webhook trigger re-register its
-    webhook; whichever the request leaves out keeps its saved value, and new
-    inputs keep the secret settings in its `hidden_inputs` unless they set them.
-    Setting `is_active` to true, or reconfiguring a trigger that stays active,
-    also needs `RUN_AGENT`: an active trigger starts runs.
+    New `inputs`, `trigger_config` or `credentials_inputs` on a webhook trigger
+    re-register its webhook; whichever the request leaves out keeps its saved
+    value, and a new `trigger_config` keeps the secret settings in its
+    `hidden_inputs` unless it sets them. Setting `is_active` to true, or
+    reconfiguring a trigger that stays active, also needs `RUN_AGENT`: an active
+    trigger starts runs.
     """
     current = await _preset_in_tenant(preset_id, auth)
     if APIKeyPermission.RUN_AGENT not in auth.scopes and await _leaves_a_live_trigger(
@@ -207,10 +237,8 @@ async def update_preset(
     ):
         raise _run_permission_missing()
 
-    inputs = request.inputs
+    inputs = await _inputs_to_store(request, current, auth.user_id)
     credentials = request.credentials_inputs
-    if inputs is not None and current.webhook_id:
-        inputs = {**_kept_secrets(current.inputs), **inputs}
     if inputs is not None and credentials is None:
         # Without credentials the trigger's webhook would keep the old config.
         credentials = current.credentials
@@ -240,12 +268,26 @@ async def delete_preset(
     preset_id: str,
     auth: TenantContext = Security(require_permission(APIKeyPermission.WRITE_LIBRARY)),
 ) -> None:
-    """Delete a preset. A webhook trigger's webhook is deregistered with it."""
-    await _preset_in_tenant(preset_id, auth)
+    """Delete a preset. A webhook trigger's webhook is deregistered with it.
 
-    await triggers.delete_preset_with_webhook_cleanup(
-        user_id=auth.user_id, preset_id=preset_id
-    )
+    Needs the role that deletes it in the web app, where the preset lives."""
+    preset = await _preset_in_tenant(preset_id, auth)
+
+    # Deregistering the webhook calls its provider, so it waits until the
+    # scope's locks are let go, even when the delete fails: a membership change
+    # there doesn't wait on it.
+    async with triggers.pruning_detached_webhooks(auth.user_id) as detached:
+        async with live_resource_delete_barrier(
+            auth.user_id, preset.organization_id, preset.team_id
+        ):
+            await triggers.delete_preset_detaching_webhook(
+                user_id=auth.user_id,
+                preset_id=preset_id,
+                detached=detached,
+                organization_id=preset.organization_id,
+                team_id=preset.team_id,
+                enforce_team_scope=True,
+            )
 
 
 @presets_router.post(
@@ -301,12 +343,11 @@ async def execute_preset(
         await assert_can_pay(auth)
 
         preset = await _preset_in_tenant(preset_id, auth)
+        triggers.refuse_direct_run(preset)
         merged_inputs = {**preset.inputs, **request.inputs}
         merged_credentials = {**preset.credentials, **request.credentials_inputs}
-        if not preset.webhook_id:
-            # A trigger's inputs are its block's config, not the graph's inputs.
-            graph = await _graph_in_tenant(preset.graph_id, preset.graph_version, auth)
-            assert_inputs_match(graph.input_schema, merged_inputs)
+        graph = await _graph_in_tenant(preset.graph_id, preset.graph_version, auth)
+        assert_inputs_match(graph.input_schema, merged_inputs)
 
         # The run belongs where the preset does, as on the internal API.
         organization_id, team_id = (
@@ -342,12 +383,52 @@ async def _leaves_a_live_trigger(
         return True
     if request.is_active is False or not current.is_active:
         return False
-    if request.inputs is None and request.credentials_inputs is None:
+    if (
+        request.inputs is None
+        and request.trigger_config is None
+        and request.credentials_inputs is None
+    ):
         return False
     graph = await graph_db.get_graph(
         current.graph_id, current.graph_version, user_id=user_id
     )
     return bool(graph and graph.webhook_input_node)
+
+
+async def _inputs_to_store(
+    request: AgentPresetUpdateRequest, current: LibraryAgentPreset, user_id: str
+) -> Optional[dict]:
+    """The request's `inputs` and `trigger_config` in the shape a preset stores,
+    each left out keeping its saved value, as do the hidden secret settings."""
+    if request.inputs is None and request.trigger_config is None:
+        return None
+    saved_inputs, saved_config = split_stored_trigger_inputs(
+        current.inputs, bool(current.webhook_id)
+    )
+    inputs = saved_inputs if request.inputs is None else request.inputs
+    if saved_config is None:
+        if request.trigger_config is not None:
+            raise InvalidInputError(f"Preset #{current.id} is not a webhook trigger")
+        return inputs
+    config = (
+        saved_config
+        if request.trigger_config is None
+        else {**_kept_secrets(saved_config), **request.trigger_config}
+    )
+    return {**inputs, await _trigger_config_key(current, user_id): config}
+
+
+async def _trigger_config_key(current: LibraryAgentPreset, user_id: str) -> str:
+    """Where the preset keeps its trigger config; a legacy flat one has no key
+    yet, so it is its graph's trigger node's."""
+    if key := stored_trigger_mask_key(current.inputs):
+        return key
+    graph = await graph_db.get_graph(
+        current.graph_id, current.graph_version, user_id=user_id
+    )
+    if not (graph and graph.webhook_input_node):
+        raise NotFoundError(f"Graph #{current.graph_id} has no webhook trigger")
+    return node_input_mask_key(graph.webhook_input_node.id)
 
 
 def _run_permission_missing() -> HTTPException:
@@ -358,24 +439,41 @@ def _run_permission_missing() -> HTTPException:
 
 
 async def _preset_in_tenant(preset_id: str, auth: TenantContext) -> LibraryAgentPreset:
-    """The caller's preset, or 404 if it is missing or in another organization."""
+    """The caller's preset, or 404 if the credentials cannot reach it."""
+    organization_id, team_id, held = _pinned_preset_scope(auth)
     return in_tenant(
-        await library_db.get_preset(user_id=auth.user_id, preset_id=preset_id),
+        await library_db.get_preset(
+            user_id=auth.user_id,
+            preset_id=preset_id,
+            organization_id=organization_id,
+            team_id=team_id,
+            enforce_team_scope=held,
+        ),
         auth,
         f"Preset #{preset_id}",
     )
 
 
+def _pinned_preset_scope(
+    auth: TenantContext,
+) -> tuple[Optional[str], Optional[str], bool]:
+    """`pinned_scope`, and whether a preset lookup holds the key to it: one
+    pinned to a team finds presets in its team only."""
+    organization_id, team_id = pinned_scope(auth)
+    return organization_id, team_id, team_id is not None
+
+
 async def _graph_in_tenant(
     graph_id: str, graph_version: int, auth: TenantContext
 ) -> graph_db.GraphModel:
-    """404 for a graph the credentials' organization can't see: a preset takes
-    its graph's organization, so this keeps it from landing in another one."""
+    """404 for a graph the credentials can't see: a preset takes its graph's
+    organization, so this keeps it from landing in another one."""
     graph = await graph_db.get_graph(
         graph_id=graph_id,
         version=graph_version,
         user_id=auth.user_id,
         organization_id=auth.organization_id,
+        team_id=auth.team_id_restriction,
     )
     if not graph:
         raise NotFoundError(f"Graph #{graph_id} v{graph_version} not found")
@@ -396,3 +494,15 @@ def secret_trigger_inputs() -> frozenset[str]:
 
 def _kept_secrets(saved: dict) -> dict:
     return {name: saved[name] for name in secret_trigger_inputs() if name in saved}
+
+
+async def _expert_for_graph(graph_id: str, auth: TenantContext) -> Optional[str]:
+    """The hired expert *graph_id* runs as (`resolve_expert_for_graph`), found
+    where the request acts, as the internal routes find it."""
+    return await experts_db.resolve_expert_for_graph(
+        auth.user_id,
+        graph_id,
+        organization_id=auth.organization_id,
+        team_id=auth.team_id,
+        enforce_scope=True,
+    )

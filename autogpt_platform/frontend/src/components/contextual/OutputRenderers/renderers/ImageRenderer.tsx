@@ -1,4 +1,5 @@
 import React from "react";
+import { OutputMedia } from "../components/OutputMedia";
 import {
   OutputRenderer,
   OutputMetadata,
@@ -111,16 +112,17 @@ function renderImage(
   const altText = metadata?.filename || "Output image";
 
   return (
-    <div className="group relative">
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img
-        src={imageUrl}
-        alt={altText}
-        // TODO(tokens): no exact role for border-gray-200 #e5e7eb; #e5e7eb is sidebar-border, the sidebar only
-        className="h-auto max-w-full rounded-md border border-gray-200"
-        loading="lazy"
-      />
-    </div>
+    <OutputMedia src={imageUrl} kind="image" label={metadata?.filename}>
+      <div className="group relative">
+        {/* eslint-disable-next-line @next/next/no-img-element -- remote URL from any host, which next/image would need configured */}
+        <img
+          src={imageUrl}
+          alt={altText}
+          className="h-auto max-w-full rounded-md border border-border-base"
+          loading="lazy"
+        />
+      </div>
+    </OutputMedia>
   );
 }
 

@@ -48,3 +48,34 @@ export function normalizeOnboardingProfile(
     painPoints: resolvedPainPoints,
   };
 }
+
+// What "Loading your setup…" is still waiting for; the Sentry report names them.
+export type SetupInput = "account" | "layout" | "progress";
+
+interface SetupState {
+  hasAccount: boolean;
+  isLayoutReady: boolean;
+  isProgressReady: boolean;
+}
+
+export function pendingSetupInputs({
+  hasAccount,
+  isLayoutReady,
+  isProgressReady,
+}: SetupState): SetupInput[] {
+  const inputs: SetupInput[] = [];
+  if (!hasAccount) inputs.push("account");
+  if (!isLayoutReady) inputs.push("layout");
+  if (!isProgressReady) inputs.push("progress");
+  return inputs;
+}
+
+// The arm of the onboarding interview experiment that gets the interview;
+// the other arm gets the brain dump.
+export const INTERVIEW_ARM = "interview";
+
+// Whether the person's arm gives them the interview: the interview arm, or
+// none, as nobody is enrolled while no experiment runs.
+export function hasInterviewArm(variant: string | null) {
+  return variant === null || variant === INTERVIEW_ARM;
+}

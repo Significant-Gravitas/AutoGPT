@@ -1,7 +1,7 @@
 "use client";
 
 import { useStableCallback } from "@/hooks/useStableCallback";
-import { useGrantExpertCredentials } from "@/app/api/__generated__/endpoints/experts/experts";
+import { useGrantExpertCredentials } from "@/services/experts/scoped-mutations";
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -13,6 +13,7 @@ import { ProviderAvatar } from "@/components/contextual/IntegrationsPanel/compon
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import type { CredentialsMetaInput } from "@/lib/autogpt-server-api/types";
 import {
+  CredentialsActionsContext,
   CredentialsProvidersContext,
   type CredentialsProviderData,
   type CredentialsProvidersContextType,
@@ -22,6 +23,7 @@ import { useContext, useEffect, useRef, useState } from "react";
 import type { ConnectorRow as Row } from "./helpers";
 import { useExpertCredentialSelection } from "./useExpertCredentialSelection";
 import type { ExpertGrant } from "../SetupRequirementsCard/helpers";
+import { Text } from "@/components/atoms/Text/Text";
 
 interface Props {
   row: Row;
@@ -40,6 +42,9 @@ export function ConnectorRow({ row }: Props) {
   // A sign-in finished without reporting its credential, so the account it
   // added is found by diffing the provider list against `knownIds`.
   const [awaitingNewAccount, setAwaitingNewAccount] = useState(false);
+  const [pendingCredentialId, setPendingCredentialId] = useState<string | null>(
+    null,
+  );
   const [grantError, setGrantError] = useState<string | null>(null);
   // A credential connected from this row while an expert is asking. It stays
   // here until its grant succeeds, so a failed grant is retried from the
@@ -55,6 +60,7 @@ export function ConnectorRow({ row }: Props) {
   // a renewed credential from the one the provider refused.
   const [renewedIds, setRenewedIds] = useState<string[]>([]);
   const allProviders = useContext(CredentialsProvidersContext);
+  const credentialsActions = useContext(CredentialsActionsContext);
   const { mutateAsync: grantCredentials, isPending: isGranting } =
     useGrantExpertCredentials();
   const expertGrant = row.expertGrant;
@@ -140,8 +146,18 @@ export function ConnectorRow({ row }: Props) {
       ).flatMap((saved) => grantableAmong(row, [saved]) ?? []);
   // The selected credential itself must still fit: that another account
   // does is no reason to keep this one and call it Connected.
-  const selectedStillFits = pickable.some(
-    (credential) => credential.id === row.selected?.id,
+  const pickableIds = new Set(pickable.map(({ id }) => id));
+  const selectedStillFits = !!row.selected && pickableIds.has(row.selected.id);
+  const invalidTargets = row.selectedTargets?.filter(
+    ({ credentialId }) => !pickableIds.has(credentialId),
+  );
+  // The first account can still fit while a later one loses access.
+  const invalidTargetsKey = JSON.stringify(
+    invalidTargets?.map(({ requestId, field, credentialId }) => [
+      requestId,
+      field,
+      credentialId,
+    ]),
   );
 
   const syncSelection = useStableCallback(() => {
@@ -167,8 +183,23 @@ export function ConnectorRow({ row }: Props) {
       if (fresh) {
         setAwaitingNewAccount(false);
         setRenewedIds((ids) => [...ids, fresh.grantable.id]);
+        setPendingCredentialId(fresh.grantable.id);
         return;
       }
+      return;
+    }
+    if (pendingCredentialId) {
+      const signedIn = pickable.find((c) => c.id === pendingCredentialId);
+      if (!signedIn) return;
+      row.select({
+        id: signedIn.id,
+        provider: row.provider,
+        type: signedIn.type as CredentialsMetaInput["type"],
+        title: signedIn.title,
+      });
+      setPendingCredentialId(null);
+      row.onConnected(signedIn.id);
+      return;
     }
     // Cards stream in one commit at a time, so a row's schema can widen after
     // it auto-selected: a selection that no longer satisfies it must go, or
@@ -177,11 +208,25 @@ export function ConnectorRow({ row }: Props) {
     // "still loading" sentinel, where every lookup misses — clearing then
     // would drop a good selection on every mount. A refused credential never
     // fits, which is what turns a row holding one back into a Reconnect.
-    if (allProviders && row.selected && !selectedStillFits) {
+    if (allProviders && invalidTargets?.length) {
+      for (const target of invalidTargets) target.clear();
+      return;
+    }
+    if (
+      allProviders &&
+      !row.selectedTargets &&
+      row.selected &&
+      !selectedStillFits
+    ) {
       row.select(undefined);
       return;
     }
-    if (row.selected) return;
+    if (row.selected) {
+      // A late card can report a different account was refused. As with
+      // initial selection, leave that card for the user to reconnect.
+      if (selectedStillFits && !hasRefusedAccount) row.fillMissing?.();
+      return;
+    }
     // The account just signed in with wins over the others that also fit.
     // It is picked once the provider list has it, so it is judged on the
     // scopes the backend stored rather than on what the sign-in reported.
@@ -200,19 +245,25 @@ export function ConnectorRow({ row }: Props) {
       id: savedCredential.id,
       provider: savedCredential.provider,
       type: savedCredential.type as CredentialsMetaInput["type"],
-      title: savedCredential.title ?? undefined,
+      title: savedCredential.title ?? savedCredential.username ?? undefined,
     });
   });
   // row.select is rebuilt each render by the card, so only these decide.
+  const canFillMissing = !!row.fillMissing;
   const rejectedKey = rejectedIds.join();
   const renewedKey = renewedIds.join();
   useEffect(() => {
     syncSelection();
   }, [
+    syncSelection,
     savedCredential?.id,
     row.selected,
+    canFillMissing,
+    selectedStillFits,
+    invalidTargetsKey,
     allProviders,
     awaitingNewAccount,
+    pendingCredentialId,
     expertGrant?.expertId,
     rejectedKey,
     renewedKey,
@@ -279,46 +330,93 @@ export function ConnectorRow({ row }: Props) {
       : null;
     setGrantError(null);
     setAwaitingNewAccount(false);
+    setPendingCredentialId(null);
     setDialogOpen(true);
   }
 
   return (
-    <div className="flex items-center gap-3 px-4 py-2.5">
+    <div className="flex flex-wrap items-center gap-3 border-b border-separator px-4 py-5 last:border-b-0">
       <span className="flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-separator bg-surface p-1.5">
-        <ProviderAvatar id={row.provider} name={row.displayName} />
+        <ProviderAvatar
+          id={row.iconId ?? row.provider}
+          name={row.displayName}
+        />
       </span>
 
-      <div className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate text-sm font-medium text-foreground-strong">
+      <div className="flex min-w-32 flex-1 flex-col gap-1">
+        <Text
+          variant="body"
+          weight="medium"
+          leading="5"
+          as="span"
+          tone="primary"
+          className="truncate"
+        >
           {row.displayName}
-        </span>
+        </Text>
         {grantError && !isDialogOpen ? (
-          <span
-            // TODO(tokens): no fitting role for text-red-600 #D93636; #D93636 is error-hover (a fill and line colour)
-            className="truncate text-xs text-red-600"
-          >
+          <span className="truncate text-caption text-error-foreground">
             {grantError}
           </span>
         ) : expertGrant && !isSatisfied ? (
-          <span className="truncate text-xs text-foreground-tertiary">
+          <Text
+            variant="small"
+            leading="4"
+            as="span"
+            tone="muted"
+            className="truncate"
+          >
             {grantableOptions.length > 0
               ? "Needs this expert's access"
               : "This expert needs its own access"}
-          </span>
+          </Text>
         ) : (
           row.description && (
-            <span className="truncate text-xs text-foreground-tertiary">
+            <Text
+              variant="small"
+              leading="4"
+              as="span"
+              tone="muted"
+              className="truncate"
+            >
               {row.description}
-            </span>
+            </Text>
           )
+        )}
+        {isSatisfied && row.selected?.title && (
+          <Text
+            variant="small"
+            leading="4"
+            as="span"
+            tone="muted"
+            className="break-words"
+          >
+            {row.selected.title}
+          </Text>
+        )}
+        {awaitingReconnect && (
+          <span className="text-caption text-error-foreground">
+            Access needs attention. Connect this account again.
+          </span>
         )}
       </div>
 
       {isSatisfied && !linksOnAyrshare ? (
-        <span className="flex shrink-0 items-center gap-1.5 text-sm font-medium text-foreground-tertiary">
-          <Icon icon={CheckmarkCircle02Icon} size={16} />
-          {expertGrant ? "Granted" : "Connected"}
-        </span>
+        <div className="flex shrink-0 flex-col items-end gap-2">
+          <span className="flex items-center gap-1.5 text-body font-medium text-foreground-tertiary">
+            <Icon icon={CheckmarkCircle02Icon} size={16} />
+            {expertGrant ? "Granted" : "Connected"}
+          </span>
+          {!expertGrant && (
+            <button
+              type="button"
+              onClick={openDialog}
+              className="text-caption text-foreground-tertiary underline underline-offset-2"
+            >
+              Change account
+            </button>
+          )}
+        </div>
       ) : (
         <Button
           variant="primary"
@@ -356,7 +454,7 @@ export function ConnectorRow({ row }: Props) {
                 isPending: isGranting,
                 error: grantError,
               }
-            : hasChoice
+            : hasChoice || (isSatisfied && pickable.length > 0)
               ? {
                   credentials: pickable,
                   onUse: pick,
@@ -382,9 +480,16 @@ export function ConnectorRow({ row }: Props) {
             // Without a reported credential nothing is known to be renewed,
             // so every refused account stays refused until the diff finds
             // the one this sign-in added.
-            if (credential) setRenewedIds((ids) => [...ids, credential.id]);
-            else setAwaitingNewAccount(true);
-            row.onConnected(credential?.id);
+            row.select(undefined);
+            if (credential?.id) {
+              if (!grantableAmong(row, [toSavedCredential(credential)])) {
+                setGrantError(UNUSABLE_ACCOUNT_ERROR);
+                return;
+              }
+              credentialsActions?.upsert(row.provider, credential);
+              setRenewedIds((ids) => [...ids, credential.id]);
+              setPendingCredentialId(credential.id);
+            } else setAwaitingNewAccount(true);
             return;
           }
           // A flow that does not report its credential leaves the refresh to
@@ -431,7 +536,11 @@ function grantableAmong(
     row.schema.discriminator_values,
   );
   return match
-    ? { id: match.id, title: match.title ?? row.displayName, type: match.type }
+    ? {
+        id: match.id,
+        title: match.title ?? match.username ?? row.displayName,
+        type: match.type,
+      }
     : null;
 }
 

@@ -18,12 +18,16 @@ type OutputsRecord = Record<string, Array<unknown>>;
 interface RunOutputsProps {
   outputs: OutputsRecord;
   shareToken?: string;
+  organizationId?: string | null;
+  teamId?: string | null;
   hiddenFromReplay?: boolean;
 }
 
 export function RunOutputs({
   outputs,
   shareToken,
+  organizationId,
+  teamId,
   hiddenFromReplay = false,
 }: RunOutputsProps) {
   const items = useMemo(() => {
@@ -39,6 +43,10 @@ export function RunOutputs({
       (values || []).forEach((value, index) => {
         const metadata: OutputMetadata = {};
         if (shareToken) metadata.shareToken = shareToken;
+        if (!shareToken) {
+          metadata.organizationId = organizationId ?? null;
+          metadata.teamId = teamId ?? null;
+        }
         if (
           typeof value === "object" &&
           value !== null &&
@@ -85,11 +93,12 @@ export function RunOutputs({
     });
 
     return list;
-  }, [outputs, shareToken]);
+  }, [organizationId, outputs, shareToken, teamId]);
 
   if (!items.length) {
-    // TODO(tokens): no exact role for text-neutral-600 (#525252)
-    return <div className="text-neutral-600">No output from this run.</div>;
+    return (
+      <div className="text-foreground-secondary">No output from this run.</div>
+    );
   }
 
   return (
@@ -99,7 +108,7 @@ export function RunOutputs({
         hiddenFromReplay && HIDDEN_FROM_REPLAY,
       )}
     >
-      <div className="absolute right-3 top-3 z-10">
+      <div className="absolute top-3 right-3 z-raised">
         <OutputActions
           items={items.map((item) => ({
             value: item.value,

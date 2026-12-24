@@ -5,8 +5,8 @@ Walks a user's recent memory window through the consolidate → recombine
 (clamped by ``clamp.py``) to Graphiti + Postgres.
 
 Each phase here is one ``inference.complete.structured_complete`` call
-on the chat transport's provider, traced and recorded through the
-inference package. When ``routing.resolve_dream_execution_path``
+on the chat transport's provider, recorded through the inference
+package. When ``routing.resolve_dream_execution_path``
 picks ``anthropic_batch``, ``batch_handoff.submit_dream_pass_batch``
 submits the first phase to Anthropic's Message Batches API instead and
 ``batch_callbacks`` runs the later phases and the apply step as the
@@ -38,6 +38,7 @@ from pydantic import BaseModel, ConfigDict
 
 from backend.copilot.config import ChatConfig
 from backend.copilot.graphiti.scope import MemoryScope
+from backend.copilot.graphiti.scope_resolution import resolve_memory_scope
 from backend.copilot.inference.complete import structured_complete
 from backend.copilot.inference.context import (
     InferenceContext,
@@ -45,8 +46,8 @@ from backend.copilot.inference.context import (
     InferenceScope,
 )
 from backend.copilot.inference.routing import resolve_route
-from backend.copilot.inference.trace import trace
-from backend.copilot.trial_cost_context import attributed_usage
+from backend.copilot.org_cost_context import attributed_usage
+from backend.data.db_accessors import memory_db
 from backend.util.feature_flag import Flag, is_feature_enabled
 
 from .apply import apply_operations, drain_status_from_stats
@@ -216,6 +217,8 @@ class _PassInference(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     scope: InferenceScope
+    # The memory scope the pass runs on, which its cost rows name.
+    memory_scope: MemoryScope
     pass_id: str
     config: ChatConfig
 
@@ -284,28 +287,28 @@ async def _run_phase(
     max_output_tokens: int,
     timeout_seconds: float,
 ) -> tuple[_Output, PhaseUsage]:
-    """One phase's call on the pass's route, traced, with its cost recorded.
+    """One phase's call on the pass's route, with its cost recorded.
 
     The usage comes back priced: the provider's cost when it reported one
     (OpenRouter's ``usage.cost``, what we were billed), else the model's
     catalog list rate; unknown when the response reported no usage at all.
 
     Raises ``InferenceError`` when the phase got no usable answer. Failed
-    phases are absorbed; their usage remains on the error for tracing.
+    phases are absorbed; their usage remains on the error.
     """
     job = phase_job(phase, run.pass_id, timeout_seconds=timeout_seconds)
     route = resolve_route(run.scope, job, config=run.config)
     ctx = InferenceContext(scope=run.scope, job=job, route=route)
-    async with trace(ctx) as call:
-        completion = await structured_complete(
-            call.ctx,
-            messages,
-            response_model,
-            temperature=temperature,
-            max_output_tokens=max_output_tokens,
-        )
-        usage = await record_phase_cost(call.ctx, completion.usage)
-        call.usage = usage
+    completion = await structured_complete(
+        ctx,
+        messages,
+        response_model,
+        temperature=temperature,
+        max_output_tokens=max_output_tokens,
+    )
+    usage = await record_phase_cost(
+        ctx, completion.usage, memory_scope=run.memory_scope
+    )
     return completion.value, phase_usage(phase, usage)
 
 
@@ -402,6 +405,7 @@ async def execute_dream_pass(
     *,
     status_id: str | None = None,
     expert_id: str | None = None,
+    organization_id: str | None = None,
     trigger: DreamTrigger = "cron",
     force: bool = False,
 ) -> DreamPassResult:
@@ -418,17 +422,28 @@ async def execute_dream_pass(
     ``trigger`` is what started the pass, as its ``DreamPass`` row records
     it: ``cron`` for the nightly job, ``admin`` for the admin triggers,
     ``eval`` for an eval run. ``force`` is the admin trigger's, see ``guard.py``.
+
+    ``organization_id`` is the saved organization of the memory scope the
+    pass consolidates (``None``: the owner's personal one): the pass reads and
+    writes only that scope's graph, and its lock, record and markers key on
+    that scope.
     """
     return await _execute_dream_pass_async(
-        user_id, status_id=status_id, expert_id=expert_id, trigger=trigger, force=force
+        user_id,
+        status_id=status_id,
+        expert_id=expert_id,
+        organization_id=organization_id,
+        trigger=trigger,
+        force=force,
     )
 
 
-@attributed_usage
+@attributed_usage(org_param="organization_id")
 async def _execute_dream_pass_async(
     user_id: str,
     *,
     expert_id: str | None,
+    organization_id: str | None = None,
     config: ChatConfig | None = None,
     status_id: str | None = None,
     trigger: DreamTrigger = "cron",
@@ -437,7 +452,12 @@ async def _execute_dream_pass_async(
     config = config or ChatConfig()
     run = DreamPassRun.begin(user_id, await _route_for(user_id, config), force=force)
     try:
-        scope = MemoryScope.build(user_id, expert_id)
+        scope = await resolve_memory_scope(user_id, expert_id, organization_id)
+        if scope.organization_id is not None:
+            # A DreamPass row names its scope only by key: whoever cleans up
+            # after the pass (the reaper) finds an organization's scope again
+            # through the registry (``scope_resolution.scope_for_key``).
+            await memory_db().register_memory_scope(scope)
         if not await start_pass(run, scope, trigger=trigger):
             # A hard forget finds only passes whose rows it can read: one
             # whose row may not be there must not read the graph.
@@ -550,6 +570,7 @@ async def _dream(
             )
         inference = _PassInference(
             scope=InferenceScope(user_id=run.user_id, expert_id=scope.expert_id),
+            memory_scope=scope,
             pass_id=run.pass_id,
             config=config,
         )
@@ -572,7 +593,9 @@ async def _gather(
     the slot for an eligible concurrent pass on a shared FalkorDB. Raises
     ``PassEnded`` with the skip or failure that ends the pass early.
     """
-    budget_ok, budget_skip = await check_dream_budget(run.user_id, config=config)
+    budget_ok, budget_skip = await check_dream_budget(
+        run.user_id, config=config, org_id=scope.organization_id
+    )
     if not budget_ok:
         if budget_skip == "rate_limit_unavailable":
             raise PassEnded(

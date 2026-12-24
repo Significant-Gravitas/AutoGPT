@@ -8,7 +8,14 @@ from collections.abc import AsyncGenerator, Callable
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from claude_agent_sdk import Message
+from claude_agent_sdk import (
+    AssistantMessage,
+    ContentBlock,
+    Message,
+    TextBlock,
+    ThinkingBlock,
+)
+from claude_agent_sdk.types import StreamEvent
 from openai.types.chat import ChatCompletionChunk
 
 from backend.copilot.baseline import service as baseline
@@ -145,6 +152,38 @@ async def sdk_turn(
         yield checkpoint
 
 
+def streamed(blocks: list[ContentBlock]) -> list[Message]:
+    """One assistant message as the CLI sends it with partial messages on,
+    which production runs with: each block's stream events, then the summary."""
+    events: list[dict[str, Any]] = [{"type": "message_start"}]
+    for index, block in enumerate(blocks):
+        if isinstance(block, TextBlock):
+            half = len(block.text) // 2
+            deltas = [
+                {"type": "text_delta", "text": part}
+                for part in (block.text[:half], block.text[half:])
+            ]
+            start = {"type": "text", "text": ""}
+        elif isinstance(block, ThinkingBlock):
+            deltas = [{"type": "thinking_delta", "thinking": block.thinking}]
+            start = {"type": "thinking"}
+        else:
+            deltas = []
+            start = {"type": "tool_use"}
+        events.append(
+            {"type": "content_block_start", "index": index, "content_block": start}
+        )
+        events += [
+            {"type": "content_block_delta", "index": index, "delta": delta}
+            for delta in deltas
+        ]
+        events.append({"type": "content_block_stop", "index": index})
+    return [
+        *(StreamEvent(uuid="drift", session_id="drift", event=e) for e in events),
+        AssistantMessage(content=blocks, model="drift"),
+    ]
+
+
 async def sdk_service_turn(
     session: ChatSession,
     turn_id: str,
@@ -152,6 +191,7 @@ async def sdk_service_turn(
     *,
     queued_after_first: list[PendingMessage],
     held_results: list[PendingMessage] | None = None,
+    lock_factory: Callable[..., MagicMock] | None = None,
 ) -> AsyncGenerator[StreamBaseResponse, None]:
     """The whole SDK engine over a scripted CLI, one list of messages per
     query, with ``queued_after_first`` arriving while the first one runs:
@@ -193,9 +233,8 @@ async def sdk_service_turn(
     stubs: dict[str, Any] = {
         "ClaudeSDKClient": MagicMock(side_effect=cli),
         "require_verbatim_prompts_cli": MagicMock(return_value="claude"),
-        "AsyncClusterLock": MagicMock(side_effect=lock),
+        "AsyncClusterLock": MagicMock(side_effect=lock_factory or lock),
         "_make_sdk_cwd": MagicMock(return_value=tempfile.mkdtemp()),
-        "propagate_attributes": MagicMock(),
         "_build_system_prompt": AsyncMock(return_value=("System prompt", None)),
         "download_transcript": AsyncMock(return_value=None),
         "upload_transcript": AsyncMock(),
@@ -206,7 +245,6 @@ async def sdk_service_turn(
         "build_sdk_env": MagicMock(return_value={}),
         "_resolve_sdk_model": MagicMock(return_value=None),
         "set_execution_context": MagicMock(),
-        "get_user_tier": AsyncMock(return_value=None),
         "resolve_turn_budget": AsyncMock(
             return_value=TurnBudget(usd=100.0, limiting="task")
         ),
@@ -216,7 +254,7 @@ async def sdk_service_turn(
         ),
         "resolve_answered": answered_cards,
         "build_session_context": AsyncMock(return_value=""),
-        "build_skills_context": AsyncMock(return_value=""),
+        "skills_context_block": AsyncMock(return_value=None),
         "_maybe_prepend_skills_update": AsyncMock(side_effect=lambda *a: a[-1]),
         "build_turn_budget_block": AsyncMock(return_value=""),
         "persist_and_record_usage": AsyncMock(),

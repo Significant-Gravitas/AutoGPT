@@ -4,20 +4,32 @@ import { HTMLAttributes, ReactNode } from "react";
 
 const variants = {
   default: "rounded-large bg-surface p-6 shadow-md",
-  // TODO(tokens): text-neutral-950 #0A0A0A is the `focus` role, a ring
-  // colour, not a text colour (SECRT-3154).
-  outlined: "agpt-card text-neutral-950",
+  outlined: "agpt-card text-foreground-base",
+  // A small bordered box for a list of help rows under a form.
+  panel:
+    "agpt-card text-foreground-base rounded-lg border border-border-base bg-surface shadow-sm",
 } as const;
 
 interface Props {
   children: ReactNode;
   className?: string;
   variant?: keyof typeof variants;
+  /** `roomy`: 32px inside, for a card that is the whole page (an auth or
+   *  error screen). */
+  size?: "roomy";
 }
 
-export function Card({ children, className, variant = "default" }: Props) {
+export function Card({
+  children,
+  className,
+  variant = "default",
+  size,
+}: Props) {
   return (
-    <div data-slot="card" className={cn(variants[variant], className)}>
+    <div
+      data-slot="card"
+      className={cn(variants[variant], size === "roomy" && "p-8", className)}
+    >
       {children}
     </div>
   );
@@ -43,7 +55,7 @@ export function CardTitle({
   return (
     <h3
       data-slot="card-title"
-      className={cn("font-semibold leading-none tracking-tight", className)}
+      className={cn("leading-none font-semibold tracking-tight", className)}
       {...props}
     />
   );
@@ -57,12 +69,12 @@ export function CardDescription({
 }: HTMLAttributes<HTMLParagraphElement>) {
   return (
     <Text
-      variant="body-tight"
+      variant="body"
+      leading="5"
       as="p"
       data-slot="card-description"
-      // TODO(tokens): no exact role: text-neutral-500 #737373. The dark: class
-      // is the legacy card's, kept verbatim.
-      className={cn("text-neutral-500 dark:text-neutral-400", className)}
+      tone="muted"
+      className={className}
       {...props}
     />
   );
@@ -70,12 +82,16 @@ export function CardDescription({
 
 export function CardContent({
   className,
+  padding,
   ...props
-}: HTMLAttributes<HTMLDivElement>) {
+}: HTMLAttributes<HTMLDivElement> & {
+  /** `none`: rows that run to the card's edges. */
+  padding?: "none";
+}) {
   return (
     <div
       data-slot="card-content"
-      className={cn("p-6 pt-0", className)}
+      className={cn("p-6 pt-0", padding === "none" && "p-0", className)}
       {...props}
     />
   );

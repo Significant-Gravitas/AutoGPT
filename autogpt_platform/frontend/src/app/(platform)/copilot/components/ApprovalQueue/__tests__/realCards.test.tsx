@@ -20,13 +20,18 @@ test.each(cards.map((card) => [card.story, card] as const))(
     );
     render(
       <CopilotChatActionsProvider onSend={vi.fn()} onBackendTurn={vi.fn()}>
-        <CopilotPendingReviews chatSessionId={CHAT_SESSION} />
+        <CopilotPendingReviews
+          organizationId={null}
+          teamId={null}
+          chatSessionId={CHAT_SESSION}
+        />
       </CopilotChatActionsProvider>,
     );
 
     const payload = card.review.payload as {
       headline: { ask: string; object: string | null };
       fields: { key: string; label: string }[];
+      preview: { covers: string[] } | null;
     };
     expect(
       await screen.findByRole("heading", {
@@ -47,7 +52,11 @@ test.each(cards.map((card) => [card.story, card] as const))(
     expect(text).not.toContain("MimeType");
     if (card.schema) {
       // Labels come from the schema once it arrives; each shown input has one.
-      const shown = payload.fields.find((field) => !isIdKey(field.key));
+      // An argument the preview shows by name is not listed again.
+      const covered = payload.preview?.covers ?? [];
+      const shown = payload.fields.find(
+        (field) => !isIdKey(field.key) && !covered.includes(field.key),
+      );
       if (shown) await screen.findByText(shown.label);
     }
   },
@@ -63,7 +72,11 @@ test("a code block's step renders as code", async () => {
   );
   render(
     <CopilotChatActionsProvider onSend={vi.fn()} onBackendTurn={vi.fn()}>
-      <CopilotPendingReviews chatSessionId={CHAT_SESSION} />
+      <CopilotPendingReviews
+        organizationId={null}
+        teamId={null}
+        chatSessionId={CHAT_SESSION}
+      />
     </CopilotChatActionsProvider>,
   );
   const code = await screen.findByText(/import pandas as pd/);
@@ -79,7 +92,11 @@ test("a held command reads as its text, not as a JSON string", async () => {
   );
   render(
     <CopilotChatActionsProvider onSend={vi.fn()} onBackendTurn={vi.fn()}>
-      <CopilotPendingReviews chatSessionId={CHAT_SESSION} />
+      <CopilotPendingReviews
+        organizationId={null}
+        teamId={null}
+        chatSessionId={CHAT_SESSION}
+      />
     </CopilotChatActionsProvider>,
   );
   const command = (card.review.payload as { arguments: { command: string } })
@@ -106,13 +123,34 @@ test("a long body opens whole, in a box that scrolls", async () => {
   );
   render(
     <CopilotChatActionsProvider onSend={vi.fn()} onBackendTurn={vi.fn()}>
-      <CopilotPendingReviews chatSessionId={CHAT_SESSION} />
+      <CopilotPendingReviews
+        organizationId={null}
+        teamId={null}
+        chatSessionId={CHAT_SESSION}
+      />
     </CopilotChatActionsProvider>,
   );
   const body = (card.review.payload as { arguments: { body: string } })
     .arguments.body;
-  fireEvent.click(await screen.findByRole("button", { name: /Show all/ }));
-  const text = screen.getByText(/How to Write Social Posts/);
-  expect(text.textContent).toBe(body);
-  expect(text.parentElement!.className).toContain("overflow-y-auto");
+  const showAll = await screen.findByRole("button", { name: /Show all/ });
+  // Folded, the formatted newsletter is cut to three lines by height.
+  const content = document.querySelector(
+    "[data-slot=field-value-long-text-content]",
+  )!;
+  expect(content.className).toContain("max-h-[3lh]");
+  expect(content.className).toContain("overflow-hidden");
+  fireEvent.click(showAll);
+  // The newsletter is markdown, so it reads formatted; none of it is cut.
+  const formatted = document.querySelector(
+    "[data-slot=field-value-markdown]",
+  ) as HTMLElement;
+  expect(formatted).not.toBeNull();
+  expect(formatted.textContent).not.toContain("## ");
+  expect(formatted.textContent).not.toContain("**");
+  expect(formatted.querySelectorAll("li").length).toBe(
+    (body.match(/^- /gm) ?? []).length,
+  );
+  expect(formatted.textContent).toContain("Three edits that turn a lecture");
+  const box = formatted.closest("[data-slot=field-value-long-text-body]")!;
+  expect(box.className).toContain("overflow-y-auto");
 });

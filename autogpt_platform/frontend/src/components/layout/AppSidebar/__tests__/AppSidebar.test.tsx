@@ -1,4 +1,4 @@
-import { getGetV2ListSessionsMockHandler200 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
+import { getGetV2ListSessionGroupsMockHandler200 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
 import {
   getGetHomeDashboardMockHandler200,
   getGetHomeDashboardResponseMock200,
@@ -97,7 +97,9 @@ function renderSidebar() {
 beforeEach(() => {
   routerPush.mockClear();
   useGetFlagMock.mockReturnValue(false);
-  server.use(getGetV2ListSessionsMockHandler200({ sessions: [], total: 0 }));
+  server.use(
+    getGetV2ListSessionGroupsMockHandler200({ groups: [], pinned: [] }),
+  );
 });
 
 afterEach(() => {
@@ -105,6 +107,17 @@ afterEach(() => {
 });
 
 describe("AppSidebar", () => {
+  it("marks chats, Team, Files and the Workspace group for the first-run walkthrough", () => {
+    const { container } = renderSidebar();
+    const target = (name: string) =>
+      container.querySelector(`[data-tour-target="${name}"]`);
+
+    expect(target("chats")?.textContent).toContain("Recent chats");
+    expect(target("team")?.textContent).toContain("Team");
+    expect(target("files")?.textContent).toContain("Files");
+    expect(target("workspace")?.textContent).toContain("Workspace");
+  });
+
   it("ignores a keydown with no key and preserves the new-task shortcut", () => {
     renderSidebar();
     const event = new KeyboardEvent("keydown", {
@@ -131,12 +144,42 @@ describe("AppSidebar", () => {
     expect(screen.getByText("Home")).toBeDefined();
   });
 
-  it("shows Team instead of Workflows for every signed-in user", () => {
+  it("lists Workflows beside the experts link where organizations are on", () => {
     useGetFlagMock.mockReturnValue(true);
     renderSidebar();
-    const teamLink = screen.getByRole("link", { name: /team/i });
-    expect(teamLink.getAttribute("href")).toBe("/team");
+    const expertsLink = screen.getByRole("link", { name: "Experts" });
+    expect(expertsLink.getAttribute("href")).toBe("/team");
+    const workflowsLink = screen.getByRole("link", { name: "Workflows" });
+    expect(workflowsLink.getAttribute("href")).toBe("/library");
+  });
+
+  it("leaves Workflows out while organizations are off", () => {
+    useGetFlagMock.mockImplementation(
+      (flag) => flag !== Flag.SHOW_ORG_SETTINGS,
+    );
+    renderSidebar();
+    expect(screen.getByRole("link", { name: "Team" })).toBeDefined();
     expect(screen.queryByText("Workflows")).toBeNull();
+  });
+
+  it("calls the experts link Team while organizations are off", () => {
+    useGetFlagMock.mockImplementation(
+      (flag) => flag !== Flag.SHOW_ORG_SETTINGS,
+    );
+    renderSidebar();
+    const teamLink = screen.getByRole("link", { name: "Team" });
+    expect(teamLink.getAttribute("href")).toBe("/team");
+    expect(screen.queryByRole("link", { name: "Experts" })).toBeNull();
+  });
+
+  it("calls the experts link Experts where organizations are on", () => {
+    useGetFlagMock.mockImplementation(
+      (flag) => flag === Flag.SHOW_ORG_SETTINGS,
+    );
+    renderSidebar();
+    const expertsLink = screen.getByRole("link", { name: "Experts" });
+    expect(expertsLink.getAttribute("href")).toBe("/team");
+    expect(screen.queryByRole("link", { name: "Team" })).toBeNull();
   });
 
   it("keeps a Home link for every signed-in user", () => {
@@ -179,7 +222,7 @@ describe("AppSidebar", () => {
     expect(await screen.findByText(/no conversations yet/i)).toBeDefined();
   });
 
-  it("does not nest the team roster under Team", async () => {
+  it("does not nest the experts under their link", async () => {
     useGetFlagMock.mockReturnValue(true);
     server.use(
       getGetHomeDashboardMockHandler200(
@@ -188,7 +231,7 @@ describe("AppSidebar", () => {
     );
     renderSidebar();
 
-    expect(await screen.findByRole("link", { name: /team/i })).toBeDefined();
+    expect(await screen.findByRole("link", { name: "Experts" })).toBeDefined();
     await waitFor(() =>
       expect(screen.queryByRole("link", { name: /Maria/i })).toBeNull(),
     );

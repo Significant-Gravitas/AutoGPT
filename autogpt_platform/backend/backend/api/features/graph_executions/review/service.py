@@ -12,7 +12,9 @@ from fastapi import HTTPException, status
 from prisma.enums import ReviewStatus
 from pydantic import BaseModel, Field
 
+from backend.api.features.chat.removed_chat import chat_removed_error
 from backend.copilot.constants import parse_node_id_from_exec_id
+from backend.copilot.db import get_chat_session_metadata
 from backend.copilot.gate.chat_rules import set_answer_rules as set_chat_rules
 from backend.copilot.gate.held import subject_keys as held_subject_keys
 from backend.copilot.gate.held import wake as wake_for_held_calls
@@ -27,10 +29,11 @@ from backend.data.execution import (
     ExecutionContext,
     ExecutionStatus,
     get_graph_execution_meta,
-    get_node_executions,
+    get_node_ids_by_node_exec_id,
 )
 from backend.data.graph import get_graph_settings
 from backend.data.human_review import (
+    ProcessedReviews,
     create_auto_approval_record,
     get_reviews_by_node_exec_ids,
     has_pending_reviews_for_graph_exec,
@@ -96,6 +99,8 @@ async def process_reviews(
         )
 
     graph_exec_id, chat_session_id = _one_scope(reviews_map.values(), graph_exec_id)
+    if chat_session_id is not None:
+        await _refuse_removed_chat(user_id, chat_session_id)
     # A run still running would finish its pass with nothing waiting, the step
     # unrun; a queued or ended run is safe to answer.
     for review in reviews_map.values():
@@ -169,6 +174,7 @@ async def process_reviews(
                     run.graph_exec_id,
                     run.graph_id,
                     run.graph_version,
+                    run_scope=(meta.organization_id, meta.team_id),
                     organization_id=organization_id,
                     team_id=team_id,
                 )
@@ -227,6 +233,16 @@ def _one_scope(
             detail="All reviews in a single request must belong to the same execution.",
         )
     return next(iter(scopes))
+
+
+async def _refuse_removed_chat(user_id: str, chat_session_id: str) -> None:
+    """A card left in a chat its expert's reset removed: an answer would run
+    the held call in a chat that never opens again, so say why instead."""
+    session = await get_chat_session_metadata(chat_session_id)
+    if session is None or session.user_id != user_id:
+        return
+    if session.archived_at is not None:
+        raise await chat_removed_error(session)
 
 
 async def _assert_awaiting_review(user_id: str, graph_exec_id: str) -> None:
@@ -313,10 +329,7 @@ async def _resolve_node_ids(
     if graph_exec_id is None:
         return {neid: parse_node_id_from_exec_id(neid) for neid in node_exec_ids}
 
-    node_execs = await get_node_executions(
-        graph_exec_id=graph_exec_id, include_exec_data=False
-    )
-    by_exec_id = {ne.node_exec_id: ne.node_id for ne in node_execs}
+    by_exec_id = await get_node_ids_by_node_exec_id(graph_exec_id, node_exec_ids)
     for missing in [neid for neid in node_exec_ids if neid not in by_exec_id]:
         logger.error(f"Failed to resolve node_id for {missing}: execution not found.")
     return {neid: by_exec_id[neid] for neid in node_exec_ids if neid in by_exec_id}
@@ -325,12 +338,15 @@ async def _resolve_node_ids(
 async def _resume_if_nothing_pending(
     user_id: str,
     graph_exec_id: str,
-    updated_reviews: dict[str, Any],
+    updated_reviews: ProcessedReviews,
     *,
     organization_id: Optional[str],
     team_id: Optional[str],
 ) -> None:
-    if await has_pending_reviews_for_graph_exec(graph_exec_id):
+    # Decided in the transaction that answered the reviews: of two requests
+    # answering a run's last reviews only one resumes it, and a replayed
+    # answer resumes nothing.
+    if not updated_reviews.should_resume:
         return
 
     first_review = next(iter(updated_reviews.values()))
@@ -339,6 +355,7 @@ async def _resume_if_nothing_pending(
         graph_exec_id,
         first_review.graph_id,
         first_review.graph_version,
+        run_scope=(first_review.organization_id, first_review.team_id),
         organization_id=organization_id,
         team_id=team_id,
     )
@@ -350,16 +367,30 @@ async def _resume(
     graph_id: Optional[str],
     graph_version: Optional[int],
     *,
+    run_scope: tuple[Optional[str], Optional[str]],
     organization_id: Optional[str],
     team_id: Optional[str],
 ) -> None:
     """Re-queue a run whose reviews are all answered; its paused steps re-run
-    and find their answers."""
+    and find their answers.
+
+    `run_scope` is the organization and team the run is stored in, whose
+    library entry holds its settings; `organization_id`/`team_id` are the
+    caller's, which the resume checks against the run's.
+    """
+    run_organization_id, run_team_id = run_scope
     try:
         assert graph_id and graph_version is not None
-        user = await get_user_by_id(user_id)
-        settings = await get_graph_settings(
-            user_id=user_id, graph_id=graph_id, graph_version=graph_version
+        # The workspace may be created, so it waits until both reads succeed.
+        user, settings = await asyncio.gather(
+            get_user_by_id(user_id),
+            get_graph_settings(
+                user_id=user_id,
+                graph_id=graph_id,
+                graph_version=graph_version,
+                organization_id=run_organization_id,
+                team_id=run_team_id,
+            ),
         )
         workspace = await get_or_create_workspace(user_id)
         await add_graph_execution(
@@ -368,11 +399,12 @@ async def _resume(
             graph_exec_id=graph_exec_id,
             execution_context=ExecutionContext(
                 human_in_the_loop_safe_mode=settings.human_in_the_loop_safe_mode,
-                sensitive_action_safe_mode=settings.sensitive_action_safe_mode,
                 user_timezone=(
                     user.timezone if user.timezone != USER_TIMEZONE_NOT_SET else "UTC"
                 ),
                 workspace_id=workspace.id,
+                organization_id=run_organization_id,
+                team_id=run_team_id,
             ),
             organization_id=organization_id,
             team_id=team_id,

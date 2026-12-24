@@ -7,6 +7,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { LoadingSpinner } from "@/components/atoms/LoadingSpinner/LoadingSpinner";
 import { Icon as UIIcon } from "@/components/atoms/Icon/Icon";
 import type { IconSvgElement } from "@hugeicons/react";
+import { duration, ease } from "@/components/styles/motion";
 
 export interface SectionNavLink {
   label: string;
@@ -32,22 +33,13 @@ function NavItemContent({
 
   return (
     <>
-      <UIIcon
-        icon={Icon}
-        size={16}
-        // TODO(tokens): no exact role for text-[#1F1F20] (#1F1F20)
-        className={isActive ? "text-foreground-base" : "text-[#1F1F20]"}
-      />
+      <UIIcon icon={Icon} size={16} tone="base" />
       <Text
         variant="body"
         as="span"
-        className={cn(
-          "flex-1",
-          isActive
-            ? // TODO(tokens): no exact role for text-[#1F1F20] (#1F1F20)
-              "font-medium text-[#1F1F20]"
-            : "font-normal text-foreground-body",
-        )}
+        tone={isActive ? "base" : "body"}
+        weight={isActive ? "medium" : "normal"}
+        className="flex-1"
       >
         {label}
       </Text>
@@ -62,7 +54,7 @@ export function SectionNavItem({ item, isActive }: Props) {
   const variants: Variants = reduceMotion
     ? {
         hidden: { opacity: 0 },
-        show: { opacity: 1, transition: { duration: 0.15 } },
+        show: { opacity: 1, transition: { duration: duration.fast } },
       }
     : {
         hidden: { opacity: 0, x: -6 },
@@ -70,8 +62,8 @@ export function SectionNavItem({ item, isActive }: Props) {
           opacity: 1,
           x: 0,
           transition: {
-            duration: 0.22,
-            ease: [0, 0, 0.2, 1] as const,
+            duration: duration.base,
+            ease: ease.out,
           },
         },
       };
@@ -82,9 +74,8 @@ export function SectionNavItem({ item, isActive }: Props) {
         href={item.href}
         aria-current={isActive ? "page" : undefined}
         className={cn(
-          "flex h-[38px] w-full items-center gap-2 rounded-[8px] px-3 text-foreground-body transition-colors",
-          // TODO(tokens): no exact role for hover:bg-[#F5F5F6] (#F5F5F6)
-          isActive ? "bg-surface-hover" : "hover:bg-[#F5F5F6]",
+          "flex h-[38px] w-full items-center gap-2 rounded-lg px-3 text-foreground-body transition-colors",
+          isActive ? "bg-surface-hover" : "hover:bg-surface-hover/60",
         )}
       >
         <NavItemContent

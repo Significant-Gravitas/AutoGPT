@@ -1,8 +1,8 @@
 "use client";
 
 import { environment } from "@/services/environment";
-import BackendAPI from "./client";
-import React, { createContext, useMemo } from "react";
+import BackendAPI, { BackendAPITenantScope } from "./client";
+import React, { createContext, useEffect, useMemo } from "react";
 
 // Add window.api type declaration for global access
 declare global {
@@ -20,6 +20,10 @@ export function BackendAPIProvider({
 }): React.ReactNode {
   const api = useMemo(() => new BackendAPI(), []);
 
+  useEffect(() => {
+    return () => api.disconnectWebSocket();
+  }, [api]);
+
   if (environment.isLocal() && !environment.isServerSide()) {
     window.api = api; // Expose the API globally for debugging purposes
   }
@@ -31,12 +35,16 @@ export function BackendAPIProvider({
   );
 }
 
-export function useBackendAPI(): BackendAPI {
+export function useBackendAPI(scope?: BackendAPITenantScope): BackendAPI {
   const context = React.useContext(BackendAPIProviderContext);
+  const scopedAPI = useMemo(
+    () => (context && scope ? context.withTenantScope(scope) : context),
+    [context, scope?.organizationId, scope?.teamId],
+  );
   if (!context) {
     throw new Error(
       "useBackendAPI must be used within a BackendAPIProviderContext",
     );
   }
-  return context;
+  return scopedAPI ?? context;
 }

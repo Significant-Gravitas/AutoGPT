@@ -7,6 +7,7 @@ import {
   Loading03Icon,
   Shield01Icon,
 } from "@hugeicons/core-free-icons";
+import { BillingLink } from "@/services/usageExperience/BillingLink";
 import { invoiceURL } from "@/services/pro-activation/helpers";
 
 interface Props {
@@ -52,15 +53,11 @@ export function ActivationStatus({
                 : Loading03Icon
           }
           size={24}
-          className={
-            !isReady && !payment && !failed && !notApplicable
-              ? // TODO(tokens): no role for violet-600 (accent-strong is
-                // violet-700).
-                "mb-4 animate-spin text-violet-600"
-              : "mb-4 text-violet-600"
-          }
+          tone="brand"
+          spin={!isReady && !payment && !failed && !notApplicable}
+          className="mb-4"
         />
-        <Text variant="body" className="text-foreground-body">
+        <Text variant="body" tone="body">
           {isReady
             ? hasFreshUsage
               ? `Your ${plan} plan is active with fresh daily and weekly allowances. Your conversations and work are right where you left them.`
@@ -77,15 +74,15 @@ export function ActivationStatus({
         </Text>
       </div>
       {notApplicable && (
-        <Button
-          as="NextLink"
-          href="/settings/billing"
+        <BillingLink
+          // The plan is the person's own, whichever organization is open.
+          organizationId={null}
           variant="primary"
           className="w-full"
           onClick={close}
         >
           View my plan
-        </Button>
+        </BillingLink>
       )}
       {url && payment && (
         <Button

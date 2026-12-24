@@ -1,56 +1,62 @@
 import { Button } from "@/components/atoms/Button/Button";
-import { Text } from "@/components/atoms/Text/Text";
-import { useState } from "react";
+import { useBuilderTenantScope } from "../../hooks/useBuilderTenantScope";
 import { useDuplicateGraph } from "../../hooks/useDuplicateGraph";
-import { Cancel01Icon, Copy01Icon } from "@hugeicons/core-free-icons";
+import { Copy01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
+import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
+import { CreateSurface } from "@/components/contextual/TeamPicker/helpers";
+import { BannerShell } from "./components/BannerShell";
+
+export const READ_ONLY_TITLE =
+  "You're viewing a read-only copy of this workflow.";
 
 export function ReadOnlyBanner() {
+  const { organizationId } = useBuilderTenantScope();
+  const { teamId, setTeamId, hasTeams, isReady } = useCreateTeamSelection(
+    CreateSurface.BuilderDuplicate,
+    organizationId,
+  );
   const { duplicate, isDuplicating, canDuplicate, isCheckingLibrary } =
-    useDuplicateGraph();
-  const [isDismissed, setIsDismissed] = useState(false);
-
-  if (isDismissed) return null;
+    useDuplicateGraph(teamId);
 
   // Show the Duplicate CTA immediately while we look up the library agent, only
   // falling back to the "add to library" hint once we know it can't be forked.
   const showDuplicate = canDuplicate || isCheckingLibrary;
 
   return (
-    <div
-      data-id="read-only-banner"
-      role="status"
-      aria-live="polite"
-      className="absolute left-1/2 top-4 z-20 flex -translate-x-1/2 select-none items-center gap-3 rounded-full bg-surface px-4 py-2 shadow-lg"
-    >
-      <Text variant="body" tone="body" className="px-2">
-        You&apos;re viewing a read-only copy of this workflow.
-        <br />
-        {showDuplicate
+    <BannerShell
+      title={READ_ONLY_TITLE}
+      hint={
+        showDuplicate
           ? "Duplicate it to make changes."
-          : "Add it to your library to enable duplication."}
-      </Text>
+          : "Add it to your library to enable duplication."
+      }
+    >
       {showDuplicate && (
-        <Button
-          variant="primary"
-          size="small"
-          onClick={duplicate}
-          loading={isDuplicating}
-          disabled={!canDuplicate}
-          leftIcon={<Icon icon={Copy01Icon} className="size-4" />}
-        >
-          Duplicate
-        </Button>
+        <div className="flex items-center gap-2">
+          <TeamPicker
+            surfaceKey={CreateSurface.BuilderDuplicate}
+            hasTeams={hasTeams}
+            value={teamId}
+            onChange={setTeamId}
+            hideLabel
+            label="Duplicate into team"
+            className="!h-9 w-40"
+            wrapperClassName="!mb-0"
+          />
+          <Button
+            variant="primary"
+            size="small"
+            onClick={duplicate}
+            loading={isDuplicating}
+            disabled={!canDuplicate || !isReady}
+            leftIcon={<Icon icon={Copy01Icon} className="size-4" />}
+          >
+            Duplicate
+          </Button>
+        </div>
       )}
-      <Button
-        variant="ghost"
-        size="icon"
-        onClick={() => setIsDismissed(true)}
-        aria-label="Dismiss"
-        title="Dismiss"
-      >
-        <Icon icon={Cancel01Icon} className="h-4 w-4" />
-      </Button>
-    </div>
+    </BannerShell>
   );
 }

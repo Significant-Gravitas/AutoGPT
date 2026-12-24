@@ -1,4 +1,3 @@
-import asyncio
 from typing import Any, Literal
 
 from pydantic import SecretStr
@@ -12,15 +11,18 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks.helpers.host_bound_login import login_may_go_to
 from backend.blocks.sql_query_helpers import (
     _DATABASE_TYPE_DEFAULT_PORT,
+    _DATABASE_TYPE_SCOPE_SCHEME,
     _DATABASE_TYPE_TO_DRIVER,
     DatabaseType,
-    _execute_query,
+    QueryWorkerError,
+    _execute_query_in_worker,
+    _query_too_long,
     _sanitize_error,
-    _validate_query_is_read_only,
-    _validate_single_statement,
 )
+from backend.data.credential_scope import ServerTarget
 from backend.data.model import (
     CredentialsField,
     CredentialsMetaInput,
@@ -35,6 +37,7 @@ TEST_CREDENTIALS = UserPasswordCredentials(
     provider="database",
     username=SecretStr("test_user"),
     password=SecretStr("test_pass"),
+    scope="postgresql://localhost",
     title="Mock Database credentials",
 )
 
@@ -183,26 +186,29 @@ class SQLQueryBlock(Block):
         return await resolve_and_check_blocked(host)
 
     @staticmethod
-    def execute_query(
+    async def execute_query(
         connection_url: URL | str,
         query: str,
         timeout: int,
         max_rows: int,
         read_only: bool = True,
         database_type: DatabaseType = DatabaseType.POSTGRES,
+        user_id: str | None = None,
     ) -> tuple[list[dict[str, Any]], list[str], int, bool]:
         """Execute a SQL query and return (rows, columns, affected_rows, truncated).
 
-        Delegates to ``_execute_query`` in ``sql_query_helpers``.
+        Checks and runs the query in a worker process, through
+        ``_execute_query_in_worker`` in ``sql_query_helpers``.
         Extracted as a method so it can be mocked during block tests.
         """
-        return _execute_query(
+        return await _execute_query_in_worker(
             connection_url=connection_url,
             query=query,
             timeout=timeout,
             max_rows=max_rows,
             read_only=read_only,
             database_type=database_type,
+            user_id=user_id,
         )
 
     async def run(
@@ -210,11 +216,13 @@ class SQLQueryBlock(Block):
         input_data: Input,
         *,
         credentials: DatabaseCredentials,
+        user_id: str | None = None,
+        graph_id: str | None = None,
+        graph_version: int | None = None,
         **_kwargs: Any,
     ) -> BlockOutput:
-        # Validate query structure and read-only constraints.
-        error = self._validate_query(input_data)
-        if error:
+        # The query's statements are checked in its worker (see execute_query).
+        if error := _query_too_long(input_data.query, user_id=user_id):
             yield "error", error
             return
 
@@ -226,6 +234,23 @@ class SQLQueryBlock(Block):
 
         # Build connection URL and execute.
         port = input_data.port or _DATABASE_TYPE_DEFAULT_PORT[input_data.database_type]
+
+        # A saved login is only sent to the host its scope names. The host is a
+        # secret input, so the error does not echo it.
+        if not await login_may_go_to(
+            credentials,
+            ServerTarget(
+                scheme=_DATABASE_TYPE_SCOPE_SCHEME[input_data.database_type],
+                host=host,
+                port=port,
+            ),
+            user_id=user_id,
+            graph_id=graph_id,
+            graph_version=graph_version,
+        ):
+            yield "error", _refusal(credentials)
+            return
+
         username = credentials.username.get_secret_value()
         connection_url = URL.create(
             drivername=_DATABASE_TYPE_TO_DRIVER[input_data.database_type],
@@ -247,17 +272,18 @@ class SQLQueryBlock(Block):
                 username=username,
                 port=port,
                 database=db_name,
+                user_id=user_id,
             )
 
         try:
-            results, columns, affected, truncated = await asyncio.to_thread(
-                self.execute_query,
+            results, columns, affected, truncated = await self.execute_query(
                 connection_url=connection_url,
                 query=input_data.query,
                 timeout=input_data.timeout,
                 max_rows=input_data.max_rows,
                 read_only=input_data.read_only,
                 database_type=input_data.database_type,
+                user_id=user_id,
             )
             yield "results", results
             yield "columns", columns
@@ -277,6 +303,18 @@ class SQLQueryBlock(Block):
             yield "error", f"SQL error: {_sanitize(e)}"
         except DBAPIError as e:
             yield "error", f"Database error: {_sanitize(e)}"
+        except QueryWorkerError as e:
+            yield "error", str(e)
+        except TimeoutError:
+            timed_out = f"Query timed out after {input_data.timeout}s."
+            if not input_data.read_only:
+                # The worker is stopped at the deadline, which can fall after its
+                # COMMIT, so a retry could apply the statement a second time.
+                timed_out += (
+                    " The write may or may not have been applied; check the "
+                    "database before retrying."
+                )
+            yield "error", timed_out
         except ModuleNotFoundError:
             yield (
                 "error",
@@ -286,17 +324,6 @@ class SQLQueryBlock(Block):
                     f"Please contact the platform administrator."
                 ),
             )
-
-    @staticmethod
-    def _validate_query(input_data: "SQLQueryBlock.Input") -> str | None:
-        """Validate query structure and read-only constraints."""
-        stmt_error, parsed_stmt = _validate_single_statement(input_data.query)
-        if stmt_error:
-            return stmt_error
-        assert parsed_stmt is not None
-        if input_data.read_only:
-            return _validate_query_is_read_only(parsed_stmt)
-        return None
 
     async def _resolve_host(
         self, input_data: "SQLQueryBlock.Input"
@@ -322,3 +349,18 @@ class SQLQueryBlock(Block):
         if "connect" in lower:
             return f"Failed to connect to database: {sanitized_msg}"
         return f"Database error: {sanitized_msg}"
+
+
+def _refusal(credentials: DatabaseCredentials) -> str:
+    if credentials.scope is None:
+        why = (
+            "were saved without a server, so they can only be used in workflows "
+            "you saved yourself"
+        )
+    else:
+        why = "are saved for a different database host or port than this workflow's"
+    return (
+        f"The selected database credentials {why}, so they were not sent. Each "
+        "saved login is only sent to the server it was saved for; check which "
+        "server your saved database logins are for."
+    )

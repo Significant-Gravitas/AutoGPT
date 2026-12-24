@@ -5,10 +5,12 @@ unpublished, and nothing else happens. Chat's ``run_block`` path is covered in
 copilot turns open a session scoped to the expert (their own tests pin that)
 and then spend through these same seams."""
 
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from backend.api.features.library.model import node_input_mask_key
 from backend.executor.utils_test import (
     _mock_add_graph_execution_create_path,
     _mock_expert_personal_tenancy,
@@ -41,7 +43,15 @@ async def test_schedule_fire_is_parked(mocker, parked) -> None:
     mocker.patch.object(
         scheduler,
         "get_database_manager_async_client",
-        return_value=MagicMock(increment_onboarding_runs=AsyncMock()),
+        return_value=MagicMock(
+            increment_onboarding_runs=AsyncMock(),
+            # The owner may still run work in the schedule's org and team.
+            has_live_resource_access=AsyncMock(return_value=True),
+        ),
+    )
+    # ... and may start background work there.
+    mocker.patch.object(
+        scheduler, "background_start_refusal", AsyncMock(return_value=None)
     )
     args = scheduler.GraphExecutionJobArgs(
         user_id="owner",
@@ -79,6 +89,20 @@ async def test_webhook_trigger_is_parked(mocker, parked) -> None:
         "get_graph",
         AsyncMock(return_value=MagicMock(webhook_input_node=trigger_node)),
     )
+
+    # The owner may still run work in the expert's scope, and the preset is
+    # still attached to the webhook.
+    @asynccontextmanager
+    async def attached(live_preset, _webhook):
+        yield live_preset
+
+    mocker.patch.object(
+        ingress, "has_live_resource_access", AsyncMock(return_value=True)
+    )
+    mocker.patch.object(
+        ingress, "background_start_refusal", AsyncMock(return_value=None)
+    )
+    mocker.patch.object(ingress, "_live_preset_webhook_trigger", attached)
     preset = MagicMock(
         id="preset-1",
         user_id="owner",
@@ -86,7 +110,9 @@ async def test_webhook_trigger_is_parked(mocker, parked) -> None:
         expert_id="expert-1",
         graph_id="g",
         graph_version=1,
-        inputs={},
+        # A triggered preset nests its trigger config under this key; without
+        # one the delivery is dropped as unconfigured before it reaches spend.
+        inputs={node_input_mask_key(trigger_node.id): {}},
         credentials={},
     )
     webhook = MagicMock(id="wh-1", user_id="owner")
@@ -109,6 +135,7 @@ async def test_preset_api_run_is_parked(mocker, parked) -> None:
         expert_id="expert-1",
         organization_id="org",
         team_id="team",
+        webhook_id=None,
     )
     mocker.patch.object(presets_routes.db, "get_preset", AsyncMock(return_value=preset))
 

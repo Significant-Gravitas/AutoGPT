@@ -1,12 +1,22 @@
-import { useGetV2GetLibraryAgentByGraphId } from "@/app/api/__generated__/endpoints/library/library";
+import {
+  getGetV2GetLibraryAgentByGraphIdQueryKey,
+  useGetV2GetLibraryAgentByGraphId,
+} from "@/app/api/__generated__/endpoints/library/library";
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { Text } from "@/components/atoms/Text/Text";
 import { Alert, AlertDescription } from "@/components/molecules/Alert/Alert";
 import { isValidUUID } from "@/lib/utils";
 import Link from "next/link";
 import { parseAsString, useQueryStates } from "nuqs";
+import { useBuilderTenantScope } from "@/app/(platform)/build/hooks/useBuilderTenantScope";
+import {
+  getTeamScopedQueryKey,
+  getTenantRequestInit,
+} from "@/components/contextual/TeamPicker/helpers";
+import { getLibraryAgentHref } from "@/services/org-team/builder";
 
 export const WebhookDisclaimer = ({ nodeId }: { nodeId: string }) => {
+  const tenantScope = useBuilderTenantScope();
   const [{ flowID }] = useQueryStates({
     flowID: parseAsString,
   });
@@ -20,8 +30,18 @@ export const WebhookDisclaimer = ({ nodeId }: { nodeId: string }) => {
         select: (x) => {
           return x.data as LibraryAgent;
         },
-        enabled: !!flowID,
+        enabled: !!flowID && tenantScope.isReady,
+        queryKey: getTeamScopedQueryKey(
+          getGetV2GetLibraryAgentByGraphIdQueryKey(flowID ?? "", {}),
+          tenantScope.organizationId,
+          tenantScope.teamId,
+        ),
       },
+      request: getTenantRequestInit(
+        tenantScope.organizationId,
+        tenantScope.teamId,
+        tenantScope.isReady,
+      ),
     },
   );
 
@@ -30,19 +50,30 @@ export const WebhookDisclaimer = ({ nodeId }: { nodeId: string }) => {
   return (
     <>
       <div className="px-4 pt-4">
-        <Alert className="mb-3 rounded-xlarge">
+        <Alert shape="builder" className="mb-3">
           <AlertDescription>
-            <Text variant="small-medium">
+            <Text variant="small" weight="medium">
               You can set up and manage this trigger in your{" "}
               <Link
                 href={
                   libraryAgent
-                    ? `/library/agents/${libraryAgent.id}`
+                    ? getLibraryAgentHref(
+                        libraryAgent.id,
+                        libraryAgent.organization_id ??
+                          tenantScope.organizationId,
+                        libraryAgent.team_id ?? tenantScope.teamId,
+                      )
                     : "/library"
                 }
                 className="underline"
               >
-                <Text variant="small-medium-inherit" as="span" tone="inherit">
+                <Text
+                  variant="small"
+                  weight="medium"
+                  leading="inherit"
+                  as="span"
+                  tone="inherit"
+                >
                   Workflow Library
                 </Text>
               </Link>
@@ -52,11 +83,7 @@ export const WebhookDisclaimer = ({ nodeId }: { nodeId: string }) => {
         </Alert>
       </div>
 
-      <Text
-        // TODO(tokens): no exact role: !text-purple-700 #5424AE
-        variant="small"
-        className="mb-4 ml-6 !text-purple-700"
-      >
+      <Text variant="small" tone="accent" className="mb-4 ml-6">
         Below inputs are only for display purposes and cannot be edited.
       </Text>
     </>

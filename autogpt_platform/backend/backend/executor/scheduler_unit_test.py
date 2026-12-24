@@ -7,6 +7,7 @@ backend test job (and counted by codecov), not just the integration suite.
 
 import asyncio
 import concurrent.futures
+import functools
 import logging
 import threading
 import time
@@ -15,8 +16,10 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from typing import NamedTuple
 from unittest.mock import AsyncMock, MagicMock, patch
+from zoneinfo import ZoneInfo
 
 import pytest
+import pytest_asyncio
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
@@ -24,14 +27,25 @@ from apscheduler.triggers.interval import IntervalTrigger
 
 from backend.api.features.experts.models import ExpertRoutine
 from backend.api.features.onboarding_dump.storage import RECORDING_PURGE_INTERVAL
+from backend.copilot.active_turns import ConcurrentTurnLimitError, SessionNotIdle
+from backend.copilot.context import set_execution_context
 from backend.copilot.credential_selection import CredentialPin
 from backend.copilot.dream.scope_reconcile import RECONCILE_INTERVAL_MINUTES
 from backend.copilot.executor.utils import ScheduledTurnOrigin
 from backend.copilot.permissions import (
+    ALL_TOOL_NAMES,
     CAPABILITY_GATE_NAMES,
     ROUTINE_SELF_ESCALATION_TOOLS,
+    CopilotPermissions,
 )
 from backend.copilot.rate_limit import RateLimitExceeded, RateLimitUnavailable
+from backend.copilot.tools._test_data import make_session
+from backend.copilot.tools.schedule_followup import (
+    ScheduleCreatedResponse,
+    ScheduleFollowupTool,
+)
+from backend.data import entitlement, org_plan
+from backend.data.org_plan import OrgPlan, OrgPlanSnapshot
 from backend.executor import scheduler as scheduler_module
 from backend.executor.scheduler import (
     _MAX_CAP_RETRIES,
@@ -39,6 +53,7 @@ from backend.executor.scheduler import (
     _MAX_LIMITS_RETRIES,
     _MAX_PLAN_LOOKUP_RETRIES,
     _MAX_USAGE_WAITS,
+    _RETRY_COUNT_FIELDS,
     _USAGE_WAIT_SPREAD_SECONDS,
     CopilotTurnJobArgs,
     CopilotTurnJobInfo,
@@ -47,25 +62,29 @@ from backend.executor.scheduler import (
     Scheduler,
     _best_effort_unschedule,
     _build_trigger,
-    _cleanup_old_schedules_without_id,
     _execute_copilot_turn,
     _execute_graph,
     _expert_scope_status,
+    _hold_one_shot_until_plan_renewed,
     _job_to_info,
     _next_run_time_iso,
     _reschedule_one_shot_after_cap,
     _reschedule_one_shot_after_expert_unavailable,
     _reschedule_one_shot_after_limits_unreadable,
     _reschedule_one_shot_after_plan_unreadable,
+    _reschedule_one_shot_after_usage,
     _routine_turn_permissions,
     _self_delete_copilot_turn_schedule,
     execute_community_rebuild,
     execute_nightly_batch_sync,
     execute_skill_learning_sync,
     reconcile_memory_scope_crons,
+    reconcile_paid_top_ups,
     reconcile_stripe_tiers,
     refresh_near_expiry_credentials,
+    send_trial_last_calls,
 )
+from backend.util.cron import MAX_CRON_LENGTH
 from backend.util.exceptions import (
     ExpertNotFoundError,
     ExpertPrivateTenancyNotFoundError,
@@ -75,6 +94,7 @@ from backend.util.exceptions import (
 from backend.util.process import AppProcess
 from backend.util.service import EXPOSED_FLAG, UnhealthyServiceError
 from backend.util.settings import Config
+from backend.util.timezone_utils import MAX_TIMEZONE_LENGTH
 
 _SCHEDULER_PATH = "backend.executor.scheduler"
 _TURN_QUEUE_PATH = "backend.copilot.turn_queue"
@@ -95,6 +115,7 @@ class _OwnerGate(NamedTuple):
     is_user_paywalled: AsyncMock
     check_rate_limit: AsyncMock
     has_codex_access: AsyncMock
+    org_plan_has_ended: AsyncMock
 
 
 @pytest.fixture(autouse=True)
@@ -103,9 +124,15 @@ def owner_gate(monkeypatch: pytest.MonkeyPatch) -> _OwnerGate:
     tests that need another owner set these mocks rather than patch again.
     Patched where the shared gate resolves them."""
     gate = _OwnerGate(
-        AsyncMock(return_value=False), AsyncMock(), AsyncMock(return_value=True)
+        AsyncMock(return_value=False),
+        AsyncMock(),
+        AsyncMock(return_value=True),
+        AsyncMock(return_value=False),
     )
     monkeypatch.setattr(f"{_TURN_QUEUE_PATH}.is_user_paywalled", gate.is_user_paywalled)
+    monkeypatch.setattr(
+        f"{_TURN_QUEUE_PATH}.org_plan_has_ended", gate.org_plan_has_ended
+    )
     monkeypatch.setattr(
         f"{_TURN_QUEUE_PATH}.get_global_rate_limits",
         AsyncMock(return_value=(1_000_000, 5_000_000, None)),
@@ -113,6 +140,40 @@ def owner_gate(monkeypatch: pytest.MonkeyPatch) -> _OwnerGate:
     monkeypatch.setattr(f"{_TURN_QUEUE_PATH}.check_rate_limit", gate.check_rate_limit)
     monkeypatch.setattr(f"{_TURN_QUEUE_PATH}.has_codex_access", gate.has_codex_access)
     return gate
+
+
+@pytest_asyncio.fixture(scope="session", loop_scope="session")
+async def server():
+    return None
+
+
+@pytest_asyncio.fixture(scope="session", loop_scope="session", autouse=True)
+async def graph_cleanup():
+    yield
+
+
+@pytest.fixture(autouse=True)
+def stub_live_tenancy_rpc(monkeypatch: pytest.MonkeyPatch):
+    db = MagicMock()
+    db.has_live_resource_access = AsyncMock(return_value=True)
+    db.schedule_turn_if_live = AsyncMock(return_value=True)
+    db.get_user_default_team = AsyncMock(return_value=(None, None))
+    monkeypatch.setattr(
+        f"{_SCHEDULER_PATH}.get_database_manager_async_client",
+        lambda: db,
+    )
+    return db
+
+
+@pytest.fixture(autouse=True)
+def stored_chat(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """The follow-up's chat as the database has it, still open; a test
+    archives it. Patched for every test so none reaches the DatabaseManager."""
+    chat = MagicMock(archived_at=None)
+    monkeypatch.setattr(
+        f"{_SCHEDULER_PATH}.get_chat_session_metadata", AsyncMock(return_value=chat)
+    )
+    return chat
 
 
 @pytest.fixture(autouse=True)
@@ -145,10 +206,71 @@ def test_build_trigger_cron_returns_crontrigger():
     assert isinstance(trigger, CronTrigger)
 
 
+def test_build_trigger_accepts_the_rarest_cron_and_leaves_it_open_ended():
+    # Feb 29 on a Monday: decades between fires, but it does fire.
+    trigger = _build_trigger(cron="0 0 29 2 1", run_at=None, user_timezone="UTC")
+    assert isinstance(trigger, CronTrigger)
+    assert trigger.end_date is None
+
+
+@pytest.mark.parametrize("cron", ["0 0 30 2 *", "0 0 31 4,6,9,11 *"])
+def test_build_trigger_refuses_a_cron_that_never_fires(cron: str):
+    with pytest.raises(ValueError, match="never fires"):
+        _build_trigger(cron=cron, run_at=None, user_timezone="UTC")
+
+
+def test_build_trigger_refuses_an_overlong_cron_before_parsing_it():
+    cron = "0 9 * * *" + " " * MAX_CRON_LENGTH
+    with (
+        patch.object(CronTrigger, "from_crontab") as parse,
+        pytest.raises(ValueError, match="too long"),
+    ):
+        _build_trigger(cron=cron, run_at=None, user_timezone="UTC")
+    parse.assert_not_called()
+
+
+def test_build_trigger_refuses_an_overlong_timezone_before_looking_it_up():
+    timezone = "Europe/" + "a/" * MAX_TIMEZONE_LENGTH
+    with (
+        patch.object(CronTrigger, "from_crontab") as parse,
+        pytest.raises(ValueError, match="too long"),
+    ):
+        _build_trigger(cron="0 9 * * *", run_at=None, user_timezone=timezone)
+    parse.assert_not_called()
+
+
 def test_build_trigger_run_at_returns_datetrigger():
     when = datetime.now(tz=timezone.utc) + timedelta(hours=1)
     trigger = _build_trigger(cron=None, run_at=when, user_timezone="UTC")
     assert isinstance(trigger, DateTrigger)
+
+
+@pytest.mark.parametrize(
+    "cron",
+    [
+        "0 * * * *",  # 60 minutes → hourly
+        "0 0 * * *",  # 24 hours → daily
+        "*/59 * * * *",
+        "0 */23 * * *",
+        "15 9 */30 * *",  # day cap 30, not 31
+        "*/1 * * * *",
+    ],
+)
+def test_build_trigger_accepts_frontend_custom_interval_crons(cron: str):
+    """Every interval the frontend's custom-interval clamp emits must build a
+    trigger."""
+    trigger = _build_trigger(cron=cron, run_at=None, user_timezone="UTC")
+    assert isinstance(trigger, CronTrigger)
+    assert trigger.end_date is None
+
+
+@pytest.mark.parametrize(
+    "cron",
+    ["*/60 * * * *", "0 */24 * * *", "0 0 */31 * *", "*/0 * * * *"],
+)
+def test_build_trigger_rejects_out_of_range_custom_interval_crons(cron: str):
+    with pytest.raises(ValueError):
+        _build_trigger(cron=cron, run_at=None, user_timezone="UTC")
 
 
 # ---------------------------------------------------------------------------
@@ -323,6 +445,28 @@ def _args(**overrides) -> CopilotTurnJobArgs:
 
 
 @pytest.mark.asyncio
+async def test_execute_copilot_turn_stops_after_resource_role_downgrade(
+    stub_live_tenancy_rpc,
+):
+    args = _args(organization_id="org-1", team_id="team-1")
+    stub_live_tenancy_rpc.has_live_resource_access.return_value = False
+    get_session = AsyncMock()
+    schedule_turn = AsyncMock()
+
+    with (
+        patch(f"{_SCHEDULER_PATH}.get_chat_session", new=get_session),
+        patch(f"{_SCHEDULER_PATH}.schedule_turn", new=schedule_turn),
+    ):
+        await _execute_copilot_turn(**args.model_dump(mode="json"))
+
+    stub_live_tenancy_rpc.has_live_resource_access.assert_awaited_once_with(
+        "user-1", "org-1", "team-1", "execute"
+    )
+    get_session.assert_not_awaited()
+    schedule_turn.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_execute_copilot_turn_skips_and_self_deletes_when_session_gone():
     args = _args()
     mock_schedule_turn = AsyncMock()
@@ -350,6 +494,46 @@ async def test_execute_copilot_turn_skips_and_self_deletes_when_session_gone():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "cached_archived_at",
+    [
+        datetime.now(tz=timezone.utc),
+        # The reset could not evict the cached chat, which still says open.
+        None,
+    ],
+)
+async def test_execute_copilot_turn_retires_a_follow_up_into_an_archived_chat(
+    stored_chat: MagicMock, cached_archived_at: datetime | None
+):
+    """Resetting an expert archives its chats; a follow-up aimed at one must
+    not run another turn on the old history, whatever the cache says."""
+    args = _args()
+    stored_chat.archived_at = datetime.now(tz=timezone.utc)
+    # The user's own chat, so nothing but the archive check could skip it.
+    cached = MagicMock(
+        archived_at=cached_archived_at, session_id="session-1", expert_id=None
+    )
+    mock_schedule_turn = AsyncMock()
+    mock_self_delete = AsyncMock()
+
+    with (
+        patch("backend.executor.scheduler.schedule_turn", new=mock_schedule_turn),
+        patch(
+            "backend.executor.scheduler.get_chat_session",
+            new=AsyncMock(return_value=cached),
+        ),
+        patch(
+            f"{_SCHEDULER_PATH}._self_delete_copilot_turn_schedule",
+            new=mock_self_delete,
+        ),
+    ):
+        await _execute_copilot_turn(**args.model_dump(mode="json"))
+
+    mock_schedule_turn.assert_not_awaited()
+    mock_self_delete.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_execute_copilot_turn_creates_fresh_session_when_session_id_is_none():
     """Sentinel: when ``session_id`` is ``None`` the executor creates a brand-
     new chat at fire-time and routes the turn into it.  This is the path that
@@ -363,7 +547,12 @@ async def test_execute_copilot_turn_creates_fresh_session_when_session_id_is_non
     args = _args(session_id=None, organization_id="org-sched", team_id="team-sched")
     mock_schedule_turn = AsyncMock()
     mock_get_session = AsyncMock()  # should NOT be called
-    new_session = MagicMock(session_id="new-session-uuid")
+    new_session = MagicMock(
+        session_id="new-session-uuid",
+        organization_id="org-sched",
+        team_id="team-sched",
+        expert_id=None,
+    )
     mock_create_session = AsyncMock(return_value=new_session)
 
     with (
@@ -396,13 +585,63 @@ async def test_execute_copilot_turn_creates_fresh_session_when_session_id_is_non
     assert call_kwargs["scheduled"] == ScheduledTurnOrigin(schedule_id="sched-1")
 
 
+@pytest.mark.parametrize(
+    "organization_id, chat_team, runs",
+    [("org-personal", "team-default", True), ("org-team", "team-x", False)],
+    ids=["personal-chat-moved-to-default-team", "team-org-chat-moved-teams"],
+)
+@pytest.mark.asyncio
+async def test_a_turn_saved_at_org_home_follows_only_a_personal_chat(
+    stub_live_tenancy_rpc, organization_id: str, chat_team: str, runs: bool
+):
+    """Migration 20261104140000 moved personal org-home chats to the default
+    team. A turn saved before it still names org-home: it runs there, while a
+    team organization's chat that changed teams still ends its schedule."""
+    stub_live_tenancy_rpc.get_user_default_team.return_value = (
+        "org-personal",
+        "team-default",
+    )
+    args = _args(organization_id=organization_id, team_id=None)
+    chat = MagicMock(
+        organization_id=organization_id,
+        team_id=chat_team,
+        session_id="session-1",
+        expert_id=None,
+    )
+    schedule_turn = AsyncMock()
+    self_delete = AsyncMock()
+
+    with (
+        patch(f"{_SCHEDULER_PATH}.schedule_turn", new=schedule_turn),
+        patch(f"{_SCHEDULER_PATH}.get_chat_session", new=AsyncMock(return_value=chat)),
+        patch(f"{_SCHEDULER_PATH}._self_delete_copilot_turn_schedule", new=self_delete),
+    ):
+        await _execute_copilot_turn(**args.model_dump(mode="json"))
+
+    if not runs:
+        self_delete.assert_awaited_once()
+        schedule_turn.assert_not_awaited()
+        return
+    self_delete.assert_not_awaited()
+    assert schedule_turn.call_args.kwargs["team_id"] == "team-default"
+    stub_live_tenancy_rpc.has_live_resource_access.assert_awaited_once_with(
+        "user-1", "org-personal", "team-default", "execute"
+    )
+
+
 @pytest.mark.asyncio
 async def test_execute_copilot_turn_into_the_users_chat_is_marked_unattended():
     """A follow-up pinned to the user's own chat still has nobody watching it,
     so its tools must not hand questions back to the user (SECRT-2804)."""
     args = _args()
     mock_schedule_turn = AsyncMock()
-    users_chat = MagicMock(session_id="session-1", expert_id=None)
+    users_chat = MagicMock(
+        archived_at=None,
+        organization_id=None,
+        team_id=None,
+        session_id="session-1",
+        expert_id=None,
+    )
 
     with (
         patch("backend.executor.scheduler.schedule_turn", new=mock_schedule_turn),
@@ -422,7 +661,13 @@ _WORK_KEY = CredentialPin(id="exa-new", title="Work key")
 
 async def _fire_into_users_chat(args: CopilotTurnJobArgs, routine=None) -> dict:
     mock_schedule_turn = AsyncMock()
-    users_chat = MagicMock(session_id="session-1", expert_id=None)
+    users_chat = MagicMock(
+        archived_at=None,
+        organization_id=routine.organization_id if routine else None,
+        team_id=None,
+        session_id="session-1",
+        expert_id=None,
+    )
     store = MagicMock(get_routine=AsyncMock(return_value=routine))
     with (
         patch("backend.executor.scheduler.schedule_turn", new=mock_schedule_turn),
@@ -450,6 +695,8 @@ async def test_a_routines_turn_runs_on_the_accounts_on_its_row():
     routine = ExpertRoutine(
         id="routine-1",
         title="Briefing",
+        user_id="user-1",
+        organization_id="routine-org",
         prompt="Brief me",
         crons=["0 9 * * *"],
         enabled=True,
@@ -492,7 +739,13 @@ async def test_execute_copilot_turn_creates_fresh_expert_session_in_same_scope()
         team_id="team-sched",
     )
     mock_schedule_turn = AsyncMock()
-    new_session = MagicMock(session_id="new-expert-session", expert_id="expert-1")
+    new_session = MagicMock(
+        archived_at=None,
+        session_id="new-expert-session",
+        organization_id="org-sched",
+        team_id="team-sched",
+        expert_id="expert-1",
+    )
     mock_create_session = AsyncMock(return_value=new_session)
 
     with (
@@ -518,6 +771,82 @@ async def test_execute_copilot_turn_creates_fresh_expert_session_in_same_scope()
         llm_credential_id=None,
     )
     assert mock_schedule_turn.call_args.kwargs["session_id"] == "new-expert-session"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("session_id", [None, "session-1"], ids=["new", "existing"])
+@pytest.mark.parametrize(
+    "still_a_member, tenancy",
+    [(True, ("org-sched", "team-sched")), (False, None)],
+)
+async def test_a_turn_runs_in_its_scheduled_org_only_while_its_owner_belongs(
+    stub_live_tenancy_rpc, still_a_member, tenancy, session_id
+):
+    orgs = stub_live_tenancy_rpc
+    orgs.has_live_resource_access.return_value = still_a_member
+    orgs.resolve_default_tenancy.return_value = ("personal-org", "personal-team")
+    args = _args(
+        session_id=session_id, organization_id="org-sched", team_id="team-sched"
+    )
+    chat = MagicMock(
+        archived_at=None,
+        session_id="new-session",
+        expert_id=None,
+        organization_id="org-sched",
+        team_id="team-sched",
+    )
+    mock_schedule_turn = AsyncMock()
+    mock_create_session = AsyncMock(return_value=chat)
+
+    with (
+        patch("backend.executor.scheduler.schedule_turn", new=mock_schedule_turn),
+        patch(
+            "backend.executor.scheduler.create_chat_session", new=mock_create_session
+        ),
+        patch(f"{_SCHEDULER_PATH}.get_chat_session", AsyncMock(return_value=chat)),
+        patch(
+            f"{_SCHEDULER_PATH}.get_chat_session_metadata", AsyncMock(return_value=chat)
+        ),
+    ):
+        await _execute_copilot_turn(**args.model_dump(mode="json"))
+
+    if not still_a_member:
+        mock_schedule_turn.assert_not_awaited()
+        mock_create_session.assert_not_awaited()
+        orgs.resolve_default_tenancy.assert_not_called()
+        return
+    dispatched = mock_schedule_turn.call_args.kwargs
+    assert (dispatched["organization_id"], dispatched["team_id"]) == tenancy
+    if session_id is None:
+        created = mock_create_session.await_args.kwargs
+        assert (created["organization_id"], created["team_id"]) == tenancy
+    orgs.has_live_resource_access.assert_awaited_once_with(
+        "user-1", "org-sched", "team-sched", "execute"
+    )
+    orgs.resolve_default_tenancy.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_follow_up_whose_membership_cannot_be_read_is_not_dispatched(
+    stub_live_tenancy_rpc,
+):
+    stub_live_tenancy_rpc.has_live_resource_access.side_effect = RuntimeError(
+        "database manager unavailable"
+    )
+    args = _args(session_id=None, organization_id="org-sched", team_id="team-sched")
+    mock_schedule_turn = AsyncMock()
+    mock_create_session = AsyncMock()
+
+    with (
+        patch("backend.executor.scheduler.schedule_turn", new=mock_schedule_turn),
+        patch(
+            "backend.executor.scheduler.create_chat_session", new=mock_create_session
+        ),
+    ):
+        await _execute_copilot_turn(**args.model_dump(mode="json"))
+
+    mock_create_session.assert_not_awaited()
+    mock_schedule_turn.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -591,7 +920,11 @@ async def test_execute_copilot_turn_skips_but_keeps_schedule_for_inactive_expert
 async def test_explicit_session_skips_but_keeps_schedule_for_inactive_expert(status):
     args = _args(expert_id="expert-1")
     mock_schedule_turn = AsyncMock()
-    mock_get_session = AsyncMock(return_value=MagicMock(expert_id="expert-1"))
+    mock_get_session = AsyncMock(
+        return_value=MagicMock(
+            archived_at=None, organization_id=None, team_id=None, expert_id="expert-1"
+        )
+    )
     mock_self_delete = AsyncMock()
     mock_reschedule = AsyncMock()
 
@@ -627,7 +960,13 @@ async def test_execute_copilot_turn_fails_closed_when_expert_lost_during_creatio
     kept, because this window can't tell reversible archive from deletion;
     the next firing's scope check deletes it iff the expert is truly gone."""
     args = _args(session_id=None, expert_id="expert-1")
-    new_session = MagicMock(session_id="new-session-uuid", expert_id=None)
+    new_session = MagicMock(
+        archived_at=None,
+        session_id="new-session-uuid",
+        organization_id=None,
+        team_id=None,
+        expert_id=None,
+    )
     mock_create_session = AsyncMock(return_value=new_session)
     mock_schedule_turn = AsyncMock()
     mock_self_delete = AsyncMock()
@@ -713,7 +1052,13 @@ async def test_execute_copilot_turn_preserves_legacy_fresh_autopilot_job():
     args = _args(session_id=None)
     payload = args.model_dump(mode="json", exclude={"expert_id"})
     mock_schedule_turn = AsyncMock()
-    new_session = MagicMock(session_id="new-legacy-session", expert_id=None)
+    new_session = MagicMock(
+        archived_at=None,
+        session_id="new-legacy-session",
+        organization_id=None,
+        team_id=None,
+        expert_id=None,
+    )
     mock_create_session = AsyncMock(return_value=new_session)
     mock_self_delete = AsyncMock()
 
@@ -747,7 +1092,11 @@ async def test_execute_copilot_turn_preserves_legacy_fresh_autopilot_job():
 async def test_execute_copilot_turn_dispatches_when_session_exists():
     args = _args()
     mock_schedule_turn = AsyncMock()
-    mock_get_session = AsyncMock(return_value=MagicMock(expert_id=None))
+    mock_get_session = AsyncMock(
+        return_value=MagicMock(
+            archived_at=None, organization_id=None, team_id=None, expert_id=None
+        )
+    )
 
     with (
         patch("backend.executor.scheduler.schedule_turn", new=mock_schedule_turn),
@@ -775,7 +1124,11 @@ async def test_execute_copilot_turn_into_an_existing_session_is_not_a_user_turn(
     change the scheduling turn previewed."""
     args = _args()
     mock_schedule_turn = AsyncMock()
-    mock_get_session = AsyncMock(return_value=MagicMock(expert_id=None))
+    mock_get_session = AsyncMock(
+        return_value=MagicMock(
+            archived_at=None, organization_id=None, team_id=None, expert_id=None
+        )
+    )
 
     with (
         patch("backend.executor.scheduler.schedule_turn", new=mock_schedule_turn),
@@ -794,7 +1147,12 @@ async def test_execute_copilot_turn_into_a_fresh_session_stays_a_user_turn():
     args = _args(session_id=None)
     mock_schedule_turn = AsyncMock()
     mock_create_session = AsyncMock(
-        return_value=MagicMock(session_id="new-session-uuid")
+        return_value=MagicMock(
+            session_id="new-session-uuid",
+            organization_id=None,
+            team_id=None,
+            expert_id=None,
+        )
     )
 
     with (
@@ -812,7 +1170,11 @@ async def test_execute_copilot_turn_into_a_fresh_session_stays_a_user_turn():
 async def test_execute_copilot_turn_dispatches_when_expert_scope_matches():
     args = _args(expert_id="expert-1")
     mock_schedule_turn = AsyncMock()
-    mock_get_session = AsyncMock(return_value=MagicMock(expert_id="expert-1"))
+    mock_get_session = AsyncMock(
+        return_value=MagicMock(
+            archived_at=None, organization_id=None, team_id=None, expert_id="expert-1"
+        )
+    )
 
     with (
         patch("backend.executor.scheduler.schedule_turn", new=mock_schedule_turn),
@@ -831,7 +1193,11 @@ async def test_execute_copilot_turn_dispatches_when_expert_scope_matches():
 async def test_explicit_expert_one_shot_retries_when_lookup_is_unavailable():
     args = _args(expert_id="expert-1")
     mock_schedule_turn = AsyncMock()
-    mock_get_session = AsyncMock(return_value=MagicMock(expert_id="expert-1"))
+    mock_get_session = AsyncMock(
+        return_value=MagicMock(
+            archived_at=None, organization_id=None, team_id=None, expert_id="expert-1"
+        )
+    )
     mock_reschedule = AsyncMock()
 
     with (
@@ -881,7 +1247,9 @@ async def test_expert_cron_does_not_duplicate_retry_when_lookup_is_unavailable()
 async def test_execute_copilot_turn_recovers_legacy_scope_from_owned_session():
     args = _args()
     payload = args.model_dump(mode="json", exclude={"expert_id"})
-    session = MagicMock(expert_id="expert-1")
+    session = MagicMock(
+        archived_at=None, organization_id=None, team_id=None, expert_id="expert-1"
+    )
     mock_schedule_turn = AsyncMock()
     mock_get_session = AsyncMock(return_value=session)
     mock_self_delete = AsyncMock()
@@ -909,7 +1277,11 @@ async def test_execute_copilot_turn_recovers_legacy_scope_from_owned_session():
 async def test_execute_copilot_turn_rejects_changed_explicit_session_scope():
     args = _args(expert_id="expert-1")
     mock_schedule_turn = AsyncMock()
-    mock_get_session = AsyncMock(return_value=MagicMock(expert_id="expert-2"))
+    mock_get_session = AsyncMock(
+        return_value=MagicMock(
+            archived_at=None, organization_id=None, team_id=None, expert_id="expert-2"
+        )
+    )
     mock_self_delete = AsyncMock()
 
     with (
@@ -927,14 +1299,17 @@ async def test_execute_copilot_turn_rejects_changed_explicit_session_scope():
 
 
 @pytest.mark.asyncio
-async def test_execute_copilot_turn_concurrency_cap_reschedules_one_shot():
-    """When schedule_turn raises ConcurrentTurnLimitError on a one-shot
-    schedule, the dispatcher reschedules instead of silently dropping."""
-    from backend.copilot.active_turns import ConcurrentTurnLimitError
-
+@pytest.mark.parametrize("refusal", [ConcurrentTurnLimitError, SessionNotIdle])
+async def test_execute_copilot_turn_slot_refusal_reschedules_one_shot(
+    refusal, chat_blocked_events
+):
     args = _args()  # run_at set → one-shot
-    mock_schedule_turn = AsyncMock(side_effect=ConcurrentTurnLimitError("cap"))
-    mock_get_session = AsyncMock(return_value=MagicMock(expert_id=None))
+    mock_schedule_turn = AsyncMock(side_effect=refusal("busy"))
+    mock_get_session = AsyncMock(
+        return_value=MagicMock(
+            archived_at=None, organization_id=None, team_id=None, expert_id=None
+        )
+    )
     mock_reschedule = AsyncMock()
 
     with (
@@ -945,17 +1320,29 @@ async def test_execute_copilot_turn_concurrency_cap_reschedules_one_shot():
         await _execute_copilot_turn(**args.model_dump(mode="json"))
 
     mock_reschedule.assert_awaited_once()
+    # The turn cap is a limit; a chat already busy with a turn is not.
+    expected = (
+        [("concurrency", "refused", "schedule")]
+        if refusal is ConcurrentTurnLimitError
+        else []
+    )
+    assert [
+        (e["limit"], e["outcome"], e["surface"]) for e in chat_blocked_events
+    ] == expected
 
 
 @pytest.mark.asyncio
-async def test_execute_copilot_turn_concurrency_cap_does_not_reschedule_cron():
+@pytest.mark.parametrize("refusal", [ConcurrentTurnLimitError, SessionNotIdle])
+async def test_execute_copilot_turn_slot_refusal_does_not_reschedule_cron(refusal):
     """Cron schedules don't need an explicit reschedule — APScheduler will
     re-fire on the next cron tick."""
-    from backend.copilot.active_turns import ConcurrentTurnLimitError
-
     args = _args(run_at=None, cron="* * * * *")  # recurring
-    mock_schedule_turn = AsyncMock(side_effect=ConcurrentTurnLimitError("cap"))
-    mock_get_session = AsyncMock(return_value=MagicMock(expert_id=None))
+    mock_schedule_turn = AsyncMock(side_effect=refusal("busy"))
+    mock_get_session = AsyncMock(
+        return_value=MagicMock(
+            archived_at=None, organization_id=None, team_id=None, expert_id=None
+        )
+    )
     mock_reschedule = AsyncMock()
 
     with (
@@ -973,7 +1360,11 @@ async def test_execute_copilot_turn_swallows_generic_exceptions():
     """Non-concurrency errors should be logged but not crash the scheduler."""
     args = _args()
     mock_schedule_turn = AsyncMock(side_effect=RuntimeError("transient queue error"))
-    mock_get_session = AsyncMock(return_value=MagicMock(expert_id=None))
+    mock_get_session = AsyncMock(
+        return_value=MagicMock(
+            archived_at=None, organization_id=None, team_id=None, expert_id=None
+        )
+    )
 
     with (
         patch("backend.executor.scheduler.schedule_turn", new=mock_schedule_turn),
@@ -1036,53 +1427,17 @@ async def test_self_delete_switches_off_the_routine_that_lost_the_job():
 
 
 # ---------------------------------------------------------------------------
-# _best_effort_unschedule / _cleanup_old_schedules_without_id
+# _best_effort_unschedule
 # ---------------------------------------------------------------------------
 
 
-def _schedule_info(schedule_id: str | None, job_id: str) -> MagicMock:
-    info = MagicMock()
-    info.schedule_id = schedule_id
-    info.id = job_id
-    return info
-
-
 @pytest.mark.asyncio
-async def test_unschedule_without_id_runs_targeted_graph_cleanup():
-    mock_client = AsyncMock()
-    mock_client.get_execution_schedules.return_value = [
-        _schedule_info(None, "legacy-job"),
-        _schedule_info("sched-9", "valid-job"),
-    ]
-    with patch(f"{_SCHEDULER_PATH}.get_scheduler_client", return_value=mock_client):
-        await _best_effort_unschedule(None, "graph-1", "user-1", reason="test")
-    # Only the schedule_id-less legacy job is deleted; valid ones survive.
-    mock_client.delete_schedule.assert_awaited_once_with(
-        schedule_id="legacy-job", user_id="user-1"
-    )
-
-
-@pytest.mark.asyncio
-async def test_unschedule_without_id_or_graph_is_a_no_op():
+async def test_unschedule_without_id_is_a_no_op():
     mock_client = AsyncMock()
     with patch(f"{_SCHEDULER_PATH}.get_scheduler_client", return_value=mock_client):
-        await _best_effort_unschedule(None, None, "user-1", reason="test")
+        await _best_effort_unschedule(None, "user-1", reason="test")
     mock_client.delete_schedule.assert_not_awaited()
     mock_client.get_execution_schedules.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_cleanup_old_schedules_swallows_per_schedule_delete_errors():
-    mock_client = AsyncMock()
-    mock_client.get_execution_schedules.return_value = [
-        _schedule_info(None, "legacy-1"),
-        _schedule_info(None, "legacy-2"),
-    ]
-    mock_client.delete_schedule.side_effect = [RuntimeError("boom"), None]
-    with patch(f"{_SCHEDULER_PATH}.get_scheduler_client", return_value=mock_client):
-        # Must not raise, and must still attempt the second delete.
-        await _cleanup_old_schedules_without_id("graph-1", user_id="user-1")
-    assert mock_client.delete_schedule.await_count == 2
 
 
 # ---------------------------------------------------------------------------
@@ -1284,10 +1639,20 @@ async def test_execute_graph_forwards_expert_id_and_schedule_id():
         cron="0 7 * * *",
         input_data={},
         input_credentials={},
+        organization_id="expert-org",
+        team_id="expert-team",
         expert_id="expert-1",
     )
     mock_add = AsyncMock(return_value=MagicMock(id="exec-1"))
     mock_db = MagicMock()
+    mock_db.has_live_resource_access = AsyncMock(return_value=True)
+    mock_db.resolve_unique_library_agent_scope = AsyncMock(
+        return_value=("personal-org", "personal-team")
+    )
+    mock_db.resolve_private_expert_tenancy = AsyncMock(
+        return_value=("personal-org", "personal-team")
+    )
+    mock_db.has_live_resource_access = AsyncMock(return_value=True)
     mock_db.increment_onboarding_runs = AsyncMock()
 
     with (
@@ -1301,6 +1666,118 @@ async def test_execute_graph_forwards_expert_id_and_schedule_id():
 
     assert mock_add.call_args.kwargs["expert_id"] == "expert-1"
     assert mock_add.call_args.kwargs["schedule_id"] == "sched-1"
+
+
+def _team_plan_ending(ends_at: datetime) -> OrgPlanSnapshot:
+    return OrgPlanSnapshot(
+        org_id="team-org",
+        exists=True,
+        is_live=True,
+        plan=OrgPlan(
+            tier="BUSINESS",
+            seats=3,
+            status="active",
+            ends_at=ends_at,
+            note=None,
+            updated_at=ends_at,
+        ),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("grace_days", "fires_while_ended"),
+    [(0, False), (7, True)],
+    ids=["no-grace", "within-7-grace-days"],
+)
+async def test_a_workflow_schedule_in_an_org_whose_plan_ended_pauses_until_renewed(
+    mocker, caplog, grace_days, fires_while_ended
+):
+    """While the org is read-only the schedule doesn't fire and creates no
+    failed run; it fires again by itself once an admin extends the plan.
+    The grace days keep it running until they are over."""
+    plan = {"ends_at": datetime.now(tz=timezone.utc) - timedelta(days=1)}
+    mocker.patch.object(
+        entitlement,
+        "get_org_plan_snapshot",
+        AsyncMock(side_effect=lambda _org: _team_plan_ending(plan["ends_at"])),
+    )
+    mocker.patch.object(entitlement, "is_platform_payment_enabled", return_value=True)
+    mocker.patch.object(org_plan.settings.config, "org_plan_grace_days", grace_days)
+    # The real check, under the conftest's default of no ended plans.
+    mocker.patch(
+        f"{_SCHEDULER_PATH}.org_plan_has_ended", new=entitlement.org_plan_has_ended
+    )
+    args = GraphExecutionJobArgs(
+        schedule_id="sched-1",
+        user_id="user-1",
+        graph_id="graph-1",
+        graph_version=3,
+        cron="* * * * *",
+        input_data={},
+        input_credentials={},
+        organization_id="team-org",
+        team_id="team-1",
+    )
+    add_run = AsyncMock(return_value=MagicMock(id="exec-1"))
+    db = MagicMock()
+    db.has_live_resource_access = AsyncMock(return_value=True)
+    db.increment_onboarding_runs = AsyncMock()
+
+    with (
+        patch(f"{_SCHEDULER_PATH}.execution_utils.add_graph_execution", new=add_run),
+        patch(f"{_SCHEDULER_PATH}.get_database_manager_async_client", return_value=db),
+        patch(f"{_SCHEDULER_PATH}.schedule_skips.note_run_started", AsyncMock()),
+        caplog.at_level(logging.INFO, logger=_SCHEDULER_PATH),
+    ):
+        await _execute_graph(**args.model_dump(mode="json"))
+        assert add_run.await_count == int(fires_while_ended)
+        assert not any(record.levelno >= logging.ERROR for record in caplog.records)
+
+        plan["ends_at"] = datetime.now(tz=timezone.utc) + timedelta(days=365)
+        await _execute_graph(**args.model_dump(mode="json"))
+
+    assert add_run.await_count == int(fires_while_ended) + 1
+    assert add_run.call_args.kwargs["schedule_id"] == "sched-1"
+    paused = "Schedule sched-1 of graph #graph-1 is paused" in caplog.text
+    assert paused is not fires_while_ended
+
+
+@pytest.mark.asyncio
+async def test_a_workflow_schedule_whose_plan_cant_be_read_still_runs(caplog):
+    """As the turn queue and the HTTP gate do: an outage must not skip the
+    tick of an organization whose plan may be fine. The run's own
+    entitlement check reads the plan again (``add_graph_execution``)."""
+    args = GraphExecutionJobArgs(
+        schedule_id="sched-1",
+        user_id="user-1",
+        graph_id="graph-1",
+        graph_version=3,
+        cron="* * * * *",
+        input_data={},
+        input_credentials={},
+        organization_id="team-org",
+        team_id="team-1",
+    )
+    add_run = AsyncMock(return_value=MagicMock(id="exec-1"))
+    db = MagicMock()
+    db.has_live_resource_access = AsyncMock(return_value=True)
+    db.increment_onboarding_runs = AsyncMock()
+    unreadable = AsyncMock(side_effect=ConnectionError("database unavailable"))
+
+    with (
+        patch(f"{_SCHEDULER_PATH}.org_plan_has_ended", new=unreadable),
+        patch(f"{_SCHEDULER_PATH}.execution_utils.add_graph_execution", new=add_run),
+        patch(f"{_SCHEDULER_PATH}.get_database_manager_async_client", return_value=db),
+        patch(f"{_SCHEDULER_PATH}.schedule_skips.note_run_started", AsyncMock()),
+        caplog.at_level(logging.INFO, logger=_SCHEDULER_PATH),
+    ):
+        await _execute_graph(**args.model_dump(mode="json"))
+
+    add_run.assert_awaited_once()
+    assert add_run.call_args.kwargs["organization_id"] == "team-org"
+    assert "Could not read whether the plan of org team-org ended" in caplog.text
+    assert not any(record.levelno >= logging.ERROR for record in caplog.records)
 
 
 @pytest.mark.asyncio
@@ -1323,6 +1800,13 @@ async def test_execute_graph_quietly_skips_a_refused_owner(caplog, refusal):
     )
     mock_add = AsyncMock(side_effect=refusal)
     mock_db = MagicMock()
+    mock_db.resolve_unique_library_agent_scope = AsyncMock(
+        return_value=("personal-org", "personal-team")
+    )
+    mock_db.resolve_private_expert_tenancy = AsyncMock(
+        return_value=("personal-org", "personal-team")
+    )
+    mock_db.has_live_resource_access = AsyncMock(return_value=True)
     mock_db.increment_onboarding_runs = AsyncMock()
 
     with (
@@ -1344,13 +1828,65 @@ async def test_execute_graph_quietly_skips_a_refused_owner(caplog, refusal):
     assert not any(record.levelno >= logging.ERROR for record in caplog.records)
 
 
+@pytest.mark.asyncio
+async def test_a_refused_scheduled_run_logs_why_and_where_not_the_refusal(caplog):
+    """The refusal's words are for the person refused, so the log records
+    its reason and the organization instead: whatever the words say, such as
+    a name, stays out of it."""
+    args = GraphExecutionJobArgs(
+        schedule_id="sched-1",
+        user_id="user-1",
+        graph_id="graph-1",
+        graph_version=3,
+        cron="* * * * *",
+        input_data={},
+        input_credentials={},
+        organization_id="team-org",
+        team_id="team-1",
+    )
+    refusal = UserPaywalledError(
+        "This organization's plan has ended. Ask Dana to renew it.",
+        reason="org_plan_ended",
+        org_id="team-org",
+    )
+    mock_db = MagicMock()
+    mock_db.has_live_resource_access = AsyncMock(return_value=True)
+    mock_db.increment_onboarding_runs = AsyncMock()
+
+    with (
+        patch(
+            f"{_SCHEDULER_PATH}.execution_utils.add_graph_execution",
+            new=AsyncMock(side_effect=refusal),
+        ),
+        patch(
+            f"{_SCHEDULER_PATH}.get_database_manager_async_client",
+            return_value=mock_db,
+        ),
+        patch(
+            f"{_SCHEDULER_PATH}._paused_for_an_ended_plan",
+            AsyncMock(return_value=False),
+        ),
+        caplog.at_level(logging.DEBUG),
+    ):
+        await _execute_graph(**args.model_dump(mode="json"))
+
+    assert not [r for r in caplog.records if "Dana" in r.getMessage()]
+    assert any(
+        "org_plan_ended" in record.getMessage() and "team-org" in record.getMessage()
+        for record in caplog.records
+    )
+
+
 @pytest.mark.parametrize(
     "job, work",
     [
-        (execute_community_rebuild, f"{_SCHEDULER_PATH}.rebuild_communities_for_user"),
+        (
+            execute_community_rebuild,
+            "backend.copilot.graphiti.maintenance.rebuild_all_memory_communities",
+        ),
         (
             execute_nightly_batch_sync,
-            "backend.copilot.dream.nightly_batch.run_nightly_batch_submit",
+            "backend.copilot.graphiti.maintenance.run_all_memory_nightly",
         ),
         (
             execute_skill_learning_sync,
@@ -1383,12 +1919,73 @@ def test_a_memory_cron_skips_when_the_ban_is_unreadable():
 
     with (
         patch(f"{_SCHEDULER_PATH}.run_async", side_effect=ban_lookup_times_out),
-        patch("backend.copilot.dream.nightly_batch.run_nightly_batch_submit") as work,
+        patch("backend.copilot.graphiti.maintenance.run_all_memory_nightly") as work,
     ):
         assert execute_nightly_batch_sync("user-1") is None
 
     work.assert_not_called()
     assert timeouts == [scheduler_module.bridge_timeout()]
+
+
+@pytest.mark.asyncio
+async def test_execute_graph_checks_live_tenancy_through_rpc(
+    stub_live_tenancy_rpc,
+):
+    args = GraphExecutionJobArgs(
+        schedule_id="sched-1",
+        user_id="user-1",
+        graph_id="graph-1",
+        graph_version=1,
+        cron="0 7 * * *",
+        input_data={},
+        input_credentials={},
+        organization_id="org-1",
+        team_id="team-1",
+    )
+    stub_live_tenancy_rpc.has_live_resource_access.return_value = False
+    mock_add = AsyncMock()
+
+    with patch(
+        f"{_SCHEDULER_PATH}.execution_utils.add_graph_execution",
+        new=mock_add,
+    ):
+        await _execute_graph(**args.model_dump(mode="json"))
+
+    stub_live_tenancy_rpc.has_live_resource_access.assert_awaited_once_with(
+        "user-1", "org-1", "team-1", "execute"
+    )
+    mock_add.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_execute_legacy_graph_fails_closed_when_scope_is_ambiguous(
+    stub_live_tenancy_rpc,
+):
+    args = GraphExecutionJobArgs(
+        schedule_id="sched-legacy",
+        user_id="user-1",
+        graph_id="graph-in-team-a-and-b",
+        graph_version=1,
+        cron="0 7 * * *",
+        input_data={},
+        input_credentials={},
+    )
+    stub_live_tenancy_rpc.resolve_unique_library_agent_scope = AsyncMock(
+        return_value=None
+    )
+    mock_add = AsyncMock()
+
+    with patch(
+        f"{_SCHEDULER_PATH}.execution_utils.add_graph_execution",
+        new=mock_add,
+    ):
+        await _execute_graph(**args.model_dump(mode="json"))
+
+    stub_live_tenancy_rpc.resolve_unique_library_agent_scope.assert_awaited_once_with(
+        "user-1", "graph-in-team-a-and-b", 1
+    )
+    stub_live_tenancy_rpc.has_live_resource_access.assert_not_awaited()
+    mock_add.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1405,6 +2002,14 @@ async def test_execute_graph_quietly_skips_unavailable_expert(caplog):
     )
     mock_add = AsyncMock(side_effect=ExpertNotFoundError("expert-1"))
     mock_db = MagicMock()
+    mock_db.has_live_resource_access = AsyncMock(return_value=True)
+    mock_db.resolve_unique_library_agent_scope = AsyncMock(
+        return_value=("personal-org", "personal-team")
+    )
+    mock_db.resolve_private_expert_tenancy = AsyncMock(
+        return_value=("personal-org", "personal-team")
+    )
+    mock_db.has_live_resource_access = AsyncMock(return_value=True)
     mock_db.increment_onboarding_runs = AsyncMock()
 
     with (
@@ -1436,6 +2041,14 @@ async def test_execute_graph_retries_missing_workspace_on_next_tick(caplog):
     )
     mock_add = AsyncMock(side_effect=ExpertPrivateTenancyNotFoundError("expert-1"))
     mock_db = MagicMock()
+    mock_db.has_live_resource_access = AsyncMock(return_value=True)
+    mock_db.resolve_unique_library_agent_scope = AsyncMock(
+        return_value=("personal-org", "personal-team")
+    )
+    mock_db.resolve_private_expert_tenancy = AsyncMock(
+        return_value=("personal-org", "personal-team")
+    )
+    mock_db.has_live_resource_access = AsyncMock(return_value=True)
     mock_db.increment_onboarding_runs = AsyncMock()
 
     with (
@@ -1662,8 +2275,8 @@ def test_add_graph_schedule_pins_expert_to_personal_tenancy():
             input_data={},
             input_credentials={},
             user_timezone="UTC",
-            organization_id="shared-org",
-            team_id="shared-team",
+            organization_id=None,
+            team_id=None,
             expert_id="expert-1",
         )
 
@@ -1786,7 +2399,10 @@ def _registered_jobs(
     embedding_backfill = MagicMock(return_value=None)
     at_readiness = []
     with (
-        patch(f"{_SCHEDULER_PATH}.BackgroundScheduler", return_value=mock_scheduler),
+        patch(
+            f"{_SCHEDULER_PATH}.StopSafeBackgroundScheduler",
+            return_value=mock_scheduler,
+        ),
         patch(f"{_SCHEDULER_PATH}.load_dotenv"),
         patch(f"{_SCHEDULER_PATH}.asyncio.new_event_loop", return_value=MagicMock()),
         patch(f"{_SCHEDULER_PATH}.threading.Thread", return_value=MagicMock()),
@@ -1831,6 +2447,37 @@ def test_reconcile_stripe_tiers_job_registered_with_interval_and_single_instance
     assert call.kwargs["max_instances"] == 1
     # 6 hours -> 6 * 3600 seconds, driven by the config setting.
     assert call.kwargs["seconds"] == 6 * 3600
+
+
+def test_paid_top_up_job_registered_on_its_interval_setting_and_single_instance(
+    monkeypatch,
+):
+    """The job that finishes paid top-ups left inactive runs every
+    ``stripe_top_up_reconcile_interval_minutes``, one run at a time."""
+    monkeypatch.setattr(
+        f"{_SCHEDULER_PATH}.config.stripe_top_up_reconcile_interval_minutes", 7
+    )
+    calls = _registered_jobs(monkeypatch, interval_hours=6).add_job_calls
+
+    [call] = [c for c in calls if c.args and c.args[0] is reconcile_paid_top_ups]
+    assert call.kwargs["id"] == "reconcile_paid_top_ups"
+    assert call.kwargs["trigger"] == "interval"
+    assert call.kwargs["max_instances"] == 1
+    assert call.kwargs["minutes"] == 7
+
+
+def test_trial_last_call_pass_registered_hourly_and_single_instance(monkeypatch):
+    """The last-call notice window is seven hours wide, so an hourly pass
+    reaches every canceled trial inside it at least once."""
+    calls = _registered_jobs(monkeypatch, interval_hours=6).add_job_calls
+
+    [call] = [c for c in calls if c.args and c.args[0] is send_trial_last_calls]
+    assert call.kwargs["id"] == "send_trial_last_calls"
+    assert call.kwargs["max_instances"] == 1
+    assert call.kwargs["jobstore"] == scheduler_module.Jobstores.EXECUTION.value
+    assert isinstance(call.args[1], CronTrigger)
+    hourly = CronTrigger.from_crontab("15 * * * *")
+    assert [str(f) for f in call.args[1].fields] == [str(f) for f in hourly.fields]
 
 
 def test_memory_cron_reconcile_registered_after_start_on_its_interval(
@@ -1940,31 +2587,80 @@ def test_idle_credentials_job_is_registered_daily(monkeypatch):
     assert call.kwargs["jobstore"] == "execution"
 
 
-def test_refresh_job_stays_active_until_the_coroutine_finishes(monkeypatch):
+def test_the_credentials_sweep_covers_peoples_and_teams_sign_ins(monkeypatch):
+    manager = MagicMock(
+        refresh_idle_credentials=AsyncMock(),
+        refresh_idle_shared_credentials=AsyncMock(),
+    )
+    monkeypatch.setattr(
+        scheduler_module, "IntegrationCredentialsManager", lambda: manager
+    )
+    monkeypatch.setattr(
+        scheduler_module, "run_async", lambda coro, timeout=None: coro.close()
+    )
+
+    refresh_near_expiry_credentials()
+
+    manager.refresh_idle_credentials.assert_called_once_with()
+    manager.refresh_idle_shared_credentials.assert_called_once_with()
+
+
+def test_a_failed_peoples_sweep_still_runs_the_teams_one(monkeypatch):
+    manager = MagicMock(
+        refresh_idle_credentials=AsyncMock(),
+        refresh_idle_shared_credentials=AsyncMock(),
+    )
+    swept: list[str] = []
+
+    def run_async(coro, timeout=None):
+        coro.close()
+        swept.append("people" if not swept else "teams")
+        if swept == ["people"]:
+            raise RuntimeError("could not list the candidates")
+
+    monkeypatch.setattr(
+        scheduler_module, "IntegrationCredentialsManager", lambda: manager
+    )
+    monkeypatch.setattr(scheduler_module, "run_async", run_async)
+
+    refresh_near_expiry_credentials()
+
+    assert swept == ["people", "teams"]
+    manager.refresh_idle_shared_credentials.assert_called_once_with()
+
+
+@pytest.mark.parametrize(
+    "job_function",
+    [refresh_near_expiry_credentials, scheduler_module.deliver_background_subtasks],
+)
+def test_sweep_job_stays_active_until_the_coroutine_finishes(monkeypatch, job_function):
     loop = asyncio.new_event_loop()
     thread = threading.Thread(target=loop.run_forever, daemon=True)
     started, release, completed = (threading.Event() for _ in range(3))
     run_async = scheduler_module.run_async
 
-    async def refresh():
+    async def sweep():
         started.set()
         await asyncio.to_thread(release.wait)
         completed.set()
 
     def short_timeout(coro, timeout=0.01):
-        return run_async(coro, timeout=timeout)
+        return run_async(coro, timeout=None if timeout is None else 0.01)
 
     monkeypatch.setattr(scheduler_module, "_event_loop", loop)
     monkeypatch.setattr(scheduler_module, "run_async", short_timeout)
+    monkeypatch.setattr(scheduler_module, "reconcile_background_subtasks", sweep)
     monkeypatch.setattr(
         scheduler_module,
         "IntegrationCredentialsManager",
-        lambda: MagicMock(refresh_idle_credentials=refresh),
+        lambda: MagicMock(
+            refresh_idle_credentials=sweep, refresh_idle_shared_credentials=sweep
+        ),
     )
     thread.start()
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
-            job = pool.submit(refresh_near_expiry_credentials)
+            job = pool.submit(job_function)
             try:
                 assert started.wait(timeout=2)
                 assert not completed.wait(timeout=0.1)
@@ -2006,6 +2702,58 @@ def test_orphan_sweep_registered_only_when_switched_on(monkeypatch, enabled):
 
     ids = [c.kwargs.get("id") for c in calls]
     assert ids.count("report_orphaned_auth_identities") == int(enabled)
+
+
+@pytest.mark.parametrize(
+    "report, payment", [(True, True), (True, False), (False, True)]
+)
+def test_no_plan_activity_report_registered_only_where_it_can_list_anyone(
+    monkeypatch, set_platform_payment, report, payment
+):
+    monkeypatch.setattr(
+        "backend.data.api_activity.config.no_plan_activity_report_enabled", report
+    )
+    set_platform_payment(payment)
+    calls = _registered_jobs(monkeypatch, interval_hours=6).add_job_calls
+
+    ids = [c.kwargs.get("id") for c in calls]
+    assert ids.count("report_no_plan_api_activity") == int(report and payment)
+
+
+def test_no_plan_activity_report_fires_daily_at_a_fixed_utc_time(
+    monkeypatch, set_platform_payment
+):
+    """A cron, so the report runs just after the UTC day it covers ends."""
+    set_platform_payment(True)
+    calls = _registered_jobs(monkeypatch, interval_hours=6).add_job_calls
+    (job,) = [c for c in calls if c.kwargs.get("id") == "report_no_plan_api_activity"]
+    trigger = job.args[1]
+
+    restart = datetime(2026, 10, 28, 13, 0, tzinfo=timezone.utc)
+    assert isinstance(trigger, CronTrigger)
+    assert trigger.get_next_fire_time(None, restart) == datetime(
+        2026, 10, 29, 0, 5, tzinfo=timezone.utc
+    )
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_stalled_erasure_check_runs_whether_the_erasure_job_is_on_or_not(
+    monkeypatch, enabled
+):
+    """The erase-account CLI claims requests too, so a stalled erasure is
+    checked for even while the hourly job is off."""
+    monkeypatch.setattr(
+        f"{_SCHEDULER_PATH}.config.account_erasure_sweep_enabled", enabled
+    )
+    calls = _registered_jobs(monkeypatch, interval_hours=6).add_job_calls
+
+    match = [
+        c for c in calls if c.kwargs.get("id") == "report_stalled_account_erasures"
+    ]
+    assert len(match) == 1
+    assert (
+        match[0].kwargs["seconds"] == Config().account_erasure_stall_check_interval_secs
+    )
 
 
 def test_startup_embedding_backfill_defaults_on():
@@ -2124,6 +2872,27 @@ class TestScheduleOrgVisibility:
             expert_id=expert_id,
         )
 
+    def _copilot_info(
+        self,
+        *,
+        user_id,
+        organization_id=None,
+        team_id=None,
+        sid="c1",
+    ):
+        return CopilotTurnJobInfo(
+            id=sid,
+            name="follow-up",
+            next_run_time="2026-05-22T10:00:00+00:00",
+            schedule_id=sid,
+            user_id=user_id,
+            session_id="session-1",
+            message="check status",
+            cron="* * * * *",
+            organization_id=organization_id,
+            team_id=team_id,
+        )
+
     def _run(self, infos, **kwargs):
         from unittest.mock import patch
 
@@ -2172,6 +2941,25 @@ class TestScheduleOrgVisibility:
         )
         assert [r.schedule_id for r in visible] == ["team-x-job"]
         assert hidden == []
+
+    def test_copilot_followups_are_owner_only_inside_shared_team(self):
+        infos = [
+            self._copilot_info(
+                user_id="teammate",
+                organization_id="org-1",
+                team_id="team-x",
+                sid="private-followup",
+            )
+        ]
+
+        result = self._run(
+            infos,
+            user_id="me",
+            organization_id="org-1",
+            team_ids=["team-x"],
+        )
+
+        assert result == []
 
     def test_other_org_schedule_hidden(self):
         infos = [
@@ -2552,6 +3340,115 @@ async def test_reschedule_after_cap_keeps_the_routine_behind_the_turn():
     )
 
 
+_FILTERED = CopilotPermissions(
+    tools=["web_fetch", "schedule_followup", "schedule_routine"],
+    tools_exclude=False,
+    blocks=["HTTP Request"],
+    blocks_exclude=False,
+)
+
+
+@pytest.mark.asyncio
+async def test_a_followup_fires_under_the_filter_of_the_turn_that_scheduled_it():
+    """From the tool that sets it, through the job as its store keeps it, to
+    the turn its fire starts."""
+    service = Scheduler(register_system_tasks=False)
+    job = MagicMock(id="job-1", next_run_time=None)
+    job.name = "Check CI"
+    client = MagicMock()
+    client.add_copilot_turn_schedule = AsyncMock(
+        side_effect=lambda **kwargs: service.add_copilot_turn_schedule(**kwargs)
+    )
+    client.get_execution_schedules = AsyncMock(return_value=[])
+    users = MagicMock()
+    users.get_user_by_id = AsyncMock(return_value=MagicMock(timezone="UTC"))
+    session = make_session("user-1")
+    set_execution_context("user-1", session, permissions=_FILTERED)
+    try:
+        with (
+            patch.object(service, "_persist_schedule", return_value=job) as persist,
+            patch(
+                "backend.copilot.tools.schedule_followup.get_scheduler_client",
+                return_value=client,
+            ),
+            patch(
+                "backend.copilot.tools.schedule_followup.user_db", return_value=users
+            ),
+        ):
+            created = await ScheduleFollowupTool()._execute(
+                user_id="user-1",
+                session=session,
+                session_id=session.session_id,
+                message="check CI",
+                delay_seconds=600,
+            )
+    finally:
+        set_execution_context(None, None)
+    assert isinstance(created, ScheduleCreatedResponse)
+
+    stored = persist.call_args.kwargs["job_args"].model_dump(mode="json")
+    schedule_turn = AsyncMock()
+    with (
+        patch(f"{_SCHEDULER_PATH}.schedule_turn", schedule_turn),
+        patch(f"{_SCHEDULER_PATH}.get_chat_session", AsyncMock(return_value=session)),
+    ):
+        await _execute_copilot_turn(**stored)
+
+    assert schedule_turn.await_args is not None
+    assert schedule_turn.await_args.kwargs["permissions"] == _FILTERED
+
+
+@pytest.mark.asyncio
+async def test_a_routine_fires_under_its_own_filter_and_the_one_it_was_set_under():
+    args = _args(
+        routine_id="routine-1", permissions=_FILTERED, organization_id="routine-org"
+    )
+    granted = ExpertRoutine(
+        id="routine-1",
+        title="Sweep",
+        user_id="user-1",
+        organization_id="routine-org",
+        prompt="Read the queue.",
+        crons=["0 9 * * 1"],
+        enabled=True,
+        grants_credentials=True,
+    )
+    db = MagicMock()
+    db.get_routine = AsyncMock(return_value=granted)
+    schedule_turn = AsyncMock()
+    session = make_session("user-1").model_copy(
+        update={"organization_id": "routine-org"}
+    )
+
+    with (
+        patch(f"{_SCHEDULER_PATH}.experts_db", return_value=db),
+        patch(f"{_SCHEDULER_PATH}.schedule_turn", schedule_turn),
+        patch(f"{_SCHEDULER_PATH}.get_chat_session", AsyncMock(return_value=session)),
+    ):
+        await _execute_copilot_turn(**args.model_dump(mode="json"))
+
+    assert schedule_turn.await_args is not None
+    permissions = schedule_turn.await_args.kwargs["permissions"]
+    allowed = permissions.effective_allowed_tools(ALL_TOOL_NAMES)
+    assert "web_fetch" in allowed
+    # Granted, the routine's own filter alone would leave this.
+    assert "bash_exec" not in allowed
+    assert not ROUTINE_SELF_ESCALATION_TOOLS & allowed
+    assert permissions.is_block_allowed("id", "HTTP Request")
+    assert not permissions.is_block_allowed("id", "Send Email")
+
+
+@pytest.mark.asyncio
+async def test_reschedule_after_cap_keeps_the_filter_it_was_set_under():
+    args = _args(cap_retry_count=0, permissions=_FILTERED)
+    mock_client = AsyncMock()
+    with patch(f"{_SCHEDULER_PATH}.get_scheduler_client", return_value=mock_client):
+        await _reschedule_one_shot_after_cap(args)
+
+    kwargs = mock_client.add_copilot_turn_schedule.call_args.kwargs
+    assert kwargs["permissions"] == _FILTERED
+
+
 @pytest.mark.asyncio
 async def test_a_switched_off_routine_does_not_fire_and_its_job_is_removed():
     """Deleting a routine's jobs is best effort, so "off" has to mean
@@ -2561,6 +3458,8 @@ async def test_a_switched_off_routine_does_not_fire_and_its_job_is_removed():
     off = ExpertRoutine(
         id="routine-1",
         title="Stopped",
+        user_id="user-1",
+        organization_id="routine-org",
         prompt="Read it.",
         crons=["0 9 * * 1"],
         enabled=False,
@@ -2582,12 +3481,66 @@ async def test_a_switched_off_routine_does_not_fire_and_its_job_is_removed():
 
 
 @pytest.mark.asyncio
+async def test_a_job_whose_routine_was_deleted_does_not_fire_and_removes_itself():
+    """A switch-off that could not delete a job leaves it off the row, so the
+    routine's later delete misses it. Firing with no row would run the work
+    the owner removed, so the job goes instead."""
+    args = _args(routine_id="routine-1")
+    schedule_turn = AsyncMock()
+    unschedule = AsyncMock()
+    db = MagicMock()
+    db.get_routine = AsyncMock(return_value=None)
+
+    with (
+        patch(f"{_SCHEDULER_PATH}.experts_db", return_value=db),
+        patch(f"{_SCHEDULER_PATH}.schedule_turn", schedule_turn),
+        patch(f"{_SCHEDULER_PATH}._best_effort_unschedule", unschedule),
+    ):
+        await _execute_copilot_turn(**args.model_dump())
+
+    schedule_turn.assert_not_awaited()
+    unschedule.assert_awaited_once()
+    assert unschedule.call_args.args == (args.schedule_id, args.user_id)
+
+
+@pytest.mark.asyncio
+async def test_a_routine_that_cannot_be_looked_up_skips_its_turn_but_keeps_its_job():
+    """Only a lookup that answers "no such routine" stops the job. One that
+    fails skips this turn rather than run it without the routine's saved
+    organization and team, and keeps the job for the next."""
+    args = _args(routine_id="routine-1")
+    schedule_turn = AsyncMock()
+    unschedule = AsyncMock()
+    db = MagicMock()
+    db.get_routine = AsyncMock(side_effect=RuntimeError("db down"))
+    session = MagicMock(
+        archived_at=None,
+        session_id="session-1",
+        expert_id=None,
+        metadata=MagicMock(llm_auth_provider=None, llm_credential_id=None),
+    )
+
+    with (
+        patch(f"{_SCHEDULER_PATH}.experts_db", return_value=db),
+        patch(f"{_SCHEDULER_PATH}.schedule_turn", schedule_turn),
+        patch(f"{_SCHEDULER_PATH}._best_effort_unschedule", unschedule),
+        patch(f"{_SCHEDULER_PATH}.get_chat_session", AsyncMock(return_value=session)),
+    ):
+        await _execute_copilot_turn(**args.model_dump())
+
+    schedule_turn.assert_not_awaited()
+    unschedule.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_a_switched_on_routine_still_fires():
     """The guard above must not be the thing that stops every routine."""
     args = _args(routine_id="routine-1")
     on = ExpertRoutine(
         id="routine-1",
         title="Running",
+        user_id="user-1",
+        organization_id="routine-org",
         prompt="Read it.",
         crons=["0 9 * * 1"],
         enabled=True,
@@ -2598,6 +3551,9 @@ async def test_a_switched_on_routine_still_fires():
     db.get_routine = AsyncMock(return_value=on)
     db.record_routine_fired = AsyncMock()
     session = MagicMock(
+        archived_at=None,
+        organization_id="routine-org",
+        team_id=None,
         session_id="session-1",
         expert_id=None,
         metadata=MagicMock(llm_auth_provider=None, llm_credential_id=None),
@@ -2636,16 +3592,33 @@ def _lookup_fails(gate: _OwnerGate) -> None:
     gate.is_user_paywalled.side_effect = RuntimeError("tier lookup down")
 
 
+def _plan_ended(gate: _OwnerGate) -> None:
+    """The owner works in a team org whose plan has ended: read-only."""
+    gate.org_plan_has_ended.return_value = True
+
+
 async def _fire_hourly(session_id: str | None, provider: str) -> dict[str, AsyncMock]:
     args = _args(session_id=session_id, run_at=None, cron="9 * * * *")
     mocks = {
         "schedule_turn": AsyncMock(),
         "create_chat_session": AsyncMock(
-            return_value=MagicMock(session_id="new-session", expert_id=None)
+            return_value=MagicMock(
+                archived_at=None,
+                organization_id=None,
+                team_id=None,
+                session_id="new-session",
+                expert_id=None,
+            )
         ),
         "_self_delete_copilot_turn_schedule": AsyncMock(),
     }
-    session = MagicMock(session_id="session-1", expert_id=None)
+    session = MagicMock(
+        archived_at=None,
+        organization_id=None,
+        team_id=None,
+        session_id="session-1",
+        expert_id=None,
+    )
     session.metadata.llm_auth_provider = provider
     with (
         patch(
@@ -2676,8 +3649,18 @@ async def _fire_hourly(session_id: str | None, provider: str) -> dict[str, Async
         (_limits_unreadable, "platform"),
         (_lost_codex, "codex"),
         (_lookup_fails, "platform"),
+        (_plan_ended, "platform"),
+        (_plan_ended, "codex"),
     ],
-    ids=["paywalled", "over-a-cap", "limits-unreadable", "lost-codex", "lookup-fails"],
+    ids=[
+        "paywalled",
+        "over-a-cap",
+        "limits-unreadable",
+        "lost-codex",
+        "lookup-fails",
+        "org-plan-ended",
+        "org-plan-ended-on-chatgpt",
+    ],
 )
 async def test_a_tick_that_may_not_start_is_skipped_and_the_schedule_kept(
     owner_gate, refuse, provider, session_id, caplog
@@ -2704,7 +3687,8 @@ async def test_a_tick_that_may_start_fires(owner_gate, session_id):
     mocks = await _fire_hourly(session_id, "platform")
 
     mocks["schedule_turn"].assert_awaited_once()
-    owner_gate.is_user_paywalled.assert_awaited_once_with("user-1")
+    # Asked in the organization the scheduled chat runs in: here, none.
+    owner_gate.is_user_paywalled.assert_awaited_once_with("user-1", None)
     owner_gate.check_rate_limit.assert_awaited_once()
 
 
@@ -2731,18 +3715,22 @@ _HOURLY = {"run_at": None, "cron": "9 * * * *"}
         (_over_a_cap, _ONE_SHOT, [], "usage_wait_count"),
         (_limits_unreadable, _ONE_SHOT, [], "limits_retry_count"),
         (_lookup_fails, _ONE_SHOT, [], "plan_lookup_retry_count"),
+        (_plan_ended, _ONE_SHOT, [], "plan_ended_wait_count"),
         (_paywalled, _HOURLY, [], None),
         (_limits_unreadable, _HOURLY, [], None),
         (_lookup_fails, _HOURLY, [], None),
+        (_plan_ended, _HOURLY, [], None),
     ],
     ids=[
         "paywalled-one-shot",
         "over-a-cap-one-shot",
         "brown-out-one-shot",
         "lookup-fails-one-shot",
+        "org-plan-ended-one-shot",
         "paywalled-cron",
         "brown-out-cron",
         "lookup-fails-cron",
+        "org-plan-ended-cron",
     ],
 )
 async def test_a_refused_one_shot_routine_is_retried_or_switched_off(
@@ -2755,13 +3743,24 @@ async def test_a_refused_one_shot_routine_is_retried_or_switched_off(
     refuse(owner_gate)
     scheduler_client = AsyncMock()
     routine = ExpertRoutine(
-        id="routine-1", title="CI", prompt="Check CI.", enabled=True
+        id="routine-1",
+        title="CI",
+        prompt="Check CI.",
+        enabled=True,
+        user_id="user-1",
+        organization_id="routine-org",
     )
     store = MagicMock(
         get_routine=AsyncMock(return_value=routine),
         mark_routine_unscheduled=AsyncMock(),
     )
-    session = MagicMock(session_id="session-1", expert_id=None)
+    session = MagicMock(
+        archived_at=None,
+        organization_id="routine-org",
+        team_id=None,
+        session_id="session-1",
+        expert_id=None,
+    )
     session.metadata.llm_auth_provider = "platform"
     schedule_turn = AsyncMock()
     args = _args(routine_id="routine-1", **timing)
@@ -2791,7 +3790,7 @@ def _over_the_daily_limit(gate: _OwnerGate, resets_at: datetime) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("window", ["daily", "weekly"])
 async def test_a_one_shot_refused_by_a_used_up_limit_waits_for_the_reset(
-    owner_gate, post_notice, window
+    owner_gate, post_notice, chat_blocked_events, window
 ):
     """Nick (2026-10-10): once usage comes back, the run should happen. A
     one-shot is moved to the reset, spread over a few minutes, and its chat is
@@ -2813,36 +3812,77 @@ async def test_a_one_shot_refused_by_a_used_up_limit_waits_for_the_reset(
     assert kwargs["usage_wait_count"] == 1
     notice = post_notice.call_args.args[0]
     assert notice.body.startswith("“check CI” will run when the limit resets")
+    # Held back to the reset, not refused.
+    assert [(e["limit"], e["outcome"]) for e in chat_blocked_events] == [
+        (window, "queued")
+    ]
 
 
 @pytest.mark.asyncio
 async def test_a_one_shot_still_over_its_limit_after_waiting_is_dropped(
-    owner_gate, post_notice
+    owner_gate, post_notice, chat_blocked_events
 ):
     _over_the_daily_limit(
         owner_gate, datetime.now(tz=timezone.utc) + timedelta(hours=3)
     )
     scheduler_client = AsyncMock()
-    store = MagicMock(get_routine=AsyncMock(return_value=None))
+    # A routine job fires only with its routine loaded and owned by the job's
+    # owner; one whose routine is gone is skipped before any of this.
+    routine = ExpertRoutine(
+        id="routine-1",
+        title="check CI",
+        prompt="check CI",
+        enabled=True,
+        user_id="user-1",
+        organization_id="routine-org",
+    )
+    store = MagicMock(get_routine=AsyncMock(return_value=routine))
     store.mark_routine_unscheduled = AsyncMock()
     with (
         patch(f"{_SCHEDULER_PATH}.get_scheduler_client", return_value=scheduler_client),
         patch(f"{_SCHEDULER_PATH}.experts_db", return_value=store),
     ):
-        await _fire(_args(routine_id="routine-1", usage_wait_count=_MAX_USAGE_WAITS))
+        await _fire(
+            _args(
+                routine_id="routine-1",
+                organization_id="routine-org",
+                usage_wait_count=_MAX_USAGE_WAITS,
+            )
+        )
 
     scheduler_client.add_copilot_turn_schedule.assert_not_awaited()
     store.mark_routine_unscheduled.assert_awaited_once_with("routine-1", "sched-1")
     assert post_notice.call_args.args[0].body == "“check CI” didn't run."
+    assert [(e["limit"], e["outcome"]) for e in chat_blocked_events] == [
+        ("daily", "refused")
+    ]
 
 
-async def _fire(args: CopilotTurnJobArgs) -> dict[str, AsyncMock]:
-    """Fire *args* into its existing chat, with the dispatch mocked."""
-    mocks = {"schedule_turn": AsyncMock()}
-    session = MagicMock(session_id=args.session_id, expert_id=None)
+async def _fire(
+    args: CopilotTurnJobArgs, *, schedule_turn: AsyncMock | None = None
+) -> dict[str, AsyncMock]:
+    """Fire *args* into its chat, the existing one or, with no session id, a
+    new one, with the dispatch mocked (or *schedule_turn*, such as one a busy
+    slot refuses)."""
+    mocks = {"schedule_turn": schedule_turn or AsyncMock()}
+    # The chat is in the job's own scope, or the fire refuses it as moved.
+    session = MagicMock(
+        archived_at=None,
+        organization_id=args.organization_id,
+        team_id=args.team_id,
+        session_id=args.session_id or "new-session",
+        expert_id=None,
+    )
     session.metadata.llm_auth_provider = "platform"
     with (
         patch(f"{_SCHEDULER_PATH}.get_chat_session", AsyncMock(return_value=session)),
+        patch(
+            f"{_SCHEDULER_PATH}.resolve_default_chat_route",
+            AsyncMock(return_value=("platform", None)),
+        ),
+        patch(
+            f"{_SCHEDULER_PATH}.create_chat_session", AsyncMock(return_value=session)
+        ),
         patch(f"{_SCHEDULER_PATH}.schedule_turn", mocks["schedule_turn"]),
     ):
         await _execute_copilot_turn(**args.model_dump(mode="json"))
@@ -2884,6 +3924,27 @@ async def test_a_skipped_run_tells_its_chat_why(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("refuse", "expected"),
+    [
+        (_over_a_cap, [("daily", "refused", "schedule")]),
+        (_paywalled, []),
+        (_limits_unreadable, []),
+    ],
+    ids=["over-a-cap", "paywalled", "brown-out"],
+)
+async def test_only_a_run_skipped_on_a_usage_limit_is_sent_to_posthog(
+    owner_gate, post_notice, chat_blocked_events, refuse, expected
+):
+    refuse(owner_gate)
+    await _fire_hourly("session-1", "platform")
+
+    assert [
+        (e["limit"], e["outcome"], e["surface"]) for e in chat_blocked_events
+    ] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "refuse", [_limits_unreadable, _lookup_fails], ids=["brown-out", "lookup-fails"]
 )
 async def test_a_run_skipped_by_our_outage_tells_nobody(
@@ -2893,6 +3954,238 @@ async def test_a_run_skipped_by_our_outage_tells_nobody(
     await _fire_hourly("session-1", "platform")
 
     post_notice.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "session_id", [None, "session-1"], ids=["fresh-chat", "existing-chat"]
+)
+async def test_a_scheduled_chat_in_an_org_whose_plan_ended_pauses_until_renewed(
+    owner_gate, post_notice, session_id
+):
+    """Its organization's banner already says why, so no note piles up in the
+    chat each week; nothing is deleted, and it fires again by itself once an
+    admin extends the plan."""
+    _plan_ended(owner_gate)
+
+    paused = await _fire_hourly(session_id, "platform")
+
+    paused["schedule_turn"].assert_not_awaited()
+    paused["create_chat_session"].assert_not_awaited()
+    paused["_self_delete_copilot_turn_schedule"].assert_not_awaited()
+    post_notice.assert_not_awaited()
+
+    owner_gate.org_plan_has_ended.return_value = False  # the plan is renewed
+    renewed = await _fire_hourly(session_id, "platform")
+
+    renewed["schedule_turn"].assert_awaited_once()
+
+
+_RETRY_COUNTS = (
+    "cap_retry_count",
+    "expert_lookup_retry_count",
+    "plan_lookup_retry_count",
+    "limits_retry_count",
+    "usage_wait_count",
+)
+
+
+def test_every_retry_count_of_a_turn_job_is_in_the_one_list():
+    """The retry path and the plan hold read ``_RETRY_COUNT_FIELDS``: a count
+    missing from it would be lost on a retry, or carry across the hold."""
+    counts = {
+        name
+        for name in CopilotTurnJobArgs.model_fields
+        if name.endswith(("_retry_count", "_wait_count"))
+    }
+
+    assert counts == set(_RETRY_COUNT_FIELDS.values())
+
+
+@pytest.mark.asyncio
+async def test_a_follow_up_held_for_its_plan_is_recorded_as_created_once():
+    """Each hourly re-check puts the held one-shot back as a new job. The
+    feed and the schedule metrics count the follow-up its owner set, once,
+    not once an hour for 90 days."""
+    service = Scheduler(register_system_tasks=False)
+    job = MagicMock(id="job", next_run_time=None)
+    job.name = "job"
+    client = MagicMock(
+        add_copilot_turn_schedule=AsyncMock(
+            side_effect=lambda **kwargs: service.add_copilot_turn_schedule(**kwargs)
+        )
+    )
+    with (
+        patch.object(service, "_persist_schedule", return_value=job) as persist,
+        patch("backend.executor.schedule_events.record_schedule_created") as record,
+        patch(f"{_SCHEDULER_PATH}.get_scheduler_client", return_value=client),
+    ):
+        service.add_copilot_turn_schedule(
+            user_id="user-1",
+            session_id="session-1",
+            message="check CI",
+            run_at=datetime.now(tz=timezone.utc) + timedelta(hours=1),
+            user_timezone="UTC",
+        )
+        for _ in range(3):
+            held = persist.call_args.kwargs["job_args"]
+            assert await _hold_one_shot_until_plan_renewed(held)
+
+    assert persist.call_count == 4
+    record.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "retry",
+    [
+        _reschedule_one_shot_after_cap,
+        functools.partial(
+            _reschedule_one_shot_after_usage,
+            resets_at=datetime.now(tz=timezone.utc) + timedelta(hours=3),
+        ),
+        _reschedule_one_shot_after_limits_unreadable,
+        _reschedule_one_shot_after_plan_unreadable,
+    ],
+    ids=["busy-slot", "used-up-limit", "unreadable-limits", "unreadable-plan"],
+)
+async def test_a_follow_up_retried_after_a_refused_fire_is_recorded_again(retry):
+    """Each retry is a new job, which the feed and the schedule metrics count
+    as they always have; only the plan hold's hourly re-checks aren't."""
+    service = Scheduler(register_system_tasks=False)
+    job = MagicMock(id="job", next_run_time=None)
+    job.name = "job"
+    client = MagicMock(
+        add_copilot_turn_schedule=AsyncMock(
+            side_effect=lambda **kwargs: service.add_copilot_turn_schedule(**kwargs)
+        )
+    )
+    with (
+        patch.object(service, "_persist_schedule", return_value=job) as persist,
+        patch("backend.executor.schedule_events.record_schedule_created") as record,
+        patch(f"{_SCHEDULER_PATH}.get_scheduler_client", return_value=client),
+    ):
+        service.add_copilot_turn_schedule(
+            user_id="user-1",
+            session_id="session-1",
+            message="check CI",
+            run_at=datetime.now(tz=timezone.utc) + timedelta(hours=1),
+            user_timezone="UTC",
+        )
+        await retry(persist.call_args.kwargs["job_args"])
+
+    assert persist.call_count == 2
+    assert record.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_follow_up_whose_plan_ends_again_after_its_renewal_is_held_from_zero(
+    owner_gate, post_notice, chat_blocked_events
+):
+    """A renewal starts the hold's 90 days over. Here the first fire after it
+    finds the daily limit used up and waits for the reset, and the plan ends
+    again before then: carried on, the earlier hold's checks would drop the
+    follow-up that much sooner."""
+    client = AsyncMock()
+    job = _args(run_at=_ONE_SHOT["run_at"], plan_ended_wait_count=40)
+    resets_at = datetime.now(tz=timezone.utc) + timedelta(hours=3)
+    owner_gate.check_rate_limit.side_effect = RateLimitExceeded("daily", resets_at)
+
+    with patch(f"{_SCHEDULER_PATH}.get_scheduler_client", return_value=client):
+        await _fire(job)
+        waits = client.add_copilot_turn_schedule.await_args.kwargs
+        assert waits["usage_wait_count"] == 1
+        job = job.model_copy(
+            update={
+                count: waits[count]
+                for count in (*_RETRY_COUNTS, "plan_ended_wait_count")
+            }
+        )
+
+        _plan_ended(owner_gate)
+        await _fire(job)
+
+    held = client.add_copilot_turn_schedule.await_args.kwargs
+    assert held["plan_ended_wait_count"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "session_id", [None, "session-1"], ids=["new-chat", "existing-chat"]
+)
+@pytest.mark.parametrize("refused_by", ["used-up-limit", "busy-slot"])
+@pytest.mark.parametrize("plan, hold_count_after", [("renewed", 0), ("unreadable", 40)])
+async def test_only_a_plan_read_as_live_starts_a_held_follow_ups_hold_over(
+    owner_gate,
+    post_notice,
+    chat_blocked_events,
+    refused_by,
+    plan,
+    hold_count_after,
+    session_id,
+):
+    """A fire 40 checks into a hold finds the plan renewed, or can't read it
+    and lets the turn through; either way a used-up daily limit or a busy slot
+    then refuses the turn, and it is retried. Only a plan read as live starts
+    the hold over: after an outage the retry keeps the hold's checks, so its
+    90 days still end on time. A follow-up into a new chat is admitted before
+    the chat is made, and keeps to the same rule."""
+    client = AsyncMock()
+    if plan == "unreadable":
+        owner_gate.org_plan_has_ended.side_effect = ConnectionError(
+            "database unavailable"
+        )
+    dispatch = AsyncMock()
+    if refused_by == "used-up-limit":
+        owner_gate.check_rate_limit.side_effect = RateLimitExceeded(
+            "daily", datetime.now(tz=timezone.utc) + timedelta(hours=3)
+        )
+    else:
+        dispatch.side_effect = ConcurrentTurnLimitError("busy")
+
+    with patch(f"{_SCHEDULER_PATH}.get_scheduler_client", return_value=client):
+        await _fire(
+            _args(
+                session_id=session_id,
+                run_at=_ONE_SHOT["run_at"],
+                plan_ended_wait_count=40,
+            ),
+            schedule_turn=dispatch,
+        )
+
+    retried = client.add_copilot_turn_schedule.await_args.kwargs
+    assert retried["plan_ended_wait_count"] == hold_count_after
+
+
+@pytest.mark.asyncio
+async def test_each_hourly_recheck_of_a_held_one_shot_starts_its_retries_over():
+    """An unreadable plan an hour into the hold and another a month later are
+    two outages. Carried across the hold, the second would drop the one-shot,
+    and switch its routine off, so it would never run after the renewal."""
+    client = AsyncMock()
+    held = _args(
+        plan_ended_wait_count=5,
+        cap_retry_count=_MAX_CAP_RETRIES,
+        expert_lookup_retry_count=_MAX_EXPERT_LOOKUP_RETRIES,
+        plan_lookup_retry_count=_MAX_PLAN_LOOKUP_RETRIES,
+        limits_retry_count=_MAX_LIMITS_RETRIES,
+        usage_wait_count=_MAX_USAGE_WAITS,
+    )
+    with patch(f"{_SCHEDULER_PATH}.get_scheduler_client", return_value=client):
+        assert await _hold_one_shot_until_plan_renewed(held)
+        put_back = client.add_copilot_turn_schedule.await_args.kwargs
+        next_check = held.model_copy(
+            update={
+                count: put_back[count]
+                for count in (*_RETRY_COUNTS, "plan_ended_wait_count")
+            }
+        )
+
+        # The next check can't read the plan: tried again, not dropped.
+        assert await _reschedule_one_shot_after_plan_unreadable(next_check)
+
+    assert [put_back[count] for count in _RETRY_COUNTS] == [0] * len(_RETRY_COUNTS)
+    assert put_back["plan_ended_wait_count"] == 6
 
 
 @pytest.mark.asyncio
@@ -2911,7 +4204,7 @@ async def test_a_banned_owners_run_is_skipped_and_its_chat_told_nothing(
     when the ban is lifted, a one-shot is dropped as a paywalled one is, and
     nothing is posted into its chats."""
     with (
-        patch(f"{_TURN_QUEUE_PATH}.is_user_banned", AsyncMock(return_value=True)),
+        patch(f"{_TURN_QUEUE_PATH}.is_user_refused", AsyncMock(return_value=True)),
         caplog.at_level(logging.INFO, logger=_SCHEDULER_PATH),
     ):
         mocks = await _fire(_args(**timing))
@@ -2928,15 +4221,30 @@ async def test_a_routine_is_named_by_its_title_and_keyed_by_its_id(
 ):
     _paywalled(owner_gate)
     routine = ExpertRoutine(
-        id="routine-1", title="Morning briefing", prompt="Brief me.", enabled=True
+        id="routine-1",
+        title="Morning briefing",
+        prompt="Brief me.",
+        enabled=True,
+        user_id="user-1",
+        organization_id="routine-org",
     )
     store = MagicMock(get_routine=AsyncMock(return_value=routine))
     with patch(f"{_SCHEDULER_PATH}.experts_db", return_value=store):
-        await _fire(_args(routine_id="routine-1", run_at=None, cron="0 6 * * *"))
+        await _fire(
+            _args(
+                routine_id="routine-1",
+                organization_id="routine-org",
+                run_at=None,
+                cron="0 6 * * *",
+            )
+        )
 
     kwargs = post_notice.call_args.kwargs
     assert kwargs["schedule_key"] == "routine-1"
     assert kwargs["title"] == "Morning briefing"
+    # A note opening a chat opens it where the routine's run would have gone.
+    assert kwargs["organization_id"] == "routine-org"
+    assert kwargs["team_id"] is None
 
 
 @pytest.mark.asyncio
@@ -2963,10 +4271,19 @@ async def test_a_routine_is_offered_less_often_by_all_of_its_times(
         prompt="Review the week.",
         crons=["0 9 * * mon", "0 9 * * thu"],
         enabled=True,
+        user_id="user-1",
+        organization_id="routine-org",
     )
     store = MagicMock(get_routine=AsyncMock(return_value=routine))
     with patch(f"{_SCHEDULER_PATH}.experts_db", return_value=store):
-        await _fire(_args(routine_id="routine-1", run_at=None, cron="0 9 * * mon"))
+        await _fire(
+            _args(
+                routine_id="routine-1",
+                organization_id="routine-org",
+                run_at=None,
+                cron="0 9 * * mon",
+            )
+        )
 
     actions = [action.kind for action in post_notice.call_args.args[0].actions]
     assert actions == ["link", "run_less_often"]
@@ -3001,7 +4318,13 @@ async def test_a_skipped_one_shot_logs_what_became_of_it(
 ):
     _lookup_fails(owner_gate)
     args = _args(plan_lookup_retry_count=0 if budget_left else _MAX_PLAN_LOOKUP_RETRIES)
-    session = MagicMock(session_id="session-1", expert_id=None)
+    session = MagicMock(
+        archived_at=None,
+        organization_id=None,
+        team_id=None,
+        session_id="session-1",
+        expert_id=None,
+    )
     session.metadata.llm_auth_provider = "platform"
     with (
         patch(f"{_SCHEDULER_PATH}.get_chat_session", AsyncMock(return_value=session)),
@@ -3059,6 +4382,28 @@ def test_graph_schedule_rejects_blank_names_before_validation_or_persistence(nam
         )
     run.assert_not_called()
     persist.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "existing, registered",
+    [
+        (None, True),
+        (CronTrigger(hour=0, minute=5, timezone=ZoneInfo("UTC")), False),
+        (CronTrigger(hour=3, minute=0, timezone=ZoneInfo("UTC")), True),
+    ],
+    ids=["missing", "unchanged", "changed"],
+)
+def test_an_unchanged_no_plan_report_job_keeps_its_overdue_run(
+    set_platform_payment, existing, registered
+):
+    set_platform_payment(True)
+    sched = Scheduler.__new__(Scheduler)
+    sched.scheduler = MagicMock()
+    sched.scheduler.get_job.return_value = existing and MagicMock(trigger=existing)
+
+    Scheduler._register_no_plan_activity_report(sched)
+
+    assert sched.scheduler.add_job.called == registered
 
 
 class TestPostHogLifecycleSweepRegistration:

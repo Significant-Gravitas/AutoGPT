@@ -10,6 +10,7 @@ import { ACCORDION_PANEL, accordionState, PANEL_REVEAL } from "./accordion";
 import type { ChainRow } from "./helpers";
 import { ProviderIcon, RowIcon } from "./RowIcon";
 import { useSubSessionEffectiveStatus } from "./SubSessionLive";
+import { StepClock } from "./StepClock";
 import { SwapText } from "./SwapText";
 import { HeldTag } from "./HeldCallRowParts";
 import { heldShowsOwnCall } from "./heldRow";
@@ -39,7 +40,7 @@ function ReasoningStream({ text, live }: ReasoningStreamProps) {
         "text-body-sm leading-5 text-foreground-subtle",
         live
           ? "max-h-24 overflow-hidden [mask-image:linear-gradient(to_bottom,transparent_0,black_16px,black_100%)]"
-          : "max-h-64 overflow-y-auto scrollbar-none",
+          : "scrollbar-none max-h-64 overflow-y-auto",
       )}
     >
       <p className="whitespace-pre-wrap">{text}</p>
@@ -51,6 +52,12 @@ interface Props {
   row: ChainRow;
   isLast: boolean;
   readOnly?: boolean;
+  /** The user opened this row and hasn't closed it. The collapsed chain can
+   *  unmount a row and show it again later, so it mounts open. */
+  userOpened?: boolean;
+  /** The user opened or closed the row. A row opening itself (an action, a
+   *  browser step, a live teammate) is not reported. */
+  onToggle?: (open: boolean) => void;
 }
 
 const SUB_SESSION_TOOLS = new Set([
@@ -76,8 +83,27 @@ function isLiveSubSessionRow(row: ChainRow): boolean {
   );
 }
 
-export function ChainRowView({ row, isLast, readOnly = false }: Props) {
-  const [open, setOpen] = useState(row.requiresAction === true);
+/** Whether the row has a card to open. A row without one has no toggle, so
+ *  nothing can close it. */
+export function rowHasContent(row: ChainRow): boolean {
+  if (row.category === "reasoning") return !!row.reasoningText;
+  return (
+    !row.supersededSubSession &&
+    ((row.output !== undefined && row.output !== "" && !row.emptyResult) ||
+      isLiveSubSessionRow(row) ||
+      !!row.held?.card ||
+      heldShowsOwnCall(row))
+  );
+}
+
+export function ChainRowView({
+  row,
+  isLast,
+  readOnly = false,
+  userOpened = false,
+  onToggle,
+}: Props) {
+  const [open, setOpen] = useState(row.requiresAction === true || userOpened);
   const isReasoning = row.category === "reasoning";
   const artifactPanelOpen = useCopilotUIStore((s) => s.artifactPanel.isOpen);
 
@@ -111,6 +137,7 @@ export function ChainRowView({ row, isLast, readOnly = false }: Props) {
       ? output.sub_session_id
       : null,
     isSubTool && typeof output?.status === "string" ? output.status : null,
+    isSubTool && typeof output?.background_task_id === "string",
   );
   // "unknown" means the poll died, not that the teammate finished — the row
   // only has a running label and a done label, and claiming a result landed
@@ -124,13 +151,7 @@ export function ChainRowView({ row, isLast, readOnly = false }: Props) {
     );
   const liveReasoning =
     isReasoning && row.state === "running" && !!row.reasoningText;
-  const hasContent = isReasoning
-    ? !!row.reasoningText
-    : !row.supersededSubSession &&
-      ((row.output !== undefined && row.output !== "" && !row.emptyResult) ||
-        liveSubSession ||
-        !!row.held?.card ||
-        heldShowsOwnCall(row));
+  const hasContent = rowHasContent(row);
   const showContent = liveReasoning || (open && hasContent);
   const rowText = (
     <SwapText
@@ -141,7 +162,7 @@ export function ChainRowView({ row, isLast, readOnly = false }: Props) {
       }
       shimmer={row.state === "running" || stillWorking}
       className={cn(
-        "max-w-full text-sm transition-colors duration-300",
+        "max-w-full text-body transition-colors duration-300",
         row.state === "error"
           ? "text-error"
           : row.held &&
@@ -155,6 +176,22 @@ export function ChainRowView({ row, isLast, readOnly = false }: Props) {
   const heldTag = row.held ? (
     <HeldTag state={row.held.state} read={row.held.read} />
   ) : null;
+  const stepClock =
+    row.state === "running" &&
+    !isReasoning &&
+    !liveSubSession &&
+    row.held?.state !== "waiting" ? (
+      <StepClock stepKey={row.key} />
+    ) : null;
+
+  function handleToggle() {
+    // The click asks for the opposite of what is shown. A live reasoning row
+    // shows its text whatever `open` says, so toggling `open` there would
+    // open, and keep, the row the user meant to close.
+    const next = !showContent;
+    setOpen(next);
+    onToggle?.(next);
+  }
 
   return (
     <div className="flex items-stretch gap-2.5">
@@ -181,18 +218,21 @@ export function ChainRowView({ row, isLast, readOnly = false }: Props) {
         {hasContent ? (
           <button
             type="button"
-            onClick={() => setOpen(!open)}
+            onClick={handleToggle}
             aria-expanded={showContent}
             className="group/row flex h-7 min-w-0 items-center gap-1.5"
           >
             {rowText}
             {heldTag}
+            {stepClock}
             {!liveReasoning && (
               <Icon
                 icon={ArrowDown01Icon}
                 size={10}
+                tone="disabled"
+                motion="transform"
                 className={cn(
-                  "shrink-0 text-foreground-disabled transition-transform duration-300 ease-out-quint group-hover/row:text-foreground-tertiary",
+                  "shrink-0 group-hover/row:text-foreground-tertiary",
                   open && "rotate-180",
                 )}
               />
@@ -202,13 +242,11 @@ export function ChainRowView({ row, isLast, readOnly = false }: Props) {
           <div className="flex h-7 items-center gap-1.5">
             {rowText}
             {heldTag}
+            {stepClock}
           </div>
         )}
         {row.detail && (
-          <p
-            // TODO(tokens): no exact role for text-red-400
-            className="animate-fade-in truncate text-xs text-red-400 motion-reduce:animate-none"
-          >
+          <p className="animate-fade-in truncate text-caption text-error motion-reduce:animate-none">
             {row.detail}
           </p>
         )}
@@ -220,7 +258,7 @@ export function ChainRowView({ row, isLast, readOnly = false }: Props) {
           >
             <div
               className={cn(
-                "px-px pb-px pt-1.5",
+                "px-px pt-1.5 pb-px",
                 showContent && PANEL_REVEAL,
                 hidesOutputFromReplay(row) && HIDDEN_FROM_REPLAY,
               )}

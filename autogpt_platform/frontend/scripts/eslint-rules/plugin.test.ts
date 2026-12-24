@@ -152,3 +152,96 @@ tester.run(
     ],
   },
 );
+
+tester.run(
+  "no-is-visible-timeout",
+  plugin.rules["no-is-visible-timeout"] as unknown as TesterRule,
+  {
+    valid: [
+      "async function f(dialog) { if (await dialog.isVisible()) await dialog.click(); }",
+      'async function f(dialog) { await dialog.waitFor({ state: "visible", timeout: 5000 }); }',
+      "async function f(dialog) { await expect(dialog).toBeVisible({ timeout: 5000 }); }",
+      "async function f(dialog) { await expect(dialog).toBeHidden({ timeout: 5000 }); }",
+      // These wait for the element, so their timeout is real.
+      "async function f(button) { return button.isEnabled({ timeout: 5000 }); }",
+      "async function f(box) { return box.isChecked({ timeout: 5000 }); }",
+      // A helper of our own with the name, called as a function.
+      "async function f(el) { await isVisible(el, { timeout: 5000 }); }",
+      "async function f(page) { return page.isVisible('#run', { strict: true }); }",
+    ],
+    invalid: [
+      {
+        code: "async function f(dialog) { if (await dialog.isVisible({ timeout: 5000 })) await dialog.click(); }",
+        errors: [
+          {
+            message:
+              /`isVisible\(\)` answers at once.*waitFor\(\{ state: "visible", timeout \}\).*toBeVisible\(\)/,
+          },
+        ],
+      },
+      {
+        code: "async function f(toast) { return toast.isHidden({ timeout: 500 }); }",
+        errors: [
+          {
+            message:
+              /`isHidden\(\)` answers at once.*waitFor\(\{ state: "hidden", timeout \}\).*toBeHidden\(\)/,
+          },
+        ],
+      },
+      {
+        code: "async function f(row) { return row.isVisible({ timeout: 5000 }).catch(() => false); }",
+        errors: [{ message: /answers at once/ }],
+      },
+      {
+        code: "async function f(page, timeout) { return page.locator('h1').first().isVisible({ timeout }); }",
+        errors: [{ message: /answers at once/ }],
+      },
+      {
+        code: "async function f(page) { return page.isVisible('#run', { strict: true, timeout: 100 }); }",
+        errors: [{ message: /answers at once/ }],
+      },
+      {
+        code: "async function f(frame) { return frame.isHidden('#run', { 'timeout': 100 }); }",
+        errors: [{ message: /answers at once/ }],
+      },
+      {
+        code: "async function f(dialog) { return dialog?.isVisible({ timeout: 100 }); }",
+        errors: [{ message: /answers at once/ }],
+      },
+      {
+        code: "async function f(dialog) { return dialog['isVisible']({ timeout: 100 }); }",
+        errors: [{ message: /answers at once/ }],
+      },
+    ],
+  },
+);
+
+tester.run(
+  "no-networkidle",
+  plugin.rules["no-networkidle"] as unknown as TesterRule,
+  {
+    valid: [
+      'async function open(page) { await page.waitForLoadState("domcontentloaded"); }',
+      'async function open(page) { await page.getByTestId("store-card").waitFor(); }',
+      "async function open(page, state) { await page.waitForLoadState(`${state}`); }",
+    ],
+    invalid: [
+      {
+        code: 'async function open(page) { await page.waitForLoadState("networkidle"); }',
+        errors: [{ message: /ready signal/ }],
+      },
+      {
+        code: 'async function open(page) { await page.goto("/", { waitUntil: "networkidle" }); }',
+        errors: [{ message: /ready signal/ }],
+      },
+      {
+        code: "async function open(page) { await page.waitForLoadState(`networkidle`); }",
+        errors: [{ message: /ready signal/ }],
+      },
+      {
+        code: "async function open(page) { await page.waitForLoadState(String.raw`networkidle`); }",
+        errors: [{ message: /ready signal/ }],
+      },
+    ],
+  },
+);

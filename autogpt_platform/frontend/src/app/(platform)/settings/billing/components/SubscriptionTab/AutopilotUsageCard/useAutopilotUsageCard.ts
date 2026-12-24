@@ -63,7 +63,7 @@ export function useAutopilotUsageCard() {
     isTrial: experience.isActiveTrial,
     lifetime: experience.isLifetimeTrial,
     blocked: experience.blocked,
-    inactive: experience.tier === "NO_TIER",
+    inactive: experience.tier === "NO_TIER" && !experience.isTeamPlan,
     hasUsage: Boolean(featured || secondary),
     unlimited: Boolean(
       usage &&
@@ -75,7 +75,7 @@ export function useAutopilotUsageCard() {
 }
 
 const USAGE_STATUS = {
-  reached: { label: "Allowance reached", className: "text-orange-700" },
-  low: { label: "Running low", className: "text-warning-foreground" },
-  plenty: { label: "Plenty left", className: "text-foreground-tertiary" },
-};
+  reached: { label: "Allowance reached", tone: "warning" },
+  low: { label: "Running low", tone: "warning" },
+  plenty: { label: "Plenty left", tone: "muted" },
+} as const;

@@ -1,11 +1,16 @@
 import { Key, storage } from "@/services/storage/local-storage";
 import { create } from "zustand";
-import { clearContentCache } from "./components/ArtifactPanel/components/useArtifactContent";
+import {
+  clearContentCache,
+  forgetArtifactContent,
+} from "./components/ArtifactPanel/components/useArtifactContent";
 import { parseSessionIDs } from "./helpers";
 
 export interface DeleteTarget {
   id: string;
   title: string | null | undefined;
+  organizationId: string | null;
+  teamId: string | null;
 }
 
 /**
@@ -24,6 +29,7 @@ export interface ExpertArtifact {
   kind: "hire" | "raise" | "update" | null;
   name: string;
   role: string | null;
+  jobTitle?: string | null;
   color: string | null;
   tagline: string | null;
   about: string | null;
@@ -56,6 +62,17 @@ export interface ArtifactRef {
   sizeBytes?: number;
   /** Set when the ref is an expert rather than a workspace file. */
   expert?: ExpertArtifact;
+  /** Set once Otto has overwritten the file: the id it had when the panel first
+   *  showed it. Versions sharing this are one document to the panel: same place
+   *  on the page, same source view. */
+  documentId?: string;
+  organizationId?: string | null;
+  teamId?: string | null;
+}
+
+interface ArtifactTenantScope {
+  organizationId: string | null;
+  teamId: string | null;
 }
 
 /** The live desktop behind a chat, as `start_desktop` reports it. */
@@ -109,6 +126,18 @@ export interface ContextPanelExpert {
   name: string;
 }
 
+export type NewChatExecutionTarget =
+  | { kind: "cloud" }
+  | {
+      kind: "local";
+      machineID: string | null;
+      machineLabel: string | null;
+      connectionID: string | null;
+      browseID: string | null;
+      directoryRef: string | null;
+      displayPath: string | null;
+    };
+
 const isClient = typeof window !== "undefined";
 
 function getPersistedOpen(): boolean {
@@ -122,6 +151,21 @@ export function getPersistedNotificationsEnabled(): boolean {
     storage.get(Key.COPILOT_NOTIFICATIONS_ENABLED) === "true" &&
     typeof Notification !== "undefined" &&
     Notification.permission === "granted"
+  );
+}
+
+export function hasStoredNotificationsOn(): boolean {
+  return isClient && storage.get(Key.COPILOT_NOTIFICATIONS_ENABLED) === "true";
+}
+
+// A stored "false" is an off the user chose (an off the browser forced, a
+// revoked permission, removes the key instead), so it counts like dismissing
+// the turn-on banner.
+export function getPersistedNotificationBannerDismissed(): boolean {
+  return (
+    isClient &&
+    (storage.get(Key.COPILOT_NOTIFICATION_BANNER_DISMISSED) === "true" ||
+      storage.get(Key.COPILOT_NOTIFICATIONS_ENABLED) === "false")
   );
 }
 
@@ -227,11 +271,18 @@ interface CopilotUIState {
 
   isNotificationsEnabled: boolean;
   setNotificationsEnabled: (enabled: boolean) => void;
+  /** Off because the browser no longer allows notifications, not a choice. */
+  forgetNotificationsEnabled: () => void;
+
+  isNotificationBannerDismissed: boolean;
+  dismissNotificationBanner: () => void;
 
   isSoundEnabled: boolean;
   toggleSound: () => void;
 
   // Artifact panel
+  artifactTenantScope: ArtifactTenantScope | null;
+  setArtifactTenantScope: (scope: ArtifactTenantScope | null) => void;
   artifactPanel: ArtifactPanelState;
   // `persist: false` skips the localStorage write — used by the public
   // /tour demo so a scripted open/close never leaks into the panel state
@@ -241,6 +292,9 @@ interface CopilotUIState {
   clearArtifactPreview: () => void;
   resetArtifactPanel: () => void;
   goBackArtifact: () => void;
+  /** Otto overwrote `replacedFileId`, whose id is now dead: every ref the panel
+   *  holds to it becomes `next`. Opens nothing and adds no history. */
+  followArtifactOverwrite: (replacedFileId: string, next: ArtifactRef) => void;
   toggleContextPanel: () => void;
   /** Opens the panel on `tab`, or closes it if that tab is already showing. */
   toggleContextPanelTab: (tab: ContextPanelTab) => void;
@@ -289,6 +343,14 @@ interface CopilotUIState {
   isDryRun: boolean;
   setIsDryRun: (enabled: boolean) => void;
 
+  newChatExecutionTarget: NewChatExecutionTarget;
+  setNewChatExecutionTarget: (target: NewChatExecutionTarget) => void;
+  resetNewChatExecutionTarget: () => void;
+  isExecutionTargetPickerOpen: boolean;
+  setExecutionTargetPickerOpen: (open: boolean) => void;
+  executionTargetError: string | null;
+  setExecutionTargetError: (error: string | null) => void;
+
   clearCopilotLocalData: () => void;
 }
 
@@ -302,6 +364,22 @@ let _autoOpenUserClosed = false;
 // Whether the computer face was opened over a closed panel, so leaving it
 // closes the panel again instead of revealing a tab nobody had open.
 let _computerOverClosedPanel = false;
+
+function sameArtifactScope(a: ArtifactRef, b: ArtifactRef) {
+  return a.organizationId === b.organizationId && a.teamId === b.teamId;
+}
+
+function withArtifactScope(
+  ref: ArtifactRef,
+  scope: ArtifactTenantScope | null,
+): ArtifactRef {
+  if ("organizationId" in ref || "teamId" in ref || scope === null) return ref;
+  return {
+    ...ref,
+    organizationId: scope.organizationId,
+    teamId: scope.teamId,
+  };
+}
 
 export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
   initialPrompt: null,
@@ -372,8 +450,23 @@ export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
 
   isNotificationsEnabled: getPersistedNotificationsEnabled(),
   setNotificationsEnabled: (enabled) => {
+    // An "off" stored before the banner existed is its only record of being
+    // dismissed; keep that record once the stored "false" is replaced.
+    if (enabled && getPersistedNotificationBannerDismissed()) {
+      storage.set(Key.COPILOT_NOTIFICATION_BANNER_DISMISSED, "true");
+    }
     storage.set(Key.COPILOT_NOTIFICATIONS_ENABLED, String(enabled));
     set({ isNotificationsEnabled: enabled });
+  },
+  forgetNotificationsEnabled: () => {
+    storage.clean(Key.COPILOT_NOTIFICATIONS_ENABLED);
+    set({ isNotificationsEnabled: false });
+  },
+
+  isNotificationBannerDismissed: getPersistedNotificationBannerDismissed(),
+  dismissNotificationBanner: () => {
+    storage.set(Key.COPILOT_NOTIFICATION_BANNER_DISMISSED, "true");
+    set({ isNotificationBannerDismissed: true });
   },
 
   isSoundEnabled:
@@ -386,6 +479,25 @@ export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
     }),
 
   // Artifact panel
+  artifactTenantScope: null,
+  setArtifactTenantScope: (scope) =>
+    set((state) => {
+      if (
+        state.artifactTenantScope?.organizationId === scope?.organizationId &&
+        state.artifactTenantScope?.teamId === scope?.teamId
+      ) {
+        return state;
+      }
+      return {
+        artifactTenantScope: scope,
+        artifactPanel: {
+          ...state.artifactPanel,
+          activeArtifact: null,
+          history: [],
+          lastArtifact: null,
+        },
+      };
+    }),
   artifactPanel: {
     isOpen: getPersistedOpen(),
     activeArtifact: null,
@@ -398,11 +510,16 @@ export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
   },
   openArtifact: (ref, opts) =>
     set((state) => {
+      const scopedRef = withArtifactScope(ref, state.artifactTenantScope);
       const { activeArtifact, history: prevHistory } = state.artifactPanel;
       const topOfHistory = prevHistory[prevHistory.length - 1];
-      const isReturningToTop = topOfHistory?.id === ref.id;
+      const isReturningToTop =
+        topOfHistory?.id === scopedRef.id &&
+        sameArtifactScope(topOfHistory, scopedRef);
       const shouldPushHistory =
-        activeArtifact != null && activeArtifact.id !== ref.id;
+        activeArtifact != null &&
+        (activeArtifact.id !== scopedRef.id ||
+          !sameArtifactScope(activeArtifact, scopedRef));
       const MAX_HISTORY = 25;
       const history = isReturningToTop
         ? prevHistory.slice(0, -1)
@@ -411,11 +528,19 @@ export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
           : prevHistory;
       if (isClient && opts?.persist !== false)
         storage.set(Key.COPILOT_CONTEXT_PANEL_OPEN, "true");
+      // A card for the version already open must not make it a new document.
+      const documentId =
+        activeArtifact?.id === scopedRef.id &&
+        sameArtifactScope(activeArtifact, scopedRef)
+          ? activeArtifact.documentId
+          : undefined;
       return {
         artifactPanel: {
           ...state.artifactPanel,
           isOpen: true,
-          activeArtifact: ref,
+          activeArtifact: documentId
+            ? { ...scopedRef, documentId, sourceUrl: activeArtifact!.sourceUrl }
+            : scopedRef,
           history,
           mode: "artifact",
           // A document opened over the computer face takes the panel; the
@@ -560,6 +685,28 @@ export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
         },
       };
     }),
+  followArtifactOverwrite: (replacedFileId, next) => {
+    const { activeArtifact, history } = get().artifactPanel;
+    const matches = (ref: ArtifactRef) =>
+      ref.id === replacedFileId && sameArtifactScope(ref, next);
+    if (!(activeArtifact && matches(activeArtifact)) && !history.some(matches))
+      return;
+    forgetArtifactContent({ ...next, id: replacedFileId });
+    const follow = (ref: ArtifactRef) =>
+      matches(ref) ? { ...next, documentId: ref.documentId ?? ref.id } : ref;
+    const followedActive = activeArtifact && follow(activeArtifact);
+    set((state) => ({
+      artifactPanel: {
+        ...state.artifactPanel,
+        activeArtifact: followedActive,
+        // An old card clicked mid-turn pushes the new version onto the back
+        // stack; following would then leave Back going nowhere.
+        history: history
+          .map(follow)
+          .filter((ref) => ref.id !== followedActive?.id),
+      },
+    }));
+  },
   toggleContextPanel: () =>
     set((state) => {
       const nextOpen = !state.artifactPanel.isOpen;
@@ -684,7 +831,10 @@ export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
       const active = get().artifactPanel.activeArtifact;
       if (active?.id === ref.id && !active.mimeType && ref.mimeType) {
         set((state) => ({
-          artifactPanel: { ...state.artifactPanel, activeArtifact: ref },
+          artifactPanel: {
+            ...state.artifactPanel,
+            activeArtifact: withArtifactScope(ref, state.artifactTenantScope),
+          },
         }));
       }
       return;
@@ -727,6 +877,21 @@ export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
     set({ isDryRun: enabled });
   },
 
+  newChatExecutionTarget: { kind: "cloud" },
+  setNewChatExecutionTarget: (target) =>
+    set({ newChatExecutionTarget: target }),
+  resetNewChatExecutionTarget: () =>
+    set({
+      newChatExecutionTarget: { kind: "cloud" },
+      isExecutionTargetPickerOpen: false,
+      executionTargetError: null,
+    }),
+  isExecutionTargetPickerOpen: false,
+  setExecutionTargetPickerOpen: (open) =>
+    set({ isExecutionTargetPickerOpen: open }),
+  executionTargetError: null,
+  setExecutionTargetError: (error) => set({ executionTargetError: error }),
+
   clearCopilotLocalData: () => {
     clearContentCache();
     _autoOpenKnownIds.clear();
@@ -746,12 +911,14 @@ export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
     // was removed does not keep a dead entry forever.
     storage.clean(Key.COPILOT_MODE);
     storage.clean(Key.COPILOT_MODEL);
+    storage.clean(Key.COPILOT_LOCAL_PC_WARNING_ACKED);
     set({
       completedSessionIDs: new Set<string>(),
       contextPanelWidth: DEFAULT_PANEL_WIDTH,
       artifactPanelWidth: DEFAULT_ARTIFACT_PANEL_WIDTH,
       isSearchOpen: false,
       isNotificationsEnabled: false,
+      isNotificationBannerDismissed: false,
       isSoundEnabled: true,
       contextPanelExpert: null,
       artifactPanel: {
@@ -767,6 +934,9 @@ export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
       copilotLlmModel: "standard",
       copilotLlmAuth: null,
       isDryRun: false,
+      newChatExecutionTarget: { kind: "cloud" },
+      isExecutionTargetPickerOpen: false,
+      executionTargetError: null,
     });
   },
 }));

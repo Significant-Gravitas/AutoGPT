@@ -1,5 +1,6 @@
 import {
   BrainIcon,
+  Building03Icon,
   Calculator01Icon,
   Database01Icon,
   DollarSignIcon,
@@ -7,6 +8,7 @@ import {
   Pulse01Icon,
   ReceiptTextIcon,
   Robot01Icon,
+  ShieldKeyIcon,
   SlidersHorizontalIcon,
   UserIcon,
   UserMultipleIcon,
@@ -26,6 +28,11 @@ export interface AdminNavItem {
 export function getAdminNavItems(): AdminNavItem[] {
   return [
     { label: "Users", href: "/admin/users", Icon: UserIcon },
+    {
+      label: "Organization Access",
+      href: "/admin/organizations",
+      Icon: Building03Icon,
+    },
     {
       label: "Marketplace Management",
       href: "/admin/marketplace",
@@ -54,6 +61,7 @@ export function getAdminNavItems(): AdminNavItem[] {
       Icon: Calculator01Icon,
     },
     { label: "Memory Inspector", href: "/admin/memory", Icon: BrainIcon },
+    { label: "OAuth Apps", href: "/admin/oauth-apps", Icon: ShieldKeyIcon },
     {
       label: "Admin settings",
       href: "/admin/settings",
