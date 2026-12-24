@@ -62,9 +62,9 @@ jobs:
       - name: Download the newest earlier snapshot
         # Only a push looks for one to reuse. This is the pull request check's
         # own script, so the same snapshot counts: the posthog-flag-keys
-        # artifact of the newest run on dev or master by a push, the schedule
-        # or a manual run that has one. The next step reuses it only if
-        # PostHog was read for it in the last 30 minutes.
+        # artifact of the run on dev or master, by a push, the schedule or a
+        # manual run, whose latest attempt started last. The next step reuses
+        # it only if PostHog was read for it in the last 30 minutes.
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -72,16 +72,18 @@ jobs:
         run: |
           eligible=$(gh run list --repo "$GITHUB_REPOSITORY" \
             --workflow platform-feature-flags-snapshot.yml --status completed --limit 200 \
-            --json databaseId,headBranch,event \
-            --jq '[.[] | select((.headBranch == "dev" or .headBranch == "master") and (.event == "push" or .event == "schedule" or .event == "workflow_dispatch")) | .databaseId]') \
-            || eligible="[]"
-          candidates=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=posthog-flag-keys&per_page=100" \
-            --jq '[.artifacts[] | select(.expired | not) | .workflow_run.id] | unique | reverse | .[]' \
-            | jq -rn --argjson eligible "$eligible" 'limit(5; inputs | select(IN($eligible[])))') \
+            --json databaseId,headBranch,event,startedAt \
+            --jq '[.[] | select((.headBranch == "dev" or .headBranch == "master") and (.event == "push" or .event == "schedule" or .event == "workflow_dispatch")) | {key: (.databaseId | tostring), value: .startedAt}] | from_entries') \
+            || eligible="{}"
+          candidates=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=posthog-flag-keys&per_page=100" \
+            --jq '.artifacts[] | select(.expired | not) | .workflow_run.id' \
+            | jq -rn --argjson started "$eligible" '[inputs | tostring | select($started[.])] | unique | sort_by($started[.]) | reverse | .[:5][]') \
             || candidates=""
           for run_id in $candidates; do
+            attempt="$RUNNER_TEMP/flag-snapshot-from-$run_id"
             if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
-              --name posthog-flag-keys --dir "$SNAPSHOT_DIR"; then
+              --name posthog-flag-keys --dir "$attempt" \
+              && mkdir -p "$SNAPSHOT_DIR" && mv "$attempt/posthog-flag-keys.json" "$SNAPSHOT_DIR/"; then
               echo "Downloaded the snapshot from run $run_id."
               exit 0
             fi

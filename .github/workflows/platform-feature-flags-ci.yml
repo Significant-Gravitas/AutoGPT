@@ -48,26 +48,32 @@ jobs:
         # manual run counts; no pull request can produce one of those. Of
         # those runs, the newest one with an unexpired posthog-flag-keys
         # artifact is used, whatever its conclusion: a run whose drift job
-        # failed still holds a good snapshot. Runs rank by when they started,
-        # not when they uploaded, so a manual run started after a flag was
-        # created beats a slower push that read PostHog before it. If a
-        # download fails, the next run is tried, up to five. A push that
-        # reused a snapshot publishes it under another name, so it neither
-        # wins nor hides an older read. With none, the check below warns and
-        # passes. The snapshot workflow's push download runs this same script.
+        # failed still holds a good snapshot. Runs rank by when their latest
+        # attempt started, which GitHub resets on a re-run, not by when they
+        # uploaded: a manual run or re-run started after a flag was created
+        # beats a slower run that read PostHog before it. Every page of the
+        # artifact list is read, so uploads under the same name from other
+        # runs can't push a snapshot out of sight. If a download fails, the
+        # next run is tried, up to five, each into a folder of its own. A
+        # push that reused a snapshot publishes it under another name, so it
+        # neither wins nor hides an older read. With none, the check below
+        # warns and passes. The snapshot workflow's push download runs this
+        # same script.
         run: |
           eligible=$(gh run list --repo "$GITHUB_REPOSITORY" \
             --workflow platform-feature-flags-snapshot.yml --status completed --limit 200 \
-            --json databaseId,headBranch,event \
-            --jq '[.[] | select((.headBranch == "dev" or .headBranch == "master") and (.event == "push" or .event == "schedule" or .event == "workflow_dispatch")) | .databaseId]') \
-            || eligible="[]"
-          candidates=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=posthog-flag-keys&per_page=100" \
-            --jq '[.artifacts[] | select(.expired | not) | .workflow_run.id] | unique | reverse | .[]' \
-            | jq -rn --argjson eligible "$eligible" 'limit(5; inputs | select(IN($eligible[])))') \
+            --json databaseId,headBranch,event,startedAt \
+            --jq '[.[] | select((.headBranch == "dev" or .headBranch == "master") and (.event == "push" or .event == "schedule" or .event == "workflow_dispatch")) | {key: (.databaseId | tostring), value: .startedAt}] | from_entries') \
+            || eligible="{}"
+          candidates=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=posthog-flag-keys&per_page=100" \
+            --jq '.artifacts[] | select(.expired | not) | .workflow_run.id' \
+            | jq -rn --argjson started "$eligible" '[inputs | tostring | select($started[.])] | unique | sort_by($started[.]) | reverse | .[:5][]') \
             || candidates=""
           for run_id in $candidates; do
+            attempt="$RUNNER_TEMP/flag-snapshot-from-$run_id"
             if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
-              --name posthog-flag-keys --dir "$SNAPSHOT_DIR"; then
+              --name posthog-flag-keys --dir "$attempt" \
+              && mkdir -p "$SNAPSHOT_DIR" && mv "$attempt/posthog-flag-keys.json" "$SNAPSHOT_DIR/"; then
               echo "Downloaded the snapshot from run $run_id."
               exit 0
             fi
