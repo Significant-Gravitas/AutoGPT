@@ -1199,6 +1199,7 @@ async def mark_session_completed(
     # Resolve turn_id for publishing to the correct stream
     meta: dict[Any, Any] = await redis.hgetall(meta_key)  # type: ignore[misc]
     guard = ("turn_id", turn_id) if turn_id else None
+    slot_turn_id = turn_id or meta.get("turn_id") or None
     if not turn_id:
         turn_id = _parse_session_meta(meta, session_id).turn_id if meta else session_id
 
@@ -1264,7 +1265,9 @@ async def mark_session_completed(
     # sessions; ``release_turn_slot`` is a no-op then.
     user_id = meta.get("user_id") or ""
     if user_id:
-        await release_turn_slot(user_id, session_id)
+        # Only this turn's own slot: with its locks gone, a scheduled turn may
+        # already have taken the chat over.
+        await release_turn_slot(user_id, session_id, slot_turn_id)
 
     # Promote the user's oldest queued turn (if any) AFTER the executor
     # cluster lock and SDK stream lock are cleared — otherwise the

@@ -1,8 +1,11 @@
 """The one rule for a chat left ``running`` by a worker that died."""
 
+import logging
 from collections.abc import Awaitable
 from datetime import UTC, datetime
 from typing import cast
+
+from redis.exceptions import RedisClusterException, RedisError
 
 from backend.copilot import stream_registry
 from backend.copilot.active_turns import ORPHAN_RUNNING_RESET_SECONDS
@@ -10,6 +13,8 @@ from backend.copilot.executor.utils import get_session_lock_key
 from backend.copilot.model import CHAT_STATUS_RUNNING, invalidate_session_cache
 from backend.data.db_accessors import chat_db
 from backend.data.redis_client import get_redis_async
+
+logger = logging.getLogger(__name__)
 
 
 async def release_orphaned_turn(user_id: str, session_id: str) -> bool:
@@ -45,11 +50,15 @@ async def find_orphaned_turn(session_id: str) -> datetime | None:
 
 async def has_live_turn(session_id: str, turn_id: str | None = None) -> bool:
     """Whether a worker holds the chat, or a stream is live in it (*turn_id*'s,
-    when given)."""
-    redis = await get_redis_async()
-    # The lock first: a live worker refreshes it whatever became of the stream,
-    # and the stream lookup closes a turn it finds stale, freeing its lock.
-    if await cast(Awaitable[int], redis.exists(get_session_lock_key(session_id))):
+    when given). While Redis can't say, the turn counts as live."""
+    try:
+        redis = await get_redis_async()
+        # The lock first: a live worker refreshes it whatever became of the
+        # stream, and the stream lookup closes a stale turn, freeing its lock.
+        if await cast(Awaitable[int], redis.exists(get_session_lock_key(session_id))):
+            return True
+        active, _ = await stream_registry.get_active_session(session_id, shared=True)
+    except (RedisError, RedisClusterException) as error:
+        logger.warning(f"Could not check chat {session_id} for a live turn: {error}")
         return True
-    active, _ = await stream_registry.get_active_session(session_id, shared=True)
     return active is not None and turn_id in (None, active.turn_id)

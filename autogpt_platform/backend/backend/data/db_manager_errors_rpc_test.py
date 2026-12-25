@@ -9,7 +9,11 @@ from fastapi.testclient import TestClient
 
 from backend.api.features.library.exceptions import FolderAlreadyExistsError
 from backend.copilot.active_turns import SessionNotIdle
-from backend.copilot.model import CHAT_STATUS_RUNNING, create_chat_session
+from backend.copilot.model import (
+    CHAT_STATUS_IDLE,
+    CHAT_STATUS_RUNNING,
+    create_chat_session,
+)
 from backend.data.db_manager import DatabaseManager
 from backend.data.skill_learning import LearningAccessError
 from backend.util import service
@@ -52,22 +56,28 @@ async def test_a_scheduled_turn_refused_by_a_busy_chat_reaches_the_scheduler_by_
         session_id=chat.session_id, status=CHAT_STATUS_RUNNING
     )
 
-    with pytest.raises(SessionNotIdle):
-        await asyncio.wait_for(
-            client.schedule_turn_if_live(
-                session_id=chat.session_id,
-                user_id=setup_test_user,
-                turn_id=str(uuid.uuid4()),
-                message="The daily message",
-                tool_call_id="scheduled",
-                tool_name="scheduled",
-                is_user_message=True,
-                organization_id=None,
-                team_id=None,
-                llm_auth_provider="platform",
-                llm_credential_id=None,
-            ),
-            timeout=20,
+    try:
+        with pytest.raises(SessionNotIdle):
+            await asyncio.wait_for(
+                client.schedule_turn_if_live(
+                    session_id=chat.session_id,
+                    user_id=setup_test_user,
+                    turn_id=str(uuid.uuid4()),
+                    message="The daily message",
+                    tool_call_id="scheduled",
+                    tool_name="scheduled",
+                    is_user_message=True,
+                    organization_id=None,
+                    team_id=None,
+                    llm_auth_provider="platform",
+                    llm_credential_id=None,
+                ),
+                timeout=20,
+            )
+    finally:
+        # Left running, the chat holds one of the shared test user's slots.
+        await client.update_chat_session_status(
+            session_id=chat.session_id, status=CHAT_STATUS_IDLE
         )
 
 

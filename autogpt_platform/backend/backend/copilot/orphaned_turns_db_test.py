@@ -2,18 +2,27 @@
 lock: a scheduled turn takes it over, and never a chat whose turn may be alive."""
 
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 from datetime import UTC, datetime, timedelta
+from typing import cast
 from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
 from prisma.models import User
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import RedisClusterException
 
 from backend.copilot import orphaned_turns, stream_registry
 from backend.copilot.active_turns import ORPHAN_RUNNING_RESET_SECONDS, SessionNotIdle
 from backend.copilot.executor import utils
-from backend.copilot.model import CHAT_STATUS_RUNNING, create_chat_session
+from backend.copilot.model import (
+    CHAT_STATUS_IDLE,
+    CHAT_STATUS_RUNNING,
+    create_chat_session,
+    get_chat_session,
+    invalidate_session_cache,
+)
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema
 from backend.data.db_accessors import chat_db
 from backend.data.redis_client import get_redis_async
@@ -38,16 +47,21 @@ async def test_a_scheduled_turn_takes_over_a_chat_whose_worker_died_mid_turn(
     assert chat.sent == ["dead-turn", "next-turn"]
 
 
-@pytest.mark.parametrize("sign_of_life", ["lock", "stream", "recent write"])
+@pytest.mark.parametrize(
+    "sign_of_life", ["lock", "lock and a stale stream", "stream", "recent write"]
+)
 async def test_a_scheduled_turn_is_refused_while_the_chats_turn_may_be_alive(
     chat: "Chat", sign_of_life: str
 ):
-    """Each sign alone is enough: a worker's lock with its stream gone, a turn
-    still queued with its stream and no lock, one admitted a moment ago."""
+    """Each sign alone is enough: a worker's lock with its stream gone or past
+    the age that closes it, a turn still queued with its stream and no lock,
+    one admitted a moment ago."""
     await chat.schedule("live-turn")
-    if sign_of_life != "stream":
+    if sign_of_life in ("lock", "recent write"):
         await chat.lose_the_stream()
-    if sign_of_life == "lock":
+    if sign_of_life == "lock and a stale stream":
+        await chat.age_the_stream(utils.COPILOT_CONSUMER_TIMEOUT_SECONDS + 600)
+    if sign_of_life.startswith("lock"):
         await chat.hold_the_lock()
     if sign_of_life != "recent write":
         await chat.age(3600)
@@ -57,6 +71,70 @@ async def test_a_scheduled_turn_is_refused_while_the_chats_turn_may_be_alive(
 
     assert await chat.current_turn() == (CHAT_STATUS_RUNNING, "live-turn")
     assert chat.sent == ["live-turn"]
+
+
+@pytest.mark.parametrize("error", [RedisConnectionError, RedisClusterException])
+async def test_a_schedule_is_refused_as_busy_while_redis_cannot_say(
+    chat: "Chat", monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+):
+    """``SessionNotIdle`` is what makes the scheduler retry a one-time message;
+    any other error loses it."""
+    await chat.schedule("quiet-turn")
+    await chat.age(3600)
+    monkeypatch.setattr(
+        orphaned_turns, "get_redis_async", AsyncMock(side_effect=error("down"))
+    )
+
+    with pytest.raises(SessionNotIdle):
+        await chat.schedule("next-turn")
+
+    assert await chat.current_turn() == (CHAT_STATUS_RUNNING, "quiet-turn")
+
+
+async def test_a_turn_that_ends_late_leaves_the_slot_to_its_successor(
+    chat: "Chat", monkeypatch: pytest.MonkeyPatch
+):
+    """The bad order, forced: the next turn is scheduled after the ending one
+    has dropped its stream and lock and before it gives its slot back."""
+    await chat.schedule("ending-turn")
+    await chat.hold_the_lock()
+    await chat.age(3600)
+    release_turn_slot = stream_registry.release_turn_slot
+
+    async def overtaken(*args: str) -> None:
+        await chat.schedule("next-turn")
+        await release_turn_slot(*args)
+
+    monkeypatch.setattr(stream_registry, "release_turn_slot", overtaken)
+    await stream_registry.mark_session_completed(chat.session_id, turn_id="ending-turn")
+
+    assert await chat.current_turn() == (CHAT_STATUS_RUNNING, "next-turn")
+    with pytest.raises(SessionNotIdle):
+        await chat.schedule("third-turn")
+
+
+@pytest.mark.parametrize("turn_id", ["ending-turn", ""])
+async def test_a_turn_that_ends_gives_its_own_slot_back(chat: "Chat", turn_id: str):
+    """Also when its caller doesn't name the turn, as an older one may not."""
+    await chat.schedule("ending-turn")
+
+    await stream_registry.mark_session_completed(chat.session_id, turn_id=turn_id)
+
+    assert await chat_db().get_chat_session_status(chat.session_id) == CHAT_STATUS_IDLE
+
+
+async def test_a_released_chat_is_not_read_as_running_from_the_cache(chat: "Chat"):
+    await chat.schedule("dead-turn")
+    await chat.lose_the_stream()
+    await chat.age(3600)
+    await invalidate_session_cache(chat.session_id)
+    cached = await get_chat_session(chat.session_id)
+    assert cached and cached.chat_status == CHAT_STATUS_RUNNING
+
+    assert await orphaned_turns.release_orphaned_turn(chat.user_id, chat.session_id)
+
+    fresh = await get_chat_session(chat.session_id)
+    assert fresh and fresh.chat_status == CHAT_STATUS_IDLE
 
 
 async def test_of_two_schedules_that_both_find_the_chat_orphaned_one_gets_it(
@@ -105,6 +183,18 @@ class Chat:
     async def lose_the_stream(self) -> None:
         redis = await get_redis_async()
         await redis.delete(stream_registry.get_session_meta_key(self.session_id))
+
+    async def age_the_stream(self, seconds: int) -> None:
+        redis = await get_redis_async()
+        created_at = datetime.now(UTC) - timedelta(seconds=seconds)
+        await cast(
+            Awaitable[int],
+            redis.hset(
+                stream_registry.get_session_meta_key(self.session_id),
+                "created_at",
+                created_at.isoformat(),
+            ),
+        )
 
     async def hold_the_lock(self) -> None:
         redis = await get_redis_async()

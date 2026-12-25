@@ -136,21 +136,18 @@ async def get_running_session_ids(user_id: str) -> set[str]:
     return {r.session_id for r in rows}
 
 
-# A chat still ``running`` this long after its last write, with no live stream
-# for its turn and no worker holding its lock, lost its worker
-# (``orphaned_turns``). It is released when the chat is read or a turn is
-# scheduled in it; the background sweep covers a chat nobody reads.
-# The bound has to clear the ``acquire_turn_slot`` → ``dispatch_turn``
-# ``create_session`` window, a few ms in practice, so 30 s is a generous
-# margin: anything still running past it with neither is an orphan, not an
-# in-flight admit racing the read.
+# How long ``orphaned_turns`` waits after a chat's last write: well past the few
+# ms between ``acquire_turn_slot`` and ``dispatch_turn``'s ``create_session``.
 ORPHAN_RUNNING_RESET_SECONDS = 30
 
 
-async def release_turn_slot(user_id: str, session_id: str) -> None:
+async def release_turn_slot(
+    user_id: str, session_id: str, turn_id: str | None = None
+) -> None:
     """Flip the session back to ``"idle"``.  Idempotent — the CAS on
     ``chatStatus='running'`` is a no-op when the status has already
-    changed (e.g. a parallel cancel)."""
+    changed (e.g. a parallel cancel). With ``turn_id``, only while the slot is
+    still that turn's, so a turn that ends late can't free its successor's."""
     if not user_id:
         return
     if await chat_db().update_chat_session_status(
@@ -158,6 +155,7 @@ async def release_turn_slot(user_id: str, session_id: str) -> None:
         expect_status=CHAT_STATUS_RUNNING,
         status=CHAT_STATUS_IDLE,
         user_id=user_id,
+        turn_id=turn_id,
     ):
         logger.info(
             f"release_turn_slot: session={session_id} user={user_id} "
