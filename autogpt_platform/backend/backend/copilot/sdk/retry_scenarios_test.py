@@ -2901,7 +2901,8 @@ class TestStreamChatCompletionRetryIntegration:
             with contextlib.nullcontext() if handled else pytest.raises(RuntimeError):
                 async for event in stream:
                     events.append(event)
-            await asyncio.gather(*(asyncio.all_tasks() - running_before))
+            started = asyncio.all_tasks() - running_before
+            await asyncio.wait_for(asyncio.gather(*started), timeout=60)
             title.assert_awaited_once()
             capture.assert_awaited_once()
 
