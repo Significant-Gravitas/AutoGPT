@@ -194,7 +194,7 @@ function getInputSummary(toolName: string, input: unknown): string | null {
       return typeof inp.description === "string"
         ? inp.description
         : typeof inp.prompt === "string"
-          ? truncate(inp.prompt, 60)
+          ? inp.prompt
           : null;
     case TOOL_TASK_OUTPUT:
       return typeof inp.agentId === "string" ? inp.agentId : null;
@@ -203,9 +203,20 @@ function getInputSummary(toolName: string, input: unknown): string | null {
   }
 }
 
+// A pasted script can run to thousands of lines; the hover shows the start.
+export const MAX_HOVER_CHARS = 2000;
+
 export function truncate(text: string, maxLen: number): string {
   if (text.length <= maxLen) return text;
-  return text.slice(0, maxLen).trimEnd() + "\u2026";
+  // An emoji takes two characters; leave it out rather than keep half of it.
+  const splitsPair = /[\uD800-\uDBFF]/.test(text.charAt(maxLen - 1));
+  return text.slice(0, splitsPair ? maxLen - 1 : maxLen).trimEnd() + "\u2026";
+}
+
+/** *text* cut for the hover, ellipsis included, so it never passes the cap. */
+export function truncateForHover(text: string): string {
+  if (text.length <= MAX_HOVER_CHARS) return text;
+  return truncate(text, MAX_HOVER_CHARS - 1);
 }
 
 const STRIPPABLE_EXTENSIONS =
@@ -260,10 +271,13 @@ function _isDeepWebSearch(part: ToolUIPart): boolean {
 export function getAnimationText(
   part: ToolUIPart,
   category: ToolCategory,
+  // The inline line is cut to 60 characters; pass Infinity for the whole text
+  // (the hover shows it).
+  summaryLimit = 60,
 ): string {
   const toolName = extractToolName(part);
   const summary = getInputSummary(toolName, part.input);
-  const shortSummary = summary ? truncate(summary, 60) : null;
+  const shortSummary = summary ? truncate(summary, summaryLimit) : null;
 
   switch (part.state) {
     case "input-streaming":

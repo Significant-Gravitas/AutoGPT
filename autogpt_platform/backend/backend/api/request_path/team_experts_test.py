@@ -547,6 +547,7 @@ async def test_deleting_the_team_archives_its_experts(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
     expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    await _give(expert_id)
     mine = await prisma.expert.create(
         data={
             "ownerUserId": scene.lead.user_id,
@@ -566,6 +567,7 @@ async def test_deleting_the_team_archives_its_experts(
     assert deleted.status_code == 204, deleted.text
     row = await prisma.expert.find_unique_or_raise(where={"id": expert_id})
     assert (row.isArchived, row.teamId) == (True, scene.squad)
+    assert not await prisma.expertcredential.count(where={"expertId": expert_id})
     kept = await prisma.expert.find_unique_or_raise(where={"id": mine.id})
     assert not kept.isArchived
     [audit] = await prisma.auditlog.find_many(
@@ -761,10 +763,13 @@ async def test_hiring_again_brings_the_archived_expert_back_at_work(
     paused = await api.post(scene.experts(f"/{expert_id}/pause"), headers=in_squad)
     await api.delete(scene.experts(f"/{expert_id}"), headers=in_squad)
 
+    # As an older server leaves it, which archives and takes nothing away.
+    await _give(expert_id)
     again = await _hire(api, scene)
 
     assert paused.json()["expert"]["paused_at"] is not None
     assert again.json()["expert"]["id"] == expert_id
+    assert not await prisma.expertcredential.count(where={"expertId": expert_id})
     assert again.json()["expert"]["paused_at"] is None
     assert len(again.json()["expert"]["workflows"]) == 1
     assert not await prisma.expertpauseevent.count(
@@ -880,7 +885,7 @@ async def test_a_hire_makes_nothing_of_the_hirers_own(
     assert roster.json() == []
 
 
-async def test_nobody_chats_with_a_teams_expert_yet(
+async def test_nobody_chats_with_a_teams_expert_without_approvals(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
     expert_id = (await _hire(api, scene)).json()["expert"]["id"]
@@ -901,9 +906,7 @@ async def test_nobody_chats_with_a_teams_expert_yet(
         "outsider": 404,
         "stranger": 404,
     }
-    assert (
-        "you can't chat with a team's experts yet" in answers["lead"].json()["detail"]
-    )
+    assert "Approvals aren't on for your account" in answers["lead"].json()["detail"]
     in_general = scene.headers(scene.lead)
     await api.delete(scene.experts(f"/{expert_id}"), headers=in_general)
     archived = await api.post(
@@ -1120,3 +1123,9 @@ async def _listing(accounts: Accounts, publisher: Account, name: str) -> str:
         }
     )
     return version.id
+
+
+async def _give(expert_id: str) -> None:
+    await prisma.expertcredential.create(
+        data={"expertId": expert_id, "credentialId": "any", "provider": "github"}
+    )

@@ -98,10 +98,12 @@ async def client(server: SpinTestServer) -> AsyncIterator[httpx.AsyncClient]:
 
 @pytest_asyncio.fixture(scope="module", loop_scope="session")
 async def world(client: httpx.AsyncClient) -> AsyncIterator[World]:
-    members: list[Member] = []
+    # Named before any account is made, so a setup that fails halfway is still
+    # cleaned up.
+    members = [_new_member(n) for n in ("creator", "owner", "dana", "in-no-team")]
     try:
-        for name in ("creator", "owner", "dana", "in-no-team"):
-            members.append(await _member(name))
+        for member in members:
+            await get_or_create_user({"sub": member.user_id, "email": member.email})
         yield await _dana_everywhere(client, *members)
     finally:
         await _clean_up(*members)
@@ -410,10 +412,11 @@ async def _as(
     return await client.request(method, url, **kwargs)
 
 
-async def _member(name: str) -> Member:
-    email = f"one-place-{name}-{uuid.uuid4().hex[:8]}@example.com"
-    user = await get_or_create_user({"sub": str(uuid.uuid4()), "email": email})
-    return Member(user_id=user.id, email=email)
+def _new_member(name: str) -> Member:
+    return Member(
+        user_id=str(uuid.uuid4()),
+        email=f"one-place-{name}-{uuid.uuid4().hex[:8]}@example.com",
+    )
 
 
 async def _personal_org(member: Member) -> str:
