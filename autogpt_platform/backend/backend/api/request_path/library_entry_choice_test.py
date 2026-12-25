@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 import pytest_asyncio
+from prisma.actions import LibraryAgentActions
 from prisma.enums import AgentExecutionStatus, OwnerType, SubmissionStatus
 from pydantic import BaseModel
 from pytest_mock import MockerFixture
@@ -305,19 +306,29 @@ async def test_a_live_entry_comes_before_an_archived_one(
 
 
 async def test_a_setting_is_saved_for_every_version_or_for_none(
-    scene: Scene, mocker: MockerFixture
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     entries = [await _add(scene, "ben", version) for version in (1, 2)]
     asks_not = graph_db.GraphSettings(human_in_the_loop_safe_mode=False)
-    first = SafeJson(asks_not.model_dump())
-    stored = mocker.patch.object(
-        library_db, "SafeJson", side_effect=[first, RuntimeError("cut off")]
-    )
-    with pytest.raises(RuntimeError, match="cut off"):
-        await library_db.save_graph_settings(entries[0], scene.ben.user_id, asks_not)
-    assert stored.call_count == 2
+    write = LibraryAgentActions.update
+    written: list[str] = []
+
+    async def only_the_first(self: LibraryAgentActions, **kwargs: Any) -> Any:
+        if written:
+            raise RuntimeError("cut off")
+        row = await write(self, **kwargs)
+        assert row and row.settings == asks_not.model_dump()
+        written.append(row.id)
+        return row
+
+    with monkeypatch.context() as cut:
+        cut.setattr(LibraryAgentActions, "update", only_the_first)
+        with pytest.raises(RuntimeError, match="cut off"):
+            await library_db.save_graph_settings(
+                entries[0], scene.ben.user_id, asks_not
+            )
+    assert len(written) == 1
     assert await _stored(entries) == [graph_db.GraphSettings()] * 2
-    mocker.stopall()
 
     await library_db.save_graph_settings(entries[0], scene.ben.user_id, asks_not)
     assert await _stored(entries) == [asks_not] * 2
@@ -335,10 +346,13 @@ async def test_a_save_answers_with_what_it_stored(scene: Scene) -> None:
     assert await _stored([entry]) == [answered]
 
 
-async def test_two_saves_go_one_after_the_other(scene: Scene) -> None:
-    """The second keeps what the first one set, and all versions end alike."""
-    entries = [await _add(scene, "ben", version) for version in (1, 2)]
-    last = max(entries)
+async def test_two_saves_go_one_after_the_other(
+    accounts: Accounts, scene: Scene
+) -> None:
+    """The second keeps what the first one set, and all versions end alike. Each takes
+    the entries by id, so that neither holds one the other took first."""
+    _, entries = await _two_versions(accounts, scene, newer_first=True)
+    earlier, last = entries
     async with lock_held(_SET, last, '{"builder_chat_session_id": "first"}') as first:
         saves = [
             asyncio.create_task(
@@ -351,6 +365,9 @@ async def test_two_saves_go_one_after_the_other(scene: Scene) -> None:
             for entry, asks in zip(entries, (True, False))
         ]
         try:
+            await first.waiting(2)
+            free = await prisma.query_raw(f"{_HOLD} SKIP LOCKED", earlier)
+            assert not free, "a save waits for the later entry without the earlier one"
             await first.let_go(waiters=2)
             await asyncio.gather(*saves)
         finally:
@@ -358,7 +375,7 @@ async def test_two_saves_go_one_after_the_other(scene: Scene) -> None:
 
     stored = dict(zip(entries, await _stored(entries)))
     assert stored[last].builder_chat_session_id == "first"
-    assert stored[min(entries)].builder_chat_session_id is None
+    assert stored[earlier].builder_chat_session_id is None
     assert len({each.human_in_the_loop_safe_mode for each in stored.values()}) == 1
 
 
@@ -476,13 +493,69 @@ async def test_a_save_and_another_change_of_the_entries_never_block_each_other(
         assert not left
 
 
+async def test_an_entry_moving_elsewhere_takes_the_one_it_replaces_there_in_order(
+    accounts: Accounts, scene: Scene, no_embedding: None
+) -> None:
+    """A save puts the workflow's new version in Ben's own space, where he has an
+    entry for it, while he takes both entries out of their folders."""
+    ben, own = scene.ben.user_id, (scene.ben.org_id, scene.ben.team_id)
+    graph_id, [there, moving] = await _two_versions(accounts, scene, newer_first=True)
+    place = {"organizationId": own[0], "teamId": own[1]}
+    newer = {"id": graph_id, "version": 2}
+    await prisma.libraryagent.delete_many(where={"id": there})
+    await prisma.agentgraph.update_many(where=newer, data=place)
+    await prisma.libraryagent.create(
+        data={
+            "id": there,
+            "userId": ben,
+            "agentGraphId": graph_id,
+            "agentGraphVersion": 2,
+            **place,
+        }
+    )
+    for entry_id, at in ((there, own), (moving, (scene.org_id, scene.team_id))):
+        folder = await library_db.create_folder(ben, "Briefs", None, None, None, *at)
+        await prisma.libraryagent.update_many(
+            where={"id": entry_id}, data={"folderId": folder.id}
+        )
+
+    async with lock_held(_HOLD, moving) as held:
+        changing = asyncio.create_task(
+            library_db.update_agent_version_in_library(
+                ben,
+                graph_id,
+                2,
+                scene.org_id,
+                scene.team_id,
+                moving,
+                version_tenancy=own,
+            )
+        )
+        beside: list[asyncio.Task] = []
+        try:
+            await held.waiting(1)
+            beside.append(
+                asyncio.create_task(
+                    library_db.bulk_move_agents_to_folder([there, moving], None, ben)
+                )
+            )
+            await held.let_go(waiters=2)
+            await asyncio.gather(changing, *beside)
+        finally:
+            await cancel_left_running(changing, *beside)
+
+    [left] = await prisma.libraryagent.find_many(where={"agentGraphId": graph_id})
+    assert (left.id, left.agentGraphVersion, left.folderId) == (moving, 2, None)
+    assert (left.organizationId, left.teamId) == own
+
+
 async def _two_versions(
     accounts: Accounts,
     scene: Scene,
     *,
-    teams: bool,
-    folder_id: str | None,
-    newer_first: bool,
+    teams: bool = False,
+    folder_id: str | None = None,
+    newer_first: bool = False,
 ) -> tuple[str, list[str]]:
     """A workflow of Ben's or the team's own, with an entry for each of two versions,
     in the order they are locked in. The first is the last one written."""

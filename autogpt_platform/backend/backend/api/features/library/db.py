@@ -665,7 +665,7 @@ async def _get_checked_library_agent(
             ),
             can_delete=deletable.get(library_agent.id),
         )
-        return shown.model_copy(update=settings)
+        return shown.model_copy(update=settings) if settings else shown
 
     return with_schedules
 
